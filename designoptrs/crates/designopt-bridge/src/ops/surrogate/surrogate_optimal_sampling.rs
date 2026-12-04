@@ -303,7 +303,7 @@ pub(super) const OPTIMAL_PARAMS: &[Param] = &[
         "None",
     ),
 ];
-/// Register real optimal samplers. Services replace generators without changing the native probes or work evidence.
+/// Register the optimal samplers. A host optimizer reads the native probes through scope services.
 pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,

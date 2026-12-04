@@ -10,9 +10,6 @@
 //! Series that only need to be told apart take [`ITEM_COLORS`] (blue, cyan, yellow, and
 //! purple), so they never read as good or bad. Grey ([`NEUTRAL_COLOR`] and [`PHASE_COLOR`])
 //! is for references, shading, and annotations.
-//!
-//! These are the same color roles as the DesignOptPy figures, so figures of both
-//! implementations read the same way.
 
 /// Font stack of all text. Computer Modern (the default font of LaTeX documents) comes first.
 /// A viewer without a Computer Modern font uses Times New Roman or its default serif font.
@@ -55,21 +52,19 @@ pub(crate) const CONTEXT_RUN_COLOR: [u8; 3] = [0xE2, 0xE2, 0xE2];
 /// Guide lines and detail-window frames (#888888).
 pub(crate) const GUIDE_COLOR: [u8; 3] = [0x88, 0x88, 0x88];
 /// Edge of the open training-design circles and color of the training-design points of the
-/// learning-progress figures (#5A5A5A; DesignOptPy `_TRAINING_EDGE` of the surrogate progress plots).
+/// learning-progress figures (#5A5A5A).
 pub(crate) const TRAINING_EDGE_COLOR: [u8; 3] = [0x5A, 0x5A, 0x5A];
 /// Ring of the support vectors of a classifier training figure with more than 40 samples (#666666),
-/// lighter than [`NEUTRAL_COLOR`], so dense rings stay quieter than the class markers (DesignOptPy
-/// support-vector color of the dense training-data style).
+/// lighter than [`NEUTRAL_COLOR`], so dense rings stay quieter than the class markers.
 pub(crate) const DENSE_SUPPORT_RING_COLOR: [u8; 3] = [0x66, 0x66, 0x66];
 
 /// Width class of a figure: the full text width of a page, or one column of a two-column paper.
 ///
-/// The SSO run-history views (`sso_metric_views`, `sso_comparison_views`) take it. `Full` draws
-/// 640 pixels wide. `Single` draws 453 pixels wide, with heights scaled by 453/640. Reason: the
-/// native text is 14 pixels at every width, while DesignOptPy draws "full" at 6.4 inches with
-/// 12-point text and "single" at 3.4 inches with 9-point text; the single figure therefore has
-/// 1.41 times the text-to-width ratio, and 640 / 1.41 = 453. DesignOptPy names the same choice
-/// `FigureColumn` (`"full"`, `"single"`).
+/// The SSO run-history views ([`crate::sso_metric_views`], [`crate::sso_comparison_views`]) and
+/// [`figure_size`] take it. `Full` draws 640 pixels wide. `Single` draws 453 pixels wide, with
+/// heights scaled by 453/640. The text stays 14 pixels at every width. A paper prints a full-width
+/// figure 6.4 inches wide with 12-point text and a single-column figure 3.4 inches wide with
+/// 9-point text, so the single-column text-to-width ratio is 1.41 times larger: 640 / 1.41 = 453.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FigureColumn {
     /// The full text width (640 pixels).
@@ -88,7 +83,8 @@ impl FigureColumn {
         }
     }
 
-    /// Return the width class that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
+    /// Return the width class that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["full", "single"]) {
             Some("full") => Some(Self::Full),
@@ -114,15 +110,14 @@ impl FigureColumn {
 /// The golden ratio, (1 + √5) / 2 = 1.6180339887...
 ///
 /// A landscape figure has width / height equal to this ratio, and a portrait figure has
-/// height / width equal to it (see [`figure_size`]). DesignOptPy uses the same constant.
+/// height / width equal to it (see [`figure_size`]).
 pub const GOLDEN_RATIO: f64 = std::f64::consts::GOLDEN_RATIO;
 
-/// Side of the full-width square figure in pixels: the DesignOptPy 4.8 inches at 100 pixels per
-/// inch, the former default height, so a 3D view keeps its drawn size.
+/// Side of the full-width square figure in pixels: 4.8 inches at 100 pixels per inch.
 const SQUARE_SIDE: u32 = 480;
 
-/// Largest height of a portrait figure in pixels: the DesignOptPy 8.5 inches at 100 pixels per
-/// inch, so a figure and its caption fit on a page.
+/// Largest height of a portrait figure in pixels: 8.5 inches at 100 pixels per inch, so a figure
+/// and its caption fit on a page.
 const PORTRAIT_HEIGHT_CAP: u32 = 850;
 
 /// Shape class of a figure: landscape, square, or portrait.
@@ -144,8 +139,7 @@ const PORTRAIT_HEIGHT_CAP: u32 = 850;
 /// side-by-side comparisons, truss drawings (drawn to scale), and rotation frames.
 ///
 /// The size is the size of the saved image: the title, the legend, and the notes take their room
-/// inside it, and the data area gets the rest. DesignOptPy names the same classes in
-/// `figure_size(shape, column)` (`"landscape"`, `"square"`, `"portrait"`).
+/// inside it, and the data area gets the rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FigureShape {
     /// Width / height is the golden ratio: 640 x 396 pixels at full width.
@@ -189,14 +183,13 @@ impl FigureShape {
 /// | `Square` | 480 x 480 | 453 x 453 | side `min(480, w)` |
 /// | `Portrait` | 525 x 850 | 453 x 733 | width `w`, height `w φ`; above 850, height 850 and width `850 / φ` |
 ///
-/// `φ` is the [`GOLDEN_RATIO`]. At 100 pixels per inch these are the DesignOptPy sizes: landscape
-/// 6.4 x 3.955 in, square 4.8 x 4.8 in, and portrait 5.253 x 8.5 in at full width; 3.4 in wide in a
-/// single column, whose 453 pixels have the text-to-width ratio of 3.4 in (see [`FigureColumn`]).
-/// [`crate::PlotOptions::default`] takes the full-width landscape size.
+/// `φ` is the [`GOLDEN_RATIO`]. At 100 pixels per inch, the full-width sizes are 6.4 x 3.955,
+/// 4.8 x 4.8, and 5.253 x 8.5 inches. [`crate::PlotOptions::default`] takes the full-width
+/// landscape size.
 ///
-/// Theory: the golden ratio is the proportion whose long side relates to the short side as the
-/// sum of both sides to the long side. A landscape frame of this proportion gives a time series a
-/// long horizontal coordinate without a flat data area. A 3D view keeps a fixed box aspect and an
+/// The golden ratio is the proportion whose long side relates to the short side as the sum of both
+/// sides to the long side. A landscape frame of this proportion gives a time series a long
+/// horizontal coordinate without a flat data area. A 3D view keeps a fixed box aspect and an
 /// equal-scale view a fixed data aspect; in a landscape frame both leave empty sides, so a square
 /// frame shows them larger. The portrait cap keeps a tall figure on one page.
 pub fn figure_size(shape: FigureShape, column: FigureColumn) -> [u32; 2] {
@@ -221,9 +214,9 @@ pub fn figure_size(shape: FigureShape, column: FigureColumn) -> [u32; 2] {
 
 /// Marker glyph of a data series, named after its shape.
 ///
-/// DesignOptPy keeps the Matplotlib marker codes, which Matplotlib owns; DesignOptRs and its
-/// bindings use the names. Every filled glyph of one radius encloses the area of the circle of
-/// that radius, so no shape looks heavier than another; [`MarkerShape::Dot`] is smaller on purpose.
+/// Every filled glyph of one radius encloses the area of the circle of that radius, so no shape
+/// looks heavier than another; [`MarkerShape::Dot`] is smaller on purpose. The table gives the
+/// matching Matplotlib marker code of each name.
 ///
 /// | Variant | Name | Matplotlib code | Drawn as |
 /// | --- | --- | --- | --- |
@@ -317,7 +310,8 @@ impl MarkerShape {
         }
     }
 
-    /// Return the shape that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
+    /// Return the shape that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -331,26 +325,24 @@ impl MarkerShape {
 }
 designopt_core::assert_choice_names!(MarkerShape);
 
-/// Low end of the light objective field behind design paths: white. DesignOptPy `FIELD_COLORMAP`
-/// runs from this color to [`FIELD_HIGH`].
+/// Low end of the light objective field behind design paths: white. The field runs from this
+/// color to [`FIELD_HIGH`].
 pub(crate) const FIELD_LOW: [u8; 3] = [0xFF, 0xFF, 0xFF];
-/// High end of the light objective field: slate grey (DesignOptPy `FIELD_COLORMAP`). The field stays
-/// light, so the item colors and the green and red of feasibility stay readable on top of it.
+/// High end of the light objective field: slate grey. The field stays light, so the item colors
+/// and the green and red of feasibility stay readable on top of it.
 pub(crate) const FIELD_HIGH: [u8; 3] = [0xCC, 0xD5, 0xDE];
-/// Thin outline of the design bounds inside a padded design panel, and of the field color key
-/// (DesignOptPy: the bounds rectangle of `_set_design_axis_limits` and the field colorbar outline).
+/// Thin outline of the design bounds inside a padded design panel, and of the field color key.
 pub(crate) const BOUNDS_OUTLINE_COLOR: [u8; 3] = [0x9A, 0x9A, 0x9A];
-/// Low end of the objective surface of a result dashboard (DesignOptPy `SURFACE_COLORMAP`).
+/// Low end of the objective surface of a result dashboard.
 pub(crate) const SURFACE_LOW: [u8; 3] = [0xE8, 0xED, 0xF2];
-/// High end of the objective surface of a result dashboard (DesignOptPy `SURFACE_COLORMAP`).
+/// High end of the objective surface of a result dashboard.
 pub(crate) const SURFACE_HIGH: [u8; 3] = [0x3F, 0x53, 0x68];
-/// Open ring of a final population member that is not in the Pareto archive (DesignOptPy: the
-/// edge color of that ring in `plot_point_multiobjective_optimization_results`).
+/// Open ring of a final population member that is not in the Pareto archive.
 pub(crate) const POPULATION_RING_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
 /// Dark navy edge of the markers that the order ramp colors by a recorded value: the pairwise
-/// projections of the result dashboard and the projections of the scalarized-objective view
-/// (DesignOptPy `ORDER_EDGE_COLOR`). One edge for every marker keeps the light ramp end visible
-/// on white without changing the perceived order.
+/// projections of the result dashboard and the projections of the scalarized-objective view. One
+/// edge for every marker keeps the light ramp end visible on white without changing the perceived
+/// order.
 pub(crate) const ORDER_EDGE_COLOR: [u8; 3] = [0x1B, 0x33, 0x50];
 
 /// Return the color at `fraction` of the straight sRGB line from `low` to `high`.
@@ -371,14 +363,14 @@ pub(crate) const BACKGROUND: &str = "#ffffff";
 /// Figure background as color channels, for white marker edges and white text halos.
 pub(crate) const BACKGROUND_COLOR: [u8; 3] = [0xFF, 0xFF, 0xFF];
 /// Near-black ink of the rings, links, and names that trace one highlighted decision through
-/// the panels of a population stage view (DesignOptPy `HIGHLIGHT_COLOR`).
+/// the panels of a population stage view.
 pub(crate) const HIGHLIGHT_COLOR: [u8; 3] = [0x1A, 0x1A, 0x1A];
-/// Grey of the thin contour lines of an objective background behind design markers
-/// (DesignOptPy `FIELD_LINE_COLOR`). The point-result dashboards draw their contour lines in it
-/// at 0.5 pixels; a caller of [`crate::contour_overlay_svg`] can key its objective contours with it.
+/// Grey of the thin contour lines of an objective background behind design markers. The
+/// point-result dashboards draw their contour lines in it at 0.5 pixels; a caller of
+/// [`crate::contour_overlay_svg`] can key its objective contours with it.
 pub const FIELD_LINE_COLOR: [u8; 3] = [0xA3, 0xAE, 0xBA];
 /// Grey edge of the open circles of population members, also used for the thin outline of the
-/// design bounds and the dotted leader of a stack note (DesignOptPy default edge of `_member`).
+/// design bounds and the dotted leader of a stack note.
 pub(crate) const MEMBER_EDGE_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
 /// Main text color.
 pub(crate) const TEXT: &str = "#222222";
@@ -393,18 +385,16 @@ pub(crate) const GRID: &str = "#e4e4e4";
 
 /// Return the item color of the series with a zero-based index.
 ///
-/// Input: any index. An index beyond the four item colors repeats them; the caller then
-/// separates the series with a second cue, such as a marker shape or a dashed line.
-/// Output: one of [`ITEM_COLORS`].
+/// An index beyond the four item colors repeats them; then separate the series with a second cue,
+/// such as a marker shape or a dashed line.
 pub fn item_color(index: usize) -> [u8; 3] {
     ITEM_COLORS[index % ITEM_COLORS.len()]
 }
 
 /// Return a darker shade of a color, for outlines and for text in a series color.
 ///
-/// Inputs: a color and a `factor` in `[0, 1]` that scales the red, green, and blue channels;
-/// smaller is darker. A factor outside `[0, 1]` is clamped to that interval.
-/// Output: the scaled color.
+/// `factor` in `[0, 1]` scales the red, green, and blue channels; smaller is darker. A factor
+/// outside `[0, 1]` is clamped to that interval, and a nonfinite factor keeps the color.
 pub fn darker_color(color: [u8; 3], factor: f64) -> [u8; 3] {
     let factor = if factor.is_finite() {
         factor.clamp(0.0, 1.0)
@@ -416,11 +406,10 @@ pub fn darker_color(color: [u8; 3], factor: f64) -> [u8; 3] {
 
 /// Return whether a color is light enough to need a darker outline on white.
 ///
-/// Input: a color. Output: true when the lightness estimate exceeds 0.6, as for the cyan,
-/// yellow, and grey of the "bright" palette; blue, red, green, and purple are darker.
-/// The estimate weights the encoded channels by the sRGB luminance weights 0.2126, 0.7152,
-/// and 0.0722. Without the sRGB linearization, it follows perceived lightness closely enough
-/// to sort a palette. DesignOptPy uses the same rule.
+/// The color is light when its lightness estimate exceeds 0.6, as for the cyan, yellow, and grey
+/// of the "bright" palette; blue, red, green, and purple are darker. The estimate weights the
+/// encoded channels by the sRGB luminance weights 0.2126, 0.7152, and 0.0722. Without the sRGB
+/// linearization, it follows perceived lightness closely enough to sort a palette.
 pub fn is_light_color(color: [u8; 3]) -> bool {
     let [red, green, blue] = color.map(|channel| channel as f64 / 255.0);
     0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.6
@@ -428,11 +417,10 @@ pub fn is_light_color(color: [u8; 3]) -> bool {
 
 /// Return the color of an ordered quantity on a single-hue blue ramp.
 ///
-/// Input: a fraction; values outside `[0, 1]` and NaN saturate (NaN gives the light end).
-/// Output: light blue at 0, Paul Tol blue near 0.7, and dark navy at 1.
-/// Lightness falls monotonically along the ramp, so the order survives grayscale printing and
-/// color-vision deficiency. The ramp contains no green or red, which keep their good and bad
-/// meanings.
+/// The ramp runs from light blue at 0 through Paul Tol blue near 0.7 to dark navy at 1. Values
+/// outside `[0, 1]` saturate, and NaN gives the light end. Lightness falls monotonically along the
+/// ramp, so the order survives grayscale printing and color-vision deficiency. The ramp contains
+/// no green or red, which keep their good and bad meanings.
 pub fn sequential_color(fraction: f64) -> [u8; 3] {
     ramp(
         fraction,
@@ -450,24 +438,23 @@ pub fn sequential_color(fraction: f64) -> [u8; 3] {
 ///
 /// Its contrast ratio with white is 3:1, the smallest contrast that the Web Content Accessibility
 /// Guidelines (WCAG 2.1, criterion 1.4.11) ask for graphical objects, so thin marks with a value
-/// near zero stay visible. DesignOptPy uses the same grey (`SIGNED_ZERO_COLOR`).
+/// near zero stay visible.
 pub const SIGNED_ZERO_COLOR: [u8; 3] = [0x94, 0x94, 0x94];
 
 /// Return the color of a signed quantity on a blue-grey-ochre diverging map.
 ///
-/// Input: a fraction; 0.5 is the center (zero for a symmetric range). Values outside `[0, 1]`
-/// saturate, and NaN gives the center. Output: dark blue at 0, the mid grey
-/// [`SIGNED_ZERO_COLOR`] at 0.5, and dark ochre at 1.
+/// The map runs from dark blue at 0 through the mid grey [`SIGNED_ZERO_COLOR`] at 0.5 (zero for
+/// a symmetric range) to dark ochre at 1. Values outside `[0, 1]` saturate, and NaN gives the
+/// center.
 ///
 /// Lightness shows the magnitude and hue shows the sign. The CIELAB lightness L* (0 black,
 /// 100 white, uniform steps for the eye) falls linearly from 61 at zero to 26 at both ends, so
 /// equal magnitudes of opposite sign have the same lightness, also in grayscale print. The hue is
 /// full (chroma 36) from one tenth of the range on, so a small value still shows its sign. The
 /// map interpolates in sRGB between anchors at most 0.25 apart in relative magnitude, which keeps
-/// L* within one unit of the linear target. The blue arm has the anchors of the DesignOptPy
-/// signed map. The ochre arm runs along the blue-yellow axis, which stays distinct for the common
-/// forms of color-vision deficiency (protanopia CVD Delta E 15 between the ends, OKLab x100),
-/// and avoids the reserved good (green) and bad (red) colors.
+/// L* within one unit of the linear target. The ochre arm runs along the blue-yellow axis, which
+/// stays distinct for the common forms of color-vision deficiency (protanopia CVD Delta E 15
+/// between the ends, OKLab x100), and avoids the reserved good (green) and bad (red) colors.
 pub fn diverging_color(fraction: f64) -> [u8; 3] {
     ramp(fraction, 0.5, &DIVERGING_ANCHORS)
 }

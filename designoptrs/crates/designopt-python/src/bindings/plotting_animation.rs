@@ -1,8 +1,4 @@
-//! Bind the animation writers: numbered SVG frame sequences with a manifest, and GIF files.
-//!
-//! Python builds the list of frames, for example one `objective_progress_svg(..., frame=k)` per
-//! frame `k`, and each writer publishes the whole set or nothing. Every frame must have the size
-//! of the first frame.
+//! Animation writers: numbered SVG frame sequences with a manifest, and GIF files.
 
 use super::native_error;
 use super::plotting::PySvgPlot;
@@ -16,8 +12,11 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::path::PathBuf;
 
-/// Write a list of SVG frames as the numbered sequence `parent/name/frame_0000.svg`, ... with
-/// the manifest `frames.json`, as one set.
+/// Write a list of SVG frames as a numbered frame sequence with a manifest, as one set.
+///
+/// The files are `parent/name/frame_0000.svg`, ... and the manifest `frames.json`. Build the frames in
+/// Python, for example one `objective_progress_svg(..., frame=k)` per frame `k`. Every frame must have the
+/// size of the first frame. The function writes the whole set or nothing.
 ///
 /// Inputs: an existing folder `parent`, one portable folder `name`, at least one frame, and the
 /// playback options: `frames_per_second` (finite, positive), `initial_frame` (a written frame;
@@ -70,9 +69,10 @@ fn py_write_frame_sequence<'py>(
     Ok(output)
 }
 
-/// Write a list of SVG frames as one GIF file: `resvg` renders each frame and the `gif` crate
-/// encodes it. `workers` threads render and quantize the frames, and the frames are written in
-/// list order, so the file does not depend on the thread count.
+/// Write a list of SVG frames as one GIF file.
+///
+/// Every frame must have the size of the first frame. `workers` threads render and quantize the frames, and
+/// the frames are written in list order, so the file does not depend on the thread count.
 ///
 /// Inputs: the target `path` (its folder must exist), at least one frame, and the GIF options:
 /// `frames_per_second` (rate of the default delay), `frame_delay_milliseconds` (finite, positive,

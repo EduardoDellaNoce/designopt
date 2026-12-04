@@ -1,44 +1,71 @@
-//! Weighted regression diagnostics with explicit undefined-result signals.
-//!
-//! Observation weights are divided by their largest value before summation, so finite weights whose raw sum
-//! would overflow stay valid. Root mean squares scale each column by its largest magnitude first; the scale
-//! cancels mathematically and keeps intermediate squares from overflowing or underflowing. MSE is then RMSE
-//! squared, so it can be positive infinity or zero at the range limit while RMSE and the quality ratios stay
-//! valid. Zero-weight rows still affect the maximum error, but no other weighted metric.
+//! Weighted regression error metrics: [`regression_metrics`].
 
 use crate::protocol::normalized_observation_weights;
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, ArrayView1, ArrayView2};
 
-/// One value per response output. Undefined mathematical ratios and unavailable logarithmic metrics use NaN.
-/// MSE can be positive infinity. Quality ratios can be negative infinity. Unrepresentable residual quantities return a named error.
+/// Weighted regression metrics, one value per response output.
+///
+/// In the formulas, `y` is the observation, `p` the prediction, `r = y - p` the residual, and `mean` the weighted
+/// mean over the rows with a positive weight. NaN marks a metric that is undefined or unavailable for an output.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RegressionMetrics {
+    /// Mean absolute error `mean(|r|)`.
     pub mae: Array1<f64>,
+    /// Mean squared error, the square of `rmse`. It can be positive infinity or zero at the limits of the `f64`
+    /// range while `rmse` is finite and positive.
     pub mse: Array1<f64>,
+    /// Root mean squared error `sqrt(mean(r^2))`.
     pub rmse: Array1<f64>,
+    /// Mean absolute percentage error `100 mean(|r| / |y|)`, in percent. Each `|y|` is raised to at least the
+    /// floating-point spacing above the largest `|y|` of the output, so a zero `|y|` gives a large finite term.
     pub mape: Array1<f64>,
+    /// Symmetric mean absolute percentage error `100 mean(|r| / ((|y| + |p|) / 2))`, in percent. Each denominator
+    /// is raised to at least the spacing above the largest `|y|` or `|p|` of the output.
     pub smape: Array1<f64>,
+    /// Weighted median of `|r|`.
     pub median_absolute_error: Array1<f64>,
+    /// Mean bias `mean(r)`. A positive value means that the predictions are too low.
     pub mean_bias_error: Array1<f64>,
+    /// Mean absolute deviation of the residuals from their mean, `mean(|r - mean(r)|)`.
     pub mean_absolute_deviation: Array1<f64>,
+    /// Largest `|r|` over all rows, including the rows with zero weight.
     pub maximum_error: Array1<f64>,
+    /// Mean squared logarithmic error `mean((ln(1 + y) - ln(1 + p))^2)`; NaN for an output in
+    /// `invalid_log_outputs`.
     pub msle: Array1<f64>,
+    /// Square root of `msle`; NaN for an output in `invalid_log_outputs`.
     pub rmsle: Array1<f64>,
+    /// Coefficient of determination `1 - mean(r^2) / mean((y - mean(y))^2)`. It can be negative infinity.
+    /// NaN for a constant observed output.
     pub r_squared: Array1<f64>,
+    /// `1 - (1 - R^2) (n - 1) / (n - k - 1)` for `n` rows with positive weight and `k` predictors. NaN without a
+    /// predictor count, for `n - 1 <= k`, or for a constant observed output.
     pub adjusted_r_squared: Array1<f64>,
+    /// Explained variance `1 - var(r) / var(y)`. NaN for a constant observed output.
     pub explained_variance: Array1<f64>,
+    /// Standard deviation of the residuals `sqrt(mean((r - mean(r))^2))`.
     pub standard_deviation_residuals: Array1<f64>,
-    /// Outputs with negative positive-weight observations or predictions. Their logarithmic metrics are unavailable.
+    /// Outputs with a negative observation or prediction in a row with positive weight. Their logarithmic metrics
+    /// are NaN.
     pub invalid_log_outputs: Vec<usize>,
 }
 
-/// Compare equal finite nonempty response matrices. Return one weighted metric per output.
-/// Weights are finite and nonnegative with positive mass; their raw sum may overflow.
-/// Zero-weight rows affect maximum error only. Positive bias means predictions are too low.
-/// Scaled root mean squares preserve small and large finite residual magnitudes before squaring.
-/// MSE is RMSE squared, so it can overflow or underflow without invalidating RMSE or quality ratios.
-/// Undefined constant-target ratios use NaN. Unrepresentable residuals, centered values, or SMAPE denominators return errors.
+/// Compare observed and predicted responses and return [`RegressionMetrics`].
+///
+/// `truth` and `predicted` have the same nonempty shape, one row per observation and one column per output, with
+/// finite values. `weights` holds one finite, nonnegative weight per row with a positive sum; `None` gives equal
+/// weights. The weights are divided by their largest value before the sums, so a raw sum may overflow. A row with
+/// zero weight affects only the maximum error. `n_predictors` is the predictor count `k` of the adjusted `R^2`.
+///
+/// Root mean squares scale each column by its largest magnitude before they square it. The scale cancels, and the
+/// squares do not overflow or underflow, so small and large finite residuals stay exact to rounding.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for mismatched, empty, or nonfinite matrices, or invalid weights.
+/// [`DesignOptError::Numerical`], naming the quantity, when a residual, a centered value, the maximum error, or an
+/// SMAPE denominator is not a finite `f64`.
 pub fn regression_metrics(
     truth: ArrayView2<'_, f64>,
     predicted: ArrayView2<'_, f64>,

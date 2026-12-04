@@ -1,15 +1,4 @@
-//! Compact point Gaussian process with a chosen kernel family and mean basis.
-//!
-//! Behavior: the model standardizes the designs and the responses, factors one covariance by
-//! Cholesky decomposition, profiles the mean-basis coefficients by generalized least squares, and
-//! predicts means and standard deviations in response units. `GaussianProcess::fit` chooses the
-//! covariance settings by maximum marginal likelihood.
-//!
-//! Theory: a Gaussian process (GP) is a probabilistic function model given by a mean and a
-//! covariance. Standardized inputs make one shared (isotropic) length scale independent of the
-//! design units; standardized responses make the signal and noise variances multiples of the
-//! response variance. This module is a port of the point Gaussian process of DesignOptPy, so the
-//! formulas, the starts, the floors, and the acceptance rule of the fit are the same.
+//! Gaussian-process surrogate model of the Bayesian solver (theory on [`GaussianProcess`]).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -51,7 +40,7 @@ pub enum GaussianKernel {
 
 impl GaussianKernel {
     /// Return the exact interface name: `squared_exponential`, `exponential`, `matern32`,
-    /// `matern52`, or `rational_quadratic`. DesignOptPy uses the same names.
+    /// `matern52`, or `rational_quadratic`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::SquaredExponential => "squared_exponential",
@@ -71,7 +60,8 @@ impl GaussianKernel {
         Self::RationalQuadratic,
     ];
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name. No aliases exist.
+    /// Parse a name under the rule of [`designopt_core::choice_names`]; return `None` for an
+    /// unknown name. No aliases exist.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -110,7 +100,8 @@ impl GaussianBasis {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 4] = [Self::Zero, Self::Constant, Self::Linear, Self::Quadratic];
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name. No aliases exist.
+    /// Parse a name under the rule of [`designopt_core::choice_names`]; return `None` for an
+    /// unknown name. No aliases exist.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -125,7 +116,7 @@ designopt_core::assert_choice_names!(GaussianBasis);
 /// noise-free process. The named kind keeps acquisitions and plots from mixing the two variances.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum UncertaintyKind {
-    /// Latent variance plus observation noise. This is the default of `predict` callers.
+    /// Latent variance plus observation noise. This is the default.
     #[default]
     Response,
     /// Variance of the noise-free process. The built-in acquisitions use it.
@@ -144,7 +135,8 @@ impl UncertaintyKind {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 2] = [Self::Response, Self::Latent];
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name.
+    /// Parse a name under the rule of [`designopt_core::choice_names`]; return `None` for an
+    /// unknown name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -153,10 +145,11 @@ impl UncertaintyKind {
 }
 designopt_core::assert_choice_names!(UncertaintyKind);
 
-/// Hold aligned predictive means, standard deviations, and the uncertainty kind.
+/// Predictive means and standard deviations, one entry per query row, and their uncertainty kind.
 ///
-/// The fields are private, so every prediction passed the check of `new`: finite means, finite
-/// nonnegative deviations, and equal lengths. One entry belongs to each query row.
+/// The fields are private, so every prediction passed the check of
+/// [`GaussianProcessPrediction::new`]: finite means, finite nonnegative deviations, and equal
+/// lengths.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GaussianProcessPrediction {
     mean: Array1<f64>,
@@ -165,12 +158,13 @@ pub struct GaussianProcessPrediction {
 }
 
 impl GaussianProcessPrediction {
-    /// Check and own one prediction.
+    /// Check and own one prediction: the means and standard deviations, one per query row, and
+    /// the uncertainty kind of the deviations.
     ///
-    /// Inputs: the predictive means and standard deviations, one per query row, and the
-    /// uncertainty kind of the deviations. Output: the prediction.
-    /// Errors: `InvalidInput("mean and standard_deviation must be aligned finite vectors")` for
-    /// unequal lengths, a nonfinite value, or a negative deviation.
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] for unequal lengths, a nonfinite value, or a
+    /// negative deviation.
     pub fn new(
         mean: Array1<f64>,
         standard_deviation: Array1<f64>,
@@ -209,62 +203,59 @@ impl GaussianProcessPrediction {
     }
 }
 
-/// Predict an objective or a constraint residual at design rows.
+/// Model that predicts an objective or a constraint residual at design rows.
 ///
-/// The Bayesian solver, the built-in acquisitions, and the surrogate constraints call only
-/// `predict`. Any type with this method can serve as a model, for example a wrapper of a
-/// per-coordinate Gaussian process of another crate. The solver stores models as
-/// `Rc<dyn SurrogateModel>`. The provided method `gaussian_process` gives the fitted
-/// hyperparameters of a native Gaussian process to `fit_bayesian_model`, which needs them for a
-/// warm start.
+/// The Bayesian solver uses only [`SurrogateModel::predict`], so any type with this method can
+/// serve as a model, for example a wrapper of a Gaussian process of another crate. The solver
+/// stores models as `Rc<dyn SurrogateModel>`. [`SurrogateModel::gaussian_process`] gives
+/// [`fit_bayesian_model`](super::fit_bayesian_model) the fitted hyperparameters for a warm start.
 pub trait SurrogateModel {
     /// Return one mean and one standard deviation per row of `points` (one design per row).
     ///
     /// `uncertainty_kind` selects response uncertainty (with observation noise) or latent
-    /// uncertainty (without it). The solver returns `Evaluation` when a prediction does not hold
-    /// one value per query row.
+    /// uncertainty (without it). The solver returns [`DesignOptError::Evaluation`] when a
+    /// prediction does not hold one value per query row.
     fn predict(
         &self,
         points: ArrayView2<'_, f64>,
         uncertainty_kind: UncertaintyKind,
     ) -> Result<GaussianProcessPrediction>;
 
-    /// Return the native `GaussianProcess` behind this model, or `None` (the default).
+    /// Return the native [`GaussianProcess`] behind this model, or `None` (the provided default).
     ///
-    /// `GaussianProcess` returns itself. A wrapper whose predictions come from one
-    /// `GaussianProcess` can return it too. Another model returns `None`, because it has no fitted
-    /// Gaussian-process hyperparameters. `fit_bayesian_model` reads this method to start a warm
-    /// fit at the fitted values of a previous model.
+    /// [`GaussianProcess`] returns itself. A wrapper whose predictions come from one
+    /// [`GaussianProcess`] can return it too, so that a warm start can read its fitted values.
     fn gaussian_process(&self) -> Option<&GaussianProcess> {
         None
     }
 }
 
-/// Hold the fixed covariance settings and the family of `GaussianProcess::new`.
+/// Fixed covariance settings and model family of [`GaussianProcess::new`].
 ///
-/// The defaults are length scale 1, signal variance 1, noise 1e-8, the squared-exponential kernel,
-/// and the constant basis. They apply only to direct construction; `GaussianProcess::fit` and the
-/// Bayesian solver start from data-based values instead.
+/// The defaults apply only to direct construction. [`GaussianProcess::fit`] and the Bayesian
+/// solver start from data-based values instead.
 #[derive(Clone, Debug)]
 pub struct GaussianProcessSettings {
-    /// Finite positive shared length scale in standardized design units.
+    /// Finite positive shared length scale in standardized design units. Default: `1.0`.
     pub length_scale: f64,
-    /// Finite positive prior signal variance in standardized response units.
+    /// Finite positive prior signal variance in standardized response units. Default: `1.0`.
     pub signal_variance: f64,
     /// Finite nonnegative observation-noise variance in standardized response units. It is added
     /// to the training covariance diagonal and to the response predictive variance.
+    /// Default: `1e-8`.
     pub noise: f64,
-    /// Kernel family.
+    /// Kernel family. Default: [`GaussianKernel::SquaredExponential`].
     pub kernel: GaussianKernel,
-    /// Mean basis family.
+    /// Mean basis family. Default: [`GaussianBasis::Constant`].
     pub basis: GaussianBasis,
     /// Finite positive shape of the rational-quadratic kernel. `None` resolves to 1 for
-    /// `RationalQuadratic`. It must be `None` for another kernel.
+    /// [`GaussianKernel::RationalQuadratic`]. It must be `None` for another kernel.
+    /// Default: `None`.
     pub rational_quadratic_alpha: Option<f64>,
 }
 
 impl Default for GaussianProcessSettings {
-    /// Use length scale 1, signal variance 1, noise 1e-8, and the default family.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             length_scale: 1.0,
@@ -277,40 +268,45 @@ impl Default for GaussianProcessSettings {
     }
 }
 
-/// Hold the starts, the family, and the search controls of `GaussianProcess::fit`.
+/// Starts, model family, and search controls of [`GaussianProcess::fit`].
 ///
-/// A start left at `None` uses the data-based value of the training data. The defaults fit the
-/// default family with 100 search iterations and the data-based noise lower bound.
+/// A start left at `None` uses a data-based value of the training data. In the formulas below,
+/// `std(y)` is the sample standard deviation of the responses.
 #[derive(Clone, Debug)]
 pub struct GaussianProcessFitOptions {
     /// Finite positive starting (or fixed) length scale in standardized design units, or `None`
     /// for `max(1e-3, mean column standard deviation of the standardized designs)`.
+    /// Default: `None`.
     pub length_scale: Option<f64>,
     /// Finite positive starting (or fixed) signal variance in standardized response units, or
-    /// `None` for the signal standard deviation `max(1e-3, std(y) / sqrt(2))`.
+    /// `None` for the signal standard deviation `max(1e-3, std(y) / sqrt(2))`. Default: `None`.
     pub signal_variance: Option<f64>,
     /// Finite nonnegative starting (or fixed) noise variance in standardized response units, or
     /// `None` for the noise standard deviation `max(1e-3, std(y) / sqrt(2))`, raised to the noise
     /// lower bound plus `1e-3` for a fitted noise and to the lower bound for a fixed noise.
+    /// Default: `None`.
     pub noise: Option<f64>,
     /// Kernel family. The fit does not search families.
+    /// Default: [`GaussianKernel::SquaredExponential`].
     pub kernel: GaussianKernel,
-    /// Mean basis family.
+    /// Mean basis family. Default: [`GaussianBasis::Constant`].
     pub basis: GaussianBasis,
     /// Finite positive starting (or fixed) rational-quadratic shape, or `None` to start at 1.
-    /// Only valid with `GaussianKernel::RationalQuadratic`.
+    /// Only valid with [`GaussianKernel::RationalQuadratic`]. Default: `None`.
     pub rational_quadratic_alpha: Option<f64>,
     /// Fit the settings by maximum marginal likelihood. False returns the model with the starts.
+    /// Default: `true`.
     pub optimize_hyperparameters: bool,
     /// Finite nonnegative lower bound of the fitted noise standard deviation in response units,
-    /// or `None` for `max(1e-3, 0.01 * std(y))`.
+    /// or `None` for `max(1e-3, 0.01 * std(y))`. Default: `None`.
     pub noise_standard_deviation_lower_bound: Option<f64>,
     /// Positive iteration limit of the likelihood search. Checked only when the fit optimizes.
+    /// Default: `100`.
     pub max_iterations: usize,
 }
 
 impl Default for GaussianProcessFitOptions {
-    /// Fit the default family from data-based starts with at most 100 search iterations.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             length_scale: None,
@@ -326,7 +322,11 @@ impl Default for GaussianProcessFitOptions {
     }
 }
 
-/// Fit a read-only Gaussian process with a chosen kernel family and mean basis.
+/// Gaussian process (GP) with a chosen kernel family and mean basis, read-only after
+/// construction.
+///
+/// A Gaussian process is a probabilistic function model given by a mean and a covariance. At a
+/// design it predicts a mean and a standard deviation, so it states its own uncertainty.
 ///
 /// # Behavior
 ///
@@ -347,6 +347,8 @@ impl Default for GaussianProcessFitOptions {
 ///
 /// # Theory
 ///
+/// Standardized inputs make one shared (isotropic) length scale independent of the design units.
+/// Standardized responses make the signal and noise variances multiples of the response variance.
 /// Cholesky factorization writes the positive definite covariance as a triangular matrix times
 /// its transpose, so solves need no explicit inverse. A basis with an intercept absorbs any
 /// constant shift of the responses, so centering changes only rounding. The zero basis has no
@@ -389,12 +391,16 @@ pub struct GaussianProcess {
 impl GaussianProcess {
     /// Construct a Gaussian process with fixed covariance settings.
     ///
-    /// Inputs: `points`, finite design rows of shape `(n, d)` with `n, d >= 1`; `values`, one
-    /// finite response per row; `settings`, the covariance settings and the family.
-    /// Output: the model, with the covariance factored and the basis coefficients profiled.
-    /// Errors: `InvalidInput` for incompatible or nonfinite data, an invalid setting, or an
-    /// invalid rational-quadratic shape; `Numerical` when the standardization leaves the float64
-    /// range, the covariance is not positive definite, or the fitted weights are not finite.
+    /// `points` holds finite design rows of shape `(n, d)` with `n, d >= 1`, and `values` one
+    /// finite response per row. The returned model has the covariance factored and the basis
+    /// coefficients profiled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] for incompatible or nonfinite data, an invalid
+    /// setting, or an invalid rational-quadratic shape. Returns [`DesignOptError::Numerical`] when
+    /// the standardization leaves the `f64` range, the covariance is not positive definite, or the
+    /// fitted weights are not finite.
     pub fn new(
         points: ArrayView2<'_, f64>,
         values: ArrayView1<'_, f64>,
@@ -450,13 +456,12 @@ impl GaussianProcess {
         })
     }
 
-    /// Construct a Gaussian process and optionally fit its covariance settings.
+    /// Construct a Gaussian process and optionally fit its covariance settings by maximum
+    /// marginal likelihood.
     ///
-    /// # Inputs and outputs
-    ///
-    /// `points` holds finite design rows `(n, d)`, `values` one finite response per row, and
-    /// `options` the starts, the family, and the search controls. The output is the fitted model,
-    /// or the model with the starting settings when `optimize_hyperparameters` is false.
+    /// `points` holds finite design rows `(n, d)` and `values` one finite response per row. The
+    /// result is the fitted model, or the model with the starting settings when
+    /// [`GaussianProcessFitOptions::optimize_hyperparameters`] is false.
     ///
     /// # Algorithm
     ///
@@ -478,15 +483,14 @@ impl GaussianProcess {
     ///    the search status. A nonfinite search result or a fitted setting whose model cannot be
     ///    built keeps the starting model.
     ///
-    /// # Errors and limits
+    /// The likelihood can have several local maxima. The search finds the one near its start.
     ///
-    /// `InvalidInput` for invalid data, a start that is not finite and positive (noise: finite and
-    /// nonnegative), an invalid shape or noise bound, or a zero `max_iterations` when the fit
-    /// optimizes. `Numerical` when the standardization leaves the float64 range or the starting
-    /// covariance is not positive definite.
-    /// Tradeoff: the native search is not SciPy L-BFGS-B, so fitted settings agree with
-    /// DesignOptPy within the optimizer tolerance, not exactly. The acceptance rule is shared. The
-    /// likelihood can have several local maxima; the search finds the one near its start.
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] for invalid data, a start that is not finite and
+    /// positive (noise: finite and nonnegative), an invalid shape or noise bound, or a zero
+    /// `max_iterations` when the fit optimizes. Returns [`DesignOptError::Numerical`] when the
+    /// standardization leaves the `f64` range or the starting covariance is not positive definite.
     pub fn fit(
         points: ArrayView2<'_, f64>,
         values: ArrayView1<'_, f64>,
@@ -643,16 +647,18 @@ impl GaussianProcess {
         )
     }
 
-    /// Return posterior means and standard deviations at finite query rows.
+    /// Return posterior means and standard deviations, in response units, at `m` query rows.
     ///
-    /// Inputs: `points`, query rows `(m, d)` with the training width (zero rows are valid), and
-    /// the uncertainty kind. Output: `m` means and deviations in response units. The standardized
+    /// `points` has shape `(m, d)` with the training width; zero rows are valid. The standardized
     /// mean is the basis trend plus the kernel term, `h(u)' beta + k' alpha`. The latent variance
-    /// is `signal_variance - ||L^-1 k||^2`, clipped at zero; `Response` adds the noise variance.
-    /// The whitened form equals `signal_variance - k' K^-1 k` and needs one forward triangular
-    /// solve per query instead of two.
-    /// Errors: `InvalidInput` for a wrong width or a nonfinite query; `Numerical` when a mean
-    /// leaves the float64 range.
+    /// is `signal_variance - ||L^-1 k||^2`, clipped at zero; [`UncertaintyKind::Response`] adds
+    /// the noise variance. The whitened form equals `signal_variance - k' K^-1 k` and needs one
+    /// forward triangular solve per query instead of two.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] for a wrong width or a nonfinite query, and
+    /// [`DesignOptError::Numerical`] when a mean leaves the `f64` range.
     pub fn predict(
         &self,
         points: ArrayView2<'_, f64>,
@@ -773,7 +779,7 @@ impl GaussianProcess {
 }
 
 impl SurrogateModel for GaussianProcess {
-    /// Delegate to `GaussianProcess::predict`.
+    /// Delegate to [`GaussianProcess::predict`].
     fn predict(
         &self,
         points: ArrayView2<'_, f64>,

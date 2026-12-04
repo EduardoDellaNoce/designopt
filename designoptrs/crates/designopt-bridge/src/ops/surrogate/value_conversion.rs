@@ -224,7 +224,7 @@ impl<T: ToValue> ToValue for Option<T> {
     }
 }
 impl<T: ToValue> ToValue for Vec<T> {
-    /// Keep ordinary native vectors as lists when the Python contract returns a list.
+    /// Copy a native vector as a list, for result fields whose contract is a list.
     fn to_value(&self) -> Value {
         Value::List(self.iter().map(ToValue::to_value).collect())
     }

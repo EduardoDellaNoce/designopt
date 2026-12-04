@@ -1,32 +1,37 @@
-//! Bounded comma-separated value (CSV) tables and optional numerical cells.
+//! Bounded comma-separated values (CSV) tables of text or of optional numbers.
 //!
-//! The CSV parser handles quoted separators, quoted newlines, and escaped quotes.
-//! Numerical tables retain missing cells as `None`. Explicit NaN and infinity remain numerical values.
+//! The parser follows the common CSV quoting rules: a quoted field can hold separators, line breaks, and
+//! doubled quotes. There is no header inference; a header row is an ordinary record.
+//!
+//! A numerical table keeps a blank cell as `None`, distinct from NaN and from zero. NaN and the infinities are
+//! explicit tokens (see [`parse_optional_number`]). Finite values round-trip through decimal text, but NaN
+//! payload bits do not; use a [run archive](crate::archive) for bit-exact storage.
 
 use crate::bounded_zip::read_bounded;
 use crate::{Result, invalid, io_error};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 
-/// Bounds and delimiter shared by delimited text readers and writers.
+/// Separator and resource bounds shared by the readers and writers of this module.
 #[derive(Clone, Debug)]
 pub struct CsvOptions {
-    /// One ASCII separator. Quotes, line breaks, and NUL are not allowed.
+    /// One ASCII separator byte. `"`, carriage return, line feed, and NUL are not allowed. Default: `b','`.
     pub delimiter: u8,
-    /// Maximum encoded input or output length.
+    /// Maximum encoded input or output length in bytes. Default: 16 MiB.
     pub max_bytes: usize,
-    /// Maximum record count. Header rows count as ordinary records.
+    /// Maximum record count. A header row counts as an ordinary record. Default: 100000.
     pub max_rows: usize,
-    /// Maximum number of fields per record.
+    /// Maximum number of fields per record. Default: 4096.
     pub max_columns: usize,
-    /// Maximum decoded UTF-8 byte length of one field.
+    /// Maximum decoded UTF-8 byte length of one field. Default: 128 KiB.
     pub max_field_bytes: usize,
-    /// Require all records to have the same width.
+    /// Require all records of [`read_csv`] and [`write_csv`] to have the same width. The numerical functions
+    /// always require it. Default: `true`.
     pub rectangular: bool,
 }
 
 impl Default for CsvOptions {
-    /// Return comma separation, 16 MiB, 100000 records, 4096 fields, and 128 KiB per field.
+    /// Return the default of each field.
     fn default() -> Self {
         Self {
             delimiter: b',',
@@ -40,7 +45,11 @@ impl Default for CsvOptions {
 }
 
 impl CsvOptions {
-    /// Reject invalid separators, zero limits, and an unrepresentable byte sentinel.
+    /// Check that the options are usable.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a separator that is not allowed, a limit of 0, or `max_bytes` equal to `usize::MAX`.
     pub fn validate(&self) -> Result<()> {
         if !self.delimiter.is_ascii()
             || matches!(self.delimiter, 0 | b'"' | b'\r' | b'\n')
@@ -58,10 +67,16 @@ impl CsvOptions {
     }
 }
 
-/// Read bounded delimited text into literal UTF-8 records, without header inference.
+/// Read delimited text into records of literal UTF-8 fields.
+///
 /// The reader skips blank lines, so a one-column table cannot hold an empty cell as an empty line.
-/// Write such a table with `write_numeric_csv`, which quotes a lone empty field.
-/// Return an error for invalid UTF-8, inconsistent widths, or configured resource-limit violations.
+/// The writers of this module quote a lone empty field (`""`), so their output keeps such a row.
+///
+/// # Errors
+///
+/// Invalid `options` (see [`CsvOptions::validate`]); `Io` when `reader` fails; and `InvalidInput` for input
+/// longer than `max_bytes`, invalid CSV syntax or UTF-8, unequal widths when `rectangular` is set, or a record
+/// beyond the row, column, or field limits. The first error in record order wins.
 pub fn read_csv(reader: impl Read, options: &CsvOptions) -> Result<Vec<Vec<String>>> {
     let mut rows = Vec::new();
     visit_records(reader, options, |record| {
@@ -107,9 +122,16 @@ fn visit_records(
     Ok(())
 }
 
-/// Write literal UTF-8 records with standard CSV quoting and a final newline.
-/// Validate and buffer output first, so invalid records do not partially overwrite the destination.
-/// Reject zero-column records because their row count has no unambiguous CSV representation.
+/// Write records of literal UTF-8 fields with standard CSV quoting and a final line feed.
+///
+/// The writer encodes and checks the whole table in memory first, so an invalid table writes no byte to
+/// `writer`.
+///
+/// # Errors
+///
+/// Invalid `options`; `InvalidInput` for more than `max_rows` records, a record with zero fields (CSV cannot
+/// keep the row count of such a record), unequal widths when `rectangular` is set, a field or record beyond the
+/// limits, or output longer than `max_bytes`; and `Io` when `writer` fails.
 pub fn write_csv(mut writer: impl Write, rows: &[Vec<String>], options: &CsvOptions) -> Result<()> {
     options.validate()?;
     if rows.len() > options.max_rows {
@@ -159,9 +181,15 @@ pub fn write_csv(mut writer: impl Write, rows: &[Vec<String>], options: &CsvOpti
         .map_err(|e| io_error("write CSV data", e))
 }
 
-/// Parse an optional real number. Blank text means missing. NaN and signed infinity are explicit values.
-/// Ordinary numbers use Rust's locale-independent decimal parser. Other text returns an input error.
-/// Reject decimal overflow. Infinity requires one of the explicitly supported infinity tokens.
+/// Parse one numerical CSV field. Surrounding white space is ignored, and blank text is `None`.
+///
+/// The text is a decimal number in the locale-independent syntax of Rust `f64` parsing, or one of the tokens
+/// `NaN`, `nan`, `inf`, `+inf`, `Inf`, `+Inf`, `Infinity`, `+Infinity`, `-inf`, `-Inf`, and `-Infinity`.
+///
+/// # Errors
+///
+/// `InvalidInput` for other text, for another spelling of NaN or infinity, and for a decimal number that
+/// overflows `f64`.
 pub fn parse_optional_number(text: &str) -> Result<Option<f64>> {
     let text = text.trim();
     if text.is_empty() {
@@ -186,12 +214,23 @@ pub fn parse_optional_number(text: &str) -> Result<Option<f64>> {
     Ok(Some(number))
 }
 
-/// Read a rectangular numerical table. `None` retains an empty cell without changing it to zero or NaN.
-/// All nonempty fields must parse as double-precision numbers, including explicit nonfinite tokens.
+/// Read a rectangular numerical table. A blank field is `None`; every other field follows
+/// [`parse_optional_number`].
 ///
-/// Errors keep this priority: CSV syntax and limits in record order, then a ragged table,
-/// then the first invalid number in row-major order. Fields are parsed from the reused record,
-/// so no text copy is made per cell. Parsing stops at the first invalid number.
+/// # Errors
+///
+/// In this priority: the errors of [`read_csv`] in record order, then `InvalidInput` for unequal record widths
+/// (also when `rectangular` is `false`), then the error of the first invalid field in row-major order.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_io::csv::{CsvOptions, read_numeric_csv};
+///
+/// let table = read_numeric_csv("1.5,,-inf\n".as_bytes(), &CsvOptions::default())?;
+/// assert_eq!(table, vec![vec![Some(1.5), None, Some(f64::NEG_INFINITY)]]);
+/// # Ok::<(), designopt_io::DesignOptError>(())
+/// ```
 pub fn read_numeric_csv(reader: impl Read, options: &CsvOptions) -> Result<Vec<Vec<Option<f64>>>> {
     let mut rows: Vec<Vec<Option<f64>>> = Vec::new();
     let mut width = None;
@@ -223,11 +262,18 @@ pub fn read_numeric_csv(reader: impl Read, options: &CsvOptions) -> Result<Vec<V
     }
 }
 
-/// Write a rectangular optional numerical table. Missing cells are blank; nonfinite values use explicit tokens.
-/// Finite values use round-trip decimal precision. This representation does not retain NaN payload bits.
-/// An empty table is valid. Zero-column records are rejected because CSV cannot preserve their row count.
-/// Each row is formatted into one reused text buffer, so no string is allocated per cell.
-/// The field-length check of a row precedes its encoding, and the byte-limit check follows it.
+/// Write a rectangular numerical table. `None` is a blank field, NaN is `NaN`, and the infinities are `+inf`
+/// and `-inf`.
+///
+/// A finite value uses the Rust `Display` text, which reads back as the same `f64`. NaN payload bits are not
+/// kept. An empty table is valid. The table is encoded and checked in memory first, so an invalid table writes
+/// no byte to `writer`.
+///
+/// # Errors
+///
+/// Invalid `options`; `InvalidInput` for unequal row widths, zero columns (CSV cannot keep their row count),
+/// more rows or columns than the limits allow, a field longer than `max_field_bytes`, or output longer than
+/// `max_bytes`; and `Io` when `writer` fails.
 pub fn write_numeric_csv(
     mut writer: impl Write,
     rows: &[Vec<Option<f64>>],

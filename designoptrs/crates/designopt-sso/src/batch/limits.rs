@@ -1,4 +1,4 @@
-//! Apply common limits after validating and resolving every case in a batch.
+//! Common case limits: shrink the executed settings of every batch case before model work.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -6,22 +6,32 @@
 use super::*;
 use crate::components::ComponentCountSchedule;
 
-/// Common limits on executed settings. None leaves that setting uncapped.
+/// Common limits on the executed settings of every batch case, for example for a quick trial run.
+///
+/// The limits apply after each case resolves its phase schedules and phase iteration counts, so a limit
+/// never changes how a case allocates its work between phases. [`BatchCaseLimitDiagnostics`] reports the
+/// cases that a limit changed. A limit reduces work, so the limited cases can reach other regions and statuses
+/// than the declared ones.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BatchCaseLimits {
-    /// Positive maximum phase-schedule entry after one common batch scaling factor.
+    /// Largest phase-schedule entry after one common scaling factor, at least 1.
     /// The factor is `min(1, sample_count / largest resolved phase entry of all cases)`, and each entry
     /// becomes `max(1, floor(entry * factor))`. One factor keeps the relative sample counts before rounding:
-    /// a limit of 20 scales entries 80 and 20 to 20 and 5.
+    /// a limit of 20 scales entries 80 and 20 to 20 and 5. Default: `None`, no limit.
     pub sample_count: Option<usize>,
-    /// Nonnegative cap applied independently to both resolved phase iteration counts.
+    /// Cap on each resolved phase iteration count, applied to both phases independently. Zero is allowed.
+    /// Default: `None`, no cap.
     pub maximum_iterations: Option<usize>,
-    /// Nonnegative cap on each case's total model row budget.
+    /// Cap on the total model row budget of each case. Zero is allowed. Default: `None`, no cap.
     pub maximum_function_evaluations: Option<usize>,
 }
 
 impl BatchCaseLimits {
-    /// Require a positive optional sample limit. Integer iteration/evaluation caps can be zero.
+    /// Check the limits.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `sample_count` is `Some(0)`.
     pub fn validate(&self) -> Result<()> {
         if self.sample_count == Some(0) {
             return Err(DesignOptError::InvalidInput(
@@ -32,19 +42,25 @@ impl BatchCaseLimits {
     }
 }
 
-/// Observable changes caused by common case limits, independent of optimization-result retention.
+/// Changes that [`BatchCaseLimits`] made to the resolved case settings.
+///
+/// Two equalized cases execute equal settings, so their comparison says nothing about their declared
+/// difference. Both lists are empty when no limits are given.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BatchCaseLimitDiagnostics {
-    /// IDs whose resolved settings changed.
+    /// Identifiers of the cases whose resolved settings changed, in case order.
     pub changed_cases: Vec<String>,
-    /// Distinct declared cases that execute equal resolved settings after limiting.
+    /// Pairs of cases with different resolved settings that execute equal settings after the limits.
+    /// Each pair is in case order, and the pairs are in lexicographic order of their case positions.
     pub equalized_cases: Vec<(String, String)>,
 }
 
-/// Executed options in case order, together with explicit changed/equalized-case evidence.
+/// Executed options in case order, together with the changes that the limits made.
 #[derive(Debug, Clone)]
 pub struct BatchCasePreparation<O> {
+    /// Executed options, one record per case, in case order.
     pub executed_options: Vec<O>,
+    /// Changed and equalized cases.
     pub diagnostics: BatchCaseLimitDiagnostics,
 }
 
@@ -53,11 +69,10 @@ fn scaled(count: usize, factor: f64) -> usize {
     ((count as f64 * factor).floor() as usize).max(1)
 }
 
-/// Compare resolved settings before and after limits without maintaining a separate option inventory.
+/// Compare resolved settings before and after the limits through their serialized snapshots.
 ///
-/// Inputs: the cases, their resolved options before the limits, and the executed options. Output: the
-/// changed cases in case order, and the equalized pairs `(i, j)` with `i < j` in lexicographic order.
-/// A pair is equalized when its declared snapshots differ and its executed snapshots are equal.
+/// The snapshots avoid a separate option inventory. A pair `(i, j)` with `i < j` is equalized when its
+/// declared snapshots differ and its executed snapshots are equal.
 ///
 /// The cases are first grouped by equal executed snapshot: each case is compared with one
 /// representative of each group. Snapshot equality is an equivalence relation (serialized options hold
@@ -112,7 +127,14 @@ fn changes<O: Serialize>(
 }
 
 /// Resolve and limit every box case before model work.
-/// One scale factor preserves relative sample sizes before flooring. Evaluation caps do not reallocate phase iterations.
+///
+/// `limits` `None` returns the declared options unchanged and empty diagnostics. Otherwise each case gets
+/// explicit phase schedules and phase iteration counts, and then the rules of [`BatchCaseLimits`] apply.
+///
+/// # Errors
+///
+/// The errors of [`validate_batch_cases`] with [`BoxSsoOptions::validate`], of [`BatchCaseLimits::validate`],
+/// and of [`BoxSsoOptions::validate`] on each executed record.
 pub fn prepare_box_case_limits(
     cases: &[BatchCase<BoxSsoOptions>],
     limits: Option<&BatchCaseLimits>,
@@ -190,10 +212,7 @@ pub fn prepare_box_case_limits(
     })
 }
 
-/// Resolve one component phase schedule without modifying the shared options implementation.
-///
-/// Output: the phase schedule, else the sample schedule, else `Fixed(number_samples)`. The sibling
-/// module `comparison` reads it for the executed `exploration_samples` and `consolidation_samples`.
+/// Return the phase schedule, else the sample schedule, else `Fixed(number_samples)`.
 pub(super) fn resolved_schedule(
     options: &ComponentSsoOptions,
     phase: OptimizationPhase,
@@ -231,7 +250,15 @@ fn scale_schedule(schedule: &mut ComponentCountSchedule, factor: f64) {
 }
 
 /// Resolve and limit every component case before model work.
-/// Phase schedules become explicit before caps change, so evaluation and iteration limits remain independent.
+///
+/// `limits` `None` returns the declared options unchanged and empty diagnostics. Otherwise each case gets
+/// explicit phase schedules and phase iteration counts, and then the rules of [`BatchCaseLimits`] apply.
+/// The scaling keeps the scalar or vector form of each schedule.
+///
+/// # Errors
+///
+/// The errors of [`validate_batch_cases`] with [`ComponentSsoOptions::validate`], of
+/// [`BatchCaseLimits::validate`], and of [`ComponentSsoOptions::validate`] on each executed record.
 pub fn prepare_component_case_limits(
     cases: &[BatchCase<ComponentSsoOptions>],
     limits: Option<&BatchCaseLimits>,

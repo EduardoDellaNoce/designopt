@@ -1,4 +1,4 @@
-//! Regional random-pool sampling with source-compatible response cutoffs and maximin selection.
+//! Random-pool boundary and exploration samplers: [`sample_limit_random`] and [`sample_exploration_random`].
 
 use crate::learning::retain_novel;
 use crate::sampling::{
@@ -13,9 +13,14 @@ use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::RngCore;
 use std::time::Instant;
 
-/// Mutable bounded-design sampler. Capture typed collaborator settings in the callback instead of untyped keyword maps.
+/// Custom sampler of designs in a box, for example a space-filling design. Closures with the signature of
+/// [`BoxSamplingFunction::sample`] implement it.
 pub trait BoxSamplingFunction {
-    /// Return exactly `count` finite rows inside the supplied inclusive box, with one column per coordinate.
+    /// Return exactly `count` finite rows inside the closed box `bounds`, with one column per coordinate.
+    ///
+    /// # Errors
+    ///
+    /// The error that stops the caller.
     fn sample(
         &mut self,
         bounds: &DesignBox,
@@ -38,7 +43,11 @@ where
     }
 }
 
-/// Draw uniform bounded rows with the core sampler and caller-owned random stream. Fixed coordinates remain fixed.
+/// Draw `count` designs uniformly in the closed box `bounds`. A coordinate with equal bounds keeps its value.
+///
+/// # Errors
+///
+/// The errors of the core box sampler.
 pub fn uniform_design_box_sampler(
     bounds: &DesignBox,
     count: usize,
@@ -47,13 +56,20 @@ pub fn uniform_design_box_sampler(
     sample_box(bounds, count, &mut rng)
 }
 
-/// Regional pool controls. Growth is a fraction of proposal-box side lengths, applied after projecting observed bounds.
+/// Options of the random-pool samplers.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RegionalPoolOptions {
+    /// Growth of the sampling box on each side, as a fraction of the side lengths of the bounds, finite and
+    /// nonnegative. Default: `0.1`. The grown box stays inside the bounds.
     pub region_growth_rate: f64,
+    /// First boundary-margin cutoff of limit sampling, finite and positive. Default: `1e-6`.
+    /// The cutoff rule is that of [`LineSearchSamplingOptions::minimum_tolerance_cutoff`](crate::LineSearchSamplingOptions::minimum_tolerance_cutoff).
     pub minimum_tolerance_cutoff: f64,
+    /// Largest boundary-margin cutoff of limit sampling, finite and not below the minimum. Default: `1e-1`.
     pub maximum_tolerance_cutoff: f64,
+    /// Metric of the maximin distance, in design coordinates. Default: [`DistanceMetric::Euclidean`].
     pub distance_metric: DistanceMetric,
+    /// Keep the pool, the novel candidates, their predictions, and their margins. Default: `false`.
     pub retain_candidates: bool,
 }
 
@@ -69,59 +85,93 @@ impl Default for RegionalPoolOptions {
     }
 }
 
-/// Source regional request mode. Exploration uses strict one-sided exterior membership; limit sampling uses an inclusive interval.
+/// Kind of region sampling. The membership rules are those of [`SamplingTarget`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RegionalSamplingMode {
+    /// Sample near the boundary of the limit interval.
     Limit,
+    /// Sample inside the region.
     Exploration,
 }
 
-/// Actual random-pool work and optional predictions. Stored margins are response distances, not acquisition scores.
+/// Work and optional evidence of one random-pool sampler call.
+///
+/// The margins are response distances ([`SamplingTarget`]), not acquisition values.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RegionalSamplingDiagnostics {
+    /// Response column and limits.
     pub target: SamplingTarget,
+    /// Kind of sampling.
     pub mode: RegionalSamplingMode,
+    /// Options of the call.
     pub effective_options: RegionalPoolOptions,
+    /// Grown box that the pool was drawn in.
     pub sampling_region: DesignBox,
+    /// Pool size; `0` for a request of zero designs.
     pub proposed_candidates: usize,
+    /// Candidates after the novelty filter.
     pub novel_candidates: usize,
+    /// Candidates that the cutoff or the region admitted to the maximin choice.
     pub eligible_candidates: usize,
+    /// Selected designs, `0` or `1`.
     pub selected_rows: usize,
+    /// Predictor calls, `0` or `1`.
     pub predictor_calls: usize,
+    /// Predicted rows.
     pub predictor_rows: usize,
+    /// No training row was in the region, so the sampling box covers all training rows.
     pub used_all_training_region: bool,
+    /// Final boundary-margin cutoff of limit sampling; `None` for exploration or without a novel candidate.
     pub boundary_cutoff: Option<f64>,
+    /// No candidate met the largest cutoff, so limit sampling selected the closest candidate.
     pub used_closest_boundary_fallback: bool,
+    /// Full pool, with [`RegionalPoolOptions::retain_candidates`].
     pub proposals: Option<Array2<f64>>,
+    /// Novel candidates, with the same option.
     pub candidates: Option<Array2<f64>>,
+    /// Predicted target response of each novel candidate, with the same option.
     pub predicted_measures: Option<Array1<f64>>,
+    /// Boundary margin of each novel candidate, or its regional margin for exploration, with the same option.
     pub candidate_margins: Option<Array1<f64>>,
+    /// Predicted region membership of each novel candidate, with the same option; exploration only.
     pub candidate_membership: Option<Array1<bool>>,
+    /// Wall-clock time of the call, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Existing selection plus explicit selected regional membership and random-pool work. Empty pools have no selected labels.
+/// Selection and diagnostics of one random-pool sampler call.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RegionalSamplingResult {
+    /// Selected design, at most one row.
     pub selection: CandidateSelection,
+    /// Exploration with a selected design only: whether the prediction puts it in the region. `false` marks the
+    /// fallback. It describes the prediction, not the unevaluated response.
     pub is_in_requested_region: Option<Array1<bool>>,
+    /// Work and evidence of the call.
     pub diagnostics: RegionalSamplingDiagnostics,
 }
 
-/// Replaceable regional random-pool strategy. It proposes at most one design and retains the last successful diagnostics.
+/// [`CandidateStrategy`] of the random-pool samplers. Each call proposes at most one design.
 pub struct RegionalPoolStrategy<'a> {
+    /// Response column and limits.
     pub target: SamplingTarget,
+    /// Kind of sampling.
     pub mode: RegionalSamplingMode,
+    /// Positive pool size.
     pub candidate_count: usize,
+    /// Sampler options.
     pub options: RegionalPoolOptions,
+    /// Pool sampler. `None` draws uniformly.
     pub sampler: Option<&'a mut dyn BoxSamplingFunction>,
+    /// Diagnostics of the last successful call.
     pub last_diagnostics: Option<RegionalSamplingDiagnostics>,
+    /// [`RegionalSamplingResult::is_in_requested_region`] of the last successful call.
     pub last_membership: Option<Array1<bool>>,
 }
 
 impl RegionalPoolStrategy<'_> {
-    /// Construct a boundary or regional strategy with explicit target and positive pool count. Settings validate before sampling.
+    /// Create the strategy with default options. The first selection validates the settings.
     pub fn new(target: SamplingTarget, candidate_count: usize, mode: RegionalSamplingMode) -> Self {
         Self {
             target,
@@ -136,7 +186,7 @@ impl RegionalPoolStrategy<'_> {
 }
 
 impl CandidateStrategy for RegionalPoolStrategy<'_> {
-    /// Run the selected source regional algorithm and retain independent membership and prediction counts.
+    /// Run the sampler of `mode` and keep its diagnostics and membership label.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -170,8 +220,21 @@ impl CandidateStrategy for RegionalPoolStrategy<'_> {
     }
 }
 
-/// Sample a grown observed interval region, filter repeats, and select maximin among points near either response limit.
-/// Expand the normalized cutoff tenfold, then explicitly report a closest-boundary fallback when the maximum misses every point.
+/// Propose one novel design near the boundary of the predicted limit interval, from a random pool.
+///
+/// The sampling box is the bounding box of the training designs inside the interval of [`SamplingTarget`] (all
+/// training designs when none is inside), clipped to the bounds and grown by
+/// [`RegionalPoolOptions::region_growth_rate`]. The sampler draws `candidate_count` designs in it, removes repeated
+/// designs, predicts the target response once per candidate, keeps the candidates within the boundary-margin
+/// cutoff, and selects the one farthest from its nearest training design (the maximin choice). The model needs no
+/// uncertainty. `candidate_count` is positive; `None` uses [`default_candidate_count`](crate::default_candidate_count).
+/// A request for zero designs returns an empty selection without a draw.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for invalid options, limits, or training data, a zero count, or a pool that
+/// is not `candidate_count` finite rows inside the sampling box. [`DesignOptError::Numerical`] for a margin outside
+/// the `f64` range. Model and sampler errors propagate.
 pub fn sample_limit_random(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -195,8 +258,17 @@ pub fn sample_limit_random(
     )
 }
 
-/// Sample a grown observed response region, filter repeats, then maximize nearest-training distance among predicted regional members.
-/// If no eligible point belongs, choose the largest signed regional margin and report outside-region membership and fallback.
+/// Propose one novel design inside the predicted region, from a random pool.
+///
+/// The pool is drawn as in [`sample_limit_random`], from the training designs inside the region of
+/// [`SamplingTarget`]. Among the novel candidates inside the predicted region, the sampler selects the one
+/// farthest from its nearest training design. If no candidate is inside, it selects the candidate with the
+/// largest regional margin and marks the fallback in [`CandidateSelection::used_region_fallback`] and
+/// [`RegionalSamplingResult::is_in_requested_region`].
+///
+/// # Errors
+///
+/// As [`sample_limit_random`], and [`DesignOptError::InvalidInput`] for a target without a limit.
 pub fn sample_exploration_random(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -382,7 +454,7 @@ fn sample_regional_pool(
     })
 }
 
-/// Validate finite retained arrays and a selected output. Optimized exploration can explicitly permit an empty requested region.
+/// Validate finite training data and the target. Optimal exploration can permit a target without a limit.
 pub(crate) fn validate_regional_request(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,

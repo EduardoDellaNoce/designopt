@@ -1,7 +1,4 @@
-//! Native surrogate models, acquisition, validation, and sequential learning.
-//!
-//! Matrices contain samples in rows. Missing uncertainty stays None.
-//! Host callback failures use one latch per outer bridge call.
+//! Surrogate family handlers: models, acquisition, validation, and sequential learning. One sample per row.
 
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallScope, CallbackRef, Class, FailureLatch,
@@ -47,7 +44,7 @@ pub(crate) use callback_surrogate::{
     ModelCallGuard, NativeModelState, model_template, with_prediction_model,
 };
 
-/// Register implemented surrogate operations. Static duplicates are programming errors.
+/// Register the surrogate operations. Static duplicates are programming errors.
 pub(crate) fn register(registry: &mut Registry) {
     model::register(registry);
     callback_surrogate::register(registry);
@@ -100,7 +97,7 @@ const fn keyword(name: &'static str, kind: ParamKind, default: &'static str) -> 
     }
 }
 
-/// Add one real handler with a complete typed signature.
+/// Add one handler with a complete typed signature.
 fn operation(
     registry: &mut Registry,
     name: &'static str,

@@ -1,7 +1,4 @@
-//! Explicit sample-derived half-space and corner trimming proposals.
-//!
-//! Preferred keep labels guide cut placement. They do not guarantee that every preferred row survives.
-//! Every proposal reports its actual removal mask. A coordinator must check target removal and retained evidence.
+//! Sample-derived half-space and corner trimming proposals, and their application to regions.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,8 +16,10 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
 
-/// Sample-reference search used for planar trimming.
-/// Restricted modes can miss cuts that preserve more evidence or region measure.
+/// Reference rows that give the normal directions of planar trimming.
+///
+/// Each reference gives one normal, from the target toward the reference. Restricted modes cost less but can
+/// miss cuts that preserve more evidence or region measure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReferenceDesigns {
@@ -34,23 +33,26 @@ pub enum ReferenceDesigns {
     Center,
 }
 
-/// Half-space trimming choices. Placement uses the nearest allowed retained-side projection.
+/// Options of [`planar_trimming_candidates`].
+///
+/// A cut is placed at the nearest allowed retained-side projection of the evidence along its normal.
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanarTrimmingOptions {
-    /// Reference direction search. Default Keep examines every preferred keep row and the centroid.
+    /// Reference rows of the normal directions. Default: `Keep` (every preferred keep row and the centroid).
     pub reference_designs: ReferenceDesigns,
-    /// Fraction in `[0,1]`. Zero uses full allowed motion; one retains the target on the plane.
+    /// Fraction in `[0,1]` of the allowed motion that the cut gives up. Default: `0.5`.
+    /// Zero uses the full allowed motion; one keeps the target on the plane.
     pub trimming_slack: f64,
-    /// Restrict limiting displacement evidence to preferred keep rows when true.
+    /// Let only the preferred keep rows limit the displacement. Default: `true`.
     pub consider_only_keep_in_slack: bool,
-    /// Divide coordinates by keep-row spans when true. Zero spans use physical scale one.
+    /// Divide coordinates by the keep-row spans. Zero spans use scale one. Default: `true`.
     pub normalize_variables: bool,
-    /// Optional nonnegative projection offset used when calculating permitted displacement.
+    /// Nonnegative projection offset of the allowed displacement. Default: `None` (the automatic rounding allowance).
     pub tolerance: Option<f64>,
-    /// Optional pre-enumeration proposal-count cap. Default None, as in Python.
+    /// Proposal-count cap, checked before enumeration. Default: `None` (no cap).
     pub maximum_candidates: Option<usize>,
     /// Threads that build the proposals of one target, one normal per work item.
-    /// Default `WorkerCount::ONE`: the serial loop on the calling thread.
+    /// Default: `WorkerCount::ONE` (the serial loop on the calling thread).
     /// The proposals, their order, and the errors are the same for every worker count.
     /// A target with less work than `PARALLEL_PLANAR_WORK` runs serially, because starting threads would cost more.
     /// Measured (release build, 3 coordinates, 240 keep rows, a loaded 12-thread computer): 10300 rows took 59 to
@@ -61,7 +63,7 @@ pub struct PlanarTrimmingOptions {
 }
 
 impl Default for PlanarTrimmingOptions {
-    /// Examine all keep references with half of the nearest allowed displacement, on one worker.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             reference_designs: ReferenceDesigns::Keep,
@@ -85,8 +87,11 @@ impl Default for PlanarTrimmingOptions {
 pub const PARALLEL_PLANAR_WORK: usize = 1 << 13;
 
 impl PlanarTrimmingOptions {
-    /// Require finite slack in `[0,1]` and a finite nonnegative optional projection tolerance.
-    /// A zero candidate cap is valid and requests no enumeration work.
+    /// Check the options. A zero candidate cap is valid and requests no enumeration work.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a `trimming_slack` outside `[0,1]` (NaN included) or a negative or nonfinite `tolerance`.
     pub fn validate(&self) -> RegionResult<()> {
         if !self.trimming_slack.is_finite()
             || !(0.0..=1.0).contains(&self.trimming_slack)
@@ -102,13 +107,13 @@ impl PlanarTrimmingOptions {
     }
 }
 
-/// Corner orientation search. Away is cheaper and can miss better orientations.
+/// Orientation search of corner trimming. `Away` is cheaper and can miss better orientations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CornerSearch {
     /// Enumerate every `2^dimension` direction. This is the default.
     ///
-    /// The proposals come in one fixed order, the order of DesignOptPy. Proposal `k` (zero-based) sets
+    /// The proposals come in one fixed order. Proposal `k` (zero-based) sets
     /// orientation entry `j` (zero-based) to bit `d - 1 - j` of `k`, with `d` the coordinate count. So the first
     /// coordinate is the most significant bit and the last coordinate changes fastest: for `d = 3` the order is
     /// `FFF, FFT, FTF, FTT, TFF, TFT, TTF, TTT` (F false, T true). The order does not change the set of proposals,
@@ -118,23 +123,24 @@ pub enum CornerSearch {
     Away,
 }
 
-/// Strict-corner trimming choices, including explicit orientation work limits.
+/// Options of [`corner_removal_candidates`].
 #[derive(Debug, Clone, Serialize)]
 pub struct CornerTrimmingOptions {
-    /// Complete or restricted orientation search.
+    /// Complete or restricted orientation search. Default: `All`.
     pub corners_to_test: CornerSearch,
-    /// Fraction in `[0,1]`. Zero uses full limiting-face motion; one retains the target at the anchor.
+    /// Fraction in `[0,1]` of the limiting-face motion that the cut gives up. Default: `0.5`.
+    /// Zero uses the full motion; one keeps the target at the anchor.
     pub trimming_slack: f64,
-    /// Only preferred keep rows restrict limiting-face displacement when true.
+    /// Let only the preferred keep rows limit the face displacement. Default: `true`.
     pub consider_only_keep_in_slack: bool,
-    /// Divide by full supplied sample spans when true. This can change limiting faces.
+    /// Divide by the spans of all supplied rows. This can change limiting faces. Default: `true`.
     pub normalize_variables: bool,
-    /// Optional orientation-count cap checked before enumeration. Default None, which means no cap.
+    /// Orientation-count cap, checked before enumeration. Default: `None` (no cap).
     pub maximum_candidates: Option<usize>,
 }
 
 impl Default for CornerTrimmingOptions {
-    /// Exhaust all corner orientations and use half of each allowed limiting-face displacement.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             corners_to_test: CornerSearch::All,
@@ -147,7 +153,11 @@ impl Default for CornerTrimmingOptions {
 }
 
 impl CornerTrimmingOptions {
-    /// Require finite slack in `[0,1]`. A zero candidate cap is valid and requests no enumeration work.
+    /// Check the options. A zero candidate cap is valid and requests no enumeration work.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a `trimming_slack` outside `[0,1]` (NaN included).
     pub fn validate(&self) -> RegionResult<()> {
         if !self.trimming_slack.is_finite() || !(0.0..=1.0).contains(&self.trimming_slack) {
             return Err(RegionError::InvalidInput(
@@ -171,6 +181,10 @@ pub enum RegionCut {
 }
 
 /// A complete removal mask and the defining cut that produced it.
+///
+/// Preferred keep labels guide cut placement. They do not guarantee that every preferred row survives,
+/// and the target can stay retained. The mask is the actual geometric removal, so a caller checks the
+/// removal of the target and of the preferred rows.
 #[derive(Debug, Clone, Serialize)]
 pub struct TrimmingProposal {
     /// True means this sample is removed. The target can remain retained.
@@ -179,15 +193,18 @@ pub struct TrimmingProposal {
     pub cut: RegionCut,
 }
 
-/// Build planar proposals from finite sample rows and aligned preferred keep labels.
+/// Build planar proposals that remove the row `target` from finite sample rows, guided by preferred `keep` labels.
 ///
-/// Require a valid target and at least one preferred keep row.
-/// Each normal points from the target toward one reference in normalized coordinates.
-/// The nearest allowed retained-side projection limits anchor motion.
-/// Return actual geometric removal masks, including any preferred-row loss.
-/// Coincident references can produce no directions. This is an ordinary empty proposal result.
-/// Construct planar masks with inferred membership tolerance, retaining actual target-removal decisions.
-/// No keep row returns no proposals after input validation. Each returned direction classifies all supplied rows once.
+/// Each normal points from the target toward one reference ([`ReferenceDesigns`]) in normalized coordinates.
+/// The nearest allowed retained-side projection limits the anchor motion. Each proposal holds the actual
+/// removal mask of all rows, with the automatic membership tolerance. No keep row, or coincident references,
+/// give an ordinary empty result.
+///
+/// # Errors
+///
+/// `InvalidInput` for invalid options, nonfinite or empty rows, a label count that differs from the row
+/// count, or a target index out of range. `WorkLimit` above `maximum_candidates`. `ArithmeticUnavailable`
+/// for a projection that cannot be represented.
 pub fn planar_trimming_candidates(
     samples: ArrayView2<'_, f64>,
     target: usize,
@@ -197,13 +214,18 @@ pub fn planar_trimming_candidates(
     planar_trimming_candidates_with_tolerance(samples, target, keep, options, None)
 }
 
-/// Construct planar masks using a stored nonnegative membership tolerance, separate from proposal eligibility tolerance.
+/// Build planar proposals as [`planar_trimming_candidates`] does, with the membership tolerance of the masks.
 ///
-/// Behavior: one proposal per distinct unit normal, in normal order. With `options.workers` above one and a
-/// target of at least `PARALLEL_PLANAR_WORK`, the normals run on scoped threads. The proposals and the error
-/// are the same as those of the serial loop: the first cut error in normal order, or else the first mask error.
-/// Theory: each normal reads only the shared displacement rows, the keep labels, and the options, and it builds
-/// its own cut and mask, so the normals are independent work items.
+/// `tolerance` is the nonnegative membership tolerance of the region that applies the cuts (`None`: the
+/// automatic allowance); it is separate from the eligibility tolerance `options.tolerance`. The result
+/// holds one proposal per distinct unit normal, in normal order. With `options.workers` above one and at
+/// least [`PARALLEL_PLANAR_WORK`] row-normal pairs (`normals * rows`), the normals run on scoped threads. Each normal reads only shared data and builds its own cut and mask, so
+/// the proposals and the error equal those of the serial loop: the first cut error in normal order, or else
+/// the first mask error.
+///
+/// # Errors
+///
+/// The errors of [`planar_trimming_candidates`], and `InvalidInput` for a negative or nonfinite `tolerance`.
 pub fn planar_trimming_candidates_with_tolerance(
     samples: ArrayView2<'_, f64>,
     target: usize,
@@ -456,18 +478,20 @@ fn planar_cut(
     PlanarCut::new(anchor, normal.clone(), scale.clone())
 }
 
-/// Build strict-corner proposals using all orientations unless Away is explicitly selected.
+/// Build strict-corner proposals that remove the row `target`, guided by preferred `keep` labels.
 ///
-/// Each sample's largest signed normalized difference identifies its limiting face.
-/// The nearest allowed evidence on that face limits anchor motion, capped by sample extrema.
-/// Return actual removal masks. Slack one and blocked limiting faces can leave the target retained.
-/// The complete orientation count is checked before any orientation arrays are allocated.
-/// Construct strict-corner masks from prepared anchors. Empty keep input returns no directions and performs no classifications.
+/// The orientations come from [`CornerTrimmingOptions::corners_to_test`], in the order that
+/// [`CornerSearch::All`] states. For each orientation, the largest signed normalized difference of each row
+/// identifies its limiting face. The nearest allowed evidence on that face limits the anchor motion, capped by
+/// the sample extrema. Each proposal holds the actual removal mask. Slack one and blocked limiting faces can
+/// leave the target retained. No keep row gives an empty result without classification work.
 ///
-/// Proposal order of `CornerSearch::All`: proposal `k` (zero-based) sets orientation entry `j` to bit `d - 1 - j`
-/// of `k`, so the last coordinate changes fastest. This is the order of DesignOptPy. The anchor and the mask of a
-/// proposal depend only on its orientation. The order therefore decides only which proposal wins an exact tie,
-/// because component trimming keeps the first of exactly tied proposals (the first-tie rule).
+/// # Errors
+///
+/// `InvalidInput` for invalid options, nonfinite or empty rows, a label count that differs from the row
+/// count, or a target index out of range. `WorkLimit` when the orientation count exceeds
+/// `maximum_candidates`, checked before any orientation array is allocated. `ArithmeticUnavailable` when a
+/// coordinate difference overflows, which needs a value above `f64::MAX / 2` in magnitude.
 pub fn corner_removal_candidates(
     samples: ArrayView2<'_, f64>,
     target: usize,
@@ -479,7 +503,7 @@ pub fn corner_removal_candidates(
     // deficit, and for finite values `x - a > 0` exactly when `x > a`. A difference can overflow only
     // when a value exceeds `f64::MAX / 2` in magnitude, so below that range the comparison `removes`
     // gives the same labels as `deficit` and can raise no error. Larger values keep the `deficit` path,
-    // which reports the overflow as before.
+    // which reports the overflow.
     let limit = f64::MAX / 2.0;
     let is_moderate = |value: &f64| value.abs() <= limit;
     let samples_are_moderate = samples.iter().all(is_moderate);
@@ -572,7 +596,7 @@ fn prepare_corner_cuts(
         let direction = Array1::from_shape_fn(dimension, |j| {
             if options.corners_to_test == CornerSearch::All {
                 // The first coordinate is the most significant bit, so the last coordinate changes fastest
-                // (the DesignOptPy order). `j < dimension`, and the count check above bounds `dimension`,
+                // (see `CornerSearch::All`). `j < dimension`, and the count check above bounds `dimension`,
                 // so the shift cannot underflow or overflow.
                 (candidate >> (dimension - 1 - j)) & 1 != 0
             } else {
@@ -677,7 +701,7 @@ impl Region {
     /// Invalid rows or labels, and an unavailable preliminary fit, return errors.
     /// The query fits nothing when the new inside rows fail the test. Otherwise it repeats the preliminary fit.
     ///
-    /// Theory. Rank-deficient inside rows describe a point, a segment, or another set of zero measure.
+    /// Rank-deficient inside rows describe a point, a segment, or another set of zero measure.
     /// The trial geometry is then well defined, but a hull region needs a positive volume, so the fit returns
     /// `Degenerate`. Such a trial can never be the best proposal. Component trimming and leanness call this query
     /// after a degenerate trial failure. They reject a rank-deficient trial and count it, instead of recording

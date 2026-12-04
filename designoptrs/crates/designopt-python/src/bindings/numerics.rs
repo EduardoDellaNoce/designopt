@@ -1,4 +1,4 @@
-//! Bind native derivative stencils and fixed-grid coupled-state integration.
+//! Finite-difference derivatives and fixed-grid Runge-Kutta integration.
 
 use super::{
     PyDesignBox, RealArray1, RealArray2, RealArrayDyn, callback_failure, native_error,
@@ -16,11 +16,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
-/// A checked explicit Runge-Kutta coefficient table with copied array properties.
+/// An explicit Runge-Kutta coefficient table (Butcher tableau).
 ///
-/// The coefficient matrix is finite and strictly lower triangular. Row sums
-/// equal the time nodes; final weights sum to one. These checks establish
-/// explicitness and consistency. They do not prove a higher convergence order.
+/// The coefficient matrix is finite and strictly lower triangular. Its row sums equal the time nodes, and
+/// the weights sum to one. These checks show that the method is explicit and consistent. They do not prove
+/// a higher order of convergence.
 #[pyclass(name = "RungeKuttaTableau", frozen, module = "designoptrs")]
 struct PyRungeKuttaTableau {
     inner: RungeKuttaTableau,
@@ -28,7 +28,7 @@ struct PyRungeKuttaTableau {
 
 #[pymethods]
 impl PyRungeKuttaTableau {
-    /// Copy a square coefficient matrix and matching finite weight and node vectors.
+    /// Create a tableau from a square coefficient matrix and finite weight and node vectors of matching length.
     #[new]
     fn new(coefficients: RealArray2, weights: RealArray1, nodes: RealArray1) -> PyResult<Self> {
         Ok(Self {
@@ -46,22 +46,22 @@ impl PyRungeKuttaTableau {
     fn coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.coefficients().to_owned().into_pyarray(py)
     }
-    /// Return copied final stage weights.
+    /// Return a copy of the stage weights.
     #[getter]
     fn weights<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.weights().to_owned().into_pyarray(py)
     }
-    /// Return copied stage time fractions.
+    /// Return a copy of the stage time fractions (nodes).
     #[getter]
     fn nodes<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.nodes().to_owned().into_pyarray(py)
     }
 }
 
-/// Return native polynomial finite-difference weights for distinct finite offsets.
+/// Return the finite-difference weights of a derivative for distinct finite offsets.
 ///
-/// The derivative order must be smaller than the node count. Divide the weighted
-/// value sum by physical spacing**order. Poorly separated nodes can be ill-conditioned.
+/// The derivative order must be smaller than the number of offsets. Divide the weighted sum of the values by
+/// `spacing**order`. Offsets that are close together can give ill-conditioned weights.
 #[pyfunction(name = "finite_differences_coefficients")]
 fn py_coefficients<'py>(
     py: Python<'py>,
@@ -73,11 +73,11 @@ fn py_coefficients<'py>(
         .into_pyarray(py))
 }
 
-/// Differentiate a finite uniformly spaced signal with shifted endpoint stencils.
+/// Return one derivative per value of a finite, uniformly spaced signal.
 ///
-/// Step is finite and positive. Stencil width exceeds derivative order and cannot
-/// exceed signal length. Return one derivative per value. Polynomial reproduction
-/// assumes uniform spacing and sufficient smoothness across every stencil.
+/// `step` is finite and positive. `stencil_width` (default 3) is larger than `order` (default 1) and at most
+/// the signal length. Near the ends, the stencils shift inward. The accuracy assumes a smooth signal over
+/// each stencil.
 #[pyfunction(name = "finite_differences_derivative", signature = (values, step, *, order=1, stencil_width=3))]
 fn py_signal_derivative<'py>(
     py: Python<'py>,
@@ -93,15 +93,17 @@ fn py_signal_derivative<'py>(
     )
 }
 
-/// Estimate native Jacobians and optional Hessians for finite sample-major designs.
+/// Estimate the Jacobian, and optionally the Hessian, of a model at finite design rows.
 ///
-/// Model receives owned design batches and returns a finite sample-major matrix
-/// with constant output width. Options control steps, characteristic coordinate
-/// scales, bounds, evaluation budget, batch size, and diagnostic retention.
-/// Return values, jacobian, optional hessian, counts, termination, elapsed time,
-/// and optional stencil diagnostics. Only complete sample derivatives are returned
-/// on budget exhaustion. Bounded stencils shift near faces; fixed coordinates
-/// have zero allowed-motion derivatives. Smaller steps can amplify rounding and noise.
+/// `order` is "jacobian" (default) or "hessian" (the Jacobian and the Hessian). `model(points)` receives a
+/// copy of a 2-D array of design rows and returns a finite matrix with one row per point and a constant
+/// width. `options` takes `step_size` None (6.06e-6 for a Jacobian, 1e-4 for a Hessian), `typical_x` None
+/// (one), `use_relative_step_size` True, `bounds` None (a DesignBox), `max_evaluations` None,
+/// `evaluation_batch_size` 1024, and `retain_diagnostics` False. A smaller step reduces the truncation error
+/// but amplifies rounding error and model noise. Near a face of `bounds`, the stencil shifts; a fixed
+/// coordinate has a zero derivative. When the budget runs out, only the complete derivatives of whole design
+/// rows are returned. Returns a dict with `values`, `jacobian`, `hessian`, `evaluations`, `termination`,
+/// `elapsed_seconds`, and `diagnostics`.
 #[pyfunction(name = "differentiate", signature = (samples, model, *, order="jacobian", options=None))]
 fn py_differentiate<'py>(
     py: Python<'py>,
@@ -207,15 +209,16 @@ fn py_differentiate<'py>(
     Ok(dictionary)
 }
 
-/// Integrate a finite coupled ordinary differential equation on increasing fixed times.
+/// Integrate the ordinary differential equation `y' = ode(y, u, t)` over strictly increasing finite `times`.
 ///
-/// Ode receives owned (state, external_input, time) and returns a finite vector
-/// with the state dimension. Optional input rows match requested times; each
-/// interval holds its starting input constant. Options select a built-in method
-/// or custom tableau, derivative budget, and stage retention. Return reached
-/// times, states, counts, termination, elapsed seconds, and optional stage history.
-/// A budget stop returns only complete intervals. The grid is never adapted;
-/// accuracy and stability require suitably spaced times.
+/// Each interval takes one explicit Runge-Kutta step. The grid is never adapted, so the accuracy and the
+/// stability depend on the spacing of `times`.
+///
+/// `ode(state, external_input, time)` receives copies and returns a finite derivative of the state length.
+/// `external_input` has one row per time; every stage of an interval uses the row of the interval start.
+/// `options` takes `method` (default "ForwardEuler"), `tableau` (a RungeKuttaTableau that replaces `method`,
+/// default None), and `retain_stage_history` (default False). Returns a dict with `times`, `states`, `outputs`,
+/// `evaluations`, `output_evaluations`, `elapsed_seconds`, and `history`.
 #[pyfunction(name = "integrate_ode_runge_kutta", signature = (ode, times, initial_state, *, external_input=None, options=None))]
 fn py_integrate<'py>(
     py: Python<'py>,
@@ -254,8 +257,7 @@ fn py_integrate<'py>(
     integration_result_to_python(py, result)
 }
 
-/// Canonical names of `Runge-Kutta method`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The Runge-Kutta method names, matched under the rule of `designopt_core::choice_names`.
 const RUNGE_KUTTA_METHOD_NAMES: &[&str] = &[
     "ForwardEuler",
     "HeunMethod",
@@ -266,7 +268,9 @@ const RUNGE_KUTTA_METHOD_NAMES: &[&str] = &[
     "DormandPrince5Fixed",
 ];
 
-/// Parse integration overrides while retaining native defaults and checked scalar controls.
+/// Parse the integration options `method`, `tableau`, and `retain_stage_history`.
+///
+/// An unknown key raises `ValueError`.
 pub(super) fn integration_options(
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<IntegrationOptions> {
@@ -324,7 +328,7 @@ pub(super) fn integration_options(
     Ok(settings)
 }
 
-/// Copy complete native trajectories, optional outputs, counters, and stage evidence into Python.
+/// Copy an integration result: times, states, optional outputs, counts, and the optional stage history.
 pub(super) fn integration_result_to_python<'py>(
     py: Python<'py>,
     result: designopt_core::IntegrationResult,
@@ -359,7 +363,7 @@ pub(super) fn integration_result_to_python<'py>(
     Ok(dictionary)
 }
 
-/// Register native stencil, derivative, and integration interfaces.
+/// Register the finite-difference and integration bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyRungeKuttaTableau>()?;
     module.add_function(wrap_pyfunction!(py_coefficients, module)?)?;

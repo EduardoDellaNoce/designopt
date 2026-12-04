@@ -1,4 +1,4 @@
-//! Expose native genetic fitness, parent selection, crossover, and mutation utilities.
+//! Bind the genetic-algorithm fitness, parent selection, crossover, and mutation operators.
 
 use super::{PyDesignBox, RealArray1, RealArray2, native_error};
 use designopt_point::population;
@@ -7,11 +7,13 @@ use pyo3::prelude::*;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Convert finite minimization objectives and rejected positive infinity into native normalized fitness in `[0,1]`.
+/// Return the normalized fitness in [0, 1] of minimization objectives.
 ///
-/// Exponent is finite and nonnegative. Infinite rows get zero weight. Lower objectives receive higher fitness;
-/// constant objectives receive ones. Return an independent vector of matching
-/// length. Exponents above one increase selection pressure toward better designs.
+/// A lower objective gets a higher fitness, and constant objectives all get 1. A row with `+inf` (a
+/// rejected design) gets 0. `exponent` (finite, at least 0; default 1) above 1 increases the
+/// selection pressure toward better designs. Returns a new array of the same length. At least one
+/// objective must be finite. Raises `ValueError` for NaN, `-inf`, no finite objective, or an
+/// invalid exponent.
 #[pyfunction(name = "normalized_fitness", signature = (objectives, *, exponent=1.0))]
 fn py_normalized<'py>(
     py: Python<'py>,
@@ -25,10 +27,11 @@ fn py_normalized<'py>(
     )
 }
 
-/// Return min(objectives)/objectives for finite strictly positive objectives.
+/// Return `min(objectives) / objectives` for finite, strictly positive objectives.
 ///
-/// Scaling preserves reciprocal selection probabilities and prevents overflow for tiny positive objectives.
-/// Empty input returns an empty vector. Zero, negative, and nonfinite values are errors.
+/// The scaling keeps the reciprocal selection probabilities and avoids overflow for tiny
+/// objectives. An empty input returns an empty array. Raises `ValueError` for a zero, negative, or
+/// nonfinite value.
 #[pyfunction(name = "inverse_fitness")]
 fn py_inverse<'py>(py: Python<'py>, objectives: RealArray1) -> PyResult<Bound<'py, PyArray1<f64>>> {
     Ok(population::inverse_fitness(objectives.as_array())
@@ -36,13 +39,17 @@ fn py_inverse<'py>(py: Python<'py>, objectives: RealArray1) -> PyResult<Bound<'p
         .into_pyarray(py))
 }
 
-/// Draw native weighted zero-based parent pairs with distinct members in each pair.
+/// Draw weighted parent pairs of distinct zero-based indices.
 ///
-/// Fitness is a nonempty finite nonnegative vector with positive mass. Pairs is
-/// an optional nonnegative integer; None uses floor(population_size/2). Nonempty
-/// output requires two members. Return a list of index tuples. Seed initializes
-/// a local ChaCha8 stream. Reusing a seed repeats the draw without global state.
-/// If excluding parent one removes all positive mass, parent two is uniform.
+/// Parameters:
+/// - `fitness` (1D array of float): nonempty, finite, nonnegative, with a positive sum.
+/// - `pairs` (int or None): the number of pairs; None draws `len(fitness) // 2`. A nonempty result
+///   needs at least two members.
+/// - `seed` (int): the seed of a local ChaCha8 stream; the same seed repeats the draw, and no
+///   global random state changes. The draws do not reproduce NumPy. Default 0.
+///
+/// Returns a list of `(first, second)` index tuples. When the first parent holds all positive
+/// weight, the second parent is drawn uniformly from the others.
 #[pyfunction(name = "roulette_wheel_selection", signature = (fitness, *, pairs=None, seed=0))]
 fn py_selection(
     fitness: RealArray1,
@@ -59,12 +66,12 @@ fn py_selection(
     )
 }
 
-/// Return two native complementary convex parent averages from matching finite matrices.
+/// Return two complementary convex averages of paired parent rows.
 ///
-/// Each row is a parent pair. Both matrices have the same positive coordinate
-/// count; zero rows are valid. Native code draws one factor per row from a local
-/// seeded ChaCha8 stream. Return two independent matrices of the input shape.
-/// Each child stays in its paired coordinate interval. Seed repeats draws.
+/// `one` and `two` are finite matrices of one shape, with one parent pair per row and a positive
+/// coordinate count; zero rows are valid. One factor is drawn per row. `seed` (int, default 0) is
+/// as for `roulette_wheel_selection`. Returns two new matrices of the input shape; each child stays
+/// in the interval of its paired coordinates.
 #[pyfunction(name = "arithmetic_crossover", signature = (one, two, *, seed=0))]
 #[allow(
     clippy::type_complexity,
@@ -83,11 +90,11 @@ fn py_arithmetic<'py>(
     Ok((first.into_pyarray(py), second.into_pyarray(py)))
 }
 
-/// Exchange native paired coordinates independently with probability one-half.
+/// Exchange paired coordinates independently with probability 1/2.
 ///
-/// Supply matching finite matrices with a positive coordinate count; zero rows
-/// are valid. Return two independent matrices of the input shape. Each coordinate
-/// equals one parental coordinate. A local seeded ChaCha8 stream supplies draws.
+/// `one` and `two` are finite matrices of one shape with a positive coordinate count; zero rows are
+/// valid. `seed` (int, default 0) is as for `roulette_wheel_selection`. Returns two new matrices of
+/// the input shape; each coordinate equals one parent coordinate.
 #[pyfunction(name = "variable_exchange_crossover", signature = (one, two, *, seed=0))]
 #[allow(
     clippy::type_complexity,
@@ -106,12 +113,13 @@ fn py_exchange<'py>(
     Ok((first.into_pyarray(py), second.into_pyarray(py)))
 }
 
-/// Copy the fitter parent and extrapolate a native second child away from the worse parent.
+/// Copy the fitter parent and extrapolate a second child away from the worse parent.
 ///
-/// Supply matching finite matrices with positive coordinate count and one finite
-/// fitness per row in each vector. Higher fitness wins; ties select parent two.
-/// Zero rows are valid. Return two independent finite matrices or an overflow
-/// error. Extrapolation can leave parental bounds. Seed selects a local stream.
+/// `one` and `two` are finite matrices of one shape with a positive coordinate count; `fitness_one`
+/// and `fitness_two` hold one finite fitness per row. A higher fitness wins; a tie selects parent
+/// two. Zero rows are valid. `seed` (int, default 0) is as for `roulette_wheel_selection`. Returns
+/// two new finite matrices. The extrapolation can leave the parent bounds. Raises `RuntimeError` on
+/// overflow.
 #[pyfunction(name = "heuristic_crossover", signature = (one, two, fitness_one, fitness_two, *, seed=0))]
 #[allow(
     clippy::type_complexity,
@@ -137,12 +145,12 @@ fn py_heuristic<'py>(
     Ok((first.into_pyarray(py), second.into_pyarray(py)))
 }
 
-/// Replace one random coordinate per native parent row with a uniform bounded value.
+/// Replace one random coordinate per parent row with a uniform value inside `bounds`.
 ///
-/// Parents are finite rows matching the finite box dimension. Zero rows are
-/// valid. Return an independent matrix of matching shape. Only the selected
-/// coordinate is bounded by this operation; other coordinates retain their input
-/// values. Fixed box coordinates are valid. Seed selects a local ChaCha8 stream.
+/// `parents` holds finite rows with the dimension of the `DesignBox` `bounds`; zero rows are valid,
+/// and fixed box coordinates are valid. `seed` (int, default 0) is as for
+/// `roulette_wheel_selection`. Returns a new matrix of the same shape. The other coordinates keep
+/// their input values, even outside the bounds.
 #[pyfunction(name = "uniform_mutation", signature = (parents, bounds, *, seed=0))]
 fn py_uniform<'py>(
     py: Python<'py>,
@@ -158,11 +166,10 @@ fn py_uniform<'py>(
     )
 }
 
-/// Move one random native parent coordinate per row to an equiprobable box endpoint.
+/// Move one random coordinate per parent row to a box endpoint, each endpoint with probability 1/2.
 ///
-/// Inputs and output shapes follow uniform_mutation. Empty rows remain empty.
-/// Other coordinates retain their original values, including any outside bounds.
-/// Fixed coordinates are valid. Seed selects a local reproducible ChaCha8 stream.
+/// Inputs and output are as for `uniform_mutation`. The other coordinates keep their input values,
+/// even outside the bounds.
 #[pyfunction(name = "boundary_mutation", signature = (parents, bounds, *, seed=0))]
 fn py_boundary<'py>(
     py: Python<'py>,
@@ -178,7 +185,7 @@ fn py_boundary<'py>(
     )
 }
 
-/// Register complete native fitness and standalone genetic variation utilities.
+/// Register the fitness, selection, crossover, and mutation operators.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_normalized, module)?)?;
     module.add_function(wrap_pyfunction!(py_inverse, module)?)?;

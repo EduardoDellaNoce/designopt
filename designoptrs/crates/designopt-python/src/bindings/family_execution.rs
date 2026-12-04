@@ -1,4 +1,4 @@
-//! Native family preparation and owned generator solver requests with independent final verification.
+//! Prepared family assignments and the Python generator solvers of family optimization.
 
 use super::family::{PyAssignmentScheme, linear_rows};
 use super::regions::to_python;
@@ -14,7 +14,7 @@ use pyo3::types::{PyDict, PyList};
 use rand::RngCore;
 use std::{cell::RefCell, collections::BTreeMap};
 
-/// Retain the first Python protocol failure without changing native evaluation errors.
+/// Keep the first Python failure of the optimizer protocol; native evaluation errors stay unchanged.
 fn optimizer_step<T>(value: PyResult<T>, errors: &RefCell<Option<PyErr>>) -> Result<T> {
     match value {
         Ok(value) => Ok(value),
@@ -22,7 +22,8 @@ fn optimizer_step<T>(value: PyResult<T>, errors: &RefCell<Option<PyErr>>) -> Res
     }
 }
 
-/// Parse an optional custom proposal and reported evidence. Native code qualifies the proposal independently.
+/// Parse the final report of a custom optimizer: an optional proposal and reported counts. The native code
+/// checks the proposal.
 fn optimizer_report(value: &Bound<'_, PyAny>) -> PyResult<ContinuousOptimizerOutput> {
     let mut output = ContinuousOptimizerOutput::default();
     if value.is_none() {
@@ -49,8 +50,10 @@ fn optimizer_report(value: &Bound<'_, PyAny>) -> PyResult<ContinuousOptimizerOut
     Ok(output)
 }
 
-/// Run a Python generator with copied requests and authoritative native trial feedback.
-/// Yielded matrices request finite in-box design rows. No borrowed evaluator escapes to Python.
+/// A Python continuous optimizer, run as a generator.
+///
+/// The generator yields matrices of finite design rows inside the box and receives their native trial
+/// values; the evaluator itself never reaches Python.
 pub(super) struct PythonOptimizer<'py, 'errors> {
     pub(super) py: Python<'py>,
     pub(super) callback: Bound<'py, PyAny>,
@@ -58,7 +61,7 @@ pub(super) struct PythonOptimizer<'py, 'errors> {
     pub(super) callback_options: Option<Bound<'py, PyDict>>,
 }
 impl FamilyContinuousOptimizer for PythonOptimizer<'_, '_> {
-    /// Evaluate yielded rows through native budgets, then validate any returned proposal through native workflow code.
+    /// Evaluate each yielded batch under the native budgets, then check the returned proposal natively.
     fn optimize(
         &mut self,
         request: ContinuousOptimizerRequest<'_>,
@@ -135,10 +138,11 @@ impl FamilyContinuousOptimizer for PythonOptimizer<'_, '_> {
     }
 }
 
-/// Parse the final report of a caller outer assignment search.
+/// Parse the final report of a custom outer assignment search.
 ///
-/// Input: a dictionary with `assignment_values` (the selected reduced or full labels, nonnegative integers) and
-/// the optional `output` (text or None). Native code decodes and checks the labels. Unknown keys raise ValueError.
+/// The dictionary has `assignment_values` (the selected reduced or full labels, nonnegative integers) and the
+/// optional `output` (text or None). The native code decodes and checks the labels. An unknown key raises
+/// `ValueError`.
 fn metaheuristic_report(value: &Bound<'_, PyAny>) -> PyResult<AssignmentMetaheuristicResult> {
     let mut report = AssignmentMetaheuristicResult::default();
     let mut selected = false;
@@ -164,14 +168,14 @@ fn metaheuristic_report(value: &Bound<'_, PyAny>) -> PyResult<AssignmentMetaheur
     Ok(report)
 }
 
-/// Run a Python outer assignment search as a generator over integer label vectors.
+/// A Python outer assignment search, run as a generator over integer label vectors.
 ///
 /// The callable receives the label bounds `(lower_bounds, upper_bounds)` (lists of `n - 1` integers for `n`
-/// products) and the optional keyword options. It returns a report dictionary at once, or a generator that
-/// yields one label vector at a time and receives the native cost of its assignment through `send`: the
-/// verified finite cost, or `+inf` without a verified design or after a budget or cancellation stop. The
-/// generator returns the report `{"assignment_values": labels, "output": text}`. Native code owns the memo,
-/// the budget, and the decoding of the labels; a native objective error closes the generator and ends the call.
+/// products) and the keyword options. It returns a report dict at once, or a generator that yields one label
+/// vector at a time and receives the cost of its assignment through `send`: the verified finite cost, or +inf
+/// without a verified design or after a budget or cancellation stop. The generator returns the report
+/// `{"assignment_values": labels, "output": text}`. The native code owns the memo, the budget, and the
+/// decoding of the labels; a native objective error closes the generator and ends the call.
 pub(super) struct PythonMetaheuristic<'py, 'errors> {
     pub(super) py: Python<'py>,
     pub(super) callback: Bound<'py, PyAny>,
@@ -225,14 +229,13 @@ impl AssignmentMetaheuristic for PythonMetaheuristic<'_, '_> {
     }
 }
 
-/// Parse canonical prepared assignments with optional checked bounds, finite starts, and hard linear rows.
+/// Parse the `prepared_assignments`: per assignment, optional bounds, a start design, and hard linear rows.
 ///
-/// Input: None or a sequence of mappings, each with `assignment` (an `AssignmentScheme` or canonical labels) and the
-/// optional `bounds` (`DesignBox` or None), `initial_design` (vector or None), `linear_inequalities`, and
-/// `linear_equalities` (`{matrix, rhs}` or None; `linear_rows`). Every field acts on the packed design of the
-/// assignment, so the linear rows have one column per packed coordinate. Native code resolves the dimensions and
-/// checks the rows before any solve. Output: the prepared map keyed by assignment. Errors: `ValueError` for a
-/// missing assignment, an unknown field (`unknown prepared family field: <name>`), or a repeated assignment.
+/// Each mapping has `assignment` (an `AssignmentScheme` or canonical labels) and the optional `bounds`
+/// (`DesignBox` or None), `initial_design` (vector or None), `linear_inequalities`, and `linear_equalities`
+/// (`{matrix, rhs}` or None). Every field acts on the packed design of the assignment, so the linear rows have
+/// one column per packed coordinate. The native code checks the dimensions and the rows before any solve.
+/// A missing assignment, an unknown field, or a repeated assignment raises `ValueError`.
 pub(super) fn prepared_assignments(
     values: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<BTreeMap<AssignmentScheme, PreparedFamilyAssignment>> {

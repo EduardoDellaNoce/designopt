@@ -1,16 +1,4 @@
 //! Uniform proposal, rejection, exact-chord hit-and-run, and Monte Carlo measure calculations.
-//!
-//! Rejection output is independent uniform output from the region when the proposal box contains it.
-//! Hit-and-run output follows a Markov chain. Finite chains can remain correlated and are not independent draws.
-//! Corner chords retain every line interval; disconnected intervals are not silently discarded.
-//!
-//! Measures: undefined geometry returns `None` for the value, the standard error, the interval, and the
-//! inside count, with zero work; it never reports a measured zero. An exact measure returns a degenerate
-//! interval without membership work. A final underflow gives zero; a final overflow stays unavailable.
-//! A Monte Carlo estimate keeps the actual inside count and the binomial standard error. Its interval is
-//! the Wilson score interval, which stays nonzero at zero or full hits, where the standard error is zero.
-//! An immutable region caches inside counts by sample count and seed, so a new confidence level reuses
-//! them; evidence or geometry changes clear the cache.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,27 +14,27 @@ use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
 use std::time::Instant;
 
-/// Rejection sampler limits and optional diagnostics.
-/// The defaults are 1000 batches per request, a batch of the requested row count, and no proposal cap, as in DesignOptPy.
+/// Limits and optional diagnostics of [`sample_rejection`].
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionSamplingOptions {
-    /// Maximum region membership rows per request, including rejected proposals. Default None, no cap.
+    /// Maximum region membership rows per request, including rejected proposals. Default: `None` (no cap).
     pub maximum_evaluations: Option<usize>,
-    /// Maximum proposal batches per request, and per component in a component request. Default 1000. None disables this cap.
+    /// Maximum proposal batches per request, and per component in a component request. Default: `Some(1000)`.
+    /// `None` disables this cap.
     /// Fresh padding and shape fillers are not rejection batches, so this cap does not apply to them.
     pub maximum_batches: Option<usize>,
-    /// Positive maximum proposal rows per batch (refill). Default None, so one batch holds the requested row count.
+    /// Positive maximum proposal rows per batch (refill). Default: `None` (one batch holds the requested row count).
     pub maximum_refill_batch_size: Option<usize>,
-    /// Size each rejection batch after the first by the rows still missing. Default false.
+    /// Size each rejection batch after the first by the rows still missing. Default: `false`.
     ///
-    /// False: every batch holds `min(count, maximum_refill_batch_size, remaining proposals)` rows, as in DesignOptPy.
-    /// True: a batch after the first that follows at least one accepted row holds
+    /// With `false`, every batch holds `min(count, maximum_refill_batch_size, remaining proposals)` rows.
+    /// With `true`, a batch after the first that follows at least one accepted row holds
     /// `ceil(missing * proposals / accepted)` rows in exact integer arithmetic, at least one and at most the default
-    /// batch size (`designopt_core::need_sized_batch`, the rule of `BoxRegionSamplingOptions::adaptive_batch_size`
-    /// and of DesignOptPy). `missing` is the count of rows still needed, and `proposals / accepted` is the inverse
+    /// batch size (`designopt_core::need_sized_batch`, the rule of `BoxRegionSamplingOptions::adaptive_batch_size`).
+    /// `missing` is the count of rows still needed, and `proposals / accepted` is the inverse
     /// of the observed acceptance fraction. The rule has no safety factor.
     ///
-    /// Theory: rows after the last needed accepted row are discarded, so a full late batch at a high acceptance
+    /// Rows after the last needed accepted row are discarded, so a full late batch at a high acceptance
     /// fraction labels many rows for nothing. At fraction 0.9 and 1000 rows, the second full batch labels
     /// 1000 rows to find about 100. A batch sized by the need labels about 112 rows instead. Its expected
     /// acceptance equals the need, so it falls short in about half of the cases, and one more batch follows.
@@ -58,14 +46,14 @@ pub struct RegionSamplingOptions {
     /// differ. A short batch needs one more batch, so the batch count can grow, and `maximum_batches` can stop
     /// a request that the default would complete.
     pub adaptive_batch_size: bool,
-    /// Maximum rejected rows retained as padding. Zero avoids their storage.
+    /// Maximum rejected rows retained as padding. Default: `0` (no padding is stored).
     pub maximum_padding: usize,
-    /// Retain cumulative acceptance/work history when true.
+    /// Retain the cumulative acceptance and work history. Default: `false`.
     pub retain_history: bool,
 }
 
 impl Default for RegionSamplingOptions {
-    /// Return 1000 batches of the requested row count, no proposal cap, and no optional arrays.
+    /// Return the defaults that each field states.
     /// An empty region therefore ends with an error after at most `1000 * count` proposals.
     fn default() -> Self {
         Self {
@@ -80,7 +68,7 @@ impl Default for RegionSamplingOptions {
 }
 
 /// Completion or work limit of a sampler result. A partial sample is never marked complete.
-/// `sample_rejection` raises `RegionError::SamplingLimit` instead of a partial result.
+/// [`sample_rejection`] returns [`RegionError::SamplingLimit`](crate::RegionError::SamplingLimit) instead of a partial result.
 /// Hit-and-run and custom providers report their limits with these values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -155,9 +143,14 @@ pub fn sample_uniform(
     })
 }
 
-/// Use a declared direct provider, otherwise proposal-restricted rejection, for an owned region.
-/// Returned rows follow the chosen provider's distribution. This does not certify total-support uniformity.
-/// Dynamic providers without either sampling capability return CapabilityUnavailable.
+/// Sample a region with its declared direct provider, otherwise with [`sample_rejection`].
+///
+/// The rows follow the distribution of the chosen sampler. This does not certify uniformity over the
+/// whole region: rejection sees only the part inside the proposal box.
+///
+/// # Errors
+///
+/// The errors of the chosen sampler. `CapabilityUnavailable` for a custom region without either sampling capability.
 pub fn sample_region(
     region: &Region,
     count: usize,
@@ -174,15 +167,21 @@ pub fn sample_region(
 
 /// Draw independent uniform rows inside the region by rejecting uniform proposal-box rows outside it.
 ///
-/// Require a positive batch size and a proposal box containing every accepted point.
-/// The result holds exactly `count` rows. Each batch holds `min(count, maximum_refill_batch_size, remaining proposals)` rows.
-/// With `adaptive_batch_size`, a later batch is sized by the rows still missing instead (see that option).
-/// Rows after the last needed accepted row are unused, so they do not become padding.
-/// An exhausted limit returns `RegionError::SamplingLimit` and no partial sample, because a partial sample would not have the requested size.
-/// Such an error does not prove that the region is empty. It holds the limit and the work counts, so a caller can charge that work.
-/// The default of 1000 batches ends a request for an empty or zero-measure region.
-/// If every limit is disabled, such a request does not end.
-/// Padding records rejected rows only. It does not show that a requirement is met or violated.
+/// The output is independent and uniform over the region when the proposal box
+/// ([`CandidateRegion::sampling_box`]) contains the region. The result holds exactly `count` rows. Each
+/// batch holds `min(count, maximum_refill_batch_size, remaining proposals)` rows; with `adaptive_batch_size`,
+/// a later batch is sized by the rows still missing instead. Rows after the last needed accepted row are
+/// unused, so they do not become padding. Padding records rejected rows only. It does not show that a
+/// requirement is met or violated. The default of 1000 batches ends a request for an empty or zero-measure
+/// region; if every limit is disabled, such a request does not end.
+///
+/// # Errors
+///
+/// `CapabilityUnavailable` for a custom region that does not declare rejection sampling. `InvalidInput`
+/// for a zero `maximum_refill_batch_size`. An exhausted limit returns
+/// [`RegionError::SamplingLimit`](crate::RegionError::SamplingLimit) and no partial sample, because a partial
+/// sample would not have the requested size. That error does not prove that the region is empty. It holds the
+/// limit and the work counts, so a caller can charge that work. Membership errors of the region propagate.
 pub fn sample_rejection<R: CandidateRegion + ?Sized>(
     region: &R,
     count: usize,
@@ -288,26 +287,26 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
 /// Work and retention options for an exact-chord hit-and-run Markov chain.
 #[derive(Debug, Clone, Serialize)]
 pub struct HitAndRunOptions {
-    /// Initial transitions discarded before collecting rows. Default 100.
+    /// Initial transitions discarded before collecting rows. Default: `100`.
     pub burn_in: usize,
-    /// Positive transitions between retained rows. Default 10.
+    /// Positive transitions between retained rows. Default: `10`.
     pub thinning: usize,
-    /// Positive direction-attempt cap per transition. Default 100.
+    /// Positive direction-attempt cap per transition. Default: `100`.
     pub maximum_direction_attempts: usize,
-    /// Finite bounded seed-search cap when no valid explicit/evidence seed exists. Default 10,000.
+    /// Seed-search proposal cap when no valid explicit or evidence seed exists. Default: `10_000`.
     pub maximum_seed_proposals: usize,
-    /// Optional finite initial point. It must pass region membership.
+    /// Finite initial point. It must pass region membership. Default: `None` (an evidence seed or a seed search).
     pub initial_point: Option<Array1<f64>>,
-    /// Maximum membership rows per request, including seed rows. Default None, no cap.
+    /// Maximum membership rows per request, including seed rows. Default: `None` (no cap).
     pub maximum_proposals: Option<usize>,
-    /// Maximum completed chain transitions per request. Default None, no cap.
+    /// Maximum completed chain transitions per request. Default: `None` (no cap).
     pub maximum_transitions: Option<usize>,
-    /// Retain cumulative acceptance and work history when true. Default false.
+    /// Retain the cumulative acceptance and work history. Default: `false`.
     pub retain_history: bool,
 }
 
 impl Default for HitAndRunOptions {
-    /// Return explicit finite seed/transition controls without claiming independent finite-chain output.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             burn_in: 100,
@@ -324,12 +323,22 @@ impl Default for HitAndRunOptions {
 
 /// Draw rows inside a native region with a hit-and-run Markov chain over bounded line chords.
 ///
-/// Gaussian directions are isotropic in unit-domain coordinates. Each transition samples uniformly
-/// from all retained line intervals. Corner cuts can split a chord into disconnected intervals.
-/// Chords use the nominal planes and an explicit tolerance. The automatic rounding allowance of membership
-/// can accept a slightly longer chord, so a chord can be shorter than the accepted set by a rounding amount.
-/// A bounded seed search or explicit seed initializes the chain. Every returned row passes membership.
-/// Finite burn-in and thinning do not prove mixing or independence. Limits return partial output.
+/// Each transition draws a Gaussian direction, isotropic in unit-domain coordinates, and then a point
+/// uniformly from all line intervals of the region along that direction (the exact chord). Corner cuts can
+/// split a chord into disconnected intervals; every interval is kept. Chords use the nominal planes and an
+/// explicit tolerance. The automatic rounding allowance of membership can accept a slightly longer chord, so
+/// a chord can be shorter than the accepted set by a rounding amount. An explicit seed, an evidence row, or a
+/// bounded seed search initializes the chain. Every returned row passes membership.
+///
+/// The output follows a Markov chain. Finite burn-in and thinning do not prove mixing or independence, so
+/// the rows can stay correlated. A work limit returns partial output with its
+/// [`RegionSamplingTermination`] value.
+///
+/// # Errors
+///
+/// `CapabilityUnavailable` for a custom region. `InvalidInput` for a zero `thinning` or
+/// `maximum_direction_attempts`, or an explicit seed that is invalid or outside the region.
+/// `ArithmeticUnavailable` for a chord length that overflows. Membership errors of the region propagate.
 pub fn sample_hit_and_run(
     region: &Region,
     count: usize,
@@ -541,34 +550,34 @@ pub fn sample_hit_and_run(
 /// Explicit sample count, deterministic seed, and work cap for Monte Carlo measure estimation.
 #[derive(Debug, Clone, Serialize)]
 pub struct MeasureOptions {
-    /// Confidence strictly between zero and one for Wilson score intervals. Default .95.
+    /// Confidence strictly between zero and one for Wilson score intervals. Default: `0.95`.
     pub confidence_level: f64,
-    /// Ignore a cached inside count when true. Default false.
+    /// Ignore a cached inside count. Default: `false`.
     pub refresh: bool,
-    /// Positive uniform proposal count. None uses the region's default: for a cut region, its
-    /// `measure_samples` option or `measure_estimation_factor` rows per evidence row; otherwise 10000.
+    /// Positive uniform proposal count. Default: `None`, which uses
+    /// [`CandidateRegion::default_measure_samples`].
     pub number_samples: Option<usize>,
-    /// Seed of the local generator. Caller random state is not used.
+    /// Seed of the local generator. Caller random state is not used. Default: `0`.
     pub seed: u64,
     /// Maximum new membership rows: Monte Carlo points classified against the region. They are not
     /// model evaluations. The cap is checked against the full requested count before any classification.
-    /// None disables this native admission cap and is the default.
+    /// Default: `None` (no cap).
     pub maximum_membership_rows: Option<usize>,
-    /// Use an exact measure when the region supplies one. Default true.
+    /// Use an exact measure when the region supplies one. Default: `true`.
     pub prefer_exact: bool,
-    /// Positive cap on the Monte Carlo rows drawn and classified in one batch. None, the default, uses one batch.
+    /// Positive cap on the Monte Carlo rows drawn and classified in one batch. Default: `None` (one batch).
     /// It bounds the temporary memory of the sample and its labels, not the work: every batch size gives the
     /// same estimate, counts, and intervals, bit for bit, and the count-and-seed cache stays valid. The reason is
     /// that the native draw fills rows one after another from one generator stream, so consecutive batches give
     /// the rows of one large draw. This needs a membership in which the label of a row does not depend on the other
     /// rows of its batch, which holds for the native regions. A dynamic provider with its own measure receives the
     /// options unchanged and decides its batching. A dynamic region without one gets one classification call per
-    /// batch. `Some(0)` is an input error. DesignOptPy has the same name.
+    /// batch. `Some(0)` is an input error.
     pub evaluation_batch_size: Option<usize>,
 }
 
 impl Default for MeasureOptions {
-    /// Return evidence-derived sample sizing, seed zero, 95 percent confidence, enabled count reuse, and one batch.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             confidence_level: 0.95,
@@ -582,7 +591,15 @@ impl Default for MeasureOptions {
     }
 }
 
-/// Exact or estimated ambient measure with its actual sampling evidence.
+/// Exact or estimated measure with its actual sampling evidence.
+///
+/// Undefined geometry returns `None` for the value, the standard error, the intervals, and the inside count,
+/// with zero work; it never reports a measured zero. An exact measure has a degenerate interval and no
+/// membership work. A final underflow gives zero; a final overflow stays unavailable. A Monte Carlo estimate
+/// keeps the actual inside count and the binomial standard error. Its interval is the Wilson score interval,
+/// which stays nonzero at zero or full hits, where the standard error is zero. An immutable region caches
+/// inside counts by sample count and seed, so a new confidence level reuses them; evidence or geometry
+/// changes clear the cache.
 #[derive(Debug, Clone, Serialize)]
 pub struct MeasureEstimate {
     /// Requested coverage of the Wilson score intervals.
@@ -616,15 +633,17 @@ pub struct MeasureEstimate {
 
 /// Return an exact region measure when available, otherwise a bounded Monte Carlo estimate.
 ///
-/// Uniformly sample the containing proposal box and multiply its volume by the inside fraction.
-/// Use a local seeded generator; caller random state remains unchanged.
-/// Check the complete requested count against the cap before sampling. Never silently lower the count.
-/// Draw and classify the rows in consecutive batches of at most `evaluation_batch_size` rows and add the inside
-/// counts. The batches continue one generator stream, so the estimate does not depend on the batch size.
-/// Zero estimated measure and zero standard error at zero hits do not certify an empty region.
+/// The estimate samples the proposal box uniformly and multiplies its volume by the inside fraction. It uses
+/// a local seeded generator, so the caller's random state stays unchanged. The rows are drawn and classified
+/// in consecutive batches of at most `evaluation_batch_size` rows. The batches continue one generator stream,
+/// so the estimate does not depend on the batch size. A zero estimate with zero standard error at zero hits
+/// does not certify an empty region. [`MeasureEstimate`] describes the fields.
 ///
-/// Errors: a zero count, a confidence level outside the open unit interval, and `evaluation_batch_size == Some(0)`
-/// are input errors before any work. The membership cap and unavailable geometry return their errors.
+/// # Errors
+///
+/// `InvalidInput` before any work for a zero sample count, a confidence level outside the open unit
+/// interval, or `evaluation_batch_size == Some(0)`. `WorkLimit` when the full requested count exceeds
+/// `maximum_membership_rows`; the count is never lowered silently. Unavailable geometry propagates.
 pub fn estimate_measure<R: CandidateRegion + ?Sized>(
     region: &R,
     options: &MeasureOptions,
@@ -777,7 +796,10 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
 }
 
 /// Return the Wilson score interval of a binomial fraction, including positive width at zero or full hits.
-/// Inputs require a positive count, at most count successes, and confidence strictly between zero and one.
+///
+/// # Errors
+///
+/// `InvalidInput` for a zero `count`, `accepted > count`, or a `confidence` outside the open unit interval.
 pub fn wilson_interval(accepted: usize, count: usize, confidence: f64) -> RegionResult<(f64, f64)> {
     if count == 0
         || accepted > count

@@ -1,4 +1,4 @@
-//! Native regional pool and two-ray sampling with copied collaborators and original Python callback failures.
+//! Bind the regional random-pool and two-ray samplers of surrogate learning.
 
 use super::acquisition::selection_result;
 use super::callback_surrogate::ModelTemplate;
@@ -19,8 +19,10 @@ use pyo3::types::{PyDict, PyList};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-/// Return the dimension-based default random-pool count without allocating samples.
-/// The two-ray samplers divide this count by 85 (limit) or 84 (exploration) rows per ray, with a minimum of one ray.
+/// Return the default random-pool size for `n_dimensions` design variables; nothing is sampled.
+///
+/// The two-ray samplers divide this count by 85 (limit) or 84 (exploration) predicted rows per ray,
+/// with at least one ray.
 #[pyfunction]
 fn default_candidate_count(
     #[pyo3(from_py_with=checked_extract)] n_dimensions: usize,
@@ -28,8 +30,7 @@ fn default_candidate_count(
     designopt_surrogate::default_candidate_count(n_dimensions).map_err(native_error)
 }
 
-/// Canonical names of `distance metric`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Accepted names of the `metric` of a `distance_metric` mapping.
 const DISTANCE_METRIC_NAMES: &[&str] = &[
     "euclidean",
     "sqeuclidean",
@@ -42,7 +43,7 @@ const DISTANCE_METRIC_NAMES: &[&str] = &[
     "mahalanobis",
 ];
 
-/// Parse an explicit fixed distance metric and its checked numerical parameters.
+/// Parse a `distance_metric` mapping and its parameters; `sample_limit_random` documents the keys.
 fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
     let mut name = "euclidean".to_string();
     let mut power = None;
@@ -119,7 +120,7 @@ fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
     )
 }
 
-/// Copy a fixed distance metric to the same named-parameter dictionary accepted at the boundary.
+/// Copy a distance metric to the mapping that `distance_metric` reads.
 fn distance_result<'py>(py: Python<'py>, metric: &DistanceMetric) -> PyResult<Bound<'py, PyDict>> {
     let result = PyDict::new(py);
     let name = match metric {
@@ -149,7 +150,7 @@ fn distance_result<'py>(py: Python<'py>, metric: &DistanceMetric) -> PyResult<Bo
     Ok(result)
 }
 
-/// Parse native two-ray controls without replacing the native default search policy.
+/// Read the `options` mapping of the two-ray samplers; omitted keys keep the native defaults.
 pub(super) fn line_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<LineSearchSamplingOptions> {
@@ -205,7 +206,7 @@ pub(super) fn line_options(
     Ok(options)
 }
 
-/// Parse native regional pool controls and reject unsupported option names.
+/// Read the `options` mapping of the random-pool samplers; omitted keys keep the native defaults.
 pub(super) fn pool_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<RegionalPoolOptions> {
@@ -236,7 +237,7 @@ pub(super) fn pool_options(
     Ok(options)
 }
 
-/// Copy both regional bracket endpoints and optional vectorized ray query history.
+/// Copy both bracket endpoints of a ray and its optional query history.
 fn ray_result<'py>(py: Python<'py>, record: &SamplingRayResult) -> PyResult<Bound<'py, PyDict>> {
     let result = PyDict::new(py);
     result.set_item(
@@ -277,7 +278,7 @@ fn ray_result<'py>(py: Python<'py>, record: &SamplingRayResult) -> PyResult<Boun
     Ok(result)
 }
 
-/// Copy the two normalized ray batches and their independent stopping evidence.
+/// Copy the two normalized ray batches and their stop records.
 fn two_rays_result<'py>(
     py: Python<'py>,
     record: &TwoRaySamplingEvidence,
@@ -297,7 +298,7 @@ fn two_rays_result<'py>(
     Ok(result)
 }
 
-/// Copy truthful two-ray work counts, regional fallbacks, and optional proposal arrays.
+/// Copy the two-ray work counts, the regional fallbacks, and the optional proposal arrays.
 pub(super) fn line_diagnostics<'py>(
     py: Python<'py>,
     record: &LineSearchSamplingDiagnostics,
@@ -355,7 +356,7 @@ pub(super) fn line_diagnostics<'py>(
     Ok(result)
 }
 
-/// Copy a full native two-ray selection without adding fields to CandidateSelection.
+/// Copy a two-ray selection: the selection record and its diagnostics.
 fn line_result<'py>(
     py: Python<'py>,
     record: LineSearchSamplingResult,
@@ -372,7 +373,7 @@ fn line_result<'py>(
     Ok(result)
 }
 
-/// Copy native regional-pool evidence; optional candidate arrays remain absent when disabled.
+/// Copy the random-pool diagnostics; the candidate arrays are None unless retained.
 pub(super) fn pool_diagnostics<'py>(
     py: Python<'py>,
     record: &RegionalSamplingDiagnostics,
@@ -463,7 +464,7 @@ pub(super) fn pool_diagnostics<'py>(
     Ok(result)
 }
 
-/// Copy regional pool selection and its separate membership and work evidence.
+/// Copy a random-pool selection with its membership and work records.
 fn pool_result<'py>(
     py: Python<'py>,
     record: RegionalSamplingResult,
@@ -480,7 +481,7 @@ fn pool_result<'py>(
     Ok(result)
 }
 
-/// Execute the selected native two-ray sampler with optional checked Python collaborators.
+/// Run the limit or exploration two-ray sampler with the optional Python callbacks.
 #[allow(
     clippy::too_many_arguments,
     reason = "Retain distinct native sampler inputs without hidden configuration."
@@ -576,7 +577,7 @@ fn sample_line<'py>(
     line_result(py, model.finish(result)?)
 }
 
-/// Execute a native regional pool sampler with an optional owned-array Python box sampler.
+/// Run the limit or exploration random-pool sampler with the optional Python box sampler.
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep region, eligibility ledger, proposal count, and callback explicit."
@@ -658,9 +659,30 @@ fn sample_pool<'py>(
     pool_result(py, model.finish(result)?)
 }
 
-/// Select up to one novel design using native limit line search and retain independent diagnostic evidence.
-/// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
-/// An omitted `ray_count` uses `max(1, default_candidate_count(d) / 85)` rays: about the predicted rows of one default pool.
+/// Select up to one novel design near the response limits by searching along rays.
+///
+/// From each start, two rays search for the limit crossing. A cutoff on the normalized distance to
+/// the limit expands until a crossing qualifies; among the qualified endpoints, the design farthest
+/// from the nearest training design wins. When no endpoint meets the largest cutoff, the closest
+/// finite endpoint is returned and the fallback is reported.
+///
+/// Parameters:
+/// - `model`, `bounds`, `output`, `lower`, `upper`, `evaluation_ledger`,
+///   `allow_repeated_evaluations`, `requested_count`, `seed`: as for `sample_limit_random`.
+/// - `ray_count` (int or None): the number of rays. None uses `max(1, default_candidate_count(d) //
+///   85)`, about the predicted rows of one default pool.
+/// - `options` (dict or None): the fields of the native `LineSearchSamplingOptions`
+///   (designopt-surrogate), which documents their meanings and defaults: `vector_norm`,
+///   `maximum_line_search_iterations`, `step_tolerance`, `sample_starts_with_replacement`,
+///   `direction_bounds`, `minimum_tolerance_cutoff`, `maximum_tolerance_cutoff`, `retain_rays`,
+///   `retain_history`, `retain_candidates`, `first_search` ("bracketing", "linear", or "none"), and
+///   `distance_metric` (see `sample_limit_random`).
+/// - `start_selector` (callable or None): `start_selector(available, count)` returns `count`
+///   zero-based indices of the training rows that start the rays.
+/// - `direction_sampler` (callable or None): `direction_sampler(count, dimension)` returns a
+///   `(count, dimension)` array of ray directions.
+///
+/// Returns: the selection record with its diagnostics, as for `sample_limit_random`.
 #[pyfunction]
 #[pyo3(signature=(model, bounds, output, ray_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, start_selector=None, direction_sampler=None))]
 #[allow(
@@ -704,9 +726,15 @@ fn sample_limit_line_search<'py>(
     )
 }
 
-/// Select up to one novel design using native exploration line search and retain independent diagnostic evidence.
-/// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
-/// An omitted `ray_count` uses `max(1, default_candidate_count(d) / 84)` rays: about the predicted rows of one default pool.
+/// Select up to one novel design inside the requested response region by searching along rays.
+///
+/// Two limits include their boundaries. With only an upper limit, the region is the values above
+/// it; with only a lower limit, the values below it. When no novel point belongs to the region, the
+/// point with the largest signed regional margin is returned and the fallback is reported. The
+/// membership describes the prediction, not the unevaluated truth.
+///
+/// Parameters are as for `sample_limit_line_search`, but at least one of `lower` and `upper` is
+/// required. None as `ray_count` uses `max(1, default_candidate_count(d) // 84)`.
 #[pyfunction]
 #[pyo3(signature=(model, bounds, output, ray_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, start_selector=None, direction_sampler=None))]
 #[allow(
@@ -750,8 +778,47 @@ fn sample_exploration_line_search<'py>(
     )
 }
 
-/// Select up to one novel design using native limit random and retain independent diagnostic evidence.
-/// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
+/// Select up to one novel design near the response limits from a random pool.
+///
+/// The sampler draws a pool in a grown region around the observed limit interval, removes repeated
+/// designs, and selects the maximin design among the points near either limit. A point is near a
+/// limit when its normalized distance is within a cutoff, which expands up to
+/// `maximum_tolerance_cutoff`. When no point meets the largest cutoff, the closest boundary point
+/// is returned and the fallback is reported.
+///
+/// Parameters:
+/// - `model` (`Surrogate` or `CallbackSurrogate`): the model; it is copied, and the original is not
+///   changed.
+/// - `bounds` (`DesignBox`): the design space.
+/// - `output` (int): the zero-based response column.
+/// - `lower`, `upper` (float or None): the response limits. An absent side is unbounded.
+/// - `candidate_count` (int or None): the pool size. None uses `default_candidate_count(d)`.
+/// - `evaluation_ledger` (2D array of float or None): the designs evaluated so far; a novel design
+///   differs from every row.
+/// - `allow_repeated_evaluations` (bool): also accept a design of the ledger. Default False.
+/// - `requested_count` (int): the number of designs requested. Default 1.
+/// - `options` (dict or None): the fields of the native `RegionalPoolOptions`
+///   (designopt-surrogate), which documents their meanings and defaults: `region_growth_rate`,
+///   `minimum_tolerance_cutoff`, `maximum_tolerance_cutoff`, `retain_candidates`, and
+///   `distance_metric`. A `distance_metric` mapping has `metric` ("euclidean", "sqeuclidean",
+///   "cityblock", "chebyshev", "cosine", "correlation", "minkowski" with `power`, "seuclidean" with
+///   `variance`, or "mahalanobis" with `inverse_covariance`).
+/// - `seed` (int): the seed of an independent ChaCha8 stream. The draws do not reproduce NumPy.
+///   Default 0.
+/// - `sampler` (callable or None): `sampler(region, count)` takes a `DesignBox` and returns `count`
+///   rows; None draws uniform rows.
+///
+/// Returns: a dictionary with `selection` (the selected design, at most one row),
+/// `is_in_requested_region` (exploration with a selected design only: whether the prediction puts
+/// it in the region, False for the fallback; None otherwise), and `diagnostics` (the sampling
+/// region, the candidate counts, the predictor calls and rows, the cutoff and fallback flags, the
+/// elapsed time, and the optional candidate arrays).
+///
+/// Raises:
+/// - `TypeError`: a model of another type.
+/// - `ValueError`: invalid input or an unknown option key.
+///
+/// The first exception of a Python callable is raised unchanged.
 #[pyfunction]
 #[pyo3(signature=(model, bounds, output, candidate_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, sampler=None))]
 #[allow(
@@ -793,8 +860,15 @@ fn sample_limit_random<'py>(
     )
 }
 
-/// Select up to one novel design using native exploration random and retain independent diagnostic evidence.
-/// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
+/// Select up to one novel design inside the requested response region from a random pool.
+///
+/// The sampler draws a pool in a grown region around the observed response region, removes repeated
+/// designs, and maximizes the distance to the nearest training design among the predicted members.
+/// When no eligible point belongs, the point with the largest signed regional margin is returned,
+/// and the fallback and outside-region membership are reported.
+///
+/// Parameters are as for `sample_limit_random`, but at least one of `lower` and `upper` is
+/// required.
 #[pyfunction]
 #[pyo3(signature=(model, bounds, output, candidate_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, sampler=None))]
 #[allow(
@@ -836,7 +910,7 @@ fn sample_exploration_random<'py>(
     )
 }
 
-/// Register complete native regional random-pool and two-ray sampling interfaces.
+/// Register the random-pool and two-ray samplers and `default_candidate_count`.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(default_candidate_count, module)?)?;
     module.add_function(wrap_pyfunction!(sample_limit_line_search, module)?)?;

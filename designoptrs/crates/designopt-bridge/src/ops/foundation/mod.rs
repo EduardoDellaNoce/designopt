@@ -10,7 +10,7 @@ static IDENTITY_PARAMS: &[Param] = &[Param {
     default_doc: None,
 }];
 
-/// Register only implemented transport operations. These names are outside numerical coverage.
+/// Register the transport operations. They do no numerical work.
 pub(crate) fn register(registry: &mut Registry) {
     for operation in [
         Operation {

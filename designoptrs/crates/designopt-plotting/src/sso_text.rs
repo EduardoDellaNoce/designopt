@@ -2,31 +2,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Number text of the SSO run-history views: three significant digits, shares, and time units.
-//!
-//! Behavior: [`three_digits`] writes durations with three significant digits and keeps trailing
-//! zeros (`0.970`, `4.25`, `195`). [`math_number`] writes measures and coordinates with three
-//! significant digits and drops trailing zeros (`0.466`, `2`), with a power of ten outside
-//! `[0.001, 10 000)` (`2.37 × 10^-5`, which the figure draws as a superscript). [`number`] is the
-//! caption form of the comparison views: trailing zeros kept, and a power of ten outside
-//! `[0.001, 10 000)`. [`percent_text`] writes a share of the run time, and [`time_unit`] picks
-//! the unit of a time axis. A value from 999.5 to below 10 000 in magnitude rounds to 1000 or
-//! more and is written as a whole number (`1230`, `1000` for 999.7), never in e notation (the
-//! "four-digit rule").
-//!
-//! Theory: the general format `g` of C and Python chooses e notation when the decimal exponent of
-//! the rounded value reaches the precision, here 3. So `%.3g` switches to e notation as soon as the
-//! rounded value `r` reaches 1000, also for 999.5, which rounds up to 1000. The four-digit rule
-//! therefore tests `r`, not the value. `r` is a multiple of 10 from 1000 to 10 000, which an `f64`
-//! holds exactly, so writing it without decimals adds no rounding error. Its trailing zeros are
-//! place holders; the text keeps three significant digits. Rust and Python both round the exact
-//! binary value, ties to even (`1245` gives `1240`), so the texts of both implementations agree.
 
 use designopt_core::format_general;
 
 /// Return the rounding of `value` to three significant digits, or `None` for a nonfinite value.
-///
-/// Input: any `f64`. Output: the rounded value, ties to even on the exact binary value, as the
-/// Python `float(f"{value:.3g}")`.
+/// The rounding uses the exact binary value, ties to even (`1245` gives `1240`).
 fn rounded(value: f64) -> Option<f64> {
     value
         .is_finite()
@@ -34,19 +14,20 @@ fn rounded(value: f64) -> Option<f64> {
         .flatten()
 }
 
-/// Return the four-digit text of `value` when the rule applies: `|value| < 10 000` and its
-/// three-digit rounding `r` has `|r| >= 1000`. The text is `r` without decimals (`1230`).
+/// Return the four-digit text of `value` when the four-digit rule applies, else `None`.
 ///
-/// Input: any `f64`. Output: `Some(text)` when the rule applies, else `None`.
+/// The rule applies when `|value| < 10 000` and the three-digit rounding `r` has `|r| >= 1000`.
+/// The text is then `r` without decimals (`1230`, `1000` for 999.7), never e notation. The general
+/// format `%.3g` switches to e notation as soon as `r` reaches 1000, also for 999.5, so the rule
+/// tests `r`, not the value. `r` is a multiple of 10 that an `f64` holds exactly, so the text adds
+/// no rounding error; its trailing zeros are place holders.
 fn four_digits(value: f64) -> Option<String> {
     let r = rounded(value)?;
     (value.abs() < 1e4 && r.abs() >= 1e3).then(|| format!("{r:.0}"))
 }
 
-/// Return the decimal exponent of the three-digit rounding of a finite nonzero `value` and the
-/// two-decimal mantissa text, as Rust writes `{:.2e}` (`"1.23"`, `-5`).
-///
-/// Input: a finite `f64`. Output: `(mantissa, exponent)`.
+/// Return the two-decimal mantissa text and the decimal exponent of the three-digit rounding of a
+/// finite nonzero `value`, as Rust writes `{:.2e}`: for example `("1.23", -5)`.
 fn mantissa_exponent(value: f64) -> (String, i32) {
     let text = format!("{value:.2e}");
     let (mantissa, exponent) = text
@@ -60,15 +41,13 @@ fn mantissa_exponent(value: f64) -> (String, i32) {
     )
 }
 
-/// Return a number with three significant digits that keeps trailing zeros, as the Python
-/// `f"{value:#.3g}".rstrip(".")` with the four-digit rule.
+/// Return a duration text with three significant digits that keeps trailing zeros.
 ///
-/// Input: a finite `f64`, for example a duration in the unit of the view (every caller passes a
-/// finite value; a nonfinite value gives `nan` or `inf`).
-/// Output: text such as `0.970`, `4.25`, `195`, `0.00` for zero, and `1230` or `1000` (for 999.7)
-/// for values that round to 1000 or more below 10 000. From 10 000 on, and for `0 < |r| < 1e-4`,
-/// the text is the Python e notation with a two-decimal mantissa, a sign, and at least two
-/// exponent digits (`1.23e+04`, `5.00e-05`).
+/// Input: a finite `f64` in the unit of the view; a nonfinite value gives `nan` or `inf`. Output:
+/// text such as `0.970`, `4.25`, `195`, `0.00` for zero, and the four-digit text (see
+/// [`four_digits`]) from 1000 to below 10 000. From 10 000 on, and for `0 < |r| < 1e-4`, the text
+/// is e notation with a two-decimal mantissa, a sign, and at least two exponent digits
+/// (`1.23e+04`, `5.00e-05`).
 pub(crate) fn three_digits(value: f64) -> String {
     if !value.is_finite() {
         return format_general(value, 3);
@@ -97,11 +76,9 @@ pub(crate) fn three_digits(value: f64) -> String {
 /// Return a number with three significant digits without e notation: the plain form for zero and
 /// `0.001 <= |value| < 10 000`, otherwise a mantissa with two decimals and a power of ten.
 ///
-/// Input: a finite `f64` (every caller passes a finite value).
-/// Output: `0.466`, `2`, `999` (the Python `f"{value:.3g}"`), `1230` and `1000` (for 999.5) by
-/// the four-digit rule, and `2.37 × 10^-5` or `1.23 × 10^4` outside the plain range. DesignOptPy
-/// writes the power as mathtext (`2.37 \times 10^{-5}`); the figures draw `10^-5` as a superscript
-/// through `label_markup`.
+/// Input: a finite `f64`. Output: `0.466`, `2`, or `999` (trailing zeros dropped), `1230` and
+/// `1000` (for 999.5) by the four-digit rule, and `2.37 × 10^-5` or `1.23 × 10^4` outside the plain
+/// range. The figures draw `10^-5` as a superscript through `label_markup`.
 pub(crate) fn math_number(value: f64) -> String {
     if !value.is_finite() {
         return format_general(value, 3);
@@ -167,9 +144,8 @@ pub(crate) fn time_unit(longest: f64) -> (f64, &'static str) {
     }
 }
 
-/// Return a whole count with thousands separators, as the Python `f"{round(value):,}"`.
-///
-/// Input: a finite count. Output: text such as `1,200`.
+/// Return a finite count, rounded to a whole number with ties to even, with thousands separators,
+/// such as `1,200`.
 pub(crate) fn thousands(value: f64) -> String {
     let rounded = value.round_ties_even();
     let digits = format!("{:.0}", rounded.abs());
@@ -187,9 +163,8 @@ pub(crate) fn thousands(value: f64) -> String {
     }
 }
 
-/// Return the Python `{value:g}` text (six significant digits, trailing zeros removed).
-///
-/// Input: any `f64`. Output: text such as `0.7` or `20`.
+/// Return the general-format text of any `f64`: six significant digits, trailing zeros removed,
+/// such as `0.7` or `20`.
 pub(crate) fn general(value: f64) -> String {
     format_general(value, 6)
 }

@@ -1,18 +1,4 @@
-//! Native support-vector fitting with class-prior scaling and pooled cross-validation search.
-//!
-//! Each fold computes its own weighted center and sample scale. Validation rows never set these values.
-//! The native dual solvers keep equality-preserving updates. Their convergence evidence comes from a certificate
-//! that widens the final gap by the rounding of the recomputed gradient and of the equality constraint.
-//!
-//! Class priors: by default each class receives half of the total observation weight, so a rare class is not
-//! ignored. The center and the sample variance use these weights, with the denominator `1 - sum(w^2)`.
-//!
-//! Search: the default draws 50 log-uniform pairs of box constraint and kernel scale in `[1e-3, 1e3]` and scores
-//! each pair by the average of the two pooled out-of-fold class recalls (balanced accuracy), which does not
-//! reward predicting the majority class. The first best pair is refitted on all rows. Each fit restarts its own
-//! seeded ChaCha8 stream, so the search does not consume the workflow sampling stream; NumPy draws other values,
-//! so seeded pairs can differ from DesignOptPy. A fixed fit (`hyperparameter_trials = None`) is cheaper but can
-//! classify worse.
+//! Support-vector machine (SVM) classification with class-prior weights and a cross-validated hyperparameter search.
 
 use crate::dual_certificate::{DualPoint, Verdict, certify, compensated_product};
 use crate::gaussian_process::transform;
@@ -31,40 +17,53 @@ use rand::{Rng, SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// Native support-vector classification settings. Search uses an independent deterministic random stream.
+/// Settings of [`SvmClassifier`].
 #[derive(Debug, Clone)]
 pub struct SvmClassifierOptions {
+    /// Kernel family. Default: `RadialBasis`. `Linear` and `Polynomial` are also accepted; the polynomial kernel
+    /// needs a nonnegative `coefficient`. `Sigmoid` is an input error, because it can make the dual nonconvex.
     pub kernel: RegressionKernel,
-    /// Fixed-fit box constraint. Search requires the default value one.
+    /// Box constraint `C` of a fixed fit, positive and finite. Default: `1`.
+    /// A larger value fits the training labels more closely; a smaller value gives a wider margin.
+    /// A search requires the default, because it draws its own values.
     pub c: f64,
-    /// Fixed-fit kernel coefficient. None selects `1 / design_width`, including constant coordinates.
+    /// Kernel coefficient of a fixed fit, positive and finite. Default: `None`, `1 / design_width`, including
+    /// constant coordinates. A search requires `None`, because it draws its own values.
     pub gamma: Option<f64>,
+    /// Degree of the polynomial kernel, at most `i32::MAX`. Default: `3`. Other kernels ignore it.
     pub degree: u32,
+    /// Additive constant of the polynomial kernel, finite. Default: `0`. Other kernels ignore it.
     pub coefficient: f64,
+    /// Center and scale each coordinate with the class-prior weights before the kernel. Default: `true`.
     pub standardize: bool,
+    /// Give each represented label half of the total observation weight. Default: `true`.
+    /// With `false`, the weights are only normalized to sum to one, so the majority label dominates.
     pub balance_classes: bool,
-    /// Random log-uniform `(C, kernel_scale)` trials in `[1e-3, 1e3]`. Default 50. None selects one fixed fit.
-    /// Each count must be positive.
+    /// Number of random log-uniform `(C, kernel_scale)` trials of the search, both in `[1e-3, 1e3]`, positive.
+    /// Default: `Some(50)`. `None` selects one fixed fit with `c` and `gamma`: cheaper, but it can classify worse.
     pub hyperparameter_trials: Option<usize>,
-    /// Seed for each fit's independent search stream. It does not consume the workflow sampling stream.
+    /// Seed of the independent search stream of each fit. Default: `0`.
+    /// The search does not consume the workflow sampling stream.
     pub search_seed: u64,
-    /// One-class error/support fraction in `(0, 1]`.
+    /// One-class parameter in `(0, 1]`: an upper bound on the weight fraction outside the region and a lower
+    /// bound on the weight fraction of the support vectors. Default: `0.05`. Two-class fits ignore it.
     pub nu: f64,
+    /// Largest accepted maximal violating pair gap of the dual, positive and finite. Default: `1e-6`.
     pub tolerance: f64,
+    /// Largest number of two-variable updates of one dual solve, positive. Default: `100_000`.
     pub maximum_iterations: usize,
+    /// Keep an unconverged solve and report it with `converged: false`. Default: `false`, which returns a
+    /// numerical error instead.
     pub allow_nonconvergence: bool,
+    /// Keep the gap of every iteration of the final fit in [`SvmFitDiagnostics::gap_history`] and the search
+    /// folds in [`SvmFitDiagnostics::folds`]. Default: `false`.
     pub retain_history: bool,
-    /// Validation partition of the hyperparameter search. Default: five stratified folds, dealt once for all trials.
-    ///
-    /// It has an effect only when a search runs. `KFold` deals `min(fold_count, rows)` stratified folds, `Holdout`
-    /// validates `min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` rows of each label `k` with `n_k` rows, and
-    /// `Partition` uses the caller's fold of each row. A search fits at most `F * trials + 1` times, where `F` is the
-    /// fold count of one partition (one for holdout). `repartition = true` draws a new partition for every trial:
-    /// the selection is more robust to partition luck, but each score is noisier, so it needs more trials.
-    /// A supplied partition fits only one data set, so `train_svm_active` rejects it before any evaluation.
-    /// See [`SvmSearchValidation`] for the full rules.
+    /// Validation partition of the search. Default: five stratified folds, dealt once for all trials.
+    /// It has an effect only when a search runs. A search fits at most `F * trials + 1` times, where `F` is the
+    /// fold count of one partition (one for holdout). [`SvmSearchValidation`] has the rules and the tradeoff of
+    /// `repartition`.
     pub search_validation: SvmSearchValidation,
-    /// Threads for the hyperparameter search. Default: one, the serial search on the calling thread.
+    /// Threads of the search. Default: one, the serial search on the calling thread.
     ///
     /// With more workers, the search prepares the folds of a static partition in parallel and runs several trials
     /// at the same time.
@@ -77,7 +76,6 @@ pub struct SvmClassifierOptions {
 }
 
 impl Default for SvmClassifierOptions {
-    /// Use standardized equal-prior Gaussian classification and the target's 50-trial search budget.
     fn default() -> Self {
         Self {
             kernel: RegressionKernel::RadialBasis,
@@ -100,9 +98,9 @@ impl Default for SvmClassifierOptions {
     }
 }
 
-/// Validation partition of the SVM hyperparameter search.
+/// Validation partition of the hyperparameter search of [`SvmClassifier`].
 ///
-/// Behavior: the search fits each trial on the training part of every fold of a partition, labels the validation
+/// The search fits each trial on the training part of every fold of a partition, labels the validation
 /// rows of that fold, and scores the pooled labels of all validated rows. The choices differ in which rows validate:
 /// - `KFold` deals the rows to `K = min(fold_count, rows)` stratified folds. It shuffles the rows of each label,
 ///   places the label groups one after the other (`false`, then `true`), and deals the whole sequence to the folds
@@ -125,9 +123,8 @@ impl Default for SvmClassifierOptions {
 /// of the setting with the luck of its partition, so a reliable choice needs more trials, about twice as many.
 ///
 /// A supplied partition fits exactly one training set, with one row count. A learning run changes the row count at
-/// every update, so `train_svm_active` rejects a supplied partition before any evaluation. The serde tags `"k-fold"`,
-/// `"holdout"`, and `"partition"` name the methods. DesignOptPy offers the same choices as the records
-/// `SvmKFoldValidation`, `SvmHoldoutValidation`, and `SvmPartitionValidation`.
+/// every update, so [`crate::train_svm_active`] rejects a supplied partition before any evaluation. The serde tags
+/// `"k-fold"`, `"holdout"`, and `"partition"` name the methods.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "method", rename_all = "kebab-case")]
 pub enum SvmSearchValidation {
@@ -152,34 +149,45 @@ impl Default for SvmSearchValidation {
     }
 }
 
-/// Dual optimality and actual search work. Convergence is not predictive accuracy.
+/// Dual-solve evidence of the final fit of [`SvmClassifier`] and the work of its search.
+///
+/// Convergence describes the dual solve, not predictive accuracy.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SvmFitDiagnostics {
-    /// True when a feasible point near the final coefficients has a KKT gap within the tolerance, after the rounding
-    /// allowance of the recomputed scores and of `equality_residual`.
+    /// True when the convergence certificate holds: a feasible point near the final coefficients has a
+    /// Karush-Kuhn-Tucker (KKT) gap within the tolerance, after the rounding allowance of the recomputed scores and
+    /// of `equality_residual`. See [`crate::SupportVectorSurrogate`] for the certificate.
     pub converged: bool,
+    /// Two-variable updates of the final dual solve.
     pub iterations: usize,
     /// Final maximal violating pair gap of the stored coefficients, from scores recomputed with compensated sums.
     pub kkt_gap: f64,
+    /// Final dual objective: `sum(alpha) - 0.5 alpha'Q alpha` (maximized) for two classes, and
+    /// `0.5 alpha'K alpha` (minimized) for one class.
     pub dual_objective: f64,
     /// Size of the equality residual of the stored coefficients: `|sum(y alpha)|` for two classes, and
-    /// `|sum(alpha) - sum(prior weights)|` for one class. The sum is exact and then rounded once, so zero means exactly zero.
+    /// `|sum(alpha) - sum(prior weights)|` for one class. The sum is exact and then rounded once, so zero means
+    /// exactly zero.
     pub equality_residual: f64,
+    /// The label of a one-class fit, or `None` for a two-class fit.
     pub one_class_label: Option<bool>,
+    /// Gap before each update, after each feasibility repair, and at the end of the final dual solve.
+    /// `None` unless [`SvmClassifierOptions::retain_history`] is set.
     pub gap_history: Option<Vec<f64>>,
+    /// Training rows with a positive dual coefficient.
     pub support_vectors: usize,
+    /// Box constraint `C` of the final fit, or `None` for a one-class fit.
     pub box_constraint: Option<f64>,
+    /// Kernel scale `gamma^(-1/2)` of the final fit.
     pub kernel_scale: Option<f64>,
+    /// Best balanced accuracy of the search, in `[0, 1]`, or `None` when no search ran.
     pub search_score: Option<f64>,
-    /// Search trials that ran. The search stops before its trial budget when the best pooled score reaches the
-    /// largest possible score of every later trial, the score of a trial that labels every validated positive-weight
-    /// row of its partition correctly.
+    /// Search trials that ran; zero when no search ran. It can be below the trial budget (see the early stops of
+    /// [`SvmClassifier`]).
     pub search_trials: usize,
-    /// Fold fits that ran, plus the final refit: at most `F * trials + 1`, where `F` is the fold count of one
-    /// partition of `SvmClassifierOptions::search_validation` (one for holdout). A trial skips its remaining folds
-    /// when even correct labels on every validated row not yet labeled cannot beat the best score. Learning
-    /// `model_fits` still counts this trainer call once. With several `SvmClassifierOptions::workers`, the count stays
-    /// that of the serial search; extra fold fits of concurrent trials can run but are not counted.
+    /// Fold fits of the serial search, plus the final fit: at most `F * trials + 1`, where `F` is the fold count of
+    /// one partition of [`SvmClassifierOptions::search_validation`] (one for holdout). Extra fold fits of a parallel
+    /// search are not counted. A learning run counts this whole fit as one model fit.
     pub estimator_fits: usize,
     /// Optional fold per supplied row, including zero-weight rows, kept with `retain_history` when a search runs.
     /// A static k-fold or supplied partition gives the zero-based fold of each row. A static holdout gives `0` for a
@@ -201,17 +209,66 @@ struct SvmFit {
     one_class_label: Option<bool>,
 }
 
-/// Native two-class classifier and one-class occupied-region bootstrap.
-/// The backend uses native dual optimization and ChaCha8 search randomness, rather than LIBSVM and NumPy trajectories.
+/// Support-vector machine (SVM) classifier of Boolean labels, with a one-class mode for rows of one label.
+///
+/// With both labels present, a fit solves the two-class C-SVM. With one label only, it solves a one-class SVM that
+/// describes the region that the rows occupy, so a classifier exists before the other label appears.
+///
+/// # Theory
+///
+/// The two-class SVM finds the decision function `f(x) = sum_i y_i alpha_i K(x, x_i) + offset`, with `y_i = +1` for
+/// true and `-1` for false, that separates the labels with the largest margin in the feature space of the kernel.
+/// The box constraint `C` bounds each dual coefficient `alpha_i`, and so trades the margin width against training
+/// errors. The one-class SVM (Schoelkopf et al. 2001) separates the rows from the origin in the feature space;
+/// `nu` bounds the fraction of weight outside the region. Both duals are solved by sequential minimal optimization
+/// (SMO) on maximal violating pairs, with the convergence certificate of [`crate::SupportVectorSurrogate`].
+///
+/// Class priors: by default each label receives half of the total observation weight, so a rare label is not
+/// ignored. The two-class penalty of row `i` is `C * rows * prior_i`. The center and the sample variance of the
+/// standardization use the prior weights, with the denominator `1 - sum(prior^2)`; an exactly constant coordinate
+/// keeps its constant as center and unit scale. Each fit, including each search fold, computes its prior, center,
+/// and scale from its training rows only, so validation rows never set these values.
+///
+/// # Hyperparameter search
+///
+/// The search draws `hyperparameter_trials` pairs of box constraint `C` and kernel scale `s = gamma^(-1/2)`,
+/// log-uniform in `[1e-3, 1e3]`, from its own ChaCha8 stream. It scores each pair by balanced accuracy: the
+/// average of the two pooled out-of-fold label recalls, weighted by the observation weights of the validated rows,
+/// also when `balance_classes` is false. Balanced accuracy does not reward
+/// predicting the majority label. The first best pair is refitted on all rows. The search runs only when the
+/// minority label has at least two rows.
+///
+/// Two early stops save fits without changing the selected pair or the search score. The search stops when the
+/// best score reaches the largest possible score of every later trial. A trial stops before a fold when even
+/// correct labels on all its validated rows not yet labeled cannot beat the best score; this is a true bound,
+/// because the score adds nonnegative weights. A skipped fold fit does not run, so it cannot return an error.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_surrogate::{ClassifierModel, SvmClassifier, SvmClassifierOptions};
+/// use ndarray::array;
+///
+/// let samples = array![[0.0], [0.1], [0.2], [0.8], [0.9], [1.0]];
+/// let labels = array![false, false, false, true, true, true];
+/// let options = SvmClassifierOptions { hyperparameter_trials: None, ..Default::default() };
+/// let mut classifier = SvmClassifier::new(options);
+/// classifier.fit(samples.view(), labels.view(), None)?;
+/// let prediction = classifier.classify(array![[0.05], [0.95]].view())?;
+/// assert_eq!(prediction.labels, array![false, true]);
+/// # Ok::<(), designopt_surrogate::DesignOptError>(())
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct SvmClassifier {
+    /// Settings of the next fit.
     pub options: SvmClassifierOptions,
     fitted: Option<SvmFit>,
+    /// Evidence of the last successful fit, or `None` before the first fit.
     pub diagnostics: Option<SvmFitDiagnostics>,
 }
 
 impl SvmClassifier {
-    /// Construct an unfitted classifier with explicit numerical and search controls.
+    /// Return an unfitted classifier with these settings.
     pub fn new(options: SvmClassifierOptions) -> Self {
         Self {
             options,
@@ -219,17 +276,17 @@ impl SvmClassifier {
         }
     }
 
-    /// Return original-coordinate support vectors, or None before successful fitting.
+    /// Borrow the support vectors in original coordinates, one per row, or `None` before the first fit.
     pub fn support_vectors(&self) -> Option<&Array2<f64>> {
         self.fitted.as_ref().map(|fit| &fit.original_support)
     }
 
-    /// Borrow the fitted weighted column center, or None before fitting.
+    /// Borrow the weighted center of each coordinate, or `None` before the first fit.
     pub fn center(&self) -> Option<&Array1<f64>> {
         self.fitted.as_ref().map(|fit| &fit.mean)
     }
 
-    /// Borrow the fitted positive column scale, or None before fitting.
+    /// Borrow the positive scale of each coordinate, or `None` before the first fit.
     pub fn scale(&self) -> Option<&Array1<f64>> {
         self.fitted.as_ref().map(|fit| &fit.scale)
     }
@@ -245,40 +302,24 @@ impl SvmClassifier {
         Some((diagnostics.box_constraint?, fit.gamma))
     }
 
-    /// Fit finite nonempty sample-major designs and Boolean labels with optional nonnegative row weights.
-    /// Every represented class needs positive total weight. Zero weights keep their search fold slots.
-    /// Search draws C values, kernel scales, then the partitions of `options.search_validation`: by default one
-    /// continuous stratified assignment of `min(5, rows)` folds for all trials, and with `repartition` one per trial.
-    /// Before any fit, it checks a supplied partition, and that the training part of every fold and the validated
-    /// rows give both labels a positive total weight (`InvalidInput("each label class needs a positive total sample
-    /// weight")`). It pools the weighted out-of-fold class recalls of the validated rows and keeps the first best pair
-    /// before a full-data refit. Every fold computes its own class prior and preprocessing.
-    /// Minority counts below two skip search.
-    /// Failed validation or required convergence preserves the last successful fit.
+    /// Fit designs and Boolean labels, with optional nonnegative row weights.
     ///
-    /// The search runs the trials in their drawn order and stops early in two cases. Neither case changes the
-    /// selected pair or the search score:
-    /// - It stops the search when the best score reaches the largest possible score of every later trial: the sum of
-    ///   the pooled weights of the validated rows of its partition. No later trial can have a strictly larger score.
-    ///   With one partition for all trials, this is one value.
-    /// - It stops a trial before a fold when the trial cannot beat the best score, even with correct labels on every
-    ///   validated row that it has not labeled yet. This is a bound: the score adds nonnegative weights in row order,
-    ///   and rounded sums of nonnegative terms cannot grow when terms are left out.
+    /// Inputs: finite designs, one per row, with at least one row and one column; one label per row; and optional
+    /// weights, one per row. Every represented label needs a positive total weight. A zero-weight row does not
+    /// enter the dual, but it keeps its search fold slot and counts in `rows` of the two-class penalty.
+    /// The search draws the C values, the kernel scales, and then the partitions of `options.search_validation`.
+    /// A static partition prepares each fold once for all trials; it keeps the kernel inputs of all folds when they
+    /// need at most 128 MiB. A failed fit leaves the last successful fit unchanged.
     ///
-    /// The skipped fits do not run, so an error that one of them would raise no longer occurs.
-    /// A static partition computes the preprocessing and the gamma-independent kernel inputs of each fold once, before
-    /// the first trial, and every trial reuses them. A preparation error is returned when the first trial reaches its
-    /// fold, so the errors keep the order of a fit without this cache. The kernel inputs are kept when all folds need
-    /// at most `SVM_SEARCH_CACHE_BYTES` bytes; otherwise each fit evaluates its kernel again. With `repartition`, each
-    /// trial prepares each fold of its own partition when it reaches the fold, without kernel inputs, because no other
-    /// trial reuses them.
+    /// # Errors
     ///
-    /// With `options.workers` above one, the folds of a static partition are prepared in parallel and the trials run
-    /// on several threads (`run_search_trial`). A trial skips folds with the scores of the earlier trials that have
-    /// finished (`SearchRound`). This is a lower bound of the best score that the serial search uses, so the trial fits
-    /// every fold that the serial search fits for it, and possibly more. The trial results are then applied in trial
-    /// order with the exact serial bound (`SearchTrial::replay`). The selection, the score, the counts, and the
-    /// first error are therefore those of the serial search.
+    /// - `InvalidInput` for an option outside its domain (see [`SvmClassifierOptions`]), empty or nonfinite designs,
+    ///   misaligned labels, invalid weights, or a label without positive total weight. Also, when both labels are
+    ///   present and `hyperparameter_trials` is set, for `c` other than 1 or `gamma` set, for a supplied partition
+    ///   that breaks the rules of [`SvmSearchValidation::Partition`], for a fold whose training part or validated
+    ///   rows give a label no positive weight, or for a fit count that overflows. These checks run before any fit.
+    /// - `Numerical` when a dual solve does not converge and `allow_nonconvergence` is false, or when the
+    ///   arithmetic is not finite.
     pub fn fit(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -453,19 +494,20 @@ impl SvmClassifier {
 }
 
 impl ClassifierModel for SvmClassifier {
-    /// Return finite positive-for-true margins and Boolean labels for finite query rows.
-    /// A false one-class model labels an exact zero inlier margin false, as its represented class requires.
+    /// Return the labels and finite decisions of finite query rows; a larger decision favors true.
+    ///
+    /// A two-class model labels a zero decision true. A one-class model gives its own label to the rows inside its
+    /// region, boundary included, and the other label to the rest. The prediction has no probability.
     fn classify(&self, samples: ArrayView2<'_, f64>) -> Result<ClassificationPrediction> {
         classify_svm(self.fitted.as_ref().ok_or_else(unfitted)?, samples)
     }
 }
 
-/// Fit and return the native boundary, selected hyperparameters, and numerical diagnostics.
+/// Return a new [`SvmClassifier`] fitted to unweighted designs and labels.
 ///
-/// Inputs: finite sample-major designs, one Boolean label per row, and the options. The hyperparameter search uses
-/// `options.search_validation`: by default `min(5, rows)` stratified folds dealt once, which costs at most
-/// `min(5, rows) * trials + 1` fits; in general `F * trials + 1` for `F` folds of one partition (one for holdout).
-/// Output: the fitted classifier and its diagnostics, or the errors of [`SvmClassifier::fit`].
+/// # Errors
+///
+/// The errors of [`SvmClassifier::fit`].
 pub fn train_svm_classifier(
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,
@@ -476,9 +518,13 @@ pub fn train_svm_classifier(
     Ok(classifier)
 }
 
-/// Assign nonempty Boolean labels to `min(5,n)` folds. Shuffle each class, concatenate, then deal continuously.
-/// The sequence never restarts at a class boundary. Return zero-based folds, one per supplied row.
-/// This is the default partition of the hyperparameter search (`SvmSearchValidation::default()`).
+/// Assign `n` Boolean labels to `min(5, n)` stratified folds, the default partition of the SVM search.
+///
+/// The dealing rule is that of [`SvmSearchValidation::KFold`]. Output: the zero-based fold of each row.
+///
+/// # Errors
+///
+/// `InvalidInput` for empty labels.
 pub fn svm_stratified_folds(
     labels: ArrayView1<'_, bool>,
     rng: &mut impl rand::Rng,
@@ -551,7 +597,7 @@ fn stratified_holdout(
 /// Inputs: the validation choice, the labels (each label with at least two rows), the positive trial count, and the
 /// search stream. Output: one assignment for all trials, or one per trial in trial order with `repartition = true`.
 /// A supplied partition draws nothing. The default choice consumes the draws of one `svm_stratified_folds` call, so
-/// default searches keep their selections.
+/// the default search draws the folds of that function.
 fn search_assignments(
     validation: &SvmSearchValidation,
     labels: ArrayView1<'_, bool>,
@@ -580,7 +626,7 @@ fn search_assignments(
 ///
 /// Rules, in this order: one fold per training row; folds numbered `0` to `K - 1` with every fold nonempty; `K >= 2`;
 /// and both labels in the training part (the rows outside the fold) of every fold. Each broken rule returns
-/// `InvalidInput` with the DesignOptPy message of that rule.
+/// `InvalidInput` with the message of that rule.
 fn supplied_fold_count(folds: &Array1<usize>, labels: ArrayView1<'_, bool>) -> Result<usize> {
     let invalid = |message: &str| Err(DesignOptError::InvalidInput(message.into()));
     if folds.len() != labels.len() {
@@ -1254,7 +1300,7 @@ impl SearchRound {
 /// possible score before each reached fold, and the trial score, a bound stop, or the first error.
 ///
 /// Before each fold, the trial stops when even correct labels on every validated row that it has not labeled yet
-/// cannot beat the bound. This is the per-fold bound of [`SvmClassifier::fit`]. Without prepared folds, the trial
+/// cannot beat the bound. This is the per-fold bound of [`SvmClassifier`]. Without prepared folds, the trial
 /// prepares each fold when it reaches it, without kernel inputs, because no other trial reuses them. The trial only
 /// reads shared data, so several trials can run at the same time.
 fn run_search_trial(

@@ -17,7 +17,7 @@ use std::sync::Arc;
 /// The other pairs of the result were drawn and evaluated by the run of the result, with its seed.
 /// `sampling`, `evaluation_batches`, and `work_plan.evaluation_count` of the result count only
 /// these evaluated pairs. A pair that copies its transposed pair (see
-/// `XRayConfig::sample_sources`) follows its source pair, as in every run, so it is not listed.
+/// [`XRayConfig::sample_sources`]) follows its source pair, as in every run, so it is not listed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReuseRecord {
     /// One entry per earlier model run that drew copied pairs, in the order of their first pair.
@@ -27,11 +27,11 @@ pub struct ReuseRecord {
 /// The copied pairs that one earlier model run drew.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReuseSource {
-    /// The indices of the copied pairs in `ProjectionResult::projections`, in ascending order.
+    /// The indices of the copied pairs in [`ProjectionResult::projections`], in ascending order.
     pub pairs: Vec<usize>,
     /// The seed of the model run that drew these pairs.
     pub seed: u64,
-    /// The result-affecting configuration of that run, as `XRayConfig::numerical_configuration`.
+    /// The result-affecting configuration of that run, as [`XRayConfig::numerical_configuration`].
     #[serde(with = "crate::wire::shared_text")]
     pub numerical_configuration: Arc<str>,
 }
@@ -50,7 +50,7 @@ impl ReuseRecord {
     }
 }
 
-/// Return, for each pair of `XRayConfig::projection_pairs`, whether `compute_projections_reusing`
+/// Return, for each pair of [`XRayConfig::projection_pairs`], whether [`compute_projections_reusing`]
 /// copies its projection from `previous`.
 ///
 /// Input: retained model projections of this domain. Output: true for each pair that draws its
@@ -59,13 +59,16 @@ impl ReuseRecord {
 /// variable over the solution box, so its sampling box did not change, and the retained draw is a
 /// valid draw for the current inputs. All entries are false when more than two variables changed.
 ///
-/// An error names the reason that no pair can be copied: stored observations, another domain, a
-/// relabeled result, changed declared evaluator or sampler inputs, a changed batch size, an edit
-/// of any input other than the box bounds, or no box-bound edit at all.
-///
 /// The call cannot check the model. Copying a pair is valid only when the model responses do not
 /// depend on the box bounds. The evaluator receives the whole configuration, so a model could read
 /// them. A caller that uses this function declares that its model does not.
+///
+/// # Errors
+///
+/// `InvalidInput` that names the reason that no pair can be copied: stored observations, another
+/// domain, a relabeled result, changed declared evaluator or sampler inputs, a changed batch size,
+/// an edit of any input other than the box bounds, or no box-bound edit at all. The errors of the
+/// input observers.
 pub fn reusable_pairs(domain: &XRayDomain, previous: &ProjectionResult) -> Result<Vec<bool>> {
     let config = domain.config();
     let retained = &previous.configuration;
@@ -130,28 +133,34 @@ pub fn reusable_pairs(domain: &XRayDomain, previous: &ProjectionResult) -> Resul
         .collect())
 }
 
-/// Compute projections as `compute_projections_with_sampler` does, but copy the retained
-/// projection of each pair that `reusable_pairs` admits, instead of drawing and evaluating it.
+/// Compute projections as [`compute_projections_with_sampler`](crate::compute_projections_with_sampler) does,
+/// but copy the retained projection of each pair that [`reusable_pairs`] admits, instead of drawing and
+/// evaluating it.
 ///
 /// Inputs: the domain, the model, the sampler, the retained model projections `previous` of this
 /// domain, the seed of the new draws, and the job control. Output: a complete result. The copied
 /// pairs share every array with `previous`. The other pairs draw from `seed` in pair order and
-/// call the sampler and the model as in a plain run. `reused` names the copied pairs and the runs
-/// that drew them. When no pair can be copied, the result is that of a plain run, with no record.
-/// An inadmissible edit returns the error of `reusable_pairs`. Cancellation, a deadline, a model
-/// error, or an input change returns an error and no partial result.
+/// call the sampler and the model as in a plain run. [`ProjectionResult::reused`] names the copied
+/// pairs and the runs that drew them. When no pair can be copied, the result is that of a plain run,
+/// with no record.
 ///
-/// Behavior and tradeoff: a copied pair calls neither the sampler nor the model, and it draws no
+/// Tradeoff: a copied pair calls neither the sampler nor the model, and it draws no
 /// value from the seeded stream. So the later pairs take other values of the stream than in a full
 /// run, and a seeded result differs from a full recomputation with the same seed. The result then
 /// holds the draws of several seeds; `reused` records them. A stateful custom sampler gets fewer
-/// calls, one per evaluated pair. The run is serial: the worker count of `XRayWorker::set_workers`
-/// does not apply.
+/// calls, one per evaluated pair. The run is serial: the worker count of
+/// [`XRayWorker::set_workers`](crate::XRayWorker::set_workers) does not apply.
 ///
 /// Requirement: the model responses must not depend on the box bounds. The call cannot check
 /// this, because the evaluator receives the whole configuration. Calling this function declares
-/// it. With the Worst marker criterion, the copied labels equal those that the same draw gives now,
-/// because every other input of the labels is unchanged.
+/// it. With the Worst marker criterion, the copied labels equal those that the same draw gives for
+/// the current inputs, because every other input of the labels is unchanged.
+///
+/// # Errors
+///
+/// The errors of [`reusable_pairs`], model and sampler errors, [`XRayError::Cancelled`],
+/// [`XRayError::DeadlineExceeded`], and [`XRayError::StaleResult`] when the inputs change during the run.
+/// No partial result is returned.
 pub fn compute_projections_reusing<E: XRayEvaluator + ?Sized, S: ProjectionSampler + ?Sized>(
     domain: &XRayDomain,
     evaluator: &mut E,

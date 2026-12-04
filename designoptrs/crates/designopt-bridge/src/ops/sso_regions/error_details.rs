@@ -1,7 +1,4 @@
-//! Structured SSO exception evidence for the approved unreleased plain-value transport.
-//!
-//! This module uses the checked BridgeError and FailureLatch helpers published in bridge API revision 3.
-//! Error details contain no object or callback handles. Numerical arrays never pass through JSON.
+//! Plain error evidence of the region and SSO errors. It holds no object or callback handle.
 
 use super::shared::LatchSlot;
 use crate::ops::evidence::to_value;

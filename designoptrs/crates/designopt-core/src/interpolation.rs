@@ -1,4 +1,4 @@
-//! Functional design variables reconstruct native interpolation curves from fixed and free nodal values.
+//! Functional design variables: curves interpolated from free and fixed node values.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -8,19 +8,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BottomUpMapping, DesignOptError, MappingResponse, Result};
 
-/// Rule for reconstructing a finite function from its support values.
+/// How a curve interpolates between its support points. Default: [`Pchip`](Self::Pchip).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InterpolationMethod {
-    /// Piecewise cubic Hermite interpolating polynomial, matching the Python functional-mapping default.
-    /// Shape-preserving slope rules avoid new extrema on monotone support intervals.
+    /// Piecewise cubic Hermite interpolating polynomial (PCHIP). Its slope rule preserves the shape of the data:
+    /// it adds no extremum between support points and keeps monotone data monotone.
     #[default]
     Pchip,
-    /// Piecewise linear interpolation, with each segment using its support-point secant slope.
+    /// Piecewise linear interpolation between neighboring support points.
     Linear,
 }
 
-/// A finite scalar interpolation curve with one or more strictly increasing support locations.
+/// A scalar curve that interpolates finite support points with strictly increasing locations.
 #[derive(Debug, Clone, Serialize)]
 pub struct InterpolationCurve {
     locations: Array1<f64>,
@@ -31,10 +31,16 @@ pub struct InterpolationCurve {
 }
 
 impl InterpolationCurve {
-    /// Construct a linear or shape-preserving cubic curve from finite equally sized support vectors.
-    /// Locations must be nonempty and strictly increasing. Values must be finite.
-    /// A single support point defines a constant function everywhere, including when extrapolation is disabled.
-    /// More points use the selected method, with optional continuation of the outermost segment beyond support bounds.
+    /// Build a curve through the support points `(locations[i], values[i])`.
+    ///
+    /// One support point gives a constant curve everywhere, also without extrapolation. With `extrapolate`, the
+    /// outermost segment continues beyond the support range.
+    ///
+    /// # Errors
+    ///
+    /// - [`DesignOptError::InvalidInput`] for empty or unequal vectors, a nonfinite value, or locations that do
+    ///   not strictly increase.
+    /// - [`DesignOptError::Numerical`] when an interval width, a secant, or a slope is not representable.
     pub fn new(
         locations: Array1<f64>,
         values: Array1<f64>,
@@ -151,20 +157,25 @@ impl InterpolationCurve {
         })
     }
 
-    /// Return the finite, strictly increasing support locations without copying them.
+    /// Return the support locations without copying them.
     pub fn locations(&self) -> &Array1<f64> {
         &self.locations
     }
 
-    /// Return the finite support values without copying them.
+    /// Return the support values without copying them.
     pub fn values(&self) -> &Array1<f64> {
         &self.values
     }
 
-    /// Evaluate one finite query location and return a finite interpolated or extrapolated value.
-    /// Disabled extrapolation rejects queries outside the support interval, except for constant one-point curves.
-    /// Cubic intervals use Hermite basis functions and monotonicity-preserving support derivatives.
-    /// Shape preservation applies inside the support range. Cubic extrapolation can introduce extrema.
+    /// Return the curve value at one finite query location.
+    ///
+    /// Shape preservation holds only inside the support range; cubic extrapolation can add extrema.
+    ///
+    /// # Errors
+    ///
+    /// - [`DesignOptError::InvalidInput`] for a nonfinite query, or a query outside the support range without
+    ///   extrapolation (a one-point curve accepts every query).
+    /// - [`DesignOptError::Numerical`] when the value is not finite.
     pub fn evaluate_at(&self, query: f64) -> Result<f64> {
         match self.locate(query)? {
             QueryLocation::Value(value) => Ok(value),
@@ -174,9 +185,13 @@ impl InterpolationCurve {
         }
     }
 
-    /// Evaluate finite query locations and return one finite curve value per query.
-    /// Each query gives the same value as `evaluate_at`. The constants of an interval are computed once
-    /// for consecutive queries in that interval, so sorted queries reuse them for long runs.
+    /// Return the curve value at each query, with the value of [`evaluate_at`](Self::evaluate_at).
+    ///
+    /// Consecutive queries in one interval share its constants, so sorted queries cost less.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`evaluate_at`](Self::evaluate_at), for the first failing query.
     pub fn evaluate(&self, queries: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
         let mut values = Vec::with_capacity(queries.len());
         let mut constants: Option<IntervalConstants> = None;
@@ -318,7 +333,12 @@ struct IntervalConstants {
     second_slope_ratio: f64,
 }
 
-/// A functional variable's independent node locations and prescribed fixed support values.
+/// A functional design variable: a curve whose values at free nodes are design coordinates.
+///
+/// Some design variables are functions, for example a thickness along a beam. A functional variable
+/// represents such a function by its values at interpolation nodes. The values at the free nodes are design
+/// coordinates; fixed points prescribe the other values. An [`InterpolationCurve`] through all node values gives
+/// the function.
 #[derive(Debug, Clone, Serialize)]
 pub struct FunctionalVariable {
     free_locations: Array1<f64>,
@@ -336,11 +356,15 @@ pub struct FunctionalVariable {
 }
 
 impl FunctionalVariable {
-    /// Construct finite support data, removing free nodes replaced by fixed locations.
-    /// Free locations must strictly increase. Fixed locations may be unordered and may repeat with identical values.
-    /// Contradictory fixed values at the same location fail. At least one free or fixed support point is required.
-    /// Each remaining free location consumes one scalar design coordinate.
-    /// The merged location order does not depend on the free values, so it is computed once here.
+    /// Combine free node locations with fixed points. A fixed point at a free location replaces that free node.
+    ///
+    /// Fixed locations can be unordered and can repeat with equal values. Each remaining free node takes one
+    /// design coordinate.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a nonfinite value, free locations that do not strictly increase,
+    /// fixed vectors of unequal length, two different values at one fixed location, or no support point.
     pub fn new(
         free_locations: Array1<f64>,
         fixed_locations: Array1<f64>,
@@ -410,7 +434,7 @@ impl FunctionalVariable {
         })
     }
 
-    /// Return the remaining strictly increasing independent node locations.
+    /// Return the locations of the remaining free nodes, strictly increasing.
     pub fn free_locations(&self) -> &Array1<f64> {
         &self.free_locations
     }
@@ -425,10 +449,12 @@ impl FunctionalVariable {
         &self.fixed_values
     }
 
-    /// Merge one finite free-value vector with prescribed supports and return sorted locations and values.
-    /// Free values must match the remaining free-node count. Fixed-node replacement already occurred during construction.
-    /// Returned support vectors are finite, equally sized, nonempty, and strictly increasing in location.
-    /// The merge order was fixed at construction. Each call only places the values in that order.
+    /// Merge the free values with the fixed points and return the support locations and values, sorted by
+    /// location.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a nonfinite value or a length other than the free-node count.
     pub fn interpolation_support(
         &self,
         free_values: ArrayView1<'_, f64>,
@@ -475,10 +501,11 @@ impl FunctionalVariable {
     }
 }
 
-/// A mutable system model whose design variables are native scalar interpolation curves.
+/// A model whose design variables are interpolation curves.
+///
+/// Every closure `FnMut(&[Vec<InterpolationCurve>]) -> Result<MappingResponse>` implements it.
 pub trait FunctionalMapping {
-    /// Evaluate functional design rows and return one physical response row per functional design.
-    /// Each inner vector contains one curve per functional variable.
+    /// Return one response row per design. `samples[row]` holds one curve per functional variable.
     fn map_functions(&mut self, samples: &[Vec<InterpolationCurve>]) -> Result<MappingResponse>;
 }
 
@@ -491,7 +518,11 @@ where
     }
 }
 
-/// Adapt finite nodal design rows into functional-variable curves before evaluating a system model.
+/// A [`BottomUpMapping`](crate::BottomUpMapping) that turns each design row into curves and calls a
+/// [`FunctionalMapping`].
+///
+/// A design row holds the free node values of each [`FunctionalVariable`], one variable after the other.
+/// [`from_design_spaces`](Self::from_design_spaces) builds the mapping and its design data from bounds.
 pub struct ContinuousVariableMapping<M> {
     mapping: M,
     variables: Vec<FunctionalVariable>,
@@ -501,9 +532,14 @@ pub struct ContinuousVariableMapping<M> {
 }
 
 impl<M> ContinuousVariableMapping<M> {
-    /// Construct a functional adapter with one or more validated functional variables.
-    /// Defaults use shape-preserving cubic interpolation with extrapolation, matching Python.
-    /// Input coordinates concatenate each variable's remaining free values, in variable order.
+    /// Wrap `mapping` with at least one functional variable.
+    ///
+    /// The curves use [`InterpolationMethod::Pchip`] with extrapolation until
+    /// [`set_method`](Self::set_method) or [`set_extrapolate`](Self::set_extrapolate) changes them.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for no variable or a design width that overflows `usize`.
     pub fn new(mapping: M, variables: Vec<FunctionalVariable>) -> Result<Self> {
         if variables.is_empty() {
             return Err(DesignOptError::InvalidInput(
@@ -527,23 +563,29 @@ impl<M> ContinuousVariableMapping<M> {
         })
     }
 
-    /// Set the interpolation rule used for newly constructed functional samples.
+    /// Set the interpolation method of the curves built after this call.
     pub fn set_method(&mut self, method: InterpolationMethod) {
         self.method = method;
     }
 
-    /// Enable or disable queries beyond support locations in newly constructed curves.
+    /// Allow or forbid extrapolation in the curves built after this call.
     pub fn set_extrapolate(&mut self, extrapolate: bool) {
         self.extrapolate = extrapolate;
     }
 
-    /// Return the total number of independent nodal values required per input design row.
+    /// Return the design row width: the total count of free nodes.
     pub fn n_discrete_values(&self) -> usize {
         self.dimension
     }
 
-    /// Construct one vector of interpolation curves per finite, dimension-matching design row.
-    /// Fixed values replace coincident free nodes. All-fixed variables accept zero independent columns.
+    /// Build one curve per variable for each design row: `result[row][variable]`.
+    ///
+    /// A design with only fixed nodes takes zero columns.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a nonfinite value or a width other than
+    /// [`n_discrete_values`](Self::n_discrete_values), and the errors of [`InterpolationCurve::new`].
     pub fn build_functions(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -570,12 +612,12 @@ impl<M> ContinuousVariableMapping<M> {
         Ok(functions)
     }
 
-    /// Return the base functional model, consuming this adapter and its interpolation configuration.
+    /// Return the model. The variables and the interpolation settings are dropped.
     pub fn into_inner(self) -> M {
         self.mapping
     }
 
-    /// Consume the native adapter and return its original model and validated nodal configuration for another interpolation factory.
+    /// Return the model and the variables, for use with another interpolation factory.
     pub(super) fn into_functional_parts(self) -> (M, Vec<FunctionalVariable>) {
         (self.mapping, self.variables)
     }

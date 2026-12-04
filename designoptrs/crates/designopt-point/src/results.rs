@@ -1,4 +1,4 @@
-//! Store termination evidence separately from retained diagnostic history.
+//! Shared result types: statuses, counts, observation witnesses, and the L-BFGS result.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -7,7 +7,10 @@ use crate::line_search::LineSearchPhase;
 use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
 use ndarray::{Array1, ArrayView1};
 
-/// Describe why a solver stopped. The result type defines its convergence criterion.
+/// Reason a point solver stopped.
+///
+/// Each variant states the meaning of its status for every solver that returns it. A solver
+/// documents only its own convergence test. [`as_str`](Self::as_str) gives the stable name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OptimizationStatus {
     /// The method's convergence test passed. Read the result message for its numerical evidence.
@@ -24,7 +27,7 @@ pub enum OptimizationStatus {
     EvaluationsCompleted,
     /// No candidate had a finite objective suitable for the method's selection rule.
     NoFiniteCandidate,
-    /// A fresh final observation failed the previously reached objective threshold.
+    /// A fresh final observation failed the objective threshold that the search had reached.
     FinalObjectiveThresholdFailed,
     /// The model explicitly rejected the observation that qualifies the returned design.
     RejectedDesign,
@@ -47,17 +50,20 @@ pub enum OptimizationStatus {
     /// Internal arithmetic could not produce finite stationarity or descent evidence.
     NumericalError,
     /// The model-fit budget of a surrogate-based solver denied a model fit
-    /// (`BayesianOptions::max_model_fits`). A work budget of the surrogate stopped the run; it is not
-    /// a convergence or budget success. It is independent of the evaluation budget (`MaxEvaluations`).
+    /// ([`BayesianOptions::max_model_fits`](crate::bayesian::BayesianOptions::max_model_fits)).
+    /// This budget is independent of the evaluation budget ([`MaxEvaluations`](Self::MaxEvaluations)).
+    /// The stop is not a success.
     MaxModelFits,
     /// The acquisition-row budget of a surrogate-based solver denied an acquisition request
-    /// (`BayesianOptions::max_acquisition_rows`). A work budget of the surrogate stopped the run; it is
-    /// not a convergence or budget success. It is independent of the evaluation budget.
+    /// ([`BayesianOptions::max_acquisition_rows`](crate::bayesian::BayesianOptions::max_acquisition_rows)).
+    /// This budget is independent of the evaluation budget. The stop is not a success.
     MaxAcquisitionRows,
 }
 
 impl OptimizationStatus {
-    /// Return the stable lowercase status name used by external interfaces.
+    /// Return the stable lowercase name of the status, for example `"max_evaluations"`.
+    ///
+    /// External interfaces use this name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Converged => "converged",
@@ -84,26 +90,27 @@ impl OptimizationStatus {
     }
 }
 
-/// Count invoked callback rows and batches separately from solver derivative work.
+/// Work counters of one solver call.
 ///
-/// Each native scalar callback evaluates one design. Numerical probes consume callback rows.
-/// Numerical sweeps report completed calculations. Analytic attempt counts include failed calls.
-/// Optional analytic counts distinguish an absent callback from an available unused callback.
+/// A row is one design sent to a callback; a batch is one callback invocation. Finite-difference
+/// probes count as objective or constraint rows. Derivative counters count completed numerical
+/// sweeps or analytic attempts, including failed analytic calls. An analytic counter is `None`
+/// when no such callback exists, and `Some(0)` when the callback exists but was not used.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct EvaluationCounts {
-    /// Number of design rows that reached an objective callback, including failed callbacks.
+    /// Design rows that reached an objective callback, including rows of failed calls.
     pub objective: usize,
-    /// Number of actual objective callback invocations, independent of batch size.
+    /// Objective callback invocations.
     pub objective_batches: usize,
-    /// Number of gradient evaluations reported by the method, including completed numerical sweeps.
+    /// Gradient evaluations, including completed numerical sweeps.
     pub gradient: usize,
-    /// Number of design rows that reached nonlinear constraint callbacks, including failures.
+    /// Design rows that reached a nonlinear constraint callback, including rows of failed calls.
     pub constraints: usize,
-    /// Number of nonlinear constraint callback invocations. Separate callbacks count separately.
+    /// Nonlinear constraint callback invocations. Each separate callback counts separately.
     pub constraint_batches: usize,
-    /// Number of Hessian evaluations reported by the method, including completed numerical sweeps.
+    /// Hessian evaluations, including completed numerical sweeps.
     pub hessian: usize,
-    /// Number of mathematical subproblems solved or attempted by the method.
+    /// Mathematical subproblems solved or attempted.
     pub subproblems: usize,
     /// Analytic gradient attempts, or `None` when no analytic gradient callback is available.
     pub analytic_gradient: Option<usize>,
@@ -114,9 +121,10 @@ pub struct EvaluationCounts {
 }
 
 impl EvaluationCounts {
-    /// Iterate named counters in workflow output order, followed by the total callback rows.
-    /// Actual counters and the total are Some, including zero. Unavailable analytic counters remain None.
-    /// This allocation-free projection shares field names without choosing a host value representation.
+    /// Iterate `(field name, value)` pairs in field order, then `("total", total())`.
+    ///
+    /// The non-analytic counters and the total are always `Some`, also when zero. An analytic
+    /// counter is `None` when it is unavailable.
     pub fn named_counts(&self) -> impl Iterator<Item = (&'static str, Option<usize>)> {
         [
             ("objective", Some(self.objective)),
@@ -137,23 +145,24 @@ impl EvaluationCounts {
         .into_iter()
     }
 
-    /// Return objective plus nonlinear constraint callback rows, excluding derivative attempt counts.
-    /// Saturate only when callers manually construct counts exceeding the counter's integer domain.
+    /// Return the objective rows plus the nonlinear constraint rows, saturating at `usize::MAX`.
+    ///
+    /// Derivative and analytic attempt counters are not included.
     pub fn total(&self) -> usize {
         self.objective.saturating_add(self.constraints)
     }
 }
 
-/// Keep qualification evidence from the exact observation accepted by a solver.
+/// Feasibility evidence of the exact observation that a solver accepted.
 ///
-/// Equal coordinates can have different observations when callbacks hold state or contain noise.
-/// Keep this value with the accepted candidate. Do not replace it with the latest callback result.
-/// This witness stores the feasibility decision; solver-owned residual fields retain its full data.
+/// A callback with state or noise can give different observations at equal coordinates. Keep
+/// the witness with the accepted candidate. Do not replace it with a later callback result.
+/// The witness stores the feasibility decision only; the solver result keeps the residuals.
 #[derive(Clone, Debug)]
 pub struct ObservationWitness {
     /// Finite design coordinates of this observation.
     pub point: Array1<f64>,
-    /// Observed scalar, including non-finite values when the method permits them.
+    /// Observed scalar. It can be non-finite when the method permits that.
     pub objective_value: Option<f64>,
     /// Observed domain and constraint feasibility, independent of objective finiteness.
     pub feasible: bool,
@@ -162,10 +171,14 @@ pub struct ObservationWitness {
 }
 
 impl ObservationWitness {
-    /// Own one observed finite nonempty design, scalar, feasibility verdict, and optional violation.
+    /// Create a witness from one observation.
     ///
-    /// The scalar domain belongs to the consuming method. NaN and infinities do not discard
-    /// independently verified constraint evidence. Reject NaN or negative violation measures.
+    /// The scalar is not checked: a NaN or infinite scalar keeps its constraint evidence.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` when `point` is empty or not finite, or when
+    /// `constraint_violation` is NaN or negative.
     pub fn new(
         point: Array1<f64>,
         objective_value: Option<f64>,
@@ -190,10 +203,10 @@ impl ObservationWitness {
         })
     }
 
-    /// Check exact coordinate and scalar agreement before attaching this accepted observation.
+    /// Return true when `point` and `objective_value` equal this observation exactly.
     ///
-    /// Match NaN scalars only when their bit patterns agree. This check cannot infer observation
-    /// identity from equal coordinates; the caller must retain the selected witness itself.
+    /// Two NaN scalars match only when their bit patterns agree. A match does not prove that both
+    /// values come from the same observation; keep the selected witness itself.
     pub fn matches(&self, point: ArrayView1<'_, f64>, objective_value: Option<f64>) -> bool {
         let same_scalar = match (self.objective_value, objective_value) {
             (Some(left), Some(right)) => {
@@ -207,11 +220,12 @@ impl ObservationWitness {
     }
 }
 
-/// Reuse coordinate-matched verified observations only when every matching verdict agrees.
+/// Return the feasibility verdict of the observations at `point`, when they all agree.
 ///
-/// Return `None` for no match or conflicting observations. Then obtain a fresh final observation.
-/// Objective finiteness does not affect this constraint-evidence fallback. An accepted witness
-/// takes precedence because it identifies the observation that supplied the retained objective.
+/// Returns `None` when no observation has these exact coordinates, or when matching observations
+/// disagree. The caller then needs a fresh final observation. Objective values are ignored.
+/// Prefer an accepted [`ObservationWitness`] when one exists: it identifies the observation that
+/// supplied the retained objective.
 pub fn observed_feasibility(
     point: ArrayView1<'_, f64>,
     observations: &[ObservationWitness],
@@ -228,36 +242,44 @@ pub fn observed_feasibility(
     verdict
 }
 
-/// Describe whether required final evidence is available without inventing a feasibility verdict.
+/// Final feasibility evidence passed to [`qualify_result`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QualificationEvidence {
-    /// A completed observation, or an exact domain check without nonlinear callbacks, gives a verdict.
+    /// A completed observation, or an exact domain check when there are no nonlinear callbacks,
+    /// gives this verdict.
     Known(bool),
-    /// The budget denied initialization or a required final observation.
+    /// The evaluation budget denied the initial evaluation or a required final observation.
     BudgetDenied,
 }
 
-/// Store final qualification, solver status, and optional feasibility evidence.
+/// Public status, solver status, success, and feasibility returned by [`qualify_result`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResultQualification {
-    /// Public termination after qualification and sticky budget-denial checks.
+    /// Status after the qualification rules of [`qualify_result`].
     pub status: OptimizationStatus,
-    /// Solver termination, corrected to `Infeasible` when completed physical evidence rejects nominal convergence.
-    /// Budget denial preserves the nominal solver termination.
+    /// Status of the solver itself. It changes only from `Converged` or `Optimal` to `Infeasible`.
     pub solver_status: OptimizationStatus,
-    /// Solver success retained only with available positive feasibility and no budget denial.
+    /// Success after the qualification rules of [`qualify_result`].
     pub success: bool,
-    /// Completed verdict, or `None` when a required observation could not be obtained.
+    /// Feasibility verdict, or `None` when a required observation could not be obtained.
     pub feasible: Option<bool>,
 }
 
-/// Qualify a solver decision with final evidence and the shared ledger's sticky denial flag.
+/// Combine a solver decision with the final feasibility evidence and the budget state.
 ///
-/// A denied required observation gives `MaxEvaluations`, unavailable feasibility, and no success.
-/// A swallowed denial also prevents false convergence, while preserving any completed verdict.
-/// Completed infeasibility replaces nominal `Converged` or `Optimal` in both status fields with `Infeasible`.
-/// Budget denial or unavailable qualification preserves nominal solver status. Other method stop statuses remain.
-/// Method-specific model rejection and threshold decisions belong to the solver before this call.
+/// `budget_exhausted` is true when the evaluation budget denied any request during the run, also
+/// one that the solver recovered from. The rules, in order:
+///
+/// 1. A budget denial (`budget_exhausted` or [`QualificationEvidence::BudgetDenied`]) gives
+///    `status` [`MaxEvaluations`](OptimizationStatus::MaxEvaluations). `solver_status` is
+///    unchanged, and a [`Known`](QualificationEvidence::Known) verdict is kept.
+/// 2. Otherwise, an infeasible verdict changes `Converged` or `Optimal` to `Infeasible` in both
+///    status fields.
+/// 3. Otherwise, both fields keep `solver_status`.
+///
+/// `success` is true only when `solver_success` is true, the design is feasible, no budget denial
+/// occurred, and `status` is `Converged`, `Optimal`, or `ObjectiveThreshold`. The solver makes
+/// its method-specific decisions (model rejection, objective threshold) before this call.
 pub fn qualify_result(
     solver_status: OptimizationStatus,
     solver_success: bool,
@@ -302,9 +324,10 @@ pub fn qualify_result(
     }
 }
 
-/// Store one displacement and its gradient change, in design coordinates.
+/// One curvature pair of limited-memory BFGS, in design coordinates.
 ///
-/// Positive relative curvature permits a positive inverse-Hessian approximation.
+/// A pair with positive curvature (`step · gradient_change > 0`) keeps the inverse-Hessian
+/// approximation positive definite.
 #[derive(Clone, Debug)]
 pub struct CurvaturePair {
     /// Accepted displacement, `x_new - x`, with one entry per design variable.
@@ -313,42 +336,44 @@ pub struct CurvaturePair {
     pub gradient_change: Array1<f64>,
 }
 
-/// Store one evaluated line trial or an unevaluated proposal. A record need not be selected.
+/// One evaluated line-search trial, or one proposal that was not evaluated.
+///
+/// A record is not necessarily the selected step.
 #[derive(Clone, Debug)]
 pub struct LineSearchIteration {
-    /// Phase-local iteration number, including zero for an initial value or final proposal.
+    /// Iteration number within the phase. Zero marks an initial value or a final proposal.
     pub iteration: usize,
     /// Search mechanism or custom callback label that produced this record.
     pub phase: LineSearchPhase,
-    /// Finite trial multiplier. Custom traces may include rejected probes outside the selected interval.
+    /// Finite trial multiplier. A custom search can record rejected probes outside its interval.
     pub step_size: f64,
     /// Finite trial design. A custom callback owns its probe domain.
     pub point: Array1<f64>,
-    /// Finite observed scalar, or None when this proposal has not been evaluated.
+    /// Finite observed scalar, or `None` when this proposal was not evaluated.
     pub objective_value: Option<f64>,
-    /// Actual finite ordered working interval reported by the search.
+    /// Finite working interval `(low, high)` of the search, with `low <= high`.
     pub working_interval: (f64, f64),
 }
 
-/// Describe a selected step and optional evaluated trials of one search attempt.
+/// Selected step and optional trial records of one line-search attempt.
 ///
-/// Limited-memory BFGS uses Armijo evidence. Custom local searches define their own completion test.
+/// Limited-memory BFGS completes a search with the Armijo sufficient-decrease test. A custom
+/// search defines its own completion test.
 #[derive(Clone, Debug)]
 pub struct LineSearchResult {
     /// Selected multiplier, or zero when the search selects no movement.
     pub step_size: f64,
-    /// True when the search's completion test passed. This does not certify optimization convergence.
+    /// True when the completion test of the search passed. This is not optimization convergence.
     pub converged: bool,
-    /// Reported evaluated-trial count. Enclosing solvers count actual scalar callback calls separately.
+    /// Evaluated trials reported by the search. [`EvaluationCounts`] counts callback rows separately.
     pub n_trials: usize,
-    /// Ordered evaluated trials and unevaluated proposals when diagnostics are requested.
+    /// Trial records in order. Empty unless the caller retains diagnostics.
     pub iterations: Vec<LineSearchIteration>,
 }
 
-/// Explain one attempted projected limited-memory BFGS step.
+/// Diagnostic record of one attempted projected limited-memory BFGS step.
 ///
-/// Arrays own their data. Later solver steps cannot change retained records.
-/// `gradient` belongs to `starting_point`; `point` is the retained design after this attempt.
+/// The arrays are owned copies, so later steps do not change a retained record.
 #[derive(Clone, Debug)]
 pub struct LimitedMemoryBfgsIteration {
     /// One-based attempted optimization step number.
@@ -361,10 +386,12 @@ pub struct LimitedMemoryBfgsIteration {
     pub objective_value: f64,
     /// Finite gradient at the starting design.
     pub gradient: Array1<f64>,
-    /// Finite-difference record of `gradient`, with `retain_derivative_records`.
+    /// Finite-difference record of `gradient`. `None` unless
+    /// [`retain_derivative_records`](crate::LimitedMemoryBfgsOptions::retain_derivative_records)
+    /// is true, and always `None` for an analytic gradient.
     ///
-    /// None without the switch and for an analytic gradient. The gradient at the start of an
-    /// iteration is computed at the end of the previous one, so its record belongs here.
+    /// The solver computes this gradient at the end of the previous iteration; the record is
+    /// kept here, with the iteration that uses it.
     pub gradient_record: Option<StencilDerivativeResult>,
     /// Final projected direction, after any memory restart.
     pub search_direction: Array1<f64>,
@@ -372,14 +399,15 @@ pub struct LimitedMemoryBfgsIteration {
     pub step_size: f64,
     /// Final search attempt.
     pub line_search: LineSearchResult,
-    /// Pairs used by the final direction, in oldest-first order. Empty when `retain_memory` is false.
+    /// Pairs used by the final direction, oldest first. Empty when
+    /// [`retain_memory`](crate::LimitedMemoryBfgsOptions::retain_memory) is false.
     pub memory: Vec<CurvaturePair>,
     /// Scalar identity scale used by the two-loop inverse-Hessian calculation.
     pub initial_inverse_scale: f64,
     /// True when the descent safeguard or failed-search restart cleared the memory.
     pub memory_reset: bool,
-    /// True when a non-descent quasi-Newton direction was replaced by projected steepest descent.
-    /// A failed-search memory restart alone does not set this numerical safeguard flag.
+    /// True when projected steepest descent replaced a quasi-Newton direction that was not a
+    /// descent direction. A memory restart after a failed search does not set this flag.
     pub descent_fallback: bool,
     /// Failed memory direction before a projected-gradient restart, when present.
     pub discarded_search_direction: Option<Array1<f64>>,
@@ -393,57 +421,63 @@ pub struct LimitedMemoryBfgsIteration {
     pub next_memory_size: usize,
     /// Projected-gradient infinity norm at the retained design, when calculated.
     pub projected_gradient_norm: Option<f64>,
-    /// Cumulative invoked work after this attempt.
+    /// Cumulative work after this attempt.
     pub counts: EvaluationCounts,
     /// Wall-clock seconds since this solver call began.
     pub elapsed_seconds: f64,
 }
 
-/// Observe each attempted search and return true to request a stop.
+/// Progress callback of limited-memory BFGS: it receives each attempted step and returns true to
+/// request a stop.
 ///
-/// Observation does not require retained history. A budget stop takes precedence.
-/// No `Send` or `Sync` bound is required, so callbacks can hold local mutable state.
+/// The callback also runs when the history is not retained. A budget stop takes precedence over
+/// a requested stop. The callback needs no `Send` or `Sync` bound, so it can hold local mutable
+/// state.
 pub type ProgressCallback<'a> = dyn FnMut(&LimitedMemoryBfgsIteration) -> bool + 'a;
 
-/// Read-only state of one completed iteration that a custom stop rule receives.
+/// State of one completed iteration, passed to a custom convergence rule.
 ///
-/// Behavior: a gradient method or a constrained method builds this state after each completed iteration and passes it
-/// to its custom convergence callback, which returns true to request a stop. The state holds both designs and both
-/// objectives of the iteration, so a rule can test the displacement, a coordinate, or the objective change.
-/// Gradient methods call the rule only after a changed endpoint. A constrained method then still requires its own
-/// gates (for example feasibility), and a feasible stop runs the final stationarity check.
+/// A gradient method or a constrained method passes this state to its custom convergence
+/// callback after each completed iteration. The callback returns true to request a stop. The
+/// state holds both designs and both objectives of the iteration, so a rule can test the
+/// displacement, a coordinate, or the objective change. Gradient methods call the rule only when
+/// the design changed. A constrained method applies its own conditions (for example feasibility)
+/// before it stops.
 ///
-/// Theory: a small objective change or a small displacement detects stagnation. Neither proves stationarity, so the
-/// solvers verify a requested stop with independent first-order evidence.
+/// A small objective change or a small displacement detects stagnation, but neither proves
+/// stationarity. The solvers therefore check a requested stop with independent first-order
+/// evidence.
 ///
 /// For example, a displacement rule is
 /// `|state: &ConvergenceState<'_>| (&state.point - &state.starting_point).iter().all(|d| d.abs() <= 1e-6)`.
-/// DesignOptPy `ConvergenceState` has the same fields.
 #[derive(Clone, Copy, Debug)]
 pub struct ConvergenceState<'a> {
     /// One-based completed iteration.
     pub iteration: usize,
     /// Accepted design after the iteration.
     pub point: ArrayView1<'a, f64>,
-    /// Accepted design before the iteration; equal to `point` after a zero step. For the augmented Lagrangian and
-    /// penalty methods, the design before the inner solve.
+    /// Accepted design before the iteration; equal to `point` after a zero step. For the augmented
+    /// Lagrangian and penalty methods, the design before the inner solve.
     pub starting_point: ArrayView1<'a, f64>,
     /// Original objective at `point`.
     pub objective_value: f64,
-    /// Original objective at `starting_point`, the known value of the accepted design before the iteration.
+    /// Original objective at `starting_point`.
     pub starting_objective_value: f64,
-    /// Absolute objective-change tolerance of the method: `objective_tolerance`, or for a constrained method
-    /// `ConstrainedCallbacks::convergence_tolerance` when it is supplied.
+    /// Absolute objective-change tolerance of the method: its `objective_tolerance`, or for a
+    /// constrained method
+    /// [`ConstrainedCallbacks::convergence_tolerance`](crate::constrained::ConstrainedCallbacks::convergence_tolerance)
+    /// when it is supplied.
     pub tolerance: f64,
-    /// Physical residuals at `point`; `None` for unconstrained gradient methods.
+    /// Physical feasibility residuals at `point`; `None` for unconstrained gradient methods.
     pub constraints: Option<&'a crate::constrained::ConstraintResiduals>,
 }
 
-/// Return the retained design, numerical evidence, and optional diagnostic records.
+/// Result of [`limited_memory_bfgs`](crate::limited_memory_bfgs) and
+/// [`limited_memory_bfgs_with_constraints`](crate::limited_memory_bfgs_with_constraints).
 ///
-/// `limited_memory_bfgs` certifies only the supplied box. `limited_memory_bfgs_with_constraints` also
-/// checks the residuals of its constraints, and its `objective_value` is the minimized merit.
-/// Stationarity is local first-order evidence. It does not certify a global minimum.
+/// The first solver checks only the supplied box. The second also checks the residuals of its
+/// constraints, and its `objective_value` is the minimized merit. Stationarity is local
+/// first-order evidence; it does not certify a global minimum.
 #[derive(Clone, Debug)]
 pub struct OptimizationResult {
     /// Finite retained design inside the supplied box.
@@ -454,10 +488,10 @@ pub struct OptimizationResult {
     pub initial_point: Array1<f64>,
     /// Starting scalar, absent when no initial evaluation was possible.
     pub initial_objective_value: Option<f64>,
-    /// Termination reason, independent of diagnostic retention.
+    /// Termination reason. Diagnostic retention does not change it.
     pub status: OptimizationStatus,
-    /// Solver termination, corrected for completed physical infeasibility after nominal convergence.
-    /// A denied required observation preserves the nominal solver termination.
+    /// Status of the solver itself, with the infeasibility correction of
+    /// [`ResultQualification::solver_status`].
     pub solver_status: OptimizationStatus,
     /// True only for `Converged` with verified feasibility: the box for `limited_memory_bfgs`, the box
     /// and the constraint residuals for `limited_memory_bfgs_with_constraints`.
@@ -471,7 +505,7 @@ pub struct OptimizationResult {
     pub message: String,
     /// Attempted searches, including an unsuccessful or budget-interrupted attempt.
     pub n_iterations: usize,
-    /// Actual invoked objective work and attempted gradient work.
+    /// Objective work and attempted gradient work.
     pub counts: EvaluationCounts,
     /// Final stationarity measure; absent when no final gradient is available.
     pub projected_gradient_norm: Option<f64>,
@@ -480,10 +514,11 @@ pub struct OptimizationResult {
     ///
     /// `limited_memory_bfgs` returns designs inside the box and checks no constraint, so it reports
     /// `Some(0.0)` whenever `feasible` is `Some(true)`. `limited_memory_bfgs_with_constraints` reports
-    /// the violation of the residuals that decided feasibility. DesignOptPy has the same field.
+    /// the violation of the residuals that decided feasibility.
     pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including callback time.
     pub elapsed_seconds: f64,
-    /// Selected records. Empty when `retain_history` is false.
+    /// Selected records. Empty when
+    /// [`retain_history`](crate::LimitedMemoryBfgsOptions::retain_history) is false.
     pub history: Vec<LimitedMemoryBfgsIteration>,
 }

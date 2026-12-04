@@ -1,27 +1,4 @@
-//! Bounded modified Lloyd relaxation using finite vertices of unbounded Voronoi cells.
-//!
-//! Planar geometry uses incremental Delaunay triangulation with all-site finite-vertex verification.
-//! Higher dimensions use exhaustive empty-circumsphere enumeration, not random integration.
-//! The update follows SciPy's vertex-mean, rejection-boundary, decay, and L1 stopping rules.
-//!
-//! A Voronoi cell holds the positions nearest to its site. A circumcenter of `d + 1` independent sites is a
-//! finite cell vertex when no other site lies strictly inside its circumsphere (the empty-sphere test). In two
-//! dimensions an incremental Delaunay triangulation finds these triangles; orientation and empty-circle
-//! predicates use rounding-error filters with exact-sign floating-expansion fallbacks, and a mesh certificate
-//! checks the result. Higher dimensions enumerate every independent `(d + 1)`-site basis, so their work grows
-//! with the binomial count; a preflight stops before enumeration when even one test per basis cannot fit the cap.
-//!
-//! The target of a site is the arithmetic mean of its distinct finite cell vertices (SciPy's modified target,
-//! not the centroid of a clipped cell). Cells with only infinite rays keep their site. The proposal
-//! `site + c_i (target - site)`, with `c_i = 0.9 + 10^(-i / maximum_iterations)` (first value 1.9), replaces the
-//! site only when it is finite and inside `[0, 1]`; an outside proposal is rejected, not projected. The stop test
-//! compares successive minimum pairwise L1 distances. It measures one statistic and does not certify a
-//! centroidal optimum or equal spacing. `ScipyMeanSite` adds the sample mean as a geometry-only site, the
-//! unjoggled limit of SciPy's default Qhull options; Qhull's random joggle is not reproduced, so trajectories
-//! can differ from SciPy.
-//!
-//! Interrupted geometry never updates the sample: the result always holds the last complete committed sample,
-//! and work counters include the discarded attempt. There is no approximate fallback.
+//! Modified Lloyd relaxation of unit samples with finite Voronoi vertices.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -37,48 +14,50 @@ use crate::{DesignOptError, Result};
 #[path = "latin_lloyd_2d.rs"]
 mod planar;
 
-/// Choose the sites whose actual Voronoi vertices define the relaxation.
+/// Sites whose Voronoi vertices define the relaxation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LloydVoronoiMode {
-    /// Add the sample mean as a geometry-only site, matching the unjoggled limit of
-    /// SciPy's default Qhull QJ+Qz construction. Do not return or move the added site.
+    /// Add the sample mean as a site for the geometry only. The added site is never moved or returned.
+    /// This is the unjoggled limit of the default Qhull options (`QJ Qz`) of SciPy.
+    /// Qhull's random joggle is not reproduced, so trajectories can differ from SciPy.
     #[default]
     ScipyMeanSite,
-    /// Use only the supplied sites. This corresponds to non-joggled ordinary Voronoi geometry.
+    /// Use only the supplied sites: the ordinary Voronoi diagram of the sample.
     InputSites,
 }
 
-/// Control modified Lloyd iterations, deterministic geometry, work, and diagnostic retention.
+/// Options for [`relax_lloyd_unit`]: iterations, geometry tolerances, work caps, and diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LloydOptions {
-    /// Maximum committed relaxation iterations. Ten matches SciPy. Zero performs no work.
+    /// Maximum number of committed iterations. Zero performs no work. Default: `10`.
     pub maximum_iterations: usize,
     /// Stop when successive minimum pairwise L1 distances differ by strictly less than this value.
-    /// Must be finite and nonnegative. SciPy's default is 1e-5. Zero disables tolerance stopping.
+    /// Finite and nonnegative. Zero disables the tolerance stop. Default: `1e-5`.
     pub tolerance: f64,
-    /// Hard total geometry-work cap, including minimum-distance pairs, simplex tests,
-    /// site predicates, vertex comparisons, and planar topology predicates. Defaults to 50 million operations.
-    /// One operation costs dimension-dependent arithmetic; this is not a wall-time or FLOP cap.
+    /// Cap on the total geometry work counted in [`LloydWork::total`]. Default: `50_000_000`.
+    /// One operation costs arithmetic that grows with the dimension, so this is not a time or FLOP cap.
     pub maximum_geometry_work: usize,
-    /// Maximum distinct finite vertices stored in one tessellation. The default is 100000.
+    /// Maximum number of distinct finite vertices stored in one tessellation. Default: `100_000`.
     pub maximum_vertices: usize,
-    /// Relative tolerance for empty-sphere predicates and coincident-vertex identification.
-    /// Must lie in `[0,1e-4]`. The default is 1e-12. This is a numerical geometry allowance.
+    /// Relative tolerance of the empty-sphere predicates and of the coincident-vertex test.
+    /// Must lie in `[0, 1e-4]`. Default: `1e-12`.
     pub geometry_tolerance: f64,
-    /// Reject nonzero ill-conditioned simplex systems below this reciprocal infinity-norm
-    /// condition estimate. Must lie in `[0,1]`. The default is 1e-12. Exact singular bases are skipped.
+    /// Reject a simplex system whose reciprocal infinity-norm condition estimate is below this value.
+    /// Must lie in `[0, 1]`. Exactly singular bases are skipped instead. Default: `1e-12`.
     pub minimum_reciprocal_condition: f64,
-    /// Geometry-site convention, including SciPy's mean-site construction by default.
+    /// Sites of the Voronoi geometry. Default: [`LloydVoronoiMode::ScipyMeanSite`].
     pub voronoi_mode: LloydVoronoiMode,
-    /// Keep completed-iteration evidence, including actual updated unit samples. Defaults to false.
+    /// Keep committed iterations, including their unit samples, in [`LloydResult::history`]. Default: `false`.
     pub retain_history: bool,
-    /// Keep iteration one, stride multiples, and the latest completed iteration. Must be positive.
+    /// Keep iteration one, the multiples of this stride, and the latest committed iteration. Must be positive.
+    /// Default: `1`.
     pub history_stride: usize,
-    /// Optional positive recent-record cap. None retains the complete requested history.
+    /// Keep at most this many of the most recent records. Must be positive. `None` keeps every record.
+    /// Default: `None`.
     pub history_limit: Option<usize>,
-    /// Keep actual vertices, cell incidence, vertex means, and proposals. Defaults to false.
-    /// Geometry is retained for the last attempted build and retained history records.
+    /// Keep the vertices, cell incidence, vertex means, and proposals of the last attempted build
+    /// and of each kept history record. Default: `false`.
     pub retain_geometry: bool,
 }
 
@@ -101,8 +80,15 @@ impl Default for LloydOptions {
 }
 
 impl LloydOptions {
-    /// Validate finite numerical tolerances and optional history controls before geometry work.
-    /// Zero work, vertex, or iteration caps are valid explicit limits and never imply convergence.
+    /// Check the tolerances and the history controls.
+    ///
+    /// Zero work, vertex, or iteration caps are valid limits. They never imply convergence.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when `tolerance` is negative or not finite, `geometry_tolerance`
+    /// is outside `[0, 1e-4]`, `minimum_reciprocal_condition` is outside `[0, 1]`, `history_stride` is zero,
+    /// or `history_limit` is `Some(0)`.
     pub fn validate(&self) -> Result<()> {
         if !self.tolerance.is_finite()
             || self.tolerance < 0.0
@@ -121,30 +107,30 @@ impl LloydOptions {
     }
 }
 
-/// Distinguish the declared distance-change test from caps and incomplete numerical geometry.
+/// Reason why [`relax_lloyd_unit`] stopped. Only `ToleranceSatisfied` sets [`LloydResult::converged`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LloydTermination {
     /// A complete iteration passed the strict minimum-L1-distance change test.
     ToleranceSatisfied,
-    /// The iteration cap ended. This is not convergence.
+    /// The iteration cap was reached. This is not convergence.
     MaximumIterations,
-    /// A geometry/distance iteration could not finish within the remaining work cap.
+    /// A geometry or distance pass could not finish within the remaining work cap.
     MaximumGeometryWork,
     /// The next distinct finite Voronoi vertex would exceed the per-build storage cap.
     MaximumVertices,
-    /// No rows were supplied. No random or geometry work occurred.
+    /// No rows were supplied. No geometry work occurred.
     NoSamples,
-    /// The enclosing box has no free coordinates. No geometry work occurred.
+    /// The sample has no columns (no free coordinates). No geometry work occurred.
     NoFreeCoordinates,
-    /// The sites did not define any full-dimensional finite Voronoi vertex.
+    /// The sites define no full-dimensional finite Voronoi vertex, or there is only one sample.
     DegenerateGeometry,
     /// A required finite vertex or its incidence could not be established reliably.
     NumericalGeometry,
 }
 
 impl LloydTermination {
-    /// Return the stable hyphenated name of this completion or termination reason.
+    /// Return the stable kebab-case name of this reason, as used in serialization.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ToleranceSatisfied => "tolerance-satisfied",
@@ -159,14 +145,14 @@ impl LloydTermination {
     }
 }
 
-/// Actual deterministic geometry work, accumulated across attempted iterations.
+/// Geometry work counted over all attempted iterations.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LloydWork {
-    /// Sum of the five charged operation counters below. Never exceeds maximum_geometry_work.
+    /// Sum of the five charged operation counters below. Never exceeds [`LloydOptions::maximum_geometry_work`].
     pub total: usize,
     /// Planar orientation and empty-circle topology predicates, including exact-sign fallbacks.
     pub triangulation_tests: usize,
-    /// Tested (d+1)-site bases, including singular bases. One includes its linear-algebra checks.
+    /// Tested `(d + 1)`-site bases, including singular bases. One test includes its linear-algebra checks.
     pub simplex_tests: usize,
     /// Empty-sphere and incidence predicates against geometry sites.
     pub site_tests: usize,
@@ -185,7 +171,7 @@ pub struct LloydWork {
 }
 
 impl LloydWork {
-    /// Add independent candidate work with checked integer accounting.
+    /// Add the work of another candidate. Overflow is an [`DesignOptError::InvalidInput`] error.
     pub(super) fn checked_add(self, other: Self) -> Result<Self> {
         let add = |a: usize, b: usize| {
             a.checked_add(b)
@@ -206,18 +192,18 @@ impl LloydWork {
     }
 }
 
-/// Actual finite-vertex geometry and candidate moves for one attempted relaxation.
+/// Finite-vertex geometry and proposed moves of one attempted relaxation iteration.
 #[derive(Debug, Clone, Serialize)]
 pub struct LloydGeometryDiagnostics {
-    /// Original unit sites plus the optional geometry-only mean site in the last row.
+    /// Unit sample sites, plus the geometry-only mean site in the last row for [`LloydVoronoiMode::ScipyMeanSite`].
     pub sites: Array2<f64>,
-    /// Actual finite Voronoi vertices. They can lie outside the unit cube and are never clipped.
+    /// Finite Voronoi vertices. They can lie outside the unit cube and are never clipped.
     pub vertices: Array2<f64>,
-    /// Vertex indices of each original site's cell. Infinite rays have no finite vertex index.
+    /// Vertex indices of the cell of each sample site. Infinite rays have no vertex index.
     pub cell_vertices: Vec<Vec<usize>>,
     /// Arithmetic mean of each cell's distinct finite vertices. None means no finite vertex exists.
     pub vertex_means: Vec<Option<Array1<f64>>>,
-    /// Actual relaxed proposals. Nonfinite/outside proposals are retained as rejected evidence.
+    /// Relaxed proposal of each site. Rejected proposals (not finite or outside the unit cube) are kept too.
     pub proposals: Vec<Option<Array1<f64>>>,
     /// Whether each complete proposal lies in the inclusive unit cube.
     pub accepted: Vec<bool>,
@@ -227,12 +213,12 @@ pub struct LloydGeometryDiagnostics {
     pub committed: bool,
 }
 
-/// Optional evidence for a complete committed modified Lloyd iteration.
+/// Diagnostics of one committed Lloyd iteration.
 #[derive(Debug, Clone, Serialize)]
 pub struct LloydIteration {
     /// One-based committed iteration.
     pub iteration: usize,
-    /// Actual relaxation coefficient, 0.9 + 10^(-(iteration-1)/maximum_iterations).
+    /// Relaxation coefficient `0.9 + 10^(-(iteration - 1) / maximum_iterations)`.
     pub relaxation: f64,
     /// Minimum pairwise L1 separation before the iteration.
     pub minimum_l1_before: f64,
@@ -240,65 +226,78 @@ pub struct LloydIteration {
     pub minimum_l1_after: f64,
     /// Absolute change used by the strict stopping test.
     pub separation_change: f64,
-    /// Largest actual Euclidean displacement among original sites.
+    /// Largest Euclidean displacement of a sample site.
     pub maximum_displacement: f64,
     /// Number of sites whose stored position changed.
     pub moved_sites: usize,
     /// Number of outside or nonfinite relaxed proposals left at their old positions.
     pub boundary_rejections: usize,
-    /// Original cells without finite vertices. Their sites remain unchanged.
+    /// Number of sample cells without a finite vertex. Their sites do not move.
     pub empty_cells: usize,
-    /// Actual cumulative work through this iteration.
+    /// Cumulative work through this iteration.
     pub work: LloydWork,
-    /// Actual committed unit samples, one site per row.
+    /// Committed unit samples, one site per row.
     pub samples: Array2<f64>,
-    /// Optional actual geometry for this iteration.
+    /// Geometry of this iteration, when [`LloydOptions::retain_geometry`] is set.
     pub geometry: Option<LloydGeometryDiagnostics>,
     /// Elapsed wall-clock seconds since relaxation started.
     pub elapsed_seconds: f64,
 }
 
-/// Last complete unit sample, exact stop signal, work, and optional modified Lloyd diagnostics.
+/// Result of [`relax_lloyd_unit`]: the last committed sample, the stop reason, the work, and diagnostics.
 #[derive(Debug, Clone, Serialize)]
 pub struct LloydResult {
-    /// Finite unit-cube samples after the last complete iteration, without mutating the input.
+    /// Unit samples after the last committed iteration. The input is not changed.
     pub samples: Array2<f64>,
-    /// Exact numerical or resource termination reason.
+    /// Reason why the relaxation stopped.
     pub termination: LloydTermination,
-    /// True only when a complete iteration passed the specified L1-change test.
+    /// `true` only when a committed iteration passed the L1-change test ([`LloydTermination::ToleranceSatisfied`]).
     /// This is not a certificate of equal spacing, discrepancy improvement, or a centroidal optimum.
     pub converged: bool,
-    /// Optional explanation for incomplete or numerically rejected geometry.
+    /// Explanation of incomplete or numerically rejected geometry, when available.
     pub detail: Option<String>,
-    /// Number of complete committed relaxation iterations.
+    /// Number of committed iterations.
     pub iterations: usize,
     /// Initial minimum pairwise L1 distance, or None when it was not fully computed.
     pub initial_minimum_l1: Option<f64>,
-    /// Minimum L1 distance of samples, or None when none was fully computed.
+    /// Minimum pairwise L1 distance of `samples`, or None when it was not fully computed.
     pub final_minimum_l1: Option<f64>,
-    /// Actual work, including discarded partial geometry or distance passes.
+    /// Work, including discarded partial geometry and distance passes.
     pub work: LloydWork,
-    /// Applied options, including numerical geometry and storage policies.
+    /// Options used for this run.
     pub options: LloydOptions,
-    /// Optional retained complete iterations, following the explicit retention controls.
+    /// Kept committed iterations, when [`LloydOptions::retain_history`] is set.
     pub history: Option<Vec<LloydIteration>>,
-    /// Optional last attempted geometry. Its complete/committed flags distinguish partial work.
+    /// Geometry of the last attempted build, when [`LloydOptions::retain_geometry`] is set.
+    /// Its `complete` and `committed` flags identify partial work.
     pub last_geometry: Option<LloydGeometryDiagnostics>,
     /// Total elapsed wall-clock seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Relax finite sample-major unit-cube rows using deterministic modified Lloyd/Voronoi steps.
+/// Move unit-cube sample rows toward the means of their finite Voronoi vertices (modified Lloyd relaxation).
 ///
-/// Inputs are an immutable unit sample and explicit iteration, tolerance, geometry, and retention controls.
-/// Positive samples need at least two free dimensions. Empty rows and zero free dimensions are no-work cases.
-/// Return the last complete sample, actual bounded work, stop reason, and optional actual geometry/history.
-/// Construct planar Delaunay triangles or enumerate higher-dimensional independent (d+1)-site bases.
-/// Verify their empty circumspheres to obtain actual finite Voronoi vertices and complete cell incidence.
-/// Use each original cell's distinct finite-vertex arithmetic mean, without clipping vertices or cells.
-/// Reject relaxed proposals outside the unit cube. The decay and strict L1-change test follow SciPy.
-/// Coincident vertices use the declared numerical tolerance; unresolved geometry stops without applying a partial iteration.
-/// No Python, Qhull runtime, random integration, or point/regions crate is used. Qhull-joggle trajectories are not promised.
+/// A Voronoi cell holds the positions nearest to its site. A circumcenter of `d + 1` independent sites is a
+/// finite cell vertex when no other site lies strictly inside its circumsphere (the empty-sphere test).
+/// In two dimensions an incremental Delaunay triangulation finds these triangles. Its orientation and
+/// empty-circle predicates use rounding-error filters with exact-sign fallbacks, and a mesh certificate checks
+/// the result. Higher dimensions enumerate every independent `(d + 1)`-site basis, so their work grows with the
+/// binomial count. A preflight stops before enumeration when one test per basis cannot fit the work cap.
+///
+/// The target of a site is the arithmetic mean of its distinct finite cell vertices, not the centroid of a
+/// clipped cell; this is the modified Lloyd rule of SciPy. A cell with only infinite rays keeps its site.
+/// The proposal `site + c_i (target - site)` uses `c_i = 0.9 + 10^(-i / maximum_iterations)` for the
+/// zero-based iteration `i`. It replaces the site only when it is finite and inside `[0, 1]`; an outside
+/// proposal is rejected, not projected. The stop test compares successive minimum pairwise L1 distances.
+/// It measures one statistic and does not certify a centroidal optimum or equal spacing.
+/// Interrupted geometry never updates the sample, and there is no approximate fallback.
+/// Zero rows and zero columns return without geometry work.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when [`LloydOptions::validate`] fails, when a value is not finite or lies
+/// outside `[0, 1]`, when a nonempty sample has exactly one column, or when the geometry does not fit in
+/// addressable memory.
 pub fn relax_lloyd_unit(
     sample: ArrayView2<'_, f64>,
     options: &LloydOptions,
@@ -954,7 +953,7 @@ fn combinations_fit(count: usize, size: usize, limit: usize) -> bool {
     value <= limit as u128
 }
 
-/// Check matrix shapes before geometry allocation, independently of repository metadata.
+/// Check that a `rows x columns` matrix of `f64` fits in addressable memory before allocation.
 fn validate_size(rows: usize, columns: usize) -> Result<()> {
     if rows
         .checked_mul(columns)

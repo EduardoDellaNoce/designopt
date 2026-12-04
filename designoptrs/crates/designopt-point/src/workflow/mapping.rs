@@ -1,24 +1,5 @@
-//! Optimize quantities of interest and performance scores of bottom-up mappings.
-//!
-//! Behavior: a mapping returns performance and physical-feasibility measures (or deficits) for
-//! full design rows. Caller mappers turn these measures into objective columns and constraint
-//! residuals. The workflows build a free-coordinate problem from them, solve it with
-//! `workflow::solve` (or Pareto search), and qualify the returned design against its raw response.
-//!
-//! Adapter rules. A row with `+inf` in a measure is *rejected*: the mappers never see it, it gets
-//! the finite objective placeholder `1.0` and the residual placeholder `0.0`, and one extra
-//! inequality, the *rejection column*, is `+1` for it and `-1` otherwise. A placeholder is adapter
-//! data, not a prediction, so it never makes a design feasible: the final check reads the raw
-//! response. A `-inf` measure marks an inactive requirement and does not reject. A mapped
-//! inequality may be `-inf` only in a row whose raw measures hold `-inf`; it reaches the solver as
-//! `-1`. The objective and the constraint adapters share one response cache. Only an identical
-//! free-coordinate request matrix reuses a response, and the cache keeps the most recently used
-//! `response_cache_size` requests (least-recently-used eviction). Noisy mode never reuses.
-//!
-//! Theory: the cache assumes a deterministic mapping, so a reused response is the response a new
-//! call would give. The rejection column keeps the rejection signal independent of the mapper
-//! choice, so a solver that ranks constraints sees every rejected row as infeasible. Success does
-//! not certify a global optimum.
+//! Optimize quantities of interest and performance scores of bottom-up mappings; the
+//! [`crate::workflow`] module documentation explains the mapped workflows.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -57,13 +38,14 @@ use crate::{OptimizationStatus, PointBounds};
 ///
 /// Inputs: the two measure matrices of the usable (nonrejected) rows, one design per row. Output:
 /// one row per input row. A zero-row call learns the output width; there, a `(0, 0)` objective
-/// output means one column. The extra mapper arguments of DesignOptPy become closure state.
+/// output means one column. Pass extra mapper arguments as closure state. The adapter rules of
+/// [`QuantityMappers`] apply to the output.
 pub type QuantityMapper<'a> =
     dyn FnMut(ArrayView2<'_, f64>, ArrayView2<'_, f64>) -> Result<Array2<f64>> + 'a;
 
 /// Map performance and physical-feasibility measures of usable rows to both residual groups.
 ///
-/// Inputs: the two measure matrices of the usable rows, as for `QuantityMapper`. Output: the
+/// Inputs: the two measure matrices of the usable rows, as for [`QuantityMapper`]. Output: the
 /// inequality residuals and the equality residuals, each with one row per input row. A group with
 /// zero columns is an absent group, whatever its row count. One call serves both groups, so a
 /// model that computes both from shared intermediate values runs that computation once.
@@ -73,9 +55,27 @@ pub type CombinedQuantityMapper<'a> =
 /// Hold the mappers of a mapped workflow: one objective and optional constraint residuals.
 ///
 /// The constraint residuals come either from the separate `inequality` and `equality` mappers or
-/// from the one `combined` mapper. Both forms together are an input error before any mapping call
-/// (`"combined constraint mappers cannot be mixed with separate inequality or equality mappers"`),
+/// from the one `combined` mapper. Both forms together are an input error before any mapping call,
 /// because one of them would be an unused input.
+///
+/// # Adapter rules
+///
+/// The workflows adapt the mapper outputs to the solver with these rules. An output that breaks
+/// rules 4 to 7 is an `Evaluation` error.
+///
+/// 1. A row with `+inf` in a raw measure is *rejected*. The mappers never see it. It gets the
+///    objective placeholder `1.0` and the residual placeholder `0.0`.
+/// 2. One extra inequality, the *rejection column*, is `+1` for a rejected row and `-1` otherwise.
+///    It is the last solver inequality.
+/// 3. A `-inf` raw measure marks an inactive requirement and does not reject the row.
+/// 4. A mapper returns one row per usable (nonrejected) row.
+/// 5. The objective mapper returns at least one column.
+/// 6. Mapped values are finite. A mapped inequality may be `-inf` only in a row whose raw
+///    measures hold `-inf`; it reaches the solver as `-1`.
+/// 7. Each mapper keeps the output width of its first call.
+///
+/// A placeholder is adapter data, not a prediction, so it never makes a design feasible: the final
+/// check reads the raw response.
 pub struct QuantityMappers<'a> {
     /// Objective columns. Values of usable rows must be finite; at least one column.
     pub objective: &'a mut QuantityMapper<'a>,
@@ -85,15 +85,13 @@ pub struct QuantityMappers<'a> {
     pub equality: Option<&'a mut QuantityMapper<'a>>,
     /// Both residual groups from one call per batch, in place of `inequality` and `equality`.
     /// Each group follows the rules of its separate mapper; a group with zero columns is absent.
-    /// DesignOptPy has the same keyword.
     pub combined: Option<&'a mut CombinedQuantityMapper<'a>>,
 }
 
 impl QuantityMappers<'_> {
     /// Reject a combined constraint mapper together with a separate one, before any mapping call.
     ///
-    /// Error: `InvalidInput("combined constraint mappers cannot be mixed with separate inequality
-    /// or equality mappers")`.
+    /// Error: `InvalidInput`.
     fn check(&self) -> Result<()> {
         if self.combined.is_some() && (self.inequality.is_some() || self.equality.is_some()) {
             return input_error(
@@ -109,7 +107,7 @@ impl QuantityMappers<'_> {
 pub enum ResponseRetention {
     /// Keep no response record, `"none"`.
     None,
-    /// Keep the first and the most recent record, `"metrics"`. This is the default.
+    /// Keep the first and the most recent record, `"metrics"`. Default.
     #[default]
     Metrics,
     /// Keep every record, up to `maximum_response_records`, `"all"`.
@@ -117,7 +115,7 @@ pub enum ResponseRetention {
 }
 
 impl ResponseRetention {
-    /// Return the name that DesignOptPy `response_retention` uses.
+    /// Return the name of the policy: `"none"`, `"metrics"`, or `"all"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -140,24 +138,32 @@ impl ResponseRetention {
 /// Configure the shared parts of the three mapped workflows.
 #[derive(Clone, Debug)]
 pub struct MappedOptions {
-    /// One flag per design variable; true keeps the coordinate at its initial value. `None` fixes none.
+    /// One flag per design variable; true keeps the coordinate at its initial value. `None` fixes
+    /// none. Default: `None`.
     pub fixed_variables: Option<Vec<bool>>,
-    /// Retained response records. Default `Metrics`.
+    /// Retained response records. Default: `Metrics`.
     pub response_retention: ResponseRetention,
     /// Positive cap on retained records in `All` mode; the newest records stay. `None` keeps all.
+    /// Default: `None`.
     pub maximum_response_records: Option<usize>,
     /// Cap on the solver callback rows, objective and constraint rows together. The final
     /// observation after the solve is not a solver callback, so the budget does not limit it.
+    /// Default: no limit.
     pub evaluation_budget: EvaluationBudget,
-    /// Disable response reuse and qualify the returned design with one fresh observation. Default false.
+    /// Disable response reuse and qualify the returned design with one fresh observation.
+    /// Default: `false`.
     pub noisy_repeat_evaluations: bool,
-    /// Positive number of distinct request matrices that the response cache keeps. Default 1.
+    /// Positive number of distinct request matrices that the response cache keeps. Default: `1`.
+    ///
+    /// The objective and the constraint adapters share one cache. Only an identical
+    /// free-coordinate request matrix reuses a response, and the cache evicts the least recently
+    /// used request. Noisy mode never reuses. The cache assumes a deterministic mapping, so a
+    /// reused response is the response that a new call would give.
     pub response_cache_size: usize,
 }
 
 impl Default for MappedOptions {
-    /// Use the DesignOptPy defaults: no fixed coordinate, `Metrics`, no record cap, no budget,
-    /// deterministic mode, and a one-request cache.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             fixed_variables: None,
@@ -190,10 +196,10 @@ pub struct QuantityOptions {
     pub mapped: MappedOptions,
     /// Finite nonnegative residual allowance of the noisy final check. `None` uses the tolerance
     /// of the solver verdict: the `constraint_tolerance` that a Bayesian record states, else the
-    /// constraint tolerance of the free problem, `DEFAULT_CONSTRAINT_TOLERANCE`.
+    /// constraint tolerance of the free problem, `DEFAULT_CONSTRAINT_TOLERANCE`. Default: `None`.
     pub constraint_tolerance: Option<f64>,
-    /// Merit policy of the solver objective. The default minimizes the only objective column, or
-    /// the row sum of several columns.
+    /// Merit policy of the solver objective. The default policy minimizes the only objective
+    /// column, or the row sum of several columns.
     pub evaluation: EvaluationOptions,
 }
 
@@ -203,7 +209,7 @@ pub struct ParetoQuantityOptions {
     /// Shared mapped-workflow options.
     pub mapped: MappedOptions,
     /// Finite nonnegative residual allowance of the noisy archive check. `None` uses
-    /// `DEFAULT_CONSTRAINT_TOLERANCE`.
+    /// `DEFAULT_CONSTRAINT_TOLERANCE`. Default: `None`.
     pub constraint_tolerance: Option<f64>,
     /// Pareto search options, domain policies, and seed. `options.evaluation_ledger` must stay `None`.
     pub pareto: ParetoSolver,
@@ -215,19 +221,22 @@ pub struct PerformanceScoreOptions {
     /// Shared mapped-workflow options.
     pub mapped: MappedOptions,
     /// Positive finite weight of each performance deficit: one value, or one per requirement.
+    /// Default: `[1.0]`.
     pub performance_weight: Array1<f64>,
-    /// Positive finite weight of each physical deficit residual: one value, or one per requirement.
+    /// Positive finite weight of each physical deficit residual: one value, or one per
+    /// requirement. Default: `[1.0]`.
     pub physical_feasibility_weight: Array1<f64>,
-    /// Score rule of rows whose performance requirements all hold. Default `GeometricMean`.
+    /// Score rule of rows whose performance requirements all hold. Default: `GeometricMean`.
     pub score_good: GoodScorePolicy,
-    /// Score rule of rows with a violated performance requirement. Default `EuclideanNorm`.
+    /// Score rule of rows with a violated performance requirement. Default: `EuclideanNorm`.
     pub score_bad: BadScorePolicy,
-    /// Merit policy of the solver objective.
+    /// Merit policy of the solver objective. Default: `EvaluationOptions::default()`, which
+    /// minimizes the score.
     pub evaluation: EvaluationOptions,
 }
 
 impl Default for PerformanceScoreOptions {
-    /// Use unit weights, the default score rules, and the default merit policy.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             mapped: MappedOptions::default(),
@@ -515,7 +524,7 @@ impl MappedState<'_, '_> {
     ///
     /// The mapper runs once with the usable rows, or not at all when no row is usable and its
     /// width is known. Its output then follows the rules of `solver_values`.
-    /// Errors (`Evaluation`): see rules A3 to A7 in the module documentation.
+    /// Errors (`Evaluation`): the output breaks the adapter rules of [`QuantityMappers`].
     fn mapped_values(&mut self, record: &ResponseRecord, kind: Kind) -> Result<Array2<f64>> {
         let rows = Self::usable_rows(record);
         let values = if rows.is_empty() && self.widths[kind as usize].is_some() {
@@ -550,8 +559,8 @@ impl MappedState<'_, '_> {
     /// The mapper runs once with the usable rows. With no usable row it runs once with zero-row
     /// matrices while either width is unknown, so one call learns both widths, and not at all
     /// when both widths are known. A group with zero columns is an absent group, whatever its row
-    /// count (the form of an absent group of DesignOptPy). Each group then follows the rules of its
-    /// separate mapper (`solver_values`), so both forms share one rule set.
+    /// count. Each group then follows the rules of its separate mapper (`solver_values`), so both
+    /// forms share one rule set.
     fn combined_values(&mut self, record: &ResponseRecord) -> Result<(Array2<f64>, Array2<f64>)> {
         let rows = Self::usable_rows(record);
         let known = self.widths[Kind::Inequality as usize].is_some()
@@ -587,9 +596,10 @@ impl MappedState<'_, '_> {
     /// Inputs: the response, the indices of its usable rows, the mapper output for these rows
     /// (`None` when no mapper ran: no usable row and a known width), and the output kind.
     /// Output: finite values with one row per response row; inequality `-inf` becomes `-1`.
-    /// Errors (`Evaluation`, rules A4 to A7): another row count, an objective without columns, a
-    /// nonfinite value (inequalities accept `-inf` only with a raw `-inf` response in the same
-    /// row), and a changed width. A checked output fixes the width of its kind.
+    /// Errors (`Evaluation`, adapter rules 4 to 7 of [`QuantityMappers`]): another row count, an
+    /// objective without columns, a nonfinite value (inequalities accept `-inf` only with a raw
+    /// `-inf` response in the same row), and a changed width. A checked output fixes the width of
+    /// its kind.
     fn solver_values(
         &mut self,
         record: &ResponseRecord,
@@ -797,7 +807,7 @@ impl WorkflowInputs {
     }
 }
 
-/// Validate the start, the bounds, and the fixed mask of a mapped workflow (DesignOptPy rules).
+/// Validate the start, the bounds, and the fixed mask of a mapped workflow.
 ///
 /// Errors (`InvalidInput`): more than one start row; an empty start without bounds of every
 /// variable, or with a fixed variable; a mask of another length; every variable fixed; bounds of
@@ -886,59 +896,59 @@ fn checked_weights(weights: &Array1<f64>) -> Result<()> {
 
 /// Optimize scalar quantities of interest of a bottom-up mapping over the free coordinates.
 ///
-/// # Inputs and outputs
-///
+/// Inputs:
 /// - `mapping` returns performance and physical-feasibility measures of full design rows.
 /// - `initial_design`: one full design row, or zero rows (an empty start, for population and
 ///   sampling solvers). `lower`, `upper`: bounds of every variable, or of the free variables only.
 /// - `mappers`: the objective mapper and optional inequality and equality mappers, or one
 ///   combined mapper that returns both residual groups in one call per batch.
-/// - `solver`: a native solver (SQP by default) or a `CustomSolver`; `solve` runs it with
-///   `WorkflowOptions::default()`. A custom solver that calls `workflow::solve` with its own
-///   `WorkflowOptions` adds logging, best-feasible selection, or refinement.
+/// - `solver`: a native solver (SQP by default) or a
+///   [`CustomSolver`](crate::workflow::CustomSolver); [`solve`] runs it with
+///   `WorkflowOptions::default()`. A custom solver that calls [`solve`] with its own
+///   [`WorkflowOptions`] adds logging, best-feasible selection, or refinement.
 /// - `options`: the shared mapped options, the noisy-check tolerance, and the merit policy.
 ///
-/// The output holds the full design, the reported objective, the qualified solve result, the
-/// retained responses, the model row count, and the qualifying mapping record.
+/// Output: the full design, the reported objective, the qualified solve result, the retained
+/// responses, the model row count, and the qualifying mapping record.
 ///
-/// Errors: `InvalidInput` for invalid inputs (before any model call), also a combined mapper
-/// together with a separate one, and a population or sampling solver whose
-/// `PopulationFeasibilityOptions::evaluation` sets a merit term or a scalarizer, because the run
-/// minimizes the merit of `options.evaluation` only, as DesignOptPy does; `Evaluation` for a
-/// mapper output that breaks the adapter rules. Callback errors propagate.
+/// The free problem has the mapped objective, one constraint source with the mapped residuals and
+/// the rejection column (the adapter rules of [`QuantityMappers`]), the free bounds, and the
+/// budget. The solver objective is the merit of `options.evaluation`; with a constraint term it
+/// reads a second constraint adapter on the same cache, so in deterministic mode these reads are
+/// cache hits. In noisy mode they are fresh model rows that count in `number_of_evaluations` but
+/// not in `optimization.counts`.
 ///
-/// # Algorithm and limits
+/// # Qualification
 ///
-/// The free problem has the mapped objective (rejected rows give `1.0`), one constraint source
-/// with the mapped residuals and the rejection column (rejected rows give `0.0` and `+1`), the
-/// free bounds, and the budget. The solver objective is the merit of `options.evaluation`; with a
-/// constraint term it reads a second constraint adapter on the same cache, so in deterministic
-/// mode these reads are cache hits. In noisy mode they are fresh model rows that count in
-/// `number_of_evaluations` but not in `optimization.counts` (DesignOptPy counts them as
-/// constraint rows).
-///
-/// Qualification. Without an evaluated design, nothing is observed and `objective` is `None`.
-/// Deterministic mode observes the returned design through the cache (a cache hit when the solver
-/// requested exactly that design); a rejected observation gives `RejectedDesign`, objective `+inf`,
-/// and `feasible == Some(false)`. Noisy mode observes the returned design once more: rejection
-/// gives `RejectedDesign`; a mapped residual (without the rejection column) above the tolerance
-/// gives `FinalFeasibilityFailed`; an `ObjectiveThreshold` stop whose fresh objective misses the
+/// Without an evaluated design, nothing is observed and `objective` is `None`. Deterministic mode
+/// observes the returned design through the cache (a cache hit when the solver requested exactly
+/// that design); a rejected observation gives `RejectedDesign`, objective `+inf`, and
+/// `feasible == Some(false)`. Noisy mode observes the returned design once more: rejection gives
+/// `RejectedDesign`; a mapped residual (without the rejection column) above the tolerance gives
+/// `FinalFeasibilityFailed`; an `ObjectiveThreshold` stop whose fresh objective misses the
 /// threshold gives `FinalObjectiveThresholdFailed`. The reported objective is then the merit of
 /// the fresh observation. A failed check sets `success == false`; `solver_status` keeps the run
-/// termination. The cache assumes a deterministic mapping. Success does not certify a global optimum.
+/// termination.
 ///
-/// Bayesian results. A result whose `details` is `SolverDetails::Bayesian` (from
-/// `PointSolver::Bayesian` or a `CustomSolver`) is qualified by its selected observation, as
-/// DesignOptPy qualifies a `BayesianOptimizationResult`. Deterministic mode runs no mapping call
-/// and leaves `final_evaluation` as `None`: the residual row
+/// A result whose `details` is `SolverDetails::Bayesian` (from `PointSolver::Bayesian` or a custom
+/// solver) is qualified by its selected observation. Deterministic mode runs no mapping call and
+/// leaves `final_evaluation` as `None`: the residual row
 /// `evaluated_constraints[selected_observation_index]` of the record qualifies the design, and a
 /// positive rejection entry (the last inequality) gives `RejectedDesign` and objective `+inf`. A
-/// record without a selected observation stays unqualified. An index outside the observations,
-/// or a row without the rejection column, is an `Evaluation` error. Noisy mode runs the fresh
-/// observation as above, but `optimization.objective_value` keeps the objective of the selected
-/// observation (`+inf` when the fresh observation is rejected), and without an explicit
-/// `constraint_tolerance` the check uses the `constraint_tolerance` of the record when it is set.
-/// A failed qualification also sets `useful_completion = false` in the record.
+/// record without a selected observation stays unqualified. Noisy mode runs the fresh observation
+/// as above, but `optimization.objective_value` keeps the objective of the selected observation
+/// (`+inf` when the fresh observation is rejected), and without an explicit `constraint_tolerance`
+/// the check uses the `constraint_tolerance` of the record when it is set. A failed qualification
+/// also sets `useful_completion = false` in the record.
+///
+/// # Errors
+///
+/// `InvalidInput`, before any model call: invalid inputs; a combined mapper together with a
+/// separate one; and a population or sampling solver whose
+/// `PopulationFeasibilityOptions::evaluation` sets a merit term or a scalarizer, because the run
+/// minimizes the merit of `options.evaluation` only. `Evaluation`: a mapper output that breaks the adapter rules; a Bayesian record whose
+/// selected index is outside the observations or whose row has no rejection column. Callback
+/// errors propagate.
 pub fn optimize_quantities_of_interest(
     mapping: &mut dyn BottomUpMapping,
     initial_design: ArrayView2<'_, f64>,
@@ -975,33 +985,31 @@ pub fn optimize_quantities_of_interest(
 
 /// Minimize the deficit score of a design evaluator under its physical-feasibility deficits.
 ///
-/// # Inputs and outputs
-///
 /// `evaluator` returns performance and physical-feasibility deficits of full design rows
 /// (nonpositive deficits satisfy their requirements). The objective is the deficit score of the
 /// performance deficits with `performance_weight` and the `score_good` and `score_bad` rules (or
 /// the caller scorers); the inequality residuals are the physical deficits multiplied by
-/// `physical_feasibility_weight`, with `-inf` as `-1`. The other inputs and the output follow
-/// `optimize_quantities_of_interest`.
+/// `physical_feasibility_weight`, with `-inf` as `-1`. The other inputs, the output, and the
+/// qualification follow [`optimize_quantities_of_interest`], also for Bayesian results.
 ///
-/// Errors: as `optimize_quantities_of_interest`; also `InvalidInput` for weights that are not
+/// The final check also requires every raw physical deficit of the qualifying observation to be
+/// `<= 0`; otherwise the status is `FinalFeasibilityFailed` and the objective is kept. A
+/// deterministic Bayesian result applies this check to the weighted physical residuals of its
+/// selected observation: their signs equal the raw deficit signs, because the weights are positive
+/// and `-inf` becomes `-1`. The noisy check has no tolerance option here, so it uses the
+/// `constraint_tolerance` of a Bayesian record when set.
+///
+/// Bound-only rule: with SQP, deterministic mode, one start strictly inside the free bounds, a
+/// budget of at least one row, an accepted start, and no physical requirement, the rejection
+/// column is the only constraint and is constant near the start. The workflow then gives SQP no
+/// constraint source (a bound-only solve). It observes the start once, and the first solver
+/// request reuses that response. A row that the model rejects during the solve is then seen only
+/// through its objective placeholder; the final check still reads its raw response.
+///
+/// # Errors
+///
+/// The errors of [`optimize_quantities_of_interest`]; also `InvalidInput` for weights that are not
 /// positive and finite, and `Evaluation` for an evaluator without a performance requirement.
-///
-/// # Algorithm and limits
-///
-/// The qualification of `optimize_quantities_of_interest` applies, also its rule for Bayesian
-/// results. The final check also requires every raw physical deficit of the qualifying
-/// observation to be `<= 0`; otherwise the status is `FinalFeasibilityFailed` and the objective is
-/// kept. A deterministic Bayesian result applies this check to the weighted physical residuals of
-/// its selected observation: their signs equal the raw deficit signs, because the weights are
-/// positive and `-inf` becomes `-1`. The noisy check has no tolerance option here, so it uses the
-/// `constraint_tolerance` of a Bayesian record when set. With SQP, deterministic mode, one start
-/// strictly inside the free bounds, a budget of at least one row, an accepted start, and no
-/// physical requirement, the rejection column is the only constraint and is constant near the
-/// start; the workflow then gives SQP no constraint source (a bound-only solve). It observes the
-/// start once, and the first solver request reuses that response. A row that the model rejects
-/// during the solve is then seen only through its objective placeholder; the final check still
-/// reads its raw response.
 pub fn optimize_performance_score(
     evaluator: &mut dyn DesignEvaluator,
     initial_design: ArrayView2<'_, f64>,
@@ -1096,7 +1104,7 @@ struct MappedRun<'o> {
 /// Input: the native solver of a scalar mapped run. A mapped run minimizes the merit of its own
 /// `evaluation` policy and gives the mapped residuals to the solver as constraints. A merit term of
 /// `PopulationFeasibilityOptions::evaluation` would add a second set of terms on the same
-/// residuals, so the run accepts only the policy of its options, as DesignOptPy reads one policy.
+/// residuals, so the run accepts only the policy of its options.
 /// Error: `InvalidInput` that names the terms, before any model call. Other solvers pass.
 fn reject_solver_merit_policy(solver: &PointSolver) -> Result<()> {
     let feasibility = match solver {
@@ -1367,7 +1375,9 @@ fn optimize_mapped(
     })
 }
 
-/// Decide whether the rejection column is the only, and a constant, solver constraint (rule S5).
+/// Decide whether the rejection column is the only, and a constant, solver constraint.
+///
+/// This is the bound-only rule of [`optimize_performance_score`].
 ///
 /// True when: deterministic mode; one start strictly inside the free bounds; a budget that admits
 /// at least one row; an accepted start; and no mapped residual column besides the rejection column.
@@ -1399,7 +1409,9 @@ fn rejection_is_uninformative(
     Ok(inequality.ncols() == 1 && equality.ncols() == 0)
 }
 
-/// Return the qualification evidence of the selected observation of a Bayesian record (rule W4).
+/// Return the qualification evidence of the selected observation of a Bayesian record.
+///
+/// This is the Bayesian rule of the qualification of [`optimize_quantities_of_interest`].
 ///
 /// Input: the Bayesian record of a deterministic mapped run. Its residual rows hold the mapped
 /// inequality residuals with the rejection column last. Output: `None` when the record has no
@@ -1437,7 +1449,7 @@ fn selected_observation_evidence(
 /// `RejectedDesign` and `FinalFeasibilityFailed` also set `feasible` to false;
 /// `FinalObjectiveThresholdFailed` keeps the verdict. `solver_status` keeps the run termination.
 /// A Bayesian record in `details` also gets `useful_completion = false`, because `SolveResult`
-/// has no such field and DesignOptPy clears it in the same qualified copy. The other fields of
+/// has no such field. The other fields of
 /// `details` keep the solver's own record.
 fn withdraw_success(result: &mut SolveResult, status: OptimizationStatus, message: &str) {
     if matches!(
@@ -1456,18 +1468,10 @@ fn withdraw_success(result: &mut SolveResult, status: OptimizationStatus, messag
 
 /// Optimize two or more mapped objective columns of a bottom-up mapping with Pareto search.
 ///
-/// # Inputs and outputs
-///
-/// The inputs follow `optimize_quantities_of_interest`; the objective mapper returns two or more
+/// The inputs follow [`optimize_quantities_of_interest`]; the objective mapper returns two or more
 /// columns, and `options.pareto` holds the Pareto search options, domain policies, and seed. The
 /// output holds the full archive designs, the objective rows, the rejection and final-check masks,
 /// the mapped-level status, and the unchanged native Pareto result.
-///
-/// Errors: as `optimize_quantities_of_interest`; also `InvalidInput` for infinite bounds or a
-/// caller-set `evaluation_ledger`, and `Evaluation` for fewer than two objective columns (found at
-/// the first objective call).
-///
-/// # Algorithm and limits
 ///
 /// After the search, the workflow observes the archive once (fresh in noisy mode). A rejected row
 /// gets `+inf` objectives. In noisy mode the objective rows come from the fresh observation, and a
@@ -1475,6 +1479,12 @@ fn withdraw_success(result: &mut SolveResult, status: OptimizationStatus, messag
 /// `success == false` and `RejectedDesign` (any rejected row) or `FinalFeasibilityFailed`. In noisy
 /// mode a reached hypervolume target must still hold for the fresh rows, otherwise the status is
 /// `FinalObjectiveThresholdFailed`. Success does not certify a complete Pareto front.
+///
+/// # Errors
+///
+/// The errors of [`optimize_quantities_of_interest`]; also `InvalidInput` for infinite bounds or a
+/// caller-set `evaluation_ledger`, and `Evaluation` for fewer than two objective columns (found at
+/// the first objective call).
 pub fn optimize_quantities_of_interest_pareto(
     mapping: &mut dyn BottomUpMapping,
     initial_design: ArrayView2<'_, f64>,

@@ -1,5 +1,4 @@
-//! Region utilities prepare supplied or pooled distance geometry once before comparisons,
-//! or take a caller-defined distance function instead.
+//! Distance options and preparation shared by the region selectors.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,18 +11,21 @@ use crate::{
     DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric, Result, StatisticalDistance,
 };
 
-/// Source of the distance parameters used throughout one region operation.
+/// Where the parameters of the metric of one region operation come from.
+///
+/// Default: `Supplied(DistanceMetric::Euclidean)`, which needs no population statistics.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DistanceMetricSource {
-    /// Authoritative supplied parameters. Invalid parameters never trigger an estimated-statistic fallback.
+    /// The caller supplies the metric and its parameters. Invalid parameters are an error; they never fall back
+    /// to estimated statistics.
     Supplied(DistanceMetric),
-    /// Estimate unbiased variance or covariance once from every point participating in the operation.
+    /// Estimate the unbiased variance or covariance once from all points of the operation.
     Pooled(StatisticalDistance),
 }
 
 impl Default for DistanceMetricSource {
-    /// Select ordinary Euclidean distance, which needs no population statistics.
+    /// Supplied Euclidean distance.
     fn default() -> Self {
         Self::Supplied(DistanceMetric::Euclidean)
     }
@@ -31,7 +33,7 @@ impl Default for DistanceMetricSource {
 
 /// A caller-defined distance between two blocks of point rows, also called a custom metric.
 ///
-/// Behavior: a distance function replaces a named metric in the `_with` variants of the four region selectors:
+/// A distance function replaces a named metric in the `_with` variants of the four region selectors:
 /// [`closest_points_with_different_labels_with`](crate::closest_points_with_different_labels_with),
 /// [`boundary_samples_with`](crate::boundary_samples_with),
 /// [`select_max_distance_with`](crate::select_max_distance_with), and
@@ -52,7 +54,7 @@ impl Default for DistanceMetricSource {
 /// The selectors check every returned matrix: a shape other than `(n_first, n_second)` returns `InvalidInput`,
 /// and NaN, an infinity, or a negative entry returns `Numerical`. An error of the function propagates unchanged.
 ///
-/// Theory: the named metrics of [`DistanceMetric`] cover the common geometries. Any other geometry needs no new
+/// The named metrics of [`DistanceMetric`] cover the common geometries. Any other geometry needs no new
 /// named metric, because a distance function computes it: for example a weighted city-block distance, the
 /// fraction of differing coordinates (Hamming distance), or one minus the correlation of the coordinate ranks
 /// (Spearman distance). The selection rules (nearest opposite label, farthest point, greedy path) do not depend
@@ -60,8 +62,12 @@ impl Default for DistanceMetricSource {
 pub trait DistanceFunction {
     /// Return the `(first.nrows(), second.nrows())` matrix of finite nonnegative distances.
     ///
-    /// Inputs: `first` and `second` with one point per row and equal widths. Output: entry `(i, j)` is the
-    /// distance from row `i` of `first` to row `j` of `second`. Errors: any error of the caller's computation.
+    /// `first` and `second` hold one point per row and have equal widths. Entry `(i, j)` is the distance from
+    /// row `i` of `first` to row `j` of `second`.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the computation. The selectors propagate it unchanged.
     fn distances(
         &mut self,
         first: ArrayView2<'_, f64>,
@@ -118,21 +124,23 @@ pub(super) fn function_distances(
     Ok(result)
 }
 
-/// Fixed distance preparation that rejects invalid statistics without changing the chosen metric.
+/// Distance options of a region operation: the metric and the source of its parameters.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RegionDistanceOptions {
-    /// Supplied or pooled metric parameters. Defaults to supplied Euclidean distance.
+    /// Supplied or pooled metric parameters. Default: supplied Euclidean distance.
     pub metric: DistanceMetricSource,
 }
 
-/// Prepare fixed checked distance parameters from a finite sample-major participating population.
+/// Prepare the metric of `options` for the points of `population`, one point per row.
 ///
-/// Supplied variance and inverse covariance remain authoritative. Pooled parameters use all rows with the unbiased divisor.
-/// Apply coordinate normalization before this call, then reuse the returned metric for every comparison.
-/// Mahalanobis matrices must be finite, dimension-matching, positive definite, symmetric, and well-conditioned.
-/// Symmetry uses `100 * spacing(max(abs(matrix)))`. Reciprocal 1-norm condition must exceed `100 * EPSILON`.
-/// Singular estimates return input errors. Zero-coordinate statistical geometry has empty parameters and zero distance.
-/// Invalid supplied settings return input errors. Unrepresentable arithmetic keeps the checked metric's numerical errors.
+/// A supplied metric uses its parameters as given ([`PreparedDistanceMetric::new`]). A pooled metric estimates
+/// them from all rows ([`PreparedDistanceMetric::from_population`]). Normalize the coordinates before this call,
+/// then reuse the metric for every comparison of the operation.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for a nonfinite point, and the errors of
+/// [`PreparedDistanceMetric::new`] or [`PreparedDistanceMetric::from_population`].
 pub fn prepare_distance_metric(
     population: ArrayView2<'_, f64>,
     options: &RegionDistanceOptions,
@@ -148,18 +156,21 @@ pub fn prepare_distance_metric(
     }
 }
 
-/// Coordinate normalization and fixed metric settings for greedy point selection and path ordering.
+/// Options of [`select_max_distance`](crate::select_max_distance) and
+/// [`sort_min_distance`](crate::sort_min_distance).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PointDistanceOptions {
-    /// Normalize the pooled bounding box to unit coordinates before metric preparation. Defaults to true.
-    /// This changes origin-sensitive metrics and can create undefined zero-vector cosine inputs.
+    /// Map the bounding box of all points to the unit box before the metric is prepared. Points of width zero are
+    /// then an input error. Default: `true`.
+    /// Normalization moves the origin, so it changes cosine and correlation distances and can create a zero
+    /// cosine vector, which is an error.
     pub normalize_dimensions: bool,
-    /// Operation-fixed distance settings. Defaults to Euclidean distance without statistical fallback.
+    /// The metric. Default: supplied Euclidean distance.
     pub distance: RegionDistanceOptions,
 }
 
 impl Default for PointDistanceOptions {
-    /// Use source defaults: pooled-box coordinate normalization and ordinary Euclidean distance.
+    /// Bounding-box normalization and Euclidean distance.
     fn default() -> Self {
         Self {
             normalize_dimensions: true,

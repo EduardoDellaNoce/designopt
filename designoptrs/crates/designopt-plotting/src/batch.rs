@@ -1,23 +1,19 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch comparison and one-option sensitivity figures of several SSO runs, and the export folder
-//! names of batch figures.
+//! Batch comparison and one-option sensitivity figures of several solution space optimization
+//! (SSO) runs, and the export folder names of batch figures.
 //!
-//! Behavior: [`batch_comparison_svgs`] draws the runs of a batch, and an optional box run of a
-//! component batch, in three views: `PerformanceComparison-Evaluations` (measure and sample purity
-//! over the total evaluations), `PerformanceComparison-Cost` (last measure against total
-//! evaluations, with the non-dominated runs; only when the runs have more than one distinct
-//! total), and `PerformanceComparisonFinal` (a dot chart with one row per run).
-//! [`batch_sensitivity_svg`] draws one one-option-at-a-time selection: the last measure, the total
-//! evaluations, and the last purity against the option value. Reference runs are dark grey with
-//! diamonds, the box run is neutral and dashed with squares, and an open (white) marker means a
-//! last sample purity below 1 in every view. [`export_component`] encodes a case ID or option name
-//! as one portable folder name. The functions take plain records and no solver type;
-//! `designopt_examples::batch_figures` converts SSO batches into them.
+//! [`batch_comparison_svgs`] compares the runs of a batch, and an optional box run of a component
+//! batch, in up to three views. [`batch_sensitivity_svg`] draws one one-option-at-a-time
+//! selection against the option value. In every view, reference runs are dark grey with diamonds,
+//! the box run is neutral and dashed with squares, and an open (white) marker means a last sample
+//! purity below 1. [`export_component`] encodes a case ID or option name as one portable folder
+//! name. The functions take plain records and no solver type; `designopt_examples::batch_figures`
+//! converts SSO batches into them.
 //!
-//! Theory: a run is non-dominated when no other run has an equal or larger last measure for equal
-//! or fewer evaluations, one of them strictly. Larger measure is better, fewer evaluations are
+//! A run is non-dominated when no other run has an equal or larger last measure for equal or
+//! fewer evaluations, one of them strictly. Larger measure is better and fewer evaluations are
 //! cheaper, so the non-dominated runs form the front of the best measure for a given cost; runs
 //! with exactly equal cost and measure do not dominate each other. The front ignores the sample
 //! purity, an estimate from samples, so a second front shows the runs with purity 1. A sensitivity
@@ -58,7 +54,7 @@ pub struct BatchFigureRun<'a> {
     /// Reference ID of the case, or its own ID when it has none. Consecutive rows of different
     /// families are separated in `PerformanceComparisonFinal`.
     pub family: &'a str,
-    /// The run history (P20 plain record); validated with the SSO history contract.
+    /// The run history, validated as the SSO views validate it.
     pub history: &'a SsoRunHistory,
     /// The ID is the `reference_id` of some drawn case, itself included.
     pub is_reference: bool,
@@ -66,21 +62,22 @@ pub struct BatchFigureRun<'a> {
 
 /// Measure divisor, axis texts, and caption lines of the batch views.
 ///
-/// `Default` is the raw scale: no normalization, the labels `measure V` and `last measure V`, the
-/// measure note, and no guide. [`BatchMeasureScale::relative`] gives the scale of a component
+/// The default is the raw scale. [`BatchMeasureScale::relative`] gives the scale of a component
 /// batch with a box measure.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BatchMeasureScale {
-    /// Divisor of `measure_before_trim`, finite and positive; `None` keeps the raw measure.
+    /// Divisor of `measure_before_trim`, finite and positive. Default: `None` (the raw measure).
     pub normalization: Option<f64>,
-    /// Measure axis label of the history view; a line break starts a second line.
+    /// Measure axis label of the history view; a line break starts a second line. Default:
+    /// `"measure V"`.
     pub history_label: String,
-    /// Measure axis label of the last-value views.
+    /// Measure axis label of the last-value views. Default: `"last measure V"`.
     pub final_label: String,
-    /// Caption lines, in order, before the notes of each view.
+    /// Caption lines, in order, before the notes of each view. Default: the one line
+    /// `"V: measure before trimming, in the units of the design space"`.
     pub notes: Vec<String>,
     /// Value and name of a dashed guide line in the cost and sensitivity views, such as
-    /// `(1.0, "V = V_box")`; `None` draws no guide.
+    /// `(1.0, "V = V_box")`. Default: `None` (no guide).
     pub measure_reference: Option<(f64, String)>,
 }
 
@@ -89,7 +86,7 @@ pub(crate) const MEASURE_NOTE: &str =
     "V: measure before trimming, in the units of the design space";
 
 impl Default for BatchMeasureScale {
-    /// The raw scale: no normalization, `measure V`, `last measure V`, the measure note, no guide.
+    /// Return the raw scale that the field docs state.
     fn default() -> Self {
         Self {
             normalization: None,
@@ -104,11 +101,11 @@ impl Default for BatchMeasureScale {
 impl BatchMeasureScale {
     /// Return the scale of measures divided by a box measure.
     ///
-    /// Inputs: `normalization`, the box measure (finite and positive; the views reject another
-    /// value); `source`, where it comes from, such as `given box measure`, `last sampled box measure
-    /// before trimming`, or `returned box measure`. Output: the labels `relative measure\nV / V_box`
-    /// and `last relative measure\nV / V_box`, the notes `V: measure ...` and `V_box: <source>,
-    /// <number(normalization)>`, and the guide `(1.0, "V = V_box")`.
+    /// `normalization` is the box measure, finite and positive (the views reject another value).
+    /// `source` says where it comes from, such as `given box measure`, `last sampled box measure
+    /// before trimming`, or `returned box measure`. The result has the labels
+    /// `relative measure\nV / V_box` and `last relative measure\nV / V_box`, the notes
+    /// `V: measure ...` and `V_box: <source>, <normalization>`, and the guide `(1.0, "V = V_box")`.
     pub fn relative(normalization: f64, source: &str) -> Self {
         Self {
             normalization: Some(normalization),
@@ -126,15 +123,16 @@ impl BatchMeasureScale {
 /// Print width and size cap of the batch views.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchViewOptions {
-    /// Print width: `Full` (640 pixels; 720 for the dot chart) or `Single` (453 pixels). Default
-    /// `Full`. DesignOptPy has the same choice in the `column` keyword of its batch plotters.
+    /// Print width: `Full` (640 pixels; 720 for the dot chart) or `Single` (453 pixels). Default:
+    /// `Full`.
     pub column: FigureColumn,
-    /// Largest number of records one view may draw; nothing is subsampled. Default 100 000.
+    /// Largest number of records one view may draw, at least 1; more records are an error, not
+    /// subsampled. Default: 100 000.
     pub max_points: usize,
 }
 
 impl Default for BatchViewOptions {
-    /// Full width and 100 000 records per view, the `PlotOptions` default.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             column: FigureColumn::Full,
@@ -226,13 +224,10 @@ const CLIPPED_RATE_ATOL: f64 = 1e-12;
 /// Return a case ID or option name as figure text that reads as typed.
 ///
 /// A control character (`\n` and `\t` included) and a character that XML 1.0 cannot hold become
-/// `?`, as DesignOptPy `_identifier` writes `?` for a character that it cannot print. A word joiner
-/// (U+2060, no width) follows each `^` that the label rule would draw as a power (`^2`, `^-2`), so
-/// the frame draws the `^` as typed. DesignOptPy also replaces format and separator characters that
-/// `str.isprintable` rejects; this rule keeps them.
-///
-/// Input: any text. Output: the text to put into a caption, legend entry, or tick label of a batch
-/// view, such as the case IDs of the caption line `omitted (no retained history): <ID>, <ID>`.
+/// `?`. Format and separator characters are kept. A word joiner (U+2060, no width) follows each
+/// `^` that the label rule would draw as a power (`^2`, `^-2`), so the frame draws the `^` as
+/// typed. Put the result into a caption, legend entry, or tick label of a batch view, such as the
+/// case IDs of the caption line `omitted (no retained history): <ID>, <ID>`.
 pub fn identifier(text: &str) -> String {
     let characters: Vec<char> = text
         .chars()
@@ -278,7 +273,7 @@ fn series_color(position: usize) -> [u8; 3] {
 /// better). Output: zero-based positions of the non-dominated runs in increasing cost. Runs
 /// without a finite measure or cost are left out.
 ///
-/// Algorithm (DesignOptPy `_non_dominated`): sort the finite runs by increasing evaluations, ties
+/// Algorithm: sort the finite runs by increasing evaluations, ties
 /// by decreasing measure, with a stable sort, so exact ties keep the case order; walk them and keep
 /// a run when its measure exceeds the measure of the last kept run, or when its measure and its
 /// evaluations both equal those of the last kept run (an exact tie, which neither run beats
@@ -317,8 +312,8 @@ fn clipped(started: f64, value: f64) -> bool {
 
 /// Return round integer ticks from 0 to `top` with about `bins` intervals.
 ///
-/// Rule (Matplotlib `MaxNLocator(nbins, steps=[1, 2, 2.5, 5, 10], integer=True)`, as DesignOptPy
-/// `_thousands_axis` uses it): the step is the smallest of 1, 2, 2.5, 5, or 10 times a power of
+/// Rule (Matplotlib `MaxNLocator(nbins, steps=[1, 2, 2.5, 5, 10], integer=True)`): the step is
+/// the smallest of 1, 2, 2.5, 5, or 10 times a power of
 /// ten that is at least `top / bins` and an integer; the ticks are its multiples up to `top`.
 /// Input: a finite positive `top`. Output: at least the tick 0.
 fn count_ticks(top: f64, bins: usize) -> Vec<f64> {
@@ -342,7 +337,7 @@ fn count_ticks(top: f64, bins: usize) -> Vec<f64> {
 /// Inputs: the axis top (the axis starts at 0), the largest plotted count, the label, the number of
 /// tick intervals (about; see [`count_ticks`]), and whether the unit goes on a second label line.
 /// Output: ticks at round integers; from 10 000 on, the ticks are thousands (`{value / 1000:g}`,
-/// `10`, `20`) and the label adds `(thousands)` (DesignOptPy `_thousands_axis`).
+/// `10`, `20`) and the label adds `(thousands)`.
 fn count_axis(top: f64, largest: f64, label: &str, bins: usize, narrow: bool) -> AxisSpec {
     let thousands = largest >= 1e4;
     let ticks = count_ticks(top, bins)
@@ -363,8 +358,7 @@ fn count_axis(top: f64, largest: f64, label: &str, bins: usize, narrow: bool) ->
 }
 
 /// Return tick texts with one number of decimals, the fewest (at most 20) that write each value to
-/// a relative error of `1e-9`, plus more while two distinct values would read the same
-/// (DesignOptPy `_tick_texts`).
+/// a relative error of `1e-9`, plus more while two distinct values would read the same.
 fn tick_texts(values: &[f64]) -> Vec<String> {
     let round = |value: f64, decimals: usize| -> f64 {
         format!("{value:.decimals$}").parse().unwrap_or(value)
@@ -394,8 +388,7 @@ fn tick_texts(values: &[f64]) -> Vec<String> {
 
 /// Return count texts in the unit of their axis: whole numbers when the largest finite count is
 /// below 10 000; otherwise thousands with the fewest decimals (one to three) that write every
-/// count exactly (`22.5`, `12.345`); `unavailable` for a nonfinite count (DesignOptPy
-/// `_count_texts`).
+/// count exactly (`22.5`, `12.345`); `unavailable` for a nonfinite count.
 fn count_texts(counts: &[f64]) -> Vec<String> {
     let finite: Vec<f64> = counts.iter().copied().filter(|v| v.is_finite()).collect();
     let thousands = finite.iter().any(|v| *v >= 1e4);
@@ -423,8 +416,7 @@ fn count_texts(counts: &[f64]) -> Vec<String> {
 }
 
 /// Return the axis label of a narrow side-by-side panel: unchanged at full width; at one column,
-/// each line wrapped at 14 characters, with `V / V_box` kept on one line (DesignOptPy
-/// `_panel_label`).
+/// each line wrapped at 14 characters, with `V / V_box` kept on one line.
 fn panel_label(text: &str, single: bool) -> String {
     if !single {
         return text.to_string();
@@ -449,8 +441,7 @@ fn panel_label(text: &str, single: bool) -> String {
 }
 
 /// Return a linear range over values with a relative margin, widened to at least 10 % of the
-/// magnitude of the values (DesignOptPy `margins` and `_minimum_span`), then extended to hold
-/// `extra` values such as a guide line.
+/// magnitude of the values, then extended to hold `extra` values such as a guide line.
 fn value_range(values: &[f64], margin: f64, spanned: &[f64], extra: &[f64]) -> [f64; 2] {
     let (Some(low), Some(high)) = (
         finite_min(values.iter().copied()),
@@ -762,7 +753,7 @@ impl CurveStyle {
     }
 
     /// Return the style of a named run: color, marker, and a dash pattern in multiples of the line
-    /// width; dotted patterns get a 1.35 times thicker line, as in the P20 comparison views.
+    /// width; dotted patterns get a 1.35 times thicker line, as in the SSO comparison views.
     fn named(
         color: [u8; 3],
         marker: MarkerShape,
@@ -827,18 +818,18 @@ fn curve_marks(
 
 /// Draw the batch comparison views of several runs and an optional box run.
 ///
-/// Inputs: `runs`, the drawn runs in case order (each history has at least one iteration);
-/// `box_run`, the history of the box run of a component batch, named `box run` (drawn first, neutral
-/// and dashed); `scale`, the measure divisor, labels, notes, and guide; `options`, the print width
-/// and the record cap. The measure of a run at iteration `k` is `measure_before_trim[k]` divided by
-/// `scale.normalization` (raw without one). The last measure, last purity, and total evaluations are
-/// the values of the last iteration; a nonfinite last value is unavailable, not replaced by an
-/// earlier value.
+/// `runs` are the drawn runs in case order; each history has at least one iteration. `box_run`
+/// is the history of the box run of a component batch, named `box run` and drawn first. The
+/// measure of a run at iteration `k` is `measure_before_trim[k]` divided by `scale.normalization`
+/// (raw without one). The last measure, last purity, and total evaluations are the values of the
+/// last iteration; a nonfinite last value is unavailable, not replaced by an earlier value. Case
+/// IDs are drawn as typed (see [`identifier`]). The views draw the default text sizes of
+/// [`crate::PlotOptions`] with the [`crate::TextInterpreter::Tex`] markup.
 ///
-/// Output: `PerformanceComparison-Evaluations`, then `PerformanceComparison-Cost` when the finite
-/// totals of the runs (the box run does not count) take more than one distinct value, then
-/// `PerformanceComparisonFinal`, as [`NamedPlot`] values; an empty vector for no run and no box
-/// run. Every run is named in `PerformanceComparisonFinal`. Each plot counts its finite records in
+/// The result is `PerformanceComparison-Evaluations`, then `PerformanceComparison-Cost` when the
+/// finite totals of the runs (the box run does not count) take more than one distinct value, then
+/// `PerformanceComparisonFinal`, as [`NamedPlot`] values; it is empty for no run and no box run.
+/// Every run is named in `PerformanceComparisonFinal`. Each plot counts its finite records in
 /// `plotted` and its nonfinite records in `skipped`.
 ///
 /// - Evaluations view: measure (top) and sample purity (bottom, `[0, 1.05]`) over the cumulative
@@ -862,18 +853,13 @@ fn curve_marks(
 ///   A dashed line marks the box measure, and a dotted line the measure of the reference run when
 ///   exactly one reference run exists. Thin lines separate rows of different families.
 ///
-/// Identifiers: case IDs are drawn as typed. A control character or a character that XML cannot
-/// hold becomes `?`, and a word joiner (U+2060) follows a `^` that the label rule would draw as a
-/// power, so `c^2` is not drawn as a superscript.
+/// # Errors
 ///
-/// Errors (`InvalidInput`): `max_points must be positive`; `measure normalization must be finite and
-/// positive`; the history validation of the SSO views; `cannot plot batch results with empty
-/// measure`; the label check of every text; `view records exceed max_points`; and `figure is too
-/// small for its text sizes: increase the width or reduce the text sizes` for labels so wide that a
-/// data area would leave the figure.
-///
-/// Text: the views draw the default text sizes of [`crate::PlotOptions`] with the
-/// [`crate::TextInterpreter::Tex`] markup; [`BatchViewOptions`] has no text-size fields.
+/// [`crate::DesignOptError::InvalidInput`] for a zero `max_points`, a normalization that is not
+/// finite and positive, a history that fails the SSO history validation or has no iteration, a
+/// text over 4096 bytes or with a character that XML 1.0 forbids, more records than `max_points`,
+/// or labels so wide that a data area would leave the figure ("figure is too small for its text
+/// sizes").
 pub fn batch_comparison_svgs(
     runs: &[BatchFigureRun<'_>],
     box_run: Option<&SsoRunHistory>,
@@ -1875,12 +1861,10 @@ fn final_view(
 
 /// Draw the one-option sensitivity view of one selection.
 ///
-/// Inputs: `view`, the option name, the reference ID, the value source, the reference run, the
-/// individual runs (the reference included, sorted by option value), and the other related runs;
-/// `scale`, the measure divisor (each `measure` is divided by `scale.normalization`), labels,
-/// notes, and guide; `options`, the print width and the record cap.
+/// Each `measure` is divided by `scale.normalization`. The view draws the default text sizes of
+/// [`crate::PlotOptions`] with the [`crate::TextInterpreter::Tex`] markup.
 ///
-/// Output: one figure with three stacked panels that share the option value as horizontal
+/// The result is one figure with three stacked panels that share the option value as horizontal
 /// coordinate: the last measure, the total evaluations (`0` to `1.15 max(1, largest finite
 /// total)`), and the last sample purity (`[0, 1.05]`). Small grey dots show every related run (the
 /// individual runs and the other runs), open below purity 1; the legend key `other runs (other
@@ -1896,13 +1880,12 @@ fn final_view(
 /// texts mark the runs that the optimizer clipped. A nonfinite value draws no point and counts in
 /// `skipped`; the evaluation axis takes only finite totals.
 ///
-/// Errors (`InvalidInput`): `max_points must be positive`; `measure normalization must be finite and
-/// positive`; `value_source must be executed or declared`; the label check of every text; `view
-/// records exceed max_points`; and `figure is too small for its text sizes: increase the width or
-/// reduce the text sizes` for labels so wide that a data area would leave the figure.
+/// # Errors
 ///
-/// Text: the view draws the default text sizes of [`crate::PlotOptions`] with the
-/// [`crate::TextInterpreter::Tex`] markup; [`BatchViewOptions`] has no text-size fields.
+/// [`crate::DesignOptError::InvalidInput`] for a zero `max_points`, a normalization that is not
+/// finite and positive, a `value_source` other than `executed` or `declared`, a text over 4096
+/// bytes or with a character that XML 1.0 forbids, more records than `max_points`, or labels so
+/// wide that a data area would leave the figure ("figure is too small for its text sizes").
 pub fn batch_sensitivity_svg(
     view: &SensitivityView<'_>,
     scale: &BatchMeasureScale,
@@ -2355,17 +2338,18 @@ fn sensitivity_figure(
 
 /// Return a case ID or option name as one portable, distinct folder name.
 ///
-/// Rules (DesignOptPy `_export_component`): percent-encode the UTF-8 bytes of the name with
-/// uppercase hexadecimal digits, keeping ASCII letters, digits, `-`, `_`, and `~` (so `.` becomes
-/// `%2E` and no name can climb folders); an empty name gives `%45`; when the Unicode uppercase of
-/// the name is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to
-/// `LPT9`), prefix `%52`; when the result is longer than 180 characters, it becomes `%54`, its
-/// first 100 characters, `-`, and the lowercase hexadecimal SHA-256 digest of the UTF-8 bytes of
-/// the name (`designopt_core::sha256_hex`). Letter case is kept, so two names that differ only in
-/// letter case can share one folder on a file system that ignores case; the batch figure workflow
-/// rejects such IDs.
+/// The result is a nonempty ASCII name without `/`, `\`, or `.`. The rules:
 ///
-/// Input: any text. Output: a nonempty ASCII name without `/`, `\`, or `.`.
+/// - Percent-encode the UTF-8 bytes of the name with uppercase hexadecimal digits, keeping ASCII
+///   letters, digits, `-`, `_`, and `~` (so `.` becomes `%2E` and no name can climb folders).
+/// - An empty name gives `%45`.
+/// - When the Unicode uppercase of the name is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`,
+///   `COM1` to `COM9`, `LPT1` to `LPT9`), prefix `%52`.
+/// - When the result is longer than 180 characters, it becomes `%54`, its first 100 characters,
+///   `-`, and the lowercase hexadecimal SHA-256 digest of the UTF-8 bytes of the name.
+///
+/// Letter case is kept, so two names that differ only in letter case can share one folder on a
+/// file system that ignores case; reject such IDs before export.
 pub fn export_component(name: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(name.len());

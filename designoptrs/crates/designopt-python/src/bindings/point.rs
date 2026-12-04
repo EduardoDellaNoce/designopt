@@ -1,4 +1,4 @@
-//! Bind projected limited-memory BFGS without retaining Python array borrows.
+//! Bind projected limited-memory BFGS (L-BFGS) and the Python objective and constraint adapters.
 
 use super::constrained::PyConstraintResiduals;
 use super::{RealArray1, callback_failure, native_error};
@@ -13,7 +13,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
-/// Read named controls, retaining native defaults for omitted fields.
+/// Read the `options` mapping of `limited_memory_bfgs` over `options`; omitted keys keep their
+/// values.
 pub(super) fn options_from_python(
     dictionary: Option<&Bound<'_, PyDict>>,
     mut options: LimitedMemoryBfgsOptions,
@@ -83,7 +84,14 @@ pub(super) fn options_from_python(
     Ok(options)
 }
 
-/// Return a new dictionary containing the native point-solver defaults.
+/// Return a new dictionary with the default options of `limited_memory_bfgs`.
+///
+/// The keys are the fields of the native `LimitedMemoryBfgsOptions` (designopt-point), which
+/// documents their meanings: `memory_size`, `max_iterations`, `max_evaluations`,
+/// `gradient_tolerance`, `gradient_step`, `typical_x`, `curvature_tolerance`,
+/// `gradient_relative_points`, `use_relative_step_size`, `evaluation_batch_size`,
+/// `retain_derivative_records`, `sufficient_decrease_fraction`, `step_contraction_factor`,
+/// `max_line_search_iterations`, `retain_history`, `history_stride`, and `history_limit`.
 #[pyfunction]
 fn limited_memory_bfgs_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let options = LimitedMemoryBfgsOptions::default();
@@ -129,7 +137,7 @@ fn limited_memory_bfgs_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(dictionary)
 }
 
-/// Copy evaluated line-search trials and their acceptance evidence into a dictionary.
+/// Copy evaluated line-search trials and their acceptance record into a dictionary.
 fn line_search_to_python<'py>(
     py: Python<'py>,
     search: &LineSearchResult,
@@ -153,7 +161,7 @@ fn line_search_to_python<'py>(
     Ok(dictionary)
 }
 
-/// Copy an attempted BFGS step, including optional stationarity and restart evidence.
+/// Copy an attempted BFGS step, with the optional stationarity and restart records.
 fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &LimitedMemoryBfgsIteration,
@@ -219,7 +227,7 @@ fn iteration_to_python<'py>(
     Ok(dictionary)
 }
 
-/// Copy a point result without converting unavailable scalar evidence into zero.
+/// Copy a point result; unavailable scalars stay None and never become zero.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &OptimizationResult,
@@ -251,27 +259,46 @@ pub(super) fn result_to_python<'py>(
     Ok(dictionary)
 }
 
-/// Minimize a finite scalar inside PointBounds or DesignBox with projected limited-memory BFGS.
+/// Minimize a finite scalar objective inside bounds with projected limited-memory BFGS (L-BFGS).
 ///
-/// The objective receives a copied one-dimensional float64 point and returns a
-/// finite scalar. An optional gradient returns one finite derivative per variable,
-/// directly or through a generator yielding bounded points for counted scalar
-/// observations. Rust sends actual objective values and receives the returned array.
-/// Without it, bounded three-point differences consume objective evaluations.
-/// The optional progress callback receives a copied iteration dictionary. True
-/// requests termination. Original Python exceptions propagate unchanged.
+/// The result is a local candidate. Only status "converged" gives local first-order stationarity on
+/// the box; feasibility refers to the box bounds, and global optimality is not certified.
 ///
-/// Options override native defaults by name. The result retains candidate,
-/// termination, counts, optional stationarity, elapsed seconds, and optional
-/// history. Only status "converged" gives local first-order box stationarity.
-/// Feasibility refers to box bounds. Global optimality is not certified.
-/// With vectorized=True the objective receives one 2-D array of design rows per call and
-/// returns a 1-D array with one value per row; complete batches then form one call.
-/// Optional constraints returns ConstraintResiduals (a sequence of them per row with vectorized=True).
-/// The method then minimizes the merit of options["evaluation"] (the default merit equals the
-/// objective) and qualifies the returned design with the residuals and the optional tolerances;
-/// objective_value and the records report the merit, and max_evaluations caps objective plus
-/// constraint rows. Tolerances or evaluation without constraints raise ValueError.
+/// Parameters:
+/// - `objective` (callable): takes a copied 1D float64 point and returns a finite float. With
+///   `vectorized=True`, it takes a 2D array with one design per row and returns a 1D array with one
+///   value per row; each complete batch of designs then forms one call.
+/// - `initial_point` (array of float): the start point.
+/// - `bounds` (`PointBounds` or `DesignBox`): the domain.
+/// - `options` (dict or None): overrides of the defaults by name; `limited_memory_bfgs_defaults()`
+///   returns the defaults and the key names. An unknown key raises `ValueError("unknown point
+///   option: <name>")`. With `constraints`, the key `evaluation` selects the merit policy, as for
+///   `optimize_constrained`.
+/// - `gradient` (callable or None): returns one finite derivative per variable, directly or through
+///   a generator. A generator yields bounded points, receives their actual objective values, and
+///   returns the derivative array; each value is a counted objective evaluation. None uses bounded
+///   three-point differences, which spend objective evaluations.
+/// - `progress` (callable or None): receives a copied iteration dictionary; a return value of True
+///   stops the run.
+/// - `vectorized` (bool): see `objective`. Default False.
+/// - `constraints` (callable or None): returns `ConstraintResiduals` (a sequence of them, one per
+///   row, with `vectorized=True`). The method then minimizes the merit of `options["evaluation"]`,
+///   which by default equals the objective. It qualifies the returned design with the residuals and
+///   the optional tolerances. `objective_value` and the records report the merit, and
+///   `max_evaluations` caps objective plus constraint rows.
+/// - `nonfinite_policy`, `inequality_tolerances`, `equality_tolerances`: as for
+///   `optimize_constrained`. They need `constraints`.
+///
+/// Returns: a dictionary with the fields of the native `OptimizationResult`: `point`,
+/// `objective_value`, `initial_point`, `initial_objective_value`, `status`, `solver_status`,
+/// `success`, `feasible`, `constraint_violation`, `message`, `n_iterations`, `counts`,
+/// `projected_gradient_norm` (None when no gradient was calculated at the point),
+/// `elapsed_seconds`, and `history`. The native type documents the status meanings.
+///
+/// Raises:
+/// - `ValueError`: invalid inputs or options, or tolerances or `evaluation` without `constraints`.
+///
+/// The first exception of a Python callable is raised unchanged.
 #[pyfunction(name = "limited_memory_bfgs", signature = (objective, initial_point, bounds, *, options=None, gradient=None, progress=None, vectorized=false, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -399,12 +426,12 @@ fn already_failed<T>() -> designopt_core::Result<T> {
 
 /// Adapt a Python objective to the native scalar objective, one design or one matrix per call.
 ///
-/// With `vectorized` false, each call passes one copied 1-D design and reads one real scalar.
-/// With `vectorized` true, each call passes one copied 2-D array with one design per row and
-/// reads a 1-D real array with one value per row. This is a vectorized objective. The native
-/// solvers then send each complete batch of independent designs in one call: a population
-/// generation, a derivative stencil, or a complete poll. A single design arrives as a one-row
-/// array. The first Python exception is kept in `errors`; later calls do not call Python again.
+/// With `vectorized` false, each call passes one copied 1D design and reads one real scalar. With
+/// `vectorized` true, each call passes one copied 2D array with one design per row and reads a 1D
+/// real array with one value per row. The native solvers then send each complete batch of
+/// independent designs in one call: a population generation, a derivative stencil, or a complete
+/// poll. A single design arrives as a one-row array. The first Python exception is kept in
+/// `errors`; later calls do not call Python again.
 pub(super) struct PythonObjective<'a, 'py> {
     pub(super) py: Python<'py>,
     pub(super) callable: &'a Bound<'py, PyAny>,
@@ -468,10 +495,11 @@ impl Objective for PythonObjective<'_, '_> {
     }
 }
 
-/// Adapt a Python vector objective to the native Pareto objective, one design or one matrix per call.
+/// Adapt a Python vector objective to the native Pareto objective, one design or one matrix per
+/// call.
 ///
-/// With `vectorized` true, each call passes one copied 2-D array with one design per row and
-/// reads a 2-D real array with one objective vector per row. A single design arrives as a one-row array.
+/// With `vectorized` true, each call passes one copied 2D array with one design per row and reads a
+/// 2D real array with one objective vector per row. A single design arrives as a one-row array.
 pub(super) struct PythonMultiObjective<'a, 'py> {
     pub(super) py: Python<'py>,
     pub(super) callable: &'a Bound<'py, PyAny>,
@@ -480,7 +508,8 @@ pub(super) struct PythonMultiObjective<'a, 'py> {
 }
 
 impl designopt_point::population::MultiObjective for PythonMultiObjective<'_, '_> {
-    /// Return the Python objective vector of one design. A vectorized callable receives a one-row array.
+    /// Return the Python objective vector of one design. A vectorized callable receives a one-row
+    /// array.
     fn evaluate(
         &mut self,
         point: ArrayView1<'_, f64>,
@@ -536,10 +565,11 @@ impl designopt_point::population::MultiObjective for PythonMultiObjective<'_, '_
     }
 }
 
-/// Adapt a Python residual callable to the native constraint callback, one design or one matrix per call.
+/// Adapt a Python residual callable to the native constraint callback, one design or one matrix per
+/// call.
 ///
-/// Each call returns `ConstraintResiduals`. With `vectorized` true, each call passes one copied
-/// 2-D array with one design per row and reads a sequence with one `ConstraintResiduals` per row.
+/// Each call returns `ConstraintResiduals`. With `vectorized` true, each call passes one copied 2D
+/// array with one design per row and reads a sequence with one `ConstraintResiduals` per row.
 pub(super) struct PythonConstraints<'a, 'py> {
     pub(super) py: Python<'py>,
     pub(super) callable: &'a Bound<'py, PyAny>,
@@ -618,7 +648,7 @@ impl designopt_point::constrained::ConstraintCallback for PythonConstraints<'_, 
     }
 }
 
-/// Register point workflows and their native default controls in the extension.
+/// Register `limited_memory_bfgs` and its default options.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_limited_memory_bfgs, module)?)?;
     module.add_function(wrap_pyfunction!(limited_memory_bfgs_defaults, module)?)?;

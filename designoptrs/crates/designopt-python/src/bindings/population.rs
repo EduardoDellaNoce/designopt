@@ -1,4 +1,5 @@
-//! Expose native population variation and stopping evidence without changing search policy.
+//! Bind the scalar population methods: differential evolution, particle swarm, and the genetic
+//! algorithm.
 
 use super::{PyDesignBox, RealArray1, RealArray2, RealArrayDyn, callback_failure, native_error};
 use designopt_core::Result;
@@ -12,7 +13,9 @@ use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 
-/// Override native shared controls, retaining each algorithm's own population-size default.
+/// Override the shared population options; `optimize_population` documents the keys.
+///
+/// An omitted key keeps the default of the method, including its own population size.
 pub(super) fn population_options(
     dictionary: &Bound<'_, PyDict>,
     options: &mut PopulationOptions,
@@ -23,7 +26,7 @@ pub(super) fn population_options(
             "population_size" => options.population_size = super::scalars::checked_extract(&value)?,
             "max_iterations" => options.max_iterations = super::scalars::checked_extract(&value)?,
             "max_evaluations" => options.max_evaluations = super::scalars::checked_extract(&value)?,
-            // Stop once a feasible ranked scalar is finite and at or below this target; None (default) disables it.
+            // None (default) disables the objective threshold.
             "objective_threshold" => {
                 options.objective_threshold = super::scalars::checked_extract(&value)?
             }
@@ -103,8 +106,10 @@ pub(super) fn population_options(
     Ok(())
 }
 
-/// Read the sole default convergence option. Unknown keys fail before callback work.
-/// Return a finite nonnegative tolerance override, or None for the native method default.
+/// Read the default convergence mapping, which accepts only `tolerance`.
+///
+/// Returns the finite nonnegative tolerance, or None for the method default. An unknown key raises
+/// `ValueError` before any callback runs.
 pub(super) fn convergence_tolerance(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Option<f64>> {
@@ -128,8 +133,10 @@ pub(super) fn convergence_tolerance(
     Ok(tolerance)
 }
 
-/// Construct one shared total-row ledger from a strict {total: nonnegative integer or None} mapping.
-/// None disables the additional shared limit. Existing per-channel native caps still apply.
+/// Build the shared row ledger of an `evaluation_budget` mapping `{total: int or None}`.
+///
+/// None as the value, or a None total, adds no shared limit. The per-channel caps of the method
+/// still apply.
 pub(super) fn evaluation_ledger(value: &Bound<'_, PyAny>) -> PyResult<Option<EvaluationLedger>> {
     if value.is_none() {
         return Ok(None);
@@ -147,7 +154,7 @@ pub(super) fn evaluation_ledger(value: &Bound<'_, PyAny>) -> PyResult<Option<Eva
     Ok(Some(EvaluationLedger::new(EvaluationBudget { total })))
 }
 
-/// Validate the separate swarm velocity collaborator and its string-keyed option payload.
+/// Check the swarm `velocity_sampling` callable and the keys of its option mapping.
 pub(super) fn validate_velocity_sampling(
     method: &str,
     callback: Option<&Bound<'_, PyAny>>,
@@ -170,7 +177,7 @@ pub(super) fn validate_velocity_sampling(
     Ok(())
 }
 
-/// Copy evaluated rows and retain None for invoked nonfinite observations.
+/// Copy evaluated rows; an observed nonfinite value stays None.
 fn population_to_python<'py>(
     py: Python<'py>,
     population: &ScalarPopulation,
@@ -181,7 +188,7 @@ fn population_to_python<'py>(
     Ok(item)
 }
 
-/// Copy mutation, personal-memory, age, or distribution data with a variant discriminator.
+/// Copy the mutation, personal-memory, age, or distribution record, tagged with its variant.
 pub(super) fn details_to_python<'py>(
     py: Python<'py>,
     details: &PopulationDetails,
@@ -326,7 +333,7 @@ pub(super) fn details_to_python<'py>(
     Ok(item)
 }
 
-/// Copy the incumbent and optional retained current-population evidence after a completed generation.
+/// Copy the incumbent and the optional current population after a completed generation.
 pub(super) fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &PopulationIteration,
@@ -363,7 +370,7 @@ pub(super) fn iteration_to_python<'py>(
     Ok(item)
 }
 
-/// Copy native endpoint, exact call counts, and optional histories; record the binding-owned seed.
+/// Copy the native result, with the exact call counts, the optional histories, and the seed.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &PopulationResult,
@@ -430,7 +437,8 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
-/// Read native scalar-population variation controls while retaining method-specific defaults.
+/// Read the `options` mapping of `optimize_population`; omitted keys keep the defaults of the
+/// method.
 pub(super) fn scalar_options(
     method: &str,
     options: Option<&Bound<'_, PyDict>>,
@@ -612,17 +620,64 @@ pub(super) fn scalar_options(
     Ok((differential, swarm, genetic))
 }
 
-/// Minimize a scalar over a finite-width box with one explicit native population method.
+/// Minimize a scalar objective over a box with one population method.
 ///
-/// Initial rows are optional, finite, and box feasible; native sampling fills missing rows.
-/// Each method preserves its own defaults. Nested population options control budgets,
-/// invalid observations, sampling, and retention. Method-specific controls select variation.
-/// Objective callbacks receive copied points. Progress receives copied records; True stops.
-/// Return the best finite observation when available, exact counts, native termination,
-/// seed provenance, and optional variation evidence. Spread convergence does not prove
-/// stationarity or global optimality. Native seeds do not reproduce NumPy random draws.
-/// With vectorized=True the objective receives one 2-D array of design rows per call and
-/// returns a 1-D array with one value per row; complete batches then form one call.
+/// The result is the best finite observation. A converged population spread does not prove
+/// stationarity or global optimality.
+///
+/// Parameters:
+/// - `method` (str): "differential-evolution", "particle-swarm", or "genetic-algorithm".
+/// - `objective` (callable): takes a copied 1D point and returns a float. With `vectorized=True`,
+///   it takes a 2D array with one design per row and returns a 1D array with one value per row;
+///   each complete batch then forms one call.
+/// - `bounds` (`DesignBox`): a box with finite widths.
+/// - `initial` (2D array of float or None): finite starting rows inside the box; sampling fills the
+///   missing rows.
+/// - `seed` (int): the seed of an independent ChaCha8 stream. The draws do not reproduce NumPy.
+///   Default 0.
+/// - `options` (dict or None): the controls of the method, with the field names of the native
+///   option types (designopt-point), which document their meanings and defaults. An omitted key
+///   keeps the default of the method.
+///   - "differential-evolution": `mutation_factor`, `crossover_probability`, and `crossover`
+///     ("whole-vector" or "binomial").
+///   - "particle-swarm": `inertia`, `cognitive`, `social`, `coefficients` ("fixed",
+///     "signed-uniform", or "positive-uniform"), and `velocity_bounds` (a scalar magnitude, one
+///     value per coordinate, or `{"lower": ..., "upper": ...}`).
+///   - "genetic-algorithm": `crossover_rate`, `mutation_rate`, `maximum_population_age`,
+///     `reuse_equal_designs`, `fitness_exponent` or `rank_fitness=True` (not both),
+///     `tournament_size`, `crossover` ("heuristic", "arithmetic", or "variable-exchange"), and
+///     `gaussian_mutation_scale`.
+///   - `population` (every method): a mapping with `population_size`, `max_iterations`,
+///     `max_evaluations`, `objective_threshold` (stop when a feasible ranked value is finite and at
+///     or below it; None disables it), `evaluation_budget` (`{"total": int or None}`, a shared row
+///     limit), `convergence_options` (`{"tolerance": float}`), `population_tolerance`,
+///     `retain_populations`, `invalid_objective` ("error", "positive-infinity", or "reject"),
+///     `sampling` ("uniform" or "latin-hypercube"), and `history` (a mapping with `retain`,
+///     `stride`, `limit`, `populations`, and `algorithm_details`).
+/// - `convergence_options` (dict or None): `{"tolerance": float}`, a finite nonnegative tolerance
+///   of the default convergence rule. It replaces the tolerance of `options["population"]`.
+/// - `velocity_sampling` (callable or None): particle swarm only. It is called as
+///   `velocity_sampling(lower, upper, count, seed, velocity_sampling_options)`, with the velocity
+///   limits, the particle count, and an int drawn from the run stream. It returns finite initial
+///   velocities, one row per particle, inside the limits. A run with zero iterations does not call
+///   it.
+/// - `velocity_sampling_options` (dict or None): passed unchanged to `velocity_sampling`.
+/// - `progress` (callable or None): receives a copied iteration record after each generation; True
+///   stops the run.
+/// - `vectorized` (bool): see `objective`. Default False.
+///
+/// Returns: a dictionary with the fields of the native `PopulationResult` (designopt-point), which
+/// documents the status meanings: `point` (None without a finite observation), `objective_value`,
+/// `status`, `solver_status`, `success`, `qualification_available`, `feasible` (None when no
+/// qualification is available), `counts`, `planned_initial_population`, `n_iterations`,
+/// `evaluations`, `invalid_evaluations`, `elapsed_seconds`, `initial_rng_state`,
+/// `initial_population` and `final_population` (None unless retained), and `history`. It also
+/// records `method`, `seed`, and `random_algorithm`.
+///
+/// Raises:
+/// - `ValueError`: an unknown method or option key, conflicting options, or invalid input.
+///
+/// The first exception of a Python callable is raised unchanged.
 #[pyfunction(signature = (method, objective, bounds, *, initial=None, seed=0, options=None, convergence_options=None, velocity_sampling=None, velocity_sampling_options=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -752,7 +807,7 @@ fn optimize_population<'py>(
     result_to_python(py, &result.map_err(native_error)?, method, seed)
 }
 
-/// Register explicit scalar population search with native results and seeded randomness.
+/// Register `optimize_population`.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(optimize_population, module)?)?;
     Ok(())

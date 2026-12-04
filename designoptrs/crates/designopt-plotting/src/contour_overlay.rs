@@ -2,18 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Contour lines of sampled fields beneath labeled series on one pair of linear axes.
-//!
-//! Behavior: [`contour_overlay_svg`] draws each [`ContourLayer`] (the segments of one
-//! [`ContourData`] in one color, line width, and line pattern), then the labeled series with the
-//! rules of [`crate::diagnostic_svg`]. A labeled layer gets one legend entry; the layer entries
-//! come before the series entries. The count note counts the series records only.
-//!
-//! Theory: a contour segment is geometry that [`crate::contours_2d`] derived from a sampled
-//! field, not a record that a reader compares with data. Counting the segments, or the line
-//! breaks between them, as plotted or omitted records would misstate how much data the figure
-//! shows. The segments of one level are joined into polylines (segments that share an endpoint
-//! follow each other), so a dash pattern runs along a whole curve instead of restarting at every
-//! short segment.
 
 use crate::diagnostic::{DiagnosticExtras, LayerLines, Series2d, diagnostic_layout, label_check};
 use crate::field::{ContourData, ContourSegment, polylines};
@@ -42,31 +30,33 @@ pub struct ContourLayer<'a> {
 
 /// Draw contour layers and then labeled series on one pair of linear axes.
 ///
-/// Inputs: `layers` in drawing order (later layers on top, all beneath the series); `series`,
-/// the labeled records with the [`Series2d`] rules of [`crate::diagnostic_svg`] (marker shape
-/// `i mod 4` for series `i`, dashed lines, gap marks of ordered curves, light colors drawn
-/// darker); `options` the size, texts, limits, item limit, and screen scale. Every coordinate is
-/// in the units of the axis labels. An empty `layers` slice is valid: the figure then draws only
-/// the series.
+/// `layers` are drawn in order (later layers on top, all beneath the series); an empty slice
+/// draws only the series. `series` follow the [`Series2d`] rules of [`crate::diagnostic_svg`].
+/// Every coordinate is in the units of the axis labels. The axes cover `options.x_limits` and
+/// `options.y_limits`, or else every layer point and finite series record with 4 % margins; the
+/// screen scale follows the spatial-view rule of [`PlotOptions::equal_aspect`]. The legend above
+/// the axes lists the labeled layers as line keys in input order, then the labeled series. Each
+/// layer is one SVG `path` element in the exact layer color, with its label as a `title`. Omitted
+/// cells of the layer fields get a grey hatch and the legend entry "no finite value (N cells)".
 ///
-/// Output: an [`SvgPlot`] whose `plotted` and `skipped` count the series records only, with the
-/// counting rules of [`crate::diagnostic_svg`]. Contour segments and layers are not counted.
+/// `plotted` and `skipped` count the series records only, with the rules of
+/// [`crate::diagnostic_svg`]. A contour segment is geometry derived from a sampled field, not a
+/// record that a reader compares with data, so counting segments would misstate how much data the
+/// figure shows. The segments of one level are joined into polylines, so a dash pattern runs along
+/// a whole curve instead of restarting at every short segment.
 ///
-/// Drawing: the axes cover `options.x_limits` and `options.y_limits`, or else every layer point
-/// and finite series record with 4 % margins. One screen scale on both axes follows
-/// `options.equal_aspect`; with `None`, both axis labels must end with the same unit in
-/// parentheses (the spatial-view rule of [`crate::contour_svg`]). The legend above the axes lists
-/// the labeled layers as line keys in input order, then the labeled series. Each layer is one SVG
-/// `path` element in the exact layer color, with its label as a `title`. Omitted cells of the
-/// layer fields get a grey hatch and the legend entry "no finite value (N cells)".
+/// # Errors
 ///
-/// Errors (`InvalidInput`): the errors of [`PlotOptions::validate`]; a scale that is not linear
-/// (this plot draws linear axes only); more than 64 layers and series together; a label longer
-/// than 4096 bytes or with invalid XML characters; a `line_width` that is not finite in
-/// `(0, 32]`; a nonfinite segment level or endpoint; an omitted cell that is not a finite ordered
-/// rectangle; more segment endpoints, omitted cells, and series records in total than
-/// `options.max_points`; and the errors of [`crate::diagnostic_svg`] for the series (ordering
-/// rules, a legend that leaves no room for the data).
+/// [`crate::DesignOptError::InvalidInput`] for:
+/// - invalid `options`, or a scale that is not linear;
+/// - more than 64 layers and series together;
+/// - a label longer than 4096 bytes or with invalid XML characters;
+/// - a `line_width` that is not finite in `(0, 32]`;
+/// - a nonfinite segment level or endpoint, or an omitted cell that is not a finite ordered
+///   rectangle;
+/// - more segment endpoints, omitted cells, and series records in total than `options.max_points`;
+/// - the series errors of [`crate::diagnostic_svg`] (ordering rules, a legend that leaves no room
+///   for the data).
 pub fn contour_overlay_svg(
     layers: &[ContourLayer<'_>],
     series: &[Series2d],

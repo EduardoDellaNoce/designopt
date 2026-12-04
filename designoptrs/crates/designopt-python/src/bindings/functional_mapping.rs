@@ -1,4 +1,4 @@
-//! Native fixed-coordinate transformations and functional-variable reconstruction with owned Python callback boundaries.
+//! Fixed-variable mappings and continuous (functional) variable mappings from design rows to model inputs.
 
 use super::core_evaluation::{callback_array, node_counts};
 use super::geometry::{PyFunctionalVariable, PyInterpolationCurve, interpolation_method};
@@ -16,7 +16,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
 use std::{cell::RefCell, rc::Rc};
 
-/// Require a callable optional model or factory before storing it in a thread-affine adapter.
+/// Raise `TypeError` when an optional model or factory is not callable.
 fn require_callable(py: Python<'_>, callback: Option<&Py<PyAny>>, name: &str) -> PyResult<()> {
     if callback.is_some_and(|callback| !callback.bind(py).is_callable()) {
         return Err(PyTypeError::new_err(format!("{name} must be callable")));
@@ -24,8 +24,10 @@ fn require_callable(py: Python<'_>, callback: Option<&Py<PyAny>>, name: &str) ->
     Ok(())
 }
 
-/// Insert prescribed coordinates and transform full-design data through the native fixed-variable adapter.
-/// All-fixed configurations accept sample matrices with zero columns. Optional models return strict MappingResponse records.
+/// A mapping from reduced design rows (the free coordinates) to full designs with prescribed fixed coordinates.
+///
+/// When every coordinate is fixed, the reduced rows have zero columns. The optional `mapping(full_designs)`
+/// model returns a `MappingResponse`; calling the object expands the rows and calls it.
 #[pyclass(name = "FixedVariableMapping", unsendable, module = "designoptrs")]
 struct PyFixedVariableMapping {
     inner: FixedVariableMapping<()>,
@@ -34,7 +36,9 @@ struct PyFixedVariableMapping {
 
 #[pymethods]
 impl PyFixedVariableMapping {
-    /// Construct a nonempty full-coordinate list; None consumes one free column and finite values prescribe coordinates.
+    /// Create the mapping from a nonempty list with one entry per full coordinate.
+    ///
+    /// Each entry is None for a free coordinate, or the finite fixed value of the coordinate.
     #[new]
     #[pyo3(signature=(coordinates, *, mapping=None))]
     fn new(
@@ -49,7 +53,7 @@ impl PyFixedVariableMapping {
         })
     }
 
-    /// Construct from an actual Boolean full-coordinate mask and one finite value per true entry.
+    /// Create the mapping from a Boolean mask of the fixed coordinates and one finite value per True entry.
     #[classmethod]
     #[pyo3(signature=(is_fixed, fixed_values, *, mapping=None))]
     fn from_mask(
@@ -67,19 +71,19 @@ impl PyFixedVariableMapping {
         })
     }
 
-    /// Return the required number of free input columns.
+    /// Return the number of free coordinates, the column count of the reduced rows.
     #[getter]
     fn free_dimension(&self) -> usize {
         self.inner.free_dimension()
     }
 
-    /// Return original zero-based indices for free coordinates in increasing order.
+    /// Return the zero-based full indices of the free coordinates, in increasing order.
     #[getter]
     fn free_indices(&self) -> Vec<usize> {
         self.inner.free_indices()
     }
 
-    /// Reconstruct finite full-coordinate rows from finite matching-width reduced rows and return a copied matrix.
+    /// Return the full designs of finite reduced rows, with the fixed values inserted.
     fn expand<'py>(
         &self,
         py: Python<'py>,
@@ -92,7 +96,9 @@ impl PyFixedVariableMapping {
             .into_pyarray(py))
     }
 
-    /// Remove fixed coordinates from two finite full-width vectors; callers own bound ordering and fixed-coordinate feasibility.
+    /// Remove the fixed coordinates from two finite full-width bound vectors.
+    ///
+    /// The method checks neither the bound order nor that the fixed values lie inside the bounds.
     #[allow(
         clippy::type_complexity,
         reason = "Return the native lower/upper vector pair directly."
@@ -110,8 +116,10 @@ impl PyFixedVariableMapping {
         Ok((lower.into_pyarray(py), upper.into_pyarray(py)))
     }
 
-    /// Reduce optional finite full-design vectors and remap component groups, preserving group order, repetitions, and empty groups.
-    /// Absent or empty input vectors remain None. Supplied full vectors become available empty vectors on all-fixed mappings.
+    /// Reduce optional full-design vectors to the free coordinates and remap the component index groups.
+    ///
+    /// The groups keep their order, repetitions, and empty groups. An absent or empty vector stays None; a
+    /// supplied vector becomes an empty vector when every coordinate is fixed.
     #[pyo3(signature=(*, lower_bound=None, upper_bound=None, initial_design=None, component_indices=None))]
     fn transform_design_data<'py>(
         &self,
@@ -147,7 +155,9 @@ impl PyFixedVariableMapping {
         Ok(result)
     }
 
-    /// Expand rows natively, call the optional model with an owned matrix, and require one MappingResponse row per design.
+    /// Expand the reduced rows, call `mapping` with the full designs, and return its `MappingResponse`.
+    ///
+    /// The response must have one row per design.
     fn __call__(&self, py: Python<'_>, samples: RealArray2) -> PyResult<PyMappingResponse> {
         let mapping = self.mapping.as_ref().ok_or_else(|| {
             PyValueError::new_err("calling this adapter requires a mapping callback")
@@ -161,7 +171,7 @@ impl PyFixedVariableMapping {
     }
 }
 
-/// Copy a strict model response and validate sample alignment without changing infinity rejection signals.
+/// Copy a `MappingResponse` and check that it has one row per design; infinite values keep their meaning.
 fn response_for_rows(value: &Bound<'_, PyAny>, rows: usize) -> PyResult<PyMappingResponse> {
     let response = value.extract::<PyRef<'_, PyMappingResponse>>()?;
     if response.inner.n_samples() != rows {
@@ -183,7 +193,7 @@ type PythonFactory = Box<
 type CustomMapping =
     ContinuousVariableMappingWithFactory<(), PythonFactory, FunctionalCurve<'static>>;
 
-/// Own one mutable custom interpolation rule. Numerical query/output shapes and extrapolation follow that caller rule.
+/// A curve that a custom interpolator factory built; the factory decides the shapes and the extrapolation.
 #[pyclass(name = "FunctionalCurve", unsendable, module = "designoptrs")]
 struct PyFunctionalCurve {
     inner: FunctionalCurve<'static>,
@@ -192,8 +202,9 @@ struct PyFunctionalCurve {
 
 #[pymethods]
 impl PyFunctionalCurve {
-    /// Evaluate a copied real query array and return a copied real output array; strict real scalar responses are also supported.
-    /// Original curve exceptions retain their Python instance and traceback. The callback owns shape and finiteness policy.
+    /// Evaluate the curve at a real query array or scalar and return a copy of the output.
+    ///
+    /// The exception of the curve propagates unchanged. The curve decides the shape and finiteness rules.
     fn __call__<'py>(
         &mut self,
         py: Python<'py>,
@@ -209,7 +220,7 @@ impl PyFunctionalCurve {
     }
 }
 
-/// Capture owned Python factories and curves without imposing Send or Sync on native numerical callbacks.
+/// Adapt a Python interpolator factory `factory(locations, values) -> curve` as a native factory.
 fn python_factory(factory: Py<PyAny>, errors: Rc<RefCell<Option<PyErr>>>) -> PythonFactory {
     Box::new(move |locations, values| {
         let result = Python::attach(|py| {
@@ -247,8 +258,11 @@ enum FunctionalMapping {
     Custom(CustomMapping),
 }
 
-/// Reconstruct native functional variables and optionally evaluate a Python system model with owned curve handles.
-/// Free values concatenate in variable order. Fixed support points replace coincident free nodes before reconstruction.
+/// A mapping from design rows to functional variables (curves), optionally followed by a Python system model.
+///
+/// A design row concatenates the free nodal values of the variables, in variable order. Fixed support points
+/// replace coincident free nodes before reconstruction. Calling the object builds the curves and calls
+/// `mapping(curves)`, which returns a `MappingResponse`.
 #[pyclass(name = "ContinuousVariableMapping", unsendable, module = "designoptrs")]
 struct PyContinuousVariableMapping {
     inner: FunctionalMapping,
@@ -257,7 +271,7 @@ struct PyContinuousVariableMapping {
 }
 
 impl PyContinuousVariableMapping {
-    /// Install an optional custom factory while preserving native node configuration and the original model callback.
+    /// Wrap a native mapping with the optional model and the optional custom factory.
     fn from_native(
         py: Python<'_>,
         inner: ContinuousVariableMapping<()>,
@@ -282,7 +296,7 @@ impl PyContinuousVariableMapping {
         })
     }
 
-    /// Build independently owned Python curve handles from native finite matching-width nodal rows.
+    /// Build the Python curves of each finite design row.
     fn curves(&mut self, py: Python<'_>, samples: &RealArray2) -> PyResult<Vec<Vec<Py<PyAny>>>> {
         self.errors.borrow_mut().take();
         let result = match &mut self.inner {
@@ -329,7 +343,9 @@ impl PyContinuousVariableMapping {
     }
 }
 
-/// Parse every native functional setup option, rejecting unknown options and preserving absent fixed support matrices.
+/// Read the options of `from_design_spaces`.
+///
+/// An unknown key raises `ValueError`, and an absent fixed support matrix stays None.
 fn setup_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ContinuousMappingOptions> {
     let mut options = ContinuousMappingOptions::default();
     if let Some(dictionary) = dictionary {
@@ -385,8 +401,10 @@ fn setup_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ContinuousM
 
 #[pymethods]
 impl PyContinuousVariableMapping {
-    /// Construct native curves from validated FunctionalVariable records and optional system/factory callbacks.
-    /// Custom factories own interpolation and extrapolation policy; method/extrapolate then must be omitted.
+    /// Create the mapping from `FunctionalVariable` records and an optional system model `mapping`.
+    ///
+    /// `method` and `extrapolate` set the native interpolation. A custom `interpolator_factory` sets its own
+    /// interpolation and extrapolation, so `method` and `extrapolate` must then be omitted.
     #[new]
     #[pyo3(signature=(variables, *, mapping=None, method=None, extrapolate=None, interpolator_factory=None))]
     fn new(
@@ -415,9 +433,12 @@ impl PyContinuousVariableMapping {
         Self::from_native(py, inner, mapping, interpolator_factory)
     }
 
-    /// Expand two-row location/value bounds, initial values, and component groups over native free nodes.
-    /// Location bounds are finite and strictly increasing. Value bounds allow infinity; initial values are finite and in bounds.
-    /// Fixed points replace coincident nodes. NaN fixed locations mark missing points. Return mapping and copied expanded data.
+    /// Create the mapping and the expanded design data from the bounds of each functional variable.
+    ///
+    /// Each variable has two-row location bounds and value bounds. The location bounds are finite and strictly
+    /// increasing; the value bounds can be infinite; the initial values are finite and inside the bounds. Fixed
+    /// points replace coincident nodes, and a NaN fixed location marks a missing point. Returns the mapping and
+    /// copies of the expanded bounds, initial design, and component groups.
     #[classmethod]
     #[pyo3(signature=(base_variable_bounds, functional_bounds, initial_design, *, mapping=None, options=None, interpolator_factory=None))]
     #[allow(
@@ -463,7 +484,7 @@ impl PyContinuousVariableMapping {
         Ok(result)
     }
 
-    /// Return the finite design width after prescribed support points remove coincident free nodes.
+    /// Return the design width: the free nodal values after fixed support points remove coincident nodes.
     #[getter]
     fn n_discrete_values(&self) -> usize {
         match &self.inner {
@@ -472,7 +493,7 @@ impl PyContinuousVariableMapping {
         }
     }
 
-    /// Change the native interpolation rule to pchip or linear; custom factories own their interpolation policy.
+    /// Set the native interpolation to "pchip" or "linear"; a mapping with a custom factory raises `ValueError`.
     fn set_method(&mut self, method: &str) -> PyResult<()> {
         match &mut self.inner {
             FunctionalMapping::Builtin(mapping) => {
@@ -485,7 +506,9 @@ impl PyContinuousVariableMapping {
         }
     }
 
-    /// Enable native extrapolation beyond support, or reject it; single-point native curves remain constant everywhere.
+    /// Allow or forbid native extrapolation beyond the support.
+    ///
+    /// A curve with one point stays constant everywhere.
     fn set_extrapolate(
         &mut self,
         #[pyo3(from_py_with=checked_extract)] enabled: bool,
@@ -501,7 +524,7 @@ impl PyContinuousVariableMapping {
         }
     }
 
-    /// Return one owned curve list per finite matching-width design row; empty batches make no factory calls.
+    /// Return one list of curves per finite design row; an empty batch makes no factory call.
     fn build_functions(
         &mut self,
         py: Python<'_>,
@@ -510,7 +533,7 @@ impl PyContinuousVariableMapping {
         self.curves(py, &samples)
     }
 
-    /// Reconstruct curves natively, call the optional system mapping, and require an aligned strict MappingResponse.
+    /// Build the curves, call `mapping`, and require a `MappingResponse` with one row per design.
     fn __call__(&mut self, py: Python<'_>, samples: RealArray2) -> PyResult<PyMappingResponse> {
         if self.mapping.is_none() {
             return Err(PyValueError::new_err(
@@ -527,7 +550,7 @@ impl PyContinuousVariableMapping {
     }
 }
 
-/// Register complete fixed-variable, functional reconstruction, and custom curve interfaces.
+/// Register the fixed-variable and functional mapping bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyFixedVariableMapping>()?;
     module.add_class::<PyFunctionalCurve>()?;

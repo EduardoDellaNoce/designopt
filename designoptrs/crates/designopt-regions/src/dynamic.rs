@@ -476,28 +476,25 @@ pub trait DynamicRegionProvider: Any + Send + Sync {
     }
 }
 
-/// Frozen native custom geometry. Clones share only retained providers that never execute callbacks.
+/// Frozen custom geometry: a region whose membership rule comes from a [`DynamicRegionProvider`].
 ///
-/// Behavior: a [`DynamicRegion`] wraps a [`DynamicRegionProvider`] that owns a custom membership rule.
 /// `DynamicRegion::new` clones the provider, checks that the clone declares the same snapshot, and
-/// retains it behind `Arc` (atomic reference counting). Each numerical operation runs on another
-/// detached clone; operations that change geometry return a new frozen region with a new
-/// [`RegionSnapshotId`]. A region clone shares the frozen state, runs no callback, and cannot fail.
-/// Every optional operation needs an explicit [`RegionCapabilities`] declaration and provider; a
-/// missing one returns `CapabilityUnavailable`. [`analytical_region`] builds a query-only region from
-/// a score callback: nonpositive scores mean inside, and the only declared operation is proposal-box
-/// rejection sampling.
+/// retains it behind `Arc` (atomic reference counting). A region clone therefore costs two counter
+/// increments, runs no callback, cannot fail, and can cross threads. Each numerical operation runs on
+/// another detached clone; operations that change geometry return a new frozen region with a new
+/// [`RegionSnapshotId`]. Every optional operation needs an explicit [`RegionCapabilities`] declaration
+/// and provider; a missing one returns [`GeometryStatus::CapabilityUnavailable`](crate::GeometryStatus::CapabilityUnavailable).
+/// [`analytical_region`] builds a query-only region from a score callback.
 ///
-/// Theory: the wrapper cannot inspect callback mathematics, so it protects the earlier geometry
-/// structurally. Retained providers are only read; mutation happens on working copies. This makes a
-/// frozen region a fixed rule, provided that the provider author detaches every mutable value that
-/// affects results (parameters, captures, geometry, payloads). Generic `Clone` does not prove this.
+/// The wrapper cannot inspect callback mathematics, so it protects the earlier geometry structurally.
+/// Retained providers are only read; mutation happens on working copies. This makes a frozen region
+/// a fixed rule, provided that the provider author detaches every mutable value that affects results
+/// (parameters, captures, geometry, payloads). Generic `Clone` does not prove this.
 ///
-/// Certificates are separate from proposals. The optional membership box certifies that every member
-/// lies inside it; the proposal box does not. Finite queries can refute a certificate but never
-/// establish it, so the provider owns that whole-set claim, and also every containment proof. Without
-/// a certificate, rejection sampling and generic measure estimation see only the intersection with the
-/// proposal box. The wrapper re-classifies each sampled row and charges that work to the proposal cap.
+/// Finite queries can refute a membership-box certificate ([`CandidateRegion::membership_box`](crate::CandidateRegion::membership_box))
+/// but never establish it, so the provider owns that whole-set claim, and also every containment proof.
+/// Without a certificate, rejection sampling and generic measure estimation see only the intersection
+/// with the proposal box. The wrapper re-classifies each sampled row and charges that work to the proposal cap.
 /// Absent work counters mean unreported, not zero. No failure becomes a zero measure, a no-op growth,
 /// an empty region, or a successful proof.
 ///
@@ -540,9 +537,6 @@ pub trait DynamicRegionProvider: Any + Send + Sync {
 /// # Ok(())
 /// # }
 /// ```
-///
-/// Atomic reference counting (`Arc`) shares the frozen snapshot and the retained provider, so a
-/// clone costs two counter increments and the region can cross threads.
 #[derive(Clone)]
 pub struct DynamicRegion {
     snapshot: Arc<DynamicRegionSnapshot>,
@@ -572,7 +566,13 @@ impl Serialize for DynamicRegion {
 }
 
 impl DynamicRegion {
-    /// Detach a provider and copy its configuration into an immutable region. Return clone or validation failures.
+    /// Detach a provider and copy its configuration into an immutable region.
+    ///
+    /// # Errors
+    ///
+    /// The provider's snapshot or clone failure, an invalid snapshot, `CallbackFailure` when the
+    /// detached clone declares another snapshot, and `InvalidInput` when the process-local snapshot
+    /// identities are exhausted.
     pub fn new(provider: Box<dyn DynamicRegionProvider>) -> RegionResult<Self> {
         let expected = provider.config_snapshot()?;
         expected.validate()?;
@@ -602,8 +602,10 @@ impl DynamicRegion {
     pub fn snapshot(&self) -> &DynamicRegionSnapshot {
         &self.snapshot
     }
-    /// Inspect provider type for observational error recovery. Do not mutate retained logical geometry.
-    /// Mutable operations still execute only on detached copies. Prefer an external observational error slot when possible.
+    /// Return the retained provider for type inspection, for example to recover a typed callback error.
+    ///
+    /// Do not mutate retained logical geometry through it. Mutable operations still execute only on
+    /// detached copies.
     pub fn provider_as_any(&self) -> &dyn Any {
         self.provider.as_ref()
     }
@@ -1089,15 +1091,21 @@ pub trait AnalyticalScoreProvider: Send + Sync {
     fn score(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<f64>>;
 }
 
-/// Construct actual analytical membership from a detached score provider and optional box intersection.
+/// Construct a query-only region whose membership is a nonpositive analytical score.
 ///
-/// Clip sampling_bounds to the positive-width declared domain; reject an empty intersection.
-/// An omitted score accepts every point before box intersection. With consider_sampling_box=true,
-/// membership is the intersection with the clipped proposal box, the score is the maximum of the
-/// analytical and box scores, and the proposal box certifies membership. With consider_sampling_box=false,
-/// classification can accept points outside bounds and gives no certified membership box.
-/// Without a score and without a box, scores are NaN (unavailable); score-dependent operations then fail.
-/// This query-only region supports declared proposal-box rejection. Growth, measure, and proofs are unavailable.
+/// `sampling_bounds` is clipped to the positive-width domain `bounds` and becomes the proposal box;
+/// `None` uses `bounds`. An omitted `score` accepts every point before the box intersection. With
+/// `consider_sampling_box` true, membership is the intersection with the clipped proposal box, the
+/// score is the maximum of the analytical and box scores, and the proposal box certifies membership.
+/// With `consider_sampling_box` false, classification can accept points outside `bounds` and gives
+/// no certified membership box. Without a score and without a box, scores are NaN (unavailable), and
+/// score-dependent operations fail. The only declared operation is proposal-box rejection sampling;
+/// growth, measure, and proofs are unavailable.
+///
+/// # Errors
+///
+/// `InvalidInput` for an invalid domain or descriptor, `sampling_bounds` of another dimension, or an
+/// empty intersection of `sampling_bounds` with `bounds`.
 pub fn analytical_region(
     descriptor: RegionDescriptor,
     bounds: DesignBox,
@@ -1172,7 +1180,7 @@ impl DynamicRegionProvider for AnalyticalProvider {
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         let Some(provider) = &mut self.score else {
             // Without a score function the box alone decides, and its score is the region score.
-            // Without a box every row is inside and the score is unavailable: NaN, as in DesignOptPy.
+            // Without a box every row is inside and the score is unavailable: NaN.
             return if self.consider_sampling_box {
                 classify_box(self.snapshot.sampling_box(), samples)
             } else {

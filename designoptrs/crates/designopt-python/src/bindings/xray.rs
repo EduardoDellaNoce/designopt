@@ -1,4 +1,4 @@
-//! Bind synchronous native two-variable projections and complete producing configurations.
+//! Bind the X-Ray domain, observations, evaluations, and synchronous projections.
 
 use super::{PyDesignBox, PyDesignEvaluation, RealArray2, callback_failure, native_error};
 use designopt_sso::RequirementSpace;
@@ -15,15 +15,27 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyT
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
-/// Retain the first original Python exception across one synchronous operation or native worker job.
+/// Keep the first original Python exception of one synchronous operation or native worker job.
 pub(super) type XRayErrors = Arc<Mutex<Option<PyErr>>>;
 
-/// Rebind the same live declaration to a distinct operation's exception channel without changing numerical inputs.
+/// Bind the same live declaration to the exception channel of another operation; the numerical
+/// inputs do not change.
 pub(super) type InputBinder =
     Arc<dyn Fn(&XRayErrors) -> designopt_xray::InputProvider + Send + Sync>;
 
-/// Immutable native observations with finite design rows and aligned direct measures.
-/// Measures may contain signed infinity but never NaN. Getter arrays are independent copies.
+/// Stored observations: finite design rows and their direct measures, for a stored X-Ray domain.
+///
+/// The measures can hold signed infinity but never NaN. Each getter returns an independent copy.
+///
+/// Parameters:
+/// - `design_samples` (2D array of float): finite, one row per observation, at least one row.
+/// - `performance_measures` (2D array of float): one row per observation.
+/// - `physical_measures` (2D array of float or None): one row per observation. Default None, no
+///   physical requirements.
+/// - `variable_names`, `quantity_names` (list of str or None): unique column names. Default None,
+///   no names.
+///
+/// Raises `ValueError` for invalid input.
 #[pyclass(name = "XRaySampleData", frozen, module = "designoptrs")]
 pub(super) struct PyXRaySampleData {
     inner: designopt_xray::XRaySampleData,
@@ -31,7 +43,7 @@ pub(super) struct PyXRaySampleData {
 
 #[pymethods]
 impl PyXRaySampleData {
-    /// Copy nonempty design and performance matrices, optional physical measures, and unique column names.
+    /// Copy and check the observations.
     #[new]
     #[pyo3(signature = (design_samples, performance_measures, *, physical_measures=None, variable_names=None, quantity_names=None))]
     fn new(
@@ -53,19 +65,19 @@ impl PyXRaySampleData {
         })
     }
 
-    /// Return the positive number of stored observations without evaluating a model.
+    /// The number of stored observations, at least one.
     #[getter]
     fn number_rows(&self) -> usize {
         self.inner.number_rows()
     }
 
-    /// Return an independent copy of finite stored design coordinates.
+    /// The finite design rows.
     #[getter]
     fn design_samples<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
         self.inner.design_samples().to_owned().into_pyarray(py)
     }
 
-    /// Return an independent copy of direct performance measures, including explicit rejection infinities.
+    /// The direct performance measures, including infinite rejection markers.
     #[getter]
     fn performance_measures<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
         self.inner
@@ -74,25 +86,32 @@ impl PyXRaySampleData {
             .into_pyarray(py)
     }
 
-    /// Return an independent physical-measure matrix. Zero columns mean no physical requirements.
+    /// The physical measures; zero columns mean no physical requirements.
     #[getter]
     fn physical_measures<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
         self.inner.physical_measures().to_owned().into_pyarray(py)
     }
 
-    /// Return copied design-column names, initially empty until bound to domain records.
+    /// The design-column names; empty when none were given.
     #[getter]
     fn variable_names(&self) -> Vec<String> {
         self.inner.variable_names().to_vec()
     }
 
-    /// Return copied performance-column names, initially empty until bound to domain records.
+    /// The performance-column names; empty when none were given.
     #[getter]
     fn quantity_names(&self) -> Vec<String> {
         self.inner.quantity_names().to_vec()
     }
 
-    /// Copy observations into the exact requested name order. Unknown, missing, or repeated names fail.
+    /// Return a copy with the columns in the given name order.
+    ///
+    /// Parameters:
+    /// - `variable_names`, `quantity_names` (list of str): every stored name once.
+    ///
+    /// Returns an `XRaySampleData`.
+    ///
+    /// Raises `ValueError` for an unknown, missing, or repeated name.
     fn aligned(&self, variable_names: Vec<String>, quantity_names: Vec<String>) -> PyResult<Self> {
         Ok(Self {
             inner: self
@@ -103,12 +122,13 @@ impl PyXRaySampleData {
     }
 }
 
-/// Start an empty exception channel without imposing thread-safety requirements on synchronous model payloads.
+/// Start an empty exception channel; synchronous model payloads need not be thread-safe.
 pub(super) fn new_errors() -> XRayErrors {
     Arc::new(Mutex::new(None))
 }
 
-/// Retain an original Python failure and return a native callback failure without converting its traceback to text.
+/// Keep an original Python failure and return a native callback failure; the traceback is not
+/// converted to text.
 pub(super) fn callback_error<T>(errors: &XRayErrors, error: PyErr) -> designopt_xray::Result<T> {
     let mut slot = errors
         .lock()
@@ -121,7 +141,7 @@ pub(super) fn callback_error<T>(errors: &XRayErrors, error: PyErr) -> designopt_
     )))
 }
 
-/// Recover the original callback exception at the Python boundary before translating any native failure.
+/// Raise the kept callback exception, if any, before a native failure is translated.
 pub(super) fn take_error(errors: &XRayErrors) -> PyResult<()> {
     let mut slot = errors
         .lock()
@@ -132,7 +152,7 @@ pub(super) fn take_error(errors: &XRayErrors) -> PyResult<()> {
     Ok(())
 }
 
-/// Copy a native serializable metadata record into independent ordinary Python JSON containers.
+/// Copy a serializable native record into ordinary Python JSON containers.
 pub(super) fn metadata_to_python<'py, T: serde::Serialize>(
     py: Python<'py>,
     value: &T,
@@ -142,7 +162,8 @@ pub(super) fn metadata_to_python<'py, T: serde::Serialize>(
     PyModule::import(py, "json")?.call_method1("loads", (json,))
 }
 
-/// Preserve native invalid-input, numerical, cooperative-timeout, and file failure categories.
+/// Map an X-Ray error: core errors as `native_error`, invalid input to `ValueError`, file errors to
+/// `OSError`, a passed deadline to `TimeoutError`, and other errors to `RuntimeError`.
 pub(super) fn xray_error(error: XRayError) -> PyErr {
     match error {
         XRayError::Core(error) => native_error(error),
@@ -153,13 +174,31 @@ pub(super) fn xray_error(error: XRayError) -> PyErr {
     }
 }
 
-/// An immutable checked projection-domain snapshot with a complete native configuration.
+/// A checked, immutable X-Ray domain: the boxes, the quantities, the projection pairs, and the work
+/// settings.
 ///
-/// Variables need positive finite outer widths and contained solution intervals.
-/// Quantity names define the callback deficit column order. Initial limits are
-/// upper zero, lower negative infinity; activation defaults true. Deficit callbacks
-/// already own conversion. Use configuration_json/from_json for other metadata,
-/// activation, pair order, native solver controls, and resource-limit settings.
+/// The variables are named `x0`, `x1`, and so on. Each quantity is active with the limits `(-inf,
+/// 0]`, so the evaluator returns deficits that already include any conversion. Use
+/// `configuration_json` and `from_json` for other metadata, activation, pair order, solver
+/// controls, and resource limits.
+///
+/// Parameters:
+/// - `design_space` (`DesignBox`): finite outer intervals with positive widths.
+/// - `solution_box` (`DesignBox`): the box intervals, inside the design space.
+/// - `performance_quantities` (list of str): the performance deficit columns of the evaluator, in
+///   order.
+/// - `physical_quantities` (list of str or None): the physical-feasibility deficit columns. Default
+///   None, none.
+/// - `desired_pairs` (list of int pairs or None): zero-based variable pairs. Default None, every
+///   unordered pair.
+/// - `samples_per_pair` (int): model rows per projection. Default 3000.
+/// - `batch_size` (int): maximum rows per evaluator call. Default 10000.
+/// - `requirement_space` (str): "Omega0", "Omega1", "Omega2" (default), or "Omega3"; it decides the
+///   acceptable and useful labels.
+/// - `evaluator_id`, `evaluator_version` (str): the model identity in the producing configuration.
+///   Default "python-callback" and "1".
+///
+/// Raises `ValueError` for boxes of different dimensions or another invalid input.
 #[pyclass(name = "XRayDomain", frozen, module = "designoptrs")]
 pub(super) struct PyXRayDomain {
     pub(super) inner: XRayDomain,
@@ -170,7 +209,7 @@ pub(super) struct PyXRayDomain {
 
 #[pymethods]
 impl PyXRayDomain {
-    /// Build a native domain from boxes and ordered quantity names; default to every unordered pair.
+    /// Build the domain.
     #[new]
     #[pyo3(signature = (design_space, solution_box, performance_quantities, *, physical_quantities=None, desired_pairs=None, samples_per_pair=3000, batch_size=10000, requirement_space="Omega2", evaluator_id="python-callback", evaluator_version="1"))]
     #[allow(
@@ -244,8 +283,15 @@ impl PyXRayDomain {
         })
     }
 
-    /// Deserialize and validate a complete native JSON configuration into a fresh domain identity.
-    /// Signed infinite quantity limits use the strings +Infinity and -Infinity.
+    /// Return a domain from a complete JSON configuration, with a new identity.
+    ///
+    /// Parameters:
+    /// - `configuration` (str): JSON text. Signed infinite limits use the strings "+Infinity" and
+    ///   "-Infinity".
+    ///
+    /// Returns an `XRayDomain`.
+    ///
+    /// Raises `ValueError` for invalid JSON or an invalid configuration.
     #[staticmethod]
     fn from_json(configuration: &str) -> PyResult<Self> {
         let config: XRayConfig = serde_json::from_str(configuration)
@@ -258,8 +304,19 @@ impl PyXRayDomain {
         })
     }
 
-    /// Create a stored-only domain from observations and complete native configuration JSON.
-    /// Configuration supplies variable names, finite boxes, and direct-measure limits. Model identity is cleared.
+    /// Return a stored domain from observations and a complete JSON configuration.
+    ///
+    /// The configuration supplies the variable names, the finite boxes, and the direct-measure
+    /// limits. The model identity is cleared.
+    ///
+    /// Parameters:
+    /// - `sample_data` (`XRaySampleData`).
+    /// - `configuration` (str): JSON text.
+    ///
+    /// Returns an `XRayDomain` in "stored" source mode.
+    ///
+    /// Raises `ValueError` for invalid JSON, an invalid configuration, or observations that do not
+    /// match it.
     #[staticmethod]
     fn from_samples(sample_data: &PyXRaySampleData, configuration: &str) -> PyResult<Self> {
         let config: XRayConfig = serde_json::from_str(configuration)
@@ -273,11 +330,28 @@ impl PyXRayDomain {
         })
     }
 
-    /// Create a stored-only domain from observations and defaults. No sampler or evaluator work is applicable.
-    /// The default design space is each observed range, extended by 2 percent of the range at each end.
-    /// A constant column has the half-width `max(abs(value), 1) / 2`. The default solution box is the design space.
-    /// Omitted quantity limits are infinite, which means no requirement. Colors default to the Okabe-Ito palette.
-    /// Inputs: observations and optional overrides. Output: a stored-only domain.
+    /// Return a stored domain from observations, with defaults for everything that the data do not
+    /// fix.
+    ///
+    /// A stored domain runs no sampler and no evaluator. The default bounds make the end points of
+    /// the data visible; they do not establish behavior between observed designs.
+    ///
+    /// Parameters:
+    /// - `sample_data` (`XRaySampleData`).
+    /// - `design_space` (`DesignBox` or None): Default None: each observed range, extended by 2
+    ///   percent of the range at each end. A constant column has the half-width `max(abs(value), 1)
+    ///   / 2`.
+    /// - `solution_box` (`DesignBox` or None): Default None, the design space.
+    /// - `quantity_lower`, `quantity_upper` (list of float or None): measure limits per quantity.
+    ///   Default None, infinite limits, which mean no requirement.
+    /// - `quantity_colors` (list of RGB triples or None): violation colors. Default None, the
+    ///   Okabe-Ito palette.
+    /// - `desired_pairs` (list of int pairs or None): Default None, every unordered pair.
+    ///
+    /// Returns an `XRayDomain` in "stored" source mode. Missing names become `x1`, `x2`, ... and
+    /// `q1`, `q2`, ....
+    ///
+    /// Raises `ValueError` for invalid input.
     #[staticmethod]
     #[pyo3(signature = (sample_data, *, design_space=None, solution_box=None, quantity_lower=None, quantity_upper=None, quantity_colors=None, desired_pairs=None))]
     #[allow(
@@ -314,7 +388,7 @@ impl PyXRayDomain {
         })
     }
 
-    /// Return model or stored, identifying whether any sampler or evaluator work is applicable.
+    /// The source mode: "model" (a sampler and an evaluator run) or "stored" (observations only).
     #[getter]
     fn source_mode(&self) -> &'static str {
         match self.inner.config().source_mode() {
@@ -323,17 +397,37 @@ impl PyXRayDomain {
         }
     }
 
-    /// Convert named stored responses with the current raw-measure limits without calling a model.
+    /// Return the stored responses converted with the current measure limits, as an
+    /// `XRayEvaluation`; no model is called.
     fn stored_evaluation(&self) -> PyResult<PyXRayEvaluation> {
         Ok(PyXRayEvaluation {
             inner: designopt_xray::stored_evaluation(&self.inner).map_err(xray_error)?,
         })
     }
 
-    /// Select a contained box using only observed rows. Unsampled designs remain untested.
-    /// None uses reduced passes and a 200-pass cap. Effective options affect trimming, not growth or sampling.
-    /// `measure`, `ordering`, and `trimmer` replace the built-in strategies with the callables of
-    /// `optimize_box` (see `stored_trim`); None keeps each built-in strategy.
+    /// Shrink a box around the valid stored rows; no model or sampler runs.
+    ///
+    /// Valid means good and physically feasible with no rejected response. Designs between the
+    /// observations stay untested.
+    ///
+    /// Parameters:
+    /// - `options` (dict or None): `BoxSsoOptions` keys for the trimming only, not for growth or
+    ///   sampling. Default None: the configured optimization options, or reduced passes with a
+    ///   200-pass cap when none are configured.
+    /// - `seed` (int): seed of the random row order. Default 0.
+    /// - `measure`, `ordering`, `trimmer` (callable or None): custom strategies with the protocols
+    ///   of `optimize_box`. Default None, the built-in strategy.
+    ///
+    /// Returns a dictionary: `candidate_box` and `initial_box` (`DesignBox`), `number_stored_rows`,
+    /// `total_valid_rows`, `number_valid_rows`, `number_other_rows`, `trimming_complete`,
+    /// `trimming_passes`, `final_measure`, `selected_measure`, and the effective `options`.
+    ///
+    /// Raises:
+    /// - `TypeError` for a strategy that is not callable, before any trim work.
+    /// - `ValueError` for a model domain, no valid stored row inside the design space, invalid
+    ///   options, an invalid strategy reply, or a custom measure without a custom trimmer and with
+    ///   more than one trimming worker.
+    /// - The first exception of a strategy, unchanged.
     #[pyo3(signature = (*, options=None, seed=0, measure=None, ordering=None, trimmer=None))]
     fn trim_stored_box<'py>(
         &self,
@@ -347,14 +441,15 @@ impl PyXRayDomain {
         stored_trim(py, &self.inner, options, seed, measure, ordering, trimmer)
     }
 
-    /// Return complete native configuration JSON, preserving signed infinite limit tokens.
+    /// The complete JSON configuration; signed infinite limits use "+Infinity" and "-Infinity".
     #[getter]
     fn configuration_json(&self) -> PyResult<String> {
         serde_json::to_string(self.inner.config())
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
-    /// Return source-aware panel counts. Model sampling applies its row cap here; stored observations bypass that cap.
+    /// The planned work as the dictionary of `work_plan_to_python`. A model plan applies the row
+    /// cap; stored observations do not.
     #[getter]
     fn work_plan<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         work_plan_to_python(
@@ -364,7 +459,8 @@ impl PyXRayDomain {
     }
 }
 
-/// Parse positive native XRay resource limits through the strict shared scalar boundary.
+/// Read the X-Ray resource limits: the key `maximum_wall_time_seconds` (positive). Another key
+/// raises `ValueError`.
 pub(super) fn resource_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<XRayResourceLimits> {
     let mut limits = XRayResourceLimits::default();
     if let Some(options) = options {
@@ -385,7 +481,8 @@ pub(super) fn resource_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<X
     Ok(limits)
 }
 
-/// Parse the independent untrusted-session byte policy. It does not affect output or numerical freshness.
+/// Read the session input limits: the key `maximum_bytes` (positive). They change no output and no
+/// freshness. Another key raises `ValueError`.
 pub(super) fn session_input_limits(
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<SessionInputLimits> {
@@ -424,7 +521,7 @@ fn numeric_channel_from_python(value: &Bound<'_, PyAny>, rows: usize) -> PyResul
     NumericChannel::new(rows, shape[1], dtype, bytes.as_bytes().to_vec()).map_err(xray_error)
 }
 
-/// Reconstruct a detached read-only numeric array from exact row-major bytes and its retained dtype.
+/// Rebuild a detached, read-only numeric array from its exact row-major bytes and dtype.
 fn numeric_channel_to_python<'py>(
     py: Python<'py>,
     channel: &NumericChannel,
@@ -445,8 +542,11 @@ fn numeric_channel_to_python<'py>(
     Ok(array)
 }
 
-/// Retain complete Python metadata and copy known row-aligned numeric channels before callback buffers can change.
-/// Unknown payload objects remain caller-owned, as in the target one-batch metadata contract.
+/// Keep the complete Python metadata and copy its known row-aligned numeric channels before the
+/// callback buffers can change.
+///
+/// The known channels are the normalization factors and the prediction-range flags. Other payload
+/// objects stay owned by the caller.
 fn retained_metadata(
     metadata: Option<Bound<'_, PyAny>>,
     channels: &mut std::collections::BTreeMap<String, NumericChannel>,
@@ -546,8 +646,11 @@ fn retained_metadata(
     })
 }
 
-/// Build a bounded portable declaration while preserving the complete language payload separately.
-/// Unsupported objects are tagged by type. No repr, pickle, user serializer, or executable reconstruction is used.
+/// Build a bounded portable declaration of metadata; the complete Python payload is kept
+/// separately.
+///
+/// An unsupported object is tagged by its type. No repr, pickle, user serializer, or executable
+/// reconstruction is used.
 fn portable_metadata(
     value: &Bound<'_, PyAny>,
     depth: usize,
@@ -632,7 +735,7 @@ fn portable_metadata(
     Ok(json!({"unavailable_python_type": value.get_type().name()?.to_str()?}))
 }
 
-/// Return the complete retained language payload, or an explicit portable/restored declaration.
+/// Return the kept Python payload, or the portable declaration when the payload is not available.
 fn evaluator_metadata_to_python<'py>(
     py: Python<'py>,
     metadata: &EvaluatorMetadata,
@@ -652,7 +755,25 @@ fn evaluator_metadata_to_python<'py>(
     }
 }
 
-/// Optional raw channels accompany already converted native deficit evidence.
+/// Deficits of one evaluator batch, with optional raw measures, numeric channels, and metadata.
+///
+/// An X-Ray evaluator can return this record in place of a `DesignEvaluation` to keep more evidence
+/// per row. `XRayEvaluation[T]` returns the class itself, so type hints can name a metadata type.
+///
+/// Parameters:
+/// - `evaluation` (`DesignEvaluation`): the converted deficits.
+/// - `performance_measure`, `physical_measure` (2D array of float or None): raw measures, one row
+///   per sample. Default None.
+/// - `numeric_channels` (dict of str to 2D array, or None): extra row-aligned numeric arrays; the
+///   dtype is kept. Default None.
+/// - `metadata` (object or None): any Python value, kept unchanged. A mapping or dataclass with
+///   `performance_normalization_factor`, `physical_feasibility_normalization_factor`,
+///   `performance_prediction_range_valid`, or `physical_prediction_range_valid` also gives those
+///   numeric channels. Default None.
+///
+/// Raises `ValueError` for a channel that is not aligned with the rows, or for metadata that
+/// disagrees with an explicit channel. The engine checks the row and column alignment of the
+/// measures.
 #[pyclass(name = "XRayEvaluation", frozen, module = "designoptrs")]
 pub(super) struct PyXRayEvaluation {
     pub(super) inner: XRayEvaluation,
@@ -660,7 +781,7 @@ pub(super) struct PyXRayEvaluation {
 
 #[pymethods]
 impl PyXRayEvaluation {
-    /// Return an independent core deficit record for numerical inspection.
+    /// The deficit record, as a new `DesignEvaluation`.
     #[getter]
     fn evaluation(&self) -> PyDesignEvaluation {
         PyDesignEvaluation {
@@ -668,7 +789,7 @@ impl PyXRayEvaluation {
         }
     }
 
-    /// Return copied direct performance measures, or None when the evaluator supplied deficits only.
+    /// The direct performance measures, or None when the evaluator gave deficits only.
     #[getter]
     fn performance_measure<'py>(
         &self,
@@ -680,7 +801,8 @@ impl PyXRayEvaluation {
             .map(|array| array.to_owned().into_pyarray(py))
     }
 
-    /// Return copied direct physical measures, or None when unavailable. Zero columns retain an explicit empty group.
+    /// The direct physical measures, or None when not available. Zero columns are an explicit empty
+    /// group.
     #[getter]
     fn physical_measure<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray2<f64>>> {
         self.inner
@@ -689,7 +811,7 @@ impl PyXRayEvaluation {
             .map(|array| array.to_owned().into_pyarray(py))
     }
 
-    /// Support type-only metadata parameterization while retaining one native runtime class.
+    /// Return the class itself for `XRayEvaluation[T]`.
     #[classmethod]
     fn __class_getitem__(
         class: &Bound<'_, PyType>,
@@ -698,7 +820,7 @@ impl PyXRayEvaluation {
         class.clone().into_any().unbind()
     }
 
-    /// Copy optional sample-major raw measures; the engine validates their row and column alignment.
+    /// Copy the deficits, the measures, the channels, and the metadata.
     #[new]
     #[pyo3(signature = (evaluation, *, performance_measure=None, physical_measure=None, numeric_channels=None, metadata=None))]
     fn new(
@@ -737,7 +859,11 @@ impl PyXRayEvaluation {
     }
 }
 
-/// Copy admitted source-aware work. Stored panels can contain different row counts and require zero evaluations.
+/// Copy the planned work of a domain or a result.
+///
+/// Keys: `pairs`, `samples_per_pair`, `sample_count`, `evaluation_count`, `figure_count`,
+/// `numeric_channel_layout`, `retained_numeric_bytes`, `source_mode`, and `per_pair_counts`. Stored
+/// panels can hold different row counts and need zero evaluations.
 pub(super) fn work_plan_to_python<'py>(
     py: Python<'py>,
     plan: &designopt_xray::XRayWorkPlan,
@@ -764,7 +890,7 @@ pub(super) fn work_plan_to_python<'py>(
     Ok(item)
 }
 
-/// Copy one projection's aligned raw deficits and performance activation, optional measures, labels, and markers.
+/// Copy one projection: its rows, deficits, measures, channels, labels, and markers.
 ///
 /// A stored panel holds only source row indices natively. Its rows are copied here into the same
 /// arrays that a model panel gives, so the dictionary has one form for both sources.
@@ -861,17 +987,41 @@ pub(super) fn projection_to_python<'py>(
     Ok(item)
 }
 
-/// Compute complete synchronous two-variable sections using the native headless engine.
+/// Compute the two-variable projections of an X-Ray domain on the calling thread.
 ///
-/// Evaluator receives copied finite sample rows and returns DesignEvaluation or
-/// XRayEvaluation with the declared column schema. Projected coordinates span the
-/// outer box; other coordinates stay in the selected solution box. Return copied
-/// projection channels, native work estimates, completed counts, seed, and producing
-/// configuration. Cancellation/deadline/model failure returns no partial result.
-/// Deadline expiry raises TimeoutError.
-/// The elapsed-time limit is cooperative and cannot interrupt a running callback.
-/// It must not exceed the configured native resource limit. Sampling is evidence,
-/// not certification of unsampled designs. No GUI or background thread is started.
+/// A projection of a variable pair draws samples whose two shown coordinates span the design space
+/// and whose other coordinates stay inside the solution box. Each sample is evaluated and labeled.
+/// A bad sample inside the box rectangle is a design of the box that fails. A stored domain selects
+/// observed rows and evaluates nothing. Samples are evidence; they do not certify unsampled
+/// designs. No GUI (graphical user interface) or background thread starts.
+///
+/// Parameters:
+/// - `domain` (`XRayDomain`).
+/// - `evaluator` (callable or None): `evaluator(samples) -> DesignEvaluation or XRayEvaluation`
+///   with the declared columns; it receives copied finite rows. A model domain needs it; a stored
+///   domain must not have it. Default None.
+/// - `seed` (int): seed of the sampler. Default 0.
+/// - `maximum_seconds` (float or None): cooperative time limit, at most the configured resource
+///   limit. It cannot interrupt a running callback. Default None, the configured limit.
+///
+/// Returns a dictionary:
+/// - `projections` (list of dict): per pair, `pair`, `source_indices`, `performance_active`,
+///   `samples`, `performance_deficit`, `physical_deficit`, `performance_measure`,
+///   `physical_measure`, `numeric_channels`, `evaluator_output`, `score`, the label arrays
+///   `is_good_performance`, `is_physically_feasible`, `is_acceptable`, `is_useful`, and
+///   `model_rejected`, and `violated_requirement`.
+/// - `configuration_json`, `producing_configuration`, `work_plan`, `seed`, `random_algorithm`,
+///   `evaluation_batches`, `sampling`, `elapsed_seconds`, `relabel`, `reused`, and `progress`
+///   (`{evaluated_rows, completed_pairs, completed_iterations, elapsed_seconds, sampling}`;
+///   `sampling` holds the optional sampler prediction work).
+///
+/// A failure returns no partial result.
+///
+/// Raises:
+/// - `ValueError` for invalid input, an evaluator for a stored domain, a model domain without an
+///   evaluator, or a time limit above the configured limit.
+/// - `TimeoutError` when the time limit passes.
+/// - The first exception of the evaluator, unchanged.
 #[pyfunction(signature = (domain, evaluator=None, *, seed=0, maximum_seconds=None))]
 fn compute_xray_projections<'py>(
     py: Python<'py>,
@@ -941,7 +1091,8 @@ fn compute_xray_projections<'py>(
     Ok(item)
 }
 
-/// Copy every native producing declaration and sampling diagnostic without replacing unavailable predictor work.
+/// Copy a projection result: the projections, the producing configuration, the work plan, and the
+/// sampling record.
 pub(super) fn projection_result_to_python<'py>(
     py: Python<'py>,
     result: &ProjectionResult,
@@ -974,7 +1125,8 @@ pub(super) fn projection_result_to_python<'py>(
     Ok(item)
 }
 
-/// Copy actual completed progress and separately optional sampler prediction work from the native control.
+/// Copy the progress of a job: `evaluated_rows`, `completed_pairs`, `completed_iterations`,
+/// `elapsed_seconds`, and the `sampling` record.
 pub(super) fn progress_to_python<'py>(
     py: Python<'py>,
     progress: &JobProgress,
@@ -988,7 +1140,7 @@ pub(super) fn progress_to_python<'py>(
     Ok(item)
 }
 
-/// Register checked headless study snapshots and complete synchronous projection computation.
+/// Register the X-Ray classes and the synchronous projection function.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyXRaySampleData>()?;
     module.add_class::<PyXRayDomain>()?;
@@ -997,7 +1149,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Copy observed-only trimming geometry, options, and actual counts into host-owned values.
+/// Copy a stored trim result into Python values.
 pub(super) fn stored_box_to_python<'py>(
     py: Python<'py>,
     result: designopt_xray::XRayStoredBoxResult,
@@ -1036,7 +1188,8 @@ pub(super) fn stored_box_to_python<'py>(
     Ok(item)
 }
 
-/// Trim the stored rows of `domain` with optional Python strategies (native `trim_stored_box_with`).
+/// Trim the stored rows of `domain` with optional Python strategies (native
+/// `trim_stored_box_with`).
 ///
 /// The strategies use the call protocols of `optimize_box`:
 /// - `measure(box: DesignBox, fraction: float | None) -> float`, a finite nonnegative box measure;

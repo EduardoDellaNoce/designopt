@@ -1,4 +1,4 @@
-//! Hybrid hit-and-run and adaptive shell moves produce sampled chains in an accepted region with explicit work evidence.
+//! Hit-and-run chains with adaptive ball-walk shell moves inside a region given by a predicate.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,7 +15,7 @@ use crate::{
     Result, StatisticalDistance, prepare_distance_metric,
 };
 
-/// Initial strategy for detecting a sampled state change along a bounded ray.
+/// Initial probing rule that looks for a label change along a bounded ray.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RaySearchStrategy {
@@ -28,61 +28,71 @@ pub enum RaySearchStrategy {
     None,
 }
 
-/// Selection among the chain transitions generated between returned sample rows.
+/// Rule that selects one returned row from the chain states of a thinning group.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HitAndRunThinning {
     /// Return the final transition state in each group.
     Last,
-    /// Return the transition state farthest from previously returned rows under the configured metric.
+    /// Return the state with the largest nearest distance to the rows returned before,
+    /// under [`HitAndRunOptions::thinning_distance_metric`]. The first group returns its last state.
     #[default]
     MaxDistance,
 }
 
-/// Hybrid chain controls. Defaults follow the Python hit-and-run and adaptive ball-walk sampler.
+/// Options for [`sample_hit_and_run`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HitAndRunOptions {
-    /// Preferred finite physical start. An omitted start uses the box midpoint.
+    /// Preferred finite physical start. A start outside the box is skipped.
+    /// `None` uses the box midpoint. Default: `None`.
     pub initial_point: Option<Array1<f64>>,
-    /// Uniform candidates used after the preferred point fails. Must be positive.
+    /// Number of uniform candidates tested in one call after the preferred start fails. Must be positive.
+    /// Default: `100`.
     pub initial_random_draws: usize,
-    /// Random bounded rays scanned when uniform initialization fails. Must be positive.
+    /// Number of random bounded rays scanned when the uniform candidates fail. Must be positive. Default: `100`.
     pub initial_line_scans: usize,
-    /// Points per initialization ray. One point uses the ray midpoint. Must be positive.
+    /// Number of equally spaced points per initialization ray. One point uses the ray midpoint.
+    /// Must be positive. Default: `100`.
     pub initial_line_scan_grid_points: usize,
-    /// Number of discarded initial transitions. May be zero.
+    /// Number of discarded initial transitions (burn-in). May be zero. Default: `100`.
     pub burn_in_steps: usize,
-    /// Positive number of transitions between returned sample rows.
+    /// Number of transitions per returned row (thinning). Must be positive. Default: `10`.
     pub thinning_steps: usize,
-    /// Optional hard chain-transition budget. Preflight burn-in plus count times thinning before predicate work.
+    /// Cap on the chain transitions. `burn_in_steps + count * thinning_steps` must not exceed it;
+    /// this is checked before any predicate call. `None` sets no cap. Default: `None`.
     pub max_steps: Option<usize>,
-    /// Final-state or distance-based selection from each thinning group.
+    /// Selection of one row from each thinning group. Default: [`HitAndRunThinning::MaxDistance`].
     pub thinning_criterion: HitAndRunThinning,
-    /// Probability of a local shell move, from zero through one.
+    /// Probability of a shell move instead of a directional move, in `[0, 1]`. Default: `0.2`.
     pub ball_walk_probability: f64,
-    /// Initial shell radius as a fraction of each free box width.
+    /// Initial shell radius in unit coordinates (a fraction of each free box width).
+    /// Must lie between the minimum and the maximum radius factor. Default: `0.1`.
     pub ball_walk_initial_radius_factor: f64,
-    /// Positive lower bound for the adaptive shell radius factor.
+    /// Lower bound of the adaptive shell radius factor. Must be positive and finite. Default: `1e-6`.
     pub ball_walk_minimum_radius_factor: f64,
-    /// Finite upper bound for the adaptive shell radius factor.
+    /// Upper bound of the adaptive shell radius factor. Must be positive and finite. Default: `0.5`.
     pub ball_walk_maximum_radius_factor: f64,
-    /// Positive number of shell proposals between adaptation updates.
+    /// Number of shell proposals between two radius updates. Must be positive. Default: `10`.
     pub ball_walk_update_frequency: usize,
-    /// Lower acceptance threshold in `(0, 1]`.
+    /// Shell acceptance ratio below which the radius shrinks by the update factor. In `(0, 1]`,
+    /// and at most the maximum ratio. Default: `0.3`.
     pub ball_walk_minimum_acceptance_ratio: f64,
-    /// Upper acceptance threshold in `(0, 1]`.
+    /// Shell acceptance ratio above which the radius grows by the update factor. In `(0, 1]`. Default: `0.7`.
     pub ball_walk_maximum_acceptance_ratio: f64,
-    /// Target shell acceptance ratio in `(0, 1]`.
+    /// Target shell acceptance ratio in `(0, 1]`. Between the two thresholds, the radius is multiplied
+    /// by `acceptance / target`. Default: `0.5`.
     pub ball_walk_target_acceptance_ratio: f64,
-    /// Finite multiplicative adaptation factor, greater than one.
+    /// Multiplicative radius update factor. Must be finite and greater than one. Default: `1.5`.
     pub ball_walk_radius_update_factor: f64,
-    /// Shorten shell displacements that would cross the box boundary.
+    /// Shorten shell displacements that would cross the box boundary. When `false`, a proposal outside
+    /// the box is rejected without a predicate call. Default: `false`.
     pub ball_walk_ensure_in_box: bool,
-    /// Positive cap for initial ray probing and binary refinement, separately.
+    /// Cap on the initial ray probes and, separately, on the bisection steps. Must be positive. Default: `20`.
     pub line_search_iterations: usize,
-    /// Initial ray probing rule.
+    /// Initial ray probing rule. Default: [`RaySearchStrategy::Bracketing`].
     pub line_search_first_search: RaySearchStrategy,
-    /// Optional positive finite step-width tolerance in normalized box coordinates for binary refinement.
+    /// Bisection stops when the bracket width in unit coordinates falls to this value.
+    /// Must be positive and finite. `None` uses only the iteration cap. Default: `None`.
     pub line_search_tolerance: Option<f64>,
     /// Evaluate the complete initial probe ladder of both rays in one predicate call. Defaults to false.
     /// The ladder uses the same probe steps as the sequential initial search. For a deterministic predicate
@@ -92,26 +102,26 @@ pub struct HitAndRunOptions {
     /// It helps when the fixed cost of one call dominates, for example a host-language callback.
     /// A predicate with a high cost per row can become slower.
     pub line_search_batched_first_search: bool,
-    /// Normalize pooled physical reference and thinning points by their bounding box before distance selection.
+    /// Map the pooled returned rows and group states to their common bounding box before
+    /// max-distance thinning. Default: `true`.
     pub thinning_normalize_dimensions: bool,
-    /// Distance settings of max-distance thinning. Default: supplied Euclidean distance.
+    /// Distance of max-distance thinning. Default: [`DistanceMetricSource::default`].
     ///
-    /// `Supplied` parameters stay authoritative. They are checked once before the chain, so invalid
-    /// parameters return an input error before any predicate call.
+    /// `Supplied` parameters are checked once before the chain, so invalid parameters return an
+    /// input error before any predicate call.
     /// `Pooled(StandardizedEuclidean)` or `Pooled(Mahalanobis)` estimates the unbiased variance or covariance
     /// at each max-distance selection, from the earlier returned rows and the states of that thinning group
     /// (in this order), after the optional `thinning_normalize_dimensions` mapping. The estimate therefore
     /// changes from one selection to the next. A singular estimate returns an input error at that selection
     /// and stops the chain; a fixed box coordinate, for example, has zero pooled variance.
-    /// This equals the DesignOptPy metrics `"seuclidean"` and `"mahalanobis"` without `V` or `VI`.
     pub thinning_distance_metric: DistanceMetricSource,
-    /// Retain evaluated model points, their labels, and every transition state.
+    /// Keep the evaluated points, their labels, and every transition in [`HitAndRunResult::history`].
+    /// Default: `false`.
     pub retain_history: bool,
 }
 
 impl Default for HitAndRunOptions {
-    /// Return the Python defaults: 100 burn-in steps, 10 thinning steps, no step cap, distance-based thinning,
-    /// and 100 initialization draws, ray scans, and points per ray.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             initial_point: None,
@@ -143,49 +153,49 @@ impl Default for HitAndRunOptions {
     }
 }
 
-/// Ordinary chain termination. Initialization failure is sampled evidence, not a proof of an empty region.
+/// Reason why [`sample_hit_and_run`] stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HitAndRunTermination {
-    /// Every requested returned row was produced.
+    /// Every requested row was returned.
     SampleCountReached,
-    /// Bounded initialization found no accepted point.
+    /// Initialization found no accepted point within its budget. This does not prove that the region is empty.
     InitializationFailed,
 }
 
-/// Proposal rule used for a recorded chain transition.
+/// Proposal rule of one chain transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HitAndRunProposal {
-    /// Draw a point along a sampled accepted interval through the current state.
+    /// Draw a point on the accepted interval found by the ray searches through the current state.
     Directional,
-    /// Propose a point on the current scaled sphere surface.
+    /// Propose a point on the sphere of the current shell radius around the current state.
     BallWalkShell,
 }
 
-/// Optional state and acceptance evidence for one chain transition.
+/// Diagnostics of one chain transition.
 #[derive(Debug, Clone, Serialize)]
 pub struct HitAndRunTransition {
     /// Zero-based transition count, including burn-in.
     pub transition: usize,
-    /// True for discarded startup transitions.
+    /// `true` for a discarded burn-in transition.
     pub burn_in: bool,
     /// Proposal rule chosen for this transition.
     pub proposal: HitAndRunProposal,
-    /// Whether the proposal passed the region criterion and replaced the current state.
+    /// Whether the predicate accepted the proposal, which then replaced the current state.
     pub accepted: bool,
     /// Whether the accepted state differs numerically from the previous state.
     pub moved: bool,
-    /// Current finite physical design after the transition.
+    /// Current state after the transition, in physical coordinates.
     pub point: Array1<f64>,
-    /// Effective shell radius factor after any adaptation update.
+    /// Shell radius factor after any radius update of this transition.
     pub ball_radius_factor: f64,
 }
 
-/// Optional predicate evaluations and chain transitions.
+/// Predicate evaluations and chain transitions of one run.
 #[derive(Debug, Clone, Serialize)]
 pub struct HitAndRunHistory {
-    /// Physical design rows actually passed to the predicate, including initialization and ray probes.
+    /// Physical rows passed to the predicate, including initialization and ray probes.
     pub evaluated_points: Array2<f64>,
     /// Predicate label paired with each evaluated row.
     pub labels: Array1<bool>,
@@ -193,16 +203,16 @@ pub struct HitAndRunHistory {
     pub transitions: Vec<HitAndRunTransition>,
 }
 
-/// Returned accepted chain rows with counts, timing, and an explicit initialization signal.
+/// Result of [`sample_hit_and_run`]: the returned rows, the stop reason, work counts, and diagnostics.
 #[derive(Debug, Clone, Serialize)]
 pub struct HitAndRunResult {
-    /// Returned finite physical design rows. This is empty when initialization failed.
+    /// Returned rows in physical coordinates. Empty when initialization failed.
     pub samples: Array2<f64>,
-    /// Latest accepted physical chain point, or unavailable when initialization did not succeed.
+    /// Last chain state in physical coordinates. `None` when initialization failed or `count` is zero.
     pub current_point: Option<Array1<f64>>,
     /// Reason sampling stopped.
     pub termination: HitAndRunTermination,
-    /// Actual predicate sample rows evaluated.
+    /// Number of rows passed to the predicate. Rows outside the box are not counted.
     pub evaluations: usize,
     /// Number of predicate batch calls.
     pub calls: usize,
@@ -216,28 +226,35 @@ pub struct HitAndRunResult {
     pub ball_radius_factor: f64,
     /// Total time in seconds.
     pub elapsed_seconds: f64,
-    /// Optional evaluated-point and transition evidence.
+    /// Evaluations and transitions, when [`HitAndRunOptions::retain_history`] is set.
     pub history: Option<HitAndRunHistory>,
 }
 
-/// Sample an accepted box region with directional moves and adaptive local shell proposals.
+/// Draw `count` rows from the region of `bounds` that `criterion` accepts, with a hit-and-run chain.
 ///
-/// The mutable predicate receives finite physical rows and returns one Boolean label per row.
-/// Bounds are inclusive. Fixed coordinates remain exact. The caller owns and seeds the random number generator.
-/// Return samples, actual predicate-work counts, and an ordinary termination status.
-/// Initialization tests a preferred point, uniform candidates, then bounded ray scans.
-/// Failure to initialize does not establish that the region is empty.
+/// `criterion` receives physical rows and returns one Boolean label per row; it is assumed deterministic.
+/// The caller owns and seeds `rng`. Bounds are inclusive, and fixed coordinates stay exact.
+/// Initialization tests the preferred start, then uniform candidates, then bounded ray scans.
 ///
-/// Free coordinates are mapped to `[0, 1]`. Normalized Gaussian vectors give rotation-invariant directions.
-/// A directional move probes both bounded rays, refines sampled state changes by bisection, then samples the resulting interval.
-/// The two rays advance together: each predicate call holds the next probe of each unfinished ray, one or two rows.
-/// Each ray keeps its own probing and bisection rule. `calls` counts these shared calls.
-/// The proposed point is checked again, so missed holes cannot enter the returned accepted chain.
-/// Ray probes can miss earlier transitions in nonconvex regions. They do not certify a nearest boundary.
-/// A shell move uses a fixed-radius sphere surface, not a uniformly drawn interior radius.
-/// Acceptance feedback adapts that radius within explicit limits. Burn-in discards initial moves; thinning selects later states.
-/// Adaptation and distance-based thinning mean returned rows are not guaranteed independent or uniformly distributed.
-/// Predicate membership is assumed deterministic when interpreting feasibility and ray evidence.
+/// The chain works in unit coordinates. Normalized Gaussian vectors give rotation-invariant directions.
+/// A directional move probes both bounded rays from the current state, refines each label change by
+/// bisection, and draws a point uniformly between the two accepted steps. The two rays advance together:
+/// each predicate call holds the next probe of each unfinished ray, so `calls` counts calls of one or two rows.
+/// The proposal is tested again, so a missed hole cannot enter the chain. Ray probes can miss earlier label
+/// changes in a nonconvex region, so they do not certify the nearest boundary.
+/// A shell move (ball walk) proposes a point on the sphere of the current radius, not inside the ball.
+/// Shell acceptance adapts that radius within its limits. Burn-in discards the first transitions, and
+/// thinning selects one state per group. Because of adaptation and max-distance thinning, the returned rows
+/// are not independent or uniformly distributed.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] when an option is outside its stated domain, the sample matrix exceeds
+///   addressable memory, the chain needs more steps than [`HitAndRunOptions::max_steps`], a supplied thinning
+///   metric is invalid, or a pooled thinning estimate is singular.
+/// - [`DesignOptError::Evaluation`] when `criterion` returns a label count that differs from its row count.
+/// - [`DesignOptError::Numerical`] when `rng` produces no nonzero finite Gaussian direction.
+/// - Any error that `criterion` returns, unchanged.
 pub fn sample_hit_and_run<F>(
     bounds: &DesignBox,
     count: usize,

@@ -1,5 +1,4 @@
-//! Constrained optimization progress view: design path with constraint boundaries, objective
-//! history, and largest constraint violation.
+//! Constrained optimization progress view.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,10 +21,10 @@ use std::fmt::Write;
 pub struct ConstraintRecord {
     /// Path row of the design (0 = evaluated start).
     pub path_row: usize,
-    /// Largest raw violation, nonnegative (positive inequality residual or absolute equality
-    /// residual). NaN or `+inf` (a rejected residual) is omitted and counted.
+    /// Largest raw violation, nonnegative: the largest positive inequality residual or absolute
+    /// equality residual. NaN or `+inf` (a rejected residual) is omitted and counted as skipped.
     pub violation: f64,
-    /// Feasible under the source tolerances.
+    /// Physically feasible under the tolerances of the solver.
     pub feasible: bool,
 }
 
@@ -47,26 +46,27 @@ pub struct ConstraintSlice<'a> {
 /// Retained designs, objective values, and constraint records of one constrained run.
 #[derive(Clone, Debug)]
 pub struct ConstraintProgressData<'a> {
-    /// Start then retained designs; two columns for the design panel, any width for the
-    /// history-only view. Coordinates are finite.
+    /// Start design, then the retained designs, one per row. Two columns draw the design panel;
+    /// another width draws the history panels only. Coordinates are finite.
     pub path: ArrayView2<'a, f64>,
     /// Iteration identifier of each path row (0 for the start), as recorded by the solver.
     pub iterations: &'a [usize],
-    /// Objective of each path row; nonfinite values are omitted and counted.
+    /// Objective of each path row; nonfinite values are omitted and counted as skipped.
     pub objective: &'a [f64],
-    /// Records in path-row order, path rows strictly increasing; at least one.
+    /// At least one record, with strictly increasing path rows. A record with `path_row = 0` marks
+    /// an evaluated start: the caller evaluated the constraints at the start design.
     pub records: &'a [ConstraintRecord],
     /// Lower bounds, one per path column; `-inf` allowed.
     pub lower: ArrayView1<'a, f64>,
     /// Upper bounds, one per path column; `+inf` allowed.
     pub upper: ArrayView1<'a, f64>,
-    /// Shared feasibility tolerance (finite, nonnegative), or `None` when constraints have their
-    /// own.
+    /// Shared feasibility tolerance (finite, nonnegative), or `None` when each constraint has its
+    /// own tolerance.
     pub tolerance: Option<f64>,
-    /// Background contours of the objective (two-variable runs only).
+    /// Background contours of the objective. Two variables only.
     pub contour: Option<&'a ContourData>,
-    /// Constraint residuals on a grid, for the boundaries and the infeasible region (two-variable
-    /// runs only).
+    /// Constraint residuals on a grid, for the boundaries and the infeasible region. Two variables
+    /// only.
     pub constraints: Option<&'a ConstraintSlice<'a>>,
 }
 
@@ -80,24 +80,25 @@ impl ConstraintProgressData<'_> {
 /// Labels, arrow, and legend options of [`constraint_progress_svg`].
 #[derive(Clone, Debug)]
 pub struct ConstraintProgressOptions {
-    /// Method name of the title; `None` writes "Constrained optimization". It runs no solver.
+    /// Method name in the title. Default: `None`, which writes "Constrained optimization".
     pub optimization_method: Option<String>,
-    /// Two names for the design panel, or `None` for "x1", "x2". The history-only view takes none.
+    /// Two names for the design panel. Default: `None`, which writes "x1" and "x2". The
+    /// history-only view takes no names.
     pub design_variable_names: Option<Vec<String>>,
     /// Length of the schematic reference arrow as a fraction of the display spans, finite and
-    /// nonnegative. Default 0.01; the arrow is drawn only from 0.03 on.
+    /// nonnegative. Default: `0.01`, which hides the arrow; values below `0.03` hide it.
     pub arrow_scale: f64,
-    /// Draw the legends and their titles. Default true.
+    /// Draw the legends and their titles. Default: `true`.
     pub include_legend: bool,
-    /// Use the design limits (true, default) or automatic limits for the design panel.
+    /// Limit the design panel to the design limits of [`design_limits`](crate::design_limits)
+    /// (`true`) or to the recorded designs (`false`). Default: `true`.
     pub use_design_space_as_axis_limits: bool,
-    /// Name of the background quantity in the legend title. Default "objective".
+    /// Name of the background quantity in the legend title. Default: `"objective"`.
     pub background_label: String,
 }
 
 impl Default for ConstraintProgressOptions {
-    /// Return the DesignOptPy defaults: generic title, default names, arrow scale 0.01, legends,
-    /// design-space axes, and the background label "objective".
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             optimization_method: None,
@@ -111,7 +112,13 @@ impl Default for ConstraintProgressOptions {
 }
 
 impl ConstraintProgressOptions {
-    /// Validate the texts (bounded valid XML text) and a finite, nonnegative `arrow_scale`.
+    /// Check the options.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when a text is too
+    /// long or holds characters that XML forbids, or when `arrow_scale` is not finite and
+    /// nonnegative.
     pub fn validate(&self) -> Result<()> {
         for text in self
             .optimization_method
@@ -139,9 +146,9 @@ pub(crate) struct ReferenceArrow {
     pub(crate) visible: bool,
 }
 
-/// Return the schematic reference arrow (DesignOptPy rule): `lower` and `span` are the lower design
-/// limit and the span of each coordinate (no margin), `point` the path row `min(1, rows - 1)`.
-/// The direction `d` runs from the lower corner to `point`.
+/// Return the schematic reference arrow: `lower` and `span` are the lower design limit and the
+/// span of each coordinate (no margin), `point` the path row `min(1, rows - 1)`. The direction `d`
+/// runs from the lower corner to `point`.
 pub(crate) fn reference_arrow(
     lower: [f64; 2],
     span: [f64; 2],
@@ -169,10 +176,9 @@ pub(crate) fn reference_arrow(
 /// Axis decision of a violation panel.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViolationAxis {
-    /// Vertical scale: `SymmetricLog` whose linear threshold is the threshold `t` of the rule (the
-    /// shared tolerance when positive, else the smallest positive violation) when some violation
-    /// is positive and the largest positive violation exceeds `100 t`, else `Linear` (DesignOptPy
-    /// `set_yscale("symlog", linthresh=t, linscale=0.6)`).
+    /// Vertical scale: `SymmetricLog` with the linear threshold `t` (the shared tolerance when
+    /// positive, else the smallest positive violation) when the largest positive violation exceeds
+    /// `100 t`, else `Linear`.
     pub(crate) scale: AxisScale,
     /// Upper limit of the axis, which starts at 0: `30 max(top, tolerance)` on the symmetric
     /// logarithmic axis (1.5 decades of room above the largest value for the scale note),
@@ -183,13 +189,12 @@ pub(crate) struct ViolationAxis {
     pub(crate) tolerance_line: bool,
 }
 
-/// Return the axis decision of a violation panel from the finite violations and the shared
-/// tolerance (DesignOptPy `_violation_panel`).
+/// Return the axis decision of a violation panel from the largest raw violation of each record
+/// (nonfinite values take no part) and the shared tolerance.
 ///
-/// Inputs: the largest raw violation of each record (nonfinite values take no part) and the shared
-/// tolerance, if any. Output: the [`ViolationAxis`]. Errors: "the violation axis limit exceeds the
-/// floating-point range" when the upper limit is not finite (a violation above about `6e306` on
-/// the symmetric logarithmic axis, or about `1.7e308` on the linear axis).
+/// Errors: "the violation axis limit exceeds the floating-point range" when the upper limit is not
+/// finite (a violation above about `6e306` on the symmetric logarithmic axis, or about `1.7e308` on
+/// the linear axis).
 pub(crate) fn violation_axis(violations: &[f64], tolerance: Option<f64>) -> Result<ViolationAxis> {
     let finite: Vec<f64> = violations
         .iter()
@@ -226,8 +231,8 @@ pub(crate) fn violation_axis(violations: &[f64], tolerance: Option<f64>) -> Resu
 }
 
 /// Return the vertical scale of the objective panel of the design view: logarithmic when the
-/// objective of the path rows spans more than two decades ([`AxisScale::log_if_wide`], the
-/// DesignOptPy rule `_log_if_wide`), else linear.
+/// objective of the path rows spans more than two decades ([`AxisScale::log_if_wide`]), else
+/// linear.
 pub(crate) fn objective_scale(objective: &[f64]) -> AxisScale {
     AxisScale::log_if_wide(objective.iter().copied())
 }
@@ -249,7 +254,7 @@ pub(crate) struct HistoryAxis {
 }
 
 /// Return the objective axis of the history-only view from the record objectives (the values that
-/// its history line draws) and the start objective (DesignOptPy `_constraint_history_plot`).
+/// its history line draws) and the start objective.
 ///
 /// A logarithmic axis cannot show a finite start at or below zero, so the axis then returns to
 /// linear. The off-scale rule applies to a linear axis only: with `low` and `high` the finite record
@@ -468,90 +473,89 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
     }
 }
 
-/// Draw the progress of a constrained optimization: the design path with feasibility markers and
-/// constraint boundaries, the objective history, and the largest constraint violation.
+/// Draw the progress of a constrained optimization: design path, objective, and violation.
 ///
-/// Inputs: `data.path` holds the start and the retained designs (finite), one iteration identifier
-/// and one objective per path row, at least one constraint record with strictly increasing path
-/// rows, the bounds, an optional shared tolerance, and, for two variables, an optional contour
-/// background and constraint slice. An evaluated start is a record with `path_row = 0`: the caller
-/// evaluates the constraints once at the start design (DesignOptPy `evaluate_start_constraints`).
-/// `frame: None` draws the static view; `frame: Some(k)` draws animation frame `k <` path rows and
-/// needs two variables. `plot.width` and `plot.height` are the size of each panel,
-/// `plot.max_points` bounds the records, and a nonempty `plot.title` replaces the generated title.
-/// `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and
-/// `plot.equal_aspect` are not used, because each panel names, limits, and scales itself; for the
-/// same reason `plot.x_scale` and `plot.y_scale` must stay linear.
+/// A design is physically feasible when every constraint holds within its tolerance, so a small
+/// positive raw violation can still be feasible. The drawn boundaries are zero levels of the
+/// sampled residuals and ignore the tolerances. An infeasible design can have an objective below
+/// the final value only because it violates a constraint.
 ///
-/// Output for two variables, three panels, titled `optimization_method` or "Constrained
-/// optimization" (frames add ", iteration {i}"):
-/// - Design panel: the contour; the hatched red "infeasible region", where the largest inequality
-///   residual of the sampled slice is positive; the inequality boundaries (dark grey, solid,
-///   dash-dot, dotted, dash-dot-dot) and equality boundaries (dashed purple), named "inequality
-///   boundary {k}", or "{kind} boundaries ({count})" above four of a kind; the blue "design path";
-///   the open circle "start"; green circles "feasible design" and red crosses "infeasible design";
-///   the marker of the latest shown design again on top, so the mark inside the final diamond tells
-///   the final status; a smaller marker inside the start circle for an evaluated start; the open
-///   diamond "final" on the last frame; and the schematic "reference direction" arrow. Its legend
-///   title names the background and the feasibility test.
-/// - Objective panel: the objective of every path row against its iteration, with the dotted line
-///   "final value, {v}" and feasibility markers at the records.
-/// - Violation panel: the largest violation of each record against its iteration, on `[0, 1.05
-///   max(top, tolerance)]` (`[0, 1]` when every violation is zero), or on a symmetric logarithmic
-///   axis (below), with the dotted "feasibility tolerance" line when the shared tolerance is
-///   positive and the axis is symmetric logarithmic or the tolerance exceeds 1 % of the largest
-///   violation.
+/// `frame: None` draws the static view; `frame: Some(k)` draws animation frame `k`, which needs two
+/// variables. `plot.width` and `plot.height` set the size of each panel, `plot.max_points` bounds
+/// the drawn records, and a nonempty `plot.title` replaces the generated title. Each panel names,
+/// limits, and scales its own axes, so the axis labels and limits, `color_label`, and
+/// `equal_aspect` of `plot` have no effect.
 ///
-/// Frame `k` reveals path rows `0..=k` and the records of those rows, shows the final diamond on
-/// the last frame only, and rings the current design in the design and objective panels and the
-/// newest reached record in the violation panel ("current design").
+/// # Panels
 ///
-/// Output for other variable counts: the objective and violation panels only, against the record
-/// iterations, titled "{method}, {n} variables: history panels only". The objective panel draws
-/// the record objectives (the records of rows above 0) and the start objective at row 0 as an open
-/// circle (red edge for an infeasible evaluated start). A start outside `[low - 3 pad, high + 3
-/// pad]` of the finite record range (`pad = 0.1 (high - low)`, or `0.1 max(1, |high|)` for a
-/// constant range) limits the axis to `[low - pad, high + pad]` and is drawn as an open triangle at
-/// the nearer edge, "start, {v} (off scale, at the edge; dashed link)", joined to the first record
-/// by a dashed line. The tolerance entry reads "feasibility tolerance, {t}"; without a drawn
+/// With two variables, the title is `optimization_method` or "Constrained optimization" (frames
+/// add ", iteration {i}"), over three panels:
+/// - Design panel: the contour background; the hatched red "infeasible region", where the largest
+///   inequality residual of the slice is positive; inequality boundaries (dark grey; solid,
+///   dash-dot, dotted, dash-dot-dot) and equality boundaries (dashed purple), named "{kind}
+///   boundary {k}", or one entry "{kind} boundaries ({count})" above four of a kind; the blue
+///   "design path" from the open "start" circle; green "feasible design" circles and red
+///   "infeasible design" crosses; the open "final" diamond on the last frame, around the marker
+///   that tells the final status; a smaller marker inside the start circle for an evaluated
+///   start; and the schematic "reference direction" arrow. The legend title names the background
+///   and the feasibility test.
+/// - Objective panel: the objective of each path row against its iteration, with the dotted
+///   "final value, {v}" line and feasibility markers at the records.
+/// - Violation panel: the largest violation of each record against its iteration, with the dotted
+///   "feasibility tolerance" line when the shared tolerance is positive and the axis is symmetric
+///   logarithmic or the tolerance exceeds 1 % of the largest violation.
+///
+/// Frame `k` reveals path rows `0..=k` and their records. It rings the "current design" in the
+/// design and objective panels and the newest reached record in the violation panel.
+///
+/// With another variable count, the title is "{method}, {n} variables: history panels only" over
+/// the objective and violation panels, against the record iterations. The start objective is an
+/// open circle at row 0 (red edge for an infeasible evaluated start), beside the objectives of
+/// the records of rows above 0. On a linear axis, a start outside `[low - 3 pad, high + 3 pad]` of
+/// the finite record range (`pad = 0.1 (high - low)`, or `0.1 max(1, |high|)` for a constant
+/// range) limits the axis to `[low - pad, high + pad]`. The start is then an open triangle at the
+/// nearer edge, "start, {v} (off scale, at the edge; dashed link)", joined to the first record by
+/// a dashed line. The tolerance entry reads "feasibility tolerance, {t}"; without a drawn
 /// tolerance line, the legend title states the feasibility test.
 ///
-/// Axis scales (the DesignOptPy rules), chosen once from the whole record, so the static view and
-/// every frame keep one scale and one size:
-/// - Objective panel: a base-10 logarithmic vertical axis when the finite objectives (of every path
-///   row in the design view, of the records in the history-only view) are at least two, all
-///   positive, and the largest is more than 100 times the smallest ([`AxisScale::log_if_wide`]);
-///   otherwise linear. In the history-only view a finite start at or below zero returns the axis to
-///   linear, because a logarithmic axis cannot show it; the off-scale start rule applies to a
-///   linear axis only, and on a logarithmic axis the start is drawn at its value inside the limits.
-/// - Violation panel: with the threshold `t` (the shared tolerance when positive, else the smallest
-///   positive violation), a symmetric logarithmic axis ([`AxisScale::SymmetricLog`], linear from 0
-///   to `t`, logarithmic above, the linear part 2/3 of a decade long) when the largest positive
-///   violation exceeds `100 t`. Its limits are `[0, 30 max(top, tolerance)]`, which leaves 1.5
-///   decades of room for the note "scale: linear up to {t}," / "logarithmic above" at the top
-///   right. Small violations of infeasible designs then stay apart from zero.
+/// # Axis scales
 ///
-/// Counts: each panel counts its records once: path rows in the design and objective panels (and
-/// the drawn reference arrow), constraint records in the violation panel. Nonfinite objectives and
-/// violations are omitted and counted in `skipped`. The scale rules never put a finite drawn value
-/// at a place that its axis cannot show.
+/// Each scale comes from the whole record, so the static view and every frame have one scale and
+/// one size. The objective axis is base-10 logarithmic when [`AxisScale::log_if_wide`] selects it
+/// for the drawn objectives; in the history-only view, a finite start at or below zero keeps it
+/// linear. With the largest finite violation `top`, the violation axis is
+/// `[0, 1.05 max(top, tolerance)]`, or `[0, 1]` when no finite violation is positive. With the
+/// threshold `t` (the shared tolerance when positive, else the smallest positive violation), it is
+/// symmetric logarithmic ([`AxisScale::SymmetricLog`], linear up to `t`) when `top > 100 t`, so
+/// small violations stay apart from zero. Its limits are then `[0, 30 max(top, tolerance)]`, which
+/// leaves room for a note at the top right that states the threshold. No finite drawn value lands
+/// where its axis cannot show it.
 ///
-/// Errors (`InvalidInput`): "constraint progress needs at least one record"; lengths of the
-/// iterations, objectives, or bounds that do not match the path; record rows that are not strictly
-/// increasing or not below the path length; a negative violation; a nonfinite design coordinate or
-/// tolerance; a contour or slice without two variables; slice nodes that are not finite and strictly
-/// increasing, or residual grids of another shape or with a nonfinite value; an `arrow_scale` that
-/// is not finite and nonnegative; names that are not two for the design panel, or names for the
-/// history-only view; "animated constrained progress requires exactly two variables"; a frame
-/// outside the path rows; more records than `plot.max_points`; "the violation axis limit exceeds
-/// the floating-point range" (a violation above about `6e306` on the symmetric logarithmic axis);
-/// the errors of `plot.validate()`; and "this plot draws linear axes only: set x_scale and y_scale
-/// to linear" for a caller scale that is not linear, before any drawing.
+/// # Counts
 ///
-/// Theory: a design is physically feasible when every constraint holds within its tolerance, so a
-/// small positive raw violation can still be feasible. The boundaries are zero levels of the sampled
-/// residuals and ignore the tolerances. Objective values of infeasible designs can lie below the
-/// final value only because they violate a constraint.
+/// Each panel counts its records once: path rows in the design and objective panels (and the drawn
+/// reference arrow), constraint records in the violation panel. Nonfinite objectives and
+/// violations are omitted and counted in `skipped`.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput), before any drawing, when:
+/// - there is no record, or the iterations, objectives, or bounds do not match the path;
+/// - a bound is NaN, or a lower bound exceeds its upper bound;
+/// - record rows are not strictly increasing or not below the path length;
+/// - a violation is negative, a design coordinate is not finite, or the tolerance is not finite
+///   and nonnegative;
+/// - a contour, a slice, or names are given without two variables, or there are not two names;
+/// - the contour has a nonfinite segment or level, more than 64 levels, or an omitted cell that is
+///   not a finite ordered rectangle;
+/// - slice nodes are not finite and strictly increasing (at least two per axis), or a residual
+///   grid has another shape or a nonfinite value;
+/// - `options` fail [`ConstraintProgressOptions::validate`];
+/// - `frame` is given without two variables, or is not below the path rows;
+/// - the drawn records exceed `plot.max_points`;
+/// - the violation axis limit leaves the floating-point range (a violation above about `6e306` on
+///   the symmetric logarithmic axis);
+/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear.
 pub fn constraint_progress_svg(
     data: &ConstraintProgressData<'_>,
     frame: Option<usize>,

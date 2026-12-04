@@ -1,7 +1,7 @@
 //! Minimize bounded scalars with explicit gradient, conjugacy, inverse-curvature, or Newton steps.
 //!
-//! Behavior: each iteration computes a search direction at the current design, runs one line
-//! search along it, and keeps the endpoint. The four methods differ only in the direction:
+//! Each iteration computes a search direction at the current design, runs one line search along
+//! it, and keeps the endpoint. The four methods differ only in the direction:
 //!
 //! - Steepest descent uses `d = -g`.
 //! - Conjugate gradients use `d = -pg + beta * previous_direction`, with the Fletcher-Reeves
@@ -16,17 +16,19 @@
 //! direction drops outward motion at such a face. A direction that is not a descent direction
 //! falls back to `-pg`. With active coordinates `A` and free coordinates `F`, quasi-Newton uses the
 //! Schur complement `H_FF - H_FA * solve(H_AA, H_AF)`, the inverse of the free block of the
-//! Hessian, not only `H_FF`. `gradient_method_with_constraints` minimizes the merit of an
+//! Hessian, not only `H_FF`. [`gradient_method_with_constraints`] minimizes the merit of an
 //! [`EvaluationOptions`] policy and then reads the residuals of the returned design.
 //!
-//! Theory: steepest descent gives the largest first-order decrease per unit step, but zigzags in
-//! narrow valleys. Conjugate directions remove that zigzag on a quadratic. BFGS builds curvature
-//! from gradient differences, so it approaches Newton steps without second derivatives; the
-//! curvature guard keeps `H` positive definite. The Newton shift makes the local model convex, so
-//! its step is a descent step. A small objective change shows stagnation, not stationarity, so
-//! `Converged` always needs the stationarity test `|pg|_inf <= gradient_tolerance * max(1,
-//! |pg_0|_inf)`. Limits: dense `H` and Hessians need quadratic storage. The default golden-section
-//! search assumes a locally unimodal line. No result certifies a global optimum.
+//! Steepest descent gives the largest first-order decrease per unit step, but zigzags in narrow
+//! valleys. Conjugate directions remove that zigzag on a quadratic. BFGS builds curvature from
+//! gradient differences, so it approaches Newton steps without second derivatives; the curvature
+//! guard keeps `H` positive definite. The Newton shift makes the local model convex, so its step is
+//! a descent step. A small objective change shows stagnation, not stationarity, so `Converged`
+//! always needs the stationarity test `|pg|_inf <= gradient_tolerance * max(1, |pg_0|_inf)`.
+//!
+//! Limits: dense `H` and Hessians need quadratic storage; [`crate::limited_memory_bfgs()`] avoids
+//! it. The golden-section search assumes a locally unimodal line. No result certifies a global
+//! optimum.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -61,38 +63,43 @@ use crate::{
 /// Configure interval-bounded gradient methods and their progress and stationarity checks.
 #[derive(Clone, Debug)]
 pub struct LocalOptions {
-    /// Maximum completed line searches. Zero evaluates the initial scalar only.
+    /// Maximum completed line searches. Zero evaluates the initial scalar only. Default: `100`.
     pub max_iterations: usize,
-    /// Optional hard objective-call cap, including derivative and line probes.
+    /// Hard objective-row cap, including derivative and line probes. Default: `None` (no cap).
     pub max_evaluations: Option<usize>,
-    /// Finite nonnegative absolute objective-change stop tolerance.
+    /// Finite nonnegative absolute objective-change stop tolerance. Default: `1e-6`.
     pub objective_tolerance: f64,
-    /// Finite nonnegative relative partner of `objective_tolerance`. The default `0.0` keeps the absolute rule.
+    /// Finite nonnegative relative partner of `objective_tolerance`. Default: `0.0` (absolute rule
+    /// only).
     ///
-    /// The default stop rule passes when `|f_k - f_(k-1)| <= objective_tolerance +
+    /// The stop rule passes when `|f_k - f_(k-1)| <= objective_tolerance +
     /// objective_relative_tolerance * max(|f_k|, |f_(k-1)|)` (see
     /// [`objective_change_within_tolerance`]). With `objective_tolerance = 0.0` and a positive value,
     /// a positive rescaling of the objective does not change the decision. A supplied
-    /// `GradientCallbacks::convergence` callback replaces the rule and does not receive this value.
-    /// DesignOptPy has the same option name.
+    /// [`GradientCallbacks::convergence`] callback replaces the rule and does not receive this
+    /// value.
     pub objective_relative_tolerance: f64,
-    /// Finite nonnegative stationarity tolerance, scaled by max(1, initial projected norm).
+    /// Finite nonnegative stationarity tolerance, scaled by `max(1, initial projected norm)`.
+    /// Default: `1e-6`.
     pub gradient_tolerance: f64,
     /// Positive finite gradient step: relative, or absolute when `use_relative_step_size` is false.
+    /// Default: [`DEFAULT_GRADIENT_STEP`].
     pub gradient_step: CoordinateControl,
     /// Positive finite Hessian step: relative, or absolute when `use_relative_step_size` is false.
+    /// Default: [`DEFAULT_HESSIAN_STEP`].
     pub hessian_step: CoordinateControl,
-    /// Positive scalar/vector coordinate scale of relative steps, used near zero.
+    /// Positive coordinate scale of relative steps, used near zero; one scalar or one value per
+    /// coordinate. Default: `1.0`.
     pub typical_x: CoordinateControl,
-    /// Difference formula of the numerical gradient. `Central` is the default.
+    /// Difference formula of the numerical gradient. Default: [`FirstDerivativeStencil::Central`].
     ///
     /// `Forward` halves the gradient rows but has O(h) truncation error. Set `gradient_step` to
-    /// `DEFAULT_FORWARD_GRADIENT_STEP` with it. The less accurate gradient can change the path,
-    /// the counts, and the status. Modified Newton with equal gradient and Hessian steps, equal
-    /// offsets (`gradient_relative_points == hessian_relative_points`), and no derivative
+    /// [`crate::DEFAULT_FORWARD_GRADIENT_STEP`] with it. The less accurate gradient can change the
+    /// path, the counts, and the status. Modified Newton with equal gradient and Hessian steps,
+    /// equal offsets (`gradient_relative_points == hessian_relative_points`), and no derivative
     /// callbacks reads its gradient from its Hessian samples, so this choice does not apply there.
     pub gradient_stencil: FirstDerivativeStencil,
-    /// General stencil offsets of the numerical gradient, or None (the default) for `gradient_stencil`.
+    /// General stencil offsets of the numerical gradient. Default: `None` (use `gradient_stencil`).
     ///
     /// At least two distinct finite integers, such as `[-2, -1, 0, 1, 2]`. The core plan
     /// `designopt_core::StencilDifferentiationPlan` fits them inside the bounds and replaces the
@@ -100,14 +107,16 @@ pub struct LocalOptions {
     /// Tradeoff: more rows per gradient, and the default step suits the three-point stencil, so set
     /// `gradient_step` for the stencil (for example `1e-3` with five points).
     pub gradient_relative_points: Option<Array1<f64>>,
-    /// General stencil offsets of the numerical modified-Newton Hessian, or None (the default).
+    /// General stencil offsets of the numerical modified-Newton Hessian. Default: `None` (nominal
+    /// stencil).
     ///
     /// At least three distinct finite integers. They require
     /// `HessianDifferences::ObjectiveFourProbe` and no Hessian callback. The other methods ignore
     /// this field, as they ignore `hessian_step`. Tradeoff: about `n^2` times the rows of one offset
     /// per Hessian.
     pub hessian_relative_points: Option<Array1<f64>>,
-    /// Scale the steps by `max(|x_i|, typical_x_i)` (true, the default), or use them as absolute steps.
+    /// Scale the steps by `max(|x_i|, typical_x_i)` (true), or use them as absolute steps (false).
+    /// Default: `true`.
     ///
     /// False uses `h_i = step_i` at every design for every finite-difference derivative of the run,
     /// nominal or general, also the `GradientDifferences` Hessian. `typical_x` is then unused.
@@ -116,7 +125,7 @@ pub struct LocalOptions {
     pub use_relative_step_size: bool,
     /// Largest number of rows in one counted objective batch of a derivative sweep.
     ///
-    /// None (the default) reserves one complete sweep, and an objective that accepts row batches
+    /// `None` (default) reserves one complete sweep, and an objective that accepts row batches
     /// receives it in one `evaluate_rows` call. `Some(k)` reserves and evaluates each consecutive chunk
     /// of at most `k` rows separately; other objectives still receive one row per `evaluate` call.
     /// `Some(0)` is invalid. Tradeoff: smaller chunks let a run near its row limit spend the rows
@@ -124,7 +133,7 @@ pub struct LocalOptions {
     pub evaluation_batch_size: Option<usize>,
     /// Keep the finite-difference record of each numerical derivative in the iteration records.
     ///
-    /// False (the default) keeps `gradient_record` and `hessian_record` None. True fills them for
+    /// False (default) keeps `gradient_record` and `hessian_record` None. True fills them for
     /// every record that a progress callback observes or the history keeps, independent of
     /// `retain_derivatives` and of history thinning. Tradeoff: a gradient record holds about `2 n`
     /// rows and a Hessian record about `2 n^2` rows of `n` coordinates per iteration; counts,
@@ -132,18 +141,21 @@ pub struct LocalOptions {
     pub retain_derivative_records: bool,
     /// Numerical Hessian formula of modified Newton without a Hessian callback.
     ///
-    /// `ObjectiveFourProbe` is the default. `ObjectiveTwoProbe` evaluates about half the objective
-    /// rows per Hessian with larger rounding noise. `GradientDifferences` differences the gradient
-    /// callback and requires one. Both alternatives can change the path, the counts, and the status.
-    /// The other methods do not form a Hessian and ignore this choice.
+    /// Default: [`HessianDifferences::ObjectiveFourProbe`]. `ObjectiveTwoProbe` evaluates about
+    /// half the objective rows per Hessian with larger rounding noise. `GradientDifferences`
+    /// differences the gradient callback and requires one. Both alternatives can change the path,
+    /// the counts, and the status. The other methods do not form a Hessian and ignore this choice.
     pub hessian_differences: HessianDifferences,
-    /// Finite nonnegative relative positive-curvature guard for dense inverse BFGS updates.
+    /// Finite nonnegative relative positive-curvature guard for dense inverse BFGS updates (see
+    /// [`crate::differentiation::bfgs_inverse_update_with_record`]). Default: `1e-12`.
     pub curvature_tolerance: f64,
     /// Normalize only the line-search direction, preserving conjugate recurrence scale.
+    /// Default: `false`.
     pub normalize_direction: bool,
-    /// Explicit golden-section or Armijo search controls. Golden section is the default.
+    /// Golden-section or Armijo search controls. Default: [`LineSearchOptions::default`] (golden
+    /// section).
     pub line_search: LineSearchOptions,
-    /// Start each native line search from the previous decrease. False is the default.
+    /// Start each native line search from the previous decrease. Default: `false`.
     ///
     /// After the first iteration, the first trial becomes 1.01 * 2 (f_k - f_(k-1)) / (g_k^T d_k)
     /// instead of `initial_step`. A golden-section search whose accepted steps are near 1e-4
@@ -151,21 +163,21 @@ pub struct LocalOptions {
     /// keep at most `initial_step`. The sample positions, the path, the counts, and the status
     /// can change, and the gain depends on the problem scaling. Custom searches ignore this choice.
     pub adaptive_initial_step: bool,
-    /// Retain optional iteration records. Callbacks remain independent.
+    /// Retain iteration records in the result. Progress callbacks observe records either way.
+    /// Default: `true`.
     pub retain_history: bool,
-    /// Include gradients, directions, and curvature matrices in observed records.
+    /// Include gradients, directions, and curvature matrices in observed records. Default: `true`.
     pub retain_derivatives: bool,
-    /// Include full line-search records in observed iterations.
+    /// Include full line-search records in observed iterations. Default: `true`.
     pub retain_line_search: bool,
-    /// Positive selected-history spacing; first and latest records are also selected.
+    /// Positive selected-history spacing; first and latest records are also selected. Default: `1`.
     pub history_stride: usize,
-    /// Positive optional cap keeping the most recent selected records.
+    /// Positive cap keeping the most recent selected records. Default: `None` (no cap).
     pub history_limit: Option<usize>,
 }
 
 impl Default for LocalOptions {
-    /// Return Python local-method numerical defaults with unlimited objective calls and diagnostics.
-    /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -199,9 +211,12 @@ impl Default for LocalOptions {
 impl LocalOptions {
     /// Validate finite tolerances, derivative steps and stencils, line controls, and positive retention settings.
     ///
-    /// Offsets need at least two (gradient) or three (Hessian) distinct finite integers. Gradient
-    /// offsets with `FirstDerivativeStencil::Forward`, Hessian offsets with another formula than
-    /// `ObjectiveFourProbe`, and `evaluation_batch_size == Some(0)` return `InvalidInput`.
+    /// # Errors
+    ///
+    /// `InvalidInput` for a value outside the domain stated on its field, offsets with fewer than
+    /// two (gradient) or three (Hessian) distinct finite integers, gradient offsets with
+    /// `FirstDerivativeStencil::Forward`, Hessian offsets with another formula than
+    /// `ObjectiveFourProbe`, `evaluation_batch_size == Some(0)`, or invalid line-search controls.
     pub fn validate(&self) -> Result<()> {
         validate_first_derivative_points(
             self.gradient_relative_points.as_ref(),
@@ -243,28 +258,22 @@ impl LocalOptions {
 /// `|current_value - previous_value| <= absolute_tolerance + relative_tolerance * max(|current_value|, |previous_value|)`.
 /// Return `Ok(false)` when either value is NaN or infinite, because such a value gives no evidence of a
 /// small change. Two zeros pass for any tolerances. The decision is symmetric in the two values, and
-/// equality passes. This is the default objective-change stop rule of steepest descent, conjugate
-/// gradient, quasi-Newton, modified Newton, sequential linear programming (SLP), sequential quadratic
-/// programming (SQP), the method of moving asymptotes (MMA), and the penalty method. DesignOptPy has
-/// the same function name and rule.
+/// equality passes. This is the default objective-change stop rule of the gradient methods and of
+/// the constrained methods.
 ///
 /// Inputs:
 /// - `previous_value`, `current_value`: two successive objective values, any `f64`.
 /// - `absolute_tolerance`: finite nonnegative allowance on the change, in objective units.
-///   The solver default is `1e-6`.
 /// - `relative_tolerance`: finite nonnegative allowance relative to
 ///   `max(|current_value|, |previous_value|)`. Zero keeps the absolute rule.
 ///
-/// Output: the decision. Errors: `InvalidInput` when a tolerance is negative, NaN, or infinite.
-/// The tolerances are checked before the values.
-///
-/// Theory: with `relative_tolerance == 0.0` the function evaluates the plain absolute test
-/// `(current_value - previous_value).abs() <= absolute_tolerance`, bit for bit the earlier rule of
-/// every solver. The difference of two finite values overflows to infinity only when the true change
-/// exceeds `f64::MAX`, which also exceeds every finite tolerance, so this test cannot give a false
-/// stop. A positive `relative_tolerance` measures the change against the larger magnitude
-/// `scale = max(|current_value|, |previous_value|)`. With `absolute_tolerance == 0.0`, the decision
-/// then does not change when the objective is multiplied by a positive constant.
+/// With `relative_tolerance == 0.0` the function evaluates the plain absolute test
+/// `(current_value - previous_value).abs() <= absolute_tolerance`. The difference of two finite
+/// values overflows to infinity only when the true change exceeds `f64::MAX`, which also exceeds
+/// every finite tolerance, so this test cannot give a false stop. A positive `relative_tolerance`
+/// measures the change against the larger magnitude `scale = max(|current_value|,
+/// |previous_value|)`. With `absolute_tolerance == 0.0`, the decision then does not change when the
+/// objective is multiplied by a positive constant.
 ///
 /// The relative branch divides both sides by `scale`, so it stays finite near the `f64` limit. The
 /// change becomes `|current - previous| / scale` when both values have the same sign, and
@@ -277,6 +286,22 @@ impl LocalOptions {
 /// true decision with a first-order stationarity test, and the constrained methods also require
 /// feasibility. Population runs reach this rule through [`crate::population::best_objective_change`]
 /// in a `PopulationCallbacks::convergence` closure.
+///
+/// # Errors
+///
+/// `InvalidInput` when a tolerance is negative, NaN, or infinite. The tolerances are checked before
+/// the values.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_point::gradient_methods::objective_change_within_tolerance;
+///
+/// assert!(objective_change_within_tolerance(1.0, 1.0 + 1e-7, 1e-6, 0.0)?);
+/// assert!(!objective_change_within_tolerance(1.0e6, 1.0e6 + 1.0, 1e-6, 0.0)?);
+/// assert!(objective_change_within_tolerance(1.0e6, 1.0e6 + 1.0, 0.0, 1e-5)?);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn objective_change_within_tolerance(
     previous_value: f64,
     current_value: f64,
@@ -317,7 +342,7 @@ pub fn objective_change_within_tolerance(
 ///
 /// Returning true requests stationarity verification. It does not itself certify convergence.
 /// Gradient methods call it only after a changed endpoint, with `constraints: None` and the tolerance
-/// `objective_tolerance`. Constrained methods use the same type through `ConstrainedCallbacks::convergence`.
+/// `objective_tolerance`. The constrained methods use the same type.
 pub type ConvergenceCallback<'a> = dyn FnMut(&ConvergenceState<'_>) -> bool + 'a;
 
 /// Compute a finite custom conjugacy coefficient from current and previous projected gradients.
@@ -356,7 +381,7 @@ pub enum GradientMethod {
 }
 
 impl GradientMethod {
-    /// Return the hyphenated method name that DesignOptPy also uses, such as `quasi-newton`.
+    /// Return the hyphenated method name, such as `quasi-newton`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SteepestDescent => "steepest-descent",
@@ -471,7 +496,7 @@ pub struct GradientOptimizationResult {
     /// The plain entry points return designs inside the box and check no constraint, so they report
     /// `Some(0.0)` whenever `feasible` is `Some(true)`. `gradient_method_with_constraints` reports the
     /// violation of the residuals that decided feasibility. With one shared tolerance `t`, a feasible
-    /// design has `constraint_violation <= t`. DesignOptPy has the same field.
+    /// design has `constraint_violation <= t`.
     pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including user callback time.
     pub elapsed_seconds: f64,
@@ -481,11 +506,39 @@ pub struct GradientOptimizationResult {
 
 /// Minimize one finite bounded scalar with projected steepest-descent directions.
 ///
-/// Supply a mutable objective, finite bounded starting vector, options, and optional callbacks.
-/// Return a retained endpoint, counts, stationarity evidence, and optional diagnostic transitions.
-/// Negative-gradient motion gives greatest first-order decrease per unit Euclidean displacement.
-/// The default golden-section search assumes a locally unimodal line scalar.
-/// A small objective change requests a gradient check; it cannot alone certify convergence.
+/// `initial_point` is a finite design inside `bounds`. The result holds the retained endpoint,
+/// the counts, the stationarity evidence, and the optional iteration records. The module docs
+/// state the method and its limits.
+///
+/// # Errors
+///
+/// - `InvalidInput` when `options` fails [`LocalOptions::validate`], or when `initial_point` is
+///   empty, not finite, or outside `bounds`.
+/// - `Evaluation` for a gradient callback result of another length or with a nonfinite entry, and
+///   for other invalid callback results.
+/// - Errors of the objective and the callbacks pass through.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_point::PointBounds;
+/// use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent};
+/// use ndarray::{ArrayView1, array};
+///
+/// let mut objective =
+///     |x: ArrayView1<'_, f64>| -> designopt_core::Result<f64> { Ok((x[0] - 1.0).powi(2)) };
+/// let bounds = PointBounds::new(array![-2.0], array![2.0])?;
+/// let result = steepest_descent(
+///     &mut objective,
+///     array![0.0].view(),
+///     &bounds,
+///     &LocalOptions::default(),
+///     GradientCallbacks::default(),
+/// )?;
+/// assert!(result.success);
+/// assert!((result.point[0] - 1.0).abs() < 1e-3);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn steepest_descent(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -508,10 +561,10 @@ pub fn steepest_descent(
 
 /// Minimize one finite bounded scalar with nonlinear conjugate-gradient directions.
 ///
-/// Inputs and outputs follow `steepest_descent`. An optional mutable coefficient callback
-/// replaces Fletcher-Reeves and must return a finite scalar from current and previous gradients.
-/// The recurrence keeps the preceding projected direction before optional line normalization.
-/// A non-descent recurrence restarts with zero coefficient and negative-gradient motion.
+/// Inputs, outputs, and errors follow [`steepest_descent`]. `coefficient` replaces
+/// [`fletcher_reeves_coefficient`] and must return a finite scalar from the current and previous
+/// projected gradients. The recurrence keeps the preceding projected direction before optional
+/// line normalization. A non-descent recurrence restarts with zero coefficient.
 pub fn conjugate_gradient(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -535,9 +588,13 @@ pub fn conjugate_gradient(
 
 /// Return a guarded Fletcher-Reeves coefficient from matching finite nonempty gradients.
 ///
-/// Return the squared current norm divided by the squared previous norm.
-/// Use scaled norms without an epsilon floor. Return zero when the ratio is nonfinite.
-/// On a quadratic with exact line searches, this coefficient makes successive directions conjugate.
+/// The coefficient is `|current|^2 / |previous|^2`, computed from scaled norms without an epsilon
+/// floor. It is zero when the ratio is not finite, for example for a zero previous gradient. On a
+/// quadratic with exact line searches, this coefficient makes successive directions conjugate.
+///
+/// # Errors
+///
+/// `InvalidInput` for empty vectors, different lengths, or a nonfinite entry.
 pub fn fletcher_reeves_coefficient(
     current: ArrayView1<'_, f64>,
     previous: ArrayView1<'_, f64>,
@@ -564,12 +621,11 @@ pub fn fletcher_reeves_coefficient(
 
 /// Minimize one finite bounded scalar with a guarded dense inverse-curvature approximation.
 ///
-/// Inputs and outputs follow `steepest_descent`. Start from an identity inverse Hessian.
-/// Use the Broyden-Fletcher-Goldfarb-Shanno (BFGS) inverse secant update.
-/// Each admitted secant pair updates that matrix in quadratic storage and work.
-/// Positive relative curvature protects the inverse update. A rejected update keeps the matrix.
-/// Active coordinates use a Schur complement of the inverse matrix to solve the free Hessian model.
-/// This method keeps a dense matrix; use limited-memory BFGS when variable count makes that costly.
+/// Inputs, outputs, and errors follow [`steepest_descent`]. The inverse Hessian starts at the
+/// identity, and each secant pair updates it with [`bfgs_inverse_update`] under
+/// `options.curvature_tolerance`; a rejected update keeps the matrix. The dense matrix costs
+/// quadratic storage and work; use [`crate::limited_memory_bfgs()`] when the variable count makes
+/// that costly.
 pub fn quasi_newton(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -592,11 +648,16 @@ pub fn quasi_newton(
 
 /// Minimize one finite bounded scalar with checked Newton systems and projected gradient safeguards.
 ///
-/// Shared inputs and outputs follow `steepest_descent`. Supply an optional mutable symmetric Hessian;
-/// otherwise use bounded numerical second derivatives. Newton solves `H*d = -g`.
-/// A positive-definite Hessian makes the local quadratic model convex.
-/// Failed definiteness checks or singular solves can select negative-gradient motion.
-/// A later projected-descent check also protects against unsuitable indefinite Newton directions.
+/// Inputs, outputs, and errors follow [`steepest_descent`]. `hessian` supplies the symmetric
+/// Hessian; without it, `options.hessian_differences` selects the numerical formula. Newton solves
+/// `(H + shift I) d = -g` on the free coordinates. When no finite shift gives a Cholesky factor, or
+/// the direction is not a descent direction, the step falls back to `-pg`.
+///
+/// # Errors
+///
+/// The errors of [`steepest_descent`], and `InvalidInput` for
+/// [`HessianDifferences::GradientDifferences`] when neither a gradient callback nor `hessian` is
+/// supplied.
 pub fn modified_newton(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -620,10 +681,11 @@ pub fn modified_newton(
 
 /// Minimize a finite bounded scalar with steepest descent and a mutable custom line search.
 ///
-/// Inputs and result follow `steepest_descent`; `line_search` replaces the configured native policy.
-/// A false acceptance flag rejects every selected multiplier.
-/// Reuse only the last actual callback observation at an exactly matching accepted endpoint.
-/// Callback probes and endpoint verification share the objective budget.
+/// Inputs, result, and errors follow [`steepest_descent`]; `line_search` replaces
+/// `options.line_search`. A false acceptance flag rejects the selected multiplier. The solver
+/// reuses only the last actual callback observation at an exactly matching accepted endpoint;
+/// otherwise it evaluates the endpoint. Callback probes and endpoint verification share the
+/// objective budget.
 pub fn steepest_descent_with_line_search(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -647,8 +709,8 @@ pub fn steepest_descent_with_line_search(
 
 /// Minimize a finite bounded scalar with conjugate gradients and a mutable custom line search.
 ///
-/// Inputs and result follow `conjugate_gradient`. Custom selection follows
-/// `steepest_descent_with_line_search`, including independent endpoint verification and exact budgets.
+/// Inputs and result follow [`conjugate_gradient`]. The custom search follows
+/// [`steepest_descent_with_line_search`].
 pub fn conjugate_gradient_with_line_search(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -673,8 +735,9 @@ pub fn conjugate_gradient_with_line_search(
 
 /// Minimize a finite bounded scalar with dense inverse BFGS and a mutable custom line search.
 ///
-/// Inputs and result follow `quasi_newton`. Custom selection follows
-/// `steepest_descent_with_line_search`. The curvature guard also applies after a non-improving custom step.
+/// Inputs and result follow [`quasi_newton`]. The custom search follows
+/// [`steepest_descent_with_line_search`]. The curvature guard also applies after a non-improving
+/// custom step.
 pub fn quasi_newton_with_line_search(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -698,8 +761,8 @@ pub fn quasi_newton_with_line_search(
 
 /// Minimize a finite bounded scalar with checked Newton directions and a mutable custom line search.
 ///
-/// Inputs and result follow `modified_newton`. Custom selection follows
-/// `steepest_descent_with_line_search`; gradient and Hessian safeguards remain active.
+/// Inputs and result follow [`modified_newton`]. The custom search follows
+/// [`steepest_descent_with_line_search`]; gradient and Hessian safeguards remain active.
 pub fn modified_newton_with_line_search(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -722,7 +785,7 @@ pub fn modified_newton_with_line_search(
     )
 }
 
-/// Supply the method-specific callbacks of `gradient_method_with_constraints`.
+/// Supply the method-specific callbacks of [`gradient_method_with_constraints`].
 ///
 /// The default holds no hook, so every method uses its native derivatives and line search.
 #[derive(Default)]
@@ -752,13 +815,6 @@ pub struct GradientMethodHooks<'a> {
 /// `constraint_violation` come from the final qualification. `counts` reports the physical objective
 /// and constraint rows and batches, also in the iteration records.
 ///
-/// Errors (`InvalidInput`, before any model call): a `hessian` hook with a method other than
-/// `ModifiedNewton` (`"hessian applies only to modified-newton"`), a `conjugacy_coefficient` hook with
-/// a method other than `ConjugateGradient` (`"conjugacy_coefficient applies only to
-/// conjugate-gradient"`), an invalid policy (`EvaluationOptions::validate`), invalid tolerances or no
-/// residual, and the input errors of the plain method. Callback and merit errors propagate. A
-/// `+inf` merit at a finite-difference probe is an `Evaluation` error.
-///
 /// # Algorithm and limits
 ///
 /// Each merit row costs one objective row and one constraint row; finite-difference probes evaluate
@@ -766,21 +822,30 @@ pub struct GradientMethodHooks<'a> {
 /// and constraint rows, as `ConstrainedOptions::max_evaluations` does. A denied row ends the run
 /// with `MaxEvaluations` at the last accepted design. A `+inf` trial merit (a barrier at or beyond
 /// its boundary, or a saturated penalty) is valid: it ranks after every finite merit, so the line
-/// search rejects the trial at any finite merit magnitude. Its record holds `+inf`, as in
-/// DesignOptPy. A user gradient or line search that evaluates the solver scalar also receives
-/// `+inf` there. The plain `golden_section_search` and `backtracking_search` reject nonfinite
-/// values, so a custom search that wraps them returns their `Evaluation` error at such a trial.
+/// search rejects the trial at any finite merit magnitude, and its record holds `+inf`. A user
+/// gradient or line search that evaluates the solver scalar also receives `+inf` there. The plain
+/// [`golden_section_search`](crate::line_search::golden_section_search) and
+/// [`backtracking_search`](crate::line_search::backtracking_search) reject nonfinite values, so a
+/// custom search that wraps them returns their `Evaluation` error at such a trial.
 ///
-/// Final qualification of the returned design: without a cap, one fresh constraint query decides,
-/// as in DesignOptPy. Under a cap, the residuals observed together with the merit rows at the
-/// returned design decide when they agree; otherwise the fresh query runs and the cap can deny it.
-/// The constrained methods of this crate require both the accepted witness and the fresh verdict
-/// to be feasible; for a deterministic constraint callback both rules agree. The merit can have its
-/// minimum at an infeasible design: a converged run there reports `Infeasible` in `status` and
-/// `solver_status`, with `success == false`. A denied final query keeps the design and the nominal
-/// `solver_status`, reports `MaxEvaluations` and `feasible == None`. A penalty policy only
-/// discourages violation; it does not certify feasibility. DesignOptPy runs the same methods with
-/// `LocalOptions.evaluation`.
+/// Final qualification of the returned design: without a cap, one fresh constraint query decides.
+/// Under a cap, the residuals observed together with the merit rows at the returned design decide
+/// when they agree; otherwise the fresh query runs and the cap can deny it. The constrained methods
+/// of this crate require both the accepted witness and the fresh verdict to be feasible; for a
+/// deterministic constraint callback both rules agree. The merit can have its minimum at an
+/// infeasible design: a converged run there reports `Infeasible` in `status` and `solver_status`,
+/// with `success == false`. A denied final query keeps the design and the nominal `solver_status`,
+/// reports `MaxEvaluations` and `feasible == None`. A penalty policy only discourages violation; it
+/// does not certify feasibility.
+///
+/// # Errors
+///
+/// - `InvalidInput`, before any model call: a `hessian` hook with a method other than
+///   `ModifiedNewton`, a `conjugacy_coefficient` hook with a method other than
+///   `ConjugateGradient`, an invalid policy ([`EvaluationOptions::validate`]), invalid tolerances
+///   or no residual, and the input errors of the plain method.
+/// - `Evaluation` for a `+inf` merit at a finite-difference probe.
+/// - Callback and merit errors pass through.
 #[allow(clippy::too_many_arguments)]
 pub fn gradient_method_with_constraints(
     method: GradientMethod,

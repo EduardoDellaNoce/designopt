@@ -1,5 +1,4 @@
-//! Declare result-affecting collaborator inputs without treating runtime counters or caches as configuration.
-//! A declaration is a caller contract. Missing or incomplete declarations remain explicitly unverifiable.
+//! Declared collaborator inputs and the freshness status of evidence.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,13 +8,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fmt, sync::Arc};
 
-/// An owned, versioned declaration of result-affecting model or sampler inputs.
-/// `complete` is the author's explicit claim that this declaration covers that collaborator's numerical inputs.
-/// Exclude counters, caches, timers, and other runtime state that cannot change returned numerical values.
+/// An owned, versioned declaration of the inputs of a model or a custom sampler that can change its results.
+///
+/// A configuration stamp covers the configuration only. A model can also hold coefficients that the configuration
+/// does not name. A declaration copies these values into the stamp, so a later change makes evidence stale. The
+/// declaration is a caller contract: X-Ray compares only what it declares, and undeclared state stays
+/// unverifiable ([`ConfigurationStatus::provenance_verifiable`]). Leave out counters, caches, timers, and other
+/// runtime state that cannot change a returned value.
+///
+/// Two snapshots are equal when the versions, the `complete` flags, and the input values are equal. Numbers compare
+/// by their decimal text, so `-0.0` differs from `0.0`; object members compare without regard to order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InputSnapshot {
+    /// The declaration version, not blank. Change it when the meaning of the inputs changes.
     pub version: String,
+    /// A JSON object of the input values: finite numbers, strings, Booleans, arrays, nested objects, and `null`
+    /// for an unavailable value.
     pub inputs: Value,
+    /// The author claims that `inputs` covers every input of the collaborator that can change its results.
     pub complete: bool,
 }
 
@@ -53,8 +63,11 @@ fn same_values(left: &Value, right: &Value) -> bool {
 }
 
 impl InputSnapshot {
-    /// Construct a versioned JSON object of declared inputs; reject blank versions or a non-object input record.
-    /// JSON values represent finite numbers, strings, Booleans, arrays, nested objects, and explicit unavailable null values.
+    /// Return a validated declaration.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when [`validate`](Self::validate) rejects the record.
     pub fn new(version: impl Into<String>, inputs: Value, complete: bool) -> Result<Self> {
         let snapshot = Self {
             version: version.into(),
@@ -65,7 +78,11 @@ impl InputSnapshot {
         Ok(snapshot)
     }
 
-    /// Validate the declaration schema. Completeness remains the collaborator author's responsibility.
+    /// Check the form of the declaration. Completeness stays the claim of the collaborator author.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a blank version or for `inputs` that is not a JSON object.
     pub fn validate(&self) -> Result<()> {
         if self.version.trim().is_empty() || !self.inputs.is_object() {
             return Err(XRayError::InvalidInput(
@@ -77,12 +94,15 @@ impl InputSnapshot {
     }
 }
 
-/// Observe current declared inputs. The returned owned record must not alias mutable model state.
-/// Thread safety is required here because native workers retain the same live observation boundary.
+/// A live observer that returns the current declared inputs of a collaborator.
+///
+/// The returned record is a copy; it must not share mutable model state. Background workers call the observer, so
+/// it must be `Send` and `Sync`.
 pub type InputProvider = Arc<dyn Fn() -> Result<InputSnapshot> + Send + Sync>;
 
-/// Compare retained producing inputs with currently observable numerical inputs.
-/// Matching known inputs does not verify undeclared state. Missing evidence is distinct from stale evidence.
+/// The comparison of the producing inputs of evidence with the current inputs.
+///
+/// A match of the declared inputs does not verify undeclared state. Missing evidence is not stale evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigurationStatus {
     /// The evidence has a producing stamp. False means that no evidence exists, which is not stale evidence.

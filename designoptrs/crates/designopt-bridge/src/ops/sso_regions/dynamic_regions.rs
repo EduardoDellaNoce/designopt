@@ -1,14 +1,4 @@
-//! Frozen host-defined regions. Providers are records of explicit owner-thread callbacks.
-//!
-//! Each detached provider must return a new record from clone_region_snapshot.
-//! A provider declared stateless skips that call: its working copies share the same callbacks.
-//! The provider author must detach semantic captures. Native snapshots validate every returned rule.
-//!
-//! Threads: the host state of a provider (its record, callbacks, and error latch) stays in an
-//! `OwnerThreadCell` on the thread that created it. The provider itself then holds no host value,
-//! so a frozen region can cross threads, as `DynamicRegionProvider` requires. Every host callback
-//! still runs only on the owner thread. A query on another thread returns a `CallbackFailure`
-//! that names the owner thread, and it runs no host code.
+//! Frozen host-defined regions. A provider is a record of owner-thread host callbacks.
 
 use super::regions::{geometry_options, region, region_error, region_value};
 use super::shared::*;
@@ -401,11 +391,19 @@ struct HostProviderState {
     clone: Option<CallbackRef>,
     slot: LatchSlot,
 }
-/// Native custom provider adapter. Callback records replace Python's duck-typed provider holder.
+/// The native provider adapter of a host callback record.
 ///
-/// `stateless` is the provider author's promise that no callback keeps mutable state between calls.
-/// Then a working copy shares the same host state and needs no snapshot host call.
-/// The host state lives on its owner thread, so this adapter is `Send + Sync`; see the module notes.
+/// Each working copy of a provider must come from a new record that `clone_region_snapshot`
+/// returns. The provider author must detach semantic captures in that call, and native snapshots
+/// validate every returned rule. `stateless` is the promise of the author that no callback keeps
+/// mutable state between calls. A working copy then shares the same host state and needs no
+/// snapshot host call.
+///
+/// The host state (record, callbacks, and error latch) stays in an `OwnerThreadCell` on the thread
+/// that created it. The adapter holds no host value, so it is `Send + Sync`, as
+/// `DynamicRegionProvider` requires, and a frozen region can cross threads. Every host callback
+/// still runs only on the owner thread. A query on another thread returns a `CallbackFailure`
+/// that reports the wrong thread, and it runs no host code.
 struct HostProvider {
     host: Arc<OwnerThreadCell<HostProviderState>>,
     stateless: bool,
@@ -698,7 +696,7 @@ struct HostAnalyticalState {
     slot: LatchSlot,
 }
 /// Analytical callback with mandatory explicit detachment for mutable captured score state.
-/// The host state stays on its owner thread, so this score is `Send + Sync`; see the module notes.
+/// The host state stays on its owner thread, so this score is `Send + Sync` (see `HostProvider`).
 struct HostAnalytical {
     host: OwnerThreadCell<HostAnalyticalState>,
 }
@@ -794,7 +792,7 @@ pub(super) fn scoped(region: &Region, context: &CallContext) -> Activation {
     }
     activation
 }
-/// Freeze a host callback-record provider using the same native snapshot and validation path as Python.
+/// Freeze a host callback-record provider through the native snapshot and validation path.
 fn dynamic_region(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let provider = args.required("provider")?.clone();
     provider.as_record()?;
@@ -1100,7 +1098,7 @@ cut_getter!(cut_metadata, metadata);
 cut_getter!(cut_source, source_snapshot);
 cut_getter!(cut_descriptor, descriptor);
 
-/// Register real provider, analytical, restoration, and dynamic-cut native workflows.
+/// Register the provider, analytical, restoration, and dynamic-cut native workflows.
 pub(super) fn register(registry: &mut Registry) {
     use ParamKind::*;
     for operation in const {

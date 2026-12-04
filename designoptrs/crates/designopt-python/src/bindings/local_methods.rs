@@ -1,4 +1,4 @@
-//! Expose native residual, trust-region, and simplex algorithms with their distinct numerical evidence.
+//! Nonlinear least squares, trust-region, and bounded Nelder-Mead local methods.
 
 use super::constrained::PyConstraintResiduals;
 use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
@@ -17,17 +17,29 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
-/// Minimize half the squared norm of a finite residual vector with a native residual model.
+/// Minimize half the squared norm of a residual vector with "gauss-newton" or "levenberg-marquardt".
 ///
-/// Method selects gauss-newton or levenberg-marquardt. Residuals receives owned
-/// finite points and returns a fixed nonempty finite vector. Optional Jacobian
-/// returns finite residual-by-variable derivatives. Omission uses bounded three-point differences.
-/// Optional bounds accept PointBounds or DesignBox. Omission permits any finite design.
-/// Options contain common residual controls and method controls.
-/// Progress receives copied attempted-step records and returns a Boolean stop.
-/// Return the retained point, optional final residuals/objective, residual-gradient
-/// evidence, exact work, and optional history. Only a small projected J.T*r gradient gives
-/// success; nonzero residuals and nonminimum stationary points remain possible.
+/// Only a small projected gradient `J.T @ r` gives success, so the result can still have nonzero residuals or
+/// be a stationary point that is not a minimum.
+///
+/// Parameters:
+/// - `residuals(point)`: receives a copy of a finite point and returns a nonempty finite vector of fixed
+///   length.
+/// - `jacobian(point)`: returns the finite residual-by-variable matrix. Without it, central differences
+///   inside the bounds estimate it.
+/// - `bounds`: a PointBounds or DesignBox; None allows any finite design.
+/// - `options`: the method keys and a `common` dict. `common` holds `max_iterations` 100, `max_evaluations`
+///   None, `gradient_tolerance` 1e-8, `step_tolerance` 1e-12, `jacobian_step` 6.06e-6,
+///   `jacobian_relative_points` None, `typical_x` 1.0, `use_relative_step_size` True, `evaluation_batch_size`
+///   None, `retain_derivative_records` False, `rank_tolerance` None, `retain_history` and
+///   `retain_derivatives` True, `history_stride` 1, and `history_limit` None. "gauss-newton" takes
+///   `max_backtracks` 30, `sufficient_decrease_fraction` 1e-4, and `step_contraction_factor` 0.5.
+///   "levenberg-marquardt" takes `initial_damping` 1e-3, `minimum_damping` 1e-15, `maximum_damping` 1e15,
+///   `damping_increase` 4.0, `damping_decrease` 0.5, and `acceptance_threshold` 1e-4.
+/// - `progress(trial)`: receives a copy of each attempted step record; True requests a stop.
+///
+/// Returns a dict with the point, the optional final residuals and objective, the gradient checks, the work
+/// counts, and the optional history.
 #[pyfunction(signature = (method, residuals, initial_point, *, bounds=None, options=None, jacobian=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -182,23 +194,31 @@ fn optimize_least_squares<'py>(
     Ok(item)
 }
 
-/// Minimize a finite scalar inside PointBounds or DesignBox with a native truncated-CG model.
+/// Minimize `objective` inside `bounds` (a PointBounds or DesignBox) with a trust-region method.
 ///
-/// Objective receives owned points and returns finite real scalars. Optional
-/// gradient and Hessian return matching finite derivatives directly or through
-/// generators yielding bounded points for actual counted scalar observations.
-/// Rust sends each scalar and receives the returned derivative array. Omission selects
-/// bound-aware native differences. Options configure radii, model acceptance,
-/// hard objective budget, and diagnostic retention. Progress receives copied
-/// attempted trials and returns a Boolean stop request. Return the retained
-/// point, optional projected stationarity, counts, final radius, and history.
-/// Negative curvature truncates the model solve at the trust boundary. Only
-/// verified projected stationarity establishes local first-order convergence.
-/// Optional constraints returns ConstraintResiduals. The method then minimizes the merit of
-/// options["evaluation"] (the default merit equals the objective) and qualifies the returned design
-/// with the residuals and the optional tolerances; objective_value and the records report the merit,
-/// and max_evaluations caps objective plus constraint rows. Tolerances or evaluation without
-/// constraints raise ValueError.
+/// Each step solves the quadratic model by truncated conjugate gradients (CG); negative curvature stops the
+/// solve at the trust boundary. Only a verified projected stationarity establishes local first-order
+/// convergence.
+///
+/// Parameters:
+/// - `objective(point)`: receives a copy of a point and returns a finite real value.
+/// - `gradient`, `hessian`: return a finite array of matching shape, or a generator that yields points inside
+///   the bounds, receives each counted objective value, and returns the array. Without them, finite
+///   differences inside the bounds estimate the derivatives.
+/// - `options`: `max_iterations` 100, `max_evaluations` None (it counts objective and constraint rows),
+///   `gradient_tolerance` 1e-6, `gradient_step` 6.06e-6, `hessian_step` 1e-4, `typical_x` 1.0,
+///   `gradient_relative_points` and `hessian_relative_points` None, `use_relative_step_size` True,
+///   `evaluation_batch_size` None, `retain_derivative_records` False, `initial_radius` 1.0,
+///   `maximum_radius` 100.0, `minimum_radius` 1e-12, `acceptance_threshold` 0.1, `cg_tolerance` 0.1,
+///   `retain_history` and `retain_derivatives` True, `history_stride` 1, `history_limit` None, and
+///   `evaluation` (the merit, see `constraints`).
+/// - `progress(trial)`: receives a copy of each attempted trial; True requests a stop.
+/// - `constraints`: returns ConstraintResiduals. The method then minimizes the merit of
+///   `options["evaluation"]` (the default merit is the objective) and qualifies the returned design with the
+///   residuals and the optional tolerances; `objective_value` and the records report the merit.
+///
+/// Returns a dict with the point, the optional projected stationarity, the counts, the final radius, and the
+/// history. Raises `ValueError` for tolerances or `evaluation` without `constraints`.
 #[pyfunction(name = "trust_region", signature = (objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, progress=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -346,18 +366,24 @@ fn py_trust_region<'py>(
     trust_result(py, &result.map_err(native_error)?)
 }
 
-/// Minimize a finite scalar over a finite box with native bounded Nelder-Mead simplex updates.
+/// Minimize `objective` inside a finite box with the bounded Nelder-Mead simplex method.
 ///
-/// Objective receives an owned point and returns a finite real scalar. Options
-/// configure initialization, reflection, expansion, contraction, shrink, budgets,
-/// and retained simplex/trial diagnostics. Progress observes copied updates and
-/// returns a Boolean stop request. Return the best evaluated point, geometric
-/// convergence evidence, exact counts, free coordinates, and optional history.
-/// Small normalized simplex diameter and objective spread certify geometric
-/// contraction only. They do not prove stationarity or global optimality.
-/// Optional constraints returns ConstraintResiduals. Tolerance vectors define its nonempty families; omitting both gives 1e-6 on every row.
-/// Search comparisons use the raw objective. Each accepted vertex keeps its own observed residuals.
-/// Final feasibility reuses that witness without another callback.
+/// A small normalized simplex diameter and a small objective spread show that the simplex contracted. They
+/// do not prove stationarity or global optimality.
+///
+/// Parameters:
+/// - `objective(point)`: receives a copy of a point and returns a finite real value.
+/// - `options`: `max_iterations` 500, `max_evaluations` 10000, `initial_step` 0.05, `point_tolerance` 1e-7,
+///   `objective_tolerance` 1e-10, `reflection` 1.0, `expansion` 2.0, `contraction` 0.5, `shrink` 0.5,
+///   `retain_history`, `retain_simplex`, and `retain_trials` True, `retain_evaluations` False,
+///   `history_stride` 1, and `history_limit` None.
+/// - `progress(update)`: receives a copy of each update; True requests a stop.
+/// - `constraints`: returns ConstraintResiduals. The tolerance vectors set the nonempty residual families;
+///   when both are omitted, every row has the tolerance 1e-6. The search compares raw objective values. Each
+///   accepted vertex keeps its own residuals, and the final feasibility uses them without another call.
+///
+/// Returns a dict with the best evaluated point, the contraction checks, the counts, the free coordinates,
+/// and the optional history. Raises `ValueError` for tolerances without `constraints`.
 #[pyfunction(name = "nelder_mead", signature = (objective, initial_point, bounds, *, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -453,7 +479,7 @@ fn py_nelder_mead<'py>(
     simplex_result(py, &result.map_err(native_error)?)
 }
 
-/// Register complete native residual, trust-region, and bounded-simplex workflows.
+/// Register the least squares, trust-region, and Nelder-Mead bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(optimize_least_squares, module)?)?;
     module.add_function(wrap_pyfunction!(py_trust_region, module)?)?;
@@ -461,7 +487,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Read strict native LeastSquaresOptions controls while retaining omitted defaults.
+/// Read the `common` least squares options over the defaults; an unknown key raises `ValueError`.
 fn least_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LeastSquaresOptions> {
     let mut options = LeastSquaresOptions::default();
     if let Some(dictionary) = dictionary {
@@ -522,7 +548,7 @@ fn least_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LeastSquare
     Ok(options)
 }
 
-/// Read strict native TrustRegionOptions controls while retaining omitted defaults.
+/// Read the trust-region options over the defaults; an unknown key raises `ValueError`.
 pub(super) fn trust_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<TrustRegionOptions> {
@@ -603,7 +629,7 @@ pub(super) fn trust_options(
     Ok(options)
 }
 
-/// Read strict native NelderMeadOptions controls while retaining omitted defaults.
+/// Read the Nelder-Mead options over the defaults; an unknown key raises `ValueError`.
 pub(super) fn simplex_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<NelderMeadOptions> {
@@ -654,7 +680,7 @@ pub(super) fn simplex_options(
     Ok(options)
 }
 
-/// Copy every native LeastSquaresTrial field, preserving unavailable evidence and exact counts.
+/// Copy a least squares trial record; an unavailable value stays None.
 fn least_trial<'py>(py: Python<'py>, value: &LeastSquaresTrial) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     item.set_item("point", value.point.to_owned().into_pyarray(py))?;
@@ -663,7 +689,7 @@ fn least_trial<'py>(py: Python<'py>, value: &LeastSquaresTrial) -> PyResult<Boun
     Ok(item)
 }
 
-/// Copy every native LeastSquaresIteration field, preserving unavailable evidence and exact counts.
+/// Copy a least squares iteration record; an unavailable value stays None.
 fn least_iteration<'py>(
     py: Python<'py>,
     value: &LeastSquaresIteration,
@@ -712,7 +738,7 @@ fn least_iteration<'py>(
     Ok(item)
 }
 
-/// Copy every native LeastSquaresResult field, preserving unavailable evidence and exact counts.
+/// Copy a least squares result; an unavailable value stays None.
 fn least_result<'py>(py: Python<'py>, value: &LeastSquaresResult) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     item.set_item("point", value.point.to_owned().into_pyarray(py))?;
@@ -748,7 +774,7 @@ fn least_result<'py>(py: Python<'py>, value: &LeastSquaresResult) -> PyResult<Bo
     Ok(item)
 }
 
-/// Copy every native TrustRegionIteration field, preserving unavailable evidence and exact counts.
+/// Copy a trust-region iteration record; an unavailable value stays None.
 fn trust_iteration<'py>(
     py: Python<'py>,
     value: &TrustRegionIteration,
@@ -804,7 +830,7 @@ fn trust_iteration<'py>(
     Ok(item)
 }
 
-/// Copy every native TrustRegionResult field, preserving unavailable evidence and exact counts.
+/// Copy a trust-region result; an unavailable value stays None.
 pub(super) fn trust_result<'py>(
     py: Python<'py>,
     value: &TrustRegionResult,
@@ -836,7 +862,7 @@ pub(super) fn trust_result<'py>(
     Ok(item)
 }
 
-/// Copy every native NelderMeadTrial field, preserving unavailable evidence and exact counts.
+/// Copy a Nelder-Mead trial record; an unavailable value stays None.
 fn simplex_trial<'py>(py: Python<'py>, value: &NelderMeadTrial) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     item.set_item("point", value.point.to_owned().into_pyarray(py))?;
@@ -848,7 +874,7 @@ fn simplex_trial<'py>(py: Python<'py>, value: &NelderMeadTrial) -> PyResult<Boun
     Ok(item)
 }
 
-/// Copy every native NelderMeadIteration field, preserving unavailable evidence and exact counts.
+/// Copy a Nelder-Mead iteration record; an unavailable value stays None.
 fn simplex_iteration<'py>(
     py: Python<'py>,
     value: &NelderMeadIteration,
@@ -895,7 +921,7 @@ fn simplex_iteration<'py>(
     Ok(item)
 }
 
-/// Copy every native NelderMeadResult field, preserving unavailable evidence and exact counts.
+/// Copy a Nelder-Mead result; an unavailable value stays None.
 pub(super) fn simplex_result<'py>(
     py: Python<'py>,
     value: &NelderMeadResult,

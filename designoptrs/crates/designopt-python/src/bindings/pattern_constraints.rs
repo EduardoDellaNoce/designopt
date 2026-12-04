@@ -1,4 +1,4 @@
-//! Bind native feasibility-first coordinate polling without replacing physical residual evidence.
+//! Pattern search with nonlinear constraints and feasibility-first comparisons.
 
 use super::constrained::PyConstraintResiduals;
 use super::{PyDesignBox, RealArray1, callback_failure, counts_to_python, native_error};
@@ -10,10 +10,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
-/// Read constrained pattern-search controls: `search` (the `pattern_search` options) and `skip_ruled_out_constraints`.
+/// Read constrained pattern-search controls: `search` (the `pattern_search` options) and
+/// `skip_ruled_out_constraints`.
 ///
-/// Input: None or a dictionary with those keys. Output: the native `ConstrainedPatternSearchOptions`, with
-/// the native defaults for omitted keys. Unknown keys raise ValueError.
+/// Input: None or a dictionary with those keys. Output: the `ConstrainedPatternSearchOptions`, with the
+/// defaults for omitted keys. An unknown key raises `ValueError`.
 pub(super) fn options_from_python(
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<ConstrainedPatternSearchOptions> {
@@ -42,9 +43,10 @@ pub(super) fn options_from_python(
     Ok(settings)
 }
 
-/// Copy every original-model ConstrainedPollEvaluation field with owned arrays and exact native counts.
-/// A candidate whose constraint row `skip_ruled_out_constraints` skipped has constraints,
-/// violation, and feasible set to None.
+/// Copy one evaluated poll candidate.
+///
+/// A candidate whose constraint row `skip_ruled_out_constraints` skipped has `constraints`, `violation`, and
+/// `feasible` set to None.
 fn poll_to_python<'py>(
     py: Python<'py>,
     record: &ConstrainedPollEvaluation,
@@ -67,7 +69,7 @@ fn poll_to_python<'py>(
     Ok(item)
 }
 
-/// Copy every original-model ConstrainedPatternSearchIteration field with owned arrays and exact native counts.
+/// Copy one constrained poll iteration.
 fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &ConstrainedPatternSearchIteration,
@@ -103,7 +105,7 @@ fn iteration_to_python<'py>(
     Ok(item)
 }
 
-/// Copy every original-model ConstrainedPatternSearchResult field with owned arrays and exact native counts.
+/// Copy a constrained pattern search result.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     record: &ConstrainedPatternSearchResult,
@@ -154,24 +156,27 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
-/// Minimize an original scalar with feasibility-first coordinate polls and one total callback-row budget.
+/// Minimize `objective` inside a finite box subject to `constraints`, by pattern search.
 ///
-/// Objective receives an owned finite point and returns a real scalar; positive
-/// infinity rejects a design. Constraints returns ConstraintResiduals with lengths
-/// defined by tolerance vectors. Options contain search controls; search.max_evaluations
-/// caps objective plus combined residual callback rows. Progress observes copied physical poll evidence
-/// and returns a Boolean stop. Return retained original values, signed residuals,
-/// exact paired work, rejection count, geometric status, and optional history.
-/// Native comparison prefers physical feasibility and then scalar improvement.
-/// Among infeasible candidates it reduces tolerance-adjusted violation first.
-/// Geometric convergence does not establish stationarity or global optimality.
-/// Returned residuals describe retained observations; no fresh final pair is implied.
-/// Objective admission precedes residual admission. A later denial keeps charged objective rows.
-/// Missing initial residual evidence returns feasible=None. solver_status preserves the loop stop.
-/// With vectorized=True the objective and constraints receive one 2-D array of design rows per
-/// call; the objective returns one value per row and the constraints return a sequence with one
-/// ConstraintResiduals per row. Only a complete poll (`complete_poll=True`) is one call per channel;
-/// the default first-improvement poll passes one row per call.
+/// A comparison prefers a feasible candidate, then a smaller objective. Among infeasible candidates, it
+/// prefers a smaller violation after the tolerances. Convergence of the mesh does not prove stationarity
+/// or global optimality.
+///
+/// Parameters:
+/// - `objective(point)`: receives a copy of a finite point and returns a real value; +inf rejects the design.
+/// - `constraints(point)`: returns ConstraintResiduals; the tolerance vectors set the residual lengths.
+/// - `options`: `search` (the `pattern_search` options; `search["max_evaluations"]` counts objective and
+///   constraint rows together) and `skip_ruled_out_constraints` (default False).
+/// - `progress(iteration)`: receives a copy of each poll iteration; True requests a stop.
+/// - `vectorized`: when True, both callbacks receive a 2-D array of design rows; `objective` returns one value
+///   per row and `constraints` returns one ConstraintResiduals per row. Only a complete poll is one call per
+///   callback; the first-improvement poll passes one row per call.
+///
+/// The objective is evaluated before the residuals; when the residual call is then denied, the objective
+/// rows stay counted. Returns a dict with the kept objective values and signed residuals (from the kept
+/// evaluations, not a new final evaluation), the counts, the rejection count, the status, `solver_status`
+/// (the stop of the loop), and the optional history. Without residuals at the initial point, `feasible` is
+/// None.
 #[pyfunction(name = "pattern_search_with_constraints", signature = (objective, initial_point, bounds, constraints, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -248,7 +253,7 @@ fn py_pattern_search_with_constraints<'py>(
     result_to_python(py, &result.map_err(native_error)?)
 }
 
-/// Register complete native feasibility-first constrained coordinate polling.
+/// Register the constrained pattern search binding.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(
         py_pattern_search_with_constraints,

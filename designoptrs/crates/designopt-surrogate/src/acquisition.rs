@@ -5,16 +5,23 @@ use crate::SamplingOptimizationTrial;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
-/// Inclusive response limits. NaN and infinite bounds disable their respective finite boundary.
+/// Inclusive response limits, one interval per output.
+///
+/// An infinite bound has no boundary: the acquisition scores use only the finite bounds.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ResponseLimits {
+    /// Lower limit per output, in response units. Negative infinity means no lower limit.
     pub lower: Array1<f64>,
+    /// Upper limit per output, in response units. Positive infinity means no upper limit.
     pub upper: Array1<f64>,
 }
 
 impl ResponseLimits {
-    /// Construct equal nonempty limit vectors. NaN lower/upper entries become negative/positive infinity.
-    /// Reject reversed intervals. Finite boundaries are used by acquisition scores.
+    /// Create limits from equal-length vectors. A NaN lower or upper entry becomes negative or positive infinity.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if the vectors are empty, differ in length, or an entry has `lower > upper`.
     pub fn new(mut lower: Array1<f64>, mut upper: Array1<f64>) -> Result<Self> {
         if lower.is_empty() || lower.len() != upper.len() {
             return Err(DesignOptError::InvalidInput(
@@ -37,7 +44,11 @@ impl ResponseLimits {
         Ok(Self { lower, upper })
     }
 
-    /// Broadcast one inclusive interval across a positive output count.
+    /// Create limits that repeat one interval for `outputs` outputs.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ResponseLimits::new`]. `outputs = 0` gives empty vectors, which `new` rejects.
     pub fn broadcast(lower: f64, upper: f64, outputs: usize) -> Result<Self> {
         Self::new(
             Array1::from_elem(outputs, lower),
@@ -45,7 +56,12 @@ impl ResponseLimits {
         )
     }
 
-    /// Validate the stored limit vectors against an output width, including any caller mutations.
+    /// Check the stored vectors against an output count. The fields are public, so a caller can change them.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `outputs = 0`, a vector length differs from `outputs`,
+    /// an entry is NaN, or an entry has `lower > upper`.
     pub fn validate(&self, outputs: usize) -> Result<()> {
         if outputs == 0
             || self.lower.len() != outputs
@@ -62,10 +78,19 @@ impl ResponseLimits {
     }
 }
 
-/// Score each design by its largest `exploration_factor * deviation - nearest_finite_boundary_distance`.
-/// An unbounded output contributes only its scaled deviation. This is a response-unit margin, not a probability.
-/// Positive infinity as exploration factor selects only the largest standard deviation.
-/// Predictive uncertainty is required even when the exploration factor is zero.
+/// Score each query by how near a response limit its prediction is, relative to its deviation (straddle acquisition).
+///
+/// For each output, the score is `exploration_factor * deviation - distance`, where `distance` is the distance
+/// from the predicted mean to the nearest finite limit. An output without finite limits contributes only
+/// `exploration_factor * deviation`. The query score is the largest output score. The score is a margin in
+/// response units, not a probability. A larger score marks a query near a limit or with a large deviation.
+/// `exploration_factor` is in `[0, inf]`; positive infinity scores each query by its largest deviation only.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if the prediction is invalid or has no standard deviation (also for a zero
+/// factor), if `limits` does not match the output count, or if `exploration_factor` is NaN or negative.
+/// [`DesignOptError::Numerical`] if a score is not finite.
 pub fn gaussian_straddle_acquisition(
     prediction: &Prediction,
     limits: &ResponseLimits,
@@ -110,12 +135,24 @@ pub fn gaussian_straddle_acquisition(
 /// Direction of a scalar response optimization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptimizationDirection {
+    /// A smaller response is better.
     Minimize,
+    /// A larger response is better.
     Maximize,
 }
 
-/// Expected positive improvement over a finite best observation for one selected output.
-/// `exploration` is a nonnegative required improvement. Uncertainty must be available.
+/// Score each query by its expected improvement over the best observed response `best` of one output.
+///
+/// The improvement is `I = s * (mean - best) - exploration`, with `s = -1` for minimization and `s = +1` for
+/// maximization. The score is `I * Phi(I / deviation) + deviation * phi(I / deviation)`, clipped at zero, where
+/// `Phi` and `phi` are the standard normal distribution and density. A zero deviation gives `max(I, 0)`.
+/// `exploration` is the required improvement, in response units.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if the prediction is invalid or has no standard deviation, if `output` is
+/// not a valid column, if `best` is not finite, or if `exploration` is negative or not finite.
+/// [`DesignOptError::Numerical`] if a score is not finite.
 pub fn expected_improvement(
     prediction: &Prediction,
     output: usize,
@@ -147,8 +184,14 @@ pub fn expected_improvement(
     finite_scores(scores)
 }
 
-/// Probability of a strict improvement over a finite best observation for one output.
-/// Deterministic zero-deviation responses return either zero or one.
+/// Score each query by its probability of an improvement larger than `exploration` over `best`.
+///
+/// The score is `Phi(I / deviation)` with the improvement `I` of [`expected_improvement`]. A zero deviation
+/// gives 1 for `I > 0` and 0 otherwise.
+///
+/// # Errors
+///
+/// The errors of [`expected_improvement`].
 pub fn probability_of_improvement(
     prediction: &Prediction,
     output: usize,
@@ -173,8 +216,16 @@ pub fn probability_of_improvement(
     }))
 }
 
-/// Return a maximized confidence-bound acquisition: signed mean plus a nonnegative deviation multiplier.
-/// For minimization this equals negative lower confidence bound; for maximization it is upper confidence bound.
+/// Score each query by `s * mean + factor * deviation`, with `s = -1` for minimization and `+1` for maximization.
+///
+/// A larger score is better. For minimization the score is the negative lower confidence bound; for
+/// maximization it is the upper confidence bound. `factor` is a finite deviation multiplier in `[0, inf)`.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if the prediction is invalid or has no standard deviation, if `output` is
+/// not a valid column, or if `factor` is negative or not finite. [`DesignOptError::Numerical`] if a score is
+/// not finite.
 pub fn confidence_bound(
     prediction: &Prediction,
     output: usize,
@@ -193,7 +244,12 @@ pub fn confidence_bound(
     }))
 }
 
-/// Return the largest marginal predictive standard deviation for each query.
+/// Score each query by its largest predicted standard deviation over the outputs.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if the prediction is invalid, has no standard deviation, or has no output.
+/// [`DesignOptError::Numerical`] if a score is not finite.
 pub fn maximum_uncertainty(prediction: &Prediction) -> Result<Array1<f64>> {
     let sigma = acquisition_uncertainty(prediction)?;
     if sigma.ncols() == 0 {
@@ -206,25 +262,32 @@ pub fn maximum_uncertainty(prediction: &Prediction) -> Result<Array1<f64>> {
     }))
 }
 
-/// Bounded coordinate search controls in normalized box coordinates.
+/// Options of the coordinate pattern search of [`optimize_acquisition`].
+///
+/// Steps are fractions of each box side length (normalized box coordinates).
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AcquisitionOptimizerOptions {
+    /// Largest number of poll iterations per start. Default: `100`.
     pub maximum_iterations: usize,
+    /// First step, as a fraction of the box side length, in `(0, 1]`. Default: `0.25`.
     pub initial_step: f64,
+    /// The search of a start stops when the step is at or below this finite positive value. Default: `1e-6`.
     pub step_tolerance: f64,
+    /// Keep the score history of each start in [`AcquisitionOptimizationResult::objective_history`].
+    /// Default: `false`.
     pub retain_history: bool,
-    /// Refine only the `k` starts with the largest start scores. Default: None, refine every start.
+    /// Refine only the `k` starts with the largest start scores. Default: `None`, which refines every start.
     ///
-    /// The multistart searches (`optimize_acquisition` and `native_bayesian_batch_optimizer`) score all starts
-    /// in one acquisition call, rank them (largest score first; on a tie the first start wins), and run the
-    /// pattern search only from the `k` best. Every other start keeps its coordinates and its start score, with
-    /// the termination `NotRefined`, so the result rows stay aligned with the start rows. `k` must be positive;
-    /// `k` at or above the start count refines every start. The one-start native optimizer
-    /// (`native_internal_acquisition_optimizer`) always refines its start.
-    /// Optimal sampling ranks its trials by feasibility as well as gain, so it rejects this option.
+    /// The multistart searches ([`optimize_acquisition`] and [`native_bayesian_batch_optimizer`](crate::native_bayesian_batch_optimizer)) score all
+    /// starts in one acquisition call, rank them (largest score first; on a tie the first start wins), and search
+    /// only from the `k` best. Every other start keeps its coordinates and its start score, with the termination
+    /// [`AcquisitionTermination::NotRefined`], so the result rows stay aligned with the start rows. `k` must be
+    /// positive; `k` at or above the start count refines every start. The one-start
+    /// [`native_internal_acquisition_optimizer`](crate::native_internal_acquisition_optimizer) always refines its start. Optimal sampling rejects this option,
+    /// because it ranks its trials by feasibility as well as by gain.
     ///
     /// Tradeoff: a search from a start with a low score can still reach the largest acquisition maximum, so
-    /// the option can miss it. It costs about `k / starts` of the predictor rows of the default.
+    /// this option can miss it. It costs about `k / starts` of the predictor rows of the default.
     /// The search draws no random numbers, so the random stream does not change.
     pub refined_starts: Option<usize>,
 }
@@ -277,52 +340,60 @@ impl AcquisitionOptimizerOptions {
     }
 }
 
-/// Numerical termination of one acquisition search.
+/// Termination of the search from one start.
+///
+/// Serialization uses kebab case (`"step-tolerance"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AcquisitionTermination {
+    /// The step fell to the step tolerance: a local search completion, not a proof of a global maximum.
     StepTolerance,
+    /// The search used all iterations before the step fell to the tolerance. The row is still usable.
     IterationLimit,
+    /// The box has no free coordinate (every side length is zero), so no search ran.
     FixedDomain,
     /// The start was not among the `refined_starts` best start scores, so no search ran from it.
     NotRefined,
 }
 
-/// Bounded candidate coordinates and convergence evidence for every local search start.
-/// With `refined_starts`, an unrefined row holds its start and start score. `converged` then describes
-/// the refined starts only: it is true when no refined search stopped at the iteration limit.
+/// Result of [`optimize_acquisition`]: one row per start, in start order.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AcquisitionOptimizationResult {
+    /// Final design of each start, inside the box.
     pub designs: Array2<f64>,
+    /// Final acquisition score of each start. An unrefined start keeps its start score.
     pub acquisition: Array1<f64>,
+    /// True when no search stopped at [`AcquisitionTermination::IterationLimit`].
+    /// Unrefined starts do not count.
     pub converged: bool,
+    /// Termination of each start.
     pub terminations: Vec<AcquisitionTermination>,
+    /// Number of rows sent to the acquisition, including the first call that scores every start.
     pub predictor_rows: usize,
+    /// Total poll iterations over all starts.
     pub optimizer_iterations: usize,
+    /// Score after each iteration, one vector per start, starting with the start score.
+    /// `None` unless [`AcquisitionOptimizerOptions::retain_history`] is set.
     pub objective_history: Option<Vec<Vec<f64>>>,
-    /// The per-start evidence: one record per start (design row), in start order. Each record holds the final
-    /// row of its start (`design`), the negative final score (`objective`), `converged` (`Some(termination !=
-    /// iteration limit)` for a refined start, None for an unrefined one), the termination token (`termination`),
-    /// the acquisition rows of this start (`reported_query_rows`), its search iterations (`iterations`), no
-    /// status code, and no history (the per-start score histories stay in `objective_history`). The combined
-    /// fields keep their meaning: the record rows sum to `predictor_rows` and the record iterations sum to
-    /// `optimizer_iterations`. A merged record of the Bayesian uncertainty strategy holds the records of every
-    /// output in output-major order, the order of its `designs`. DesignOptPy `AcquisitionOptimizationResult.trials`
-    /// holds the same evidence; the configurable workflow route keeps it in `BayesianOptimizationBatch::trials`.
+    /// One record per start, in start order.
     ///
-    /// The termination tokens are the snake-case tokens of every producer of `SamplingOptimizationTrial`
-    /// (`"step_tolerance"`, `"iteration_limit"`, `"fixed_domain"`, `"not_refined"`), so one record type keeps one
-    /// vocabulary. `terminations` serializes the same terminations in kebab case (`"step-tolerance"`), so the
-    /// serialized record holds both spellings of one termination.
+    /// A record holds the final design, the negative final score as `objective`, `converged`
+    /// (`Some(termination != IterationLimit)` for a refined start, `None` for an unrefined one), the termination,
+    /// the acquisition rows and the iterations of this start. It has no status code and no history; the score
+    /// histories stay in `objective_history`. The record rows sum to `predictor_rows`, and the record iterations
+    /// sum to `optimizer_iterations`.
     ///
-    /// Row rule: the first scoring call scores every start once, so the record of a refined start reports
-    /// `1 + the poll rows of this start`, and the record of an unrefined start reports `Some(1)`. The workflow
-    /// route (`native_bayesian_batch_optimizer`) counts that start-scoring row only in its batch total and reports
-    /// `Some(0)` for an unrefined start, so the two routes give one unrefined start different row counts.
+    /// The record termination uses snake case (`"step_tolerance"`, `"iteration_limit"`, `"fixed_domain"`,
+    /// `"not_refined"`), the vocabulary of every producer of [`SamplingOptimizationTrial`]. `terminations`
+    /// serializes the same values in kebab case.
+    ///
+    /// The first call scores every start once, so a refined start reports `1 +` its poll rows and an unrefined
+    /// start reports `Some(1)`. [`native_bayesian_batch_optimizer`](crate::native_bayesian_batch_optimizer) counts the start-scoring rows only in its
+    /// batch total, so it reports `Some(0)` for an unrefined start.
     pub trials: Vec<SamplingOptimizationTrial>,
 }
 
-/// Return the snake-case termination token of the per-start records (`SamplingOptimizationTrial::termination`).
+/// Return the snake-case termination token of a per-start record.
 fn termination_token(termination: AcquisitionTermination) -> &'static str {
     match termination {
         AcquisitionTermination::StepTolerance => "step_tolerance",
@@ -332,21 +403,27 @@ fn termination_token(termination: AcquisitionTermination) -> &'static str {
     }
 }
 
-/// Maximize a finite batch acquisition by bounded coordinate pattern search from each supplied start.
-/// `acquisition` returns one finite score per query row. Starts must be nonempty, finite, and inside the box.
-/// A step tolerance establishes local search completion, not global optimality. Iteration limits retain usable candidates.
+/// Maximize a batch acquisition by a bounded coordinate pattern search from each start.
 ///
-/// Each iteration polls two rows per free coordinate, one step down and one step up, clamped to the box.
-/// A row that the clamp puts back onto the incumbent is not sent to `acquisition`: its score would equal the
-/// incumbent score, so it could never pass the strict improvement test. `predictor_rows` counts only sent rows.
-/// This rule needs an acquisition whose row score is deterministic and independent of the other rows, of the
-/// batch size, and of the call order. Such an acquisition gives the same designs and scores as a full poll.
-/// With `options.refined_starts = Some(k)`, only the `k` starts with the largest start scores are searched.
-/// The best returned score then always comes from a refined start, because a search never lowers its score.
+/// An acquisition scores candidate designs; a larger score marks a more useful expensive evaluation.
+/// `acquisition` takes a query matrix and returns one finite score per row. Each iteration polls two rows per
+/// free coordinate, one step down and one step up, clamped to the box. The search moves to the best poll row
+/// if it is strictly better, and halves the step otherwise. A step at the tolerance is a local search
+/// completion, not a proof of a global maximum.
 ///
-/// The result keeps one `trials` record per start. The first call scores every start once, so each record
-/// reports one row for that call plus the poll rows of its own search, and the records sum to `predictor_rows`;
-/// their iterations sum to `optimizer_iterations`.
+/// A poll row that the clamp puts back onto the incumbent is not sent to `acquisition`: its score equals the
+/// incumbent score, so it cannot pass the strict improvement test. This rule needs an acquisition whose row
+/// score is deterministic and independent of the other rows, of the batch size, and of the call order.
+/// With [`AcquisitionOptimizerOptions::refined_starts`], the best returned score always comes from a refined
+/// start, because a search never lowers its score.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if `starts` is empty, has the wrong width, holds a nonfinite value or a row
+/// outside `bounds`; if `initial_step` is outside `(0, 1]` or `step_tolerance` is not finite and positive; if
+/// `refined_starts = Some(0)`; if a box side length is not finite; or if `acquisition` returns the wrong number
+/// of scores. [`DesignOptError::Numerical`] if a score is not finite. An error from `acquisition` is returned
+/// unchanged.
 pub fn optimize_acquisition<F>(
     mut acquisition: F,
     bounds: &DesignBox,
@@ -504,14 +581,21 @@ where
     })
 }
 
-/// Selected query rows, their acquisition scores, and optional candidate/search evidence.
+/// Selected query designs, their acquisition scores, and optional candidate and search evidence.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CandidateSelection {
+    /// Selected designs, one per row.
     pub designs: Array2<f64>,
+    /// Acquisition score of each selected design, if the selection scored them.
     pub acquisition: Option<Array1<f64>>,
+    /// Candidate pool that the selection ranked, if the selection kept it.
     pub candidates: Option<Array2<f64>>,
+    /// Acquisition score of each pool candidate, if the selection kept the pool.
     pub candidate_acquisition: Option<Array1<f64>>,
+    /// Search result, if the selection ran [`optimize_acquisition`].
     pub optimizer_result: Option<AcquisitionOptimizationResult>,
+    /// `Some(true)` when no candidate met the response-region filter and the selection used the unfiltered
+    /// candidates. `None` when the selection has no response-region filter.
     pub used_region_fallback: Option<bool>,
 }
 
@@ -538,8 +622,7 @@ pub(crate) fn without_incumbent(
     }
 }
 
-/// Validate public prediction fields in place and require available uncertainty for acquisition arithmetic.
-/// Input: a prediction whose public fields can have changed after construction. Output: its deviations.
+/// Validate a prediction, whose public fields can have changed after construction, and return its deviations.
 fn acquisition_uncertainty(prediction: &Prediction) -> Result<&Array2<f64>> {
     prediction.validate()?;
     prediction.standard_deviation.as_ref().ok_or_else(|| {
@@ -593,17 +676,19 @@ where
     Ok(scores)
 }
 
-/// Standard normal cumulative probability using a directly evaluated complementary error function.
+/// Return the standard normal cumulative probability `Phi(z)`.
+///
+/// It evaluates the complementary error function directly, so the lower tail keeps its relative accuracy.
 pub fn normal_cdf(z: f64) -> f64 {
     0.5 * libm::erfc(-z / std::f64::consts::SQRT_2)
 }
 
-/// Standard normal upper-tail probability, avoiding subtraction from one.
+/// Return the standard normal upper-tail probability `1 - Phi(z)`, without a subtraction from one.
 pub fn normal_survival(z: f64) -> f64 {
     0.5 * libm::erfc(z / std::f64::consts::SQRT_2)
 }
 
-/// Standard normal probability density for a real standardized response.
+/// Standard normal probability density.
 fn normal_density(z: f64) -> f64 {
     (-0.5 * z * z).exp() / (2.0 * std::f64::consts::PI).sqrt()
 }

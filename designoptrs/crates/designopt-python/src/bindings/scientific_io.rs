@@ -1,4 +1,5 @@
-//! Native bounded archives, numerical tables, workbooks, literals, and staged output.
+//! Bind the scientific input and output formats: run archives, CSV tables, workbooks, spreadsheet
+//! literals, and staged output files.
 
 use super::scalars::checked_extract;
 use super::{RealArray2, RealArrayDyn, callback_failure, native_error};
@@ -14,7 +15,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString};
 use std::{cell::RefCell, path::PathBuf};
 
-/// Parse checked limit fields; omitted controls retain native defaults.
+/// Define a parser of a limits mapping; omitted keys keep the native defaults.
 macro_rules! limits_parser {
     ($name:ident, $kind:ty, $( $field:ident ),+ $(,)?) => {
         fn $name(options: Option<&Bound<'_, PyDict>>) -> PyResult<$kind> {
@@ -55,7 +56,7 @@ limits_parser!(
     max_backup_bytes
 );
 
-/// Parse independent archive limits and nested ZIP bounds with strict integer controls.
+/// Read the `limits` mapping of `RunArchive`; `RunArchive` documents the keys.
 pub(super) fn archive_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<ArchiveLimits> {
     let mut result = ArchiveLimits::default();
     if let Some(options) = options {
@@ -76,11 +77,8 @@ pub(super) fn archive_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<Ar
     Ok(result)
 }
 
-/// Parse the ZIP compression of an archive writer.
-///
-/// Input: `"deflated"`, which compresses every entry and gives the smallest file, or `"stored"`,
-/// which writes the bytes without compression: encoding is faster and the file is larger.
-/// The decoded arrays are bit-identical for both. Other text is a `ValueError`.
+/// Parse the ZIP compression of an archive writer: "deflated" or "stored"; other text raises
+/// `ValueError`.
 pub(super) fn archive_compression(name: &str) -> PyResult<ArchiveCompression> {
     match designopt_core::choice!(name, ["deflated", "stored"]) {
         Some("deflated") => Ok(ArchiveCompression::Deflated),
@@ -91,7 +89,7 @@ pub(super) fn archive_compression(name: &str) -> PyResult<ArchiveCompression> {
     }
 }
 
-/// Parse independent workbook cell limits, optional marker decoding, and nested ZIP bounds.
+/// Read the `limits` mapping of `Workbook`; `Workbook` documents the keys.
 pub(super) fn workbook_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<WorkbookLimits> {
     let mut result = WorkbookLimits::default();
     if let Some(options) = options {
@@ -115,7 +113,7 @@ pub(super) fn workbook_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<W
     Ok(result)
 }
 
-/// Parse bounded delimited-text controls without numeric delimiter coercion.
+/// Read the `options` mapping of the CSV functions; `read_csv` documents the keys.
 fn csv_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<CsvOptions> {
     let mut result = CsvOptions::default();
     if let Some(options) = options {
@@ -142,7 +140,8 @@ fn csv_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<CsvOptions> {
     Ok(result)
 }
 
-/// Convert one explicit scalar metadata value without merging missing values and NaN.
+/// Convert one metadata value; None, bool, int, float, and str stay distinct, and None differs from
+/// NaN.
 fn metadata_value(value: &Bound<'_, PyAny>) -> PyResult<MetadataValue> {
     if value.is_none() {
         return Ok(MetadataValue::Missing);
@@ -165,7 +164,21 @@ fn metadata_value(value: &Bound<'_, PyAny>) -> PyResult<MetadataValue> {
     )?)))
 }
 
-/// Checked immutable run metadata and arbitrary-rank copied arrays, including nonfinite bit patterns.
+/// Immutable run data: named real arrays of any shape and typed scalar metadata, stored as a
+/// versioned ZIP archive.
+///
+/// The archive keeps every array bit, including NaN payloads and signed infinities. Reading never
+/// extracts a file to the filesystem.
+///
+/// Parameters:
+/// - `arrays` (dict of str to array of float): the named arrays; they are copied.
+/// - `metadata` (dict of str to None, bool, int, float, or str, or None): the scalar metadata.
+///
+/// Limits: the `limits` argument of the methods is None or a mapping with `max_manifest_bytes`,
+/// `max_arrays`, `max_metadata`, and `zip` (a mapping with `max_file_bytes`, `max_entry_bytes`,
+/// `max_total_bytes`, and `max_entries`). The native `ArchiveLimits` (designopt-io) documents their
+/// defaults. An unknown key raises `ValueError`. The limits make a damaged or hostile file fail with
+/// an error instead of exhausting memory.
 #[pyclass(name = "RunArchive", frozen, module = "designoptrs")]
 pub(super) struct PyRunArchive {
     pub(super) inner: RunArchive,
@@ -173,7 +186,7 @@ pub(super) struct PyRunArchive {
 
 #[pymethods]
 impl PyRunArchive {
-    /// Copy named real arrays and typed scalar metadata; serialization applies explicit native resource limits.
+    /// Copy the arrays and the metadata.
     #[new]
     #[pyo3(signature=(arrays, *, metadata=None))]
     fn new(arrays: &Bound<'_, PyDict>, metadata: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -193,7 +206,7 @@ impl PyRunArchive {
         }
         Ok(Self { inner })
     }
-    /// Return a new dictionary of copied arrays; no archive buffer is shared.
+    /// The arrays, as a new dictionary of new arrays.
     #[getter]
     fn arrays<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let output = PyDict::new(py);
@@ -205,7 +218,7 @@ impl PyRunArchive {
         }
         Ok(output)
     }
-    /// Return typed scalar values, preserving None, Boolean, integer, real, and text distinctions.
+    /// The metadata, as a new dictionary; None, bool, int, float, and str stay distinct.
     #[getter]
     fn metadata<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let output = PyDict::new(py);
@@ -221,8 +234,10 @@ impl PyRunArchive {
         }
         Ok(output)
     }
-    /// Encode a bounded versioned native ZIP archive without extracting files or changing array bits.
-    /// `compression` is `"deflated"` (default, smallest file) or `"stored"` (faster, larger file).
+    /// Return the archive as bytes.
+    ///
+    /// `compression` is "deflated" (default; every entry compressed, the smallest file) or "stored"
+    /// (no compression: faster, but a larger file). The decoded arrays are bit-identical for both.
     #[pyo3(signature=(*, limits=None, compression="deflated"))]
     fn encode<'py>(
         &self,
@@ -237,8 +252,8 @@ impl PyRunArchive {
                 .map_err(native_error)?,
         ))
     }
-    /// Write a bounded native archive to a caller-owned path whose parent directory exists.
-    /// `compression` has the meaning of `encode`.
+    /// Write the archive to `path`; the parent folder must exist. `limits` and `compression` are as
+    /// for `encode`.
     #[pyo3(signature=(path, *, limits=None, compression="deflated"))]
     fn write(
         &self,
@@ -250,7 +265,8 @@ impl PyRunArchive {
         write_archive_with_compression(path, &self.inner, &archive_limits(limits)?, compression)
             .map_err(native_error)
     }
-    /// Decode bounded native archive bytes; malformed structure and unsupported schemas are errors.
+    /// Return the archive decoded from bytes; a malformed structure or an unsupported schema raises
+    /// `ValueError`.
     #[staticmethod]
     #[pyo3(signature=(data, *, limits=None))]
     fn decode(data: &[u8], limits: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -258,7 +274,7 @@ impl PyRunArchive {
             inner: decode_archive(data, &archive_limits(limits)?).map_err(native_error)?,
         })
     }
-    /// Read a bounded native archive without extracting any entry to the filesystem.
+    /// Return the archive read from `path`.
     #[staticmethod]
     #[pyo3(signature=(path, *, limits=None))]
     fn read(path: PathBuf, limits: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -268,21 +284,25 @@ impl PyRunArchive {
     }
 }
 
-/// Typed immutable workbook cell; missing cells remain distinct from zero, empty text, and NaN.
+/// One typed workbook cell; an empty cell differs from zero, empty text, and NaN.
+///
+/// Parameters:
+/// - `kind` (str): "empty", "number", "bool", "text", "error", or "date-time".
+/// - `value`: None for "empty"; otherwise the float, bool, or str payload. Text is never evaluated
+///   as a formula.
 #[pyclass(name = "WorkbookCell", frozen, module = "designoptrs")]
 #[derive(Clone)]
 struct PyWorkbookCell {
     inner: CellValue,
 }
 
-/// Canonical names of `workbook cell kind`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Accepted names of the `kind` of a `WorkbookCell`.
 const WORKBOOK_CELL_KIND_NAMES: &[&str] =
     &["empty", "number", "bool", "text", "error", "date-time"];
 
 #[pymethods]
 impl PyWorkbookCell {
-    /// Construct empty, number, text, bool, error, or date_time data; text is never evaluated as a formula.
+    /// Check the kind and copy the value.
     #[new]
     #[pyo3(signature=(kind, value=None))]
     fn new(kind: &str, value: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
@@ -311,7 +331,7 @@ impl PyWorkbookCell {
         };
         Ok(Self { inner })
     }
-    /// Return the explicit cell type, without inferring meaning from its text.
+    /// The cell kind; it is never inferred from the text.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner {
@@ -323,7 +343,7 @@ impl PyWorkbookCell {
             CellValue::DateTime(_) => "date-time",
         }
     }
-    /// Return the immutable scalar cell payload, or None for a missing cell.
+    /// The cell value, or None for an empty cell.
     #[getter]
     fn value(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         use pyo3::IntoPyObjectExt;
@@ -338,7 +358,16 @@ impl PyWorkbookCell {
     }
 }
 
-/// Immutable ordered workbook tables with literal values and bounded native XLSX persistence.
+/// Immutable ordered workbook sheets of `WorkbookCell` rows, with bounded XLSX and ODS persistence.
+///
+/// Parameters:
+/// - `sheets` (dict of str to list of lists of `WorkbookCell`): the sheets in insertion order; the
+///   rows can have different lengths.
+///
+/// Limits: the `limits` argument of the methods is None or a mapping with `max_sheets`, `max_rows`,
+/// `max_columns`, `max_cells`, `max_text_bytes`, `decode_markers` (bool), and `zip` (as for
+/// `RunArchive`). The native `WorkbookLimits` (designopt-io) documents their defaults. An unknown
+/// key raises `ValueError`.
 #[pyclass(name = "Workbook", frozen, module = "designoptrs")]
 struct PyWorkbook {
     inner: WorkbookData,
@@ -346,7 +375,7 @@ struct PyWorkbook {
 
 #[pymethods]
 impl PyWorkbook {
-    /// Copy an insertion-ordered dictionary of sheet names to rows of checked WorkbookCell values.
+    /// Copy the sheets and check every cell.
     #[new]
     fn new(sheets: &Bound<'_, PyDict>) -> PyResult<Self> {
         let mut output = Vec::new();
@@ -364,7 +393,7 @@ impl PyWorkbook {
             inner: WorkbookData { sheets: output },
         })
     }
-    /// Return detached sheet rows of immutable checked cells, preserving sheet order and ragged row positions.
+    /// The sheets, as a new dictionary of new rows; the sheet order and the row lengths stay.
     #[getter]
     fn sheets<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let output = PyDict::new(py);
@@ -383,8 +412,11 @@ impl PyWorkbook {
         }
         Ok(output)
     }
-    /// Read bounded XLSX or ODS values using saved formula results; no formula evaluation or external process occurs.
-    /// A path whose suffix is `.ods` in any letter case is an OpenDocument spreadsheet; every other path is XLSX.
+    /// Read an XLSX or ODS file; a formula cell gives its saved result.
+    ///
+    /// No formula is evaluated, and no external program runs.
+    /// A path whose suffix is `.ods`, in any letter case, is read as an OpenDocument spreadsheet;
+    /// every other path is read as XLSX.
     #[staticmethod]
     #[pyo3(signature=(path, *, limits=None))]
     fn read(path: PathBuf, limits: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -392,12 +424,28 @@ impl PyWorkbook {
             inner: read_workbook(path, &workbook_limits(limits)?).map_err(native_error)?,
         })
     }
-    /// Write literal XLSX values with reserved markers retaining nonfinite numbers, errors, and dates.
+    /// Write the sheets as XLSX literal values; reserved markers keep nonfinite numbers, errors,
+    /// and dates.
     #[pyo3(signature=(path, *, limits=None))]
     fn write(&self, path: PathBuf, limits: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
         write_xlsx(path, &self.inner, &workbook_limits(limits)?).map_err(native_error)
     }
-    /// Extract paired design/response arrays using zero-based selected response columns and explicit header policy.
+    /// Return the paired design and response arrays of a one- or two-sheet workbook.
+    ///
+    /// A two-sheet workbook holds the designs in its first sheet and the responses in its second
+    /// sheet. A number stays; True and False become 1 and 0; text is parsed as a float. Empty,
+    /// error, and date cells and other text become NaN.
+    ///
+    /// Parameters:
+    /// - `quantity_columns` (sequence of int): the zero-based response columns of a one-sheet
+    ///   workbook; the other columns are design variables. A two-sheet workbook checks it only for
+    ///   duplicates.
+    /// - `has_header` (bool): the first row of each sheet holds the names. Default True.
+    /// - `limits`: see `Workbook`.
+    ///
+    /// Returns: a dictionary with `design_samples`, `measure_samples` (2D arrays),
+    /// `design_variable_names`, `measure_names`, `invalid_design_rows`, `invalid_measure_rows`,
+    /// `complete_rows`, `invalid_design_rows_by_column`, and `invalid_measure_rows_by_column`.
     #[pyo3(signature=(quantity_columns, *, has_header=true, limits=None))]
     fn model_data<'py>(
         &self,
@@ -419,7 +467,7 @@ impl PyWorkbook {
     }
 }
 
-/// Copy native workbook model data without replacing unavailable numeric cells by zero.
+/// Copy the workbook model data; an unavailable cell stays NaN and never becomes zero.
 fn model_data_to_python<'py>(
     py: Python<'py>,
     value: designopt_io::model_data::WorkbookModelData,
@@ -449,7 +497,8 @@ fn model_data_to_python<'py>(
     Ok(output)
 }
 
-/// Read bounded native XLSX or ODS workbook training data; missing or unparseable numeric cells remain NaN.
+/// Read the model data of an XLSX or ODS file; the parameters and the result are as for
+/// `Workbook.model_data`.
 #[pyfunction(name="read_workbook_model_data", signature=(path, quantity_columns, *, has_header=true, limits=None))]
 fn py_model_data<'py>(
     py: Python<'py>,
@@ -470,14 +519,24 @@ fn py_model_data<'py>(
     )
 }
 
-/// Read bounded literal CSV rows; header rows are ordinary records and quoted newlines remain text.
+/// Read the literal text rows of a CSV file.
+///
+/// A header row is an ordinary record, and a quoted newline stays text.
+///
+/// Parameters:
+/// - `path` (str or path): the file.
+/// - `options` (dict or None): `delimiter` (one ASCII character), `max_bytes`, `max_rows`,
+///   `max_columns`, `max_field_bytes`, and `rectangular` (bool; require equal row lengths). The
+///   native `CsvOptions` (designopt-io) documents the defaults. An unknown key raises `ValueError`.
+///
+/// Returns: a list of rows, each a list of str.
 #[pyfunction(name="read_csv", signature=(path, *, options=None))]
 fn py_read_csv(path: PathBuf, options: Option<&Bound<'_, PyDict>>) -> PyResult<Vec<Vec<String>>> {
     let file = std::fs::File::open(path)
         .map_err(|error| pyo3::exceptions::PyOSError::new_err(error.to_string()))?;
     designopt_io::csv::read_csv(file, &csv_options(options)?).map_err(native_error)
 }
-/// Write bounded literal CSV rows with native quoting and explicit rectangular-table policy.
+/// Write literal text rows to a CSV file with native quoting; `options` are as for `read_csv`.
 #[pyfunction(name="write_csv", signature=(path, rows, *, options=None))]
 fn py_write_csv(
     path: PathBuf,
@@ -490,7 +549,10 @@ fn py_write_csv(
     std::fs::write(path, bytes)
         .map_err(|error| pyo3::exceptions::PyOSError::new_err(error.to_string()))
 }
-/// Parse bounded CSV text into optional real cells; missing cells differ from explicit NaN or infinity.
+/// Read a CSV file of numbers; an empty cell is None, which differs from an explicit NaN or
+/// infinity.
+///
+/// `options` are as for `read_csv`. Returns a list of rows of float or None.
 #[pyfunction(name="read_numeric_csv", signature=(path, *, options=None))]
 fn py_read_numeric(
     path: PathBuf,
@@ -500,7 +562,9 @@ fn py_read_numeric(
         .map_err(|error| pyo3::exceptions::PyOSError::new_err(error.to_string()))?;
     designopt_io::csv::read_numeric_csv(file, &csv_options(options)?).map_err(native_error)
 }
-/// Write checked optional scalar cells through native formatting, preserving missing, NaN, and signed infinity.
+/// Write rows of float or None to a CSV file; None, NaN, and signed infinities stay distinct.
+///
+/// `options` are as for `read_csv`.
 #[pyfunction(name="write_numeric_csv", signature=(path, rows, *, options=None))]
 fn py_write_numeric(
     path: PathBuf,
@@ -515,14 +579,19 @@ fn py_write_numeric(
         .map_err(|error| pyo3::exceptions::PyOSError::new_err(error.to_string()))
 }
 
-/// A native parsed spreadsheet literal with explicit scalar, matrix, or nested-cell kind.
+/// A parsed spreadsheet literal: a number, bool, text, matrix, or nested cells.
+///
+/// Parameters:
+/// - `kind` (str): "number", "bool", "text", "matrix", or "cells".
+/// - `value`: the float, bool, or str payload; a 2D array of float for "matrix" (copied); a list of
+///   rows of `SpreadsheetValue` for "cells".
 #[pyclass(name = "SpreadsheetValue", frozen, module = "designoptrs")]
 struct PySpreadsheetValue {
     inner: SpreadsheetValue,
 }
 #[pymethods]
 impl PySpreadsheetValue {
-    /// Construct an explicit native literal kind; matrices copy real arrays and cells require nested checked literals.
+    /// Check the kind and copy the value.
     #[new]
     fn new(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Self> {
         let inner =
@@ -547,7 +616,7 @@ impl PySpreadsheetValue {
             };
         Ok(Self { inner })
     }
-    /// Return the explicit parsed literal kind; no text or matrix is evaluated as code.
+    /// The literal kind; no text or matrix is evaluated as code.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner {
@@ -558,7 +627,7 @@ impl PySpreadsheetValue {
             SpreadsheetValue::Cells(_) => "cells",
         }
     }
-    /// Return a copied scalar/matrix payload or detached nested checked literal rows.
+    /// The value: a copied scalar or matrix, or new rows of nested literals.
     #[getter]
     fn value(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         use pyo3::IntoPyObjectExt;
@@ -583,7 +652,10 @@ impl PySpreadsheetValue {
         }
     }
 }
-/// Parse bounded scalar, matrix, and nested-cell literal text using a data grammar without expression evaluation.
+/// Parse literal text into a `SpreadsheetValue` with a data grammar; no expression is evaluated.
+///
+/// `limits` (dict or None): `max_text_bytes`, `max_depth`, and `max_elements`. The native
+/// `LiteralLimits` (designopt-io) documents the defaults.
 #[pyfunction(name="parse_spreadsheet_value",signature=(text,*,limits=None))]
 fn py_parse_literal(
     text: &str,
@@ -594,7 +666,7 @@ fn py_parse_literal(
             .map_err(native_error)?,
     })
 }
-/// Format a checked native literal under independent depth, element, and UTF-8 byte limits.
+/// Format a `SpreadsheetValue` as literal text; `limits` are as for `parse_spreadsheet_value`.
 #[pyfunction(name="format_spreadsheet_value",signature=(value,*,limits=None))]
 fn py_format_literal(
     value: &PySpreadsheetValue,
@@ -604,7 +676,19 @@ fn py_format_literal(
         .map_err(native_error)
 }
 
-/// Write a group through native staged paths; callback failures retain their original Python exception and restore outputs.
+/// Write a group of output files through staged paths, so the destinations change together or not
+/// at all.
+///
+/// Parameters:
+/// - `destinations` (list of str or path): the final paths.
+/// - `write` (callable): `write(staged_paths)` receives one str per destination and writes the
+///   files there. Its return value is returned.
+/// - `limits` (dict or None): `max_files`, `max_output_bytes`, and `max_backup_bytes`. The native
+///   `OutputLimits` (designopt-io) documents the defaults.
+///
+/// When `write` raises or a limit fails, the destinations stay unchanged, and the exception of
+/// `write` is raised unchanged. A failed replacement is rolled back; a backup that cannot be
+/// restored stays on disk, and the `OSError` message names its path.
 #[pyfunction(name="staged_output_files",signature=(destinations,write,*,limits=None))]
 fn py_staged(
     py: Python<'_>,
@@ -632,7 +716,7 @@ fn py_staged(
     result.map_err(native_error)
 }
 
-/// Register complete bounded native scientific input/output workflows with no external application dependency.
+/// Register the scientific input and output functions and classes.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyRunArchive>()?;
     module.add_class::<PyWorkbookCell>()?;

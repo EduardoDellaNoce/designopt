@@ -1,4 +1,4 @@
-//! Compose native response models with fixed variables and requirement conversion.
+//! Bottom-up mappings: response models, fixed variables, and conversion to deficits.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::conversion::PreparedDeficitConversion;
 use crate::{DeficitConversionPolicy, DesignEvaluation, DesignEvaluator, DesignOptError, Result};
 
-/// Physical response measures with one sample per row and two requirement groups.
+/// Response measures of a model, one design per row, in the performance and physical feasibility groups.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MappingResponse {
     performance_measure: Array2<f64>,
@@ -19,8 +19,14 @@ pub struct MappingResponse {
 }
 
 impl MappingResponse {
-    /// Construct response groups with equal row counts and no NaN values.
-    /// Empty groups and signed infinity signals are valid. Return an error for invalid shapes or values.
+    /// Combine two measure groups with equal row counts.
+    ///
+    /// Zero-column groups are valid. Positive infinity rejects a design: [`MappedDesignEvaluator`] turns it into
+    /// a positive-infinity deficit.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for different row counts or a NaN value.
     pub fn new(
         performance_measure: Array2<f64>,
         physical_feasibility_measure: Array2<f64>,
@@ -51,15 +57,17 @@ impl MappingResponse {
         &self.physical_feasibility_measure
     }
 
-    /// Return the shared response row count.
+    /// Return the row count of both groups.
     pub fn n_samples(&self) -> usize {
         self.performance_measure.nrows()
     }
 }
 
-/// A mutable native model that maps finite design rows to physical response measures.
+/// A model that maps finite design rows to response measures (a bottom-up mapping).
+///
+/// Every closure `FnMut(ArrayView2<f64>) -> Result<MappingResponse>` implements it.
 pub trait BottomUpMapping {
-    /// Evaluate one response row per input design row, or return a typed model failure.
+    /// Return one response row per design row, or the failure of the model.
     fn map(&mut self, samples: ArrayView2<'_, f64>) -> Result<MappingResponse>;
 }
 
@@ -72,30 +80,38 @@ where
     }
 }
 
-/// Insert prescribed coordinates before evaluating a base model.
-/// Each `Some(value)` is fixed. Each `None` consumes the next input coordinate.
+/// A mapping that inserts fixed coordinate values before it calls a base mapping.
+///
+/// The full design has one entry per coordinate: `Some(value)` fixes the coordinate, and `None` takes the
+/// next input column. The adapter takes only the free columns as input.
 pub struct FixedVariableMapping<M> {
     mapping: M,
     coordinates: Vec<Option<f64>>,
     free_dimension: usize,
 }
 
-/// Full-design vectors and component indices after removing prescribed fixed coordinates.
+/// Design data without the fixed coordinates: the output of [`FixedVariableMapping::transform_design_data`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FixedVariableDesignData {
-    /// Reduced lower bounds, or unavailable when the supplied input was absent or empty.
+    /// Free lower bounds, or `None` when the input was absent or empty.
     pub lower_bound: Option<Array1<f64>>,
-    /// Reduced upper bounds, or unavailable when the supplied input was absent or empty.
+    /// Free upper bounds, or `None` when the input was absent or empty.
     pub upper_bound: Option<Array1<f64>>,
-    /// Reduced starting design, or unavailable when the supplied input was absent or empty.
+    /// Free part of the initial design, or `None` when the input was absent or empty.
     pub initial_design: Option<Array1<f64>>,
-    /// Reduced component groups. Fixed entries are removed; order, repetitions, and empty groups remain present.
+    /// Component groups as free-coordinate indices. Fixed entries are removed; order, repetitions, and empty
+    /// groups stay.
     pub component_indices: Vec<Vec<usize>>,
 }
 
 impl<M> FixedVariableMapping<M> {
-    /// Construct an adapter from a nonempty full-coordinate list and a base mapping.
-    /// Fixed values must be finite. All coordinates can be fixed, leaving zero free input columns.
+    /// Wrap `mapping` with one `Option` per full coordinate.
+    ///
+    /// All coordinates can be fixed; the adapter then takes zero input columns.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for an empty list or a nonfinite fixed value.
     pub fn new(mapping: M, coordinates: Vec<Option<f64>>) -> Result<Self> {
         if coordinates.is_empty() || coordinates.iter().flatten().any(|value| !value.is_finite()) {
             return Err(DesignOptError::InvalidInput(
@@ -110,13 +126,17 @@ impl<M> FixedVariableMapping<M> {
         })
     }
 
-    /// Return the number of independent input coordinates after removing fixed variables.
+    /// Return the number of free coordinates: the input width.
     pub fn free_dimension(&self) -> usize {
         self.free_dimension
     }
 
-    /// Construct a full-coordinate adapter from a nonempty Boolean fixed-coordinate mask and aligned finite fixed values.
-    /// True entries consume the next fixed value. False entries remain free, in increasing full-coordinate order.
+    /// Wrap `mapping` with a fixed-coordinate mask and the values of its true entries, in order.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for an empty mask, a value count other than the true count, or a nonfinite
+    /// value.
     pub fn from_mask(
         mapping: M,
         is_fixed: ArrayView1<'_, bool>,
@@ -137,7 +157,7 @@ impl<M> FixedVariableMapping<M> {
         Self::new(mapping, coordinates)
     }
 
-    /// Return original free-coordinate indices in increasing order, starting at zero.
+    /// Return the zero-based full indices of the free coordinates, in increasing order.
     pub fn free_indices(&self) -> Vec<usize> {
         self.coordinates
             .iter()
@@ -146,9 +166,14 @@ impl<M> FixedVariableMapping<M> {
             .collect()
     }
 
-    /// Remove fixed columns from two finite full-design vectors and return ordered free-coordinate vectors.
-    /// Inputs must match the full dimension. The caller owns bound ordering and fixed-coordinate feasibility checks.
-    /// An all-fixed adapter returns two empty vectors, since no free coordinates remain.
+    /// Keep the free entries of full lower and upper bounds.
+    ///
+    /// The function does not check the bound order or whether the fixed values lie inside the bounds. With all
+    /// coordinates fixed, it returns two empty vectors.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a nonfinite value or a length other than the full dimension.
     pub fn reduce_bounds(
         &self,
         lower: ArrayView1<'_, f64>,
@@ -160,10 +185,14 @@ impl<M> FixedVariableMapping<M> {
         ))
     }
 
-    /// Remove fixed coordinates from optional full-design vectors and zero-based component groups.
-    /// Finite nonempty vectors must have the full dimension. Absent or empty inputs remain unavailable.
-    /// A supplied vector on an all-fixed adapter becomes an available empty vector.
-    /// Group indices must lie in the full dimension. Remove fixed indices, then retain free-index order and repetitions.
+    /// Remove the fixed coordinates from optional full design vectors and zero-based component groups.
+    ///
+    /// An absent or empty vector gives `None`. With all coordinates fixed, a supplied vector gives an empty vector.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a supplied vector that is not finite or not of the full dimension, or a
+    /// group index outside the full dimension.
     pub fn transform_design_data(
         &self,
         lower_bound: Option<ArrayView1<'_, f64>>,
@@ -200,7 +229,7 @@ impl<M> FixedVariableMapping<M> {
         })
     }
 
-    /// Validate one finite full-design vector and retain its free-coordinate entries in increasing order.
+    /// Check one full design vector and keep its free entries.
     fn reduce_vector(&self, values: ArrayView1<'_, f64>, name: &str) -> Result<Array1<f64>> {
         if values.len() != self.coordinates.len() || values.iter().any(|value| !value.is_finite()) {
             return Err(DesignOptError::InvalidInput(format!(
@@ -212,8 +241,12 @@ impl<M> FixedVariableMapping<M> {
         ))
     }
 
-    /// Reconstruct full design rows from finite reduced-coordinate rows.
-    /// Return an error when the input width does not equal `free_dimension`.
+    /// Insert the fixed values into free-coordinate rows and return the full design rows.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a nonfinite value or a width other than
+    /// [`free_dimension`](Self::free_dimension).
     pub fn expand(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         if samples.ncols() != self.free_dimension || samples.iter().any(|value| !value.is_finite())
         {
@@ -234,7 +267,7 @@ impl<M> FixedVariableMapping<M> {
         Ok(full)
     }
 
-    /// Return the base mapping, consuming the adapter and its fixed-coordinate configuration.
+    /// Return the base mapping. The fixed values are dropped.
     pub fn into_inner(self) -> M {
         self.mapping
     }
@@ -253,22 +286,23 @@ impl<M: BottomUpMapping> BottomUpMapping for FixedVariableMapping<M> {
     }
 }
 
-/// Optional evidence retained by a mapped evaluator after successful evaluations.
+/// Diagnostics of a [`MappedDesignEvaluator`], over its successful calls since diagnostics were enabled.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MappingDiagnostics {
-    /// Number of successful calls, including calls with zero sample rows.
+    /// Number of successful calls, also calls with zero rows.
     pub evaluations: usize,
-    /// Total number of successfully converted sample rows.
+    /// Number of converted rows.
     pub samples: usize,
-    /// Accumulated successful model and conversion time in seconds.
+    /// Model and conversion time in seconds.
     pub elapsed_seconds: f64,
-    /// Physical responses from the most recent successful call.
+    /// Response measures of the most recent successful call.
     pub last_response: Option<MappingResponse>,
 }
 
-/// Evaluate a physical response model and convert each response group to signed deficits.
-/// Positive-infinity model responses explicitly reject designs, independently of active limits.
-/// Construction checks and owns both conversion policies before any model call.
+/// A [`DesignEvaluator`] that calls a [`BottomUpMapping`] and converts each response group to deficits.
+///
+/// A positive-infinity measure gives a positive-infinity deficit, also for an inactive or lower-only limit, so
+/// the model can reject a design.
 pub struct MappedDesignEvaluator<M> {
     mapping: M,
     performance_conversion: PreparedDeficitConversion,
@@ -277,11 +311,15 @@ pub struct MappedDesignEvaluator<M> {
 }
 
 impl<M> MappedDesignEvaluator<M> {
-    /// Construct an evaluator with separate performance and physical conversion policies.
-    /// Reject observed-scale normalization because stochastic batches must not redefine requirement scales.
-    /// Use explicit factors to retain scales estimated from a fixed training data set.
-    /// Check limits, factors, effective side-weight widths, and all supplied weight values before any model call.
-    /// Return an owned evaluator or an input error. Changed requirements need a new evaluator.
+    /// Combine a mapping with the conversion policies of the performance and physical feasibility groups.
+    ///
+    /// The function checks both policies before any model call. A policy cannot normalize with the observed
+    /// measures (`normalize_with_measure`), because each batch would then redefine the requirement scales. To keep
+    /// scales estimated from fixed training data, give explicit factors. Changed requirements need a new evaluator.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for `normalize_with_measure` or an invalid policy.
     pub fn new(
         mapping: M,
         performance_policy: DeficitConversionPolicy,
@@ -302,26 +340,26 @@ impl<M> MappedDesignEvaluator<M> {
         })
     }
 
-    /// Enable optional timing, counts, and latest physical-response retention, or clear this information.
-    /// Enabling diagnostics starts fresh counts. Retaining response matrices consumes additional memory.
+    /// Enable [`MappingDiagnostics`] with fresh counts, or disable and clear them.
+    ///
+    /// Tradeoff: diagnostics keep the latest response matrices, which costs memory.
     pub fn set_diagnostics(&mut self, enabled: bool) {
         self.diagnostics = enabled.then(MappingDiagnostics::default);
     }
 
-    /// Return retained diagnostics, or `None` when diagnostics are disabled.
+    /// Return the diagnostics, or `None` when they are disabled.
     pub fn diagnostics(&self) -> Option<&MappingDiagnostics> {
         self.diagnostics.as_ref()
     }
 
-    /// Return the base mapping, consuming the evaluator and its policies and diagnostics.
+    /// Return the base mapping. The policies and diagnostics are dropped.
     pub fn into_inner(self) -> M {
         self.mapping
     }
 }
 
 impl<M: BottomUpMapping> DesignEvaluator for MappedDesignEvaluator<M> {
-    /// Evaluate finite sample-major designs and convert aligned response rows with prepared settings.
-    /// Return signed deficits for both response groups, preserving positive-infinity model rejection.
+    /// Map finite design rows and convert both response groups to deficits.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         if samples.iter().any(|value| !value.is_finite()) {
             return Err(DesignOptError::InvalidInput(

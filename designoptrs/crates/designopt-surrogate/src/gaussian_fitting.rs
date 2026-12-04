@@ -428,8 +428,8 @@ impl Objective<'_> {
 
     /// Return the analytic gradient of one point for a built-in covariance, or None for a custom covariance.
     /// Evaluate the point first when the cache holds another point. Form the gradient at its first request only.
-    /// A numerically rejected built-in point has a zero gradient, as before. A gradient with nonfinite entries
-    /// is returned as computed; the native solver rejects that trial.
+    /// A numerically rejected built-in point has a zero gradient. A gradient with nonfinite entries is returned
+    /// as computed; the built-in solver rejects that trial.
     fn cached_gradient(&mut self, parameters: ArrayView1<'_, f64>) -> Result<Option<Array1<f64>>> {
         self.cached_value(parameters)?;
         let cached = self.cache.as_mut().ok_or_else(|| {
@@ -447,8 +447,8 @@ impl Objective<'_> {
         Ok(cached.gradient.clone().flatten())
     }
 
-    /// Return the cached settings and profiled fit of `parameters` for the driver validation of a native start.
-    /// The native solver returns its last evaluated point, so the driver need not factor that point again.
+    /// Return the cached settings and profiled fit of `parameters` for the driver validation of a built-in start.
+    /// The built-in solver returns its last evaluated point, so the driver need not factor that point again.
     /// Apply the driver check of a built-in gradient: a nonfinite gradient is a numerical error.
     /// Return `None` when the cache holds another point or a numerical rejection; the driver then recomputes.
     fn take_validated_fit(
@@ -835,7 +835,7 @@ enum StartStop {
 /// Inputs: the shared search inputs, the callbacks of the fit, the start index, the start point (finite
 /// logarithms in coordinate order), and the work record that counts likelihood evaluations and history.
 /// Output: the request counts and how the start ended. A converged or line-search-stopped report is
-/// recomputed (or reused from the native solver's cache) and must have a finite likelihood and, for a built-in
+/// recomputed (or reused from the built-in solver's cache) and must have a finite likelihood and, for a built-in
 /// covariance, a finite gradient. A line-search stop must also improve strictly on the start value.
 /// An accepted candidate adds its likelihood to the history.
 fn run_start(
@@ -962,7 +962,7 @@ fn validate_start(
                 )
             })
             .and_then(|settings| {
-                // The native solver returns a point that it has just evaluated. Its cached fit is the
+                // The built-in solver returns a point that it has just evaluated. Its cached fit is the
                 // same deterministic computation, so the driver reuses it. A custom optimizer's claim
                 // is always recomputed, so its check stays independent of the provider's calls.
                 if callbacks.optimizer.is_none()
@@ -1104,7 +1104,6 @@ fn derivative(
 /// Armijo backtracking requires sufficient decrease. A failed search counts only after strict start improvement.
 /// The derivative is requested only for a trial that passes the Armijo test. With an analytic gradient, a
 /// nonfinite derivative rejects that trial and the backtracking continues, as for a numerical failure.
-/// This native solver is not SciPy L-BFGS-B; its truthful status and the target acceptance rule are retained.
 fn native_bfgs(
     problem: &mut GaussianCovarianceProblem<'_>,
 ) -> Result<crate::GaussianCovarianceSolution> {

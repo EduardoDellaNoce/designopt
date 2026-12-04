@@ -1,4 +1,4 @@
-//! Bind inspectable native spatial scenes and structural diagrams without opening a GUI.
+//! Three-dimensional scenes, convex hull figures, azimuth rotations, and truss figures.
 
 use super::plotting::{
     PyIsosurfaceData, PySvgPlot, check_keys, field_limits, plot_options, required,
@@ -10,7 +10,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-/// Parse camera controls with strict angles and an explicit independent-axis normalization flag.
+/// Parse the camera mapping: the view angles and the flag that normalizes each axis on its own.
 pub(super) fn camera_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Camera3d> {
     let mut result = Camera3d::default();
     if let Some(options) = options {
@@ -31,29 +31,30 @@ pub(super) fn camera_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Ca
     Ok(result)
 }
 
-/// Parse one native line pattern name: "solid", "dashed", or "dotted" (`LinePattern::from_name`).
+/// Parse one line pattern name: "solid", "dashed", or "dotted".
 pub(super) fn line_pattern(value: &Bound<'_, PyAny>) -> PyResult<LinePattern> {
     let name: String = checked_extract(value)?;
     LinePattern::from_name(&name)
         .ok_or_else(|| PyValueError::new_err("line pattern must be solid, dashed, or dotted"))
 }
 
-/// Immutable owned geometry for native orthographic rendering; numerical fields remain inspectable.
+/// A three-dimensional scene of points, lines, triangles, and labels for orthographic rendering.
 #[pyclass(name = "Scene3d", frozen, module = "designoptrs")]
 pub(super) struct PyScene3d {
     pub(super) inner: Scene3d,
 }
 #[pymethods]
 impl PyScene3d {
-    /// Copy point, line, triangle, label, and legend dictionaries; rendering applies native work and appearance validation.
-    /// A legend entry has `label`, optional `color` (default blue), and optional `symbol`:
-    /// "surface" (default), "point", "line", "dashed-line", or "dotted-line".
-    /// A line has `points`, optional `color`, optional `width`, and optional `pattern`:
-    /// "solid" (default), "dashed", or "dotted".
-    /// Optional `axis_limits` holds one finite ordered `[low, high]` range per coordinate; the box
-    /// axes then span these ranges and every finite primitive. `None` fits the box to the
-    /// primitives. A nonempty `title` is drawn as the plot title, so `options["title"]` must then
-    /// be empty when the scene is rendered.
+    /// Create a scene from point, line, triangle, label, and legend dictionaries.
+    ///
+    /// `svg` checks the work limits and the appearance.
+    ///
+    /// A legend entry has `label`, optional `color` (default blue), and optional `symbol`: "surface"
+    /// (default), "point", "line", "dashed-line", or "dotted-line". A line has `points`, optional `color`,
+    /// optional `width`, and optional `pattern`: "solid" (default), "dashed", or "dotted". Optional
+    /// `axis_limits` holds one finite ordered `[low, high]` range per coordinate; the box axes then span
+    /// these ranges and every finite primitive. `None` fits the box to the primitives. A nonempty `title` is
+    /// drawn as the plot title, so `options["title"]` must then be empty when the scene is rendered.
     #[new]
     #[pyo3(signature=(*,points=None,lines=None,triangles=None,labels=None,legend=None,axis_limits=None,title=String::new()), text_signature="(*, points=None, lines=None, triangles=None, labels=None, legend=None, axis_limits=None, title='')")]
     #[allow(
@@ -168,8 +169,9 @@ impl PyScene3d {
         }
         Ok(Self { inner: result })
     }
-    /// Return detached plain numerical primitives; changing these records does not change the saved scene.
-    /// Colors are lists of three integers from 0 to 255 (PyO3 would turn a `[u8; 3]` into `bytes`, which JSON cannot hold).
+    /// Return a new dict of the primitives; changing it does not change the scene.
+    ///
+    /// Colors are lists of three integers from 0 to 255, so the dict can be written as JSON.
     #[getter]
     fn definition<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let output = PyDict::new(py);
@@ -231,7 +233,9 @@ impl PyScene3d {
         output.set_item("title", &self.inner.title)?;
         Ok(output)
     }
-    /// Render parallel viewing rays and native depth sorting; this display approximation has no geometric visibility certificate.
+    /// Draw the scene with parallel viewing rays and depth sorting.
+    ///
+    /// The visibility is a display approximation, not a geometric proof.
     #[pyo3(signature=(*,camera=None,options=None))]
     fn svg(
         &self,
@@ -249,7 +253,7 @@ impl PyScene3d {
     }
 }
 
-/// Convert retained native sampled level triangles into a copied scene with explicit bounded opacity.
+/// Return a `Scene3d` of the triangles of an `IsosurfaceData`, with the given `opacity` (default 0.6).
 #[pyfunction(name="isosurface_scene",signature=(data,*,opacity=0.6))]
 fn py_surface(
     data: &PyIsosurfaceData,
@@ -259,7 +263,10 @@ fn py_surface(
         inner: isosurface_scene(&data.inner, opacity).map_err(native_error)?,
     })
 }
-/// Generate native polygonal ellipsoid geometry from finite center and three semi-axis vectors under field work limits.
+/// Return a `Scene3d` of a polygonal ellipsoid from a finite center and three semi-axis vectors.
+///
+/// `latitude` (default 16) and `longitude` (default 32) set the polygon resolution; `limits` takes the
+/// `contours_2d` field limits.
 #[pyfunction(name="ellipsoid_scene",signature=(center,semi_axis_vectors,*,latitude=16,longitude=32,limits=None))]
 fn py_ellipsoid(
     center: &Bound<'_, PyAny>,
@@ -280,11 +287,11 @@ fn py_ellipsoid(
     })
 }
 
-/// Copy zero-based facet rows into a native index matrix with one column per coordinate.
+/// Copy zero-based facet rows into an index matrix with one column per coordinate.
 ///
 /// Input: a sequence of integer rows (a list or a NumPy integer array). Output: the rows as a
 /// matrix. Rows of different lengths raise `ValueError`; Boolean and fractional entries raise
-/// `TypeError`. The native figure checks the width, the indices, and the facet count.
+/// `TypeError`. The figure checks the width, the indices, and the facet count.
 fn facet_matrix(value: &Bound<'_, PyAny>) -> PyResult<ndarray::Array2<usize>> {
     let rows: Vec<Vec<usize>> = checked_extract(value)?;
     let width = rows.first().map_or(0, Vec::len);
@@ -297,8 +304,10 @@ fn facet_matrix(value: &Bound<'_, PyAny>) -> PyResult<ndarray::Array2<usize>> {
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
-/// Draw the supplied facets of a one- or two-coordinate convex hull, such as the facets of
-/// `compute_convex_hull`; the figure does not compute, check, or repair a hull.
+/// Draw the supplied facets of a one- or two-coordinate convex hull.
+///
+/// The facets come from the caller, for example from `compute_convex_hull`; the figure does not compute,
+/// check, or repair a hull.
 ///
 /// Inputs: `points` (finite, one point per row, one or two columns) and `facet_indices` (at least
 /// one facet row of zero-based point rows, one per coordinate). One coordinate draws a horizontal
@@ -319,8 +328,9 @@ fn py_convex_hull_svg(
     })
 }
 
-/// Convert the supplied triangular facets of a three-coordinate convex hull to a scene: one
-/// translucent triangle (opacity 0.15) per facet. Render it with `Scene3d.svg`.
+/// Convert the supplied triangular facets of a three-coordinate convex hull to a `Scene3d`.
+///
+/// The scene has one translucent triangle (opacity 0.15) per facet. Render it with `Scene3d.svg`.
 ///
 /// Inputs: `points` (finite, three columns) and `facet_indices` (at least one row of three
 /// zero-based point rows). Errors (`ValueError`): another coordinate count (use `convex_hull_svg`),
@@ -336,13 +346,10 @@ fn py_convex_hull_scene(
     })
 }
 
-/// Parse the azimuth turn mapping into `AzimuthRotationOptions`; omitted keys keep the native
-/// defaults (start at the supplied camera, 5 seconds at 30 frames per second).
+/// Parse the azimuth turn mapping, with the keys that `azimuth_rotation_frame_count` lists.
 ///
-/// Keys: `initial_azimuth` (degrees or None), `elevation` (degrees in [-90, 90] or None),
-/// `camera_position` (`[x, y, z]` viewing direction or None; it cannot be combined with the two
-/// angles), `duration` (seconds), and `frames_per_second`. Unknown keys raise
-/// `ValueError("unknown rotation option: {name}")`; the native `frame_count` checks the values.
+/// Omitted keys keep the defaults; the default turn starts at the supplied camera. Unknown keys raise
+/// `ValueError("unknown rotation option: {name}")`; `frame_count` checks the values.
 fn rotation_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<AzimuthRotationOptions> {
     let mut result = AzimuthRotationOptions::default();
     for (key, value) in options.into_iter().flatten() {
@@ -362,9 +369,13 @@ fn rotation_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<AzimuthRota
     Ok(result)
 }
 
-/// Return the number of frames of one azimuth turn: `round(duration * frames_per_second)` with
-/// ties to even, in `[1, 2**53)`. `rotation` takes the keys of `azimuth_rotation_frame`; invalid
-/// values raise `ValueError`.
+/// Return the number of frames of one azimuth turn.
+///
+/// The count is `round(duration * frames_per_second)` with ties to even, in `[1, 2**53)`. `rotation`
+/// takes `initial_azimuth` (degrees or None, the azimuth of the supplied camera),
+/// `elevation` (degrees in [-90, 90] or None), `camera_position` (`[x, y, z]` viewing direction or
+/// None; not with the two angles), `duration` (seconds, default 5), and `frames_per_second`
+/// (default 30). Invalid values raise `ValueError`.
 #[pyfunction(name="azimuth_rotation_frame_count",signature=(rotation=None))]
 fn py_azimuth_rotation_frame_count(rotation: Option<&Bound<'_, PyDict>>) -> PyResult<usize> {
     rotation_options(rotation)?
@@ -375,8 +386,8 @@ fn py_azimuth_rotation_frame_count(rotation: Option<&Bound<'_, PyDict>>) -> PyRe
 /// Render frame `frame` (zero-based) of one full azimuth turn of a scene.
 ///
 /// Inputs: the scene, the start `camera` (keys of `Scene3d.svg`; None is the default camera),
-/// the frame index below `azimuth_rotation_frame_count(rotation)`, the turn `rotation` (see
-/// `rotation_options`), and the figure `options`. The azimuth of frame `k` of `n` is
+/// the frame index below `azimuth_rotation_frame_count(rotation)`, the turn `rotation` (keys of
+/// `azimuth_rotation_frame_count`), and the figure `options`. The azimuth of frame `k` of `n` is
 /// `start + 360 * k / n`, wrapped into [0, 360); the last frame stops one step before the start
 /// view. Every frame of one turn has the same scale and the same SVG size. Output:
 /// `{"index": k, "camera": {...}, "plot": SvgPlot}`. Errors (`ValueError`): invalid rotation,
@@ -410,12 +421,9 @@ fn py_azimuth_rotation_frame<'py>(
     Ok(output)
 }
 
-/// Parse the GIF options of `azimuth_rotation_gif`: the shared keys `loop` (repeats after the
-/// first play; 0 repeats forever), `duration` (delay of every frame in milliseconds, or None for
-/// `round(1000 / frames_per_second)`), and `comment`, and the native keys `scale`,
-/// `quantization_speed`, and `workers` of `write_gif` (`workers`: the thread count, at least one;
-/// None or an omitted key uses every available thread). Unknown keys raise
-/// `ValueError("unknown GIF option: {name}")`, and `workers=0` raises
+/// Parse the GIF options of `azimuth_rotation_gif`, with the keys that it lists.
+///
+/// Unknown keys raise `ValueError("unknown GIF option: {name}")`, and `workers=0` raises
 /// `ValueError("workers must be at least one")`.
 fn rotation_gif_options(
     options: Option<&Bound<'_, PyDict>>,
@@ -443,15 +451,17 @@ fn rotation_gif_options(
 
 /// Write one full azimuth turn of a scene as a looping GIF file.
 ///
-/// Inputs: the scene, the start `camera`, and the target `path` (its folder must exist), and the
-/// `rotation` and `options` of `azimuth_rotation_frame`. `gif_options` takes `loop`, `duration`,
-/// `comment`, `scale`, `quantization_speed`, and `workers` (see `rotation_gif_options`). Output: the
-/// `write_gif` summary with `azimuth_rotation_frame_count(rotation)` frames. The `workers` threads
-/// (default every available thread) render frames in small batches, which are written in frame
-/// order, so the file does not depend on the thread count and memory does not grow with the frame
-/// count. Errors:
-/// `ValueError` for invalid values before any file work, and `OSError` when the file cannot be
-/// written; a failed export keeps an existing file at `path`.
+/// Inputs: the scene, the start `camera`, and the target `path` (its folder must exist), and the `rotation`
+/// and `options` of `azimuth_rotation_frame`. `gif_options` takes `loop` (repeats after the first play; 0
+/// repeats forever), `duration` (delay of every frame in milliseconds, or None for `round(1000 /
+/// frames_per_second)`), `comment`, and the `scale`, `quantization_speed`, and `workers` keys of `write_gif`
+/// (`workers` is the thread count, at least one; None or an omitted key uses every available thread).
+///
+/// Returns the `write_gif` summary with `azimuth_rotation_frame_count(rotation)` frames. The `workers`
+/// threads render frames in small batches, which are written in frame order, so the file does not depend on
+/// the thread count and memory does not grow with the frame count. Raises `ValueError` for invalid values
+/// before any file work (`workers=0` included), and `OSError` when the file cannot be written; a failed
+/// export keeps an existing file at `path`.
 #[pyfunction(name="azimuth_rotation_gif",signature=(scene,camera,path,*,rotation=None,options=None,gif_options=None))]
 fn py_azimuth_rotation_gif<'py>(
     py: Python<'py>,
@@ -474,16 +484,19 @@ fn py_azimuth_rotation_gif<'py>(
     super::plotting_animation::gif_summary(py, &summary)
 }
 
-/// Parse one truss layer style mapping: `color` ([r, g, b] or None), `linewidth` (float or None),
-/// and `linestyle` ("solid", "dashed", "dotted", or None). An omitted or None field keeps the
-/// field of the shared style or the layer default. Unknown keys raise
-/// `ValueError("unknown truss line option: {name}")`.
+/// Parse one truss layer style mapping.
+///
+/// The keys are `color` ([r, g, b] or None), `linewidth` (float or None), and `linestyle` ("solid",
+/// "dashed", "dotted", or None). An omitted or None field keeps the field of the shared style or the layer
+/// default. Unknown keys raise `ValueError("unknown truss line option: {name}")`.
 pub(super) fn truss_line_style(value: &Bound<'_, PyAny>) -> PyResult<TrussLineStyle> {
     truss_line_style_over(TrussLineStyle::default(), value)
 }
 
-/// Parse a truss layer style mapping over `base`: each given key replaces the field of `base`,
-/// and an omitted key keeps it. The keys and errors are those of `truss_line_style`.
+/// Parse a truss layer style mapping over `base`.
+///
+/// Each given key replaces the field of `base`, and an omitted key keeps it. The keys and errors are those
+/// of `truss_line_style`.
 fn truss_line_style_over(
     base: TrussLineStyle,
     value: &Bound<'_, PyAny>,
@@ -510,9 +523,10 @@ fn truss_line_style_over(
     Ok(result)
 }
 
-/// Parse the member-number text style mapping: `fontsize` (float or None), `color`
-/// ([r, g, b] or None), and `bbox` (bool, default True: the white chip behind the text).
-/// Unknown keys raise `ValueError("unknown truss label option: {name}")`.
+/// Parse the member-number text style mapping.
+///
+/// The keys are `fontsize` (float or None), `color` ([r, g, b] or None), and `bbox` (bool, default True:
+/// the white chip behind the text). Unknown keys raise `ValueError("unknown truss label option: {name}")`.
 pub(super) fn truss_text_style(value: &Bound<'_, PyAny>) -> PyResult<TrussTextStyle> {
     let mut result = TrussTextStyle::default();
     for (key, value) in value.cast::<PyDict>()? {
@@ -532,7 +546,7 @@ pub(super) fn truss_text_style(value: &Bound<'_, PyAny>) -> PyResult<TrussTextSt
 
 /// Parse the options of one truss of the structure figure over `base`, the defaults of its kind.
 ///
-/// Keys: the native `TrussDeformationOptions` fields `deformation_scale`, `minimum_linewidth`,
+/// Keys: the `TrussDeformationOptions` fields `deformation_scale`, `minimum_linewidth`,
 /// `maximum_linewidth`, `truss_options`, `undeformed_options`, `deformed_options`,
 /// `show_bar_numbers`, `bar_number_options`, and `node_markers`. A given key replaces the default
 /// field; `truss_options` is merged key by key over the default shared style, so the light grey
@@ -566,14 +580,10 @@ fn truss_deformation_options(
     Ok(result)
 }
 
-/// Parse the `style` mapping of `truss_structure_svg` into `TrussStructureOptions`; omitted keys
-/// keep the native defaults.
+/// Parse the `style` mapping of `truss_structure_svg` into `TrussStructureOptions`.
 ///
-/// Keys: `initial_options`, `optimized_options`, and `sample_options` (see
-/// `truss_deformation_options`), `sample_colors` (empty or one `[r, g, b]` per sample),
-/// `show_wall`, `wall_position`, `wall_margin_fraction`, `show_loads`, `load_length`,
-/// `show_supports`, `show_axes`, `show_legend`, and `camera` (a camera mapping, or None). Unknown
-/// keys raise `ValueError("unknown truss structure option: {name}")`.
+/// The keys are those that `truss_structure_svg` lists; omitted keys keep the defaults. Unknown keys raise
+/// `ValueError("unknown truss structure option: {name}")`.
 fn truss_structure_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussStructureOptions> {
     let mut result = TrussStructureOptions::default();
     for (key, value) in options.into_iter().flatten() {
@@ -614,8 +624,10 @@ fn truss_structure_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Trus
     Ok(result)
 }
 
-/// Draw the structure figure of a movable-node truss: the initial, optimized, and sampled
-/// trusses with the support wall, the load arrows, the supports, and a legend.
+/// Draw the structure figure of a movable-node truss.
+///
+/// The figure shows the initial, optimized, and sampled trusses with the support wall, the load arrows, the
+/// supports, and a legend.
 ///
 /// Inputs: the base `node_positions` (two or three columns; NaN marks a movable coordinate that a
 /// design fills, in row-major order) and `connectivity` (zero-based member endpoints), and the
@@ -624,10 +636,15 @@ fn truss_structure_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Trus
 /// `optimized_design` (one value per movable coordinate), `sample_designs` (one design per row),
 /// and the displacements of each drawn truss (`initial_displacements` and
 /// `optimized_displacements` of the node shape; `sample_displacements` of shape
-/// `(n_samples, n_nodes, n_dimensions)`). `style` holds the `TrussStructureOptions` keys (see
-/// `truss_structure_options`). Output: `plotted` counts the member segments of the displayed
-/// layers; `skipped` is 0. The figure runs no structural analysis. Errors (`ValueError`): the
-/// input errors of the native figure, such as nothing to draw or a design of the wrong length.
+/// `(n_samples, n_nodes, n_dimensions)`). `style` holds `initial_options`, `optimized_options`, and
+/// `sample_options` (the line styles and deformation choices of each truss: `deformation_scale`,
+/// `minimum_linewidth`, `maximum_linewidth`, `truss_options`, `undeformed_options`, `deformed_options`,
+/// `show_bar_numbers`, `bar_number_options`, and `node_markers`), `sample_colors` (empty
+/// or one `[r, g, b]` per sample), `show_wall`, `wall_position`, `wall_margin_fraction`,
+/// `show_loads`, `load_length`, `show_supports`, `show_axes`, `show_legend`, and `camera`. Output:
+/// `plotted` counts the member segments of the displayed layers; `skipped` is 0. The figure runs no
+/// structural analysis. Errors (`ValueError`): invalid input, such as nothing to draw or a design
+/// of the wrong length, and an unknown key.
 #[pyfunction(name="truss_structure_svg",signature=(node_positions,connectivity,*,node_forces=None,prescribed_displacements=None,cross_section_areas=None,initial_design=None,initial_displacements=None,optimized_design=None,optimized_displacements=None,sample_designs=None,sample_displacements=None,style=None,options=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -689,12 +706,9 @@ fn py_truss_structure(
     })
 }
 
-/// Parse structural display choices; supplied finite-element results are never recomputed by plotting.
+/// Parse the `style` mapping of `truss_diagnostic_svg` into `TrussPlotOptions`.
 ///
-/// Keys are the native `TrussPlotOptions` fields. `truss_options` is the line style shared by the
-/// undeformed and the deformed layer; `undeformed_options` and `deformed_options` replace its
-/// fields per layer (see `truss_line_style`); `bar_number_options` styles the member numbers
-/// (see `truss_text_style`).
+/// The keys are those that `truss_diagnostic_svg` lists.
 fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptions> {
     let mut result = TrussPlotOptions::default();
     if let Some(options) = options {
@@ -729,11 +743,18 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
     }
     Ok(result)
 }
-/// Render owned supplied structural geometry, displacements, areas, and responses with a numerical response color key.
-/// The keywords are the native `TrussData` fields: `node_positions` (two or three columns),
-/// `connectivity` (zero-based member endpoints), and the optional `cross_section_areas`,
-/// `element_response` (one value per member; a member with a nonfinite value is drawn as a dotted
-/// grey line and counted in `skipped`), and `node_displacements` (one row per node).
+/// Draw a truss with its displacements, areas, and member responses, with a color key of the response.
+///
+/// The figure draws the supplied finite-element results; it does not compute them. The keywords are
+/// `node_positions` (two or three columns), `connectivity` (zero-based member endpoints), and the optional
+/// `cross_section_areas`, `element_response` (one value per member; a member with a nonfinite value is drawn
+/// as a dotted grey line and counted in `skipped`), and `node_displacements` (one row per node).
+///
+/// `style` keys: `deformation_scale`, `minimum_linewidth`, `maximum_linewidth`, `show_bar_numbers`,
+/// `node_markers`, `response_label`, `area_label`, `response_limits`, `camera`, `truss_options` (the line
+/// style shared by the undeformed and the deformed layer: `color`, `linewidth`, and `linestyle`),
+/// `undeformed_options` and `deformed_options` (they replace the shared fields per layer), and
+/// `bar_number_options` (`fontsize`, `color`, and `bbox`).
 #[pyfunction(name="truss_diagnostic_svg",signature=(node_positions,connectivity,*,cross_section_areas=None,element_response=None,node_displacements=None,style=None,options=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -764,7 +785,7 @@ fn py_truss(
     })
 }
 
-/// Register complete inspectable spatial geometry and native structural rendering workflows.
+/// Register the scene, rotation, convex hull, and truss figure bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyScene3d>()?;
     module.add_function(wrap_pyfunction!(py_surface, module)?)?;

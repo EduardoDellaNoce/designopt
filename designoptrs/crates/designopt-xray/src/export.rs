@@ -94,7 +94,7 @@ pub(crate) enum SampleLayer {
 }
 
 impl SampleLayer {
-    /// Drawing order, as in Python `plot_projection`: infeasible, violated, rejected, valid.
+    /// Drawing order: infeasible, violated, rejected, valid.
     /// Later layers are drawn on top, so a violated or rejected marker stays visible on an infeasible row.
     pub(crate) const DRAWING_ORDER: [Self; 4] = [
         Self::Infeasible,
@@ -136,7 +136,13 @@ impl SampleLayer {
 
 impl XRaySession {
     /// Render one current projection as a self-contained SVG, including category colors and the solution rectangle.
-    /// Return an error for historical evidence, invalid panel indices, or plotting resource limits.
+    ///
+    /// `width` and `height` are in pixels.
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::StaleResult`] without current projections, `InvalidInput` for a panel index outside the
+    /// retained evidence, and the plotting errors for resource limits.
     pub fn projection_svg(
         &self,
         projection_index: usize,
@@ -159,7 +165,7 @@ impl XRaySession {
         )
     }
 
-    /// Render one current projection with a caller style, as the DesignOptPy X-Ray app draws it.
+    /// Render one current projection as an SVG with a caller style.
     ///
     /// Inputs: `projection_index`, a retained panel; `style`, the appearance of the projection
     /// figure (see [`designopt_plotting::ProjectionStyle`]; [`projection_style`] gives the colors,
@@ -173,12 +179,13 @@ impl XRaySession {
     /// labels (`Projection::row_labels`), the design and solution-box bounds of the pair, and
     /// `physical_feasibility_required` true when the configuration has physical quantities.
     /// With the common bad class (`marker_criterion` `None`), every violated row belongs to the
-    /// first requirement class, which [`projection_style`] names "Bad design", as the DesignOptPy
-    /// X-Ray app merges the classes. [`XRaySession::projection_svg`] and the exports keep their
-    /// own output.
+    /// first requirement class, which [`projection_style`] names "Bad design". This merge does not
+    /// change [`XRaySession::projection_svg`] or the file exports.
     ///
-    /// Errors: [`XRayError::StaleResult`] for historical evidence, `InvalidInput` for an invalid
-    /// panel index, and the plotting errors of `projection_svg`.
+    /// # Errors
+    ///
+    /// [`XRayError::StaleResult`] without current projections, `InvalidInput` for an invalid
+    /// panel index, and the plotting errors of [`designopt_plotting::projection_svg`].
     pub fn projection_svg_with_style(
         &self,
         projection_index: usize,
@@ -238,6 +245,10 @@ impl XRaySession {
 
     /// Encode current projections as a quoted CSV table with full designs, labels, deficits, and available raw measures.
     /// Header names include quantity names and channel type. Signed infinity remains explicit text.
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::StaleResult`] without current projections.
     pub fn results_csv(&self) -> Result<Vec<u8>> {
         if !self.projections_current() {
             return Err(XRayError::StaleResult);
@@ -249,8 +260,15 @@ impl XRaySession {
         Ok(results_csv_of(self.domain.config(), result))
     }
 
-    /// Encode a versioned current session. Reject stale projection or optimization evidence rather than mixing inputs.
-    /// Portable JSON retains optimization metrics and excludes optional detailed native optimization arrays.
+    /// Encode the session as versioned JSON: the configuration, the projections, and the optimization evidence.
+    ///
+    /// The JSON keeps the optimization metrics and leaves out the detailed native optimization arrays
+    /// ([`XRaySession::export_diagnostics`] writes those).
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::StaleResult`] when retained projection or optimization evidence is not current, so one file
+    /// never mixes inputs.
     pub fn session_json(&self) -> Result<Vec<u8>> {
         if (self.projection_result.is_some() && !self.projections_current())
             || (self.optimization_result.is_some() && !self.optimization_current())
@@ -279,10 +297,15 @@ impl XRaySession {
     /// Copy the evidence of one bundle export: the current configuration, the projections, the
     /// optimization evidence without its detailed native arrays, and both freshness records.
     ///
-    /// The freshness checks run here, once for the whole bundle, with the errors of `results_csv`
-    /// and `session_json`. The projection arrays are shared, not copied (see `Projection`), so the
-    /// copy costs no pass over the rows. The copy describes the session at this moment; later edits
-    /// do not change it. `BundleEvidence::write` then builds and writes the files, on any thread.
+    /// The freshness checks run here, once for the whole bundle. The projection arrays are shared, not copied
+    /// (see [`Projection`]), so the copy costs no pass over the rows. The copy describes the session at this
+    /// moment; later edits do not change it. `BundleEvidence::write` then builds and writes the files of
+    /// [`export_bundle`](Self::export_bundle), on any thread.
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::StaleResult`] without current projections, or with retained optimization evidence that is
+    /// not current.
     pub fn bundle_evidence(&self) -> Result<BundleEvidence> {
         if !self.projections_current()
             || (self.optimization_result.is_some() && !self.optimization_current())
@@ -302,10 +325,21 @@ impl XRaySession {
         })
     }
 
-    /// Restore a version 5 session from bounded JSON bytes with a fresh process-local identity and no executable model.
-    /// The projection record takes the stored observations of the session configuration. Its
-    /// producing stamp holds their digest, so the checks below reject other observations.
-    /// Retain producing numerical declarations. Caller-selected limit changes make retained evidence historical instead of relabeling it current.
+    /// Restore a version 5 session from JSON bytes, with a fresh process-local identity and no executable model.
+    ///
+    /// The configuration takes the caller `limits` instead of the archived ones. The deadline is a work setting,
+    /// so another deadline keeps the restored evidence current. The projection record takes the
+    /// stored observations of the session configuration; its producing stamp holds their digest
+    /// ([`ObservationDigest`](crate::ObservationDigest)), so a file cannot claim other observations. The archived
+    /// declared collaborator inputs ([`InputSnapshot`](crate::InputSnapshot)) are kept as records. Bind a model
+    /// before a new computation.
+    ///
+    /// # Errors
+    ///
+    /// - `InvalidInput` for invalid `limits` or `input_limits`, more than `input_limits.maximum_bytes` bytes,
+    ///   invalid JSON, a schema version other than 5, a configuration or projection record that fails validation
+    ///   under `limits`, or optimization geometry or measures that do not match the configuration.
+    /// - [`XRayError::StaleResult`] when the archived evidence does not belong to the archived configuration.
     pub fn from_session_json(
         bytes: &[u8],
         limits: &crate::XRayResourceLimits,
@@ -403,7 +437,14 @@ impl XRaySession {
         Ok(session)
     }
 
-    /// Read a bounded session file and validate it with caller-selected resource limits.
+    /// Read a session file and restore it with [`from_session_json`](Self::from_session_json).
+    ///
+    /// The read stops after `input_limits.maximum_bytes + 1` bytes, so a large file costs bounded memory.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the file cannot be opened or read, and the errors of
+    /// [`from_session_json`](Self::from_session_json).
     pub fn read_session(
         path: impl AsRef<Path>,
         limits: &crate::XRayResourceLimits,
@@ -427,11 +468,21 @@ impl XRaySession {
         Self::from_session_json(&bytes, limits, input_limits)
     }
 
-    /// Write one current CSV file to a new path. Refuse existing files and remove incomplete writes.
+    /// Write the table of [`results_csv`](Self::results_csv) to a new file.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`results_csv`](Self::results_csv). Then `Io` for an existing path, which stays unchanged,
+    /// or for a write failure, which removes the incomplete file.
     pub fn export_csv(&self, path: impl AsRef<Path>) -> Result<()> {
         write_new(path.as_ref(), &self.results_csv()?)
     }
-    /// Write one current SVG panel to a new path. Refuse existing files and remove incomplete writes.
+    /// Write the panel of [`projection_svg`](Self::projection_svg) to a new file.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`projection_svg`](Self::projection_svg). Then `Io` for an existing path, which stays
+    /// unchanged, or for a write failure, which removes the incomplete file.
     pub fn export_svg(
         &self,
         path: impl AsRef<Path>,
@@ -442,8 +493,7 @@ impl XRaySession {
         let svg = self.projection_svg(projection_index, width, height)?.svg;
         write_new(path.as_ref(), svg.as_bytes())
     }
-    /// Encode the current projections as an XLSX results workbook, the file that DesignOptPy
-    /// `XRaySession.export_results_workbook` writes.
+    /// Encode the current projections as an XLSX results workbook.
     ///
     /// Output: the workbook bytes. Sheet `Results` holds a header row and one row per projection row, panel by
     /// panel in the order of the projections, and rows in panel order (a stored panel: ascending source row).
@@ -466,19 +516,23 @@ impl XRaySession {
     /// starts with `=`, `+`, `-`, `@`, a tab, or a line break after leading spaces), so a name such as `#N/A` never
     /// becomes an error value and a name such as `=y` never runs as a formula.
     ///
-    /// Errors, in this order: `StaleResult` without current projections; `InvalidInput("the results workbook
-    /// holds at most 16,384 columns; this table has N")`; `InvalidInput("the results workbook cannot store
-    /// control characters; rename <text>")` for a header, source, unit, or variable name with a C0 control
-    /// character other than tab, line feed, and carriage return; and `InvalidInput("the results workbook holds at
-    /// most 32,767 characters in a text cell; rename '<first 40 characters>...', which has N characters")` for a
-    /// name or unit cell longer than an XLSX text cell after the apostrophe rule, counted in Unicode code points.
-    /// The messages are those of DesignOptPy.
+    /// An XLSX numeric cell cannot hold infinity or NaN, so these values become fixed texts that a reader can tell
+    /// apart from a blank cell. A name that starts with the reserved marker of `designopt-io`
+    /// (`__designopt_io_v1__:`) is written escaped. Memory: the cell table and the archive, which
+    /// `rust_xlsxwriter` builds in memory, both stay in memory, about twice the table. No row limit applies.
     ///
-    /// Theory: an XLSX numeric cell cannot hold infinity or NaN, so these values become fixed texts that a reader
-    /// can tell apart from a blank cell. Limits: a name that starts with the reserved marker of `designopt-io`
-    /// (`__designopt_io_v1__:`) is written escaped, so its cell differs from the DesignOptPy file. Memory: the
-    /// cell table and the archive, which `rust_xlsxwriter` builds in memory, both stay in memory, about twice the
-    /// table; DesignOptPy streams its rows. An archive that needs ZIP64 addressing fails. No row limit applies.
+    /// # Errors
+    ///
+    /// In this order:
+    ///
+    /// - `StaleResult` without current projections.
+    /// - `InvalidInput("the results workbook holds at most 16,384 columns; this table has N")`.
+    /// - `InvalidInput("the results workbook cannot store control characters; rename <text>")` for a header,
+    ///   source, unit, or variable name with a C0 control character other than tab, line feed, and carriage return.
+    /// - `InvalidInput("the results workbook holds at most 32,767 characters in a text cell; rename '<first 40
+    ///   characters>...', which has N characters")` for a name or unit cell longer than an XLSX text cell after
+    ///   the apostrophe rule, counted in Unicode code points.
+    /// - The encoder error for an archive that needs ZIP64 addressing.
     pub fn results_workbook(&self) -> Result<Vec<u8>> {
         if !self.projections_current() {
             return Err(XRayError::StaleResult);
@@ -491,34 +545,52 @@ impl XRaySession {
         Ok(encode_xlsx(&data, &results_workbook_limits(&data))?)
     }
 
-    /// Write the results workbook of `results_workbook` to a new file.
+    /// Write the workbook of [`results_workbook`](Self::results_workbook) to a new file.
     ///
-    /// Input: the destination path, which must not exist. The errors of `results_workbook` come first, so a
-    /// rejected export creates no file. Then an existing destination returns `Io` and stays unchanged; a write
-    /// failure removes the incomplete file. The memory limit of `results_workbook` applies.
+    /// The memory use of [`results_workbook`](Self::results_workbook) applies.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`results_workbook`](Self::results_workbook) come first, so a rejected export creates no
+    /// file. Then `Io` for an existing path, which stays unchanged, or for a write failure, which removes the
+    /// incomplete file.
     pub fn export_results_workbook(&self, path: impl AsRef<Path>) -> Result<()> {
         write_new(path.as_ref(), &self.results_workbook()?)
     }
 
-    /// Write a versioned session to a new path. Refuse existing files and remove incomplete writes.
+    /// Write the JSON of [`session_json`](Self::session_json) to a new file.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`session_json`](Self::session_json). Then `Io` for an existing path, which stays unchanged,
+    /// or for a write failure, which removes the incomplete file.
     pub fn export_session(&self, path: impl AsRef<Path>) -> Result<()> {
         write_new(path.as_ref(), &self.session_json()?)
     }
 
-    /// Create a new export directory containing CSV, versioned session JSON, and one SVG per pair.
-    /// Publish a complete staged directory through one rename. Existing paths are never overwritten.
-    /// The freshness checks run once for the whole bundle, in `bundle_evidence`.
+    /// Create a new export directory with the results CSV, the session JSON, and one SVG per pair.
+    ///
+    /// The call is [`bundle_evidence`](Self::bundle_evidence) followed by `BundleEvidence::write`. Every file
+    /// is built in memory first; each SVG panel is 900 by 600 pixels. Then an owned staging directory beside
+    /// `path` is filled and published through one rename, so a reader never sees a partial directory. Missing
+    /// parent directories are created. Return the paths of the published files.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`bundle_evidence`](Self::bundle_evidence); the plotting and encoding errors of the files;
+    /// `InvalidInput` for a path without a final name; and `Io` for an existing path or a failed write. An
+    /// existing path is never overwritten, and a failure removes the staging directory.
     pub fn export_bundle(&self, path: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
         self.bundle_evidence()?.write(path)
     }
 }
 
-/// The evidence of one bundle export, copied by `XRaySession::bundle_evidence` at one moment.
+/// The evidence of one bundle export, copied by [`XRaySession::bundle_evidence`] at one moment.
 ///
 /// It holds the current configuration, the projection result with shared arrays, the portable
 /// optimization evidence, and both freshness records. It owns its values and is `Send`, so a
 /// worker thread can write it while the window goes on. The written files equal those that
-/// `export_bundle` writes for the session at the moment of the copy.
+/// [`XRaySession::export_bundle`] writes for the session at the moment of the copy.
 pub struct BundleEvidence {
     configuration: XRayConfig,
     projections: ProjectionResult,
@@ -529,10 +601,11 @@ pub struct BundleEvidence {
 }
 
 impl BundleEvidence {
-    /// Create a new export directory containing CSV, versioned session JSON, and one SVG per pair.
-    /// Build every file in memory first, then fill an owned staging directory and publish it
-    /// through one rename. Existing paths are never overwritten; a failure removes the staging
-    /// directory. Return the paths of the published files.
+    /// Create a new export directory as [`XRaySession::export_bundle`] does, from this copy.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`XRaySession::export_bundle`] after its freshness checks.
     pub fn write(&self, path: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
         let path = path.as_ref();
         let detached = without_observations(&self.projections.configuration);
@@ -610,8 +683,8 @@ impl BundleEvidence {
 /// On Windows, the shared rule of [`designopt_core::rename_staged`] applies: a rename that fails with the
 /// access-denied error or the sharing violation is tried again for up to 1.91 s. A file scanner or indexer
 /// can briefly hold a newly written file open, and Windows then refuses the folder rename.
-/// On other systems, this export keeps its earlier rule: a `PermissionDenied` error is tried again at most
-/// 20 times, 50 milliseconds apart (about one second in total). The shared rule changes Windows only.
+/// On other systems, a `PermissionDenied` error is tried again at most 20 times, 50 milliseconds apart (about
+/// one second in total).
 /// Any other error, or a refusal that lasts longer, is returned at once or after the last attempt.
 fn publish_directory(staging: &Path, path: &Path) -> std::io::Result<()> {
     if cfg!(windows) {
@@ -653,20 +726,20 @@ fn portable_optimization(result: &OptimizationResult) -> OptimizationResult {
     }
 }
 
-/// Return the projection style of a configuration, as the DesignOptPy X-Ray app passes its
-/// classes and display options to `plot_projection`.
+/// Return the projection style of a configuration: its requirement classes and its display options.
 ///
-/// Behavior: the style starts from the default [`ProjectionStyle`]. The requirement colors are the
+/// The style starts from the default [`ProjectionStyle`]. The requirement colors are the
 /// `violation_color` of each performance quantity, in configuration order, and the requirement
 /// labels are their `violation_text`; a configuration without performance quantities keeps the
 /// default palette. With the common bad class (`marker_criterion` `None`), the style has one
 /// requirement class instead: the color `BAD_COLOR` and the label "Bad design".
 /// [`XRaySession::projection_svg_with_style`] then draws every violated row in that class.
 ///
-/// The display options `config.display` replace the layer defaults, key by key. Sizes use the
-/// Matplotlib point (1/72 inch), as in the window, and pass into the style unchanged: every size
-/// of [`ProjectionStyle`] is in points. The figure draws 100 pixels per inch, so a width of `w`
-/// points draws `w * 100/72` pixels.
+/// The display options `config.display` replace the layer defaults, key by key; a key that is
+/// `None` keeps its layer default. Sizes are in Matplotlib points (1/72 inch), as in the window,
+/// and pass into the style unchanged. The figure draws 100 pixels per inch, so a width of `w`
+/// points draws `w * 100/72` pixels. `axes_labels` stays `None`, because the labels depend on the
+/// pair.
 ///
 /// - `plot_options_valid`, `plot_options_bad`, and `plot_options_physically_infeasible` style the
 ///   valid layer, the requirement and model-rejected layers, and the physically infeasible layer.
@@ -677,13 +750,13 @@ fn portable_optimization(result: &OptimizationResult) -> OptimizationResult {
 /// - `facecolors` with a color draws a filled mark of that color. `edgecolors` can then be `none`
 ///   (no outline, also with `linewidths`; `MarkerOptions::outline` `Some(false)`) or the same
 ///   color. `facecolors` `none` draws an open mark, in the color of `edgecolors` when that key has
-///   one. With `edgecolors` `none` too, the class draws no visible mark (no face and no outline).
+///   one. With `edgecolors` `none` too, the class draws no visible mark.
 ///   An open mark or a `+` or `x` mark with `linewidths` zero draws nothing, in the plot and in
-///   the legend key, as in Matplotlib.
-/// - A `+` or `x` has no face area. Matplotlib draws it in its face color and ignores
-///   `edgecolors`, with `linewidths` as the stroke width. So `facecolors` `none` draws no `+` or
-///   `x`, also with an `edgecolors` color, and `facecolors` with a color draws them in that color,
-///   also with `edgecolors` `none`. Without `facecolors`, they take the class color.
+///   the legend key.
+/// - A `+` or `x` has no face area. It takes its face color and ignores `edgecolors`, with
+///   `linewidths` as the stroke width. So `facecolors` `none` draws no `+` or `x`, and
+///   `facecolors` with a color draws them in that color. Without `facecolors`, they take the
+///   class color.
 /// - `plot_options_intervals` and `plot_options_box` style the interval guides and the solution
 ///   box: `color`, `linewidth` (points), `linestyle` (solid, or the Matplotlib dash patterns of
 ///   `--`, `-.`, and `:`, in multiples of the width), and `alpha`. A `linestyle` of `none` or a
@@ -692,22 +765,20 @@ fn portable_optimization(result: &OptimizationResult) -> OptimizationResult {
 ///   labels, and `legend_options` sets the size (`fontsize`, points) of the legend entries. The
 ///   export applies no Display text scale of the window.
 ///
-/// A key that is `None` keeps its layer default, so the default display options give the style
-/// of the classes alone. `axes_labels` stays `None`, because the labels depend on the pair.
-///
-/// Theory: the figure draws each mark in one color, filled or as an outline, and it has no
+/// The figure draws each mark in one color, filled or as an outline, and it has none of the
 /// interactive elements of the window. A key that the figure cannot draw is an error, not a
-/// silent omission. A styled export therefore never differs from the requested style without a
-/// signal.
+/// silent omission, so a styled export never differs from the requested style without a signal.
 ///
-/// Input: a configuration. Output: the style.
+/// # Errors
 ///
-/// Errors (`InvalidInput`): the errors of `XRayDisplayOptions::validate`; an `edgecolors` without
-/// `facecolors`, or an `edgecolors` color that differs from the `facecolors` color (the figure
-/// draws each mark in one color); and a set window-only option: `draggable_lines_color` and
-/// `draggable_line_options` (the current box), or `patch_relative_width`, `patch_alpha`, and
-/// `patch_options` (the selection patches). Reset such an option to its default to draw a styled
-/// projection of the configuration.
+/// `InvalidInput` for:
+///
+/// - the errors of [`XRayDisplayOptions::validate`](crate::XRayDisplayOptions::validate);
+/// - an `edgecolors` without `facecolors`, or an `edgecolors` color that differs from the
+///   `facecolors` color;
+/// - a set window-only option: `draggable_lines_color` and `draggable_line_options` (the current
+///   box), or `patch_relative_width`, `patch_alpha`, and `patch_options` (the selection patches).
+///   Reset such an option to its default to draw a styled projection of the configuration.
 pub fn projection_style(config: &XRayConfig) -> Result<ProjectionStyle> {
     let display = &config.display;
     display.validate()?;
@@ -734,7 +805,7 @@ pub fn projection_style(config: &XRayConfig) -> Result<ProjectionStyle> {
     }
     let mut style = ProjectionStyle::default();
     if config.marker_criterion.is_none() {
-        // One common class, as the DesignOptPy app draws `marker_colors_criterion = None`.
+        // One common class for every violated row.
         style.requirement_colors = vec![BAD_COLOR];
         style.requirement_labels = vec!["Bad design".into()];
     } else if !config.quantities.is_empty() {
@@ -1151,7 +1222,7 @@ fn results_columns(config: &XRayConfig, result: &ProjectionResult) -> Vec<Result
 /// Return the headers with a numeric suffix on every repeat.
 ///
 /// A header equal to an earlier output header after `to_lowercase` gets the first free suffix `_1`, `_2`, and so
-/// on. DesignOptPy compares with `str.casefold`; both agree for ASCII names.
+/// on. For ASCII names, `to_lowercase` equals case folding.
 fn unique_headers(names: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut used = BTreeSet::new();
     let mut output = Vec::new();
@@ -1170,7 +1241,7 @@ fn unique_headers(names: impl IntoIterator<Item = String>) -> Vec<String> {
 
 /// Return whether `text` holds a C0 control character other than tab, line feed, and carriage return, which an
 /// XLSX text cell cannot store: U+0000 to U+0008, U+000B, U+000C, and U+000E to U+001F. U+007F and the C1 controls
-/// pass, as in DesignOptPy.
+/// pass.
 fn has_control_character(text: &str) -> bool {
     text.chars()
         .any(|character| character < ' ' && !matches!(character, '\t' | '\n' | '\r'))

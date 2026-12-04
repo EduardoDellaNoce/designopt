@@ -1,8 +1,14 @@
-//! Admit complete callback batches against one shared objective and constraint row budget.
+//! One shared row budget for the objective and nonlinear constraint callbacks.
 //!
-//! A row is one design sent to one user callback. Separate callbacks consume separate rows.
-//! Reserve all rows of an atomic operation before its first callback. Record each actual callback
-//! immediately before invocation. Dropping a reservation releases work that never started.
+//! A row is one design sent to one user callback. A batch is one call of a callback with one or
+//! more rows. The objective and each constraint callback consume separate rows, so a design
+//! evaluated by an objective and one constraint callback costs two rows.
+//!
+//! The accounting is admission control. A solver reserves all rows of an atomic operation (for
+//! example a full simplex or a finite-difference stencil) with [`EvaluationLedger::reserve`]
+//! before its first callback. Thus an operation either runs completely or does not start.
+//! Each `begin_*` call on the [`EvaluationReservation`] records one batch directly before the
+//! callback runs. Dropping the reservation releases the rows of callbacks that never started.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,34 +21,34 @@ use designopt_core::{DesignOptError, Result};
 
 use crate::EvaluationCounts;
 
-/// Limit objective and nonlinear constraint callback rows together.
+/// Limit on the objective and nonlinear constraint callback rows together.
 ///
-/// Derivative calculations consume this budget only through their user-model probes.
-/// Coefficient arithmetic and analytic derivative callbacks do not consume callback rows.
+/// Finite-difference probes of a user callback consume rows. Analytic derivative callbacks and
+/// coefficient arithmetic do not.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct EvaluationBudget {
-    /// Maximum total invoked rows. `None` is unlimited; `Some(0)` denies nonempty work.
+    /// Maximum number of invoked rows. `None` sets no limit; `Some(0)` denies all nonempty work.
+    /// Default: `None`.
     pub total: Option<usize>,
 }
 
-/// Explain a complete reservation denied before any of its callbacks started.
-///
-/// Counts contain actual invocations, including callbacks that returned errors.
-/// Held reservations consume capacity but never appear as invoked work.
+/// Error of a reservation that the budget denied. No callback of that operation started.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EvaluationBudgetExceeded {
     /// Objective rows requested for this complete operation.
     pub objective_rows: usize,
     /// Nonlinear constraint rows requested for this complete operation.
     pub constraint_rows: usize,
-    /// Actual work when admission failed.
+    /// Invoked work at the denial, including callbacks that returned errors. Held rows are not
+    /// included.
     pub counts: EvaluationCounts,
-    /// Shared configured limit. `None` indicates an unrepresentable row count.
+    /// Configured limit [`EvaluationBudget::total`]. With `None` (no limit), the only cause of a
+    /// denial is a row total that overflows `usize`.
     pub total: Option<usize>,
 }
 
 impl fmt::Display for EvaluationBudgetExceeded {
-    /// Describe the denied row request and the shared limit without claiming callback failure.
+    /// Describe the denied row request and the limit.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
@@ -57,11 +63,12 @@ impl fmt::Display for EvaluationBudgetExceeded {
 
 impl std::error::Error for EvaluationBudgetExceeded {}
 
-/// Keep invoked work and temporary reservations in one shared solver-call ledger.
+/// Record of invoked rows and held reservations for one solver call.
 ///
-/// Clones share capacity, counts, and the denial flag. Nested probes must use a clone.
-/// A denial stays visible even when a custom callback catches its returned error.
-/// No borrow is held during a user callback. The ledger is single-threaded, like the callbacks.
+/// Clones share the capacity, the counts, and the denial flag; give a nested probe a clone. A
+/// denial stays visible in [`EvaluationLedger::exhausted`] even when a callback catches the
+/// returned error. The ledger is single-threaded (it uses `Rc`) and holds no borrow while a user
+/// callback runs.
 #[derive(Clone, Debug)]
 pub struct EvaluationLedger {
     state: Rc<RefCell<LedgerState>>,
@@ -76,7 +83,7 @@ struct LedgerState {
 }
 
 impl EvaluationLedger {
-    /// Create an empty ledger with the supplied nonnegative total callback-row limit.
+    /// Create an empty ledger with the given budget.
     pub fn new(budget: EvaluationBudget) -> Self {
         Self {
             state: Rc::new(RefCell::new(LedgerState {
@@ -88,17 +95,19 @@ impl EvaluationLedger {
         }
     }
 
-    /// Return invoked rows and batches. Reserved rows and solver derivative attempts are excluded.
+    /// Return the invoked rows and batches. Reserved rows and analytic derivative calls are not
+    /// included.
     pub fn counts(&self) -> EvaluationCounts {
         self.lock().counts
     }
 
-    /// Return the configured total limit. All ledger clones use this same budget.
+    /// Return the budget, which all clones share.
     pub fn budget(&self) -> EvaluationBudget {
         self.lock().budget
     }
 
-    /// Return capacity available to new reservations, or `None` for an unlimited budget.
+    /// Return the rows available to new reservations: the limit minus the invoked and held
+    /// rows. `None` means no limit.
     pub fn remaining(&self) -> Option<usize> {
         let state = self.lock();
         state.budget.total.map(|total| {
@@ -108,17 +117,23 @@ impl EvaluationLedger {
         })
     }
 
-    /// Return whether any complete reservation was denied, even if later smaller requests fit.
-    /// Reaching the exact limit without requesting more work does not set this flag.
+    /// Return whether a reservation was denied, even if later smaller requests fit.
+    ///
+    /// Use of exactly all rows without a further request does not set this flag.
     pub fn exhausted(&self) -> bool {
         self.lock().denied
     }
 
-    /// Atomically hold both callback channels before invoking any part of an operation.
+    /// Hold `objective_rows` and `constraint_rows` for one atomic operation, before any of its
+    /// callbacks runs.
     ///
-    /// Inputs count design rows, not scalar output entries. A failed reservation invokes nothing.
-    /// Reserve initialization batches, nested probes, and required final checks by the same rule.
-    /// Return a typed denial for insufficient capacity or an unrepresentable total row count.
+    /// The inputs count designs, not scalar outputs. Use the same rule for initialization
+    /// batches, nested probes, and required final checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EvaluationBudgetExceeded`] when the rows do not fit the remaining capacity or
+    /// the row total overflows `usize`. The denial sets [`EvaluationLedger::exhausted`].
     #[allow(
         clippy::result_large_err,
         reason = "Cold denial evidence retains actual counts in the direct typed error contract."
@@ -157,11 +172,10 @@ impl EvaluationLedger {
         })
     }
 
-    /// Record callback work that a solver with its own row cap already invoked.
+    /// Add the rows and batches that a solver with its own row cap already invoked.
     ///
-    /// Input: the invoked objective and constraint rows and batches of that solver. They are
-    /// actual work, so they always count. The caller gives the solver a cap no larger than
-    /// `remaining`, so the rows fit; rows above the limit would also set the denial flag.
+    /// Invoked work always counts. The caller gives that solver a cap no larger than
+    /// `remaining`, so the rows fit; rows above the limit also set the denial flag.
     pub(crate) fn charge(&self, counts: &EvaluationCounts) {
         let mut state = self.lock();
         state.counts.objective += counts.objective;
@@ -183,10 +197,11 @@ impl EvaluationLedger {
     }
 }
 
-/// Hold admitted rows until their callbacks start or this reservation is dropped.
+/// Admitted rows, held until their callbacks start or the reservation is dropped.
 ///
-/// One `begin_*` call represents one actual callback batch. Record it directly before invocation.
-/// A callback returning an error still consumed its rows. Unstarted callbacks consume no rows.
+/// Call a `begin_*` method directly before each callback batch. A callback that returns an
+/// error still consumed its rows. Rows of callbacks that never start return to the budget on
+/// drop.
 #[derive(Debug)]
 pub struct EvaluationReservation {
     ledger: EvaluationLedger,
@@ -195,13 +210,17 @@ pub struct EvaluationReservation {
 }
 
 impl EvaluationReservation {
-    /// Check shared-ledger identity before a counted objective consumes this reservation.
+    /// Return whether this reservation was made on `ledger` or one of its clones.
     pub(crate) fn belongs_to(&self, ledger: &EvaluationLedger) -> bool {
         Rc::ptr_eq(&self.ledger.state, &ledger.state)
     }
 
-    /// Record one objective callback batch containing `rows` designs before invoking it.
-    /// Return an input error when this reservation does not hold enough objective rows.
+    /// Record one objective callback batch of `rows` designs. Call it before the callback.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] when the reservation holds fewer than `rows`
+    /// objective rows, and [`DesignOptError::Numerical`] when the batch count overflows.
     pub fn begin_objective(&mut self, rows: usize) -> Result<()> {
         if rows > self.objective_rows {
             return Err(DesignOptError::InvalidInput(
@@ -223,9 +242,15 @@ impl EvaluationReservation {
         Ok(())
     }
 
-    /// Record one nonlinear constraint callback batch containing `rows` designs before invocation.
-    /// Separate inequality and equality callbacks each require their own call to this method.
-    /// Return an input error when this reservation does not hold enough constraint rows.
+    /// Record one nonlinear constraint callback batch of `rows` designs. Call it before the
+    /// callback.
+    ///
+    /// The inequality and the equality callbacks are separate batches, so each needs its own call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] when the reservation holds fewer than `rows`
+    /// constraint rows, and [`DesignOptError::Numerical`] when the batch count overflows.
     pub fn begin_constraints(&mut self, rows: usize) -> Result<()> {
         if rows > self.constraint_rows {
             return Err(DesignOptError::InvalidInput(
@@ -249,7 +274,7 @@ impl EvaluationReservation {
 }
 
 impl Drop for EvaluationReservation {
-    /// Release admitted rows whose callbacks never started. Preserve all invoked work counts.
+    /// Release the held rows whose callbacks never started. Invoked counts stay.
     fn drop(&mut self) {
         self.ledger.lock().reserved -= self.objective_rows + self.constraint_rows;
     }

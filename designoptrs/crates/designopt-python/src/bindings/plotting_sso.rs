@@ -1,11 +1,5 @@
-//! Bind the views of stochastic solution space optimization (SSO) runs: the single-run views and
-//! the comparison views of run histories, the region-state evolution of one component, the box
-//! scene, and the styled projection figure with its style records.
-//!
-//! Each function copies plain Python records and draws them; no function runs an optimizer,
-//! queries a model, or classifies a sample. A run history is a mapping with the field names of
-//! the native `SsoRunHistory` (the DesignOptPy run-metric names). The projection style is a
-//! mapping with the native `ProjectionStyle` fields; `XRaySession.projection_style` returns one.
+//! Bind the stochastic solution space optimization (SSO) run views, evolution figures, box scene,
+//! and projection figure.
 
 use super::plotting::{PyCandidateSliceData, PySvgPlot, check_keys, plot_options, required};
 use super::plotting_scene::PyScene3d;
@@ -26,14 +20,14 @@ pub(super) fn present<'py>(
     Ok(record.get_item(key)?.filter(|value| !value.is_none()))
 }
 
-/// Copy an optional real vector: `None` for an absent key or None, otherwise a float64 copy.
+/// Copy an optional real vector; an absent key or None gives `None`.
 fn optional_vector(record: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<Vec<f64>>> {
     present(record, key)?
         .map(|value| Ok(value.extract::<RealArray1>()?.0.to_vec()))
         .transpose()
 }
 
-/// Copy an optional real matrix: `None` for an absent key or None, otherwise a float64 copy.
+/// Copy an optional real matrix; an absent key or None gives `None`.
 fn optional_matrix(record: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<Array2<f64>>> {
     present(record, key)?
         .map(|value| Ok(value.extract::<RealArray2>()?.0))
@@ -47,15 +41,15 @@ fn optional_counts(record: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<Vec
         .transpose()
 }
 
-/// Parse a width class name: "full" or "single" (`FigureColumn::from_name`).
+/// Parse a width class name: "full" or "single".
 pub(super) fn figure_column(value: &Bound<'_, PyAny>) -> PyResult<FigureColumn> {
     let name: String = checked_extract(value)?;
     FigureColumn::from_name(&name)
         .ok_or_else(|| PyValueError::new_err("column must be full or single"))
 }
 
-/// Parse a marker name, such as "circle" or "triangle-up" (`MarkerShape::from_name`); another
-/// name raises `ValueError` that lists every accepted name.
+/// Parse a marker name, such as "circle" or "triangle-up"; an unknown name raises `ValueError` that
+/// lists every accepted name.
 pub(super) fn marker_shape(value: &Bound<'_, PyAny>) -> PyResult<MarkerShape> {
     let name: String = checked_extract(value)?;
     MarkerShape::from_name(&name).ok_or_else(|| {
@@ -67,9 +61,8 @@ pub(super) fn marker_shape(value: &Bound<'_, PyAny>) -> PyResult<MarkerShape> {
     })
 }
 
-/// Parse the `growth_target` of a run history: "unrecorded" (the native default: precomputed
-/// metrics without options), "not-adapted" (the run kept its growth rate), or a target purity, a
-/// real number that the native views check to lie in (0, 1].
+/// Parse the `growth_target` of a run history: "unrecorded", "not-adapted", or a target purity in
+/// (0, 1].
 fn growth_target(value: &Bound<'_, PyAny>) -> PyResult<GrowthTarget> {
     if value.is_instance_of::<PyString>() {
         let name: String = value.extract()?;
@@ -84,18 +77,8 @@ fn growth_target(value: &Bound<'_, PyAny>) -> PyResult<GrowthTarget> {
     Ok(GrowthTarget::Purity(checked_extract(value)?))
 }
 
-/// Copy a run-history mapping into the native `SsoRunHistory`.
-///
-/// Input: a mapping with the native field names. An omitted key keeps the native default (an
-/// empty box history: kind "box", empty series, unrecorded optional series, no stage time, an
-/// unrecorded growth target). An optional series (`normalized_measure`, the counts, the item
-/// matrices, `padding_ratio`, `time_elapsed_iteration`, `box_bounds`, `final_measure`) is
-/// unrecorded when it is absent or None. `phase` holds "exploration" or "consolidation" per
-/// iteration; `stage_times` maps a stage key, such as "generate" or "trim", to its seconds per
-/// iteration (NaN: the stage did not run). Output: the history; the native views check the
-/// alignment and the kind rules before drawing. Errors: `ValueError` for an unknown key
-/// ("unknown plotting field: <key>"), an unknown kind, phase, or stage name, and `TypeError` for a
-/// value of the wrong kind.
+/// Copy a run-history mapping into the native `SsoRunHistory`; `sso_metric_views` documents the
+/// keys.
 pub(super) fn sso_run_history(record: &Bound<'_, PyDict>) -> PyResult<SsoRunHistory> {
     check_keys(
         record,
@@ -257,12 +240,7 @@ pub(super) fn named_plots<'py>(
     Ok(output)
 }
 
-/// Parse the options of `sso_metric_views` into `SsoMetricOptions`; omitted keys keep the native
-/// defaults (no target, no reference, the label "reference", full width, 100 000 records).
-///
-/// Keys: `target_accepted_fraction` and `reference_measure` (a real number or None),
-/// `reference_label`, `column` ("full" or "single"), and `max_points`. Unknown keys raise
-/// `ValueError("unknown SSO metric option: <name>")`.
+/// Parse the `options` mapping of `sso_metric_views`; omitted keys keep the native defaults.
 fn metric_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<SsoMetricOptions> {
     let mut result = SsoMetricOptions::default();
     for (key, value) in options.into_iter().flatten() {
@@ -286,13 +264,44 @@ fn metric_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<SsoMetricOpti
 
 /// Draw the single-run views of one SSO run history.
 ///
-/// Inputs: `history`, a run-history mapping (see `sso_run_history`), and `options` (see
-/// `metric_options`). Output: a list of `{"name": str, "plot": SvgPlot}` in the native view order
-/// (`TotalMeasure`, then the item, bound, growth, sample, change, normalized-measure, padding, and
-/// timing views whose evidence is recorded); a history without iterations gives an empty list.
-/// Each plot counts its finite records in `plotted` and its nonfinite records in `skipped`.
-/// Errors (`ValueError`): the native alignment, kind, target, reference, label, and record-limit
-/// errors.
+/// The function copies plain records and draws them. It runs no optimizer and queries no model.
+///
+/// Parameters:
+/// - `history` (dict): a run history with the field names of the native `SsoRunHistory`
+///   (designopt-plotting). An omitted key keeps the native default, an empty box history. Keys:
+///   - `kind`: "box" or "component".
+///   - `phase`: "exploration" or "consolidation" per iteration.
+///   - per-iteration series: `evaluations`, `cumulative_evaluations` (counts), `purity`,
+///     `measure_before_trim`, `measure_after_trim`, `growth_rate`, `cumulative_time` (seconds).
+///   - optional series, unrecorded when absent or None: `normalized_measure`,
+///     `normalized_measure_before_trim`, `padding_ratio`, `time_elapsed_iteration`, `final_measure`
+///     (one number), the counts `number_good_designs`, `number_acceptable_designs`,
+///     `number_useful_designs`, `number_acceptable_and_useful_designs`, and the matrices (one row
+///     per iteration) `normalized_interval_size_before_trim`,
+///     `normalized_interval_size_after_trim`, `component_measure_before_trim`,
+///     `component_measure_after_trim`, `normalized_component_measure_before_trim`,
+///     `normalized_component_measure_after_trim`.
+///   - `box_bounds`: None, or a mapping with the matrices `lower_before`, `upper_before`,
+///     `lower_after`, `upper_after`.
+///   - `stage_times`: maps a stage name, such as "generate" or "trim", to its seconds per iteration
+///     (NaN: the stage did not run).
+///   - `is_using_requirement_spaces` (bool).
+///   - `growth_target`: "unrecorded" (default; precomputed metrics without options), "not-adapted"
+///     (the run kept its growth rate), or a target purity in (0, 1].
+/// - `options` (dict or None): `target_accepted_fraction` and `reference_measure` (a real number or
+///   None; default None), `reference_label` (default "reference"), `column` ("full", the default,
+///   or "single"), and `max_points` (record limit per view; default 100 000).
+///
+/// Returns: a list of `{"name": str, "plot": SvgPlot}` in the native view order: `TotalMeasure`,
+/// then the item, bound, growth, sample, change, normalized-measure, padding, and timing views
+/// whose data is recorded. A history without iterations gives an empty list. Each plot counts its
+/// finite records in `plotted` and its nonfinite records in `skipped`.
+///
+/// Raises:
+/// - `ValueError`: an unknown key ("unknown plotting field: <key>" or "unknown SSO metric option:
+///   <name>"), an unknown kind, phase, or stage name, misaligned series, an invalid target,
+///   reference, or label, or more records than `max_points`.
+/// - `TypeError`: a value of the wrong kind.
 #[pyfunction(name="sso_metric_views",signature=(history,*,options=None))]
 fn py_sso_metric_views<'py>(
     py: Python<'py>,
@@ -304,9 +313,7 @@ fn py_sso_metric_views<'py>(
     named_plots(py, views)
 }
 
-/// Copy one comparison run mapping: `history` (required), and the optional style fields `label`,
-/// `color` ([r, g, b]), `marker` (a marker name), and `line_dash` (dash lengths in multiples of
-/// the line width; an empty list is solid). None keeps the family default of the run position.
+/// Copy one comparison run mapping of `sso_comparison_views`.
 fn comparison_run(record: &Bound<'_, PyAny>) -> PyResult<SsoComparisonRun> {
     let record = record.cast::<PyDict>()?;
     check_keys(
@@ -330,9 +337,7 @@ fn comparison_run(record: &Bound<'_, PyAny>) -> PyResult<SsoComparisonRun> {
     })
 }
 
-/// Parse the options of `sso_comparison_views` into `SsoComparisonOptions`: `column` ("full" or
-/// "single") and `max_points`. Unknown keys raise `ValueError("unknown SSO comparison option:
-/// <name>")`.
+/// Parse the `options` mapping of `sso_comparison_views`.
 fn comparison_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<SsoComparisonOptions> {
     let mut result = SsoComparisonOptions::default();
     for (key, value) in options.into_iter().flatten() {
@@ -351,11 +356,23 @@ fn comparison_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<SsoCompar
 
 /// Draw the comparison views of several box and component run histories.
 ///
-/// Inputs: `box_runs` and `component_runs`, sequences of run mappings (see `comparison_run`) with
-/// box and component histories; either may be empty, not both. `options`: see
-/// `comparison_options`. Output: a list of `{"name": str, "plot": SvgPlot}` in the native view
-/// order; an empty list when no run has an iteration. Errors (`ValueError`): no run, a history of
-/// the other kind, an invalid dash pattern, the history validation, and the record limit.
+/// Parameters:
+/// - `box_runs`, `component_runs` (sequences of dict): one mapping per run, with box and component
+///   histories. Either sequence can be empty, but not both. Keys of a run mapping:
+///   - `history` (required): a run history as for `sso_metric_views`.
+///   - `label`, `color` ([r, g, b]), `marker` (a marker name, such as "circle" or "triangle-up"),
+///     and `line_dash` (dash lengths in multiples of the line width; an empty list is solid). None
+///     or an absent key keeps the default style of the run position.
+/// - `options` (dict or None): `column` ("full", the default, or "single") and `max_points` (record
+///   limit per view; default 100 000).
+///
+/// Returns: a list of `{"name": str, "plot": SvgPlot}` in the native view order. The list is empty
+/// when no run has an iteration.
+///
+/// Raises:
+/// - `ValueError`: no run, a history of the other kind, an invalid dash pattern or marker name, an
+///   invalid history (see `sso_metric_views`), more records than `max_points`, or an unknown option
+///   ("unknown SSO comparison option: <name>").
 #[pyfunction(name="sso_comparison_views",signature=(box_runs,component_runs,*,options=None))]
 fn py_sso_comparison_views<'py>(
     py: Python<'py>,
@@ -395,9 +412,7 @@ fn sample_class(name: &str) -> PyResult<EvolutionSampleClass> {
     })
 }
 
-/// Parse a region style mapping over `base`, the native style of the region state: `fill`
-/// ([r, g, b]), `fill_alpha` (in [0, 1]), `edge` ([r, g, b]), `edge_width` (pixels), and `dashed`.
-/// Unknown keys raise `ValueError("unknown region style option: <name>")`.
+/// Parse a region style mapping over `base`, the native style of the region state.
 fn region_style(base: RegionStyle, value: &Bound<'_, PyAny>) -> PyResult<RegionStyle> {
     let mut result = base;
     for (key, value) in value.cast::<PyDict>()? {
@@ -417,10 +432,7 @@ fn region_style(base: RegionStyle, value: &Bound<'_, PyAny>) -> PyResult<RegionS
     Ok(result)
 }
 
-/// Copy one region mapping: `state` (a region state name), `slice` (a `CandidateSliceData` from
-/// `candidate_slice` with the displayed coordinates of the panel), and the optional `style` (see
-/// `region_style`), which starts from the native style of the state (`RegionStyle::initial`,
-/// `grown` for the grown and the before-trim state, or `trimmed`).
+/// Copy one region mapping of an evolution panel.
 fn evolution_region(value: &Bound<'_, PyAny>) -> PyResult<EvolutionRegion> {
     let record = value.cast::<PyDict>()?;
     check_keys(record, &["state", "slice", "style"])?;
@@ -442,14 +454,7 @@ fn evolution_region(value: &Bound<'_, PyAny>) -> PyResult<EvolutionRegion> {
     })
 }
 
-/// Copy one evolution panel mapping: one component in one iteration.
-///
-/// Keys: `axis_labels` (one to three names), `limits` (one `[low, high]` design-space range per
-/// displayed coordinate), `point_size` (marker area in square points), `phase` ("exploration" or
-/// "consolidation"), and `first_iteration` are required. `title` (empty draws none), `regions`
-/// (see `evolution_region`), `sample_points` (shape `(n, k)`), `sample_classes` (one class name per
-/// row), and `sample_colors` (one [r, g, b] per row) default to empty. The native figure checks the
-/// coordinate counts and the alignment.
+/// Copy one evolution panel mapping; `component_evolution_svg` documents the keys.
 fn evolution_panel(record: &Bound<'_, PyDict>) -> PyResult<EvolutionPanel> {
     check_keys(
         record,
@@ -507,12 +512,7 @@ fn evolution_panel(record: &Bound<'_, PyDict>) -> PyResult<EvolutionPanel> {
     })
 }
 
-/// Parse the legend mapping of the evolution figures over the native default (no legend).
-///
-/// Keys: `show` (draw the legend; default False), `title` (a line break starts a new line),
-/// `states` (region state names, or None to name the drawn states of a single figure), and
-/// `classes` (sample class names, or None to name the drawn classes). Unknown keys raise
-/// `ValueError("unknown evolution legend option: <name>")`.
+/// Parse the legend mapping of the evolution figures; None draws no legend.
 fn evolution_legend(legend: Option<&Bound<'_, PyDict>>) -> PyResult<EvolutionLegend> {
     let mut result = EvolutionLegend::default();
     for (key, value) in legend.into_iter().flatten() {
@@ -553,12 +553,34 @@ fn evolution_legend(legend: Option<&Bound<'_, PyDict>>) -> PyResult<EvolutionLeg
 
 /// Draw one region-state evolution panel of one or two coordinates.
 ///
-/// Inputs: `panel` (see `evolution_panel`), `legend` (see `evolution_legend`; None draws no
-/// legend), and `options` (figure size, record limit, text sizes, and markup; the panel gives the
-/// axis labels and limits). The figure draws the supplied regions and the samples by class; it
-/// queries no model. Output: `plotted` counts the finite sample rows and `skipped` the others.
-/// Errors (`ValueError`): three coordinates (use `component_evolution_scene`), the panel
-/// validation, the record limit, and the plot option errors.
+/// A panel shows one component in one iteration: the supplied regions and the samples by class. The
+/// figure queries no model.
+///
+/// Parameters:
+/// - `panel` (dict): the panel. Required keys: `axis_labels` (one to three names), `limits` (one
+///   `[low, high]` design-space range per displayed coordinate), `point_size` (marker area in
+///   square points), `phase` ("exploration" or "consolidation"), and `first_iteration` (bool).
+///   Optional keys, empty by default:
+///   - `title` (an empty title draws none).
+///   - `regions`: a list of mappings with `state` ("initial", "grown", "before-trim", or
+///     "trimmed"), `slice` (a `CandidateSliceData` from `candidate_slice`, in the displayed
+///     coordinates of the panel), and the optional `style`. The style starts from the native style
+///     of the state (the grown style also serves the before-trim state). Style keys: `fill` and
+///     `edge` ([r, g, b]), `fill_alpha` (in [0, 1]), `edge_width` (pixels), and `dashed` (bool).
+///   - `sample_points` (shape `(n, k)`), `sample_classes` (one class name per row, such as
+///     "acceptable" or "outside-trimmed"), and `sample_colors` (one [r, g, b] per row).
+/// - `legend` (dict or None): None draws no legend. Keys: `show` (default False), `title` (a line
+///   break starts a new line), `states` (region state names, or None to name the drawn states), and
+///   `classes` (sample class names, or None to name the drawn classes).
+/// - `options` (dict or None): the shared plot options (figure size, record limit, text sizes, and
+///   markup). The panel gives the axis labels and limits.
+///
+/// Returns: an `SvgPlot`. `plotted` counts the finite sample rows and `skipped` the others.
+///
+/// Raises:
+/// - `ValueError`: three coordinates (use `component_evolution_scene`), mismatched coordinate
+///   counts or row alignment, an unknown key or name, more records than the record limit, or an
+///   invalid plot option.
 #[pyfunction(name="component_evolution_svg",signature=(panel,*,legend=None,options=None))]
 fn py_component_evolution_svg(
     panel: &Bound<'_, PyDict>,
@@ -577,11 +599,15 @@ fn py_component_evolution_svg(
 
 /// Build the 3D scene of one region-state evolution panel of three coordinates.
 ///
-/// Inputs: `panel` with three coordinates and `legend`, as for `component_evolution_svg`. Output:
-/// a `Scene3d` with the grown (or before-trim) and trimmed surfaces, the samples, the panel limits
-/// as `axis_limits`, the panel title as `title`, and the legend entries. Render it with
-/// `Scene3d.svg`, with `{"normalize_axes": True}` for a cube. Errors (`ValueError`): one or two
-/// coordinates (use `component_evolution_svg`) and the panel validation.
+/// Parameters:
+/// - `panel`, `legend`: as for `component_evolution_svg`, with three coordinates.
+///
+/// Returns: a `Scene3d` with the grown (or before-trim) and trimmed surfaces, the samples, the
+/// panel limits as `axis_limits`, the panel title as `title`, and the legend entries. Render it
+/// with `Scene3d.svg`; pass `{"normalize_axes": True}` to draw a cube.
+///
+/// Raises:
+/// - `ValueError`: one or two coordinates (use `component_evolution_svg`) or an invalid panel.
 #[pyfunction(name="component_evolution_scene",signature=(panel,*,legend=None))]
 fn py_component_evolution_scene(
     panel: &Bound<'_, PyDict>,
@@ -593,9 +619,7 @@ fn py_component_evolution_scene(
     })
 }
 
-/// Parse the box scene style over `BoxSceneStyle::default()` (blue edges of width 2, transparent
-/// faces): `color` ([r, g, b]), `alpha` (face opacity in [0, 1]), and `line_width` (pixels in
-/// (0, 32]). Unknown keys raise `ValueError("unknown box scene option: <name>")`.
+/// Parse the `style` mapping of `box_scene` over the native default.
 fn box_scene_style(style: Option<&Bound<'_, PyDict>>) -> PyResult<BoxSceneStyle> {
     let mut result = BoxSceneStyle::default();
     for (key, value) in style.into_iter().flatten() {
@@ -615,10 +639,18 @@ fn box_scene_style(style: Option<&Bound<'_, PyDict>>) -> PyResult<BoxSceneStyle>
 
 /// Build the scene of a three-dimensional box: its twelve edges and, with `alpha > 0`, its faces.
 ///
-/// Inputs: `lower` and `upper` (finite ordered bounds, at least three coordinates), `dimensions`
-/// (three distinct zero-based coordinates to display, or None for `[0, 1, 2]`), and `style` (see
-/// `box_scene_style`). Output: a `Scene3d` without labels or legend; render it with
-/// `Scene3d.svg`. Errors (`ValueError`): the native bound, coordinate, opacity, and width errors.
+/// Parameters:
+/// - `lower`, `upper` (array of float): finite ordered bounds with at least three coordinates.
+/// - `dimensions` (sequence of int or None): three distinct zero-based coordinates to display. None
+///   displays `[0, 1, 2]`.
+/// - `style` (dict or None): `color` ([r, g, b]; default blue), `alpha` (face opacity in [0, 1];
+///   default 0, transparent faces), and `line_width` (pixels in (0, 32]; default 2).
+///
+/// Returns: a `Scene3d` without labels or legend. Render it with `Scene3d.svg`.
+///
+/// Raises:
+/// - `ValueError`: invalid bounds, coordinates, opacity, or width, or an unknown style key
+///   ("unknown box scene option: <name>").
 #[pyfunction(name="box_scene",signature=(lower,upper,*,dimensions=None,style=None))]
 fn py_box_scene(
     lower: RealArray1,
@@ -637,13 +669,7 @@ fn py_box_scene(
     })
 }
 
-/// Parse the overrides of one projection marker layer over `MarkerOptions::default()` (every
-/// field None, the layer default).
-///
-/// Keys: `color` ([r, g, b]), `shape` (a marker name), `filled`, `outline`, `size` (area factor),
-/// `area` (square points), `edge_width` (points), `opacity` (in [0, 1]), and `label` (an empty
-/// label draws the marks without a legend entry). Each key accepts None, the layer default.
-/// Unknown keys raise `ValueError("unknown marker option: <name>")`.
+/// Parse the overrides of one projection marker layer; every key accepts None, the layer default.
 fn marker_options(value: &Bound<'_, PyAny>) -> PyResult<MarkerOptions> {
     let mut result = MarkerOptions::default();
     for (key, value) in value.cast::<PyDict>()? {
@@ -673,10 +699,7 @@ fn marker_options(value: &Bound<'_, PyAny>) -> PyResult<MarkerOptions> {
     Ok(result)
 }
 
-/// Parse the overrides of one projection line style over `LineOptions::default()`: `color`
-/// ([r, g, b]), `width` (points), `dash` (lengths in multiples of the width; an empty list is
-/// solid), and `opacity`. Each key accepts None. Unknown keys raise
-/// `ValueError("unknown line option: <name>")`.
+/// Parse the overrides of one projection line style; every key accepts None.
 fn line_options(value: &Bound<'_, PyAny>) -> PyResult<LineOptions> {
     let mut result = LineOptions::default();
     for (key, value) in value.cast::<PyDict>()? {
@@ -695,17 +718,8 @@ fn line_options(value: &Bound<'_, PyAny>) -> PyResult<LineOptions> {
     Ok(result)
 }
 
-/// Parse a projection style mapping over `ProjectionStyle::default()` (the DesignOptPy
-/// `plot_projection` defaults).
-///
-/// Keys: the native `ProjectionStyle` fields `axes_labels` (`[x, y]` or None), `requirement_colors`,
-/// `requirement_labels`, `rejected_color`, `plot_intervals`, `plot_solution_box`, the marker layers
-/// `valid_options`, `bad_options`, and `infeasible_options` (see `marker_options`), the lines
-/// `interval_options` and `box_options` (see `line_options`), `axis_label_options` (`font_size` in
-/// points and `color`), and `legend_options` (`font_size` in points). Sizes are typographic points,
-/// drawn at 100/72 pixels each. Unknown keys raise `ValueError("unknown projection style option:
-/// <name>")`, `ValueError("unknown text option: <name>")`, or `ValueError("unknown legend option:
-/// <name>")`.
+/// Parse a projection style mapping over the native `ProjectionStyle` default; `projection_svg`
+/// documents the keys.
 pub(super) fn projection_style_from_python(
     style: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<ProjectionStyle> {
@@ -760,8 +774,10 @@ pub(super) fn projection_style_from_python(
     Ok(result)
 }
 
-/// Return a color as three Python integers. PyO3 converts a `[u8; 3]` to `bytes`, which a JSON
-/// encoder rejects, so the style records widen the channels to integers that become a list.
+/// Return a color as three Python integers.
+///
+/// PyO3 converts a `[u8; 3]` to `bytes`, which a JSON encoder rejects. The wider integers become a
+/// list.
 fn rgb(color: [u8; 3]) -> [u16; 3] {
     color.map(u16::from)
 }
@@ -797,11 +813,11 @@ fn line_options_to_python<'py>(
     Ok(item)
 }
 
-/// Convert a native projection style to the mapping that `projection_style_from_python` reads.
+/// Convert a native projection style to the mapping that `projection_svg` reads.
 ///
-/// Output: every `ProjectionStyle` field; an unset override is None, colors are `[r, g, b]`
-/// lists of integers, and marker shapes are marker names. Passing the result back draws the same
-/// style, and the record is valid JSON input.
+/// Every `ProjectionStyle` field is present: an unset override is None, a color is a `[r, g, b]`
+/// list of integers, and a marker shape is a marker name. The mapping is valid JSON, and passing it
+/// back draws the same style.
 pub(super) fn projection_style_to_python<'py>(
     py: Python<'py>,
     style: &ProjectionStyle,
@@ -846,16 +862,39 @@ pub(super) fn projection_style_to_python<'py>(
 
 /// Draw one projection pair as layered markers with interval guides and the solution box.
 ///
-/// Inputs: `data`, a mapping with the native `ProjectionData` fields, all required: `points`
-/// (shape `(n, 2)`), `is_good`, `is_physically_feasible`, and `model_rejected` (one Boolean per
-/// row), `violated_requirement` (a zero-based requirement index per bad row, None otherwise),
-/// `design_lower`, `design_upper`, `box_lower`, `box_upper` (two values each), and
-/// `physical_feasibility_required` (the valid layer then reads "valid design", else "good
-/// design"); `style` (see `projection_style_from_python`; None is the default style); `options`
-/// (title, axis labels when `style["axes_labels"]` is None, size, limits, record limit, and text
-/// sizes; the style text sizes replace the axis-label and legend sizes of `options`). Output:
-/// `plotted` counts the rows with finite coordinates once and `skipped` the others. Errors
-/// (`ValueError`): the native alignment, bound, style, and plot option errors.
+/// Parameters:
+/// - `data` (dict): the native `ProjectionData` fields, all required: `points` (shape `(n, 2)`);
+///   `is_good`, `is_physically_feasible`, and `model_rejected` (one bool per row);
+///   `violated_requirement` (a zero-based requirement index per bad row, None otherwise);
+///   `design_lower`, `design_upper`, `box_lower`, `box_upper` (two values each); and
+///   `physical_feasibility_required` (bool; True labels the valid layer "valid design", False "good
+///   design").
+/// - `style` (dict or None): overrides of the default style; `XRaySession.projection_style` returns
+///   a complete style. Keys:
+///   - `axes_labels` (`[x, y]` or None), `requirement_colors`, `requirement_labels`,
+///     `rejected_color`, `plot_intervals`, and `plot_solution_box`.
+///   - marker layers `valid_options`, `bad_options`, and `infeasible_options`: mappings with
+///     `color` ([r, g, b]), `shape` (a marker name), `filled`, `outline`, `size` (area factor),
+///     `area` (square points), `edge_width` (points), `opacity` (in [0, 1]), and `label` (an empty
+///     label draws the marks without a legend entry). Each key accepts None, the layer default.
+///   - lines `interval_options` and `box_options`: mappings with `color`, `width` (points), `dash`
+///     (lengths in multiples of the width; an empty list is solid), and `opacity`. Each key accepts
+///     None.
+///   - `axis_label_options` (`font_size` in points and `color`) and `legend_options` (`font_size`
+///     in points).
+///
+///   Sizes are typographic points, drawn at 100/72 pixels each.
+/// - `options` (dict or None): the shared plot options (title, axis labels when
+///   `style["axes_labels"]` is None, size, limits, record limit, and text sizes). The style text
+///   sizes replace the axis-label and legend sizes of `options`.
+///
+/// Returns: an `SvgPlot`. `plotted` counts the rows with finite coordinates once, and `skipped`
+/// counts the others.
+///
+/// Raises:
+/// - `ValueError`: misaligned rows, invalid bounds, an invalid style or plot option, or an unknown
+///   style key ("unknown projection style option", "unknown marker option", "unknown line option",
+///   "unknown text option", or "unknown legend option", each followed by the name).
 #[pyfunction(name="projection_svg",signature=(data,*,style=None,options=None))]
 fn py_projection_svg(
     data: &Bound<'_, PyDict>,

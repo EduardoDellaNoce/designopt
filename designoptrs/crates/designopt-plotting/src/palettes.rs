@@ -3,36 +3,38 @@
 
 //! Colorblind-safe categorical palettes: IBM, Okabe-Ito, and Paul Tol.
 //!
-//! Behavior: three functions select colors from stored palette tables.
-//! [`color_palette_ibm`] reads the five IBM colors, [`color_palette_okabe_ito`] the eight
-//! Okabe-Ito colors, and [`color_palette_tol`] one of the 18 Paul Tol palettes of
-//! [`TolPalette`]. Each color is a row of three 8-bit red, green, and blue (RGB) channels.
-//! A selection is `None`, which returns every color in palette order, or a slice of
-//! [`ColorChoice`] requests. The output keeps the request order and repetitions, so IBM
-//! `[4, 0, 4]` gives yellow, blue, yellow, and an empty slice gives no color.
-//! `ColorChoice::Index` is zero-based. IBM and Okabe-Ito indices must satisfy `0 <= i < n`.
-//! Tol indices are cyclic: index `i` selects row `i mod n` with a nonnegative remainder, so
-//! `n` selects the first color and `-1` the last. `ColorChoice::Name` matches a stored color
-//! name under the choice-name rule of `designopt_core::choice_names` (`"ORANGE"` selects
-//! `orange`, and `"Sky_Blue"` selects `sky-blue`). Ten Tol palettes
-//! (`sunset` to `smooth-rainbow`) have no color names and reject every name request.
-//! The last row of `muted`, `sunset`, `nightfall`, `burd`, `prgn`, `ylorbr`, `iridescent`,
-//! `incandescent`, `discrete-rainbow`, `discrete-rainbow-23`, and `smooth-rainbow` is the
-//! author's color for missing or invalid data. The functions return it as an ordinary row and
-//! do not detect missing data. They never resample a palette, also where its author permits
-//! interpolation. The tables and the selection rules equal those of DesignOptPy, whose
-//! functions return the same rows divided by 255 as floats in `[0, 1]`.
+//! The palette authors chose the colors so that they stay distinguishable for the common forms of
+//! color-vision deficiency (deuteranopia, protanopia, and tritanopia). Selecting a color does not
+//! test the accessibility of a complete figure. The palettes carry no good or bad meaning. For
+//! good and bad designs use [`crate::style::GOOD_COLOR`] and [`crate::style::BAD_COLOR`]; for
+//! plain series use [`crate::style::item_color`].
 //!
-//! The palettes carry no good or bad meaning. For good and bad designs use
-//! [`crate::style::GOOD_COLOR`] and [`crate::style::BAD_COLOR`]; for plain series use
-//! [`crate::style::item_color`].
+//! [`color_palette_ibm`], [`color_palette_okabe_ito`], and [`color_palette_tol`] return rows of
+//! three 8-bit red, green, and blue (RGB) channels from stored tables. A selection is `None` for
+//! every color, or a slice of [`ColorChoice`] requests by index or by name. The output keeps the
+//! request order and repetitions. Tol indices are cyclic: the row is the index modulo the palette
+//! length, so a short palette colors any number of series.
 //!
-//! Theory: the palette authors chose the colors so that they stay distinguishable for the
-//! common forms of color-vision deficiency (deuteranopia, protanopia, and tritanopia).
-//! Selection does not test the accessibility of a complete figure. An 8-bit channel holds
-//! the integers 0 to 255, so a division by 255 maps the full byte range to `[0, 1]`. Cyclic
-//! indexing lets a caller color any number of series with a short palette; the rule is the
-//! remainder after division by the palette length (modular arithmetic).
+//! Several Tol palettes end with the color that their author reserves for missing or invalid
+//! data ([`TolPalette`] names them). The functions return that row as an ordinary color and do not
+//! detect missing data. They never resample a palette, also where its author permits
+//! interpolation.
+//!
+//! # Examples
+//!
+//! ```
+//! use designopt_plotting::palettes::{ColorChoice, TolPalette, color_palette_ibm, color_palette_tol};
+//! use ColorChoice::{Index, Name};
+//!
+//! // IBM `[4, 0, 4]` gives yellow, blue, yellow.
+//! let rows = color_palette_ibm(Some(&[Index(4), Index(0), Index(4)]))?;
+//! assert_eq!(rows, [[0xFF, 0xB0, 0x00], [0x64, 0x8F, 0xFF], [0xFF, 0xB0, 0x00]]);
+//!
+//! // Tol `bright` has seven colors: index 7 is the first (blue), and "GREY" matches `grey`.
+//! let rows = color_palette_tol(Some(&[Index(7), Name("GREY")]), TolPalette::Bright)?;
+//! assert_eq!(rows, [[0x44, 0x77, 0xAA], [0xBB, 0xBB, 0xBB]]);
+//! # Ok::<(), designopt_plotting::DesignOptError>(())
+//! ```
 
 use crate::{Result, invalid};
 
@@ -436,8 +438,7 @@ impl TolPalette {
         Self::SmoothRainbow,
     ];
 
-    /// Return the shared name, for example `"high-contrast"` or `"discrete-rainbow-23"`.
-    /// DesignOptPy uses the same names for `palette_type`.
+    /// Return the canonical name, for example `"high-contrast"` or `"discrete-rainbow-23"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Bright => "bright",
@@ -461,9 +462,10 @@ impl TolPalette {
         }
     }
 
-    /// Return the palette that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
+    /// Return the palette that a name selects, or `None`.
     ///
-    /// No alias applies. DesignOptPy matches `palette_type` under the same rule.
+    /// The name matches under the choice-name rule of [`designopt_core::choice_names`]. No alias
+    /// applies.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|palette| {
             designopt_core::choice_names::choice_name_matches(name, palette.as_str())
@@ -501,8 +503,8 @@ designopt_core::assert_choice_names!(TolPalette);
 pub enum ColorChoice<'a> {
     /// Zero-based row index. IBM and Okabe-Ito need `0 <= i < n`; Tol indices are cyclic.
     Index(i64),
-    /// Color name, matched under the choice-name rule of `designopt_core::choice_names`, such as
-    /// `"Sky_Blue"` for `sky-blue`.
+    /// Color name, matched under the choice-name rule of [`designopt_core::choice_names`], such
+    /// as `"Sky_Blue"` for `sky-blue`. The ten Tol palettes without color names reject every name.
     Name(&'a str),
 }
 
@@ -511,11 +513,12 @@ pub enum ColorChoice<'a> {
 /// Input: `selection` is `None` for the five colors in palette order (blue, purple, pink,
 /// orange, yellow), or requests in output order: zero-based indices `0 <= i < 5` and color
 /// names (choice-name rule). An empty slice selects no color.
-/// Output: one `[red, green, blue]` byte row per request. DesignOptPy `color_palette_ibm`
-/// returns the same rows divided by 255.
+/// Output: one `[red, green, blue]` byte row per request.
 ///
-/// Errors: `InvalidInput` for an index outside `0..5` or an unknown name, before any output.
-/// The first failing request decides the message.
+/// # Errors
+///
+/// `InvalidInput` for an index outside `0..5` or an unknown name. The first failing request decides
+/// the message.
 pub fn color_palette_ibm(selection: Option<&[ColorChoice<'_>]>) -> Result<Vec<[u8; 3]>> {
     select(&IBM, "IBM", selection, None)
 }
@@ -526,11 +529,12 @@ pub fn color_palette_ibm(selection: Option<&[ColorChoice<'_>]>) -> Result<Vec<[u
 /// bluish-green, yellow, blue, vermilion, reddish-purple), or requests in output order:
 /// zero-based indices `0 <= i < 8` and color names (choice-name rule). An empty slice
 /// selects no color.
-/// Output: one `[red, green, blue]` byte row per request. DesignOptPy
-/// `color_palette_okabe_ito` returns the same rows divided by 255.
+/// Output: one `[red, green, blue]` byte row per request.
 ///
-/// Errors: `InvalidInput` for an index outside `0..8` or an unknown name, before any output.
-/// The first failing request decides the message.
+/// # Errors
+///
+/// `InvalidInput` for an index outside `0..8` or an unknown name. The first failing request decides
+/// the message.
 pub fn color_palette_okabe_ito(selection: Option<&[ColorChoice<'_>]>) -> Result<Vec<[u8; 3]>> {
     select(&OKABE_ITO, "Okabe-Ito", selection, None)
 }
@@ -541,13 +545,12 @@ pub fn color_palette_okabe_ito(selection: Option<&[ColorChoice<'_>]>) -> Result<
 /// output order. An index `i` of any sign selects row `i.rem_euclid(n)` of the `n` stored rows,
 /// so on `bright` (n = 7) the requests `[0, 7, 14, -1, -8]` give blue, blue, blue, grey, grey.
 /// A name matches a stored color name under the choice-name rule. An empty slice selects no color.
-/// `palette` is one of the 18 [`TolPalette`] values.
-/// Output: one `[red, green, blue]` byte row per request. DesignOptPy `color_palette_tol`
-/// returns the same rows divided by 255.
+/// Output: one `[red, green, blue]` byte row per request.
 ///
-/// Errors: `InvalidInput` for an unknown name, or for any name on one of the ten palettes
-/// without color names (also when other requests are indices), before any output. The first
-/// failing request decides the message.
+/// # Errors
+///
+/// `InvalidInput` for an unknown name, or for any name on one of the ten palettes without color
+/// names (also when other requests are indices). The first failing request decides the message.
 pub fn color_palette_tol(
     selection: Option<&[ColorChoice<'_>]>,
     palette: TolPalette,

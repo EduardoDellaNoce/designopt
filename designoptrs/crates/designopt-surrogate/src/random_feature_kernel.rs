@@ -1,16 +1,4 @@
-//! Gaussian random Fourier features with epsilon-insensitive linear regression.
-//!
-//! This learner has a different loss from kernel ridge regression. Keep their names and fitted states distinct.
-//! Normalize relative observation weights, standardize by their unbiased sample spread, map features, then solve the bounded dual.
-//!
-//! Theory: the map `sqrt(2 / D) cos(W^T u + phase)`, with Gaussian frequencies of deviation `sqrt(2) / kernel_scale`
-//! and uniform phases, approximates the Gaussian kernel `exp(-||u - v||^2 / kernel_scale^2)` (random Fourier
-//! features). A linear model in these features then minimizes
-//! `lambda / 2 ||parameters||^2 + sum(w_i max(0, |residual_i| - epsilon))` after the response median is
-//! subtracted. Exact dual coordinate steps solve it; convergence is declared on the projected subgradient
-//! residual after a full sweep. The approximation trades accuracy for work. Exactly constant columns keep
-//! scale one, so rounding noise is not amplified. The native ChaCha stream differs from scikit-learn, so equal
-//! seeds give other features there.
+//! Random Fourier feature regression with an epsilon-insensitive loss: [`RandomFeatureKernelSurrogate`].
 
 use crate::protocol::{normalized_observation_weights, unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
@@ -21,25 +9,39 @@ use rand::{Rng, SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
 use std::time::Instant;
 
-/// Settings of the random-feature Gaussian learner. Positive finite scales and regularization are required.
+/// Options of [`RandomFeatureKernelSurrogate`].
 #[derive(Debug, Clone)]
 pub struct RandomFeatureKernelOptions {
+    /// Length scale `l` of the approximated Gaussian kernel `exp(-||u - v||^2 / l^2)`, in standardized
+    /// coordinates, finite and positive. Default: `1.0`.
     pub kernel_scale: f64,
-    /// None uses the next power of two at or above 32*dimensions, capped at 32768.
+    /// Number of random features `D`, at least 1. Default: `None`, the next power of two at or above
+    /// `32 * variables`, capped at 32768.
+    ///
+    /// More features approximate the kernel better, at a cost proportional to `D` in time and memory.
     pub n_components: Option<usize>,
-    /// None uses 1/n, where n counts retained positive-weight observations.
+    /// Penalty `lambda` on the squared parameter norm, finite and positive. Default: `None`, which uses `1 / n` for
+    /// `n` rows with a positive weight.
     pub regularization: Option<f64>,
-    /// None uses Hazen interquartile range/13.49, or 0.1 when that spread is zero.
+    /// Half width of the insensitive band, in response units, finite and nonnegative. Default: `None`, which uses
+    /// the interquartile range of each response column divided by 13.49 (Hazen quantiles), or `0.1` when that
+    /// range is zero. Residuals inside the band cost nothing.
     pub epsilon: Option<f64>,
-    /// Maximum dual sweeps. Default 1000. The limit keeps the last finite iterate and reports nonconvergence.
+    /// Largest number of dual sweeps, at least 1. Default: `1000`. A fit that reaches it keeps the last iterate
+    /// and reports [`RandomFeatureTermination::IterationLimit`].
     pub maximum_iterations: usize,
-    /// Maximum projected dual coordinate optimality residual for declared convergence. Default 1e-4.
+    /// The solve converges when the largest projected optimality residual of the dual coordinates is at or below
+    /// this finite positive value. Default: `1e-4`.
     pub tolerance: f64,
+    /// Seed of the random features and of the sweep order. Default: `0`.
     pub seed: u64,
+    /// Keep the primal objective after each sweep in [`RandomFeatureOutputDiagnostics::objective_history`].
+    /// Default: `false`.
     pub retain_history: bool,
 }
 
 impl Default for RandomFeatureKernelOptions {
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             kernel_scale: 1.0,
@@ -54,40 +56,60 @@ impl Default for RandomFeatureKernelOptions {
     }
 }
 
-/// Numerical solver termination. An iteration limit retains the finite last iterate and reports nonconvergence.
+/// How the dual solve of one output ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RandomFeatureTermination {
+    /// The optimality residual fell to the tolerance: the solve converged.
     OptimalityTolerance,
+    /// The solve used all sweeps. The model keeps the last finite iterate, which is usable but not converged.
     IterationLimit,
 }
 
-/// Per-output fitted settings and actual dual-solver evidence.
+/// Diagnostics of the fit of one output of a [`RandomFeatureKernelSurrogate`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RandomFeatureOutputDiagnostics {
+    /// Penalty `lambda` in use.
     pub regularization: f64,
+    /// Band half width in use, in response units.
     pub epsilon: f64,
+    /// Response median that the fit subtracts and the prediction adds back.
     pub offset: f64,
+    /// How the solve ended.
     pub termination: RandomFeatureTermination,
+    /// True for [`RandomFeatureTermination::OptimalityTolerance`].
     pub converged: bool,
+    /// Dual sweeps.
     pub iterations: usize,
+    /// Dual coordinate steps that changed a value.
     pub coordinate_updates: usize,
+    /// Largest projected optimality residual after the last sweep.
     pub maximum_optimality_residual: f64,
-    /// Primal objective including the penalized residual intercept, as in LinearSVR.
+    /// Primal objective at the solution. The intercept column is penalized like the other parameters.
     pub objective: f64,
+    /// Primal objective after each sweep. `None` unless [`RandomFeatureKernelOptions::retain_history`] is set.
     pub objective_history: Option<Vec<f64>>,
 }
 
-/// Finite-row ownership, active observation count, design standardization, and independent output diagnostics.
+/// Diagnostics of a [`RandomFeatureKernelSurrogate`] fit.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RandomFeatureKernelDiagnostics {
+    /// Rows with finite values, including rows with zero weight.
     pub accepted_rows: usize,
+    /// Rows dropped because they held a nonfinite value.
     pub discarded_rows: usize,
+    /// Accepted rows with a positive weight, which the fit uses.
     pub positive_weight_rows: usize,
+    /// Number of random features `D` in use.
     pub n_components: usize,
+    /// Weighted mean of each design column that the standardization subtracts.
     pub center: Array1<f64>,
+    /// Weighted sample standard deviation of each design column that the standardization divides by; 1 for a
+    /// constant column.
     pub scale: Array1<f64>,
+    /// One record per output.
     pub outputs: Vec<RandomFeatureOutputDiagnostics>,
+    /// Wall-clock time of the fit, in seconds.
     pub elapsed_seconds: f64,
 }
 
@@ -101,21 +123,32 @@ struct RandomFeatureFit {
     offsets: Array1<f64>,
 }
 
-/// Native random-feature epsilon-insensitive response model for finite sample-major designs.
-/// Remove zero-weight rows before resolving sample spread, feature count, regularization, and epsilon.
-/// The approximate Gaussian kernel is exp(-||u-v||^2/kernel_scale^2). Independent Gaussian frequencies approximate this kernel.
-/// A median response offset reduces the effect of the penalized linear intercept. Uncertainty remains unavailable.
-/// The native seeded generator differs from scikit-learn's generator; random approximations need not coincide.
+/// Kernel regression on random Fourier features, with an epsilon-insensitive loss (linear support vector regression).
+///
+/// The feature map `z(u) = sqrt(2 / D) cos(W^T u + phase)`, with Gaussian frequencies `W` of standard deviation
+/// `sqrt(2) / kernel_scale` and uniform phases, satisfies `E[z(u)^T z(v)] = exp(-||u - v||^2 / kernel_scale^2)`.
+/// So a linear model in `D` random features approximates a Gaussian kernel model, at a cost linear in the row
+/// count instead of cubic. The approximation trades accuracy for work. The designs are standardized by their
+/// weighted mean and weighted sample standard deviation, and each output subtracts its response median.
+///
+/// Each output minimizes `lambda / 2 ||beta||^2 + sum_i w_i max(0, |r_i| - epsilon)` over the feature coefficients
+/// `beta` and an intercept, with weights `w_i` that sum to 1 and residuals `r_i`. Residuals within `epsilon` cost
+/// nothing, so the fit ignores small errors. Exact coordinate steps, in a seeded random order per sweep, solve the
+/// bounded dual, and convergence is tested on the projected optimality residual after each sweep. Its loss
+/// differs from kernel ridge regression ([`KernelRidgeSurrogate`](crate::KernelRidgeSurrogate)). The model
+/// predicts a mean only.
 #[derive(Debug, Clone, Default)]
 pub struct RandomFeatureKernelSurrogate {
+    /// Options of the next fit.
     pub options: RandomFeatureKernelOptions,
     data: Option<TrainingData>,
     fitted: Option<RandomFeatureFit>,
+    /// Diagnostics of the last successful fit. `None` before the first fit.
     pub diagnostics: Option<RandomFeatureKernelDiagnostics>,
 }
 
 impl RandomFeatureKernelSurrogate {
-    /// Construct an unfitted learner with explicit controls. Validate numerical domains during fitting.
+    /// Create an unfitted model. The fit validates the options.
     pub fn new(options: RandomFeatureKernelOptions) -> Self {
         Self {
             options,
@@ -125,8 +158,15 @@ impl RandomFeatureKernelSurrogate {
 }
 
 impl PredictionModel for RandomFeatureKernelSurrogate {
-    /// Predict finite aligned queries using the retained standardization and feature map. Reject derived arithmetic overflow.
-    /// The rows are mapped in blocks of bounded memory; the means do not depend on the block size.
+    /// Predict the mean at finite query rows. The standard deviation is `None`.
+    ///
+    /// The rows are mapped in blocks of bounded memory; a row gets the same mean alone or in a batch.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before the first fit, for an invalid query, or for a batch whose feature
+    /// rows exceed the addressable memory. [`DesignOptError::Numerical`] if a standardized value, a feature, or a
+    /// prediction is not finite.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, fit.center.len())?;
@@ -134,8 +174,8 @@ impl PredictionModel for RandomFeatureKernelSurrogate {
         Prediction::new(mean, None, None)
     }
 
-    /// Evaluate only requested output coefficients, preserving order and repetitions.
-    /// Empty queries or selections validate widths and indices without constructing a feature map.
+    /// Predict only the requested outputs, in the order of `outputs`. An empty query or selection builds no feature
+    /// map.
     fn predict_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -162,14 +202,23 @@ impl PredictionModel for RandomFeatureKernelSurrogate {
 }
 
 impl TrainableModel for RandomFeatureKernelSurrogate {
-    /// Fit independent scalar epsilon-insensitive models with equal observation weights.
+    /// Fit without weights. See [`TrainableModel::fit_weighted`].
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Fit relative-weighted Gaussian features. Common positive weight scaling leaves the objective unchanged.
-    /// The bounded dual minimizes 0.5*||Z^T beta||^2 - y^T beta + epsilon*sum(abs(beta)), |beta_i|<=w_i/lambda.
-    /// Z includes the penalized residual intercept. Cyclic exact coordinate minimizers retain visible optimality evidence.
+    /// Fit with optional relative observation weights, normalized to sum 1, so a common factor has no effect.
+    ///
+    /// Rows with a nonfinite value are dropped. Rows with zero weight stay in the training data but do not enter
+    /// the standardization, the defaults, or the fit. The dual of each output minimizes
+    /// `0.5 ||Z^T a||^2 - y^T a + epsilon sum(|a_i|)` subject to `|a_i| <= w_i / lambda`, where `Z` holds the features
+    /// and the intercept column. A failed fit leaves the model unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for invalid options, data, or weights, or for feature arrays that exceed
+    /// the addressable memory. [`DesignOptError::Numerical`] if the standardization, the frequencies, the dual
+    /// bounds, the responses, or the solve leave the finite range.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,

@@ -13,9 +13,10 @@ use rand::RngCore;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-/// Combine performance satisfaction and physical feasibility into acceptable/useful labels.
-/// The canonical names are `Omega0`, `Omega1`, `Omega2`, and `Omega3`, as in DesignOptPy. Parsers and
-/// configuration files match them under the choice-name rule of `designopt_core::choice_names`.
+/// Combine good performance and physical feasibility into the acceptable and useful labels.
+///
+/// An acceptable design counts toward purity. A useful design counts toward the measure of the candidate box.
+/// Default: `Omega2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 pub enum RequirementSpace {
     /// Accept good performance. Every design is useful.
@@ -29,35 +30,45 @@ pub enum RequirementSpace {
     Omega3,
 }
 
-/// Select how many order/anchor groups greedy trimming examines.
+/// Pass schedule of the greedy trimming search.
+///
+/// [`trim_box`](crate::trim_box) defines passes and anchors. More passes cost more measure calls and can
+/// find a larger box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TrimmingPasses {
-    /// Examine each order without a protected anchor.
+    /// Run each removal order once, without an anchor.
     Single,
-    /// Also examine each initially viable anchor. This remains a greedy search.
+    /// Run each order without an anchor, then once more per anchor. This remains a greedy search.
     #[default]
     Full,
-    /// Visit only anchors not covered by earlier best group results.
+    /// As `Full`, but skip each anchor that the best pass of an earlier group (the unanchored group
+    /// included) kept inside its box, and stop when every anchor is covered. Fewer passes than `Full`,
+    /// so the box can be smaller.
     Reduced,
 }
 
-/// Order requested exclusions by their performance score.
+/// Removal order of the rows that trimming or leanness excludes, from their performance scores.
+///
+/// [`trimming_order`](crate::trimming_order) builds the orders. Score sorts are stable: equal scores keep
+/// their row order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TrimmingOrderMode {
-    /// Stable ascending scores.
+    /// Lowest score first.
     ScoreAscending,
-    /// Stable descending scores. Equal scores retain their original order.
+    /// Highest score first.
     ScoreDescending,
-    /// Examine ascending and descending scores independently.
+    /// Two orders: ascending and descending. Trimming runs its passes for each.
     #[default]
     ScoreAscendingThenDescending,
-    /// Shuffle exclusions with the run's explicit generator.
+    /// One random permutation, drawn from the run generator.
     Random,
 }
 
-/// Remove unsupported faces while preserving the selected useful sample set.
+/// When a box run applies leanness ([`make_box_lean`](crate::make_box_lean)).
+///
+/// Leanness removes box space that no useful row supports, and keeps each useful row that the box holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum LeannessPolicy {
@@ -66,20 +77,23 @@ pub enum LeannessPolicy {
     Always,
     /// Apply only at the end.
     EndOnly,
-    /// Retain every face selected by trimming.
+    /// Never apply leanness. The accepted box is the trimmed box.
     Never,
 }
 
-/// Select the heuristic relating sampled purity to the next growth rate.
+/// Heuristic that turns the sampled purity into the next growth rate.
+///
+/// [`growth_rate_multiplier`](crate::growth_rate_multiplier) gives the formulas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum GrowthAdaptation {
-    /// Use the direct purity/target ratio.
+    /// The ratio of purity to target.
     Linear,
-    /// Use accepted-to-rejected volume ratios and an effective dimensional exponent.
+    /// The accepted-to-rejected volume ratio against the target ratio, with an effective dimensional
+    /// exponent.
     #[default]
     Volume,
-    /// Use the rejected-fraction ratio and the same dimensional exponent.
+    /// The rejected-fraction ratio only, with the same exponent.
     VolumeConservative,
 }
 
@@ -90,7 +104,7 @@ impl RequirementSpace {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 4] = [Self::Omega0, Self::Omega1, Self::Omega2, Self::Omega3];
 
-    /// Return the exact workflow name without changing archive serialization.
+    /// Return the name of the choice: `Omega0`, `Omega1`, `Omega2`, or `Omega3`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Omega0 => "Omega0",
@@ -100,8 +114,8 @@ impl RequirementSpace {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
-    /// Accept `Omega0`, `Omega1`, `Omega2`, `Omega3`.
+    /// Parse a name of [`as_str`](Self::as_str) under the rule of [`designopt_core::choice_names`].
+    /// Return `None` for an unsupported name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["Omega0", "Omega1", "Omega2", "Omega3"]) {
             Some("Omega0") => Some(Self::Omega0),
@@ -120,7 +134,7 @@ impl TrimmingPasses {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 3] = [Self::Single, Self::Full, Self::Reduced];
 
-    /// Return the exact lowercase workflow name without changing archive serialization.
+    /// Return the name of the choice: `single`, `full`, or `reduced`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Single => "single",
@@ -129,8 +143,8 @@ impl TrimmingPasses {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
-    /// Accept `single`, `full`, `reduced`.
+    /// Parse a name of [`as_str`](Self::as_str) under the rule of [`designopt_core::choice_names`].
+    /// Return `None` for an unsupported name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["single", "full", "reduced"]) {
             Some("single") => Some(Self::Single),
@@ -153,7 +167,8 @@ impl TrimmingOrderMode {
         Self::Random,
     ];
 
-    /// Return the exact workflow name used by host options and native serialization.
+    /// Return the name of the choice: `score-ascending`, `score-descending`,
+    /// `score-ascending-then-descending`, or `random`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ScoreAscending => "score-ascending",
@@ -163,8 +178,8 @@ impl TrimmingOrderMode {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
-    /// Accept `score-ascending`, `score-descending`, `score-ascending-then-descending`, `random`.
+    /// Parse a name of [`as_str`](Self::as_str) under the rule of [`designopt_core::choice_names`].
+    /// Return `None` for an unsupported name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(
             name,
@@ -191,7 +206,7 @@ impl LeannessPolicy {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 3] = [Self::Always, Self::EndOnly, Self::Never];
 
-    /// Return the exact lowercase workflow name without changing archive serialization.
+    /// Return the name of the choice: `always`, `end-only`, or `never`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Always => "always",
@@ -200,8 +215,8 @@ impl LeannessPolicy {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
-    /// Accept `always`, `end-only`, `never`.
+    /// Parse a name of [`as_str`](Self::as_str) under the rule of [`designopt_core::choice_names`].
+    /// Return `None` for an unsupported name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["always", "end-only", "never"]) {
             Some("always") => Some(Self::Always),
@@ -219,7 +234,7 @@ impl GrowthAdaptation {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 3] = [Self::Linear, Self::Volume, Self::VolumeConservative];
 
-    /// Return the exact lowercase workflow name without changing archive serialization.
+    /// Return the name of the choice: `linear`, `volume`, or `volume-conservative`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Linear => "linear",
@@ -228,8 +243,8 @@ impl GrowthAdaptation {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
-    /// Accept `linear`, `volume`, `volume-conservative`.
+    /// Parse a name of [`as_str`](Self::as_str) under the rule of [`designopt_core::choice_names`].
+    /// Return `None` for an unsupported name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["linear", "volume", "volume-conservative"]) {
             Some("linear") => Some(Self::Linear),
@@ -251,8 +266,8 @@ pub enum OptimizationPhase {
 }
 
 impl OptimizationPhase {
-    /// Return the phase name of records and archives: `exploration` or `consolidation`.
-    /// The names equal the serialized names and the DesignOptPy phase values.
+    /// Return the phase name of records and archives: `exploration` or `consolidation`. It equals the
+    /// serialized name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Exploration => "exploration",
@@ -288,7 +303,7 @@ pub enum SsoTerminationReason {
     ExplorationEvaluationLimit,
     /// No higher-priority stopping fact applies.
     IterationLimit,
-    /// A native progress callback explicitly stopped the run.
+    /// The progress callback returned `true` and stopped the run.
     Stopped,
 }
 
@@ -298,7 +313,8 @@ pub enum SsoTerminationReason {
 pub enum GrowthRateUpdate {
     /// The caller disabled adaptation.
     NotAdaptive,
-    /// Unsuitable evidence reduced the next rate before any purity bypass: the rate times
+    /// The sample was unsuitable for trimming, so the run kept the prior box and reduced the next rate
+    /// before any purity bypass: the rate times
     /// `min(0.5, minimum_growth_factor)`, or times 0.5 when that factor is zero, clipped to the rate bounds.
     ReducedAfterRollback,
     /// Positive measured growth allowed the configured policy to run.
@@ -315,7 +331,7 @@ pub enum GrowthRateUpdate {
 ///
 /// An evaluated batch is a batch whose rows reached the evaluator. A batch that an evaluation cap or a work limit
 /// stopped before evaluation is not an evaluated batch. A cap that is `None` is never exhausted. Box and component
-/// results fill it, also when history retention is off. DesignOptPy `SsoOperationSummary` has the same fields.
+/// results fill it, also when history retention is off.
 ///
 /// The flags are independent facts. For example, a run with fixed consolidation iterations can meet the
 /// consolidation purity in its last batch and exhaust its consolidation iterations at the same time. A run status
@@ -397,13 +413,13 @@ pub(crate) struct TerminationFacts {
 }
 
 impl TerminationFacts {
-    /// Build the operation summary of the run from the accumulated facts.
+    /// Build the operation summary of the run from the accumulated facts, the row caps of the options, and
+    /// the effective phase iteration limits (`phase_iterations`).
     ///
-    /// Inputs: the optional total and phase row caps of the run options, and the effective phase iteration limits
-    /// (`phase_iterations`). Output: the counts and flags of `SsoOperationSummary`. A cap is exhausted when its rows
-    /// reach it or when it refused a scheduled batch. Whole-batch admission can leave up to one batch minus one row
-    /// of a cap unused, so the row count alone does not show the stop. A cap of `None` is never exhausted. A phase
-    /// limit is exhausted when the evaluated batches of the phase reach it, so a zero limit is always exhausted.
+    /// A cap is exhausted when its rows reach it or when it refused a scheduled batch. Whole-batch admission
+    /// can leave up to one batch minus one row of a cap unused, so the row count alone does not show the
+    /// stop. A cap of `None` is never exhausted. A phase limit is exhausted when the evaluated batches of the
+    /// phase reach it, so a zero limit is always exhausted.
     pub fn summary(
         &self,
         total_cap: Option<usize>,
@@ -508,24 +524,28 @@ impl TerminationFacts {
 /// Controls for a finite, greedy trimming search on finite samples.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrimOptions {
-    /// Interpolate from a viable coordinate toward the rejected coordinate, in [0, 1].
+    /// Position of a cut between the viable coordinate (0) and the rejected coordinate (1), in `[0, 1]`.
+    /// Default: `0.5`.
     pub slack: f64,
-    /// Order/anchor search policy. Box trimming defaults to Full, as in DesignOptPy.
+    /// Order and anchor search policy. Default: [`TrimmingPasses::Full`].
     pub passes: TrimmingPasses,
-    /// Positive pass cap. None examines every configured pass.
+    /// Positive cap of examined passes. Default: `None`, which examines every configured pass.
     pub maximum_passes: Option<usize>,
-    /// Threads for the anchored passes of `TrimmingPasses::Full`. Default `WorkerCount::ONE`: the serial search.
+    /// Threads for the anchored passes of [`TrimmingPasses::Full`]. Default: [`WorkerCount::ONE`], the
+    /// serial search.
+    ///
     /// The selected box and every reported count are the same for each worker count. More than one worker
-    /// needs a measure that threads can share: the built-in measure, or `trim_box_with_sync_measure`.
-    /// Measured (release build, 3 coordinates, two orders, a loaded 12-thread computer): 1000 rows took 42 ms with
-    /// one worker, 16 ms with four, and 12 ms with eight. A search below `PARALLEL_BOX_WORK` stays serial.
-    /// The value is a run-time control, so it is not serialized.
+    /// needs a measure that threads can share: the built-in measure, or
+    /// [`trim_box_with_sync_measure`](crate::trim_box_with_sync_measure). A search below
+    /// [`PARALLEL_BOX_WORK`](crate::PARALLEL_BOX_WORK) stays serial. Measured (release build, 3 coordinates,
+    /// two orders, a loaded 12-thread computer): 1000 rows took 42 ms with one worker, 16 ms with four, and
+    /// 12 ms with eight. The value is a run-time control, so it is not serialized.
     #[serde(skip)]
     pub workers: WorkerCount,
 }
 
 impl Default for TrimOptions {
-    /// Return slack 0.5, full anchor search, no pass cap, and one worker.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             slack: 0.5,
@@ -537,7 +557,11 @@ impl Default for TrimOptions {
 }
 
 impl TrimOptions {
-    /// Check finite slack in [0, 1] and a positive optional pass cap.
+    /// Check the trimming controls.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `slack` is not finite or lies outside `[0, 1]`, or when `maximum_passes` is zero.
     pub fn validate(&self) -> Result<()> {
         if !self.slack.is_finite()
             || !(0.0..=1.0).contains(&self.slack)
@@ -558,7 +582,7 @@ pub struct TrimResult {
     pub candidate_box: DesignBox,
     /// Finite nonnegative measure of the selected geometry and viable fraction.
     pub measure: f64,
-    /// Logical order/anchor passes, including exact duplicate passes.
+    /// Completed passes, including passes that reuse an identical earlier pass.
     pub passes_completed: usize,
     /// Whether the configured search ended without the pass cap cutting it short.
     pub search_complete: bool,
@@ -568,8 +592,7 @@ pub struct TrimResult {
     /// exclusions (the rows named in any removal order) inside the selected box, with inclusive bounds. Its length
     /// equals `residual_exclusions`. An empty order requests nothing, so it gives no row. Inclusive boundaries, slack
     /// one, or coincident contradictory rows can leave exclusions inside. A box run recounts both fields for every
-    /// trimmer, so a custom trimmer can return an empty vector. DesignOptPy `BoxTrimResult.residual_exclusion_indices`
-    /// has the same meaning.
+    /// trimmer, so a custom trimmer can return an empty vector.
     pub residual_exclusion_indices: Vec<usize>,
 }
 
@@ -595,126 +618,141 @@ pub struct DesignLabels {
     pub is_useful: Array1<bool>,
 }
 
-/// Sampling, growth, trimming, stopping, and diagnostic retention settings.
-/// Defaults match the Python box workflow where the corresponding native option exists.
+/// Sampling, growth, trimming, stopping, and diagnostic retention settings of a box run.
 ///
 /// Only performance rows get a ranking score. A physical row gets only its physical-feasibility
 /// label from the signs of its deficits, so the options hold no physical scoring policy and no
 /// physical weights.
 ///
-/// Deserialization rejects unknown fields, so a serialized record that still names a removed field,
-/// such as `physical_scoring` or `physical_weights`, is an input error instead of a silently dropped value.
+/// Deserialization rejects unknown fields, so a misspelled or unsupported field is an input error
+/// instead of a silently dropped value.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoxSsoOptions {
-    /// Boolean performance/physical-feasibility combination.
+    /// Combination of good performance and physical feasibility. Default: [`RequirementSpace::Omega2`].
     pub requirement_space: RequirementSpace,
-    /// Performance ranking policy. Labels remain deficit-derived.
+    /// Ranking policy of the performance rows. Labels still come from the deficit signs. Default:
+    /// `DeficitScoringPolicy::default()`.
     pub performance_scoring: DeficitScoringPolicy,
-    /// Positive finite scalar or per-performance-requirement ranking weights.
+    /// Finite positive ranking weights: one scalar, or one per performance requirement. Default: `None`,
+    /// which uses unit weights.
     pub performance_weights: Option<Array1<f64>>,
-    /// Base positive sample count per iteration.
+    /// Positive sample count per iteration of a phase without a schedule. Default: `100`.
     pub number_samples: usize,
-    /// Optional exploration schedule. Its final entry repeats. Empty uses number_samples.
+    /// Positive sample counts of the exploration iterations. The final entry repeats. Default: empty, which
+    /// uses `number_samples`.
     pub exploration_samples: Vec<usize>,
-    /// Optional consolidation schedule. Its final entry repeats. Empty uses number_samples.
+    /// Positive sample counts of the consolidation iterations. The final entry repeats. Default: empty,
+    /// which uses `number_samples`.
     pub consolidation_samples: Vec<usize>,
-    /// Total iteration allocation when at least one phase limit is absent. Default 40.
+    /// Total iterations to divide when at least one phase limit is absent ([`phase_iterations`]).
+    /// Default: `None`, which means 40.
+    ///
+    /// [`phase_iterations`]: Self::phase_iterations
     pub maximum_iterations: Option<usize>,
-    /// Optional explicit exploration limit.
+    /// Explicit exploration iteration limit. Default: `None`, which takes a share of `maximum_iterations`.
     pub maximum_exploration_iterations: Option<usize>,
-    /// Optional explicit consolidation limit.
+    /// Explicit consolidation iteration limit. Default: `None`, which takes a share of `maximum_iterations`.
     pub maximum_consolidation_iterations: Option<usize>,
-    /// Whole-batch logical row budget over the run.
+    /// Cap of evaluated rows over the run. A batch that would exceed it does not run. Default: `None`, no cap.
     pub maximum_function_evaluations: Option<usize>,
-    /// Additional exploration row cap.
+    /// Additional cap of evaluated exploration rows, under the rule of `maximum_function_evaluations`.
+    /// Default: `None`.
     pub maximum_exploration_evaluations: Option<usize>,
-    /// Additional consolidation row cap.
+    /// Additional cap of evaluated consolidation rows, under the rule of `maximum_function_evaluations`.
+    /// Default: `None`.
     pub maximum_consolidation_evaluations: Option<usize>,
-    /// Initial face motion as a fraction of domain side length.
+    /// Initial face motion of a growth step, as a fraction of the domain side length. Finite and
+    /// nonnegative. Default: `0.1`.
     pub growth_rate: f64,
-    /// Adapt the next rate from the current purity and measured growth evidence.
+    /// Adapt the next growth rate from the sampled purity and the measured growth. Default: `true`.
+    /// `false` keeps `growth_rate` for every exploration iteration.
     pub adaptive_growth: bool,
-    /// Leave the growth rate unchanged after a fully acceptable sample.
+    /// Leave the growth rate unchanged after a fully acceptable sample. Default: `true`.
     pub do_not_adapt_on_full_purity: bool,
-    /// Smallest adapted growth rate.
+    /// Smallest adapted growth rate, finite and nonnegative. Default: `0.0`.
     pub minimum_growth_rate: f64,
-    /// Largest adapted growth rate.
+    /// Largest adapted growth rate, at least `minimum_growth_rate`. Default: `0.2`.
     pub maximum_growth_rate: f64,
-    /// Lower purity clipping endpoint for adaptation.
+    /// Lower clip of the sampled purity that adaptation reads, in `[0, 1]`. Default: `0.001`.
     pub minimum_purity_for_adaptation: f64,
-    /// Upper purity clipping endpoint for adaptation.
+    /// Upper clip of the sampled purity that adaptation reads, in `[minimum_purity_for_adaptation, 1]`, and
+    /// below 1 with adaptive growth. Default: `0.999`.
     pub maximum_purity_for_adaptation: f64,
-    /// Lower multiplier clip.
+    /// Lower clip of the growth-rate multiplier, finite and nonnegative. Default: `0.2`.
     pub minimum_growth_factor: f64,
-    /// Upper multiplier clip.
+    /// Upper clip of the growth-rate multiplier, at least `minimum_growth_factor`. Default: `1.5`.
     pub maximum_growth_factor: f64,
-    /// Desired acceptable fraction in [0, 1]. Adaptive growth needs a positive value.
+    /// Desired acceptable fraction of a sample, in `[0, 1]`. Adaptive growth needs a positive value.
+    /// Default: `0.7`.
     pub target_accepted_fraction: f64,
-    /// Exploration samples below this purity roll back when adaptation is enabled.
+    /// Purity in `[0, 1]` below which an exploration sample rolls back, with adaptive growth.
+    /// Default: `0.15`.
     pub minimum_purity_reset: f64,
-    /// Growth response policy.
+    /// Policy that turns the sampled purity into the next growth rate. Default: [`GrowthAdaptation::Volume`].
     pub growth_adaptation: GrowthAdaptation,
-    /// Lower endpoint `m` of the effective dimensional exponent of the two volume policies. Default `1.0`.
+    /// Lower endpoint `m` of the effective dimensional exponent of the two volume policies. Default: `1.0`.
     ///
     /// Domain: finite and positive, normally at most the design dimension `n`. The volume policies use the
     /// exponent `e = n - (n - m) * f`, where `f` in `[0, 1]` is the acceptable fraction of the added volume.
     /// So `e` lies between `m` and `n`. Little acceptable added volume uses the dimensional exponent `n`;
     /// mostly acceptable added volume uses an exponent close to `m`. `m = n` gives the fixed exponent `n`.
-    /// `GrowthAdaptation::Linear` and a custom growth callback ignore it. DesignOptPy passes it as the
-    /// keyword `minimum_growth_exponent` of `growth_rate_adaptation_volume` and its conservative variant.
-    /// Saved records without this field read back with the default.
+    /// [`GrowthAdaptation::Linear`] and a custom growth callback ignore it. Saved records without this
+    /// field read back with the default.
     #[serde(default = "default_minimum_growth_exponent")]
     pub minimum_growth_exponent: f64,
-    /// Relative endpoint tolerance for nonfixed exploration convergence.
+    /// Largest geometry change, finite and nonnegative, at which exploration can converge, when
+    /// `fixed_exploration_iterations` is `false`. The built-in change is relative to the domain.
+    /// Default: `0.01`.
     pub exploration_geometry_tolerance: f64,
-    /// Sampled acceptable fraction required for exploration convergence.
+    /// Sampled purity in `[0, 1]` that exploration convergence needs. Default: `0.95`.
     pub exploration_purity: f64,
-    /// Sampled acceptable fraction required for consolidation convergence.
+    /// Sampled purity in `[0, 1]` that consolidation convergence needs. Default: `1.0`.
     pub consolidation_purity: f64,
-    /// Disable purity/geometry convergence stops in exploration.
+    /// Run every exploration iteration without the purity and geometry convergence stop. Default: `true`.
     pub fixed_exploration_iterations: bool,
-    /// Disable purity convergence stops in consolidation.
+    /// Run every consolidation iteration without the purity convergence stop. Default: `true`.
     pub fixed_consolidation_iterations: bool,
-    /// Retain exploration geometry comparisons even under fixed iteration counts.
+    /// Compute and keep the exploration geometry change also with fixed exploration iterations.
+    /// Default: `false`.
     pub save_geometry_change: bool,
-    /// Rejected-sample ordering strategy.
+    /// Removal order of the excluded rows in trimming. Default:
+    /// [`TrimmingOrderMode::ScoreAscendingThenDescending`].
     pub trimming_order: TrimmingOrderMode,
-    /// Removal order of leanness, independent of `trimming_order`. Default `ScoreAscending` (lowest score first).
+    /// Removal order of leanness, independent of `trimming_order`. Default: `ScoreAscending` (lowest score first).
     ///
     /// Iteration leanness and final leanness visit the rows that are not useful in this order. `ScoreDescending`
     /// visits the highest score first, and `Random` draws a permutation from the run generator, so every later draw
     /// of the run changes. Sorts are stable: equal scores keep their row order. Leanness takes one order, so
     /// `ScoreAscendingThenDescending` is an input error. A `leanness_ordering` callback takes precedence over it.
-    /// DesignOptPy `CommonSsoOptions.leanness_order` has the same values. Saved records without this field read
-    /// back with the default.
+    /// Saved records without this field read back with the default.
     #[serde(default = "default_leanness_order")]
     pub leanness_order: TrimmingOrderMode,
-    /// Interpolation, pass policy, and optional cap.
+    /// Controls of the trimming search. Default: `TrimOptions::default()`.
     pub trimming: TrimOptions,
-    /// Unsupported-edge removal policy.
+    /// When leanness removes the faces that no useful row supports. Default: [`LeannessPolicy::Always`].
     pub apply_leanness: LeannessPolicy,
-    /// Retain iteration metrics. Counts remain available when false.
+    /// Keep one record per iteration. Counts stay available when `false`. Default: `true`.
     pub retain_history: bool,
-    /// Retain copied sample arrays in each retained record.
+    /// Keep a copy of the samples in each kept record. Default: `false`.
     pub save_evaluated_samples: bool,
-    /// Retain evaluation records in each retained iteration. They carry the evaluator metadata too.
+    /// Keep the evaluator output, with its metadata, in each kept record. Default: `false`.
     pub save_evaluation: bool,
-    /// Retain the evaluator metadata of each batch in `BoxIterationRecord::evaluation_metadata`. Default false.
-    /// The value is shared with the evaluation, not copied, and not serialized. `save_evaluation` also keeps it.
-    /// DesignOptPy has the same option name. Saved records without this field read back with false.
+    /// Keep the evaluator metadata of each batch in [`BoxIterationRecord::evaluation_metadata`].
+    /// Default: `false`. The value is shared with the evaluation, not copied, and not serialized.
+    /// `save_evaluation` also keeps it. Saved records without this field read back with `false`.
     #[serde(default)]
     pub save_evaluation_metadata: bool,
-    /// Retain all labels and scores in each retained iteration.
+    /// Keep the labels and scores in each kept record. Default: `false`.
     pub save_labels: bool,
-    /// Retain pre-trim box snapshots.
+    /// Keep the candidate box before trimming in each kept record. Default: `false`.
     pub save_candidate_box_before_trim: bool,
-    /// Retain post-trim box snapshots.
+    /// Keep the accepted box after trimming in each kept record. Default: `false`.
     pub save_candidate_box_after_trim: bool,
 }
 
 impl Default for BoxSsoOptions {
-    /// Configure 40 total iterations, 100 samples, adaptive growth, and full trimming.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             requirement_space: RequirementSpace::Omega2,
@@ -775,11 +813,8 @@ pub(crate) const fn default_leanness_order() -> TrimmingOrderMode {
     TrimmingOrderMode::ScoreAscending
 }
 
-/// Check that a leanness order gives one order.
-///
-/// Input: any order mode. Output: `Ok(())` for `ScoreAscending`, `ScoreDescending`, and `Random`. Leanness takes one
-/// removal order, so `ScoreAscendingThenDescending` gives the input error
-/// `leanness_order must give one order: score-ascending, score-descending, or random`.
+/// Require a leanness order that gives one order: `ScoreAscending`, `ScoreDescending`, or `Random`.
+/// Leanness takes one removal order, so `ScoreAscendingThenDescending` is an input error.
 pub(crate) fn validate_leanness_order(mode: TrimmingOrderMode) -> Result<()> {
     if mode == TrimmingOrderMode::ScoreAscendingThenDescending {
         Err(DesignOptError::InvalidInput(
@@ -791,11 +826,8 @@ pub(crate) fn validate_leanness_order(mode: TrimmingOrderMode) -> Result<()> {
     }
 }
 
-/// Check the minimum growth exponent of the volume growth policies.
-///
-/// Input: any value. Output: `Ok(())` for a finite positive value. Otherwise an input error with the
-/// message `minimum_growth_exponent must be finite and positive`. A positive exponent keeps the effective
-/// exponent `n - (n - m) * f` positive for every added-volume fraction `f` in `[0, 1]`.
+/// Require a finite positive minimum growth exponent `m` of the volume growth policies.
+/// The effective exponent `n - (n - m) * f` then stays positive for every added-volume fraction `f` in `[0, 1]`.
 pub(crate) fn validate_minimum_growth_exponent(value: f64) -> Result<()> {
     if value.is_finite() && value > 0.0 {
         Ok(())
@@ -807,8 +839,15 @@ pub(crate) fn validate_minimum_growth_exponent(value: f64) -> Result<()> {
 }
 
 impl BoxSsoOptions {
-    /// Check finite positive performance weights, schedules, interpolation controls, finite rates,
-    /// ordered fraction bounds, a finite positive minimum growth exponent, and a leanness order with one order.
+    /// Check the options before a run.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for invalid trimming controls ([`TrimOptions::validate`]), a minimum growth exponent
+    /// that is not finite and positive, a leanness order with two orders, weights that are not finite and
+    /// positive, a zero sample count, a fraction outside `[0, 1]` or with misordered purity clips, adaptive
+    /// growth with `maximum_purity_for_adaptation = 1` or `target_accepted_fraction = 0`, and growth rates,
+    /// factors, or the geometry tolerance that are negative, not finite, or misordered.
     pub fn validate(&self) -> Result<()> {
         self.trimming.validate()?;
         validate_minimum_growth_exponent(self.minimum_growth_exponent)?;
@@ -887,9 +926,11 @@ impl BoxSsoOptions {
     /// are equal to them. The record states what ran. It is not a template for a new run: its explicit phase
     /// fields take precedence over a later edit of `maximum_iterations` or `number_samples`. Rule 4 restates only
     /// one constant count, because `number_samples` cannot hold a schedule; the phase fields always state the
-    /// executed schedules. DesignOptPy `CommonSsoOptions.effective_options` applies the same rules.
+    /// executed schedules.
     ///
-    /// Errors: the input errors of `validate`.
+    /// # Errors
+    ///
+    /// The errors of [`validate`](Self::validate).
     pub fn effective_options(&self) -> Result<BoxSsoOptions> {
         let (exploration, consolidation) = self.phase_iterations()?;
         let mut effective = self.clone();
@@ -932,8 +973,15 @@ impl BoxSsoOptions {
         }
     }
 
-    /// Allocate missing phase limits from total iterations only; row caps never allocate phases.
-    /// Explicit limits for both phases take precedence. Whole batches remain subject to all caps.
+    /// Return the exploration and consolidation iteration limits.
+    ///
+    /// Two explicit limits stay as given. Otherwise `maximum_iterations` (40 when `None`) gives half,
+    /// rounded down, to exploration and the rest to consolidation, or the remainder to the phase without an
+    /// explicit limit. Row caps never change the limits.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`validate`](Self::validate).
     pub fn phase_iterations(&self) -> Result<(usize, usize)> {
         self.validate()?;
         let (exploration, consolidation) = (
@@ -971,30 +1019,12 @@ pub struct TrimmingTimings {
 
 /// Nonnegative elapsed seconds for the defining stages of one box or component iteration.
 ///
-/// Box and component records share this type and the DesignOptPy field names. Each field times one stage:
+/// Box and component records share this type. Each field times one stage. A stage field is `None` when the
+/// stage did not run in this iteration. A recorded `Some(0.0)` is a measured duration. `total` is always
+/// measured. The stages do not overlap, so the sum of the `Some` stages is at most `total`. Other iteration
+/// work, such as building the record copies, is not timed separately.
 ///
-/// | Field | Work |
-/// | --- | --- |
-/// | `adapt_growth_rate` | rollback decision and growth-rate update of an exploration batch |
-/// | `grow` | growth of the accepted region; component runs include the measurement of the grown regions |
-/// | `generate` | sampling, including padding rows and the sampler output checks |
-/// | `evaluate` | the evaluator call and its output checks |
-/// | `label` | deficits to labels and scores |
-/// | `count` | counting the label populations |
-/// | `shape` | building boundary-shape rows (component) |
-/// | `prepare` | assembling the trimming rows: reused, padding, and shape rows (component) |
-/// | `trimming_order` | the removal order of the trimming search |
-/// | `trim` | the trimming function and the checks of its order and result |
-/// | `leanness` | iteration leanness with its own order |
-/// | `measure` | region measurement outside growth and outside the trimming search: the pre-trim measure, and the measures of trimmed and lean regions |
-/// | `convergence` | the convergence test: geometry comparison and purity test of exploration, purity test of consolidation |
-/// | `total` | the whole iteration, before the progress callback and record retention |
-///
-/// A stage field is `None` when the stage did not run in this iteration. A recorded `Some(0.0)` is a measured
-/// duration. `total` is always measured. The stages do not overlap, so the sum of the `Some` stages is at most
-/// `total`. Other iteration work, such as building the record copies, is not timed separately.
-///
-/// Availability (DesignOptPy uses the same rules):
+/// Availability:
 ///
 /// - `adapt_growth_rate` and `grow` run for every exploration batch, also a rolled-back one, and never in consolidation.
 /// - `generate`, `evaluate`, `label`, and `count` run for every batch.
@@ -1040,7 +1070,8 @@ pub struct IterationTimings {
     /// Region measurement seconds outside growth and outside the trimming search: the pre-trim measure, and the
     /// measures of trimmed and lean geometry, with the lean-box membership and useful fraction.
     pub measure: Option<f64>,
-    /// Convergence test seconds: geometry comparison and purity test. `None` for a rolled-back or invalid batch.
+    /// Convergence test seconds: the geometry comparison and purity test of exploration, or the purity test of
+    /// consolidation. `None` for a rolled-back or invalid batch.
     pub convergence: Option<f64>,
     /// Whole-iteration seconds before the progress callback and record retention. Always measured.
     pub total: f64,
@@ -1050,8 +1081,7 @@ pub struct IterationTimings {
 ///
 /// Final processing starts after the last iteration of the phase loops. It applies the final leanness when the
 /// policy asks for it, checks the retained useful evidence (the witness check), classifies the stop, and measures
-/// the returned geometry. Iteration records do not contain this work. DesignOptPy `FinalizationTimings` has the
-/// same fields and meanings.
+/// the returned geometry. Iteration records do not contain this work.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FinalizationTimings {
     /// Seconds of the final leanness, including its removal order; component runs also include the measure of the
@@ -1106,19 +1136,20 @@ pub struct BoxIterationRecord {
     /// Side lengths of the accepted box, one per design variable: the lean box when iteration leanness ran, else
     /// the trimmed box. Rollback keeps the prior box.
     pub interval_size_after_trim: Array1<f64>,
-    /// Optional independent pre-trim geometry.
+    /// Copy of the candidate box before trimming, with `save_candidate_box_before_trim`.
     pub candidate_box_before_trim: Option<DesignBox>,
-    /// Optional independent accepted geometry: the lean box when iteration leanness ran, else the trimmed box.
+    /// Copy of the accepted box, with `save_candidate_box_after_trim`: the lean box when iteration leanness
+    /// ran, else the trimmed box.
     pub candidate_box_after_trim: Option<DesignBox>,
-    /// Optional sampled design matrix.
+    /// Copy of the evaluated design rows, with `save_evaluated_samples`.
     pub samples: Option<Array2<f64>>,
-    /// Optional evaluator output.
+    /// Copy of the evaluator output, with `save_evaluation`.
     pub evaluation: Option<DesignEvaluation>,
     /// Evaluator metadata of this batch when `save_evaluation_metadata` or `save_evaluation` is true; otherwise
     /// `None`, also when the evaluator attached none. The value is shared with the evaluation and not serialized.
     #[serde(skip)]
     pub evaluation_metadata: Option<EvaluationMetadata>,
-    /// Optional row labels and scores.
+    /// Copy of the row labels and scores, with `save_labels`.
     pub labels: Option<DesignLabels>,
     /// Actual trimming evidence; absent for rollback or a purity-satisfied consolidation step.
     ///
@@ -1127,14 +1158,14 @@ pub struct BoxIterationRecord {
     /// Iteration leanness (`apply_leanness = Always`) then changes the accepted box, but not this evidence. The
     /// after-trim fields (`measure_after`, `interval_size_after_trim`, `candidate_box_after_trim`) describe the
     /// accepted box. So a residual exclusion that leanness removes still counts here: the count measures the trim,
-    /// not the leanness. DesignOptPy reports `residual_exclusions` the same way.
+    /// not the leanness.
     pub trimming: Option<TrimResult>,
 }
 
-/// Reproducibility information available for the seeded entry point.
+/// Generator algorithm and seed of a run started with [`optimize_box_seeded`](crate::optimize_box_seeded).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RandomProvenance {
-    /// Explicit generator algorithm. Native seeds do not imply NumPy sample equality.
+    /// Name of the generator algorithm.
     pub algorithm: String,
     /// Initial seed before any run draw.
     pub seed: u64,
@@ -1160,7 +1191,7 @@ pub struct BoxOptimizationResult {
     /// no batch runs. `None` when the evaluator supplies no snapshot, as closures do. The value is not serialized.
     #[serde(skip)]
     pub evaluator_snapshot: Option<EvaluationMetadata>,
-    /// Optional retained metrics and selected diagnostic arrays.
+    /// One record per completed iteration, with `retain_history`; empty otherwise.
     pub iterations: Vec<BoxIterationRecord>,
     /// Actual completed sample batches, independent of retention.
     pub n_iterations: usize,
@@ -1199,26 +1230,28 @@ pub struct BoxOptimizationResult {
 
 /// Copy the state of a run generator when it is a `ChaCha8Rng`, or return `None` for another generator type.
 ///
-/// Input: the caller-owned generator of a run. Output: an independent copy of its current state.
-/// The run calls this after its checks and before its first draw. Type erasure (`std::any::Any`) finds the
-/// concrete generator type at run time; it needs a generator type that owns its state (`'static`).
+/// The copy is independent of later draws. Type erasure (`std::any::Any`) finds the concrete generator type
+/// at run time, so the generator type must own its state (`'static`).
 pub(crate) fn initial_generator_state<R: rand::Rng + 'static>(rng: &R) -> Option<ChaCha8Rng> {
     (rng as &dyn std::any::Any)
         .downcast_ref::<ChaCha8Rng>()
         .cloned()
 }
 
-/// Custom finite nonnegative box measure from geometry and a useful fraction in [0, 1].
-/// `None` means that the fraction is unavailable: a lean box without sample rows gives no information about usefulness.
-/// A zero would state an empty box, so it is not used for this case. The default measure is then unweighted.
+/// Custom box measure: a finite nonnegative value from a box and its useful fraction in `[0, 1]`.
+///
+/// `None` marks an unavailable fraction: a lean box without sample rows gives no information about
+/// usefulness, and a zero would state an empty box. The built-in measure then uses the unweighted volume.
 pub type BoxMeasure<'a> = dyn Fn(&DesignBox, Option<f64>) -> Result<f64> + 'a;
 
-/// Callback invoked after each completed iteration. True requests a normal stopped outcome.
+/// Callback after each completed iteration. Returning `true` stops the run with
+/// [`SsoTerminationReason::Stopped`].
 pub type BoxProgress<'a> = dyn FnMut(&BoxIterationRecord) -> bool + 'a;
 
-/// Draw finite rows inside a supplied box using the optimizer's explicit generator.
+/// Caller sampler of a box run. The run checks the row count, the width, finiteness, and containment.
 pub trait BoxSampler {
-    /// Return exactly count design rows with one column per box coordinate.
+    /// Return exactly `count` finite rows inside `bounds`, one column per box coordinate.
+    /// Draw from `rng`, the run generator, so that a seeded run repeats.
     fn sample(
         &mut self,
         bounds: &DesignBox,
@@ -1231,7 +1264,7 @@ impl<F> BoxSampler for F
 where
     F: FnMut(&DesignBox, usize, &mut dyn RngCore) -> Result<Array2<f64>>,
 {
-    /// Invoke the mutable sampler closure with the current box, requested count, and run generator.
+    /// Call the closure.
     fn sample(
         &mut self,
         bounds: &DesignBox,
@@ -1242,9 +1275,14 @@ where
     }
 }
 
-/// Replace geometric trimming while preserving containment, pass-cap, and residual evidence contracts.
+/// Caller trimming search that replaces [`trim_box_with_measure`](crate::trim_box_with_measure) in a box run.
+///
+/// The run checks the returned [`TrimResult`]: a box inside `candidate`, at most `options.maximum_passes`
+/// passes, and a finite nonnegative measure. Otherwise the run fails with `InvalidInput` or `Numerical`.
+/// The run recounts the residual exclusions itself.
 pub trait BoxTrimmer {
-    /// Select a contained box from finite samples, viable rows and removal orders under checked controls.
+    /// Select a box inside `candidate` that excludes the rows of `orders` and keeps the `viable` rows when
+    /// possible. The arguments are those of [`trim_box_with_measure`](crate::trim_box_with_measure).
     fn trim(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -1265,7 +1303,7 @@ pub type BoxGrowthAdaptation<'a> = dyn FnMut(f64, f64, usize, f64) -> Result<f64
 ///
 /// Compensation scoring and `ScoreThresholdDecision::select_with_scorers` rank both deficit groups,
 /// so they take this full set. Box and component runs rank only performance rows, so they take
-/// `PerformanceScorers`.
+/// [`PerformanceScorers`].
 #[derive(Default)]
 pub struct LabelScorers<'a> {
     /// Rank satisfying performance rows. Inactive requirements arrive as NaN.
@@ -1287,7 +1325,7 @@ pub struct LabelScorers<'a> {
 ///
 /// A run labels a physical row only by the signs of its deficits and keeps no physical score.
 /// A physical scorer would therefore change no output, so this type has none. Compensation
-/// scoring ranks physical rows and takes `LabelScorers`.
+/// scoring ranks physical rows and takes [`LabelScorers`].
 #[derive(Default)]
 pub struct PerformanceScorers<'a> {
     /// Rank satisfying performance rows. Inactive requirements arrive as NaN.
@@ -1296,10 +1334,12 @@ pub struct PerformanceScorers<'a> {
     pub performance_bad: Option<&'a mut dyn DeficitScore>,
 }
 
-/// Return complete permutations of the selected exclusion rows, using local zero-based indices.
-/// Each inner vector is one removal order. An empty result requests no trimming passes.
+/// Caller removal orders of a box run.
+///
+/// Each returned vector is one removal order: a permutation of the selected rows, as zero-based indices
+/// into the selection. The run checks each permutation. An empty result requests no trimming pass.
 pub trait BoxOrdering {
-    /// Receive finite or positive-infinity selected scores and return validated local permutations.
+    /// Return the removal orders for the scores of the selected rows. Each score is finite or `+inf`.
     fn order(&mut self, scores: ArrayView1<'_, f64>) -> Result<Vec<Vec<usize>>>;
 }
 
@@ -1307,33 +1347,36 @@ impl<F> BoxOrdering for F
 where
     F: FnMut(ArrayView1<'_, f64>) -> Result<Vec<Vec<usize>>>,
 {
-    /// Invoke the mutable ordering closure for the selected exclusion scores.
+    /// Call the closure.
     fn order(&mut self, scores: ArrayView1<'_, f64>) -> Result<Vec<Vec<usize>>> {
         self(scores)
     }
 }
 
-/// Optional native strategy callbacks. Missing controls select built-in behavior.
+/// Optional callbacks of a box run ([`optimize_box_with`](crate::optimize_box_with)). An absent callback
+/// selects the built-in behavior.
 #[derive(Default)]
 pub struct BoxSsoCallbacks<'a> {
     /// Replace the exploration geometry comparison with a finite nonnegative scalar.
     pub geometry_change: Option<&'a mut BoxGeometryChange<'a>>,
-    /// Replace usefulness-weighted volume with a checked custom measure.
+    /// Custom measure ([`BoxMeasure`]) that replaces the volume weighted by the useful fraction. The run
+    /// rejects a nonfinite or negative value.
     pub measure: Option<&'a BoxMeasure<'a>>,
     /// Observe every completed iteration even when history retention is disabled.
     pub progress: Option<&'a mut BoxProgress<'a>>,
-    /// Optional sampler. Returned row count, dimensions, finiteness and containment are checked.
+    /// Caller sampler ([`BoxSampler`]) that replaces the uniform draws in the box.
     pub sampler: Option<&'a mut dyn BoxSampler>,
-    /// Optional trimmer. Returned geometry, measure, pass count and residual evidence are checked.
+    /// Caller trimming search ([`BoxTrimmer`]).
     pub trimmer: Option<&'a mut dyn BoxTrimmer>,
-    /// Optional checked growth multiplier. Built-in rate and factor bounds still apply.
+    /// Custom growth multiplier ([`BoxGrowthAdaptation`]). The rate and factor bounds of the options still
+    /// apply.
     pub growth_adaptation: Option<&'a mut BoxGrowthAdaptation<'a>>,
-    /// Optional independent mutable good and bad ranking functions for the performance deficits.
+    /// Callbacks that rank the good and the bad performance rows.
     pub scorers: PerformanceScorers<'a>,
-    /// Optional complete local exclusion permutations for trimming only.
+    /// Caller removal orders of trimming ([`BoxOrdering`]). They replace `options.trimming_order`.
     pub ordering: Option<&'a mut dyn BoxOrdering>,
-    /// Optional leanness order, independent of `ordering`.
-    /// It must return one order. The default is ascending scores.
+    /// Caller removal order of leanness, independent of `ordering`. It must return one order. It replaces
+    /// `options.leanness_order`.
     pub leanness_ordering: Option<&'a mut dyn BoxOrdering>,
 }
 

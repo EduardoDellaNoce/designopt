@@ -1,5 +1,7 @@
-//! Shared sample-major numerical contracts for DesignOptRs.
-//! Each sample occupies one matrix row. Numerical values use double precision.
+//! Shared numerical building blocks of DesignOptRs: design boxes, deficits, sampling, distances,
+//! differentiation, integration, and interpolation.
+//!
+//! All matrices are sample-major: each sample occupies one row. Numerical values are `f64`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -215,8 +217,12 @@ pub struct DesignBox {
 }
 
 impl DesignBox {
-    /// Construct a box from equally sized, nonempty finite bound vectors.
-    /// Return an input error if any lower bound exceeds its upper bound.
+    /// Construct a box from its lower and upper bounds.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when the bounds are empty or have different lengths,
+    /// when a bound is not finite, or when a lower bound exceeds its upper bound.
     pub fn new(lower: Array1<f64>, upper: Array1<f64>) -> Result<Self> {
         if lower.is_empty() || lower.len() != upper.len() {
             return Err(DesignOptError::InvalidInput(
@@ -241,17 +247,17 @@ impl DesignBox {
     // '_ asks the compiler to infer that view's lifetime. Strides may separate adjacent entries.
     // contains returns one bool per row: true or false. Array indices start at zero.
 
-    /// Return the finite lower coordinate bounds without copying them.
+    /// Return the lower bounds without copying them.
     pub fn lower(&self) -> &Array1<f64> {
         &self.lower
     }
 
-    /// Return the finite upper coordinate bounds without copying them.
+    /// Return the upper bounds without copying them.
     pub fn upper(&self) -> &Array1<f64> {
         &self.upper
     }
 
-    /// Return the positive number of design coordinates.
+    /// Return the number of design coordinates, at least one.
     pub fn dimension(&self) -> usize {
         self.lower.len()
     }
@@ -261,15 +267,22 @@ impl DesignBox {
         &self.upper - &self.lower
     }
 
-    /// Return the ambient-dimensional volume, or zero when a coordinate is fixed.
-    /// Binary scaling preserves compensating widths. Only the final result may overflow or underflow.
+    /// Return the box volume, or zero when a coordinate is fixed.
+    ///
+    /// Binary scaling lets very wide and very thin sides compensate. Only the final result can overflow
+    /// to positive infinity or underflow to zero. [`DesignBox::measure`] returns an error on overflow instead.
     pub fn volume(&self) -> f64 {
         box_measure(self, 1.0, None, None)
             .expect("checked box bounds and unit measure options are valid")
     }
 
-    /// Test sample rows against inclusive bounds and return one Boolean per row.
-    /// Sample width must match the box dimension. Nonfinite coordinates are outside.
+    /// Return one Boolean per sample row: `true` when the row lies inside the inclusive bounds.
+    ///
+    /// A coordinate that is not finite is outside.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when the column count differs from the box dimension.
     pub fn contains(&self, samples: ArrayView2<'_, f64>) -> Result<Array1<bool>> {
         if samples.ncols() != self.dimension() {
             return Err(DesignOptError::InvalidInput(
@@ -283,9 +296,12 @@ impl DesignBox {
         })))
     }
 
-    /// Expand both faces by `rate` times each domain length, then clip to `domain`.
-    /// The rate must be finite and nonnegative. Boxes must have equal dimensions.
-    /// Return an error if the expanded box does not intersect the domain.
+    /// Move both faces outward by `rate` times the domain length of each coordinate, then clip to `domain`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when the dimensions differ, when `rate` is negative or not finite,
+    /// or when the expanded box does not intersect the domain.
     pub fn grow(&self, domain: &Self, rate: f64) -> Result<Self> {
         if self.dimension() != domain.dimension() || !rate.is_finite() || rate < 0.0 {
             return Err(DesignOptError::InvalidInput(
@@ -320,11 +336,12 @@ impl DesignBox {
 
 /// Requirement deficits with one design per row and two separate requirement groups.
 ///
-/// An evaluation can also carry the optional `EvaluationMetadata` of its evaluator call, such as the cost of a
-/// composite evaluator. The metadata is shared, not copied, and serialization skips it.
-/// Two evaluations are equal when their deficits are equal and both have no metadata, or both share one
-/// metadata value (`EvaluationMetadata::ptr_eq`). Two separately created metadata values are never equal,
-/// which is the identity rule of DesignOptPy for opaque metadata.
+/// A nonpositive deficit satisfies its requirement. Positive infinity rejects a design, and negative
+/// infinity disables a requirement. An evaluation can also carry the [`EvaluationMetadata`] of its
+/// evaluator call, such as the cost of a composite evaluator. The metadata is shared, not copied, and
+/// serialization skips it. Two evaluations are equal when their deficits are equal and both have no
+/// metadata, or both share one metadata value ([`EvaluationMetadata::ptr_eq`]). Two separately created
+/// metadata values are never equal, because the metadata is opaque.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DesignEvaluation {
     performance_deficit: Array2<f64>,
@@ -348,10 +365,13 @@ impl PartialEq for DesignEvaluation {
 }
 
 impl DesignEvaluation {
-    /// Construct an evaluation from two deficit matrices with equal row counts.
-    /// Zero-column groups are valid. Reject NaN and preserve signed infinity.
-    /// Nonpositive deficits satisfy requirements. Positive infinity explicitly rejects a design.
-    /// The evaluation has no metadata; `with_metadata` attaches it.
+    /// Construct an evaluation without metadata from two deficit matrices with equal row counts.
+    ///
+    /// Zero-column groups are valid, and signed infinities are kept. [`Self::with_metadata`] attaches metadata.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when the row counts differ or a deficit is NaN.
     pub fn new(
         performance_deficit: Array2<f64>,
         physical_feasibility_deficit: Array2<f64>,
@@ -386,8 +406,7 @@ impl DesignEvaluation {
 
     /// Return this evaluation with `metadata` attached, replacing any earlier metadata. `None` removes it.
     ///
-    /// Input: the evaluation, by value, and the optional shared metadata of the evaluator call that produced it.
-    /// Output: the same deficits with that metadata. Nothing is copied: the deficits move and the metadata is shared.
+    /// Nothing is copied: the deficits move and the metadata is shared.
     pub fn with_metadata(mut self, metadata: Option<EvaluationMetadata>) -> Self {
         self.metadata = metadata;
         self
@@ -398,12 +417,12 @@ impl DesignEvaluation {
         self.metadata.as_ref()
     }
 
-    /// Return sample-major performance deficits without copying them.
+    /// Return the performance deficits without copying them.
     pub fn performance_deficit(&self) -> &Array2<f64> {
         &self.performance_deficit
     }
 
-    /// Return sample-major physical feasibility deficits without copying them.
+    /// Return the physical feasibility deficits without copying them.
     pub fn physical_feasibility_deficit(&self) -> &Array2<f64> {
         &self.physical_feasibility_deficit
     }
@@ -413,12 +432,11 @@ impl DesignEvaluation {
         self.performance_deficit.nrows()
     }
 
-    /// Give back both deficit matrices without a copy: the performance deficits first, then the
+    /// Return both deficit matrices without a copy: the performance deficits first, then the
     /// physical feasibility deficits.
     ///
-    /// Input: the evaluation, by value. Output: the two matrices that `new` received, unchanged.
-    /// A caller that labels owned deficits uses this to keep them after the labels exist, so the
-    /// labels need no copy of the matrices. The metadata is dropped; read `metadata` first to keep it.
+    /// The matrices are those that [`Self::new`] received, unchanged.
+    /// The metadata is dropped; read [`Self::metadata`] first to keep it.
     pub fn into_parts(self) -> (Array2<f64>, Array2<f64>) {
         (self.performance_deficit, self.physical_feasibility_deficit)
     }
@@ -431,23 +449,27 @@ impl DesignEvaluation {
 // FnMut permits a callable to update captured state, such as a counter. The wrapper calls it directly.
 // RBT-12 explains for<'a>. sample_box below uses the same compile-time type selection through impl Rng.
 
-/// Evaluate design rows with a mutable model or closure, without thread-safety requirements.
+/// A model or closure that evaluates design rows. It may hold mutable state and need not be thread safe.
 pub trait DesignEvaluator {
-    /// Evaluate finite sample rows and return both deficit groups or a typed failure.
-    /// Return one deficit row per input row. The implementation defines the design dimension.
+    /// Evaluate finite sample rows and return one deficit row per input row in both groups.
+    /// The implementation defines the design dimension.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation>;
 
-    /// Return a caller-defined copy of evaluator values for a run record, or `None`.
+    /// Return a value of the evaluator for a run record, such as its call count or its model parameters.
     ///
-    /// Input: the evaluator, read only. Output: `Ok(Some(value))` with any value that the implementation chooses, for
-    /// example its call count or its model parameters, or `Ok(None)` when it has nothing to record. The default
-    /// returns `Ok(None)`, and the closure implementation keeps the default. An error propagates to the caller of the run.
+    /// `Ok(None)` means that there is nothing to record. The default, which closures keep, returns `Ok(None)`.
+    /// A solver run calls this method once, after its input checks and before the first batch, also when no
+    /// batch runs. It stores the value unchanged in its `evaluator_snapshot` result field and copies no
+    /// other evaluator state. An error propagates to the caller of the run.
     ///
-    /// Solution space optimization (SSO) calls it once per run, after its input checks and before the first batch,
-    /// also when no batch runs. The run stores the value unchanged in `evaluator_snapshot`; it copies no other
-    /// evaluator state. The method takes `&self`, so the run can call it while it holds the evaluator. A callback
-    /// stored in the run options could not borrow the evaluator that the run holds mutably, so the evaluator itself
-    /// supplies the snapshot. DesignOptPy passes the same function as the option `evaluator_snapshot`.
+    /// # Errors
+    ///
+    /// Any error that the implementation returns.
+    ///
+    /// # Notes
+    ///
+    /// The method takes `&self`, so a run can call it while it holds the evaluator mutably.
+    /// A callback in the run options could not borrow that evaluator.
     fn snapshot(&self) -> Result<Option<EvaluationMetadata>> {
         Ok(None)
     }
@@ -462,9 +484,14 @@ where
     }
 }
 
-/// Draw `count` independent uniform design rows, using the caller-owned random number generator.
-/// Return a finite `count` by dimension matrix. Fixed coordinates retain their exact bound.
-/// Zero count returns a zero-row matrix. Convex interpolation avoids overflowing opposite-bound differences.
+/// Draw `count` independent uniform design rows inside `bounds` with the random generator `rng`.
+///
+/// The result is a `count` by dimension matrix. Fixed coordinates keep their exact bound.
+/// Convex interpolation avoids an overflowing difference between bounds of opposite sign.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when the sample matrix exceeds addressable memory.
 pub fn sample_box(bounds: &DesignBox, count: usize, rng: &mut impl Rng) -> Result<Array2<f64>> {
     if count
         .checked_mul(bounds.dimension())
@@ -493,16 +520,15 @@ pub fn sample_box(bounds: &DesignBox, count: usize, rng: &mut impl Rng) -> Resul
 
 /// Label deficit rows by their signs alone, without a score.
 ///
-/// Input: a deficit matrix with one row per design and one column per requirement. Deficits must not
-/// contain NaN; every other value, also an infinity, is accepted. Output: one label per row. A row is
-/// true when every deficit of the row is nonpositive. Negative infinity disables a requirement, and
-/// positive infinity rejects the row. An empty row is true.
+/// `deficits` has one row per design and one column per requirement; infinities are accepted.
+/// A row is `true` (good) when every deficit of the row is nonpositive. Negative infinity disables a
+/// requirement, and positive infinity rejects the row. An empty row is `true`.
+/// The labels equal those of [`score_deficits`] and the other scoring functions, because weights,
+/// score policies, and score callbacks change only the scores. Use this function when the scores are not needed.
 ///
-/// The labels equal the labels of `score_deficits`, `score_deficits_with_policy`, and
-/// `score_deficits_with_callbacks`, because those labels also depend on the deficit signs only.
-/// Weights, score policies, and score callbacks change the scores, never the labels, so this
-/// function takes none of them. It also computes no logarithm, exponential, or norm. Use it when
-/// a caller needs the labels and would drop the scores.
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when a deficit is NaN.
 pub fn label_deficits(deficits: ArrayView2<'_, f64>) -> Result<Array1<bool>> {
     if deficits.iter().any(|value| value.is_nan()) {
         return Err(DesignOptError::InvalidInput(
@@ -519,14 +545,19 @@ pub fn label_deficits(deficits: ArrayView2<'_, f64>) -> Result<Array1<bool>> {
 
 /// Label deficit rows and return one default score per row.
 ///
-/// Deficits must not contain NaN. Optional weights are positive finite scalars or requirement-width vectors.
-/// Labels depend only on deficits: every nonpositive deficit satisfies its requirement.
-/// Positive infinity rejects a row with score infinity. Negative infinity disables a requirement.
-/// Empty or all-inactive rows are good with score -1. Any active zero margin gives score zero.
+/// The labels follow [`label_deficits`]. `weights` holds one positive finite entry, which broadcasts,
+/// or one entry per requirement. Omitted weights are one.
+/// The score of a good row is the negative weighted geometric mean of its active margins `-deficit`,
+/// with the weights normalized over the active requirements as exponents. An empty or all-inactive
+/// row has score `-1`, and an active zero margin gives score zero. The score of a bad row is the
+/// Euclidean norm of its weighted positive deficits. Positive infinity gives score positive infinity.
 ///
-/// Scores of good rows are negative geometric means, using weights as normalized active exponents.
-/// Scores of bad rows use stable Euclidean norms of weighted positive deficits.
-/// Finite inputs that produce unrepresentable violation scores return numerical errors.
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] when a deficit is NaN, or when a weight is not positive and finite
+///   or the weight count is neither one nor the requirement count.
+/// - [`DesignOptError::Numerical`] when a weighted positive deficit, a violation norm, or a geometric
+///   margin is not representable.
 pub fn score_deficits(
     deficits: ArrayView2<'_, f64>,
     weights: Option<ArrayView1<'_, f64>>,

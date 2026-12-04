@@ -1,12 +1,5 @@
-//! Convert Python values at checked native boundaries.
-//!
-//! Python callbacks run while attached to the interpreter. Each callback receives
-//! owned arrays. Native algorithms never retain borrowed Python array storage.
-//!
-//! Some native calls take no callback and use only owned data. They release the global
-//! interpreter lock (GIL) while they compute, through `Python::detach`, so that other Python
-//! threads can run. The compiler checks that such a section holds no Python object, because
-//! the closure must be `Send`. The results are the same as with the lock held.
+//! Shared NumPy conversion and error mapping, the core box, evaluation, sampling, and scoring bindings, and
+//! the module registry.
 
 use designopt_core::{
     BadScorePolicy, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignOptError,
@@ -120,10 +113,7 @@ struct BooleanArray1(Array1<bool>);
 impl<'a, 'py> FromPyObject<'a, 'py> for BooleanArray1 {
     type Error = PyErr;
 
-    /// Copy one-dimensional actual Boolean values from a sequence or NumPy array.
-    ///
-    /// An exact one-dimensional NumPy bool array already passes the kind check, so it is copied directly.
-    /// Every other input, including an ndarray subclass, goes through `numpy.asarray` and the kind check.
+    /// Copy one-dimensional Boolean values from a sequence or NumPy array; other data types raise `TypeError`.
     fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         if let Ok(array) = value.cast_exact::<PyArray1<bool>>() {
             return Ok(Self(array.readonly().as_array().to_owned()));
@@ -144,12 +134,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for BooleanArray1 {
 impl<'a, 'py, D: Dimension + 'py> FromPyObject<'a, 'py> for RealArray<D> {
     type Error = PyErr;
 
-    /// Reject complex, string, and object arrays before conversion can discard information.
+    /// Copy a real numeric array as float64 with the requested dimension.
     ///
-    /// The input is any Python object. The output owns a float64 copy with the requested dimension.
-    /// An exact NumPy float64 array of that dimension in native byte order already satisfies every
-    /// check, so it is copied directly. This fast path skips `numpy.asarray` and the dtype lookups.
-    /// Every other input, including an ndarray subclass, goes through the checked conversion below.
+    /// Boolean, integer, and float data convert. Complex, string, and object data and Boolean scalars
+    /// raise `TypeError`, so that conversion cannot discard information.
     fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         if let Ok(array) = value.cast_exact::<PyArray<f64, D>>() {
             return Ok(Self(array.readonly().as_array().to_owned()));
@@ -271,7 +259,7 @@ impl PyDesignBox {
         self.inner.lengths().into_pyarray(py)
     }
 
-    /// Return the product of coordinate lengths; this product can overflow.
+    /// Return the product of coordinate lengths; the product can overflow to infinity.
     #[getter]
     fn volume(&self) -> f64 {
         self.inner.volume()
@@ -317,6 +305,7 @@ impl PyDesignBox {
     }
 
     /// Return inclusive membership and largest signed face violation for each finite sample row.
+    ///
     /// Nonfixed face violations use dimensionless coordinates; fixed faces use absolute differences.
     #[allow(
         clippy::type_complexity,
@@ -339,9 +328,10 @@ impl PyDesignBox {
         self.inner.as_array().into_pyarray(py)
     }
 
-    /// Move each face by rate times the domain width and clip to the domain.
+    /// Return a new box with each face moved outward by `rate` times the `domain` width, clipped to `domain`.
     ///
-    /// The rate must be finite and nonnegative. Return a new checked box.
+    /// `rate` must be finite and nonnegative, and `domain` must have the same dimension; otherwise
+    /// `ValueError` is raised.
     fn grow(
         &self,
         domain: &PyDesignBox,
@@ -365,23 +355,17 @@ pub(crate) struct PyDesignEvaluation {
 
 /// One Python object that an evaluator attaches to a batch evaluation as native evaluation metadata.
 ///
-/// The native solver shares the handle; it does not copy or interpret the object. `Py<PyAny>` is
-/// thread-safe to hold, so the handle meets the `Send + Sync` bound of `EvaluationMetadata`.
+/// The native solver shares the handle; it does not copy or interpret the object. A `Py<PyAny>` handle
+/// is `Send + Sync`, so it meets the bound of `EvaluationMetadata` and comes back to Python by identity.
 struct PythonMetadata(Py<PyAny>);
 
 /// Return the Python form of native evaluation metadata, or None.
 ///
-/// Input: optional native metadata. Output:
-/// - the attached Python object, shared and not copied, when a Python evaluator attached it;
-/// - for a multi-fidelity evaluation, the record `{is_uncertain, low_fidelity_evaluation_metadata,
-///   high_fidelity_evaluation_metadata}`, whose member metadata convert by the same rule;
-/// - for a compensation evaluation, its diagnostics record, as `NativeEvaluator.diagnostics` returns it;
-/// - None for no metadata. Every native evaluator of this binding attaches one of these forms; metadata of
-///   another native type has no Python form and also reads as None.
-///
-/// Theory: native metadata must be `Send + Sync`. A `Py<PyAny>` handle is both, so a Python object can be the
-/// metadata itself and comes back by identity. The composite records hold native data only, so they convert to
-/// new dictionaries.
+/// - A Python object that a Python evaluator attached comes back shared, not copied.
+/// - Multi-fidelity metadata becomes a new dictionary `{is_uncertain, low_fidelity_evaluation_metadata,
+///   high_fidelity_evaluation_metadata}`; the member metadata convert by the same rule.
+/// - Compensation metadata becomes its diagnostics record, as `NativeEvaluator.diagnostics` returns it.
+/// - No metadata, and metadata of another native type, become None.
 fn metadata_to_python(
     py: Python<'_>,
     metadata: Option<&designopt_core::EvaluationMetadata>,
@@ -421,9 +405,11 @@ fn metadata_to_python(
 #[pymethods]
 impl PyDesignEvaluation {
     /// Copy two row-aligned deficit matrices into a checked evaluation record.
-    /// The checked extraction already owns each copy, so the record takes those arrays without a second copy.
-    /// `metadata` attaches one optional Python object of the evaluator call; the solvers keep it shared and
-    /// report it in `evaluation_metadata` when `save_evaluation_metadata` is true.
+    ///
+    /// Parameters: `performance_deficit` and `physical_feasibility_deficit` are float arrays with shape
+    /// (n_samples, n_requirements); None for the physical group gives zero columns. `metadata` is one optional
+    /// Python object of the evaluator call. The solvers keep it shared and report it in `evaluation_metadata`
+    /// when `save_evaluation_metadata` is true. Raises `ValueError` for NaN deficits or a row-count mismatch.
     #[new]
     #[pyo3(signature = (performance_deficit, physical_feasibility_deficit=None, *, metadata=None))]
     fn new(
@@ -446,8 +432,10 @@ impl PyDesignEvaluation {
         })
     }
 
-    /// Return the attached Python metadata object, the record of a multi-fidelity or compensation
-    /// evaluator, or None when the evaluation carries none.
+    /// Return the metadata of the evaluation, or None when the evaluation carries none.
+    ///
+    /// The metadata is the attached Python object, or the record of a multi-fidelity or compensation
+    /// evaluator.
     #[getter]
     fn metadata(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         metadata_to_python(py, self.inner.metadata())
@@ -492,12 +480,14 @@ fn py_sample_box<'py>(
     Ok(samples.map_err(native_error)?.into_pyarray(py))
 }
 
-/// Score a sample-by-requirement signed deficit matrix.
+/// Label and score a sample-by-requirement signed deficit matrix.
 ///
-/// Return (feasible, score), each with one entry per sample. Positive deficits
-/// use their weighted Euclidean norm. Feasible scores use negative geometric
-/// margins. Empty or inactive groups are feasible and score -1. Optional weights
-/// contain one positive finite value per requirement. NaN deficits are invalid.
+/// Return (feasible, score), each with one entry per sample. `weights` is None, a positive finite
+/// scalar, or one positive finite value per requirement. `good_policy` scores rows without a positive
+/// deficit: "geometric-mean" (negative geometric mean of the margins) or "worst-case" (largest margin
+/// divided by its weight). `bad_policy` scores the other rows: "euclidean-norm" (norm of the weighted
+/// positive deficits) or "worst-case" (largest weighted positive deficit). Empty or all-inactive rows are
+/// feasible and score -1. Raises `ValueError` for NaN deficits, invalid weights, or an unknown policy name.
 /// The scoring runs without the GIL, so other Python threads can run meanwhile.
 #[pyfunction(name = "score_deficits", signature = (deficits, weights=None, *, good_policy="geometric-mean", bad_policy="euclidean-norm"))]
 #[allow(
@@ -534,6 +524,14 @@ fn py_score_deficits<'py>(
 }
 
 /// Native DesignOptRs bindings with copied NumPy boundaries and checked records.
+///
+/// Inputs are copied into native storage, and results own their arrays. Invalid input raises `ValueError`,
+/// numerical and evaluation failures raise `RuntimeError`, and I/O failures raise `OSError`. The first
+/// exception of a Python callback is raised again unchanged.
+///
+/// A name option, such as a method or a policy, follows the choice-name rule: the given text matches a valid
+/// name when both are equal after ASCII letters are lowered and `_` is read as `-`. For example,
+/// "Two_Point" matches "two-point". Results and messages show the valid name.
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyDesignBox>()?;

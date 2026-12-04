@@ -1,4 +1,4 @@
-//! Binary classification diagnostics preserve undefined ratios instead of inventing zero scores.
+//! Binary classification counts, masks, and metrics.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,7 +9,8 @@ use serde::Serialize;
 use crate::{DesignOptError, Result};
 
 /// Finite nonnegative true-positive, true-negative, false-positive, and false-negative counts.
-/// Fractional counts can represent externally supplied weighted observations.
+///
+/// Fractional counts are valid; they can represent weighted observations.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ClassificationCounts {
     true_positive: f64,
@@ -19,8 +20,11 @@ pub struct ClassificationCounts {
 }
 
 impl ClassificationCounts {
-    /// Construct four finite nonnegative classification counts in true-positive, true-negative, false-positive, false-negative order.
-    /// Return an input error for negative or nonfinite counts.
+    /// Combine four counts in the order true positive, true negative, false positive, false negative.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a negative or nonfinite count.
     pub fn new(
         true_positive: f64,
         true_negative: f64,
@@ -43,40 +47,43 @@ impl ClassificationCounts {
         })
     }
 
-    /// Return the true-positive count, including fractional externally weighted counts.
+    /// Return the true-positive count.
     pub fn true_positive(&self) -> f64 {
         self.true_positive
     }
-    /// Return the true-negative count, including fractional externally weighted counts.
+    /// Return the true-negative count.
     pub fn true_negative(&self) -> f64 {
         self.true_negative
     }
-    /// Return the false-positive count, including fractional externally weighted counts.
+    /// Return the false-positive count.
     pub fn false_positive(&self) -> f64 {
         self.false_positive
     }
-    /// Return the false-negative count, including fractional externally weighted counts.
+    /// Return the false-negative count.
     pub fn false_negative(&self) -> f64 {
         self.false_negative
     }
 
-    /// Calculate accuracy, precision, recall, specificity, F1, error rates, balanced accuracy, and Matthews correlation.
-    /// Every metric with a zero denominator is unavailable and returns NaN, following Python.
-    /// Balanced accuracy is unavailable when either class recall is unavailable.
-    /// Ordinary finite count sums are supported. Unrepresentable count sums return numerical errors.
+    /// Calculate the nine metrics of [`ClassificationMetrics`].
     ///
-    /// Matthews correlation coefficient (MCC): with the marginal roots `pp = sqrt(tp + fp)`, `ap = sqrt(tp + fn)`,
-    /// `an = sqrt(tn + fp)`, and `pn = sqrt(tn + fn)`, the MCC is `positive - negative` with
+    /// A metric with a zero denominator is undefined and is NaN, never zero. Balanced accuracy is NaN when recall
+    /// or specificity is NaN.
+    ///
+    /// The Matthews correlation coefficient (MCC) uses a factored form. With the marginal roots
+    /// `pp = sqrt(tp + fp)`, `ap = sqrt(tp + fn)`, `an = sqrt(tn + fp)`, and `pn = sqrt(tn + fn)`, the MCC is
+    /// `positive - negative` with
     /// `positive = (sqrt(tp)/pp)*(sqrt(tp)/ap)*(sqrt(tn)/an)*(sqrt(tn)/pn)` and
     /// `negative = (sqrt(fp)/pp)*(sqrt(fn)/ap)*(sqrt(fp)/an)*(sqrt(fn)/pn)`.
-    /// The result lies in `[-1, 1]` up to rounding and is not clamped. It is NaN when one marginal sum is zero.
+    /// In exact arithmetic this equals the textbook form
+    /// `(tp*tn - fp*fn) / sqrt((tp+fp)*(tp+fn)*(tn+fp)*(tn+fn))`. Each factor lies in `[0, 1]`, because each count
+    /// is part of its marginal sum. So the products cannot overflow, and a tiny count beside a huge count is kept
+    /// (`tp = 1e-308` with `tn = f64::MAX / 4` gives 1). The result lies in `[-1, 1]` up to rounding and is not
+    /// clamped. Limits: a term below the smallest subnormal number rounds to zero, and nearly equal terms lose
+    /// relative accuracy when they are subtracted, as in the textbook form.
     ///
-    /// Theory: in exact arithmetic the factored form equals `(tp*tn - fp*fn) / sqrt((tp+fp)*(tp+fn)*(tn+fp)*(tn+fn))`.
-    /// Each factor lies in `[0, 1]`, because each numerator count is part of its marginal sum. So the products cannot
-    /// overflow, and no partial product is smaller than its final term: a tiny count beside a huge count is kept
-    /// (`tp = 1e-308` with `tn = f64::MAX / 4` gives 1). A zero marginal sum gives `0/0 = NaN` in each term.
-    /// Limits: a term below the smallest subnormal number rounds to zero, and nearly equal terms lose relative
-    /// accuracy when they are subtracted, as in the textbook form.
+    /// # Errors
+    ///
+    /// [`DesignOptError::Numerical`] when a count sum is not finite.
     pub fn metrics(&self) -> Result<ClassificationMetrics> {
         let tp = self.true_positive;
         let tn = self.true_negative;
@@ -126,7 +133,7 @@ impl ClassificationCounts {
     }
 }
 
-/// Binary classification ratios. Undefined participating populations produce NaN rather than zero.
+/// Binary classification ratios. A ratio whose population is empty is NaN, never zero.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ClassificationMetrics {
     /// Correct predictions divided by all observations.
@@ -137,19 +144,19 @@ pub struct ClassificationMetrics {
     pub recall: f64,
     /// Correctly rejected expected negatives divided by all expected negatives.
     pub specificity: f64,
-    /// Harmonic mean of positive precision and recall, calculated directly from counts.
+    /// Harmonic mean of precision and recall, calculated directly from the counts.
     pub f1_score: f64,
-    /// Average of positive recall and negative specificity.
+    /// Mean of recall and specificity.
     pub balanced_accuracy: f64,
     /// Incorrect positive predictions divided by all expected negatives.
     pub false_positive_rate: f64,
     /// Missed positives divided by all expected positives.
     pub false_negative_rate: f64,
-    /// Matthews correlation coefficient, from negative one through positive one when defined.
+    /// Matthews correlation coefficient in `[-1, 1]`, or NaN when a marginal sum is zero.
     pub matthews_correlation: f64,
 }
 
-/// Mutually exclusive binary classification masks with the original label shape.
+/// Four mutually exclusive classification masks, each with the shape of the labels.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ConfusionMatrix {
     /// Expected and predicted positive entries.
@@ -163,8 +170,7 @@ pub struct ConfusionMatrix {
 }
 
 impl ConfusionMatrix {
-    /// Return the four population counts by summing the corresponding Boolean masks.
-    /// Stored masks originate from identically shaped labels and cover every sample exactly once.
+    /// Return the number of true entries of each mask.
     pub fn counts(&self) -> ClassificationCounts {
         ClassificationCounts {
             true_positive: self.true_positive.iter().filter(|value| **value).count() as f64,
@@ -174,15 +180,19 @@ impl ConfusionMatrix {
         }
     }
 
-    /// Return the total number of compared label entries across all array dimensions.
+    /// Return the number of compared label entries, over all array axes.
     pub fn sample_count(&self) -> usize {
         self.true_positive.len()
     }
 }
 
-/// Compare equally shaped Boolean label arrays and return four mutually exclusive masks.
-/// Each mask retains the input shape. Boolean true is the positive class.
-/// Empty arrays are valid. Shape mismatch returns an input error.
+/// Compare expected and predicted labels and return the four classification masks. True is the positive class.
+///
+/// Empty arrays are valid.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when the shapes differ.
 pub fn confusion_matrix(
     expected: ArrayViewD<'_, bool>,
     predicted: ArrayViewD<'_, bool>,
@@ -214,9 +224,13 @@ pub fn confusion_matrix(
     })
 }
 
-/// Calculate binary classification metrics from equally shaped expected and predicted Boolean arrays.
-/// All array entries contribute to one aggregate set of metrics. Empty arrays produce undefined NaN ratios.
-/// Counts use one pass without allocating four membership masks.
+/// Calculate one set of classification metrics over all entries of two label arrays. True is the positive class.
+///
+/// Empty arrays give NaN ratios. The function counts in one pass and allocates no masks.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] when the shapes differ.
 pub fn classification_metrics(
     expected: ArrayViewD<'_, bool>,
     predicted: ArrayViewD<'_, bool>,
@@ -244,8 +258,12 @@ pub fn classification_metrics(
     .metrics()
 }
 
-/// Calculate classification metrics from finite nonnegative false-positive, false-negative, true-positive, and true-negative counts.
-/// Argument order follows the Python count interface. Undefined ratios return NaN.
+/// Calculate classification metrics from counts in the order false positive, false negative, true positive,
+/// true negative.
+///
+/// # Errors
+///
+/// The errors of [`ClassificationCounts::new`] and [`ClassificationCounts::metrics`].
 pub fn classification_evaluation_metrics(
     false_positive: f64,
     false_negative: f64,
@@ -256,7 +274,7 @@ pub fn classification_evaluation_metrics(
         .metrics()
 }
 
-/// Divide finite count sums, returning NaN for zero participating population and a numerical error outside finite range.
+/// Divide two finite count sums. Return NaN for a zero denominator and a numerical error for a nonfinite sum.
 fn ratio(numerator: f64, denominator: f64, name: &str) -> Result<f64> {
     if !numerator.is_finite() || !denominator.is_finite() {
         return Err(DesignOptError::Numerical(format!(

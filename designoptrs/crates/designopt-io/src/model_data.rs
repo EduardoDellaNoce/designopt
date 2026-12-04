@@ -1,7 +1,16 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Paired design/response samples from bounded value workbooks.
+//! Paired design and response samples from a workbook, for model training.
+//!
+//! A workbook holds the samples in one of two layouts. One sheet: each row is a sample, and selected columns
+//! hold the responses. Two sheets: the first holds the designs and the second the responses, row by row.
+//! A cell that does not convert to a number becomes NaN, so one bad cell never shifts the other values.
+//!
+//! The row diagnostics of [`WorkbookModelData`] locate the NaN and infinite values. Removing the incomplete rows
+//! (*complete-case filtering*: a fit keeps only the rows that are finite in every column) is the job of the
+//! model fit, not of this reader. [`WorkbookModelData::complete_rows`] gives the rows that such a fit keeps.
+//! A *data row* is a worksheet row after the header row, when there is one, counted from 0.
 
 use crate::workbook::{
     CellValue, Sheet, WorkbookData, WorkbookLimits, read_workbook, validate_data,
@@ -11,49 +20,41 @@ use ndarray::{Array2, Axis};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// Numerical training tables. One design and its corresponding response occupy the same row.
+/// Numerical training tables. Row `i` of both matrices is data row `i`: one design and its responses.
 ///
-/// Row diagnostics: [`invalid_design_rows`](Self::invalid_design_rows), [`invalid_measure_rows`](Self::invalid_measure_rows),
-/// [`complete_rows`](Self::complete_rows), [`invalid_design_rows_by_column`](Self::invalid_design_rows_by_column), and
-/// [`invalid_measure_rows_by_column`](Self::invalid_measure_rows_by_column) report which data rows hold NaN or infinite values.
-/// They are computed from the two matrices on each call, so they cannot disagree with them.
-/// A data row is a worksheet row after the header row, when there is one, counted from zero.
-/// Theory: complete-case filtering, which keeps only rows finite in every column, is the job of the model fit.
-/// The complete rows are the rows that such a fit keeps, and the per-column lists locate the cells that did not convert.
+/// The row diagnostics are computed from the two matrices on each call, so they always agree with them.
 #[derive(Clone, Debug)]
 pub struct WorkbookModelData {
-    /// Design variables, including NaN for missing or unparseable cells.
+    /// Design variables, one column per design variable, with NaN for missing or unparseable cells.
     pub design_samples: Array2<f64>,
-    /// Responses in selected column order, including NaN for unavailable cells.
+    /// Responses in the selected column order, with NaN for missing or unparseable cells.
     pub measure_samples: Array2<f64>,
-    /// Header text, or `Column1`, `Column2`, and so on when names are missing.
+    /// Design variable names: the header text, or `ColumnN` with the one-based sheet column `N` when there is no
+    /// header or the header cell is blank.
     pub design_variable_names: Vec<String>,
-    /// Response column names in the same order as `measure_samples`.
+    /// Response names, in the same order and with the same naming rule as `design_variable_names`.
     pub measure_names: Vec<String>,
 }
 
 impl WorkbookModelData {
-    /// Return ascending zero-based data rows with at least one NaN or infinite design value.
+    /// Return the ascending data rows with at least one NaN or infinite design value.
     ///
-    /// Output: data-row indices that skip the header row. A design matrix with zero columns or zero rows gives an empty list.
-    /// The matrices do not change.
+    /// A design matrix with zero columns or zero rows gives an empty list.
     pub fn invalid_design_rows(&self) -> Vec<usize> {
         nonfinite_rows(&self.design_samples)
     }
 
-    /// Return ascending zero-based data rows with at least one NaN or infinite measure value.
+    /// Return the ascending data rows with at least one NaN or infinite response value.
     ///
-    /// Output: data-row indices that skip the header row. A measure matrix with zero columns or zero rows gives an empty list.
-    /// The matrices do not change.
+    /// A response matrix with zero columns or zero rows gives an empty list.
     pub fn invalid_measure_rows(&self) -> Vec<usize> {
         nonfinite_rows(&self.measure_samples)
     }
 
-    /// Return ascending zero-based data rows that are finite in every design and measure column.
+    /// Return the ascending data rows that are finite in every design and response column.
     ///
-    /// Output: data-row indices that skip the header row. NaN and both infinities make a row incomplete.
-    /// With zero measure columns, the complete rows are the rows with a finite design. With zero rows, the list is empty.
-    /// These are the rows that a complete-case model fit keeps.
+    /// NaN and both infinities make a row incomplete. With zero response columns, the complete rows are the rows
+    /// with a finite design. These are the rows that a complete-case model fit keeps.
     pub fn complete_rows(&self) -> Vec<usize> {
         self.design_samples
             .rows()
@@ -68,18 +69,16 @@ impl WorkbookModelData {
             .collect()
     }
 
-    /// Return, for each design column in name order, the ascending data rows whose value is NaN or infinite.
+    /// Return, for each design column, the ascending data rows whose value is NaN or infinite.
     ///
-    /// Output: one list per entry of `design_variable_names`, each with zero-based data-row indices that skip the header row.
-    /// Zero design columns give an empty outer list. Zero rows give one empty list per column.
+    /// The outer list has one entry per name of `design_variable_names`, in that order.
     pub fn invalid_design_rows_by_column(&self) -> Vec<Vec<usize>> {
         nonfinite_rows_by_column(&self.design_samples)
     }
 
-    /// Return, for each measure column in name order, the ascending data rows whose value is NaN or infinite.
+    /// Return, for each response column, the ascending data rows whose value is NaN or infinite.
     ///
-    /// Output: one list per entry of `measure_names`, each with zero-based data-row indices that skip the header row.
-    /// Zero measure columns give an empty outer list. Zero rows give one empty list per column.
+    /// The outer list has one entry per name of `measure_names`, in that order.
     pub fn invalid_measure_rows_by_column(&self) -> Vec<Vec<usize>> {
         nonfinite_rows_by_column(&self.measure_samples)
     }
@@ -112,12 +111,10 @@ fn nonfinite_rows_by_column(matrix: &Array2<f64>) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// Read a bounded one- or two-sheet XLSX or ODS training workbook.
-/// A path whose suffix is `.ods` in any letter case is an OpenDocument spreadsheet, read with the preflight of
-/// `workbook::read_workbook`; every other path is an Office Open XML workbook.
-/// One sheet uses unique zero-based response columns; the other columns remain design variables.
-/// Two sheets contain designs then responses; selectors are ignored except for duplicate validation.
-/// `has_header` explicitly selects names in the first row. Formulas use saved results only.
+/// Read the training samples of an XLSX or ODS workbook with one or two sheets.
+///
+/// This is [`read_workbook`] followed by [`workbook_model_data`]; see those functions for the format rules,
+/// the conversion, and the errors.
 pub fn read_workbook_model_data(
     path: impl AsRef<Path>,
     quantity_columns: &[usize],
@@ -132,11 +129,22 @@ pub fn read_workbook_model_data(
     )
 }
 
-/// Convert typed workbook cells into paired numerical arrays under the supplied dense-cell limits.
-/// Booleans become 0/1. Numeric text accepts decimal numbers, NaN, and signed infinity.
-/// Empty, error, date, and unparseable cells become NaN. Short rows retain their column positions.
-/// Trailing wholly empty rows are removed. A header-only sheet keeps its column count with zero samples.
-/// Mismatched sample counts and invalid selectors return errors.
+/// Convert the cells of a one- or two-sheet workbook into paired design and response samples.
+///
+/// Inputs: `quantity_columns` holds the zero-based response columns of a one-sheet workbook; the other
+/// columns are design variables. A two-sheet workbook uses its second sheet for the responses and checks
+/// `quantity_columns` only for duplicates. `has_header` makes the first row of each sheet the names.
+///
+/// Conversion: a number stays; `true` and `false` become 1 and 0; text is trimmed and parsed as Rust `f64`
+/// text, which includes `NaN`, `inf`, and `infinity` in any letter case. Empty, error, and date cells and other
+/// text become NaN. A short row keeps its column positions. Trailing empty rows are removed, and a header-only
+/// sheet gives zero samples with its column count.
+///
+/// # Errors
+///
+/// `InvalidInput` when `workbook` fails the checks of the limits (see [`WorkbookLimits`]), it has no sheet or
+/// more than two sheets, `quantity_columns` repeats a column or has more entries than `max_columns`, the two
+/// sheets have different sample counts, or a quantity column lies outside a one-sheet workbook.
 pub fn workbook_model_data(
     workbook: &WorkbookData,
     quantity_columns: &[usize],

@@ -1,4 +1,4 @@
-//! Expose checked sparse structural analysis without conflating rejection and arithmetic failure.
+//! Bind `TrussModel`, `TrussGeometry`, and the sparse linear analysis of pin-jointed trusses.
 
 use super::{RealArray2, RealArrayDyn};
 use designopt_truss::{
@@ -13,7 +13,8 @@ use pyo3::types::PyDict;
 
 pyo3::create_exception!(designoptrs, TrussDesignRejected, PyRuntimeError);
 
-/// Preserve physical rejection as a separate exception from input and arithmetic failures.
+/// Map a truss error: invalid input to `ValueError`, arithmetic to `RuntimeError`, and design
+/// rejection to `TrussDesignRejected`.
 pub(super) fn truss_error(error: TrussError) -> PyErr {
     match error {
         TrussError::InvalidInput(message) => PyValueError::new_err(message),
@@ -22,13 +23,13 @@ pub(super) fn truss_error(error: TrussError) -> PyErr {
     }
 }
 
-/// Own a matrix of zero-based integer node indices without truncating real values.
+/// A matrix of zero-based integer node indices; real values are not truncated.
 struct IndexArray2(Array2<usize>);
 
 impl<'a, 'py> FromPyObject<'a, 'py> for IndexArray2 {
     type Error = PyErr;
 
-    /// Reject noninteger connectivity before copying indices into native storage.
+    /// Reject non-integer connectivity before the indices are copied.
     fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         let raw = PyModule::import(value.py(), "numpy")?.call_method1("asarray", (value,))?;
         let kind: String = raw.getattr("dtype")?.getattr("kind")?.extract()?;
@@ -42,7 +43,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for IndexArray2 {
     }
 }
 
-/// Preserve scalar broadcasting separately from one-value-per-element property vectors.
+/// Read an element property: a scalar for every element, or one value per element.
 fn element_values(array: RealArrayDyn, name: &str) -> PyResult<ElementValues> {
     match array.0.ndim() {
         0 => Ok(ElementValues::Scalar(
@@ -57,13 +58,20 @@ fn element_values(array: RealArrayDyn, name: &str) -> PyResult<ElementValues> {
     }
 }
 
-/// Finite pin-jointed small-displacement truss geometry, material, loads, and supports.
+/// A pin-jointed truss with small displacements: geometry, material, loads, and supports.
 ///
-/// Positions, forces, and prescribed displacements have shape (nodes, dimension).
-/// Connectivity has shape (elements, 2) and uses zero-based integer indices.
-/// Areas and moduli are positive finite scalars or per-element vectors.
-/// Finite prescribed displacements fix coordinates; NaN marks free coordinates.
 /// Use consistent engineering units throughout the model.
+///
+/// Parameters:
+/// - `node_positions` (2D array of float): finite, shape `(nodes, dimension)`.
+/// - `connectivity` (2D array of int): zero-based node indices, shape `(elements, 2)`.
+/// - `cross_section_areas`, `young_moduli` (float or 1D array of float): positive finite, one
+///   scalar for every element or one value per element.
+/// - `node_forces` (2D array of float): finite, shape `(nodes, dimension)`.
+/// - `prescribed_displacements` (2D array of float): shape `(nodes, dimension)`; a finite value
+///   fixes that coordinate, and NaN leaves it free.
+///
+/// Raises `ValueError` for invalid input.
 #[pyclass(name = "TrussModel", frozen, module = "designoptrs")]
 struct PyTrussModel {
     inner: TrussModel,
@@ -71,7 +79,7 @@ struct PyTrussModel {
 
 #[pymethods]
 impl PyTrussModel {
-    /// Copy and validate geometry, positive properties, finite loads, and numeric supports.
+    /// Copy and check the model.
     #[new]
     fn new(
         node_positions: RealArray2,
@@ -94,19 +102,19 @@ impl PyTrussModel {
         })
     }
 
-    /// Return copied Cartesian node coordinates.
+    /// The node coordinates, as a new array.
     #[getter]
     fn node_positions<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.node_positions().to_owned().into_pyarray(py)
     }
 
-    /// Return copied zero-based element endpoint pairs.
+    /// The zero-based element end nodes, as a new array.
     #[getter]
     fn connectivity<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<usize>> {
         self.inner.connectivity().to_owned().into_pyarray(py)
     }
 
-    /// Reuse geometry and supports with new positive properties and finite nodal forces.
+    /// Return a model with the same geometry and supports and new properties and node forces.
     fn with_properties_and_loads(
         &self,
         cross_section_areas: RealArrayDyn,
@@ -126,15 +134,15 @@ impl PyTrussModel {
     }
 }
 
-/// Prepared immutable geometry and support-rigidity evidence for matching truss models.
+/// Prepared geometry and support-rigidity record of a truss model, for repeated analyses.
 ///
-/// Each analysis rebuilds material stiffness. Preparation does not cache its factorization.
+/// Each analysis builds the material stiffness again; the preparation keeps no factorization.
 #[pyclass(name = "TrussGeometry", frozen, module = "designoptrs")]
 struct PyTrussGeometry {
     inner: TrussGeometry,
 }
 
-/// Prepare native sparse geometric and support-rigidity evidence for one checked model.
+/// Prepare the sparse geometry and the support-rigidity record of one model.
 #[pyfunction(name = "prepare_truss_geometry")]
 fn py_prepare(model: &PyTrussModel) -> PyResult<PyTrussGeometry> {
     Ok(PyTrussGeometry {
@@ -142,7 +150,7 @@ fn py_prepare(model: &PyTrussModel) -> PyResult<PyTrussGeometry> {
     })
 }
 
-/// Copy mechanical response, conditioning interpretation, and optional equilibrium diagnostics.
+/// Copy the mechanical response, the conditioning record, and the optional equilibrium diagnostics.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: TrussResult,
@@ -194,21 +202,33 @@ pub(super) fn result_to_python<'py>(
     Ok(dictionary)
 }
 
-/// Read a condition method name: exact or hager-higham-estimate. Other text raises ValueError.
+/// Read a condition method name: "exact" or "hager-higham-estimate"; other text raises
+/// `ValueError`.
 pub(super) fn condition_method(name: &str) -> PyResult<ConditionMethod> {
     ConditionMethod::from_name(name).map_err(truss_error)
 }
 
-/// Solve native sparse supported linear equilibrium for a finite small-displacement truss.
+/// Solve the supported linear equilibrium of a truss with sparse matrices.
 ///
-/// Optional prepared geometry must match model positions and connectivity.
-/// Return finite displacements, reactions, tensile-positive forces, strains,
-/// stresses, conditioning evidence, and optional diagnostics. Geometry or
-/// rigidity rejection raises TrussDesignRejected; input and arithmetic failures
-/// remain distinct. The model assumes pin joints and axial linear elasticity.
-/// condition_method is exact (default) or hager-higham-estimate. The estimate needs at most
-/// 10 solves per condition number. It is a lower bound, so the rank rejection and the warning can
-/// differ near their thresholds. The result names the method in condition_method.
+/// The model assumes pin joints, small displacements, and axial linear elasticity.
+///
+/// Parameters:
+/// - `model` (`TrussModel`): the truss.
+/// - `geometry` (`TrussGeometry` or None): a prepared geometry; its positions and connectivity must
+///   match the model.
+/// - `keep_diagnostics` (bool): also return the equilibrium diagnostics. Default False.
+/// - `condition_method` (str): "exact" (default) or "hager-higham-estimate". The estimate needs at
+///   most 10 solves per condition number. It is a lower bound, so the rank rejection and the
+///   warning can differ near their thresholds.
+///
+/// Returns: a dictionary with the finite displacements, reactions, element forces (tension
+/// positive), strains, stresses, the conditioning record, `condition_method`, and the optional
+/// diagnostics.
+///
+/// Raises:
+/// - `TrussDesignRejected`: the geometry or the supports are not rigid.
+/// - `ValueError`: invalid input.
+/// - `RuntimeError`: an arithmetic failure.
 #[pyfunction(name = "analyze_truss", signature = (model, geometry=None, *, keep_diagnostics=false, condition_method="exact"))]
 fn py_analyze<'py>(
     py: Python<'py>,
@@ -227,7 +247,7 @@ fn py_analyze<'py>(
     result_to_python(py, result)
 }
 
-/// Register checked sparse truss models, preparation, analysis, and rejection errors.
+/// Register the truss model, the preparation, the analysis, and `TrussDesignRejected`.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyTrussModel>()?;
     module.add_class::<PyTrussGeometry>()?;

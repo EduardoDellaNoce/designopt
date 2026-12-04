@@ -101,8 +101,8 @@ fn grid(x: &[f64], y: &[f64], field: impl Fn(f64, f64) -> f64) -> Array2<f64> {
     Array2::from_shape_fn((y.len(), x.len()), |(row, column)| field(x[column], y[row]))
 }
 
-/// Run both optimizations, write the static views, the frame sequences, the optional GIF file, and
-/// the figure index, and open the index unless `--no-show`.
+/// Run the three optimizations, write the static views, the frame sequences, the optional GIF
+/// file, and the figure index, and open the index unless `--no-show`.
 fn main() -> Result<()> {
     let (parent, show) = parse_arguments(std::env::args_os().skip(1))?;
     let output = create_run_folder(&parent, env!("CARGO_BIN_NAME"))?;
@@ -114,8 +114,7 @@ fn main() -> Result<()> {
 
     // Background: the objective on a grid of the display limits of the bounds, evaluated once and
     // reused by the gradient, objective, and constraint views. objective_landscape checks the grid
-    // size against the cap before its first call; the levels sit at ten value quantiles, as in
-    // DesignOptPy.
+    // size against the cap before its first call; the levels sit at ten value quantiles.
     let landscape = LandscapeOptions {
         resolution: 41,
         ..LandscapeOptions::default()
@@ -409,7 +408,7 @@ fn main() -> Result<()> {
         population_run.n_iterations,
         population_run.status.as_str()
     );
-    // Conversion with the DesignOptPy start rule: the starting population of the record, else the
+    // Conversion with the start rule: the starting population of the record, else the
     // initial population for generation 1, else the population of the preceding retained record
     // when it is the previous generation; a sparse transition without either cannot be drawn.
     let initial = population_run.initial_population.as_ref().ok_or_else(|| {

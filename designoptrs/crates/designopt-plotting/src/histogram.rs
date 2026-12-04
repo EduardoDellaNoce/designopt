@@ -1,19 +1,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Histograms of observed values: bin edges and counts with the NumPy rules, and their figure.
-//!
-//! Behavior: [`histogram_counts`] sorts the finite values into bins and counts them; nonfinite
-//! values are counted apart. [`histogram_svg`] draws the counts as bars, with optional vertical
-//! marker lines such as a best value or a median, named in the legend.
-//!
-//! Theory: a histogram estimates how observed values are distributed. Equal-width bins span the
-//! range of the values; a value on an inner edge belongs to the bin on its right, and the last
-//! bin also holds the largest value, so every finite value is counted exactly once. The edges use
-//! the arithmetic of `numpy.linspace` (`lo + i * step`, last edge exactly `hi`), so the counts
-//! equal those of `numpy.histogram`, also for values that lie on an edge. Counts of integer data,
-//! such as a number of assignments, need unit bins centered on the integers; equal-width bins of
-//! another width would merge or split integers.
+//! Histograms of observed values: bin edges, counts, and their figure.
 
 use crate::diagnostic::label_check;
 use crate::frame::{Handle, LegendEntry, count_note, require_linear_scales};
@@ -40,7 +28,8 @@ pub enum HistogramBins {
     Auto,
     /// The given number of equal-width bins (at least one).
     Equal(usize),
-    /// Unit-width bins centered on the integers from the smallest to the largest value; every finite value must be an integer.
+    /// Unit-width bins centered on the integers from the smallest to the largest value. Every
+    /// finite value must be an integer.
     Integers,
 }
 
@@ -70,27 +59,38 @@ pub struct HistogramMarker {
 
 /// Sort the finite values into bins and count them, with the rules of `numpy.histogram`.
 ///
-/// Input: any values; nonfinite values are counted in `skipped` and fall into no bin.
-/// Output: the bin edges and counts of the finite values. Without a finite value, `edges` and `counts` are empty.
+/// A histogram estimates how observed values are distributed. Equal-width bins span the range of
+/// the values. Every finite value is counted exactly once, also a value on an edge. Counts of
+/// integer data, such as a number of assignments, need unit bins centered on the integers
+/// ([`HistogramBins::Integers`]); equal-width bins of another width would merge or split integers.
 ///
-/// Rules, with `lo` and `hi` the smallest and largest finite value:
-/// - [`HistogramBins::Auto`] and [`HistogramBins::Equal`] use `k` equal-width bins over `[lo, hi]`; a single
-///   distinct value uses the range `[lo - 0.5, hi + 0.5]`. The `k + 1` edges follow `numpy.linspace`:
-///   `step = (hi - lo) / k`, `edges[i] = lo + i * step` for `i < k`, and `edges[k] = hi` exactly. `Auto` takes
-///   `k = min(10, max(1, ceil(sqrt(n))))` for `n` finite values.
-/// - [`HistogramBins::Integers`] uses the edges `lo - 0.5, lo + 0.5, ..., hi + 0.5`, one unit bin per integer.
-/// - A value `v` belongs to bin `i` when `edges[i] <= v < edges[i + 1]`; the last bin also holds `v == hi`.
+/// Bin rules, with `lo` and `hi` the smallest and largest finite value:
+/// - [`HistogramBins::Auto`] and [`HistogramBins::Equal`] use `k` equal-width bins over `[lo, hi]`.
+///   A single distinct value uses the range `[lo - 0.5, hi + 0.5]`. The `k + 1` edges follow
+///   `numpy.linspace`: `step = (hi - lo) / k`, `edges[i] = lo + i * step` for `i < k`, and
+///   `edges[k] = hi` exactly. So the counts equal those of `numpy.histogram`.
+/// - [`HistogramBins::Integers`] uses the edges `lo - 0.5, lo + 0.5, ..., hi + 0.5`.
+/// - A value `v` belongs to bin `i` when `edges[i] <= v < edges[i + 1]`. The last bin also holds
+///   `v == hi`.
 ///
-/// Numeric domain: the span `hi - lo` must be finite, and at most one million bins are accepted. The edges must
-/// strictly increase in floating point, so that every bin has a positive width. `numpy.histogram` applies the same
-/// rule to equal-width bins. An equal-width bin must therefore be wider than the spacing of doubles near its
-/// edges; otherwise neighboring edges round to the same number. For example, one value `v` in one bin gets the
-/// distinct edges `v ± 0.5` for magnitudes below 2^52 (about 4.5e15), but at 1e16 both edges round to `v`.
-/// [`HistogramBins::Integers`] needs magnitudes below 2^52, where every half-integer edge is exact.
+/// Input: any values. Nonfinite values are counted in `skipped` and fall into no bin. Output: the
+/// edges and counts of the finite values; both are empty without a finite value.
 ///
-/// Errors (`InvalidInput`): `Equal(0)`; `Integers` with a finite value that is not an integer ("integer bins
-/// need integer values") or with a magnitude of 2^52 or more; a span `hi - lo` that overflows; more than one
-/// million bins; and equal-width edges that do not strictly increase.
+/// Numerical domain: the span `hi - lo` must be finite, with at most one million bins. The edges
+/// must strictly increase in floating point, as `numpy.histogram` also requires. So an equal-width
+/// bin must be wider than the spacing of doubles near its edges. For example, one value `v` in one
+/// bin gets the distinct edges `v ± 0.5` for magnitudes below 2^52 (about 4.5e15), but at 1e16
+/// both edges round to `v`. [`HistogramBins::Integers`] needs magnitudes below 2^52, where every
+/// half-integer edge is exact.
+///
+/// # Errors
+///
+/// `InvalidInput` for:
+/// - `Equal(0)`;
+/// - `Integers` with a finite value that is not an integer, or with a magnitude of 2^52 or more;
+/// - a span `hi - lo` that overflows;
+/// - more than one million bins;
+/// - equal-width edges that do not strictly increase.
 pub fn histogram_counts(values: &[f64], bins: HistogramBins) -> Result<HistogramCounts> {
     if bins == HistogramBins::Equal(0) {
         return Err(invalid("equal-width histograms need at least one bin"));
@@ -176,24 +176,27 @@ pub fn histogram_counts(values: &[f64], bins: HistogramBins) -> Result<Histogram
 /// Draw a histogram of the finite values as bars, with optional vertical marker lines.
 ///
 /// Inputs: `values` (any values; nonfinite values are counted and omitted), `bins` the bin rule of
-/// [`histogram_counts`], `markers` the vertical lines, and `options` the size, texts, axis labels, and limits.
+/// [`histogram_counts`], `markers` the vertical lines, and `options` the size, texts, axis labels,
+/// and limits. `options.interpreter` applies to the title, the axis labels, and the legend labels.
 ///
-/// Output: an [`SvgPlot`] whose `plotted` counts the finite values and whose `skipped` counts the nonfinite ones.
-/// The bars are [`crate::style::BLUE`] with white edges, one per bin with a nonzero count, from zero to the
-/// count. Each marker with a finite value is a vertical 2.1-pixel line in [`crate::style::NEUTRAL_COLOR`]
-/// (solid, or dashed with dashes that scale with the width), drawn over the bars; a labeled one is named in the
-/// legend above the axes. The horizontal axis covers the bin edges and the finite marker values with 4 %
-/// margins; the vertical axis runs from zero to 1.05 times the largest count. Explicit limits replace them and
-/// clip. The count note names the values. Without a finite value, the figure shows the centered text
+/// Output: an [`SvgPlot`] whose `plotted` counts the finite values and whose `skipped` counts the
+/// nonfinite ones. The bars are [`crate::style::BLUE`] with white edges, one per bin with a nonzero
+/// count. Each marker with a finite value is a vertical 2.1-pixel line in
+/// [`crate::style::NEUTRAL_COLOR`], solid or dashed, over the bars. A labeled marker is named in the
+/// legend above the axes. The horizontal axis covers the bin edges and the finite marker values with
+/// 4 % margins. The vertical axis runs from zero to 1.05 times the largest count. Explicit limits
+/// replace them and clip. Without a finite value, the figure shows the centered text
 /// `No finite results` and no axes, with `plotted = 0`.
 ///
-/// Text sizes come from the categories of `options`, and `options.interpreter` applies to the title, the axis
-/// labels, and the legend labels.
+/// # Errors
 ///
-/// Errors (`InvalidInput`): the errors of [`PlotOptions::validate`]; a scale that is not linear (this plot
-/// draws linear axes only, also without a finite value); more values than `options.max_points`; more than 64
-/// markers; a marker label longer than 4096 bytes or with invalid XML characters; the errors of
-/// [`histogram_counts`]; and the layout errors of the crate.
+/// `InvalidInput` for:
+/// - the errors of [`PlotOptions::validate`];
+/// - a scale that is not linear (also without a finite value);
+/// - more values than `options.max_points`;
+/// - more than 64 markers;
+/// - a marker label longer than 4096 bytes or with invalid XML characters;
+/// - the errors of [`histogram_counts`] and the layout errors of the crate.
 pub fn histogram_svg(
     values: &[f64],
     bins: HistogramBins,

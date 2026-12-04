@@ -1,4 +1,4 @@
-//! Commit complete results only when their declared producing inputs still match the live domain.
+//! The X-Ray session: retained evidence, freshness, commits, and box optimization.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,8 +19,11 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
-/// Optional iteration diagnostics suitable for portable JSON export.
-/// Full optional numerical arrays remain in `OptimizationResult::diagnostics` during the native session.
+/// The metrics of one optimization iteration, kept in portable session files.
+///
+/// Each field has the meaning of the field of the same name of
+/// [`BoxIterationRecord`](designopt_sso::BoxIterationRecord). The full arrays stay in
+/// [`OptimizationResult::diagnostics`] while the session is in memory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OptimizationIteration {
     pub iteration: usize,
@@ -37,30 +40,51 @@ pub struct OptimizationIteration {
     pub timings: IterationTimings,
 }
 
-/// Complete native SSO result with copied inputs, native seed, geometry, termination, and actual work.
-/// Portable JSON retains iteration metrics and omits detailed arrays. Export retained arrays with `export_diagnostics`.
+/// The complete result of a box solution space optimization (SSO) run on a model.
+///
+/// Portable JSON keeps the iteration metrics and omits the detailed arrays. Export the arrays with
+/// [`XRaySession::export_diagnostics`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OptimizationResult {
+    /// The stamp of the producing inputs. A commit requires that it still matches the domain.
     pub producing_configuration: ConfigurationStamp,
+    /// A copy of the producing configuration.
     pub configuration: XRayConfig,
+    /// The lower bounds of the candidate box, one per variable.
     pub candidate_lower: Vec<f64>,
+    /// The upper bounds of the candidate box, one per variable.
     pub candidate_upper: Vec<f64>,
+    /// The options of the run ([`XRayConfig::effective_optimization_options`]).
     pub options: BoxSsoOptions,
+    /// The seed of the ChaCha8 generator of the run.
     pub seed: u64,
+    /// The name of the random generator.
     pub random_algorithm: String,
+    /// The design rows that the model evaluated.
     pub evaluated_rows: usize,
+    /// The evaluator calls.
     pub evaluation_batches: usize,
+    /// The completed iterations of both phases.
     pub n_iterations: usize,
+    /// Why the run stopped.
     pub termination_reason: SsoTerminationReason,
+    /// The weighted geometric measure of the candidate box.
     pub final_measure: f64,
+    /// The elapsed seconds of the run.
     pub elapsed_seconds: f64,
+    /// One entry per iteration, in order.
     pub iteration_history: Vec<OptimizationIteration>,
+    /// The full solver result with its retained arrays. Not serialized, so `None` after a session read.
     #[serde(skip)]
     pub diagnostics: Option<BoxOptimizationResult>,
 }
 
 impl OptimizationResult {
-    /// Reconstruct finite candidate geometry from the retained coordinate vectors.
+    /// Return the candidate box from `candidate_lower` and `candidate_upper`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`DesignBox::new`] for bounds that do not form a box.
     pub fn candidate_box(&self) -> Result<DesignBox> {
         Ok(DesignBox::new(
             Array1::from(self.candidate_lower.clone()),
@@ -69,17 +93,28 @@ impl OptimizationResult {
     }
 }
 
-/// Scheduled iteration limits, a capped row upper bound, and the largest scheduled batch.
+/// The planned work of an optimization run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OptimizationWorkPlan {
+    /// The iteration limit of the exploration phase.
     pub exploration_iterations: usize,
+    /// The iteration limit of the consolidation phase.
     pub consolidation_iterations: usize,
+    /// An upper bound of the evaluated rows: the scheduled rows, capped by the evaluation limits.
     pub evaluation_count: usize,
+    /// The largest scheduled sample count of one iteration.
     pub largest_batch_size: usize,
 }
 
-/// Plan the native SSO schedule without iterating its repeated tail or allocating sample matrices.
-/// Evaluation caps bound planned rows, not iteration limits. Whole-batch admission can use fewer rows. No X-Ray memory cap rejects work.
+/// Plan an optimization run of `config` without sampling.
+///
+/// The evaluation caps bound the planned rows, not the iteration limits. A run admits whole batches, so it can
+/// evaluate fewer rows than the plan.
+///
+/// # Errors
+///
+/// `InvalidInput` for an invalid configuration, stored observations (they use
+/// [`trim_stored_box`](crate::trim_stored_box)), invalid phase options, or an overflowing row count.
 pub fn plan_optimization(config: &XRayConfig) -> Result<OptimizationWorkPlan> {
     config.validate()?;
     if config.sample_data.is_some() {
@@ -139,9 +174,18 @@ pub fn plan_optimization(config: &XRayConfig) -> Result<OptimizationWorkPlan> {
     })
 }
 
-/// Compute native box SSO against copied inputs, without changing the live solution box.
-/// The native solver checks cancellation through its evaluator and per-iteration callback.
-/// Cancellation and deadlines discard the candidate; neither mechanism can interrupt a running model call.
+/// Run box solution space optimization (SSO) on `domain` without changing its box.
+///
+/// The solver starts from the box of the configuration and searches inside the design space with
+/// [`XRayConfig::effective_optimization_options`]. Inactive performance quantities are masked as in the
+/// projections. `control` is checked before every evaluator call and after every iteration; a running model call
+/// is not interrupted. Commit the result with [`XRaySession::commit_optimization`].
+///
+/// # Errors
+///
+/// The errors of [`plan_optimization`]; model errors; [`XRayError::Cancelled`],
+/// [`XRayError::DeadlineExceeded`], and [`XRayError::StaleResult`] when the inputs change during the run. No
+/// candidate is returned on an error.
 pub fn compute_optimization<E: XRayEvaluator + ?Sized>(
     domain: &XRayDomain,
     evaluator: &mut E,
@@ -226,18 +270,25 @@ pub fn compute_optimization<E: XRayEvaluator + ?Sized>(
     })
 }
 
-/// A cached sample selection. It copies the full design and channels and never calls the evaluator.
+/// A copy of one retained sample, chosen with [`XRaySession::select_nearest`]. No evaluator is called.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SelectedSample {
+    /// The index of the projection in [`ProjectionResult::projections`].
     pub projection_index: usize,
+    /// The row of the sample in that projection.
     pub sample_index: usize,
+    /// The full design, one value per variable.
     pub values: Vec<f64>,
+    /// The raw performance deficits.
     #[serde(with = "crate::wire::vector")]
     pub performance_deficit: Vec<f64>,
+    /// The physical feasibility deficits.
     #[serde(with = "crate::wire::vector")]
     pub physical_deficit: Vec<f64>,
+    /// The raw performance measures, or empty when they are not retained.
     #[serde(with = "crate::wire::vector")]
     pub performance_measure: Vec<f64>,
+    /// The raw physical measures, or empty when they are not retained.
     #[serde(with = "crate::wire::vector")]
     pub physical_measure: Vec<f64>,
 }
@@ -247,8 +298,8 @@ impl SelectedSample {
     ///
     /// The response is `rejected` when any deficit is positive infinity, otherwise `available`.
     /// Physical feasibility is `unavailable` for a rejected response, `not required` without physical
-    /// requirements, and otherwise `feasible` when every physical deficit is nonpositive.
-    /// `stored` selects the word `Stored` instead of `Model` for the response, as Python does.
+    /// requirements, `feasible` when every physical deficit is nonpositive, and otherwise `infeasible`.
+    /// `stored` selects the word `Stored` instead of `Model` for the response.
     pub fn response_summary(&self, stored: bool) -> String {
         let (response, physical) = self.response_states();
         format!(
@@ -258,7 +309,7 @@ impl SelectedSample {
     }
 
     /// Return the response state and the physical feasibility state of the selected row.
-    /// `response_summary` documents their meanings.
+    /// [`response_summary`](Self::response_summary) documents their meanings.
     pub fn response_states(&self) -> (&'static str, &'static str) {
         let rejected = self
             .performance_deficit
@@ -278,8 +329,14 @@ impl SelectedSample {
     }
 }
 
-/// Retained evidence and selection for one mutable domain. Historical evidence stays inspectable after edits.
+/// The live domain with its retained evidence and selection.
+///
+/// A commit accepts a result only when its producing stamp still matches the domain, so retained evidence always
+/// came from the inputs that it names. An edit of the domain does not remove evidence: the evidence stays
+/// readable and becomes *historical*, and [`projections_current`](Self::projections_current) and
+/// [`optimization_current`](Self::optimization_current) report it.
 pub struct XRaySession {
+    /// The live domain. An edit through this field makes evidence historical as described above.
     pub domain: XRayDomain,
     pub(crate) projection_result: Option<ProjectionResult>,
     pub(crate) optimization_result: Option<OptimizationResult>,
@@ -298,19 +355,24 @@ impl XRaySession {
             selected: None,
         }
     }
-    /// Return retained projections, including historical evidence. Check `projections_current` before selection or export.
+    /// Return the retained projections, also historical ones. Check
+    /// [`projections_current`](Self::projections_current) before a selection or an export.
     pub fn projection_result(&self) -> Option<&ProjectionResult> {
         self.projection_result.as_ref()
     }
-    /// Return retained optimization, including historical evidence.
+    /// Return the retained optimization, also a historical one.
     pub fn optimization_result(&self) -> Option<&OptimizationResult> {
         self.optimization_result.as_ref()
     }
-    /// Return the cached selected sample. It becomes historical whenever the configuration changes.
+    /// Return the selected sample. It is historical when the projections are; a commit of new evidence clears it.
     pub fn selected(&self) -> Option<&SelectedSample> {
         self.selected.as_ref()
     }
-    /// Compare projection-producing inputs to live declared values. Missing declarations remain explicitly unverifiable.
+    /// Compare the producing inputs of the retained projections with the current inputs.
+    ///
+    /// # Errors
+    ///
+    /// As [`XRayDomain::configuration_status`].
     pub fn projections_configuration_status(&self) -> Result<ConfigurationStatus> {
         self.domain.configuration_status(
             self.projection_result
@@ -318,12 +380,17 @@ impl XRaySession {
                 .map(|result| &result.producing_configuration),
         )
     }
-    /// Compare accepted optimization inputs to live declarations after installation of its selected box.
+    /// Compare the inputs after the commit of the optimization (with its box installed) with the current inputs.
+    ///
+    /// # Errors
+    ///
+    /// As [`XRayDomain::configuration_status`].
     pub fn optimization_configuration_status(&self) -> Result<ConfigurationStatus> {
         self.domain
             .configuration_status(self.optimization_configuration.as_ref())
     }
-    /// Report whether retained projections match every declared current input.
+    /// Return whether retained projections exist and their stamp matches the current inputs. An observer error
+    /// gives false.
     pub fn projections_current(&self) -> bool {
         self.projection_result.as_ref().is_some_and(|x| {
             self.domain
@@ -331,7 +398,8 @@ impl XRaySession {
                 .unwrap_or(false)
         })
     }
-    /// Report whether optimization evidence matches the configuration after its candidate box was installed.
+    /// Return whether a retained optimization exists and the current inputs equal those right after its commit.
+    /// An observer error gives false.
     pub fn optimization_current(&self) -> bool {
         self.optimization_result.is_some()
             && self
@@ -339,8 +407,15 @@ impl XRaySession {
                 .as_ref()
                 .is_some_and(|x| self.domain.stamp_matches(x).unwrap_or(false))
     }
-    /// Commit complete current projection evidence atomically. A rejected result leaves all retained evidence unchanged.
-    /// The result must match the live domain, and `check_projection_record` must accept it.
+    /// Retain `result` as the current projections and clear the selection. A rejected result changes nothing.
+    ///
+    /// The record checks confirm the structure, dimensions, declared work, finite samples, and labels of the
+    /// result, and that its configuration gives the text of its stamp.
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::StaleResult`] when the stamp does not match the domain, `InvalidInput` that names the first
+    /// failed record check, and the errors of the input observers.
     pub fn commit_projections(&mut self, result: ProjectionResult) -> Result<()> {
         if !self.domain.stamp_matches(&result.producing_configuration)? {
             return Err(XRayError::StaleResult);
@@ -366,7 +441,13 @@ impl XRaySession {
         self.selected = None;
         Ok(())
     }
-    /// Install a complete current optimization candidate and its evidence. Earlier projection evidence becomes historical.
+    /// Install the candidate box of `result` in the domain and retain `result`. A changed box makes the
+    /// projections historical.
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::StaleResult`] when the stamp does not match the domain; `InvalidInput` when the configuration
+    /// of `result` differs from its stamp or the candidate box is invalid. A rejected result changes nothing.
     pub fn commit_optimization(&mut self, result: OptimizationResult) -> Result<()> {
         if !self.domain.stamp_matches(&result.producing_configuration)? {
             return Err(XRayError::StaleResult);
@@ -390,8 +471,11 @@ impl XRaySession {
         self.selected = None;
         Ok(())
     }
-    /// Install the box of a stored trim whose producing configuration still matches.
-    /// A stored trim has no iteration evidence. Earlier projection evidence becomes historical.
+    /// Install the box of a stored trim in the domain. A stored trim has no iteration evidence to retain.
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::StaleResult`] when the stamp does not match the domain; `InvalidInput` for an invalid box.
     pub fn commit_stored_trim(&mut self, trim: crate::StoredTrimResult) -> Result<()> {
         if !self.domain.stamp_matches(&trim.producing_configuration)? {
             return Err(XRayError::StaleResult);
@@ -400,13 +484,20 @@ impl XRaySession {
         self.selected = None;
         Ok(())
     }
-    /// Discard obsolete optimization evidence while preserving edited bounds and projection evidence.
+    /// Remove the retained optimization. The box and the projections stay.
     pub fn discard_optimization(&mut self) {
         self.optimization_result = None;
         self.optimization_configuration = None;
     }
-    /// Select the nearest cached sample in design-length-normalized pair coordinates.
-    /// Require finite click coordinates and current evidence. This copies full design values and cached quantities.
+    /// Select the retained sample of projection `projection_index` nearest to the point `(x, y)`.
+    ///
+    /// The distance uses the two shown coordinates, each divided by its design-space width. The selection copies
+    /// the full design and its deficits and measures.
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::StaleResult`] without current projections; `InvalidInput` for a nonfinite point, a point
+    /// outside the shown design intervals, an index out of range, or an empty projection.
     pub fn select_nearest(
         &mut self,
         projection_index: usize,

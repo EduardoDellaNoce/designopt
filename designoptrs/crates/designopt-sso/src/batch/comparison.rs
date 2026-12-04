@@ -1,25 +1,4 @@
-//! Figure-free comparison data of a batch: metric series with availability records, the box
-//! measure normalization, and one-option sensitivity selections.
-//!
-//! Behavior: [`batch_box_metric_series`] and [`batch_component_metric_series`] return, for each
-//! selected case, the measure before trimming, the sample purity, and the cumulative evaluations
-//! of every retained iteration, with finite-value masks and an availability status
-//! ([`BatchSeriesStatus`]). The component function divides every measure by a box measure when
-//! [`BoxMeasureNormalization`] selects one. [`sensitivity_selections`] groups the cases by their
-//! reference case and returns, for each numeric option, the related runs and the runs that change
-//! this option alone. The value source ([`OptionValues`]) is the declared case options or the
-//! executed options of the runs. These functions draw nothing, run no model, and draw no random
-//! number; `designopt_plotting::batch` draws the values, and `designopt_examples::batch_figures`
-//! connects the two.
-//!
-//! Theory: a mask keeps missing evidence apart from a numeric zero. A NaN or infinite value is
-//! no measurement, so its mask is false, while a zero measure is a measured value. A run without
-//! retained history is unavailable, not a run with zero measure. A one-option-at-a-time
-//! selection shows the effect of one option only when the other options of the compared runs
-//! agree: the related runs alone mix the effects of every option that they change. Executed
-//! values attribute an effect only to settings that ran: when batch case limits make two
-//! declared values run alike, both runs get the same executed value, and no selection shows an
-//! effect that the limits removed. `Ok` means that data was prepared, not that a run converged.
+//! Figure-free comparison data of a batch: metric series, box measure normalization, and sensitivity selections.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -41,10 +20,6 @@ use std::collections::BTreeSet;
 /// - `comparison`: the cross-run views `PerformanceComparison-Evaluations`,
 ///   `PerformanceComparison-Cost`, and `PerformanceComparisonFinal`.
 /// - `sensitivity`: the one-option views `OptionSensitivity/<option>/<reference ID>/Sensitivity`.
-///
-/// DesignOptPy names the same choice `BatchPlotFamily`. A caller that reads a name with
-/// [`BatchPlotFamily::from_name`] reports an unknown name with the text `unknown plot family:
-/// <name>; expected individual, comparison, or sensitivity`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BatchPlotFamily {
@@ -86,9 +61,10 @@ designopt_core::assert_choice_names!(BatchPlotFamily);
 ///   all three metrics.
 /// - `unavailable`: the run retained no history (`history` is `None` or empty).
 ///
-/// The status describes the evidence, not the quality of the run. The batch figures leave out
-/// only `unavailable` runs, because they have nothing to draw; a `processed-unavailable` run keeps
-/// its row and name, and its nonfinite values draw nothing.
+/// The status describes the evidence, not the quality of the run. A run without retained history is
+/// unavailable, not a run with zero measure. The batch figures leave out only `unavailable` runs,
+/// because they have nothing to draw; a `processed-unavailable` run keeps its row and name, and its
+/// nonfinite values draw nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BatchSeriesStatus {
@@ -129,7 +105,8 @@ designopt_core::assert_choice_names!(BatchSeriesStatus);
 /// Finite-value masks of the three comparison series of one batch run.
 ///
 /// An entry is `true` where the series value is finite. `false` marks a missing or undefined
-/// value: NaN, or plus or minus infinity. Each mask has one entry per retained iteration.
+/// value: NaN, or plus or minus infinity. A mask keeps missing evidence apart from a numeric zero:
+/// a zero measure is a measured value. Each mask has one entry per retained iteration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MetricAvailability {
     /// Mask of [`BatchMetricSeries::measure`].
@@ -162,7 +139,7 @@ pub struct BatchMetricSeries {
     /// Availability status (see [`BatchSeriesStatus`]).
     pub status: BatchSeriesStatus,
     /// Hyphenated name of the primary termination reason of the run, such as `iteration-limit`.
-    /// DesignOptRs metrics always hold a termination reason, so this is always `Some`.
+    /// Always `Some`, because run metrics always hold a termination reason.
     pub run_status: Option<String>,
 }
 
@@ -179,8 +156,6 @@ pub struct BatchMetricSeriesResult {
 }
 
 /// The box geometry whose measure divides the measures of a component batch.
-///
-/// The names keep the DesignOptPy `box_measure_stage` values, with underscores.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoxMeasureStage {
@@ -204,7 +179,7 @@ impl BoxMeasureStage {
     pub const ALL: [Self; 2] = [Self::LastSampledBeforeTrim, Self::FinalReturned];
 
     /// Return the stage that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another
-    /// name. DesignOptPy reports an unknown name with an error that lists both names.
+    /// name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -216,7 +191,6 @@ designopt_core::assert_choice_names!(BoxMeasureStage);
 /// How the measures of a component batch are normalized by a box measure.
 ///
 /// `comparison` takes precedence over the box run. Without both, the measures stay raw.
-/// DesignOptPy has the same choice in the keywords `box_measure_stage` and `box_measure_comparison`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BoxMeasureNormalization {
     /// The box geometry whose measure divides, when no `comparison` is given. Default
@@ -234,8 +208,8 @@ fn invalid(message: impl Into<String>) -> DesignOptError {
 
 /// Require case IDs that are exactly unique.
 ///
-/// Input: batch cases; an empty slice is valid. Errors (`InvalidInput`): `cases must have unique
-/// IDs` when two IDs are equal. A `reference_id` that names no case is accepted.
+/// An empty slice is valid. A `reference_id` that names no case is accepted.
+/// Errors: `InvalidInput` when two IDs are equal.
 fn check_case_ids<O>(cases: &[BatchCase<O>]) -> Result<()> {
     let mut seen = BTreeSet::new();
     if cases.iter().all(|case| seen.insert(case.id.as_str())) {
@@ -247,11 +221,9 @@ fn check_case_ids<O>(cases: &[BatchCase<O>]) -> Result<()> {
 
 /// Return the positions of the cases that `case_ids` selects, in case order.
 ///
-/// Inputs: cases with unique IDs, and the exact IDs of the selected cases in any order (a
-/// repeated ID selects its case once); `None` selects every case. Output: zero-based positions in
-/// increasing order. Errors (`InvalidInput`): `case_ids must name at least one case; pass None to
-/// select every case` for an empty selection; `unknown case_ids: <id>, <id>` with each unknown ID
-/// once, in request order.
+/// `case_ids` holds exact IDs in any order, and a repeated ID selects its case once; `None` selects
+/// every case. Errors: `InvalidInput` for an empty selection and for unknown IDs, which the message
+/// lists once each, in request order.
 fn selected_positions<O>(
     cases: &[BatchCase<O>],
     case_ids: Option<&[String]>,
@@ -292,10 +264,7 @@ fn reason_name(reason: &impl Serialize) -> Option<String> {
 
 /// Return the series of one run from its aligned values.
 ///
-/// Inputs: the ID; the measures before trimming (NaN for an unavailable value), the sample
-/// purities, and the cumulative evaluations of the retained iterations; the divisor (`None` for
-/// raw measures); and the run status. Output: the series with masks and the status of
-/// [`BatchSeriesStatus`].
+/// An unavailable measure is NaN. `normalization` `None` keeps the measures raw.
 fn series(
     id: &str,
     measure: Vec<f64>,
@@ -375,24 +344,24 @@ fn component_series(
 
 /// Return the comparison series of a box batch without drawing a figure.
 ///
-/// Inputs: `cases`, batch cases with exactly unique IDs (an empty batch gives an empty result;
-/// the option type `O` is free, so declared and typed cases both work); `metrics`, one run per
-/// case in case order; `case_ids`, the exact IDs of the cases to return (`None` returns every
-/// case; the result keeps the case order, whatever the request order).
+/// `cases` need exactly unique IDs; the option type `O` is free, so declared and typed cases both
+/// work. `metrics` holds one run per case, in case order. `case_ids` holds the exact IDs of the cases
+/// to return; `None` returns every case. The result keeps the case order, whatever the request order,
+/// and an empty batch gives an empty result. The measures stay raw, so `box_series` and
+/// `normalization` are `None`. A `history` of `None` or an empty history gives `unavailable` and empty
+/// vectors, never zeros. A nonfinite value is `false` in its mask; it does not fail. The function
+/// draws nothing, runs no model, and draws no random number.
 ///
-/// Output: per selected case, the measure before trimming (raw, in the units of the configured
-/// measure), the sample purity in `[0, 1]`, and the cumulative evaluations as `f64` of every
-/// retained iteration, with finite-value masks, the status of [`BatchSeriesStatus`], and the
-/// termination reason in `run_status`; `box_series` and `normalization` are `None`. A `history` of
-/// `None` or an empty history gives `unavailable` and empty vectors, never zeros. A nonfinite value
-/// is `false` in its mask; it does not fail.
+/// # Errors
 ///
-/// Errors (`InvalidInput`), in this order: `cases and metrics must have equal length` (checked on
-/// the full batch, so selecting fewer cases does not repair a misaligned batch); `cases must have
-/// unique IDs`; `case_ids must name at least one case; pass None to select every case`; `unknown
-/// case_ids: <id>, <id>`. The function accepts a `reference_id` that names no case, because the
-/// series do not use it. DesignOptPy `batch_box_metric_series` has the same rules; Rust histories
-/// hold one record per iteration, so its misaligned-history error cannot occur.
+/// `InvalidInput`, checked in this order:
+/// - `cases` and `metrics` of different length, checked on the full batch, so selecting fewer cases
+///   does not repair a misaligned batch;
+/// - two equal case IDs;
+/// - an empty `case_ids` selection;
+/// - unknown `case_ids`.
+///
+/// A `reference_id` that names no case is accepted, because the series do not use it.
 pub fn batch_box_metric_series<O>(
     cases: &[BatchCase<O>],
     metrics: &[&BoxRunMetrics],
@@ -415,16 +384,9 @@ pub fn batch_box_metric_series<O>(
 
 /// Return the divisor of the measures of a component batch.
 ///
-/// Inputs: the box run, if any, and the normalization choice. Output: `comparison` when given;
-/// else the last measure before trimming of the box run (`LastSampledBeforeTrim`) or its
-/// `final_measure` (`FinalReturned`); `None` without a box run and without `comparison`.
-///
-/// Errors (`InvalidInput`): `final returned box measure is unavailable; supply box_result` for
-/// `FinalReturned` without box run and without `comparison`; `box_result has no retained measure
-/// history; supply box_measure_comparison` for the default stage and a box run without history;
-/// `final returned box measure is unavailable; supply box_measure_comparison` for a nonfinite
-/// `final_measure`; `box_measure_comparison must be finite and positive` for a divisor that is not
-/// finite and positive.
+/// The divisor is `comparison` when given; else the last measure before trimming of the box run
+/// (`LastSampledBeforeTrim`) or its `final_measure` (`FinalReturned`); `None` without a box run and
+/// without `comparison`. Errors: the normalization errors of [`batch_component_metric_series`].
 fn box_measure_divisor(
     box_run: Option<&BoxRunMetrics>,
     normalization: &BoxMeasureNormalization,
@@ -470,25 +432,25 @@ fn box_measure_divisor(
 
 /// Return the comparison series of a component batch without drawing a figure.
 ///
-/// Inputs: `cases` and `case_ids` as in [`batch_box_metric_series`]; `metrics`, one component run
-/// per case; `box_run`, the box run of the same problem (its series is `box_series`, with the ID
-/// `box`); `normalization`, the box measure choice.
+/// `cases`, `metrics`, and `case_ids` are as in [`batch_box_metric_series`], with component runs.
+/// `box_run` is the box run of the same problem; its series is `box_series`, with the ID `box`.
+/// `normalization` selects the divisor ([`BoxMeasureNormalization`]). Each measure is divided by the
+/// divisor: a component measure of 20 becomes 1 against a sampled box measure of 20, or 4 against a
+/// returned box measure of 5. A normalized measure is dimensionless. The sample purity belongs to the
+/// sampled geometry, so it is never divided. `normalization` in the result is the divisor, or `None`
+/// when the measures stay raw (no box run and no `comparison`). An unavailable component measure is
+/// NaN with a `false` mask. A box run without history is accepted with `comparison`, or with
+/// `FinalReturned` and a finite `final_measure`; its series is then `unavailable`.
 ///
-/// Output: the series of the selected cases, each measure divided by the divisor (a component
-/// measure of 20 becomes 1 against a sampled box measure of 20, or 4 against a returned box
-/// measure of 5), the box series divided by the same divisor, and the divisor itself (`None`
-/// when the measures stay raw: no box run and no `comparison`). A normalized measure is
-/// dimensionless. The sample purity belongs to the sampled geometry, so it is never divided. An
-/// unavailable component measure (`None`) is NaN with a `false` mask. A box run without history
-/// is accepted with `comparison`, or with `FinalReturned` and a finite `final_measure`; its series
-/// is then `unavailable`.
+/// # Errors
 ///
-/// Errors (`InvalidInput`), in this order: `cases and metrics must have equal length`; `cases must
-/// have unique IDs`; the normalization errors (`final returned box measure is unavailable; supply
-/// box_result`, `box_result has no retained measure history; supply box_measure_comparison`,
-/// `final returned box measure is unavailable; supply box_measure_comparison`,
-/// `box_measure_comparison must be finite and positive`); the case-selection errors of
-/// [`batch_box_metric_series`]. DesignOptPy `batch_component_metric_series` has the same rules.
+/// `InvalidInput`, checked in this order:
+/// - `cases` and `metrics` of different length, and two equal case IDs;
+/// - `FinalReturned` without a box run and without `comparison`;
+/// - `LastSampledBeforeTrim` with a box run without history and without `comparison`;
+/// - `FinalReturned` with a nonfinite `final_measure` and without `comparison`;
+/// - a divisor that is not finite and positive;
+/// - the case-selection errors of [`batch_box_metric_series`].
 pub fn batch_component_metric_series<O>(
     cases: &[BatchCase<O>],
     metrics: &[&ComponentRunMetrics],
@@ -661,10 +623,9 @@ fn component_schedule_value(schedule: &ComponentCountSchedule) -> Value {
     }
 }
 
-/// Return a component count schedule in the form of the DesignOptPy `Schedule` value: the JSON of
-/// `ComponentCountSchedule::Fixed(n)` (`{"fixed": n}`) gives the number `n`, and the JSON of
-/// `Values(v)` (`{"values": v}`) gives the array `v`, as a DesignOptPy integer or tuple. Any other
-/// value is returned unchanged. The padding schedules of component options are such fields.
+/// Return a component count schedule as a plain value: the JSON of `ComponentCountSchedule::Fixed(n)`
+/// (`{"fixed": n}`) gives the number `n`, and the JSON of `Values(v)` (`{"values": v}`) gives the array
+/// `v`. Any other value is returned unchanged. The padding schedules of component options are such fields.
 fn plain_schedule(value: Value) -> Value {
     if let Value::Object(entries) = &value
         && entries.len() == 1
@@ -709,11 +670,7 @@ fn held(workflow: &TableWorkflow, name: &str) -> bool {
 
 /// Return the executed value of a held column name.
 ///
-/// Inputs: the column kind, the column name, the JSON record of the executed options, the phase
-/// iteration limits, and the two resolved phase schedules as JSON (one entry is a number).
-/// Output: the iteration total or a phase limit for the iteration names, the resolved phase
-/// schedule for `exploration_samples` and `consolidation_samples`, the common schedule (or the
-/// `number_samples` value) for `number_samples`, and the record value at the column path otherwise.
+/// The rules are stated on [`sensitivity_selections`]. A one-entry schedule is a number.
 fn executed_value(
     kind: TableColumn,
     name: &str,
@@ -759,8 +716,8 @@ struct ExecutedRecord {
 
 /// Return the JSON value of an executed options record.
 ///
-/// Errors (`InvalidInput`): `executed options cannot be read: <reason>` when the record does not
-/// serialize, which the derived serializers of the options records never do.
+/// Errors: `InvalidInput` when the record does not serialize, which the derived serializers of the
+/// options records never do.
 fn encode(options: &impl Serialize) -> Result<Value> {
     serde_json::to_value(options)
         .map_err(|error| invalid(format!("executed options cannot be read: {error}")))
@@ -820,13 +777,16 @@ fn executed_records(values: OptionValues<'_>) -> Result<Option<Vec<ExecutedRecor
 
 /// Select the runs that show the effect of each numeric option, one reference case at a time.
 ///
-/// Inputs: `cases`, declared batch cases with exactly unique IDs (`reference_id` links a case to
-/// its reference; a case can be its own reference; a `reference_id` that names no case forms no
-/// group); `values`, the source of the option values.
+/// A one-option-at-a-time selection shows the effect of one option only when the other options of
+/// the compared runs agree: the related runs alone mix the effects of every option that they change.
+/// `cases` are declared batch cases with exactly unique IDs. `reference_id` links a case to its
+/// reference; a case can be its own reference, and a `reference_id` that names no case forms no group.
+/// `values` selects the source of the option values ([`OptionValues`]).
 ///
-/// Output: groups in first-appearance order of their reference IDs, then option names in the order
-/// of their first appearance in the case options; empty for an empty batch. Indices are zero-based
-/// positions in `cases`, and values are finite.
+/// The output lists the groups in first-appearance order of their reference IDs, then the option
+/// names in the order of their first appearance in the case options. The names of one case come in
+/// sorted order, because [`BatchConfiguration`] is a `BTreeMap`. Indices are zero-based positions in
+/// `cases`, and values are finite. An empty batch gives an empty output.
 ///
 /// Rules:
 ///
@@ -837,61 +797,47 @@ fn executed_records(values: OptionValues<'_>) -> Result<Option<Vec<ExecutedRecor
 /// 4. The related runs are the reference and the cases of the group with a finite real value.
 /// 5. The individual runs are the reference and the related runs whose value differs from the
 ///    reference value while every other option name matches the reference. A missing name
-///    differs from a present one. Values compare exactly, with NaN equal to NaN.
+///    differs from a present one. Values compare exactly by variant and content, with NaN equal
+///    to NaN, so `Boolean(true)` and `Number(1.0)` differ.
 /// 6. Each group is sorted by option value; ties keep the reference first, then the case order.
-/// 7. A selection exists only when the individual group has two or more runs. The related runs
-///    alone cannot separate the effect of the option from the effects of the other options that
-///    they change. Two individual runs always have two distinct values.
+/// 7. A selection exists only when the individual group has two or more runs. Two individual runs
+///    always have two distinct values.
 ///
-/// Value source: with `ExecutedBox` or `ExecutedComponent`, a declared name that the column table
-/// of the workflow holds (a `Field`, `NumberSamples`, `GrowthAdaptation`, or `SaveGroup` column)
-/// is present in every case with its executed value, and the selection has `value_source =
-/// executed`. Any other name (an `Unsupported`, `Shape`, `CandidateSamplerOptions`, or
-/// `GrowthAdaptationOptions` column, or a name without a column) keeps the declared presence and
-/// value and `value_source = declared`. The executed values state what ran:
+/// Executed values attribute an effect only to settings that ran. With `ExecutedBox` or
+/// `ExecutedComponent`, a declared name that the executed options hold (a plain option column,
+/// `number_samples`, `growth_adaptation`, or a `save_*` column of a grouped retention field) is
+/// present in every case with its executed value, and the selection has `value_source = executed`.
+/// Any other name keeps its declared presence and value, and `value_source = declared`. Such names are
+/// the shape columns, `candidate_sampler_options`, `growth_adaptation_options`,
+/// `save_sampling_box_before_trim`, `save_sampling_box_after_trim`, and names without a column, such as
+/// a component `measure_options`. Their values are not numeric, so they never form a selection. They
+/// can still change the individual group: a case that declares a default value, such as
+/// `use_shape_samples_exploration = true`, differs from a reference that does not declare the name.
+/// The executed values state what ran:
 ///
-/// - `maximum_iterations`: the sum of `phase_iterations()`;
-/// - `maximum_exploration_iterations` and `maximum_consolidation_iterations`: its entries;
+/// - `maximum_iterations`: the sum of the two phase iteration counts;
+/// - `maximum_exploration_iterations` and `maximum_consolidation_iterations`: those counts;
 /// - `exploration_samples` and `consolidation_samples`: the resolved phase schedule (box: the
 ///   phase vector, or `[number_samples]` when it is empty; component: the phase schedule, the
 ///   sample schedule, or `number_samples`);
-/// - `number_samples`: the common resolved schedule when the two are equal, else its value;
+/// - `number_samples`: the common resolved schedule when the two are equal, else the
+///   `number_samples` field, which holds only the first entry of a box schedule vector;
+/// - a `save_*` column of a grouped retention field: the grouped field, so cases that declare
+///   different flags of one group can match;
 /// - any other held name: the JSON value of the record at the column path, so `growth_rate` is
 ///   the requested rate before clipping; a component count schedule (such as `minimum_padding`)
-///   reads as its count (`Fixed`) or its entry array (`Values`), as the DesignOptPy `Schedule`.
+///   reads as its count or its entry array.
 ///
 /// A one-entry schedule reads as its number, also before the `number_samples` comparison.
 /// Executed values compare as JSON values. Example: cases with a declared `maximum_iterations` of
 /// 40 and 20 under a batch iteration cap of 3 both run 3 + 3 iterations; their executed totals are
 /// both 6, so no selection shows an effect that the cap removed.
 ///
-/// Known differences from DesignOptPy `sensitivity_selections`:
+/// # Errors
 ///
-/// 1. A `save_*` label column is one grouped field in DesignOptRs and one field per flag in
-///    DesignOptPy, so two cases that declare different flags of one group can match in Rust and
-///    differ in Python.
-/// 2. A box `number_samples` vector together with an explicit phase schedule that differs from it
-///    keeps only the first entry in the Rust record, so Rust reads that first entry where Python
-///    reads a non-numeric tuple.
-/// 3. `BatchConfiguration` is a `BTreeMap`, so the names of one case come in sorted order; the
-///    union order of the names, and thus the order of the selections, can differ from the column
-///    order that DesignOptPy keeps.
-/// 4. DesignOptPy compares values through NumPy, so a declared `true` equals `1`; Rust compares
-///    variants, so `Boolean(true)` and `Number(1.0)` differ.
-/// 5. Some DesignOptPy record fields are not held in DesignOptRs: the shape columns
-///    `use_shape_samples_exploration`, `use_shape_samples_consolidation`, `shape_type`,
-///    `shape_type_exploration`, and `shape_type_consolidation`, the columns
-///    `save_sampling_box_before_trim` and `save_sampling_box_after_trim`, and names without a Rust
-///    column, such as a component `measure_options`. Such a name reads its declared presence and
-///    value in DesignOptRs. Its values are not numeric, so it never forms a selection, but it can
-///    change the individual group: when one case declares a default value, for example
-///    `use_shape_samples_exploration = true`, and its reference does not, DesignOptPy holds equal
-///    executed values, while DesignOptRs sees a missing name, so the case is not an individual run.
-///
-/// Errors (`InvalidInput`): `cases must have unique IDs`; `executed_options must have one entry per
-/// case` for an executed slice of another length; the validation error of `phase_iterations()` for
-/// an invalid executed record. The function does not require that every `reference_id` names a
-/// case.
+/// `InvalidInput` for two equal case IDs, for an executed slice whose length differs from the number
+/// of cases, and for an executed record whose phase iteration counts do not resolve. A `reference_id`
+/// that names no case is accepted.
 pub fn sensitivity_selections(
     cases: &[BatchCase<BatchConfiguration>],
     values: OptionValues<'_>,

@@ -1,8 +1,4 @@
-//! Bind the color-blind accessible palettes: IBM, Okabe-Ito, and the 18 Paul Tol palettes.
-//!
-//! Each function returns the selected colors as a float64 array of shape `(n, 3)`: the native
-//! byte channels divided by 255, so every channel lies in [0, 1]. A request is a zero-based index
-//! or a color name in any letter case. `None` selects the whole palette in palette order.
+//! Color-blind accessible palettes: IBM, Okabe-Ito, and the 18 Paul Tol palettes.
 
 use super::native_error;
 use super::scalars::checked_extract;
@@ -22,9 +18,10 @@ enum Request {
     Name(String),
 }
 
-/// Read one request: a string is a name, and an integer (a Python `int` or a NumPy integer
-/// scalar) is an index. A Boolean is rejected before integer extraction, because Python reads
-/// `True` as the integer 1, and a flag passed by mistake would then select a color.
+/// Read one request: a string is a name, and an integer (a Python `int` or a NumPy integer scalar) is an index.
+///
+/// A Boolean is rejected before integer extraction, because Python reads `True` as the integer 1, and a flag
+/// passed by mistake would then select a color.
 fn request(value: &Bound<'_, PyAny>) -> PyResult<Request> {
     if let Ok(name) = value.cast::<PyString>() {
         return Ok(Request::Name(name.to_str()?.to_string()));
@@ -42,8 +39,9 @@ fn invalid_request() -> PyErr {
     PyValueError::new_err("palette indices must be valid zero-based integers or names")
 }
 
-/// Read the `index` argument: None (whole palette), one request, or a sequence of requests in
-/// output order (an empty sequence selects no color).
+/// Read the `index` argument: None (whole palette), one request, or a sequence of requests.
+///
+/// A sequence gives the output order; an empty sequence selects no color.
 fn requests(index: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<Request>>> {
     let Some(index) = index else {
         return Ok(None);
@@ -88,9 +86,10 @@ fn select<'py>(
 /// Return IBM palette colors as rows of red, green, and blue in [0, 1].
 ///
 /// Input: None for the five colors in palette order (blue, purple, pink, orange, yellow), or an
-/// index `0 <= i < 5`, a color name, or a sequence of both. Output: shape `(n, 3)` in request
-/// order. Errors (`ValueError`): an index outside the palette, an unknown name, and a Boolean or
-/// another value that is not an integer or a name.
+/// index `0 <= i < 5`, a color name in any letter case, or a sequence of both (an empty sequence
+/// selects no color). Output: a float64 array of shape `(n, 3)` in request order: the byte channels
+/// divided by 255. Errors (`ValueError`): an index outside the palette, an unknown name, and a
+/// Boolean or another value that is not an integer or a name.
 #[pyfunction(name = "color_palette_ibm", signature = (index=None))]
 fn py_color_palette_ibm<'py>(
     py: Python<'py>,
@@ -114,12 +113,12 @@ fn py_color_palette_okabe_ito<'py>(
 
 /// Return Paul Tol palette colors as rows of red, green, and blue in [0, 1].
 ///
-/// Inputs: `index` as for `color_palette_ibm`, except that an index of any sign wraps cyclically
-/// (`-1` is the last color), and `palette_type`, one of the 18 palette names such as
-/// `"bright"` (default), `"high-contrast"`, or `"discrete-rainbow-23"`, matched under
-/// the choice-name rule of `designopt_core::choice_names`. Names select colors only
-/// on the eight qualitative palettes. Errors (`ValueError`): an unknown palette name, an unknown
-/// color name, a name on a palette without color names, and a Boolean or another invalid request.
+/// Inputs: `index` as for `color_palette_ibm`, except that an index of any sign wraps cyclically (`-1` is the
+/// last color), and `palette_type`, one of the 18 palette names such as `"bright"` (default),
+/// `"high-contrast"`, or `"discrete-rainbow-23"`, matched under the choice-name rule of the module help.
+/// Names select colors only on the eight qualitative palettes. Errors (`ValueError`): an unknown palette
+/// name, an unknown color name, a name on a palette without color names, and a Boolean or another invalid
+/// request.
 #[pyfunction(name = "color_palette_tol", signature = (index=None, palette_type="bright"))]
 fn py_color_palette_tol<'py>(
     py: Python<'py>,

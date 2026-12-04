@@ -1,7 +1,4 @@
-//! Convex hulls of plain point matrices: facets, facet normals, and two membership tests.
-//!
-//! Every geometric decision stays in `designopt_regions::point_hull`. Point matrices hold one point per row.
-//! The functions need no design domain and no region object.
+//! Bind the convex hulls of plain point matrices: facets, facet normals, and two membership tests.
 
 use super::regions::{geometry_options, region_error, scoring_options, to_python};
 use super::scalars::checked_extract;
@@ -21,9 +18,8 @@ use std::cell::RefCell;
 
 /// Read a matrix of zero-based row indices, one facet per row.
 ///
-/// Input: a rectangular nested sequence or integer array of nonnegative indices, and the column count to use
-/// when it has no row. Output: the index matrix. Errors: `TypeError` for non-integer entries and `ValueError`
-/// for rows of different lengths.
+/// `empty_columns` is the column count of an input without rows. Non-integer entries raise
+/// `TypeError`, and rows of different lengths raise `ValueError`.
 fn index_matrix(value: &Bound<'_, PyAny>, empty_columns: usize) -> PyResult<Array2<usize>> {
     let rows: Vec<Vec<usize>> = checked_extract(value)?;
     let count = rows.len();
@@ -33,10 +29,7 @@ fn index_matrix(value: &Bound<'_, PyAny>, empty_columns: usize) -> PyResult<Arra
         .map_err(|_| PyValueError::new_err("facet_indices must be a rectangular index matrix"))
 }
 
-/// Read the facet-membership options `{tolerance, facet_offset, coordinate_range, scoring, membership_batch_size}`.
-///
-/// `scoring` is the region scoring record (`enabled`, `weights`, `score_good`, `score_bad`). The native
-/// validation checks the domains and rejects `coordinate_range` together with an explicit `tolerance`.
+/// Parse the `options` mapping of `is_in_convex_hull_with_facet_normal`.
 fn facet_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FacetMembershipOptions> {
     let mut options = FacetMembershipOptions::default();
     if let Some(dictionary) = dictionary {
@@ -73,7 +66,7 @@ fn facet_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FacetMember
     Ok(options)
 }
 
-/// Read the linear-program membership options `{tolerance, hull_vertices_only}`.
+/// Parse the `options` mapping of `is_in_convex_hull_linear_programming`.
 fn program_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<LinearProgrammingMembershipOptions> {
@@ -97,8 +90,8 @@ fn program_options(
 
 /// Python variant scorer of the facet test: `(deficits, weights)` returns one finite score per row.
 ///
-/// The callable receives owned copies of the selected deficit rows and the expanded facet weights. The first
-/// Python exception is kept in `errors` and raised after the native call returns.
+/// The callable receives owned copies of the selected deficit rows and the expanded facet weights.
+/// The first Python exception is kept in `errors` and raised after the native call returns.
 struct PythonHullScore<'a, 'py> {
     callback: Bound<'py, PyAny>,
     errors: &'a RefCell<Option<PyErr>>,
@@ -126,14 +119,21 @@ impl DeficitScore for PythonHullScore<'_, '_> {
     }
 }
 
-/// Return the facets and the measure of the convex hull of finite point rows.
+/// Return the facets and the measure of the convex hull of finite points.
 ///
-/// Inputs: `points` with one point per row and at least one column, and the optional geometry work policy
-/// `geometry` (`maximum_facets` limits the live facets). Output: `{facet_indices, measure}`: zero-based row
-/// indices, one facet per row with `d` indices, and the hull measure in `[0, +inf]`; `+inf` means only that the
-/// measure exceeds the float64 range. Facet order is not part of the contract. Errors: `ValueError` for invalid
-/// input; `RuntimeError` with `geometry_status` for degenerate points (affine rank below `d`), a work limit, or
-/// unavailable arithmetic.
+/// Parameters:
+/// - `points` (2D array of float): one point per row, at least one column.
+/// - `geometry` (dict or None): the geometry work mapping (see `CandidateRegion`); `maximum_facets`
+///   caps the live facets.
+///
+/// Returns: `{facet_indices, measure}`. `facet_indices` has one facet per row, with `d` zero-based
+/// row indices; the facet order is not part of the contract. `measure` is in `[0, +inf]`; `+inf`
+/// means only that the measure exceeds the float64 range.
+///
+/// Raises:
+/// - `ValueError`: invalid input.
+/// - `RuntimeError` with `geometry_status`: degenerate points (affine rank below `d`), a work cap,
+///   or unavailable arithmetic.
 #[pyfunction(name = "compute_convex_hull", signature = (points, *, geometry=None))]
 fn py_compute_convex_hull(
     py: Python<'_>,
@@ -149,10 +149,17 @@ fn py_compute_convex_hull(
 
 /// Return one reference point and one unit normal per supplied facet.
 ///
-/// Inputs: `facet_vertices` with one point per row; `facet_indices`, one row of zero-based vertex indices per
-/// facet; and `face_point_preference`, `"center"` (default, the mean of the facet vertices) or `"vertex"` (the
-/// first indexed vertex). Output: `{reference_points, normals}`, each of shape `(n_facets, d)`. Normal signs are
-/// arbitrary. Errors: `ValueError` for an unknown preference, invalid indices, or degenerate facets.
+/// Parameters:
+/// - `facet_vertices` (2D array of float): one point per row.
+/// - `facet_indices` (2D array of int): one row of zero-based vertex indices per facet.
+/// - `face_point_preference` (str): "center" (default; the mean of the facet vertices) or "vertex"
+///   (the first indexed vertex).
+///
+/// Returns: `{reference_points, normals}`, each of shape `(n_facets, d)`. The normal signs are
+/// arbitrary.
+///
+/// Raises:
+/// - `ValueError`: an unknown preference, invalid indices, or a degenerate facet.
 #[pyfunction(
     name = "find_facet_reference_point_normal",
     signature = (facet_vertices, facet_indices, *, face_point_preference="center")
@@ -174,16 +181,22 @@ fn py_find_facet_reference_point_normal(
 
 /// Return the hull facets with reference points, inward unit normals, and outward plane shifts.
 ///
-/// Inputs: `points` (one point per row) and the optional geometry work policy `geometry`, as for
-/// `compute_convex_hull`; `face_point_preference`, the reference point of each facet: `"center"` (default, the
-/// mean of the facet vertices) or `"vertex"` (the first indexed vertex, the row `points[facet_indices[f, 0]]`).
-/// Output: `{facet_points, inward_normals, facet_indices, measure, facet_offsets}`; `facet_points` hold the
-/// chosen reference points. Each offset is the nonnegative outward shift that keeps every input point inside its
-/// facet plane; for a valid hull it is at the rounding level. Normals, indices, and the measure do not depend on
-/// the choice. Offsets and the automatic tolerance of `is_in_convex_hull_with_facet_normal` use the reference
-/// point, so labels can differ between the choices only within the rounding allowance of a facet plane.
-/// Errors: `ValueError` for an unknown preference (checked before any hull work), and those of
-/// `compute_convex_hull`.
+/// Parameters:
+/// - `points`, `geometry`: as for `compute_convex_hull`.
+/// - `face_point_preference` (str): the reference point of each facet: "center" (default; the mean
+///   of the facet vertices) or "vertex" (the first indexed vertex, the row `points[facet_indices[f,
+///   0]]`).
+///
+/// Returns: `{facet_points, inward_normals, facet_indices, measure, facet_offsets}`. `facet_points`
+/// holds the reference points. Each offset is the nonnegative outward shift that keeps every input
+/// point inside its facet plane; for a valid hull it is at the rounding level. The normals,
+/// indices, and measure do not depend on the preference. The offsets and the automatic tolerance of
+/// `is_in_convex_hull_with_facet_normal` use the reference point, so the two preferences can give
+/// different labels only within the rounding allowance of a facet plane.
+///
+/// Raises:
+/// - `ValueError`: an unknown preference (checked before any hull work).
+/// - the errors of `compute_convex_hull`.
 #[pyfunction(
     name = "find_convex_hull_facet_normal_inside",
     signature = (points, *, face_point_preference="center", geometry=None)
@@ -203,23 +216,40 @@ fn py_find_convex_hull_facet_normal_inside(
     )
 }
 
-/// Read one facet reference-point name: `"center"` or `"vertex"`.
-///
-/// Output: the native `FacePointPreference`. Errors: `ValueError("face_point_preference must be center or
-/// vertex")` for another text. Names match under the choice-name rule of `designopt_core::choice_names`.
+/// Parse a facet reference-point name: "center" or "vertex"; another name raises `ValueError`.
 fn face_point_preference_from_name(name: &str) -> PyResult<FacePointPreference> {
     FacePointPreference::from_name(name)
         .ok_or_else(|| PyValueError::new_err("face_point_preference must be center or vertex"))
 }
 
-/// Classify query rows against inward facet planes; optional Python scorers replace the built-in variant score.
+/// Classify query points against inward facet planes.
 ///
-/// Inputs: `facet_points` and `inward_normals` (one row per facet), `query_points` (one row per query),
-/// `options` (`FacetMembershipOptions`), and the optional callables `variant_good` and `variant_bad`
-/// `(deficits, weights) -> scores`, which need `options["scoring"]["enabled"]`. Output: the region
-/// classification `{is_inside, score}`. A query is inside when it passes every facet within the tolerance.
-/// Scores rank rows; labels do not depend on them. Errors: `ValueError` for invalid inputs, `TypeError` for a
-/// noncallable scorer, and the original exception of a scorer.
+/// A query is inside when it passes every facet within the tolerance. The scores rank the rows; the
+/// labels do not depend on them.
+///
+/// Parameters:
+/// - `facet_points`, `inward_normals` (2D arrays of float): one row per facet, as returned by
+///   `find_convex_hull_facet_normal_inside`.
+/// - `query_points` (2D array of float): one query per row.
+/// - `options` (dict or None): the fields of the native `FacetMembershipOptions`
+///   (designopt-regions), which documents their meanings and defaults: `tolerance`, `facet_offset`
+///   (None or one value per facet), `coordinate_range` (None or one value per coordinate; not
+///   together with an explicit `tolerance`), `scoring` (the scoring mapping, see
+///   `CandidateRegion`), and `membership_batch_size`.
+/// - `variant_good`, `variant_bad` (callable or None): `(deficits, weights) -> scores` replace the
+///   built-in scorer of the inside and the outside rows; they need `options["scoring"]["enabled"]`.
+///   A callable receives copies of the deficit rows of its group and the facet weights, and returns
+///   one finite score per row. The good scorer sees inactive entries as NaN; the bad scorer sees
+///   negative entries as zero. A scorer is called at most once per row batch, so it must score each
+///   row from its own deficits.
+///
+/// Returns: the classification record `{is_inside, score}`.
+///
+/// Raises:
+/// - `ValueError`: invalid inputs or options.
+/// - `TypeError`: a scorer that is not callable.
+///
+/// The first exception of a scorer is raised unchanged.
 #[pyfunction(
     name = "is_in_convex_hull_with_facet_normal",
     signature = (facet_points, inward_normals, query_points, *, options=None, variant_good=None, variant_bad=None)
@@ -269,14 +299,25 @@ fn py_is_in_convex_hull_with_facet_normal<'py>(
     to_python(py, &result.map_err(region_error)?)
 }
 
-/// Classify query rows by one feasibility linear program per row over the hull points.
+/// Classify query points by one feasibility linear program per row over the hull points.
 ///
-/// Inputs: `hull_points` (one point per row), `query_points`, `options` (`tolerance`, default 1e-9, and
-/// `hull_vertices_only`, default False), and the optional geometry work policy `geometry` (the pivot cap).
-/// Output: `{is_inside, score, linear_programs, pivots, elapsed_seconds}`. A score of -1 is a feasible program,
-/// 1 is certified infeasibility, and NaN is inconclusive: it does not prove that the row is outside. The test also
-/// works for hull points of lower dimension. `hull_vertices_only=True` solves smaller programs, but a query within
-/// the tolerance of the boundary can change its label. Errors: `ValueError` for invalid inputs.
+/// The test also works for hull points of lower dimension.
+///
+/// Parameters:
+/// - `hull_points` (2D array of float): one point per row.
+/// - `query_points` (2D array of float): one query per row.
+/// - `options` (dict or None): `tolerance` (default 1e-9) and `hull_vertices_only` (default False).
+///   `hull_vertices_only=True` solves smaller programs, but a query within the tolerance of the
+///   boundary can change its label.
+/// - `geometry` (dict or None): the geometry work mapping (see `CandidateRegion`);
+///   `maximum_linear_program_iterations` caps the pivots per program.
+///
+/// Returns: `{is_inside, score, linear_programs, pivots, elapsed_seconds}`. A score of -1 is a
+/// feasible program and 1 is certified infeasibility. NaN is inconclusive: it does not prove that
+/// the row is outside.
+///
+/// Raises:
+/// - `ValueError`: invalid inputs or an unknown option key.
 #[pyfunction(
     name = "is_in_convex_hull_linear_programming",
     signature = (hull_points, query_points, *, options=None, geometry=None)

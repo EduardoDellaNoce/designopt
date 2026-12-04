@@ -1,14 +1,4 @@
-//! Prepare shared component designs and optimize their complete family cost.
-//!
-//! The outer search visits canonical assignments: every assignment (exhaustive, the default), the built-in
-//! genetic heuristic, or a caller metaheuristic. For each requested assignment, the group searches give
-//! the admissible bounds and starts, and one bounded continuous solve minimizes the family cost of the
-//! packed design: one block of component coordinates per group, in group-label order.
-//! Linear rows of the packed design are given per assignment, because the packed width depends on the assignment.
-//!
-//! A certified infeasible group skips the cost solve. Only a verified finite-cost design can become
-//! `best`. The evaluation budget counts requested entries, also memo answers, so it admits a fixed prefix of
-//! the traversal. A complete traversal does not prove a continuous global optimum.
+//! Optimize the shared component designs of a product family over its assignments.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,15 +18,18 @@ use std::collections::VecDeque;
 mod parallel;
 pub use parallel::*;
 
-/// Physical geometry for one independent component type.
+/// Geometry of the acceptable designs of one component type, one entry per product variant.
 pub enum FamilyGeometry<'a> {
-    /// Project each product box onto the ordered component coordinates.
+    /// Product boxes, projected onto the component coordinates. Group bounds are exact intersections.
     Boxes {
+        /// One box per product variant, all of one dimension.
         boxes: &'a [DesignBox],
+        /// Ordered, unique, nonempty component coordinates of the boxes.
         coordinates: &'a [usize],
     },
-    /// Use actual candidate-region membership inside each declared product domain.
+    /// Candidate regions. Group designs need a common-design search and the membership check.
     Components {
+        /// One region per product variant, all of one dimension.
         regions: &'a [&'a dyn CandidateRegion],
     },
 }
@@ -55,34 +48,37 @@ impl FamilyGeometry<'_> {
     }
 }
 
-/// Canonical-label genetic search controls. This remains an explicit heuristic alternative.
+/// Controls of the built-in genetic search over canonical assignments.
 ///
-/// The defaults are those of DesignOptPy `AssignmentGeneticOptions`.
-/// More individuals or generations cost more assignment solves and can find a better assignment. No setting certifies a global optimum.
+/// The genetic search is a heuristic. More individuals or generations cost more assignment solves and can
+/// find a better assignment. No setting certifies a global optimum.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssignmentGeneticOptions {
-    /// Positive number of assignments in each generation. Default 10.
+    /// Positive number of assignments in each generation. Default: `10`.
     pub population_size: usize,
-    /// Maximum number of generations. Default 100.
+    /// Maximum number of generations. Default: `100`.
     pub generations: usize,
-    /// Fraction in `[0,1]` of parent pairs that uniform crossover combines. Other pairs pass unchanged to mutation. Default 0.8.
+    /// Fraction in `[0, 1]` of parent pairs that uniform crossover combines. The other pairs pass unchanged
+    /// to mutation. Default: `0.8`.
     pub crossover_fraction: f64,
-    /// Probability in `[0,1]` of changing each assignment entry. Default None uses `1 / variants`.
-    /// That rate keeps one expected change per assignment at every family size.
+    /// Probability in `[0, 1]` of changing each assignment entry. `None` uses `1 / variants`, which keeps
+    /// one expected change per assignment at every family size. Default: `None`.
     pub mutation_probability: Option<f64>,
-    /// Positive number of assignments in each selection tournament. Default 2.
+    /// Positive number of assignments in each selection tournament. Default: `2`.
     pub tournament_size: usize,
-    /// Number of best assignments copied directly to the next generation, below `population_size`. Default 1.
+    /// Number of best assignments copied directly to the next generation, below `population_size`.
+    /// Default: `1`.
     pub elite_count: usize,
-    /// Consecutive generations that stop the search when the best cost of each improves on the best known cost by no more than `function_tolerance`.
-    /// Default None, no such stop.
+    /// Positive number of consecutive generations without progress that stops the search. A generation
+    /// makes progress when its best cost improves on the best known cost by more than
+    /// `function_tolerance`. `None` never stops early. Default: `None`.
     pub stall_generations: Option<usize>,
-    /// Finite nonnegative cost improvement that counts as progress for `stall_generations`. Default 0.
+    /// Finite nonnegative cost improvement that counts as progress for `stall_generations`. Default: `0`.
     pub function_tolerance: f64,
 }
 
 impl Default for AssignmentGeneticOptions {
-    /// Use ten individuals, one hundred generations, crossover fraction 0.8, mutation `1 / variants`, tournaments of two, and one elite.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             population_size: 10,
@@ -98,7 +94,11 @@ impl Default for AssignmentGeneticOptions {
 }
 
 impl AssignmentGeneticOptions {
-    /// Require positive sizes, crossover and mutation probabilities in `[0,1]`, fewer elites than individuals, and a valid stall stop.
+    /// Check the domains of the controls.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a control is outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         let unit = |value: f64| (0.0..=1.0).contains(&value);
         if self.population_size == 0
@@ -116,7 +116,7 @@ impl AssignmentGeneticOptions {
     }
 }
 
-/// Select exhaustive discrete traversal, the built-in genetic heuristic, or a caller outer search.
+/// Outer search over the assignments of a family optimization.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum FamilyAssignmentSearch {
@@ -125,7 +125,7 @@ pub enum FamilyAssignmentSearch {
     Exhaustive,
     /// Search canonical assignments with the built-in genetic heuristic.
     Genetic(AssignmentGeneticOptions),
-    /// Search the assignment labels with the caller's `FamilyExecution::metaheuristic` (`"custom"`).
+    /// Search the assignment labels with the caller's [`FamilyExecution::metaheuristic`] (name `custom`).
     ///
     /// The metaheuristic proposes label vectors. The family call decodes each proposal to a canonical
     /// assignment and requests it through the same path as the genetic search: the evaluation budget,
@@ -146,7 +146,7 @@ pub struct AssignmentMetaheuristicResult {
 
 /// Caller outer search over the integer assignment labels of a family optimization.
 ///
-/// Behavior: with `FamilyAssignmentSearch::Custom`, the family call runs `search` once. For `n` products,
+/// With [`FamilyAssignmentSearch::Custom`], the family call runs `search` once. For `n` products,
 /// `lower_bounds` holds `n - 1` zeros and `upper_bounds` holds `[1, 2, ..., n - 1]`. Entry `p - 1` bounds
 /// the label of product `p` (zero-based); product 0 has the fixed label 0. The objective accepts reduced
 /// labels (`n - 1` entries inside the bounds; the call adds the leading zero) or full labels (`n`
@@ -160,15 +160,17 @@ pub struct AssignmentMetaheuristicResult {
 ///
 /// After `search` returns, the call decodes `assignment_values` with the same rules and requests the
 /// selected assignment once more (a memo answer when the search solved it conclusively). It reports the
-/// assignment in `FamilyOptimizationResult::selected_assignment` and the output text in
-/// `metaheuristic_output`. `FamilyOptimizationResult::best` keeps its meaning: the cheapest verified
-/// candidate of every request, which can differ from the selection.
+/// assignment in [`FamilyOptimizationResult::selected_assignment`] and the output text in
+/// [`FamilyOptimizationResult::metaheuristic_output`]. [`FamilyOptimizationResult::best`] keeps its
+/// meaning: the cheapest verified candidate of every request, which can differ from the selection.
 ///
 /// The implementer owns its settings and its randomness (struct fields or closure captures). It receives
 /// no generator, because the assignment solves use the caller generator of the family call. A closure
 /// with the signature of `search` implements the trait.
 ///
-/// Theory: a canonical assignment (restricted-growth string) gives product `p` a label of at most `p`,
+/// # Notes
+///
+/// A canonical assignment (restricted-growth string) gives product `p` a label of at most `p`,
 /// because each new group takes the next label. The integer box of the bounds therefore holds every
 /// canonical assignment. It also holds other labelings of the same partitions; first-appearance
 /// relabeling maps each of them to its canonical assignment, so the box loses no partition and the memo
@@ -206,8 +208,7 @@ where
 ///
 /// Reduced labels have `variants - 1` entries, each at most its entry of `upper_bounds` (the lower bounds
 /// are zero); a leading zero is added. Full labels have `variants` entries of any value. Both are relabeled
-/// by first appearance. Errors (`InvalidInput`): `"metaheuristic assignment is outside its integer bounds"`
-/// and `"metaheuristic assignment has the wrong number of entries"`.
+/// by first appearance. Reduced labels outside their bounds and another label count are input errors.
 fn assignment_from_labels(
     labels: &[usize],
     variants: usize,
@@ -254,64 +255,79 @@ fn validate_metaheuristic_pairing(
     }
 }
 
-/// High-level family controls. One tolerance governs every physical residual check.
+/// Controls of a family optimization. One tolerance governs every residual check.
+///
+/// The group searches inherit the tolerance and the variant score of the family, so `common_design`
+/// keeps their defaults ([`validate`](Self::validate)).
 #[derive(Debug, Clone)]
 pub struct FamilyOptimizationOptions {
+    /// Outer search over the assignments. Default: [`FamilyAssignmentSearch::Exhaustive`].
     pub assignment_search: FamilyAssignmentSearch,
-    /// Requested assignment entries, including entries served from call-local memo answers.
+    /// Maximum number of requested assignment entries, memo answers included, so the budget admits a fixed
+    /// prefix of the traversal. `None` sets no limit. Default: `None`.
     pub evaluation_budget: Option<usize>,
+    /// Method and controls of the cost solve of each assignment. Default:
+    /// [`ContinuousSearchMethod::SequentialQuadraticProgramming`] with the other defaults of
+    /// [`ContinuousSearchOptions`].
     pub continuous: ContinuousSearchOptions,
+    /// Controls of the group searches (component geometry). The family sets their tolerance and variant
+    /// score, and they take no hard linear rows. Default: [`CommonDesignOptions::default`].
     pub common_design: CommonDesignOptions,
+    /// Score the group coverage columns and the group searches with the variant score; `false` takes the
+    /// largest region score. Default: `true`.
     pub use_variant_score: bool,
-    /// Built-in rules of the variant score of the group coverage columns and of the group searches.
-    /// Default: the geometric mean and the Euclidean norm (see `component_cumulative_score_with_policy`).
-    /// The group searches inherit it, so `common_design` keeps the default. It needs component geometry,
-    /// `use_variant_score`, and no custom `execution.common.common.score`.
+    /// Built-in rules of the variant score ([`component_cumulative_score_with_policy`]).
+    /// Default: [`DeficitScoringPolicy::default`].
+    ///
+    /// A rule other than the default needs component geometry, `use_variant_score`, and no custom
+    /// `execution.common.common.score`.
     pub variant_score_policy: DeficitScoringPolicy,
-    /// Optional positive finite variant-score weights: one for every product variant, or one per product
-    /// variant. Default `None`: unit weights. Each group search and each group coverage column uses the
-    /// weights of its members, in member order. The group searches inherit them, so `common_design` keeps
-    /// `None`. The same requirements as `variant_score_policy` apply.
+    /// Positive finite variant-score weights: one for every product variant, or one per product variant.
+    /// `None` gives unit weights. Each group search and each group coverage column uses the weights of its
+    /// members, in member order. The requirements of `variant_score_policy` apply. Default: `None`.
     pub variant_score_weights: Option<Array1<f64>>,
+    /// Absolute allowance, finite and nonnegative, of every physical and linear residual of the family.
+    /// Default: [`DEFAULT_FEASIBILITY_TOLERANCE`].
     pub feasibility_tolerance: f64,
+    /// Keep every requested candidate in [`FamilyOptimizationResult::candidates`]. Default: `true`.
     pub retain_candidates: bool,
-    /// Reuse search misses inside one call: a missed group search (as `GroupingOptions::reuse_search_misses`)
-    /// and a missed assignment solve. Default false: a requested miss is solved again, because a retry can
-    /// succeed with random methods, a caller optimizer or finder, or stateful callbacks. True removes these
-    /// retries, so it reduces search thoroughness; each repeated request then costs one memo lookup.
-    /// A reused assignment counts as a cache hit and stays out of `assignment_results`.
+    /// Reuse search misses inside one call: a missed group search (as
+    /// [`GroupingOptions::reuse_search_misses`]) and a missed assignment solve. Default: `false`.
+    ///
+    /// `false` solves a requested miss again, because a retry can succeed with random methods, a caller
+    /// optimizer or finder, or stateful callbacks. `true` costs one memo lookup per repeated request, but
+    /// it reduces search thoroughness. A reused assignment counts as a cache hit and stays out of
+    /// `assignment_results`.
     pub reuse_search_misses: bool,
     /// Reuse the coverage score, the membership, and the physical residuals of one group block during one
-    /// assignment solve, when the solver asks again for the same block values. Default true.
+    /// assignment solve, when the solver asks again for the same block values. Default: `true`.
     ///
-    /// A solver point changes one coordinate for each derivative probe, so all other group blocks keep
-    /// their values. Each group block then costs one classification and one physical call, instead of one
-    /// for every probe. The values are the same for a deterministic constraint and deterministic variant
-    /// scorers, so only `classification_cells` and `constraint_evaluations` change. Set false for a physical
-    /// constraint or a variant scorer whose repeated calls at the same design can differ. The whole-family
-    /// constraint runs at every point.
+    /// A derivative probe changes one coordinate, so every other group block keeps its values. Each group
+    /// block then costs one classification and one physical call, instead of one per probe. For a
+    /// deterministic constraint and deterministic variant scorers, the values are the same, so only
+    /// `classification_cells` and `constraint_evaluations` change. Set `false` for a physical constraint or
+    /// a variant scorer whose repeated calls at the same design can differ. The whole-family constraint
+    /// runs at every point.
     pub reuse_group_evaluations: bool,
     /// Let the start and proposal checks of each assignment solve reuse a cost that the solve already
-    /// evaluated at the same design bits. Default true.
+    /// evaluated at the same design bits. Default: `true`.
     ///
-    /// The solver usually evaluates the cost at its start and at its final design, and the checks need the
-    /// cost of exactly these two designs. With this option, a check takes the stored cost of its design
-    /// instead of calling the cost function again. The feasibility test of the check (bounds, membership,
-    /// and the physical residuals) still runs fresh, so it stays independent of the solver. Each check
-    /// request still counts in `continuous.maximum_evaluations`, so the evaluations and the termination do
-    /// not change. Result signal: `objective_evaluations` and the cost callback calls drop by up to two per
-    /// assignment solve. Tradeoff: the reuse assumes a deterministic cost. Set false for a cost that can
-    /// return another value at the same design; each check then calls the cost again, so the checks are
-    /// fully independent of the solver observations. The memo keeps `d + 1` numbers for each cost request
-    /// of a solve with `d` coordinates. For a cost that takes only nanoseconds, this bookkeeping costs about
-    /// as much time as the two saved calls.
+    /// The solver usually evaluates the cost at its start and at its final design, which are the two
+    /// designs that the checks need. The feasibility test of a check (bounds, linear rows, membership, and
+    /// residuals) still runs fresh, and each check still counts in `continuous.maximum_evaluations`, so the
+    /// evaluations and the termination do not change. `objective_evaluations` drops by up to two per solve.
+    /// Tradeoff: the reuse assumes a deterministic cost. Set `false` for a cost that can return another
+    /// value at the same design; each check then calls the cost again, fully independent of the solver.
+    /// The memo keeps `d + 1` numbers per cost request of a solve with `d` coordinates; for a cost that
+    /// takes nanoseconds, this bookkeeping costs about as much time as the two saved calls.
     pub reuse_evaluated_costs: bool,
-    /// Threads for the assignment solves of `optimize_box_product_family_parallel`. Default one worker.
+    /// Threads for the assignment solves of [`optimize_box_product_family_parallel`].
+    /// Default: [`WorkerCount::ONE`].
     ///
     /// The other family functions take mutable callbacks, which run on the calling thread only, so they
     /// require one worker. A larger count there is an input error, never a silent serial run.
     pub workers: WorkerCount,
-    /// Random generator of each assignment solve. Default `AssignmentStreams::Shared`.
+    /// Random generator of each assignment solve. Default: [`AssignmentStreams::Shared`].
     pub assignment_streams: AssignmentStreams,
 }
 
@@ -326,7 +342,7 @@ pub enum AssignmentStreams {
     #[default]
     Shared,
     /// Each requested entry gets its own ChaCha8 stream: entry `k` (zero-based, in the order that
-    /// `processed_assignments` counts) receives `designopt_core::parallel::item_stream(seed, k)`.
+    /// `processed_assignments` counts) receives [`designopt_core::parallel::item_stream`]`(seed, k)`.
     ///
     /// The draws of one solve then depend on its position only, not on the draws of earlier solves,
     /// so the solves can run in any order or on several threads with the same results. The caller
@@ -339,7 +355,7 @@ pub enum AssignmentStreams {
 }
 
 impl Default for FamilyOptimizationOptions {
-    /// Traverse assignments lazily and solve their continuous costs with native local constrained optimization.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             assignment_search: FamilyAssignmentSearch::Exhaustive,
@@ -364,19 +380,21 @@ impl Default for FamilyOptimizationOptions {
 }
 
 impl FamilyOptimizationOptions {
-    /// Reject conflicting supplied common-design tolerances before any model or solver work.
+    /// Check the controls that need no model, before any model or solver work.
     ///
     /// The group searches inherit the tolerance, `use_variant_score`, and the variant score of the family,
-    /// so `common_design` must keep their defaults. `common_design` must hold no hard linear rows
-    /// (`linear_inequalities`, `linear_equalities`): `InvalidInput("set linear rows per assignment in
-    /// PreparedFamilyAssignment; the common-design search of a family takes none")`, for both geometries.
-    /// Reason: rows in the group witness search alone would make a certified-infeasible group refer to
-    /// requirements that the cost check does not apply to the returned family design, so one family has one
-    /// set of linear requirements, the rows of each assignment. The variant-score errors (`InvalidInput`) are
-    /// `"set variant_score_policy and variant_score_weights on the family; its common-design search inherits
-    /// them"`, `"variant_score_weights must be positive finite values with scalar or region width"`, and
-    /// `"variant scoring requires use_variant_score"`. The calls check the geometry, the weight width, and
-    /// the variant scorers of their execution record.
+    /// so `common_design` must keep their defaults. `common_design` must also hold no hard linear rows:
+    /// rows in the group search alone would let a certified infeasible group refer to rows that the cost
+    /// check does not apply to the family design. One family therefore has one set of linear rows, those of
+    /// each assignment ([`PreparedFamilyAssignment`]). The family calls check the geometry, the weight width,
+    /// and the variant scorers of their execution record.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for invalid `continuous`, `common_design`, tolerance, weights, or genetic options; for
+    /// a `common_design` with hard linear rows, a tolerance other than the default and the family tolerance,
+    /// `use_variant_score = false`, or a custom variant score; and for a custom variant score with
+    /// `use_variant_score = false`.
     pub fn validate(&self) -> Result<()> {
         self.continuous.validate()?;
         self.common_design.validate()?;
@@ -444,11 +462,10 @@ impl FamilyOptimizationOptions {
 
 /// Reject the variant-score inputs of a family call that its geometry or score would not use.
 ///
-/// Inputs: the geometry, the validated options, and the execution record of the call. A rule other than
-/// the default, weights, or a variant scorer of `execution.common.common.variant_scorers` needs component
-/// geometry, because box geometry tests membership directly and builds no coverage column
-/// (`"variant scoring requires component geometry"`). With component geometry, the rules of
-/// `validate_variant_scoring` apply, and the weights need one entry or one entry per product variant.
+/// A custom rule, weights, or a variant scorer of `execution.common.common.variant_scorers` needs component
+/// geometry, because box geometry tests membership directly and builds no coverage column. With component
+/// geometry, the rules of `validate_variant_scoring` apply, and the weights need one entry or one entry per
+/// product variant.
 /// The checks need no region, so they also hold for an empty family. They run before any model work.
 fn validate_family_variant_scoring(
     geometry: &FamilyGeometry<'_>,
@@ -482,77 +499,91 @@ fn validate_family_variant_scoring(
     }
 }
 
-/// Qualified cost result for one canonical assignment.
+/// Result of one requested assignment entry.
 #[derive(Debug, Clone, Serialize)]
 pub struct FamilyOptimizationCandidate {
+    /// The canonical assignment.
     pub assignment: AssignmentScheme,
+    /// Evidence status of the assignment.
     pub outcome: SearchOutcome,
-    /// Verified selected design. Unavailable assignments retain None.
+    /// Verified packed design, or `None` when no design passed the checks.
     pub design: Option<Array1<f64>>,
-    /// Checked cost of the selected design. None means unavailable, never numeric zero.
-    /// It is recomputed by the check, or, with `reuse_evaluated_costs`, the cost that the solve
-    /// evaluated at the same design.
+    /// Checked cost of `design`. `None` means unavailable, never a zero cost. The check computes it, or,
+    /// with `reuse_evaluated_costs`, recalls the cost that the solve evaluated at the same design.
     pub cost: Option<f64>,
+    /// Bounds of the packed design, when the group searches gave them.
     pub bounds: Option<DesignBox>,
+    /// Why the cost solve stopped.
     pub termination: FamilyTermination,
+    /// Trials and counts of a built-in cost solve, when it ran.
     pub continuous: Option<ContinuousSearchResult>,
+    /// Output of the caller or built-in local solver, when it ran.
     pub adapter_output: Option<ContinuousOptimizerOutput>,
+    /// Checks of the start and the proposal, or the reason why no check ran.
     pub evidence: SubproblemEvidence,
-    /// Original solve counts when this entry reuses a conclusive answer.
+    /// Work of the original solve, when this entry reuses an earlier answer.
     pub cached_solve_diagnostics: Option<FamilyDiagnostics>,
-    /// Actual work of this requested entry. A memo hit reports no new solve work.
+    /// New work of this entry. A memo answer reports no new solve work.
     pub diagnostics: FamilyDiagnostics,
 }
 
-/// Optional prepared bounds, start, and hard linear rows for one canonical assignment.
+/// Caller bounds, start, and hard linear rows of one canonical assignment.
 ///
-/// Every field acts on the packed design of the assignment: one block of component coordinates per group, in
-/// group-label order, so its width is the component width times the number of groups. The map
-/// `FamilyExecution::prepared_assignments` is keyed by canonical assignment, so one entry serves the exhaustive
-/// and genetic searches, the repeated runs, and the parallel box route.
+/// Every field acts on the packed design of the assignment, so its width is the component width times
+/// the number of groups. [`FamilyExecution::prepared_assignments`] is keyed by canonical assignment, so
+/// one entry serves every search that requests the assignment.
 #[derive(Debug, Clone, Default)]
 pub struct PreparedFamilyAssignment {
-    /// Optional bounds of the packed design. They must restrict the natural bounds of the assignment.
+    /// Bounds of the packed design, inside the natural bounds of the assignment. Default: `None`, the
+    /// natural bounds.
     pub bounds: Option<DesignBox>,
-    /// Optional finite start of the packed design.
+    /// Finite start of the packed design. Default: `None`, a generated start.
     pub initial_design: Option<Array1<f64>>,
-    /// Optional hard linear inequality rows `A x <= b` of the packed design, one column per packed coordinate.
-    /// Default None: no row.
+    /// Hard linear inequality rows `A x <= b` of the packed design, one column per packed coordinate.
+    /// Default: `None`.
     ///
-    /// The solver of the assignment receives them as residual columns, and the checks of the start and the
-    /// proposal apply them after the exact bounds and before membership, with the family
-    /// `feasibility_tolerance`: a residual passes at most the tolerance, and a nonfinite residual rejects the
-    /// point. A failing point records `RejectionReason::NonfiniteLinearResidual` or `LinearInequality` and the
-    /// residuals in `SubproblemCheck::linear_inequality`. Rows that exclude every checked point give a search
-    /// miss (`design` None, cost `+inf`), never a certificate. DesignOptPy takes the same rows as the mapping
-    /// `linear_inequalities` keyed by assignment (`linear_inequalities_by_component` in the box search).
+    /// The solver receives them as residual columns. The checks of the start and the proposal apply them
+    /// after the exact bounds and before membership, with the family `feasibility_tolerance`; a failing
+    /// point records [`RejectionReason::NonfiniteLinearResidual`] or [`RejectionReason::LinearInequality`]
+    /// and the residuals in [`SubproblemCheck::linear_inequality`]. Rows that exclude every checked point
+    /// give a search miss (no design, cost `+inf`), never a certificate.
     pub linear_inequalities: Option<LinearInequalities>,
-    /// Optional hard linear equality rows `E x = e` of the packed design: `|e_row x - e| <= feasibility_tolerance`.
-    /// Default None. Otherwise as `linear_inequalities` (`RejectionReason::LinearEquality`,
-    /// `SubproblemCheck::linear_equality`).
+    /// Hard linear equality rows `E x = e` of the packed design: `|e_row x - e| <= feasibility_tolerance`.
+    /// Otherwise as `linear_inequalities` ([`RejectionReason::LinearEquality`],
+    /// [`SubproblemCheck::linear_equality`]). Default: `None`.
     pub linear_equalities: Option<LinearEqualities>,
 }
 
-/// Owned solver controls and borrowed bounds/start vectors supplied to a custom algorithm.
+/// Request that a caller solver ([`FamilyContinuousOptimizer`]) receives for one bounded subproblem.
 pub struct ContinuousOptimizerRequest<'a> {
+    /// Exact bounds of the subproblem design.
     pub bounds: &'a DesignBox,
+    /// Start designs. The family calls pass one start.
     pub initial_designs: &'a [Array1<f64>],
+    /// Search controls of the call, for a solver that uses them.
     pub options: &'a ContinuousSearchOptions,
+    /// Absolute residual allowance of the checks.
     pub feasibility_tolerance: f64,
 }
 
-/// Final proposed vector and caller-owned solver diagnostics. Reported cost never controls verification.
+/// Final proposal and caller diagnostics of a caller solver. A reported value never decides a check.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ContinuousOptimizerOutput {
+    /// The proposed design, or `None` without a proposal. The call checks it independently.
     pub proposal: Option<Array1<f64>>,
+    /// Iteration count that the solver reports, if any.
     pub reported_iterations: Option<usize>,
+    /// Free caller text about the solve.
     pub detail: Option<String>,
 }
 
-/// Bounded solver protocol. Query feedback contains independent raw inequality and equality channels.
+/// Caller solver of a bounded family subproblem.
+///
+/// `evaluate` returns one trial with the cost and the raw inequality and equality residuals of a design.
 pub trait FamilyContinuousOptimizer {
-    /// Return one final proposal. Intermediate observations do not select the returned family design.
-    /// None feedback means an ordinary stop; return promptly without further model requests.
+    /// Return one final proposal. Intermediate observations never select the returned family design.
+    /// `evaluate` returns `None` at an ordinary stop (budget or cancellation); the solver then returns
+    /// promptly without further model requests.
     fn optimize(
         &mut self,
         request: ContinuousOptimizerRequest<'_>,
@@ -560,13 +591,13 @@ pub trait FamilyContinuousOptimizer {
         evaluate: &mut dyn FnMut(ArrayView1<'_, f64>) -> Result<Option<FamilyTrial>>,
     ) -> Result<ContinuousOptimizerOutput>;
 
-    /// Declare whether this optimizer is repeatable. Default false.
+    /// Declare whether this optimizer is repeatable. The default implementation returns `false`.
     ///
     /// A repeatable optimizer draws nothing from `rng`, and it keeps no state between calls that
     /// changes its output. The same request with the same model answers then gives the same output.
     /// Return true only when both conditions hold.
     ///
-    /// `optimize_product_family_runs` admits only a repeatable custom optimizer. It serves a repeated
+    /// [`optimize_product_family_runs`] admits only a repeatable custom optimizer. It serves a repeated
     /// assignment from the answer of an earlier run and does not call the optimizer again. For a
     /// repeatable optimizer, that answer equals a new call. A skipped call of an optimizer that draws
     /// would also skip its draws, so the later draws of the run would change.
@@ -575,37 +606,45 @@ pub trait FamilyContinuousOptimizer {
     }
 }
 
-/// Call-local execution collaborators. No persistent cache or caller revision is accepted.
+/// Callbacks and prepared inputs of one family call. Nothing persists between calls.
 #[derive(Default)]
 pub struct FamilyExecution<'a> {
+    /// Caller bounds, starts, and linear rows per canonical assignment. Default: empty.
     pub prepared_assignments: BTreeMap<AssignmentScheme, PreparedFamilyAssignment>,
+    /// Caller solver of the cost solves. Default: none, the method of
+    /// [`FamilyOptimizationOptions::continuous`].
     pub optimizer: Option<&'a mut dyn FamilyContinuousOptimizer>,
+    /// Callbacks of the group searches (component geometry). Its `constraint` must stay empty, because
+    /// the group searches use the physical constraint of the family call.
     pub common: GroupingExecution<'a>,
-    /// Whole-family residuals on the packed vector and assignment, after group coverage/physical inequalities.
+    /// Whole-family residuals on the packed design and its assignment, after the group coverage scores
+    /// and the group physical inequalities. Default: none.
     pub family_constraint: Option<&'a mut CompleteFamilyConstraint<'a>>,
-    /// Caller outer assignment search. Required with `FamilyAssignmentSearch::Custom` and an input error
-    /// with every other search. Default `None`.
+    /// Caller outer assignment search. Required with [`FamilyAssignmentSearch::Custom`], and an input
+    /// error with every other search. Default: none.
     pub metaheuristic: Option<&'a mut dyn AssignmentMetaheuristic>,
 }
 
-/// Conclusive assignment cost in first-insertion order.
+/// Conclusive cost summary of one assignment.
 #[derive(Debug, Clone, Serialize)]
 pub struct AssignmentResult {
+    /// The canonical assignment.
     pub assignment: AssignmentScheme,
+    /// Verified cost, or `None` for a certified infeasible assignment.
     pub cost: Option<f64>,
+    /// `Feasible` or `CertifiedInfeasible`.
     pub status: SearchOutcome,
 }
 
-/// Final status of a metaheuristic family search (`FamilyAssignmentSearch::Genetic` or `Custom`).
+/// Final status of a family search with [`FamilyAssignmentSearch::Genetic`] or `Custom`.
 ///
-/// The names are those of `SearchOutcome` plus `empty-family`. The status describes the reported design:
+/// The names are those of [`SearchOutcome`] plus `empty-family`. The status describes the reported design:
 /// - `Custom`: the outcome of the selected assignment, from its last evaluation in the call
-///   (`SearchMiss` when the call stopped before any evaluation of it). DesignOptPy uses this rule.
+///   (`SearchMiss` when the call stopped before any evaluation of it).
 /// - `Genetic`: `Feasible` when `best` holds a verified candidate; `CertifiedInfeasible` when at least
 ///   one entry was processed and every processed entry was certified infeasible; `SearchMiss` otherwise.
-///   DesignOptRs reports the cheapest verified candidate, not the genetic selection, so this rule never
-///   claims more than the record shows. Without a feasible assignment, DesignOptPy reports the outcome of
-///   its selected assignment instead, which can be `certified-infeasible` where this rule gives `SearchMiss`.
+///   The result reports the cheapest verified candidate, not the genetic selection, so this rule never
+///   claims more than the record shows.
 /// - `EmptyFamily`: component geometry with zero product variants. No model callback runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -621,7 +660,7 @@ pub enum FamilyFinalStatus {
 }
 
 impl FamilyFinalStatus {
-    /// Return the hyphenated name that DesignOptPy also uses.
+    /// Return the hyphenated name: `feasible`, `certified-infeasible`, `search-miss`, or `empty-family`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Feasible => "feasible",
@@ -631,7 +670,8 @@ impl FamilyFinalStatus {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Parse a name of [`as_str`](Self::as_str) under the rule of [`designopt_core::choice_names`].
+    /// Return `None` for an unsupported name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(
             name,
@@ -660,20 +700,30 @@ impl FamilyFinalStatus {
     }
 }
 
-/// Family output, including an optional candidate history and always-available conclusive summaries.
+/// Result of a family optimization. The conclusive summaries are kept also without candidate history.
 #[derive(Debug, Clone, Serialize)]
 pub struct FamilyOptimizationResult {
+    /// Cheapest verified candidate of every request. A cost tie keeps the earlier entry. `None` when no
+    /// request gave a verified finite cost.
     pub best: Option<FamilyOptimizationCandidate>,
+    /// Every requested entry in request order, when `retain_candidates` is set.
     pub candidates: Option<Vec<FamilyOptimizationCandidate>>,
-    /// Every requested discrete assignment was processed; this never proves a continuous global optimum.
+    /// Every requested assignment was processed. This never proves a continuous global optimum.
     pub traversal_complete: bool,
+    /// The outer search of the call.
     pub assignment_search: FamilyAssignmentSearch,
+    /// Why the call stopped.
     pub termination: FamilyTermination,
+    /// [`FamilyStopReason`] form of `termination`.
     pub stop_reason: FamilyStopReason,
-    /// Requested entries admitted, including memo hits. Distinct from actual assignment_evaluations.
+    /// Admitted requested entries, memo answers included. `diagnostics.assignment_evaluations` counts
+    /// the new solves only.
     pub processed_assignments: usize,
+    /// Work of the call, counted also without history.
     pub diagnostics: FamilyDiagnostics,
+    /// Conclusive group-subset answers of the group searches, in insertion order.
     pub subset_results: Vec<SubsetResult>,
+    /// Conclusive assignment summaries, in first-request order.
     pub assignment_results: Vec<AssignmentResult>,
     /// Assignment that the `Custom` outer search selected, decoded from its `assignment_values`.
     /// It is set also when the call stopped before its last request. `None` for the built-in searches.
@@ -682,9 +732,7 @@ pub struct FamilyOptimizationResult {
     /// metaheuristic returned no text.
     pub metaheuristic_output: Option<String>,
     /// Final status of a `Genetic` or `Custom` search, or `EmptyFamily` for component geometry without a
-    /// product variant (see [`FamilyFinalStatus`] for the rules). `None` for the `Exhaustive` search, which
-    /// has no final status in DesignOptPy either. Without a feasible assignment, the `Genetic` rule can give
-    /// `SearchMiss` where DesignOptPy reports `certified-infeasible` for its selected assignment.
+    /// product variant ([`FamilyFinalStatus`] holds the rules). `None` for the `Exhaustive` search.
     pub final_status: Option<FamilyFinalStatus>,
 }
 
@@ -1320,10 +1368,9 @@ fn empty_family_result(
 /// components of `width` coordinates. Explicit assignments require exhaustive traversal.
 ///
 /// Prepared linear rows need finite coefficients and right-hand sides, one right-hand side per row, and one
-/// column per packed coordinate (`width` times the number of groups); otherwise
-/// `InvalidInput("prepared assignment linear rows need finite coefficients, one right-hand side per row, and
-/// one column per packed design coordinate")`. An empty family (`variants` zero) skips the column check, as
-/// DesignOptPy does. Every check runs before any solve or callback.
+/// column per packed coordinate (`width` times the number of groups). An empty family (`variants` zero)
+/// skips the column check.
+/// Every check runs before any solve or callback.
 fn validate_assignment_inputs(
     assignments: Option<&[AssignmentScheme]>,
     options: &FamilyOptimizationOptions,
@@ -1383,8 +1430,13 @@ fn validate_assignment_inputs(
     Ok(())
 }
 
-/// Optimize one independent component type with standard runtime collaborators.
-/// Cost receives the complete packed design and canonical assignment. Constraints are inequality-only per group.
+/// Optimize the shared designs of one component type, without prepared inputs or caller solvers.
+///
+/// This is [`optimize_product_family_with_execution`] with an empty [`FamilyExecution`].
+///
+/// # Errors
+///
+/// The errors of [`optimize_product_family_with_execution`].
 pub fn optimize_product_family<R: Rng>(
     geometry: FamilyGeometry<'_>,
     assignments: Option<&[AssignmentScheme]>,
@@ -1406,31 +1458,34 @@ pub fn optimize_product_family<R: Rng>(
     )
 }
 
-/// Optimize prepared family assignments with call-local conclusive reuse and fresh final verification.
-/// Exhaustive budgets count requested entries; actual assignment counts exclude memo hits.
+/// Optimize the shared designs of one component type over its assignments.
 ///
-/// `options.assignment_streams` selects the generator of each solve: `rng` for all solves in traversal
-/// order (the default), or one stream per requested entry. `options.workers` must be one, because the
-/// callbacks are mutable and run on the calling thread; `optimize_box_product_family_parallel` takes
-/// thread-safe models for several workers.
-///
-/// A `Genetic` or `Custom` search on component geometry with zero regions returns the empty-family result
-/// (`FamilyFinalStatus::EmptyFamily`, no candidate, no work) after the checks that need no region. No model
-/// callback and no metaheuristic runs. The exhaustive search and box geometry need at least one product.
+/// The section [Family optimization](crate::family#family-optimization) describes the method. `cost`
+/// receives the packed design and its canonical assignment. `constraint` returns the physical
+/// inequalities of one group design. `assignments` gives an explicit list for the exhaustive search;
+/// `None` requests every canonical assignment.
 ///
 /// Each solved assignment runs one solve-and-verify step on its packed design. The solver starts from the
-/// prepared or generated start and receives the raw inequality residuals as finite values, followed by the
-/// hard linear rows of `PreparedFamilyAssignment` as residual columns. The checks then verify the start
-/// (incumbent) and the proposal (candidate) with the raw values, in this order: a finite design of the bound
-/// width, the exact bounds, the linear rows of the assignment, region membership (component geometry), the
-/// nonlinear residuals, and a finite recomputed cost. The proposal replaces the start only for a strictly
-/// lower cost. No accepted point gives a search miss with cost `+inf`: inconclusive evidence, not a proof.
-/// The prepared inputs, the linear rows included, are checked before any solve or callback.
+/// prepared or generated start and receives the raw inequality residuals as finite values, then the hard
+/// linear rows of [`PreparedFamilyAssignment`] as residual columns. The checks then verify the start and
+/// the proposal with the raw values, in the order of [`RejectionReason`]. The proposal replaces the start
+/// only for a strictly lower cost. Without an accepted point, the entry is a search miss with cost `+inf`.
+/// The linear rows never certify infeasibility, so they can turn an assignment into a search miss, never
+/// into a certified infeasible one.
 ///
-/// Theory: the linear rows are requirements of every family design of the assignment. Checking them at
-/// verification with the one allowance of the search keeps one feasibility claim: every returned design
-/// meets its rows within `feasibility_tolerance`. The rows never certify infeasibility, so they can turn an
-/// assignment into a search miss, never into a certified-infeasible one.
+/// `options.assignment_streams` selects the generator of each solve: `rng` for all solves in traversal
+/// order (the default), or one stream per requested entry. A `Genetic` or `Custom` search on component
+/// geometry with zero regions returns the result with [`FamilyFinalStatus::EmptyFamily`], no candidate,
+/// and no work, after the checks that need no region.
+///
+/// # Errors
+///
+/// `InvalidInput`, before any solve or callback, for invalid options, `options.workers` above one (the
+/// callbacks are mutable; [`optimize_box_product_family_parallel`] takes thread-safe models), a
+/// metaheuristic without the `Custom` search or the reverse, invalid geometry or variant-score inputs, a
+/// constraint in `execution.common.common`, explicit assignments with a non-exhaustive search or another
+/// width, and prepared inputs of the wrong width or with invalid linear rows. The exhaustive search and
+/// box geometry need at least one product. Model and callback errors propagate.
 #[allow(
     clippy::too_many_arguments,
     reason = "Geometry, traversal, numerical controls, generator, callbacks, and execution state are distinct inputs."
@@ -1493,56 +1548,44 @@ pub fn optimize_product_family_with_execution<R: Rng>(
     )
 }
 
-/// Run several genetic family searches of one component in one call, and share their solved assignments.
+/// Run several genetic family searches of one component, and share their solved assignments.
 ///
-/// Inputs: the geometry, the options, the cost, the physical constraint, the cancellation callback, and
-/// the execution collaborators of `optimize_product_family_with_execution`, one generator per run in
-/// `generators`, and an optional `run_started` callback. `run_started` receives the zero-based run index
-/// before each run starts, so a caller can report each run as it occurs.
-/// Output: one family result per run, in run order. A cancelled run ends the call, so the output then
-/// ends with that run. Component geometry with zero regions gives one empty-family result per run, without
-/// model work; `run_started` still reports each run.
+/// Each run is the genetic search of [`optimize_product_family_with_execution`] with its own generator
+/// from `generators`, its own `evaluation_budget`, its own subset memo, and its own result. One memo of
+/// solved assignments, created by this call, serves every run. A run reuses the conclusive answers (and,
+/// with `reuse_search_misses`, the search misses) of every earlier run. A reused answer counts as one cache
+/// hit and no new solve work, and it still joins the `assignment_results` of the run that requests it.
+/// `run_started` receives the zero-based run index before each run starts.
 ///
-/// Conditions, checked as input errors before any model work: the search must be genetic,
-/// `options.workers` must be one, and every solve must be repeatable. A repeatable solve draws no random
-/// number and gives the same answer in every run. So:
-/// - the assignment solve uses sequential quadratic programming or coordinate polling
-///   (`options.continuous.method`), or a custom `execution.optimizer` that declares
-///   `FamilyContinuousOptimizer::is_repeatable`;
-/// - with component geometry and `common_design.check_score_optimization`, the score search of each
-///   group follows the same rule with `common_design.search.method` and
-///   `execution.common.common.optimizer`.
+/// Returns one result per run, in run order. A cancelled run ends the call, so the list then ends with
+/// that run. Component geometry with zero regions gives one empty-family result per run, without model
+/// work; `run_started` still reports each run.
 ///
-/// Differential evolution and a custom optimizer without the declaration are input errors with both
-/// choices of `options.assignment_streams`. The caller's models (cost, constraints, scores, and finder)
-/// must be deterministic: the same inputs give the same values.
+/// # Errors
 ///
-/// Each run is the genetic search of `optimize_product_family_with_execution` with its own generator, its
-/// own `evaluation_budget`, its own subset memo, and its own result. The memo of solved assignments is
-/// the one difference. One memo, created by this call, serves every run, so a run reuses the conclusive
-/// answers (and, with `reuse_search_misses`, the search misses) of every earlier run, as one run reuses
-/// its own answers. A reused answer counts as one cache hit and no new solve work, and it still joins the
-/// `assignment_results` of the run that requests it, so each run lists every conclusive assignment it
-/// requested. The memo lives only during this call, so no caller can pass it with other regions, costs,
-/// or options.
+/// `InvalidInput`, before any model work, when the search is not genetic, when `options.workers` is above
+/// one, or when a solve is not repeatable. A repeatable solve draws no random number. The assignment solve
+/// must use sequential quadratic programming or coordinate polling (`options.continuous.method`), or a
+/// custom `execution.optimizer` that declares [`FamilyContinuousOptimizer::is_repeatable`]. With component
+/// geometry and `common_design.check_score_optimization`, the group score search follows the same rule
+/// with `common_design.search.method` and `execution.common.common.optimizer`. The other errors are those
+/// of [`optimize_product_family_with_execution`].
 ///
-/// Theory: a solve of one assignment depends on the geometry, the models, and the options, which are fixed
-/// during the call. A repeatable solve of deterministic models therefore gives the same design and cost in
-/// every run. The genetic search reads only these costs and its own generator, and a repeatable solve draws
-/// nothing from that generator. A reused answer then changes no draw and no cost, so the genetic decisions,
-/// the best designs, and the costs are those of independent runs. A solve that draws breaks this. With
-/// `AssignmentStreams::Shared`, a reused answer skips the draws of its solve and shifts every later draw of
-/// the run. With `AssignmentStreams::PerAssignment`, the answer depends on the entry position in the run
-/// that solved it. That is why such solves are input errors.
+/// # Notes
 ///
-/// Tradeoff: the work records of later runs show fewer solves, more cache hits, fewer `subset_results`, and
-/// a smaller `elapsed_seconds`, so the run times no longer describe independent runs. A run that reuses
-/// answers also searches fewer subsets, so its subset memo can hold another set of certified-infeasible
-/// subsets than an independent run. A superset of such a subset is pruned as `CertifiedInfeasible` when
-/// the memo holds the subset, and is searched otherwise, which can end as a search miss when no test can
-/// certify it (for example with a hull region). An assignment with an empty group can therefore end as
-/// `SearchMiss` in one form and `CertifiedInfeasible` in the other. Its cost is unavailable in both, so the
-/// genetic decisions do not change, but its entry in `assignment_results` can differ.
+/// The caller's models (cost, constraints, scores, and finder) must be deterministic. A repeatable solve of
+/// deterministic models then gives the same design and cost in every run, and draws nothing from the run
+/// generator. A reused answer changes no draw and no cost, so the genetic decisions, the best designs, and
+/// the costs are those of independent runs. A solve that draws breaks this: with
+/// [`AssignmentStreams::Shared`], a reused answer shifts every later draw of the run, and with
+/// [`AssignmentStreams::PerAssignment`], the answer depends on the entry position in the run that solved
+/// it.
+///
+/// Later runs show fewer solves, more cache hits, fewer `subset_results`, and a smaller
+/// `elapsed_seconds`, so their work records do not describe independent runs. Their subset memos can also
+/// hold other certified infeasible subsets. An assignment with an empty group can then end as
+/// `SearchMiss` in one form and `CertifiedInfeasible` in the other. Its cost is unavailable in both, so
+/// the genetic decisions do not change, but its entry in `assignment_results` can differ.
 #[allow(
     clippy::too_many_arguments,
     reason = "Geometry, numerical controls, generators, callbacks, execution state, and progress are distinct inputs."
@@ -1629,10 +1672,9 @@ pub fn optimize_product_family_runs<R: Rng>(
 
 /// Return an input error unless every solve of shared family runs is repeatable.
 ///
-/// Inputs: the geometry, the options, and the execution collaborators of `optimize_product_family_runs`.
-/// Output: `Ok(())` when each solver role draws no random number, or an input error that names the role.
-/// A role is repeatable when its custom optimizer declares `FamilyContinuousOptimizer::is_repeatable`, or,
-/// without a custom optimizer, when its native method is not differential evolution. Sequential quadratic
+/// The input error names the first solver role that can draw a random number. A role is repeatable when its
+/// custom optimizer declares `FamilyContinuousOptimizer::is_repeatable`, or, without a custom optimizer,
+/// when its built-in method is not differential evolution. Sequential quadratic
 /// programming and coordinate polling draw nothing. The group score search is a role only with component
 /// geometry and `check_score_optimization`, because box geometry and the other group-search steps draw nothing.
 fn validate_repeatable_solves(
@@ -1949,7 +1991,7 @@ fn run_family_search<R: Rng>(
         result.selected_assignment = Some(assignment);
         result.metaheuristic_output = output;
     }
-    // See `FamilyFinalStatus` for the rules and the difference of the genetic rule to DesignOptPy.
+    // See `FamilyFinalStatus` for the rules.
     result.final_status = match &options.assignment_search {
         FamilyAssignmentSearch::Exhaustive => None,
         FamilyAssignmentSearch::Genetic(_) => Some(if result.best.is_some() {
@@ -1982,16 +2024,29 @@ fn run_family_search<R: Rng>(
     Ok(result)
 }
 
-/// Exhaustive results for independent box component types, in caller order.
+/// Exhaustive results for independent box component types.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxExhaustiveResult {
+    /// One result per component type, in the order of the `components` input.
     pub components: Vec<FamilyOptimizationResult>,
 }
 
-/// Optimize independent box components under one shared requested-assignment budget.
-/// Each component execution record supplies its own prepared bounds and start designs.
-/// One stop prevents solving every later component. Later results retain an empty partial prefix.
-/// A variant-score rule, weights, or scorer is an input error, also for an empty component list.
+/// Optimize the box families of several independent component types under one shared budget.
+///
+/// `components[c]` lists the design coordinates of component type `c`, and `executions[c]` gives its
+/// prepared bounds and starts. `assignments`, when given, holds one explicit list per component type.
+/// The component types run in order with the exhaustive search of
+/// [`optimize_product_family_with_execution`]. `options.evaluation_budget` counts the requested entries
+/// of all component types. After a stop, every later component type gets an empty, incomplete result with
+/// the same termination.
+///
+/// # Errors
+///
+/// `InvalidInput` for invalid boxes or coordinates, a search other than exhaustive, `executions` or
+/// `assignments` of another length than `components`, and a variant-score rule, weights, or scorer (box
+/// geometry builds no coverage column), also for an empty component list. These checks cover every
+/// execution before any model work. The other errors are those of
+/// [`optimize_product_family_with_execution`], raised when the loop reaches the component type.
 #[allow(
     clippy::too_many_arguments,
     reason = "Box geometry, component traversal, numerical controls, callbacks, and per-component execution remain explicit."

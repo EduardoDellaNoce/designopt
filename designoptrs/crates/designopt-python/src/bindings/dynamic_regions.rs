@@ -1,11 +1,4 @@
-//! Frozen Python region providers with explicit detached snapshots and native geometric validation.
-//!
-//! Threads: a native region must be able to cross threads, so each provider is `Send + Sync`. It
-//! holds Python objects (`Py`), which may cross threads, and an error slot behind a mutex. Python
-//! callbacks run only on the thread that created the provider, the owner thread. A native worker
-//! thread that queries the provider receives a `CallbackFailure` and runs no Python code. Without
-//! this check, the worker could wait for the Python interpreter while the owner thread waits for
-//! the worker.
+//! Dynamic regions defined by Python providers or analytical scores, their metadata, and their custom cuts.
 
 use super::regions::{PyCandidateRegion, geometry_options, region_error, to_python};
 use super::scalars::checked_extract;
@@ -41,14 +34,14 @@ fn check_owner(owner: ThreadId, operation: &str) -> RegionResult<()> {
     Ok(())
 }
 
-/// Require one named protocol field without replacing absent evidence with invented defaults.
+/// Return one required field of a provider reply; a missing field is an error, not a default value.
 fn required<'py>(dictionary: &Bound<'py, PyDict>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     dictionary
         .get_item(name)?
         .ok_or_else(|| PyValueError::new_err(format!("region provider result requires {name}")))
 }
 
-/// Reject unknown protocol fields before parsing their independent typed values.
+/// Raise `ValueError` for a reply field outside `allowed`.
 fn fields(dictionary: &Bound<'_, PyDict>, allowed: &[&str]) -> PyResult<()> {
     for (key, _) in dictionary {
         let name: String = key.extract()?;
@@ -61,7 +54,7 @@ fn fields(dictionary: &Bound<'_, PyDict>, allowed: &[&str]) -> PyResult<()> {
     Ok(())
 }
 
-/// Retain the original Python exception in an observational slot and return a typed native callback failure.
+/// Keep the Python exception in the error slot and return a native callback failure.
 fn callback_result<T>(errors: &ErrorSlot, operation: &str, value: PyResult<T>) -> RegionResult<T> {
     value.map_err(|error| {
         let mut first = errors.lock().unwrap_or_else(PoisonError::into_inner);
@@ -75,7 +68,7 @@ fn callback_result<T>(errors: &ErrorSlot, operation: &str, value: PyResult<T>) -
     })
 }
 
-/// Copy finite JSON-compatible descriptor or cut metadata. Numerical evidence never passes through this conversion.
+/// Copy finite JSON-compatible descriptor or cut metadata; numerical arrays do not use this conversion.
 fn metadata_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     let py = value.py();
     let keywords = PyDict::new(py);
@@ -87,7 +80,8 @@ fn metadata_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     serde_json::from_str(&json).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
-/// Parse implementation metadata and an explicit metadata-only or registry-dependent restoration policy.
+/// Parse a region descriptor: the implementation metadata and the restoration policy (metadata only, or
+/// through a registry).
 fn descriptor(value: &Bound<'_, PyAny>) -> PyResult<RegionDescriptor> {
     let dictionary = value.cast::<PyDict>()?;
     fields(
@@ -135,7 +129,7 @@ fn descriptor(value: &Bound<'_, PyAny>) -> PyResult<RegionDescriptor> {
     Ok(output)
 }
 
-/// Parse independent actual Boolean capabilities; omitted capabilities remain natively unavailable.
+/// Parse the Boolean capabilities of a provider; an omitted capability is unavailable.
 fn capabilities(value: &Bound<'_, PyAny>) -> PyResult<RegionCapabilities> {
     let mut output = RegionCapabilities::default();
     for (key, value) in value.cast::<PyDict>()? {
@@ -160,7 +154,7 @@ fn capabilities(value: &Bound<'_, PyAny>) -> PyResult<RegionCapabilities> {
     Ok(output)
 }
 
-/// Parse copied finite region evidence through native shape and alignment validation.
+/// Parse the optional finite evidence rows of a region; the native code checks the shapes and the alignment.
 fn definition(value: &Bound<'_, PyAny>) -> PyResult<Option<RegionDefinition>> {
     if value.is_none() {
         return Ok(None);
@@ -182,7 +176,8 @@ fn definition(value: &Bound<'_, PyAny>) -> PyResult<Option<RegionDefinition>> {
     Ok(Some(output))
 }
 
-/// Parse frozen native configuration, including optional certified membership bounds and a complete dependency revision.
+/// Parse a provider configuration snapshot, with optional certified membership bounds and the dependency
+/// revision.
 fn snapshot(value: &Bound<'_, PyAny>) -> PyResult<DynamicRegionSnapshot> {
     let dictionary = value.cast::<PyDict>()?;
     fields(
@@ -241,7 +236,7 @@ fn snapshot(value: &Bound<'_, PyAny>) -> PyResult<DynamicRegionSnapshot> {
     Ok(output)
 }
 
-/// Copy snapshot metadata and replace finite boxes with checked immutable Python wrappers.
+/// Copy a snapshot to a dict, with its boxes as `DesignBox` objects.
 fn snapshot_to_python<'py>(
     py: Python<'py>,
     value: &DynamicRegionSnapshot,
@@ -268,7 +263,9 @@ fn snapshot_to_python<'py>(
     Ok(output)
 }
 
-/// Copy a callback's semantic state through its explicit snapshot protocol, rejecting an identical returned holder.
+/// Return an independent copy of a provider through its snapshot callback.
+///
+/// Returning the same object raises an error.
 fn detached(
     py: Python<'_>,
     value: &Py<PyAny>,
@@ -287,11 +284,15 @@ fn detached(
     Ok(output.unbind())
 }
 
-/// Frozen Python provider identity. Native queries invoke detached copies and share only observational error storage.
+/// A Python region provider. Each native query works on a detached copy; the copies share only the error slot.
 ///
-/// `immutable` records the caller's declaration that the provider never changes its own state.
-/// Then a working copy shares the same Python object, and no snapshot call runs.
-/// `owner` is the thread that created the provider; its Python callbacks run only there.
+/// `immutable` declares that the provider never changes its own state; a working copy then shares the same
+/// Python object, and no snapshot call runs.
+///
+/// A native region must be able to cross threads, so the provider is `Send + Sync`: it holds `Py` handles and
+/// a mutex-guarded error slot. Its Python callbacks run only on `owner`, the thread that created it. A query
+/// from another thread fails with a callback failure and runs no Python code. Without this check, a worker
+/// thread could wait for the interpreter while the owner thread waits for the worker.
 struct PythonRegionProvider {
     provider: Py<PyAny>,
     clone: Option<Py<PyAny>>,
@@ -300,7 +301,8 @@ struct PythonRegionProvider {
     owner: ThreadId,
 }
 impl PythonRegionProvider {
-    /// Wrap a returned provider under the same explicit detachment operation, immutability declaration, and error sink.
+    /// Wrap a provider that a provider method returned, with the same snapshot callback, declaration, and
+    /// error slot.
     fn returned(
         &self,
         py: Python<'_>,
@@ -314,8 +316,9 @@ impl PythonRegionProvider {
             owner: self.owner,
         })
     }
-    /// Call one Python provider method and copy its typed output before leaving the native callback frame.
-    /// Return a callback failure without a Python call outside the owner thread.
+    /// Call one Python provider method and copy its output.
+    ///
+    /// Outside the owner thread, fail without a Python call.
     fn invoke<T>(
         &self,
         operation: &str,
@@ -328,7 +331,7 @@ impl PythonRegionProvider {
     }
 }
 
-/// Canonical names of `provider geometry status`, matched under the choice-name rule of
+/// The geometry status names that a provider can report, matched under the rule of
 /// `designopt_core::choice_names`.
 const PROVIDER_GEOMETRY_STATUS_NAMES: &[&str] = &[
     "work-limit",
@@ -339,7 +342,7 @@ const PROVIDER_GEOMETRY_STATUS_NAMES: &[&str] = &[
     "membership-tolerance",
 ];
 
-/// Optional native failure status name returned by a provider proof, matched under the choice-name rule of `designopt_core::choice_names`.
+/// Parse the optional failure status of a provider reply.
 fn status(value: &Bound<'_, PyAny>) -> PyResult<Option<GeometryStatus>> {
     if value.is_none() {
         return Ok(None);
@@ -368,7 +371,7 @@ fn status(value: &Bound<'_, PyAny>) -> PyResult<Option<GeometryStatus>> {
     ))
 }
 
-/// Parse optional actual provider work. Missing fields remain None rather than becoming zero counters.
+/// Parse the optional work counts of a provider; a missing field stays None, not zero.
 fn work(value: &Bound<'_, PyAny>) -> PyResult<Option<DynamicWorkEvidence>> {
     if value.is_none() {
         return Ok(None);
@@ -391,8 +394,7 @@ fn work(value: &Bound<'_, PyAny>) -> PyResult<Option<DynamicWorkEvidence>> {
     Ok(Some(output))
 }
 
-/// Canonical names of the provider sampling terminations, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The sampling termination names of a provider, matched under the rule of `designopt_core::choice_names`.
 const SAMPLING_TERMINATION_NAMES: &[&str] = &[
     "complete",
     "proposal-limit",
@@ -401,7 +403,7 @@ const SAMPLING_TERMINATION_NAMES: &[&str] = &[
     "direction-limit",
 ];
 
-/// Parse a complete native sampler report, preserving real counts, termination, optional history, and copied arrays.
+/// Parse the sampling report of a provider: samples, counts, termination, and optional history.
 fn sampling_result(value: &Bound<'_, PyAny>) -> PyResult<RegionSamplingResult> {
     let dictionary = value.cast::<PyDict>()?;
     fields(
@@ -468,7 +470,7 @@ fn sampling_result(value: &Bound<'_, PyAny>) -> PyResult<RegionSamplingResult> {
     })
 }
 
-/// Parse a complete native measure report without estimating counts or replacing absent exact-hit evidence.
+/// Parse the measure report of a provider; an absent count or exact-hit record stays absent.
 fn measure_result(value: &Bound<'_, PyAny>) -> PyResult<MeasureEstimate> {
     let dictionary = value.cast::<PyDict>()?;
     fields(
@@ -504,23 +506,24 @@ fn measure_result(value: &Bound<'_, PyAny>) -> PyResult<MeasureEstimate> {
     })
 }
 
-/// Detached data-only custom trimming state. Native clones own all metadata and never retain a live Python payload.
+/// The data-only state of a custom cut; it holds JSON-compatible data and no Python object.
 #[derive(Clone)]
 struct DataCut(Value);
 impl DynamicCutPayload for DataCut {
-    /// Copy immutable JSON-compatible cut state into an independently owned native payload.
+    /// Copy the cut state.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicCutPayload>> {
         Ok(Box::new(self.clone()))
     }
-    /// Inspect only the payload type for a checked data-only Python conversion.
+    /// Return the payload for a type check.
     fn as_any(&self) -> &dyn Any {
         self
     }
 }
 
 impl DynamicRegionProvider for PythonRegionProvider {
-    /// Detach every mutable semantic capture through the required explicit Python snapshot operation.
-    /// A provider declared immutable shares its Python object instead, without a Python call.
+    /// Copy the provider through `clone_region_snapshot` or the snapshot callback.
+    ///
+    /// An immutable provider is shared.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
         self.invoke("clone_region_snapshot", |py, provider| {
             if self.immutable {
@@ -532,13 +535,13 @@ impl DynamicRegionProvider for PythonRegionProvider {
             ))
         })
     }
-    /// Copy provider configuration and validate it through native snapshot construction.
+    /// Call `config_snapshot()` and check the returned configuration.
     fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
         self.invoke("config_snapshot", |_, provider| {
             snapshot(&provider.call_method0("config_snapshot")?)
         })
     }
-    /// Copy finite query rows into Python and copy aligned actual Boolean labels and real ranking scores back.
+    /// Call `classify(samples)` and copy the Boolean labels and real ranking scores.
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         self.invoke("classify", |py, provider| {
             let result =
@@ -551,7 +554,7 @@ impl DynamicRegionProvider for PythonRegionProvider {
             })
         })
     }
-    /// Invoke declared direct sampling with a native-derived seed and complete checked native result evidence.
+    /// Call `sample(count, seed, options)` with a seed from the native stream, and parse the report.
     fn sample(
         &mut self,
         count: usize,
@@ -565,13 +568,13 @@ impl DynamicRegionProvider for PythonRegionProvider {
             )
         })
     }
-    /// Query a strict optional real exact measure; native code checks its ambient measure domain.
+    /// Call `exact_measure(policy)`; it returns a real measure or None, and the native code checks the domain.
     fn exact_measure(&mut self, policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         self.invoke("exact_measure", |py, provider| {
             checked_extract(&provider.call_method1("exact_measure", (to_python(py, policy)?,))?)
         })
     }
-    /// Copy explicit measure controls into Python and preserve actual provider counts and optional exact-hit evidence.
+    /// Call `measure(options, policy)` and parse the measure report.
     fn measure(
         &mut self,
         options: &MeasureOptions,
@@ -584,7 +587,7 @@ impl DynamicRegionProvider for PythonRegionProvider {
             )
         })
     }
-    /// Initialize the provider's actual rule from copied immutable box geometry under native validation.
+    /// Call `initialize_from_box(...)` with a copy of the box; the native code checks the new region.
     fn initialize_from_box(
         &mut self,
         initial: &designopt_core::DesignBox,
@@ -605,7 +608,9 @@ impl DynamicRegionProvider for PythonRegionProvider {
             ))
         })
     }
-    /// Grow detached provider state and return its actual new rule for native freezing and containment checks.
+    /// Call `expanded(rate, policy)` on a detached copy.
+    ///
+    /// The native code freezes the result and checks containment.
     fn expanded(
         &mut self,
         rate: f64,
@@ -618,7 +623,7 @@ impl DynamicRegionProvider for PythonRegionProvider {
             ))
         })
     }
-    /// Copy trimming evidence and preserve each exact removal mask with independently owned data-only update state.
+    /// Call `propose_trimming(...)` and copy each proposed cut with its removal mask and data-only state.
     fn propose_trimming(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -650,7 +655,7 @@ impl DynamicRegionProvider for PythonRegionProvider {
             Ok(output)
         })
     }
-    /// Apply detached cut data together to owned evidence rows and preserve actual trial or final provider geometry.
+    /// Call `apply_trimmings(...)` with the selected cuts and return the trial or final region.
     fn apply_trimmings(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -683,7 +688,7 @@ impl DynamicRegionProvider for PythonRegionProvider {
             ))
         })
     }
-    /// Retain provider-defined whole-set change evidence separately from native metrics and native solver counters.
+    /// Call `geometry_change(...)`; the provider defines the change measure, separate from the native metrics.
     fn geometry_change(
         &mut self,
         current: &Region,
@@ -721,7 +726,9 @@ impl DynamicRegionProvider for PythonRegionProvider {
             })
         })
     }
-    /// Copy a provider's explicit containment proof and optional work; sampled agreement is not converted into a proof.
+    /// Call `geometry_subset_evidence(...)` and copy the containment proof and optional work.
+    ///
+    /// Samples are not a proof.
     fn geometry_subset_evidence(
         &mut self,
         container: &Region,
@@ -753,9 +760,10 @@ impl DynamicRegionProvider for PythonRegionProvider {
     }
 }
 
-/// Analytical score callback whose explicit snapshot operation detaches mutable models and closure captures.
-/// A score declared immutable shares its Python object between working copies.
-/// `owner` is the thread that created the score; its Python callbacks run only there.
+/// The Python score callback of an analytical region, with the thread rule of [`PythonRegionProvider`].
+///
+/// The snapshot operation detaches mutable models and closure captures; a score declared immutable shares its
+/// Python object between working copies.
 struct PythonAnalyticalScore {
     callback: Py<PyAny>,
     clone: Option<Py<PyAny>>,
@@ -764,9 +772,7 @@ struct PythonAnalyticalScore {
     owner: ThreadId,
 }
 impl AnalyticalScoreProvider for PythonAnalyticalScore {
-    /// Copy score state through the explicit protocol; immutable code can remain shared by the provider author.
-    /// A declared immutable score skips the snapshot call and shares the same Python object.
-    /// Return a callback failure without a Python call outside the owner thread.
+    /// Copy the score through its snapshot operation, or share it when declared immutable.
     fn clone_box(&self) -> RegionResult<Box<dyn AnalyticalScoreProvider>> {
         check_owner(self.owner, "clone_region_snapshot")?;
         Python::attach(|py| {
@@ -790,12 +796,9 @@ impl AnalyticalScoreProvider for PythonAnalyticalScore {
             )
         })
     }
-    /// Return copied real scores from owned finite rows; native analytical geometry derives authoritative labels.
+    /// Call `score(samples)` and copy the real scores; the native analytical region derives the labels.
     ///
-    /// The callback output must be an integer or real array; Boolean, complex, string, and object
-    /// values are rejected. One `numpy.asarray` call and one kind check serve both the rejection
-    /// and the float64 conversion, because the converted array is already an ndarray.
-    /// Return a callback failure without a Python call outside the owner thread.
+    /// The score must be an integer or real array; Boolean, complex, string, and object values are rejected.
     fn score(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<f64>> {
         check_owner(self.owner, "analytical_score")?;
         Python::attach(|py| {
@@ -823,36 +826,36 @@ impl AnalyticalScoreProvider for PythonAnalyticalScore {
     }
 }
 
-/// Expose an observational error sink around the native analytical implementation without repeating its mathematics.
-/// The retained inner native region is frozen. Its callbacks execute only through its own detached working copies.
+/// A native analytical region with an error slot, so a score exception can be raised after the call.
+///
+/// The inner region is frozen; its callbacks run only on its own detached working copies.
 struct AnalyticalForwarder {
     inner: DynamicRegion,
     errors: ErrorSlot,
 }
 impl DynamicRegionProvider for AnalyticalForwarder {
-    /// Share only immutable retained native geometry; the inner native wrapper detaches callback state before each query.
+    /// Share the frozen inner region; it detaches the callback state before each query.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
         Ok(Box::new(Self {
             inner: self.inner.clone(),
             errors: Arc::clone(&self.errors),
         }))
     }
-    /// Copy native analytical metadata without accessing or changing retained Python score state.
+    /// Return the snapshot of the inner region.
     fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
         Ok(self.inner.snapshot().clone())
     }
-    /// Report the unavailable score of the native analytical region.
+    /// Forward to the inner region.
     fn score_is_unavailable(&self) -> bool {
         self.inner.score_is_unavailable()
     }
-    /// Delegate all analytical membership mathematics and validation to the native analytical region.
+    /// Forward to the inner region.
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         self.inner.classify(samples)
     }
 }
 
-/// Recover only observational Python errors through the approved native provider inspection API.
-/// This never invokes or mutates retained provider geometry.
+/// Return the first kept Python exception of the dynamic regions, without a provider call.
 pub(super) fn take_region_error<'a>(
     regions: impl IntoIterator<Item = &'a Region>,
 ) -> Option<PyErr> {
@@ -875,7 +878,7 @@ pub(super) fn take_region_error<'a>(
     None
 }
 
-/// Map a direct region operation while recovering its original Python callback exception first.
+/// Map a region result: a kept Python callback exception first, else the native error.
 pub(super) fn finish<T>(result: RegionResult<T>, regions: &[&Region]) -> PyResult<T> {
     if let Some(error) = take_region_error(regions.iter().copied()) {
         return Err(error);
@@ -883,7 +886,7 @@ pub(super) fn finish<T>(result: RegionResult<T>, regions: &[&Region]) -> PyResul
     result.map_err(region_error)
 }
 
-/// Recover original dynamic callback errors before mapping a high-level native workflow failure.
+/// Map a workflow result: a kept Python callback exception of the regions first, else the native error.
 pub(super) fn finish_native<T>(
     result: designopt_core::Result<T>,
     regions: &[Region],
@@ -894,7 +897,8 @@ pub(super) fn finish_native<T>(
     result.map_err(native_error)
 }
 
-/// Reject a snapshot callback together with an immutability declaration, because the declaration replaces every snapshot.
+/// Raise `ValueError` for a snapshot callback with `immutable=True`, because the declaration replaces every
+/// snapshot.
 fn immutable_without_snapshot(immutable: bool, snapshot: &Option<Py<PyAny>>) -> PyResult<()> {
     if immutable && snapshot.is_some() {
         return Err(PyValueError::new_err(
@@ -904,15 +908,18 @@ fn immutable_without_snapshot(immutable: bool, snapshot: &Option<Py<PyAny>>) -> 
     Ok(())
 }
 
-/// Freeze a Python provider through an explicit independent snapshot operation and native configuration comparison.
-/// The provider defines actual geometry. Metadata alone does not define unsampled membership.
+/// Create a region whose geometry a Python provider object defines, and freeze it.
 ///
-/// `immutable=True` declares that the provider and every provider it returns never change their own state.
-/// Each native query then uses the same Python object, without a `clone_region_snapshot` call.
-/// The default False keeps one detached working copy per query. A provider that declares itself
-/// immutable but changes its state can change frozen geometry, so the declaration is the caller's contract.
-/// Otherwise the provider needs `clone_region_snapshot()` or a `snapshot(provider)` callback; `immutable=True`
-/// together with `snapshot` raises ValueError.
+/// The provider implements `config_snapshot()` and `classify(samples)`, and optionally `sample`,
+/// `exact_measure`, `measure`, `initialize_from_box`, `expanded`, `propose_trimming`, `apply_trimmings`,
+/// `geometry_change`, and `geometry_subset_evidence`. The metadata alone does not define the membership of
+/// unsampled designs. Each query works on a detached copy of the provider, made by
+/// `provider.clone_region_snapshot()` or by `snapshot(provider)`. The provider callbacks run only on the
+/// creating thread; a query from another thread fails without a Python call.
+///
+/// `immutable=True` declares that the provider, and every provider it returns, never changes its state; each
+/// query then uses the same object without a snapshot call. A provider that breaks this declaration can
+/// change the frozen geometry. `immutable=True` with `snapshot` raises `ValueError`.
 #[pyfunction(name = "dynamic_region", signature = (provider, *, snapshot=None, immutable=false))]
 fn py_dynamic_region(
     provider: Py<PyAny>,
@@ -936,9 +943,15 @@ fn py_dynamic_region(
     })
 }
 
-/// Freeze native analytical score membership with optional proposal-box intersection and explicit score-state detachment.
-/// Nonpositive scores define membership. Without box intersection, accepted rows can lie outside the declared domain.
-/// `immutable=True` declares that the score callback never changes its state; queries then share it without a snapshot call.
+/// Create a frozen region of the designs in `domain` whose score is nonpositive.
+///
+/// `score(samples)` returns one real score per row; None accepts every point before the box intersection.
+/// `sampling_bounds` is the proposal box, clipped to `domain`; None uses `domain`. With
+/// `consider_sampling_box=True` (default) the region is intersected with the proposal box; without the
+/// intersection, accepted rows can lie outside `domain`. The region supports classification and proposal-box
+/// rejection sampling only. `descriptor` names the implementation for the metadata. `snapshot` and
+/// `immutable` act on the score callback as in `dynamic_region`; a `snapshot` without `score` raises
+/// `ValueError`.
 #[pyfunction(name = "analytical_region", signature = (domain, *, score=None, sampling_bounds=None, consider_sampling_box=true, descriptor=None, snapshot=None, immutable=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -997,30 +1010,32 @@ fn py_analytical_region(
     })
 }
 
-/// Checked immutable metadata that contains no executable provider and makes no portable restoration claim.
+/// Data-only metadata of a dynamic region; it holds no provider code and does not promise portable restoration.
 #[pyclass(name = "RegionMetadata", frozen, module = "designoptrs")]
 struct PyRegionMetadata {
     inner: DynamicRegionExport,
 }
 #[pymethods]
 impl PyRegionMetadata {
-    /// Parse and validate data-only JSON metadata without importing modules or running callback restoration.
+    /// Parse JSON metadata.
+    ///
+    /// This imports no module and runs no restore callback. Invalid data raises `ValueError`.
     #[staticmethod]
     fn from_json(metadata: &str) -> PyResult<Self> {
         Ok(Self {
             inner: DynamicRegionExport::from_json(metadata).map_err(region_error)?,
         })
     }
-    /// Encode finite data-only metadata; callback code and captured state are absent from this export.
+    /// Encode the metadata as JSON; provider code and captured state are not part of it.
     fn to_json(&self) -> PyResult<String> {
         serde_json::to_string(&self.inner).map_err(|error| PyValueError::new_err(error.to_string()))
     }
-    /// Return copied snapshot fields with immutable checked boxes and owned finite evidence arrays.
+    /// Return a copy of the configuration snapshot, with `DesignBox` objects and copied evidence arrays.
     #[getter]
     fn snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         snapshot_to_python(py, self.inner.snapshot())
     }
-    /// Return complete copied export provenance, including false executable and portable-restoration flags.
+    /// Return a copy of all metadata fields, with the executable and portable-restoration flags (both False).
     #[getter]
     fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let output = to_python(py, &self.inner)?
@@ -1031,7 +1046,7 @@ impl PyRegionMetadata {
     }
 }
 
-/// Explicit mutable restore registry. Metadata names never trigger automatic imports or arbitrary execution.
+/// A registry of restore callbacks for `RegionMetadata`; a metadata name never imports or runs code by itself.
 #[pyclass(name = "RegionRegistry", unsendable, module = "designoptrs")]
 struct PyRegionRegistry {
     inner: RegionRegistry,
@@ -1039,7 +1054,7 @@ struct PyRegionRegistry {
 }
 #[pymethods]
 impl PyRegionRegistry {
-    /// Construct an empty native registry; restoration remains unavailable until an explicit matching entry exists.
+    /// Create an empty registry; a restore succeeds only after a matching entry is registered.
     #[new]
     fn new() -> Self {
         Self {
@@ -1047,9 +1062,11 @@ impl PyRegionRegistry {
             errors: ErrorSlot::default(),
         }
     }
-    /// Register a restore callback receiving copied snapshot data and returning an actual independently snapshot-capable provider.
-    /// A supplied snapshot callback detaches returned provider state. Otherwise clone_region_snapshot is required.
-    /// `immutable=True` declares restored providers immutable, as in `dynamic_region`.
+    /// Register `restore(snapshot)` for a descriptor `key` and `version`.
+    ///
+    /// It returns a provider for `dynamic_region`.
+    ///
+    /// `snapshot` and `immutable` apply to the restored providers as in `dynamic_region`.
     #[pyo3(signature = (key, version, restore, *, snapshot=None, immutable=false))]
     fn register(
         &mut self,
@@ -1085,7 +1102,9 @@ impl PyRegionRegistry {
             })
             .map_err(region_error)
     }
-    /// Restore through an explicitly registered matching key/version; native code requires exact declared snapshot agreement.
+    /// Restore a region through the entry of the matching key and version.
+    ///
+    /// The configuration snapshot of the restored provider must equal the snapshot of `metadata`.
     fn restore(&mut self, metadata: &PyRegionMetadata) -> PyResult<PyCandidateRegion> {
         let result = self.inner.restore(&metadata.inner);
         if let Some(error) = take_error(&self.errors) {
@@ -1097,7 +1116,7 @@ impl PyRegionRegistry {
     }
 }
 
-/// Return checked frozen dynamic metadata without exporting provider code or captured Python state.
+/// Return the `RegionMetadata` of a dynamic region; provider code and captured state are not exported.
 #[pyfunction(name = "region_metadata")]
 fn py_region_metadata(region: &PyCandidateRegion) -> PyResult<PyRegionMetadata> {
     Ok(PyRegionMetadata {
@@ -1105,38 +1124,38 @@ fn py_region_metadata(region: &PyCandidateRegion) -> PyResult<PyRegionMetadata> 
     })
 }
 
-/// Require frozen native dynamic geometry for provider-specific operations.
+/// Return the dynamic region of `region`, or raise an error for another region kind.
 fn dynamic(region: &PyCandidateRegion) -> PyResult<&DynamicRegion> {
     region.inner.as_dynamic().ok_or_else(|| {
         PyTypeError::new_err("this operation requires a dynamic or analytical region")
     })
 }
 
-/// Immutable detached native cut tied to its exact frozen provider origin.
+/// A custom cut that a dynamic region proposed; it applies only to the region that proposed it.
 #[pyclass(name = "DynamicRegionCut", frozen, unsendable, module = "designoptrs")]
 struct PyDynamicRegionCut {
     inner: DynamicRegionCut,
 }
 #[pymethods]
 impl PyDynamicRegionCut {
-    /// Return copied data-only proposal metadata. Executable or opaque Python cut handles are never retained.
+    /// Return a copy of the data-only cut metadata.
     #[getter]
     fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         to_python(py, self.inner.metadata())
     }
-    /// Return the process-local source identity; it is not a portable geometry equality proof.
+    /// Return the identity of the source region in this process; it does not prove equal geometry elsewhere.
     #[getter]
     fn source_snapshot(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         to_python(py, &self.inner.source_snapshot())
     }
-    /// Return copied provider descriptor data, retaining arbitrary implementation and configuration strings exactly.
+    /// Return a copy of the provider descriptor.
     #[getter]
     fn descriptor(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         to_python(py, self.inner.descriptor())
     }
 }
 
-/// Generate detached native custom cuts and actual sample removal masks using the declared provider.
+/// Return the custom cuts that the provider proposes, each with its sample removal mask.
 #[pyfunction(signature = (region, samples, target, keep, *, geometry_work=None))]
 fn dynamic_trimming_candidates<'py>(
     py: Python<'py>,
@@ -1170,7 +1189,7 @@ fn dynamic_trimming_candidates<'py>(
     Ok(output)
 }
 
-/// Apply selected native custom cuts together on detached state, retaining authoritative rule-based geometry.
+/// Apply selected custom cuts together and return the new region; `trial=True` returns a trial region.
 #[pyfunction(signature = (region, samples, retained, cuts, *, trial=false, geometry_work=None))]
 fn apply_dynamic_trimmings(
     region: &PyCandidateRegion,
@@ -1204,7 +1223,7 @@ fn apply_dynamic_trimmings(
     })
 }
 
-/// Return the declared provider's explicit whole-set containment proof and optional actual work evidence.
+/// Return the provider's proof that `region` lies inside `container`, with optional work counts.
 #[pyfunction(signature = (region, container, *, geometry_work=None))]
 fn dynamic_subset_evidence(
     py: Python<'_>,
@@ -1220,7 +1239,7 @@ fn dynamic_subset_evidence(
     to_python(py, &result)
 }
 
-/// Initialize a separate frozen custom region from a contained local box under the provider's actual mathematical rule.
+/// Return a new frozen region that the provider initializes from the box `initial`.
 #[pyfunction(signature = (region, initial, *, geometry_work=None))]
 fn initialize_dynamic_region(
     region: &PyCandidateRegion,
@@ -1236,7 +1255,9 @@ fn initialize_dynamic_region(
     })
 }
 
-/// Attach freshly classified copied evidence without changing native frozen custom geometry.
+/// Return a copy of the region with `samples` classified and attached as evidence.
+///
+/// The geometry does not change.
 #[pyfunction(signature = (region, samples))]
 fn dynamic_region_with_evidence(
     region: &PyCandidateRegion,
@@ -1251,7 +1272,7 @@ fn dynamic_region_with_evidence(
     })
 }
 
-/// Register complete frozen provider, analytical, metadata, explicit restoration, and detached-cut workflows.
+/// Register the dynamic region bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyRegionMetadata>()?;
     module.add_class::<PyRegionRegistry>()?;

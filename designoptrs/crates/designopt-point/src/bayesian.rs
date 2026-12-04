@@ -1,20 +1,52 @@
-//! Gaussian-process Bayesian optimization of expensive bounded objectives with actual constraint
-//! evidence.
+//! Gaussian-process Bayesian optimization of expensive bounded objectives.
 //!
-//! Behavior: the solver evaluates initial designs, fits a Gaussian process (GP) to the
-//! observations, and then repeats: optimize an acquisition from several starts, evaluate the best
-//! new candidates, and refit. [`bayesian_optimization_with_callbacks`] lists the exact steps, the
-//! stop rules, and the budget signals.
+//! Bayesian optimization fits a surrogate model to the observations and lets the model choose
+//! where to evaluate next. It suits objectives with few variables whose evaluations cost much more
+//! than the model work. The solver evaluates initial designs, fits a Gaussian process (GP,
+//! [`GaussianProcess`]) to the observations, and then repeats: optimize an acquisition from
+//! several starts, evaluate the best new candidates, and refit.
+//! [`bayesian_optimization_with_callbacks`] lists the exact steps, the stop rules, and the budget
+//! signals.
 //!
-//! Theory: the GP gives a predicted mean and a latent standard deviation at every design. The
-//! acquisition (expected improvement by default) trades a low predicted mean against high
-//! uncertainty, so each expensive evaluation goes where improvement is likely or the model knows
-//! little. Constraints enter the search in one of three ways: direct queries (one budget row
-//! each), surrogate means (`use_surrogate_constraints`), or the probability of feasibility of
-//! `FeasibilityModel` (`modeled_feasibility`). In every mode the actual residuals of each evaluated
-//! design decide feasibility; a model never does. Limits: the GP assumes a smooth objective and
-//! costs cubic work in the training rows. A threshold stop is the only success, and no result
-//! certifies a global optimum. Native seeds do not reproduce NumPy samples.
+//! # Acquisition
+//!
+//! The GP predicts a mean and a standard deviation at every design. An acquisition is a score
+//! that trades a low predicted mean against high uncertainty, so each expensive evaluation goes
+//! where improvement is likely or where the model knows little. Expected improvement (EI,
+//! [`expected_improvement`]) averages the positive improvement over the Gaussian distribution of
+//! the predicted value. Probability of improvement (PI, [`probability_of_improvement`]) is the
+//! probability of beating the improvement target. The exploration offset lowers that target, so
+//! uncertain designs score higher. Both use the latent uncertainty ([`UncertaintyKind::Latent`]),
+//! which excludes the observation noise, because a new evaluation can improve only the underlying
+//! function. One acquisition search per trial start minimizes the negative acquisition.
+//!
+//! # Constraints
+//!
+//! Constraints enter the acquisition search in one of three ways: direct queries of the
+//! constraint callback (one budget row each), the predicted means of one model per residual
+//! column ([`BayesianOptions::use_surrogate_constraints`]), or modeled feasibility
+//! ([`BayesianOptions::modeled_feasibility`]). In every mode the actual residuals of each
+//! evaluated design decide feasibility; a model never does.
+//!
+//! Modeled feasibility multiplies the acquisition by the probability of feasibility (PF,
+//! [`FeasibilityModel`]). The product of EI and PF is the expected feasible improvement
+//! (Schonlau, Welch, and Jones 1998; Gardner et al. 2014 call it constrained expected
+//! improvement). It rewards designs that are likely feasible and likely better. It needs no
+//! feasible region in the search and no constraint query. It assumes conditionally independent
+//! constraint columns.
+//!
+//! # Warm starts
+//!
+//! A warm start begins the likelihood search of a refit at the fitted values of the previous fit
+//! of the same response. Those values belong to the standardized coordinates of the previous
+//! data, and the refit standardizes with the current rows, so the start is near, not at, the
+//! previous optimum. The search usually needs fewer evaluations, but it can stay in the basin of
+//! the previous optimum.
+//!
+//! # Limits
+//!
+//! The GP assumes a smooth objective, and a fit costs cubic work in the training rows. No result
+//! certifies a global optimum.
 //!
 //! ```rust
 //! use designopt_core::{DesignBox, Result};
@@ -73,7 +105,7 @@ use crate::evaluation::objective_channel;
 use crate::population::PopulationProblem;
 use crate::{EvaluationCounts, OptimizationStatus};
 
-/// Name the purpose of a sampler call.
+/// Purpose of a sampler call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SamplingPhase {
     /// The rows that fill the initial design up to `initial_evaluations`.
@@ -94,7 +126,8 @@ impl SamplingPhase {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 2] = [Self::Initial, Self::Trial];
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name.
+    /// Parse a name under the rule of [`designopt_core::choice_names`]; return `None` for an
+    /// unknown name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -103,10 +136,9 @@ impl SamplingPhase {
 }
 designopt_core::assert_choice_names!(SamplingPhase);
 
-/// Name the score that the acquisition search of one iteration optimized.
+/// Score that the acquisition search of one iteration optimized.
 ///
-/// The values are the DesignOptPy values of `BayesianIteration.acquisition_kind`. A run without
-/// modeled feasibility records `Acquisition` in every iteration.
+/// A run without modeled feasibility records `Acquisition` in every iteration.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum BayesianAcquisitionKind {
     /// The plain acquisition of the objective model (`"acquisition"`). This is the default.
@@ -136,7 +168,8 @@ impl BayesianAcquisitionKind {
         Self::Feasibility,
     ];
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name.
+    /// Parse a name under the rule of [`designopt_core::choice_names`]; return `None` for an
+    /// unknown name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -145,45 +178,44 @@ impl BayesianAcquisitionKind {
 }
 designopt_core::assert_choice_names!(BayesianAcquisitionKind);
 
-/// Return `count` finite design rows inside the box for the given phase.
+/// Sampler that returns `count` finite design rows inside the box for the given phase.
 ///
 /// The sampler receives the box, the row count (never zero), the caller's generator, and the
 /// phase. The solver checks the shape, the finiteness, and the box membership of the rows.
 pub type BayesianSampler<'a> =
     dyn FnMut(&DesignBox, usize, &mut dyn RngCore, SamplingPhase) -> Result<Array2<f64>> + 'a;
 
-/// Return one finite nonnegative acquisition score per design row; larger scores are preferred.
+/// Custom acquisition: one finite nonnegative score per design row; larger scores are preferred.
 ///
 /// The inputs are the design rows, a shared handle to the model fitted before this acquisition,
 /// the incumbent objective (`current_best`), and the exploration offset. The handle is the model
-/// that the solver holds and records (`BayesianIteration::previous_surrogate`). A callback that
-/// only scores calls `model.predict` or passes `model.as_ref()` to a function that takes
-/// `&dyn SurrogateModel`. A callback that must keep the model after the call clones the handle
-/// (`Rc::clone(model)`), which shares the model without a copy; an interface binding uses this to
-/// give the model to a host language. Rust names this type `AcquisitionCallback` because
-/// `AcquisitionFunction` is the choice of built-in or custom.
+/// that the solver records in [`BayesianIteration::previous_surrogate`]. A callback that only
+/// scores calls `model.predict` or passes `model.as_ref()` to a function that takes
+/// `&dyn SurrogateModel`. To keep the model after the call, clone the handle
+/// (`Rc::clone(model)`); this shares the model without a copy.
 pub type AcquisitionCallback<'a> =
     dyn FnMut(ArrayView2<'_, f64>, &Rc<dyn SurrogateModel>, f64, f64) -> Result<Array1<f64>> + 'a;
 
-/// Minimize the negative acquisition of one `AcquisitionProblem` and return its output record.
+/// Custom acquisition search: minimize the negative acquisition of one [`AcquisitionProblem`].
 pub type AcquisitionOptimizer<'a> =
     dyn FnMut(&mut AcquisitionProblem<'_>) -> Result<AcquisitionOptimizerOutput> + 'a;
 
-/// Return the next finite nonnegative exploration offset from the initial offset, the current
-/// offset, and the one-based iteration. The solver calls it from iteration 2. Return `current`
-/// for a constant schedule.
+/// Exploration schedule: the next finite nonnegative offset from the initial offset, the current
+/// offset, and the one-based iteration.
+///
+/// The solver calls it from iteration 2. Return `current` for a constant schedule.
 pub type ExplorationUpdate<'a> = dyn FnMut(f64, f64, usize) -> Result<f64> + 'a;
 
-/// Fit a model to the training window of one response and return a shared handle to it.
+/// Custom model fit: fit a model to the training window of one response and return a shared
+/// handle to it.
 ///
-/// Inputs: the design rows of the window `(n_samples, n_variables)`, one response value per row,
-/// the run options, and the fit context (`BayesianFitContext`: the response of the fit and, with
-/// `warm_start_hyperparameters`, the model that the trainer returned at the previous fit of that
-/// response). The window holds the newest `max_training_samples` observations (all by default).
-/// The solver calls the trainer for the objective and, in surrogate mode and with modeled
-/// feasibility, for each fitted constraint column. Each call is one model fit of `max_model_fits`.
-/// A trainer that returns `fit_bayesian_model(points, values, options, context.previous.map(|model|
-/// model.as_ref()))` reproduces the built-in fit exactly, with and without warm starts.
+/// The inputs are the design rows of the window `(n_samples, n_variables)`, one response value
+/// per row, the run options, and the [`BayesianFitContext`]. The window holds the newest
+/// [`BayesianOptions::max_training_samples`] observations. The solver calls the trainer for the
+/// objective and for each modeled constraint column. Each call is one model fit of
+/// [`BayesianOptions::max_model_fits`]. A trainer that returns
+/// `fit_bayesian_model(points, values, options, context.previous.map(|model| model.as_ref()))`
+/// reproduces the built-in fit exactly, with and without warm starts.
 pub type ModelTrainer<'a> = dyn FnMut(
         ArrayView2<'_, f64>,
         ArrayView1<'_, f64>,
@@ -192,16 +224,13 @@ pub type ModelTrainer<'a> = dyn FnMut(
     ) -> Result<Rc<dyn SurrogateModel>>
     + 'a;
 
-/// Name the response of one model fit: the objective, or one constraint column.
+/// Response of one model fit: the objective, or one constraint column.
 ///
 /// The solver fits one model per response. The objective is one response. With
-/// `use_surrogate_constraints`, each inequality and each equality column of the constraint
-/// residuals is one response too; with `modeled_feasibility`, each inequality column is one. A
-/// `ModelTrainer` receives the response in its `BayesianFitContext`, so it can tell the objective
-/// from a constraint column. The value is `Copy`, `Eq`, and `Hash`, so it can be a map key: a
-/// trainer can keep its own state per response, or choose another model family for one response.
-/// DesignOptPy has the same record name, kind names, and zero-based column
-/// (`BayesianResponse(kind, column)`).
+/// [`BayesianOptions::use_surrogate_constraints`], each inequality and each equality column of
+/// the constraint residuals is one response too; with [`BayesianOptions::modeled_feasibility`],
+/// each inequality column is one. The value can be a map key, so a [`ModelTrainer`] can keep its
+/// own state per response, or choose another model family for one response.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum BayesianResponse {
     /// The objective (kind `objective`, no column).
@@ -231,139 +260,147 @@ impl BayesianResponse {
     }
 }
 
-/// State of one model fit that the solver passes to a `ModelTrainer`.
+/// State of one model fit that the solver passes to a [`ModelTrainer`].
 ///
-/// The solver builds one context per trainer call. `response` names what the call fits.
-/// `previous` is the model that the trainer returned at the previous fit of the same response in
-/// the same run, when `BayesianOptions::warm_start_hyperparameters` is true. It is `None` at the
-/// first fit of each response, and always `None` when the option is false. The trainer decides
-/// what to do with it; `fit_bayesian_model` uses it as the start of the likelihood search, as the
-/// built-in fit does. The handle is the one that the solver keeps, so it points to the model that
-/// the trainer returned (`Rc::ptr_eq` holds); `Rc::clone` keeps the model after the call.
-/// DesignOptPy has the same record name and fields (`BayesianFitContext(response, previous)`).
+/// The trainer decides what to do with `previous`; [`fit_bayesian_model`] uses it as the start of
+/// the likelihood search, as the built-in fit does.
 #[derive(Clone, Copy)]
 pub struct BayesianFitContext<'m> {
     /// Response of this fit.
     pub response: BayesianResponse,
-    /// Model of the previous fit of `response`, or `None`.
+    /// Model that the trainer returned at the previous fit of `response` in this run (the same
+    /// `Rc`, so `Rc::ptr_eq` holds). `None` at the first fit of each response, and always `None`
+    /// when [`BayesianOptions::warm_start_hyperparameters`] is false.
     pub previous: Option<&'m Rc<dyn SurrogateModel>>,
 }
 
-/// Observe each completed iteration record and return true to stop the run with `Stopped`.
+/// Stop callback: observe each completed iteration record and return true to stop the run with
+/// `Stopped`.
 pub type BayesianStopCallback<'a> = dyn FnMut(&BayesianIteration) -> bool + 'a;
 
 /// Return the residuals of one design for an acquisition search (the type of
 /// `AcquisitionProblem::constraints`).
 type ResidualQuery<'a> = dyn FnMut(ArrayView1<'_, f64>) -> Result<ConstraintResiduals> + 'a;
 
-/// Choose the acquisition that scores candidate designs.
+/// Acquisition that scores candidate designs.
 #[derive(Default)]
 pub enum AcquisitionFunction<'a> {
-    /// `expected_improvement`, with latent uncertainty. This is the default.
+    /// [`expected_improvement`], with latent uncertainty. This is the default.
     #[default]
     ExpectedImprovement,
-    /// `probability_of_improvement`, with latent uncertainty.
+    /// [`probability_of_improvement`], with latent uncertainty.
     ProbabilityOfImprovement,
     /// A caller-supplied acquisition. Its uncertainty kind is not declared, so the records report
     /// `acquisition_uncertainty_kind: None`.
     Custom(&'a mut AcquisitionCallback<'a>),
 }
 
-/// Bundle the optional collaborators of `bayesian_optimization_with_callbacks`.
+/// Optional collaborators of [`bayesian_optimization_with_callbacks`].
 ///
-/// A missing collaborator uses the native default: uniform box sampling (`sample_box`),
-/// expected improvement, the native SQP acquisition search, halving of the exploration offset,
-/// `fit_bayesian_model`, and no stop request.
+/// `BayesianCallbacks::default()` selects the built-in collaborator for each field.
 #[derive(Default)]
 pub struct BayesianCallbacks<'a> {
-    /// Generates the missing initial rows and the trial starts of each iteration.
+    /// Generates the missing initial rows and the trial starts of each iteration. `None`
+    /// samples independent uniform coordinates in the box ([`sample_box`]).
     pub sampling_function: Option<&'a mut BayesianSampler<'a>>,
-    /// Scores candidate designs.
+    /// Scores candidate designs. Default: [`AcquisitionFunction::ExpectedImprovement`].
     pub acquisition_function: AcquisitionFunction<'a>,
-    /// Minimizes the negative acquisition from one trial start.
+    /// Minimizes the negative acquisition from one trial start. `None` runs the sequential
+    /// quadratic programming (SQP) search of this crate.
     pub acquisition_optimizer: Option<&'a mut AcquisitionOptimizer<'a>>,
-    /// Updates the exploration offset from iteration 2.
+    /// Updates the exploration offset from iteration 2. `None` halves the offset each iteration.
     pub exploration_update: Option<&'a mut ExplorationUpdate<'a>>,
-    /// Fits the objective model and the constraint models, one call per response fit.
+    /// Fits the objective model and the constraint models, one call per response fit. `None`
+    /// uses [`fit_bayesian_model`].
     pub model_trainer: Option<&'a mut ModelTrainer<'a>>,
-    /// Observes each completed iteration and can request a stop.
+    /// Observes each completed iteration and can request a stop. `None` never stops.
     pub stop_callback: Option<&'a mut BayesianStopCallback<'a>>,
 }
 
-/// Configure Bayesian sampling, acquisition, the Gaussian-process fit, budgets, and retention.
+/// Options of the Bayesian solver: sampling, acquisition, the Gaussian-process fit, budgets, and
+/// retention.
 ///
-/// The defaults equal those of DesignOptPy `BayesianOptions`: ten initial rows, 30 acquisition
-/// iterations, 100 trial starts, one newly evaluated candidate per iteration, and the initial
-/// exploration offset 0.2. The Gaussian process works on standardized data, so
-/// `kernel_length_scale`, `signal_variance`, and `noise` are in standardized units.
+/// The Gaussian process works on standardized data, so `kernel_length_scale`, `signal_variance`,
+/// and `noise` are in standardized units.
 #[derive(Clone, Debug)]
 pub struct BayesianOptions {
     /// Maximum acquisition iterations. Zero evaluates only the initial observations.
+    /// Default: `30`.
     pub max_iterations: usize,
     /// Positive target initial observation count, including supplied designs. Exact
-    /// deduplication can reduce the evaluated count.
+    /// deduplication can reduce the evaluated count. Default: `10`.
     pub initial_evaluations: usize,
     /// Positive number of trial starts (one acquisition search each) per iteration.
+    /// Default: `100`.
     pub trial_batch_size: usize,
     /// Positive number of top-ranked new candidates evaluated per iteration, at most
-    /// `trial_batch_size`.
+    /// `trial_batch_size`. Default: `1`.
     pub evaluate_from_batch: usize,
     /// Finite nonnegative offset subtracted from the built-in improvement target in iteration 1.
-    /// A custom acquisition can interpret it differently.
+    /// A custom acquisition can interpret it differently. Default: `0.2`.
     pub initial_exploration: f64,
     /// Objective value at or below which a feasible incumbent stops the run. Any value except
     /// NaN; negative infinity (the default) disables the early stop.
     pub objective_threshold: f64,
     /// Finite nonnegative feasibility tolerance for every residual column, or `None` (default)
-    /// for the tolerances of the problem's constraints (`DEFAULT_CONSTRAINT_TOLERANCE` when they
-    /// were omitted).
+    /// for the tolerances of the problem's constraints
+    /// ([`DEFAULT_CONSTRAINT_TOLERANCE`](crate::constrained::DEFAULT_CONSTRAINT_TOLERANCE) when
+    /// they were omitted).
     pub constraint_tolerance: Option<f64>,
     /// False (default) removes exact duplicate initial rows and excludes known candidates. True
     /// allows repeated evaluations, for example of a noisy objective.
     pub allow_repeated_evaluations: bool,
     /// False (default): the acquisition search evaluates the actual constraints, one budget row
     /// per query. True: one model per residual column; the search uses the predicted means and no
-    /// budget row. Actual residuals decide feasibility in both modes.
+    /// budget row.
     pub use_surrogate_constraints: bool,
-    /// Kernel family of every built-in model (objective and surrogate constraints).
+    /// Kernel family of every built-in model (objective and constraints).
+    /// Default: [`GaussianKernel::SquaredExponential`].
     pub kernel: GaussianKernel,
-    /// Mean basis of every built-in model.
+    /// Mean basis of every built-in model. Default: [`GaussianBasis::Constant`].
     pub basis: GaussianBasis,
     /// Finite positive starting (or fixed) rational-quadratic shape, or `None` to start at 1.
-    /// Only valid with `GaussianKernel::RationalQuadratic`; the fit then also chooses the shape.
+    /// Only valid with [`GaussianKernel::RationalQuadratic`]; the fit then also chooses the
+    /// shape. Default: `None`.
     pub rational_quadratic_alpha: Option<f64>,
-    /// Finite positive starting (or fixed) length scale, or `None` for the data-based start.
+    /// Finite positive starting (or fixed) length scale, or `None` for the data-based start
+    /// ([`GaussianProcessFitOptions::length_scale`]). Default: `None`.
     pub kernel_length_scale: Option<f64>,
     /// Finite positive starting (or fixed) signal variance, or `None` for the data-based start.
+    /// Default: `None`.
     pub signal_variance: Option<f64>,
     /// Finite nonnegative starting (or fixed) noise variance, or `None` for the data-based start.
+    /// Default: `None`.
     pub noise: Option<f64>,
-    /// Fit the covariance settings by maximum marginal likelihood after each batch (default true).
+    /// Fit the covariance settings by maximum marginal likelihood after each batch. False keeps
+    /// the start values fixed. Default: `true`.
     pub fit_hyperparameters: bool,
     /// Finite nonnegative lower bound of the fitted noise standard deviation in response units,
-    /// or `None` for `max(1e-3, 0.01 * std(y))`.
+    /// or `None` for `max(1e-3, 0.01 * std(y))`. Default: `None`.
     pub noise_standard_deviation_lower_bound: Option<f64>,
-    /// Positive iteration limit of each likelihood search.
+    /// Positive iteration limit of each likelihood search. Default: `100`.
     pub hyperparameter_max_iterations: usize,
-    /// Positive iteration limit of each default acquisition search.
+    /// Positive iteration limit of each default acquisition search. Default: `100`.
     pub acquisition_max_iterations: usize,
-    /// Positive number of newest observations used by each model fit, or `None` for all.
-    /// Incumbent selection and repeat exclusion always use all observations. A finite window
-    /// lowers the cubic fitting cost but can change acquisition choices and solution quality.
+    /// Positive number of newest observations used by each model fit, or `None` (default) for
+    /// all. Incumbent selection and repeat exclusion always use all observations. Tradeoff: a
+    /// finite window lowers the cubic fitting cost but can change acquisition choices and
+    /// solution quality.
     pub max_training_samples: Option<usize>,
     /// True evaluates the selected design once more after the loop and returns that fresh
-    /// observation. Default false reuses the selected observation.
+    /// observation. False (default) reuses the selected observation.
     pub reevaluate_final_candidate: bool,
-    /// Keep the fitted models in the records and the result (default true). False keeps none and
-    /// skips every fit that no later acquisition needs.
+    /// Keep the fitted models in the records and the result. False keeps none and skips every fit
+    /// that no later acquisition needs. Default: `true`.
     pub retain_surrogates: bool,
-    /// Keep the trial starts, the candidates, and the optimizer outputs of each record (default
-    /// true). The acquisition scores stay in both cases.
+    /// Keep the trial starts, the candidates, and the optimizer outputs of each record. The
+    /// acquisition scores stay in both cases. Default: `true`.
     pub retain_trial_points: bool,
     /// Positive record spacing: keep the first, every `history_stride`-th, and the latest record.
+    /// Default: `1`.
     pub history_stride: usize,
     /// Optional cap on the newest retained records; `Some(0)` keeps no record. Counts and stop
-    /// callbacks stay complete.
+    /// callbacks stay complete. Default: `None` (no cap).
     pub history_limit: Option<usize>,
     /// Maximum total objective and constraint callback rows recorded in the run ledger, including
     /// the initial batch, direct acquisition queries, and the fresh final observation. `None`
@@ -373,61 +410,53 @@ pub struct BayesianOptions {
     /// ledger for this run. With a shared ledger, `max_evaluations` and the result `counts` refer
     /// to the total rows of that ledger.
     pub evaluation_ledger: Option<EvaluationLedger>,
-    /// Default false. True fits one model per inequality column at the start of each iteration,
-    /// with the objective-model policy (window, family, warm start), and searches the acquisition
-    /// without constraints and without constraint queries. The search score is
-    /// `acquisition * PF` with a feasible observation and `PF` alone without one, where `PF` is the
-    /// probability of feasibility of `FeasibilityModel`. The column tolerances are the run
-    /// tolerances: `constraint_tolerance` when set, else those of the problem's constraints. It
-    /// needs a problem with inequality constraints only and excludes `use_surrogate_constraints`.
-    /// The probability guides the search; actual residuals still decide the incumbent.
-    ///
-    /// Theory: the product of the expected improvement and the probability is the expected
-    /// feasible improvement (Schonlau, Welch, and Jones 1998; Gardner et al. 2014 call it
-    /// constrained expected improvement). It rewards designs that are likely feasible and likely
-    /// better, and it needs no feasible region in the search and no constraint query. Limit: the
-    /// columns are assumed conditionally independent.
+    /// True fits one model per inequality column at the start of each iteration, with the
+    /// objective-model policy (window, family, warm start), and searches the acquisition without
+    /// constraints and without constraint queries (see the [module docs](self#constraints)). The
+    /// search score is `acquisition * PF` with a feasible observation and `PF` alone without one.
+    /// The column tolerances are the run tolerances: `constraint_tolerance` when set, else those
+    /// of the problem's constraints. It needs a problem with inequality constraints only and
+    /// excludes `use_surrogate_constraints`. Default: `false`.
     pub modeled_feasibility: bool,
-    /// Positive maximum number of model fits of the run, or `None` (default) for no limit. One fit
-    /// is one call of the built-in fit or of `model_trainer` for one response column (the objective
-    /// or one constraint column). The initial fit is always allowed. An iteration starts only when
-    /// its fits fit the budget: one objective fit when the model is stale and one fit per
-    /// constraint model; otherwise the run stops before it with `MaxModelFits`. A denied refit is
-    /// the condition that the budget has no fit left for the refit after the last batch. The record
-    /// of that iteration then keeps `surrogate: None` and `training_sample_count: None`, the result
-    /// keeps `surrogate: None` (no model describes all observations), and the earlier records keep
-    /// their models. The loop stops after that record with `MaxModelFits`, or with `Stopped` when
-    /// the stop callback requests a stop at that record (the stop check runs first). A fresh final
-    /// observation can still change the status, so the status does not identify a denied refit.
+    /// Positive maximum number of model fits of the run, or `None` (default) for no limit.
+    ///
+    /// One fit is one call of the built-in fit or of the model trainer for one response (the
+    /// objective or one constraint column). The initial fit is always allowed. An iteration
+    /// starts only when its fits fit the budget: one objective fit when the model is stale and
+    /// one fit per constraint model; otherwise the run stops before it with `MaxModelFits`.
+    ///
+    /// A denied refit occurs when the budget has no fit left for the refit after the last batch.
+    /// The record of that iteration then keeps `surrogate: None` and `training_sample_count:
+    /// None`, the result keeps `surrogate: None` (no model describes all observations), and the
+    /// earlier records keep their models. The loop stops after that record with `MaxModelFits`,
+    /// or with `Stopped` when the stop callback requests a stop at that record (the stop check
+    /// runs first). A fresh final observation can still change the status, so the status does
+    /// not identify a denied refit.
     pub max_model_fits: Option<usize>,
-    /// Positive maximum number of acquisition rows of the run, or `None` (default) for no limit. One
-    /// row is one design at which the solver evaluates its search score: a call of the negative
-    /// acquisition given to the acquisition optimizer, or the scoring of one candidate; with modeled
-    /// feasibility the probability at the same design belongs to the same row. An iteration does not
-    /// start without a remaining row. A request beyond the remaining rows is denied before
-    /// evaluation: the iteration keeps no record, does not count, and the run stops with
-    /// `MaxAcquisitionRows`; its fits stay counted. Tradeoff: the default search does not know its
-    /// request count in advance, so the budget stops a search instead of shortening it, and the
-    /// work of the last iteration is lost.
+    /// Positive maximum number of acquisition rows of the run, or `None` (default) for no limit.
+    ///
+    /// One row is one design at which the solver evaluates its search score: a call of the
+    /// negative acquisition given to the acquisition optimizer, or the scoring of one candidate;
+    /// with modeled feasibility the probability at the same design belongs to the same row. An
+    /// iteration does not start without a remaining row. A request beyond the remaining rows is
+    /// denied before evaluation: the iteration keeps no record, does not count, and the run stops
+    /// with `MaxAcquisitionRows`; its fits stay counted. Tradeoff: the default search does not
+    /// know its request count in advance, so the budget stops a search instead of shortening it,
+    /// and the work of the last iteration is lost.
     pub max_acquisition_rows: Option<usize>,
-    /// Default false. True starts each built-in refit of a response (the objective or one
-    /// constraint column) at the fitted `length_scale`, `signal_variance`, `noise`, and, for the
-    /// rational-quadratic kernel, `rational_quadratic_alpha` of the previous fit of the same
-    /// response. The configured start values apply to the first fit of each response only. It
-    /// requires `fit_hyperparameters`. With a `model_trainer`, the solver passes the model that the
-    /// trainer returned at the previous fit of the same response in `BayesianFitContext::previous`,
-    /// and the trainer decides how to use it; `fit_bayesian_model` uses it as the built-in fit
-    /// does. The solver keeps the last model of each response until its next fit. Theory and
-    /// tradeoff: the previous values belong to the standardized coordinates of the previous data,
-    /// and the refit standardizes with the current rows, so the start is near, not at, the previous
-    /// optimum. The likelihood search usually needs fewer evaluations, but it can stay near the
-    /// previous optimum, so models, selected designs, and work counts can change.
+    /// True starts each built-in refit of a response at the fitted `length_scale`,
+    /// `signal_variance`, `noise`, and, for the rational-quadratic kernel,
+    /// `rational_quadratic_alpha` of the previous fit of the same response (a warm start, see the
+    /// [module docs](self#warm-starts)). The configured start values apply to the first fit of
+    /// each response only. It requires `fit_hyperparameters`. A model trainer receives the
+    /// previous model in [`BayesianFitContext::previous`]. Tradeoff: the likelihood search
+    /// usually needs fewer evaluations, but models, selected designs, and work counts can change.
+    /// Default: `false`.
     pub warm_start_hyperparameters: bool,
 }
 
 impl Default for BayesianOptions {
-    /// Use the DesignOptPy defaults, no row limit, and a ledger of this run: 30 iterations,
-    /// 10 initial evaluations, 100 trial starts, 1 evaluated candidate per iteration, and exploration 0.2.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             max_iterations: 30,
@@ -466,21 +495,24 @@ impl Default for BayesianOptions {
 }
 
 impl BayesianOptions {
-    /// Check every control before any callback or random draw.
+    /// Check every option. The solver calls this before any callback or random draw.
     ///
-    /// Errors (`InvalidInput`): a zero `initial_evaluations`, `trial_batch_size`,
-    /// `evaluate_from_batch`, `history_stride`, `hyperparameter_max_iterations`, or
-    /// `acquisition_max_iterations`; `evaluate_from_batch > trial_batch_size`;
-    /// `max_training_samples == Some(0)`; a negative or nonfinite `initial_exploration`,
-    /// `constraint_tolerance`, `noise`, or `noise_standard_deviation_lower_bound`; a nonpositive
-    /// or nonfinite `kernel_length_scale`, `signal_variance`, or `rational_quadratic_alpha`;
-    /// `rational_quadratic_alpha` with another kernel; a NaN `objective_threshold`;
-    /// `max_model_fits` or `max_acquisition_rows` equal to `Some(0)`;
-    /// `warm_start_hyperparameters` without `fit_hyperparameters`; `modeled_feasibility` together
-    /// with `use_surrogate_constraints`. `history_limit == Some(0)` is valid and keeps no record.
-    /// DesignOptPy also rejects `modeled_feasibility` with its analytic acquisition gradient; the
-    /// native solver has no such option, so that check has no counterpart here. The problem
-    /// checks of modeled feasibility and of warm starts run in the solver.
+    /// The problem checks of modeled feasibility run in the solver.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesignOptError::InvalidInput`] for:
+    /// - a zero `initial_evaluations`, `trial_batch_size`, `evaluate_from_batch`,
+    ///   `history_stride`, `hyperparameter_max_iterations`, or `acquisition_max_iterations`;
+    /// - `evaluate_from_batch > trial_batch_size`;
+    /// - `Some(0)` in `max_training_samples`, `max_model_fits`, or `max_acquisition_rows`;
+    /// - a negative or nonfinite `initial_exploration`, `constraint_tolerance`, `noise`, or
+    ///   `noise_standard_deviation_lower_bound`;
+    /// - a nonpositive or nonfinite `kernel_length_scale`, `signal_variance`, or
+    ///   `rational_quadratic_alpha`, or `rational_quadratic_alpha` with another kernel;
+    /// - a NaN `objective_threshold`;
+    /// - `warm_start_hyperparameters` without `fit_hyperparameters`;
+    /// - `modeled_feasibility` together with `use_surrogate_constraints`.
     pub fn validate(&self) -> Result<()> {
         for (name, value) in [
             ("initial_evaluations", self.initial_evaluations),
@@ -557,13 +589,11 @@ impl BayesianOptions {
         Ok(())
     }
 
-    /// Return the fit options of every built-in model of this run.
+    /// Return the Gaussian-process fit options of every built-in model of this run.
     ///
-    /// Output: the covariance start (or fixed) values, the kernel and basis families, the
-    /// hyperparameter switch, the noise bound, and the likelihood-search limit of these options.
-    /// `fit_bayesian_model` calls `GaussianProcess::fit` with them; a warm start replaces the start
-    /// values first. A `ModelTrainer` that calls `GaussianProcess::fit` with the same window and
-    /// these options fits the same model as the built-in fit without a warm start.
+    /// [`fit_bayesian_model`] calls [`GaussianProcess::fit`] with them; a warm start replaces the
+    /// start values first. A [`ModelTrainer`] that calls [`GaussianProcess::fit`] with the same
+    /// window and these options fits the same model as the built-in fit without a warm start.
     pub fn fit_options(&self) -> GaussianProcessFitOptions {
         GaussianProcessFitOptions {
             length_scale: self.kernel_length_scale,
@@ -579,7 +609,7 @@ impl BayesianOptions {
     }
 }
 
-/// Record one acquisition search, the evaluated batch, and the refit. `iteration` is one-based.
+/// Record of one iteration: the acquisition search, the evaluated batch, and the refit.
 ///
 /// The scores come from `previous_surrogate` and `previous_best_value`; `surrogate` is the model
 /// refitted after this iteration's evaluations. An iteration whose search returned only known
@@ -606,12 +636,8 @@ pub struct BayesianIteration {
     pub evaluated_points: Array2<f64>,
     /// Objective of each evaluated row.
     pub evaluated_objectives: Array1<f64>,
-    /// Model after this iteration's evaluations, or `None` when `retain_surrogates` is false or after a
-    /// denied refit: the model-fit budget had no fit left for the refit after this iteration's
-    /// evaluations (`BayesianOptions::max_model_fits`). The loop then stops after this record with
-    /// `MaxModelFits`, or with `Stopped` when the stop callback requests a stop at this record (the
-    /// stop check runs first). A fresh final observation can still change the final status, so the
-    /// status does not identify a denied refit. The models of the earlier records stay.
+    /// Model after this iteration's evaluations, or `None` when `retain_surrogates` is false or
+    /// after a denied refit (see [`BayesianOptions::max_model_fits`]).
     pub surrogate: Option<Rc<dyn SurrogateModel>>,
     /// Model used for the scores, or `None` when `retain_surrogates` is false.
     pub previous_surrogate: Option<Rc<dyn SurrogateModel>>,
@@ -622,22 +648,21 @@ pub struct BayesianIteration {
     /// `Some(Latent)` for the built-in acquisitions, `None` for a custom acquisition.
     pub acquisition_uncertainty_kind: Option<UncertaintyKind>,
     /// Observations used by the refit after this iteration, or `None` when no refit followed:
-    /// either no later acquisition needed it and `retain_surrogates` is false, or the model-fit budget
-    /// denied it (a denied refit, also with `retain_surrogates` true, with any final status; see
-    /// `surrogate`).
+    /// either no later acquisition needed it and `retain_surrogates` is false, or the refit was
+    /// denied (see [`BayesianOptions::max_model_fits`]).
     pub training_sample_count: Option<usize>,
     /// Score that the acquisition search optimized and `predicted_improvement` holds: `Acquisition`
     /// without modeled feasibility, `FeasibilityWeighted` (the acquisition times the probability of
     /// feasibility) with a feasible observation, and `Feasibility` (the probability alone) without one.
     pub acquisition_kind: BayesianAcquisitionKind,
-    /// Probability of feasibility at each candidate, shape `(n_candidates,)`, values in `[0, 1]`: the
-    /// values that the search score used. Kept also when `retain_trial_points` is false, as
-    /// `predicted_improvement`. `None` without modeled feasibility.
+    /// Probability of feasibility at each candidate, shape `(n_candidates,)`, values in
+    /// `[0, 1]`: the values that the search score used. Kept also when `retain_trial_points` is
+    /// false, as `predicted_improvement`. `None` without modeled feasibility.
     pub predicted_feasibility: Option<Array1<f64>>,
     /// Feasibility model of this acquisition: the inequality models fitted at the start of the
     /// iteration and their tolerances. It redraws the exact score that the search optimized. Kept
-    /// when `retain_surrogates` is true and modeled feasibility is on, else `None` (the retention rule
-    /// of `previous_surrogate`). Tradeoff: each retained record keeps one model per inequality column.
+    /// when `retain_surrogates` is true and modeled feasibility is on, else `None`. Tradeoff: each
+    /// retained record keeps one model per inequality column.
     pub previous_feasibility_model: Option<FeasibilityModel>,
 }
 
@@ -676,11 +701,11 @@ impl fmt::Debug for BayesianIteration {
     }
 }
 
-/// Return the observations, the selected observation, the models, and the evidence of a run.
+/// Result of a Bayesian run: the observations, the selected observation, the models, and the
+/// evidence.
 ///
-/// `Ok` means that the solver returned an outcome, not that it converged. `success` and
-/// `converged()` require a feasible objective-threshold result. `useful_completion` also accepts a
-/// finite feasible incumbent at the iteration limit or at a no-new-design stop.
+/// `Ok` means that the solver returned an outcome, not that it converged. Read `success`,
+/// `useful_completion`, and `feasible` for the verdict.
 #[derive(Clone)]
 pub struct BayesianOptimizationResult {
     /// Returned design: the selected observation, or the first planned design when the budget
@@ -735,13 +760,9 @@ pub struct BayesianOptimizationResult {
     /// Zero-based row of the returned observation, or `None` when no observation exists.
     pub selected_observation_index: Option<usize>,
     /// Objective model of the observations (excluding a fresh final observation), or `None` when
-    /// `retain_surrogates` is false, no model was fitted, or the run ended after a denied refit: the
-    /// model-fit budget had no fit left for the refit after the last batch, so no model describes all
-    /// observations. The loop then stops with `MaxModelFits`, or with `Stopped` when the stop callback
-    /// requests a stop at that last record (the stop check runs first). A fresh final observation can
-    /// still change the final status, so the status does not identify a denied refit. The earlier
-    /// retained models stay available, in `initial_surrogate` and in the `surrogate` of the earlier
-    /// records.
+    /// `retain_surrogates` is false, no model was fitted, or the run ended after a denied refit
+    /// (see [`BayesianOptions::max_model_fits`]). The earlier retained models stay available, in
+    /// `initial_surrogate` and in the `surrogate` of the earlier records.
     pub surrogate: Option<Rc<dyn SurrogateModel>>,
     /// Objective model of the initial observations, or `None` when no model was kept.
     pub initial_surrogate: Option<Rc<dyn SurrogateModel>>,
@@ -751,24 +772,21 @@ pub struct BayesianOptimizationResult {
     pub objective_threshold: f64,
     /// Uniform tolerance override of the run, or `None` for the problem's tolerances.
     pub constraint_tolerance: Option<f64>,
-    /// Observations used by the last objective fit, or `None` when the run fitted no model. After a
-    /// denied refit (see `surrogate`, with any final status), the last fit is the one before the last
-    /// batch, so the count belongs to a model that `surrogate` does not hold.
+    /// Observations used by the last objective fit, or `None` when the run fitted no model. After
+    /// a denied refit, the last fit is the one before the last batch, so the count belongs to a
+    /// model that `surrogate` does not hold.
     pub training_sample_count: Option<usize>,
     /// `None` without a requested fresh final observation; `Some(true)` when the returned
     /// observation is the fresh one; `Some(false)` when the budget denied it.
     pub final_reevaluated: Option<bool>,
     /// Copy of the generator before the first draw of this run, when the generator is a
     /// `ChaCha8Rng`. Passing a clone of it as the generator, with the same inputs, options, and
-    /// deterministic callbacks, repeats the run. `None` for another generator type. Native seeds
-    /// do not reproduce NumPy samples.
+    /// deterministic callbacks, repeats the run. `None` for another generator type.
     pub initial_rng_state: Option<ChaCha8Rng>,
-    /// Model fits of the run: one call of the built-in fit or of `model_trainer` for one response
-    /// column (the objective or one constraint column).
+    /// Model fits of the run, as [`BayesianOptions::max_model_fits`] counts them.
     pub model_fits: usize,
-    /// Granted acquisition rows of the run: the designs at which the solver evaluated its search
-    /// score (the negative acquisition given to the acquisition optimizer and the scoring of the
-    /// candidates). With modeled feasibility, the probability at the same design belongs to the same row.
+    /// Granted acquisition rows of the run, as [`BayesianOptions::max_acquisition_rows`] counts
+    /// them.
     pub acquisition_rows: usize,
 }
 
@@ -821,8 +839,12 @@ impl fmt::Debug for BayesianOptimizationResult {
 
 /// Minimize an expensive bounded objective with Gaussian-process Bayesian optimization.
 ///
-/// This entry point uses the native collaborators (`BayesianCallbacks::default()`). See
-/// `bayesian_optimization_with_callbacks` for the inputs, the algorithm, and the result signals.
+/// This entry point uses the built-in collaborators (`BayesianCallbacks::default()`). See
+/// [`bayesian_optimization_with_callbacks`] for the inputs, the algorithm, and the result signals.
+///
+/// # Errors
+///
+/// The errors of [`bayesian_optimization_with_callbacks`].
 pub fn bayesian_optimization(
     problem: &mut PopulationProblem<'_, '_>,
     initial_design: Option<ArrayView2<'_, f64>>,
@@ -847,7 +869,7 @@ pub fn bayesian_optimization(
 /// `c <= tolerance`, equalities `abs(h) <= tolerance`); `integer_variables` must be empty.
 /// `initial_design` holds zero or more rows inside the box, at most `initial_evaluations`
 /// (`None` or zero rows: all initial rows are sampled). `rng` is the caller's generator.
-/// `callbacks` replaces native collaborators. The output holds every observation, the selected
+/// `callbacks` replaces built-in collaborators. The output holds every observation, the selected
 /// observation, the models, the counts, and the retained records.
 ///
 /// # Algorithm
@@ -902,15 +924,16 @@ pub fn bayesian_optimization(
 ///
 /// # Errors
 ///
-/// `InvalidInput` before any callback or draw for invalid options, integer variables,
-/// `NonfiniteModelPolicy::Reject` constraints, a negative or nonfinite constraint tolerance, or
-/// an invalid initial design. With `modeled_feasibility`: `"modeled_feasibility requires inequality
-/// constraints"` without a constraint source or with a source without inequality rows, and
-/// `"modeled_feasibility supports inequality constraints only"` with equality rows. Omitted
-/// tolerances size the rows only at the first evaluation, so these two checks run again after the
-/// initial evaluation and before the first fit. `Evaluation` for a nonfinite objective or residual,
-/// or a callback output that breaks its contract (sampler rows, scores, optimizer design,
-/// exploration offset, prediction length). Callback errors propagate.
+/// - [`DesignOptError::InvalidInput`] before any callback or draw for invalid options
+///   ([`BayesianOptions::validate`]), integer variables, `NonfiniteModelPolicy::Reject`
+///   constraints, a negative or nonfinite constraint tolerance, or an invalid initial design.
+/// - [`DesignOptError::InvalidInput`] with `modeled_feasibility` when the problem has no
+///   inequality rows or has equality rows. Omitted tolerances size the rows only at the first
+///   evaluation, so this check runs again after the initial evaluation and before the first fit.
+/// - [`DesignOptError::Evaluation`] for a nonfinite objective or residual, or a callback output
+///   that breaks its contract (sampler rows, scores, optimizer design, exploration offset,
+///   prediction length).
+/// - Callback errors propagate.
 pub fn bayesian_optimization_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
     initial_design: Option<ArrayView2<'_, f64>>,
@@ -1945,47 +1968,26 @@ fn train_model(
 
 /// Fit one Gaussian process with the model-fit policy of the Bayesian solver.
 ///
-/// This function is the built-in model fit of `bayesian_optimization_with_callbacks`, for the
-/// objective and for each constraint column. It calls `GaussianProcess::fit` with
-/// `BayesianOptions::fit_options`: the start values `kernel_length_scale`, `signal_variance`,
-/// `noise`, and `rational_quadratic_alpha`; the switch `fit_hyperparameters`; the
-/// `noise_standard_deviation_lower_bound`; the iteration limit `hyperparameter_max_iterations`;
-/// and the `kernel` and `basis` families. It reads no other field. The caller chooses the training
-/// rows: the solver passes its training window (`max_training_samples`).
+/// This function is the built-in model fit of [`bayesian_optimization_with_callbacks`], for the
+/// objective and for each constraint column. It calls [`GaussianProcess::fit`] with
+/// [`BayesianOptions::fit_options`] and reads no other option. `points` holds finite training
+/// designs `(n_samples, n_variables)`, and `values` one finite response per row; the solver
+/// passes its training window.
 ///
-/// With `previous` (a warm start), the fitted `length_scale`, `signal_variance`, and `noise` of
-/// `previous` replace the configured start values. When `options.kernel` and the kernel of
-/// `previous` are both `RationalQuadratic`, the fitted shape of `previous` also replaces the
-/// configured shape start. With `fit_hyperparameters` false, the start values are the fixed
-/// settings, so the settings of `previous` are then used without a fit.
-///
-/// A `ModelTrainer` that returns this fit with `context.previous` reproduces the built-in fit of
-/// the solver exactly, with and without `warm_start_hyperparameters`. A trainer can also wrap or
-/// post-process the returned model and keep the warm start of the built-in fit.
-///
-/// # Inputs and outputs
-///
-/// `points` holds finite training designs `(n_samples, n_variables)`, one design per row, and
-/// `values` one finite response per row. `options` supplies the fit settings listed above.
-/// `previous` is the previous fit of the same response, read through
-/// `SurrogateModel::gaussian_process`, or `None` for the configured start values. The output is a
-/// model of the family of `options`, fitted to `points` and `values`.
+/// With `previous` (a [warm start](self#warm-starts)), the fitted `length_scale`,
+/// `signal_variance`, and `noise` of `previous` replace the configured start values. When
+/// `options.kernel` and the kernel of `previous` are both `RationalQuadratic`, the fitted shape of
+/// `previous` also replaces the configured shape start. With `fit_hyperparameters` false, the
+/// settings of `previous` are used without a fit. The function reads `previous` through
+/// [`SurrogateModel::gaussian_process`]. A [`ModelTrainer`] can wrap or post-process the returned
+/// model and keep the warm start of the built-in fit.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for options that `BayesianOptions::validate` rejects, `"previous must be a
-/// GaussianProcess or None"` for a `previous` without a Gaussian process, and the input errors of
-/// `GaussianProcess::fit` (training data and start values). `Numerical` when the standardization
-/// leaves the float64 range or the starting covariance is not positive definite.
-///
-/// # Theory of the warm start
-///
-/// The fitted values of `previous` belong to the standardized coordinates of its own training
-/// rows. This fit standardizes with the current rows, so the start lies near, not at, the previous
-/// optimum. The likelihood search then usually needs fewer evaluations. It can also stay in the
-/// basin of the previous optimum, so the fitted model can differ from a fit with the configured
-/// starts. Tradeoff: in a run, the selected designs and the work counts can change too.
-/// DesignOptPy has the same function, rule, and error text (`fit_bayesian_model`).
+/// Returns [`DesignOptError::InvalidInput`] for options that [`BayesianOptions::validate`]
+/// rejects, for a `previous` without a Gaussian process, and for the input errors of
+/// [`GaussianProcess::fit`]. Returns [`DesignOptError::Numerical`] when the standardization leaves
+/// the `f64` range or the starting covariance is not positive definite.
 pub fn fit_bayesian_model(
     points: ArrayView2<'_, f64>,
     values: ArrayView1<'_, f64>,

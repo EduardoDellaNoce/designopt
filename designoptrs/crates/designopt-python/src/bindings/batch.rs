@@ -1,4 +1,4 @@
-//! Native comparison batches with matched random starts and truthful scientific summaries.
+//! Comparison batches of solution space runs with matched random starts, case tables, and paired statistics.
 
 use super::components::{PyComponentLayout, region_values, regions_to_python};
 use super::dynamic_regions::{finish_native, take_region_error};
@@ -21,7 +21,11 @@ pyo3::create_exception!(
     pyo3::exceptions::PyUserWarning
 );
 
-/// Common batch execution limits. Sample counts must be positive; iteration/evaluation caps can be zero.
+/// Limits that apply to every case of a batch. Each limit is None (no limit) or a nonnegative integer.
+///
+/// `sample_count` must be positive; `maximum_iterations` and `maximum_function_evaluations` can be zero.
+/// When a limit changes the settings of a case, the batch issues a `CaseLimitsWarning`, and the case
+/// result records the settings that ran in `executed_options`.
 #[pyclass(name = "BatchCaseLimits", frozen, module = "designoptrs")]
 struct PyBatchCaseLimits {
     inner: BatchCaseLimits,
@@ -29,7 +33,7 @@ struct PyBatchCaseLimits {
 
 #[pymethods]
 impl PyBatchCaseLimits {
-    /// Construct checked optional integer limits without accepting Boolean or fractional counts.
+    /// Create the limits; a Boolean or fractional count raises `TypeError`, a zero sample count `ValueError`.
     #[new]
     #[pyo3(signature = (*, sample_count=None, maximum_iterations=None, maximum_function_evaluations=None))]
     fn new(
@@ -45,25 +49,24 @@ impl PyBatchCaseLimits {
         inner.validate().map_err(native_error)?;
         Ok(Self { inner })
     }
-    /// Return the common maximum phase sample count, when configured.
+    /// Return the maximum sample count of each phase, or None.
     #[getter]
     fn sample_count(&self) -> Option<usize> {
         self.inner.sample_count
     }
-    /// Return the cap on each resolved phase iteration count.
+    /// Return the cap on the iteration count of each phase, or None.
     #[getter]
     fn maximum_iterations(&self) -> Option<usize> {
         self.inner.maximum_iterations
     }
-    /// Return the cap on each case's total model row budget.
+    /// Return the cap on the total evaluated model rows of each case, or None.
     #[getter]
     fn maximum_function_evaluations(&self) -> Option<usize> {
         self.inner.maximum_function_evaluations
     }
 }
 
-/// Warn only about actual changed settings and newly equalized resolved cases.
-/// Without case limits, both diagnostic lists are empty, so no warning is issued.
+/// Warn when the case limits changed the settings of a case or made two cases run equal settings.
 fn warn_case_limits(py: Python<'_>, diagnostics: &BatchCaseLimitDiagnostics) -> PyResult<()> {
     if !diagnostics.changed_cases.is_empty() {
         py.import("warnings")?.call_method1("warn", (format!("case_limits changed the executed settings of cases {}. executed_options records the settings that ran.", diagnostics.changed_cases.join(", ")), py.get_type::<CaseLimitsWarning>(), 2))?;
@@ -80,7 +83,7 @@ fn warn_case_limits(py: Python<'_>, diagnostics: &BatchCaseLimitDiagnostics) -> 
     Ok(())
 }
 
-/// Read case identity, optional reference, and options; reject unknown case fields before model work.
+/// Read the `id`, optional `reference_id`, and optional `options` of one case; another key raises `ValueError`.
 fn case_fields<'py>(
     value: &Bound<'py, PyAny>,
 ) -> PyResult<(String, Option<String>, Option<Bound<'py, PyDict>>)> {
@@ -110,7 +113,7 @@ fn case_fields<'py>(
     Ok((id, reference, options))
 }
 
-/// Parse complete box-case controls with the same strict boundary used by standalone box optimization.
+/// Parse the box cases; each `options` dictionary has the keys of the box solution space options.
 fn box_cases(values: &Bound<'_, PyAny>) -> PyResult<Vec<BatchCase<BoxSsoOptions>>> {
     values
         .try_iter()?
@@ -122,7 +125,7 @@ fn box_cases(values: &Bound<'_, PyAny>) -> PyResult<Vec<BatchCase<BoxSsoOptions>
         .collect()
 }
 
-/// Parse complete component-case controls with the same native phase-planning and strict scalar boundary.
+/// Parse the component cases; each `options` dictionary has the keys of the component solution space options.
 fn component_cases(values: &Bound<'_, PyAny>) -> PyResult<Vec<BatchCase<ComponentSsoOptions>>> {
     values
         .try_iter()?
@@ -138,18 +141,25 @@ fn component_cases(values: &Bound<'_, PyAny>) -> PyResult<Vec<BatchCase<Componen
         .collect()
 }
 
-/// Add the failed case identifier to its typed native error without replacing original Python callback exceptions.
+/// Convert a failed case to a Python error with the attribute `case_id`.
 fn batch_error(py: Python<'_>, failure: BatchFailure) -> PyErr {
     let error = native_error(failure.source);
     let _ = error.value(py).setattr("case_id", failure.case_id);
     error
 }
 
-/// Run native box comparison cases from cloned generator starts in input order.
-/// Validate all cases before any model work. References identify comparisons; they do not change the algorithm.
-/// Metrics-only retention removes traces after native postprocessing and preserves candidate geometry and actual work.
-/// The case-limit warnings use the limit diagnostics of the native case stream, which prepares the
-/// limits once. They come after the check of the initial box and before the first case runs.
+/// Run box solution space cases in input order, each from the same seeded random stream.
+///
+/// Parameters: `evaluator` is a `NativeEvaluator` or a Python evaluator callable. `initial` and `domain`
+/// are `DesignBox` objects. `cases` is a sequence of dicts with `id`, optional `reference_id`, and optional
+/// `options`. The reference only names the comparison; it does not change the run. `seed` (default 0)
+/// starts the common random stream, so the cases share their random numbers. `retain_optimization_results`
+/// (default True) keeps the optimization traces; False keeps only the metrics and the solution space.
+/// `case_limits` is an optional `BatchCaseLimits`.
+///
+/// Returns a list of `{case, result}` dicts; `result` has `solution_space`, `metrics`, `executed_options`,
+/// and `optimization_result` (None when not retained). Every case is checked before the first model call.
+/// A failed case raises its error with the attribute `case_id`; an evaluator exception propagates unchanged.
 #[pyfunction(signature = (evaluator, initial, domain, cases, *, seed=0, retain_optimization_results=true, case_limits=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -223,10 +233,10 @@ fn run_box_batch<'py>(
     Ok(output)
 }
 
-/// Run native component comparison cases with matched random starts and explicit metric/trace retention.
-/// Each case uses native region sampling and optimization. Unavailable metric evidence remains None.
-/// The case-limit warnings use the limit diagnostics of the native case stream, which prepares the
-/// limits once. They come after the region conversion and before the first case runs.
+/// Run component solution space cases in input order, each from the same seeded random stream.
+///
+/// `initial_regions` holds one region per component of `layout`. The other parameters, the result, and
+/// the errors are those of `run_box_batch`. An unavailable metric is None.
 #[pyfunction(signature = (evaluator, initial_regions, domain, layout, cases, *, seed=0, retain_optimization_results=true, case_limits=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -297,8 +307,10 @@ fn run_component_batch<'py>(
     Ok(output)
 }
 
-/// Summarize optional finite observations with native stable mean and unbiased sample variance.
-/// None counts as missing. One observation has unavailable variance and standard error. Nonfinite observations are errors.
+/// Summarize finite observations with the mean and the unbiased sample variance.
+///
+/// None counts as missing. With one observation, the variance and the standard error are unavailable.
+/// A nonfinite observation raises `ValueError`.
 #[pyfunction(name = "descriptive_statistics")]
 fn py_statistics(
     py: Python<'_>,
@@ -307,8 +319,10 @@ fn py_statistics(
     to_python(py, &descriptive_statistics(values).map_err(native_error)?)
 }
 
-/// Summarize case-minus-reference pairs, preserving covariance from common random numbers.
-/// A pair with either observation absent counts as one missing difference.
+/// Summarize the differences of (case, reference) pairs, as `descriptive_statistics` does.
+///
+/// Paired differences keep the covariance that common random numbers create, so they detect smaller effects
+/// than two independent summaries. A pair with a missing observation counts as one missing difference.
 #[pyfunction(name = "paired_difference_statistics")]
 fn py_paired_statistics(
     py: Python<'_>,
@@ -320,11 +334,7 @@ fn py_paired_statistics(
     )
 }
 
-/// Convert the optional `delimiter` keyword of the batch table readers to its native byte.
-///
-/// Input: None (the suffix rule: comma for `.csv`, tab for `.tsv`, detection from the header line for
-/// `.txt` and `.dat`) or one ASCII character. A longer text or a non-ASCII character raises the native
-/// `ValueError` text; the native `BatchTableOptions::validate` checks the remaining byte rules.
+/// Convert the optional `delimiter` of the batch table readers to one byte; another text raises `ValueError`.
 fn table_delimiter(delimiter: Option<String>) -> PyResult<Option<u8>> {
     delimiter
         .map(|text| match text.as_bytes() {
@@ -336,9 +346,12 @@ fn table_delimiter(delimiter: Option<String>) -> PyResult<Option<u8>> {
         .transpose()
 }
 
-/// Read a bounded native CSV/TSV/TXT/DAT, XLSX, or ODS case table, apply fixed box defaults, and validate all
-/// run-ready records. `delimiter` replaces the suffix rule of delimited text; a workbook path with a delimiter is
-/// an input error.
+/// Read a box case table (CSV, TSV, TXT, DAT, XLSX, or ODS) and return checked cases for `run_box_batch`.
+///
+/// `fixed_options` gives the box options that every case inherits. `sheet` selects a workbook sheet.
+/// `delimiter` is None or one ASCII character other than a double quote, a line break, or NUL. None selects
+/// the suffix rule: comma for `.csv`, tab for `.tsv`, and detection from the header line for `.txt` and
+/// `.dat`. A delimiter with a workbook path raises `ValueError`. Read errors raise `OSError`.
 #[pyfunction(signature = (path, *, fixed_options=None, sheet=None, delimiter=None))]
 fn read_box_batch_cases(
     py: Python<'_>,
@@ -358,8 +371,9 @@ fn read_box_batch_cases(
     to_python(py, &cases)
 }
 
-/// Read a bounded native CSV/TSV/TXT/DAT, XLSX, or ODS case table and resolve component options through native
-/// preparation. `delimiter` has the rule of `read_box_batch_cases`.
+/// Read a component case table and return checked cases for `run_component_batch`.
+///
+/// The parameters and errors are those of `read_box_batch_cases`; `fixed_options` holds component options.
 #[pyfunction(signature = (path, *, fixed_options=None, sheet=None, delimiter=None))]
 fn read_component_batch_cases(
     py: Python<'_>,
@@ -380,9 +394,12 @@ fn read_component_batch_cases(
     to_python(py, &cases)
 }
 
-/// Write native CSV/XLSX configurations from literal-text option values without executing expressions.
-/// Each case has id, optional reference_id, and an options dictionary mapping batch-table column names to literal strings.
-/// Empty strings mean inheritance. Native table policies retain bounded parsing and exact id and reference_id headers.
+/// Write a batch case table (CSV or XLSX) that the case table readers can read back.
+///
+/// `cases` holds dicts with `id`, optional `reference_id`, and optional `options`: a dict from column
+/// name to literal text. An empty text means that the case inherits the fixed option. The writer parses each
+/// text as a literal and never executes it as an expression. `sheet` names the XLSX sheet. Raises
+/// `ValueError` for an invalid case and `OSError` for a write failure.
 #[pyfunction(name = "write_batch_cases", signature = (path, cases, *, sheet=None))]
 fn py_write_cases(path: PathBuf, cases: &Bound<'_, PyAny>, sheet: Option<String>) -> PyResult<()> {
     let options = BatchTableOptions {
@@ -408,7 +425,7 @@ fn py_write_cases(path: PathBuf, cases: &Bound<'_, PyAny>, sheet: Option<String>
     write_batch_cases(path, &parsed, &options).map_err(native_error)
 }
 
-/// Register native box/component batches, table preparation, and paired scientific statistics.
+/// Register the batch, case table, and statistics bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyBatchCaseLimits>()?;
     module.add(

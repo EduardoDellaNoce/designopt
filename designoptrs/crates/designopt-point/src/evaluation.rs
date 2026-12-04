@@ -11,9 +11,11 @@ use crate::{EvaluationCounts, PointBounds};
 
 /// Evaluate one scalar objective at one finite design vector, or at a batch of design rows.
 ///
-/// Implementations can hold mutable state. Each `evaluate` call evaluates one design.
-/// Return an error for callback failure. The selected method defines its accepted scalar domain.
-/// Smooth local methods require finite values. Other methods explicitly document rejection and invalid-observation signals.
+/// Implementations can hold mutable state, and every closure
+/// `FnMut(ArrayView1<f64>) -> Result<f64>` is an `Objective`. Each `evaluate` call evaluates one
+/// design. Return an error for a callback failure; the solver passes it through. The selected
+/// method defines its accepted scalar domain: smooth local methods require finite values, and
+/// other methods document their rejection and invalid-observation signals.
 ///
 /// # Row batches
 ///
@@ -21,9 +23,22 @@ use crate::{EvaluationCounts, PointBounds};
 /// of a finite-difference stencil, or a complete coordinate poll. By default the solver still calls
 /// `evaluate` once per design, and each call is one counted objective batch with one row.
 /// An implementation that returns true from `accepts_row_batches` receives each such batch in one
-/// `evaluate_rows` call instead. That call is one counted objective batch with all its rows.
-/// The callback can then evaluate the rows in one vectorized model call or on threads of its own.
-/// This is a row-batch callback. The solvers stay single-threaded and keep their admission rules.
+/// `evaluate_rows` call instead (a row-batch callback). That call is one counted objective batch
+/// with all its rows. The callback can then evaluate the rows in one vectorized model call or on
+/// threads of its own. The solvers stay single-threaded and keep their admission rules.
+/// [`RowBatchObjective`] adapts a closure over design rows.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_point::Objective;
+/// use ndarray::{ArrayView1, array};
+///
+/// let mut sphere = |x: ArrayView1<'_, f64>| -> designopt_core::Result<f64> { Ok(x.dot(&x)) };
+/// assert_eq!(sphere.evaluate(array![1.0, 2.0].view())?, 5.0);
+/// assert!(!sphere.accepts_row_batches());
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub trait Objective {
     /// Evaluate `point`, with one finite coordinate per design dimension, and return its scalar.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<f64>;
@@ -33,8 +48,8 @@ pub trait Objective {
     /// The default `false` keeps one `evaluate` call and one counted objective batch per design.
     /// With `true`, the designs, the random stream, and the accepted values stay the same for a
     /// deterministic model. The batch counts (`objective_batches`) fall to one per batch. The whole
-    /// batch runs before the solver checks any value, so a failing or nonfinite row no longer
-    /// prevents the later rows of its batch, and those rows stay counted.
+    /// batch runs before the solver checks any value, so a failing or nonfinite row does not stop
+    /// the later rows of its batch, and those rows stay counted.
     fn accepts_row_batches(&self) -> bool {
         false
     }
@@ -68,7 +83,23 @@ where
 ///
 /// The closure receives one design per row and returns one scalar per row, in row order.
 /// Solvers send each complete batch of independent designs in one call. A single design, such as
-/// a starting point, arrives as a matrix with one row. So the closure has one contract for every call.
+/// a starting point, arrives as a matrix with one row, so the closure has one contract for every
+/// call.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_point::{Objective, RowBatchObjective};
+/// use ndarray::{ArrayView2, Axis, array};
+///
+/// let mut sphere = RowBatchObjective::new(|rows: ArrayView2<'_, f64>| {
+///     Ok(rows.map_axis(Axis(1), |row| row.dot(&row)))
+/// });
+/// assert!(sphere.accepts_row_batches());
+/// let values = sphere.evaluate_rows(array![[1.0, 2.0], [0.0, 3.0]].view())?;
+/// assert_eq!(values, array![5.0, 9.0]);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub struct RowBatchObjective<F> {
     callback: F,
 }
@@ -88,7 +119,11 @@ where
     F: FnMut(ArrayView2<'_, f64>) -> Result<Array1<f64>>,
 {
     /// Send `point` as a one-row matrix and return its only scalar.
-    /// Return an evaluation error when the closure does not return exactly one value.
+    ///
+    /// # Errors
+    ///
+    /// `Evaluation` when the closure does not return exactly one value. Errors of the closure
+    /// pass through.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<f64> {
         let values = (self.callback)(point.insert_axis(Axis(0)))?;
         match values.as_slice() {
@@ -99,7 +134,7 @@ where
         }
     }
 
-    /// Accept complete row batches. This is the purpose of the adapter.
+    /// Return `true`: this adapter accepts complete row batches.
     fn accepts_row_batches(&self) -> bool {
         true
     }
@@ -252,8 +287,7 @@ impl<'a> CountedObjective<'a> {
     /// has no meaning, so a probe there cannot give a gradient. The local cores send trials through
     /// `evaluate` and probes through `evaluate_batch`. A callback that evaluates through
     /// `CountedScalar::evaluate` (a user gradient, Hessian, or line search) receives `+inf` instead
-    /// of an error. Only the `_with_constraints` gradient methods and the evaluator line searches
-    /// select this mode; a physical source ignores it.
+    /// of an error. A physical source ignores this mode.
     pub(crate) fn with_infinite_trial_merits(mut self) -> Self {
         if let ScalarSource::Transformed {
             infinite_merits, ..

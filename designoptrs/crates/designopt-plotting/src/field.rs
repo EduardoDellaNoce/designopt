@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Piecewise-linear level boundaries from caller-supplied sampled scalar fields.
-//!
-//! These boundaries approximate the sampled interpolant. They do not certify the underlying model.
 
 use crate::diagnostic::{
     CoordinateOrder, DiagnosticExtras, Series2d, SeriesStyle, check_order, diagnostic_layout,
@@ -16,16 +14,18 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Bounds on sampled-field work and generated boundary primitives.
 #[derive(Clone, Debug)]
 pub struct FieldLimits {
-    /// Maximum supplied scalar nodes.
+    /// Maximum supplied scalar nodes, at least 1. Default: 1 000 000.
     pub max_nodes: usize,
-    /// Maximum cells multiplied by requested level count. A voxel contains six tetrahedra.
+    /// Maximum cells (2D cells or 3D voxels) times the requested level count, at least 1.
+    /// Default: 1 000 000.
     pub max_cell_levels: usize,
-    /// Maximum generated segments, triangles, or crossing coordinates.
+    /// Maximum generated segments, triangles, or crossing coordinates, at least 1. Default:
+    /// 1 000 000.
     pub max_primitives: usize,
 }
 
 impl Default for FieldLimits {
-    /// Permit one million nodes, one million cell-level pairs, and one million output primitives.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             max_nodes: 1_000_000,
@@ -77,10 +77,18 @@ pub struct IsosurfaceData {
     pub skipped_cells: usize,
 }
 
-/// Find a finite level in a sampled one-dimensional piecewise-linear field.
-/// Coordinates are finite and strictly increasing, with one scalar value per coordinate.
-/// Exact level nodes appear once. Constant on-level stretches return their supplied nodes.
-/// Nonfinite scalar values break intervals. No crossing is inferred across missing values.
+/// Find the crossings of a finite level in a sampled one-dimensional piecewise-linear field.
+///
+/// `x` holds finite, strictly increasing coordinates, with one value per coordinate. The result
+/// holds the crossing coordinates in increasing order. Exact level nodes appear once; constant
+/// on-level stretches return their supplied nodes. Nonfinite values break intervals: no crossing
+/// is inferred across missing values.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for `x` and `values` of different lengths, a
+/// nonfinite `level`, coordinates that are not finite and strictly increasing, a zero limit, more
+/// nodes or cells than `limits` admit, or more crossings than `limits.max_primitives`.
 pub fn level_crossings_1d(
     x: &[f64],
     values: &[f64],
@@ -119,11 +127,20 @@ pub fn level_crossings_1d(
     Ok(result)
 }
 
-/// Extract bounded contour segments from scalar rows indexed `[y,x]`.
-/// Coordinate nodes are finite and strictly increasing. Levels are finite, distinct, and at most 64.
-/// Split each cell along its lower-left/upper-right diagonal and interpolate linearly in each triangle.
-/// This deterministic rule resolves saddle ambiguity and can differ from bilinear contour placement.
-/// Nonfinite corners omit the whole cell. Plateau interiors have no unique curve and emit no interior segments.
+/// Extract contour segments from scalar rows indexed `[y, x]`.
+///
+/// `x` and `y` hold finite, strictly increasing nodes; `levels` are finite, distinct, and at most
+/// 64. Each cell is split along its lower-left/upper-right diagonal, and the field is
+/// interpolated linearly in each triangle. This deterministic rule resolves saddle ambiguity and
+/// can differ from bilinear contour placement. Nonfinite corners omit the whole cell. Plateau
+/// interiors have no unique curve and emit no interior segments. The segments approximate the
+/// sampled interpolant; they do not certify the underlying model.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for `values` of another shape than `[y.len(),
+/// x.len()]`, levels outside their domain, nodes that are not finite and strictly increasing, a
+/// zero limit, or more nodes, cell-level pairs, or segments than `limits` admit.
 pub fn contours_2d(
     x: &[f64],
     y: &[f64],
@@ -198,19 +215,25 @@ pub fn contours_2d(
     Ok(output)
 }
 
-/// Render supplied contours with one labeled color per requested level.
-/// Levels are ordered quantities. Levels of one sign follow a light-to-dark blue ramp from the
-/// lowest to the highest level. Levels of both signs follow the diverging map of the signed
-/// heatmaps (blue negative, grey zero, ochre positive), and negative levels are dashed, so the
-/// sign survives grayscale printing. The legend lists the levels in ascending order with three
-/// significant digits. Each connected curve of a level (segments that share endpoints) of at
-/// least three segments carries an inline label at its middle segment, at most eight per level;
-/// a label closer than 6 % of the axis spans to an earlier label is left out.
-/// `PlotOptions::color_label`, when not empty, names the contoured quantity in a note.
-/// One screen scale on both axes follows `PlotOptions::equal_aspect`, or, when that is `None`,
-/// both axis labels ending with the same unit in parentheses, such as "(mm)".
-/// Omitted source cells (`data.omitted_cells`) get a grey hatch, named in the legend.
-/// Returns segment counts. Missing source-cell counts remain available in `ContourData`.
+/// Draw supplied contours with one labeled color per level.
+///
+/// Levels of one sign follow a light-to-dark blue ramp from the lowest to the highest level.
+/// Levels of both signs follow the diverging map of the signed heatmaps (blue negative, grey
+/// zero, ochre positive), and negative levels are dashed, so the sign survives grayscale
+/// printing. The legend lists the levels in ascending order with three significant digits. Each
+/// connected curve of a level (segments that share endpoints) of at least three segments carries
+/// an inline label at its middle segment, at most eight per level; a label closer than 6 % of the
+/// axis spans to an earlier label is left out. `options.color_label`, when not empty, names the
+/// contoured quantity in a note. The screen scale follows the spatial-view rule of
+/// [`PlotOptions::equal_aspect`]. Omitted source cells (`data.omitted_cells`) get a grey hatch,
+/// named in the legend. `plotted` and `skipped` count segments; the omitted cells stay in
+/// [`ContourData`].
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options` or a scale that is not linear,
+/// more segment endpoints or omitted cells than `options.max_points`, an omitted cell that is not
+/// a finite ordered rectangle, nonfinite geometry, or more than 64 levels.
 pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot> {
     if data.segments.len() > options.max_points / 2 {
         return Err(invalid("contour endpoints exceed plot point limit"));
@@ -341,14 +364,16 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
     Ok(plot)
 }
 
-/// Extract finite scalar levels from a grid indexed `[z,y,x]`, using marching tetrahedra.
-/// Each voxel is split into six tetrahedra around the 000-to-111 body diagonal.
-/// A voxel with all eight corners on one side of a level has no crossing and is skipped for that level.
-/// Linear edge intersections form one triangle or a consistently split quadrilateral per tetrahedron.
-/// Missing corners omit the whole voxel. Flat on-level volumes do not define a unique surface.
-/// Returned triangles describe the sampled interpolant, without an error bound for the original model.
+/// Extract level surfaces from a grid indexed `[z, y, x]` with marching tetrahedra.
 ///
-/// Winding: every triangle is ordered so that its normal `(p1 - p0) × (p2 - p0)` points toward the
+/// The axes and `levels` have the domains of [`contours_2d`]. Each voxel is split into six
+/// tetrahedra around the 000-to-111 body diagonal. A voxel with all eight corners on one side of
+/// a level has no crossing and is skipped for that level. Linear edge intersections form one
+/// triangle or a consistently split quadrilateral per tetrahedron. Missing corners omit the whole
+/// voxel. Flat on-level volumes do not define a unique surface. The triangles describe the
+/// sampled interpolant, without an error bound for the original model.
+///
+/// Every triangle is ordered so that its normal `(p1 - p0) × (p2 - p0)` points toward the
 /// corners above the level, which is outward for the region below the level. A field that is
 /// below the level inside a region and above it on every grid border, such as the padded
 /// classification of a candidate slice, therefore gives a closed surface with outward normals, and
@@ -359,7 +384,14 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
 /// triangle vertices are built, and a negative sign swaps two vertices. This is the case
 /// orientation of marching tetrahedra.
 ///
-/// Theory: for the standard tetrahedron `(0,0,0), (1,0,0), (0,1,0), (0,0,1)` in this listing, the
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for `values` of another shape than the axes, the
+/// input errors of [`contours_2d`], or more triangles than `limits.max_primitives`.
+///
+/// # Notes
+///
+/// For the standard tetrahedron `(0,0,0), (1,0,0), (0,1,0), (0,0,1)` in this listing, the
 /// built triangles of every case (one, two, or three corners below) point toward the corners
 /// above. An affine map with the determinant `D` sends each crossing to the crossing with the same
 /// fraction along the image edge and multiplies `normal · direction` by `D`, so the built order of

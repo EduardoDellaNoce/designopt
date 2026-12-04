@@ -1,13 +1,4 @@
-//! Apply the workflow policies of `solve`: best-feasible selection, returned-design checks, the
-//! phase selection of a two-phase solve, and the verified observations that its final check reads.
-//!
-//! Behavior: every policy check that needs residuals reserves its constraint rows on the ledger
-//! of the solve before the call, so the budget covers it and `counts` reports it. A denied
-//! reservation runs no callback and leaves the verdict unavailable.
-//!
-//! Theory: a solver's stopping test certifies the design where it stopped. A policy that returns
-//! another design must therefore judge that design again, with the constraint tolerances of the
-//! problem, and must never report convergence for it.
+//! Apply the workflow policies of `solve`; the [`crate::workflow`] module docs explain them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -40,23 +31,20 @@ use crate::{Objective, OptimizationStatus, PointBounds};
 /// `ub - lb` could. For `d >= 1/2`, or when rounding makes the moved bounds cross, both bounds
 /// become the midpoint `lb / 2 + ub / 2`. The smallest back-off is `s_min = min(d, every
 /// two-sided s)`; it is `d` without a two-sided coordinate. A zero back-off returns copies of the
-/// bounds and `0.0`. The operation order is that of DesignOptPy, so the results agree bit for bit.
+/// bounds and `0.0`. A two-sided bound uses a back-off relative to the width, so a narrow
+/// coordinate keeps a feasible interval.
+/// [`WorkflowOptions::constraint_backoff`](crate::workflow::WorkflowOptions::constraint_backoff)
+/// explains the margin that the back-off gives and its cost.
 ///
-/// Theory: `solve` with `WorkflowOptions::constraint_backoff = d` solves the problem with these
-/// bounds and with each inequality moved inward by `d`, and accepts that problem within the
-/// tolerance `t = s_min / 10` by default. A design that meets the tightened problem within `t`
-/// meets each original requirement with the margin `s - t >= 0.9 s`, so a small model error or a
-/// later rounding cannot make it infeasible. A two-sided bound uses a back-off relative to the
-/// width, so a narrow coordinate keeps a feasible interval. Tradeoff: the tightened design can
-/// cost more than a design on the original boundary; to first order, the extra cost is the sum of
-/// each active back-off times its Lagrange multiplier.
-///
-/// Inputs: lower and upper bounds with the rules of `PointBounds::new` (matching nonempty
+/// Inputs: lower and upper bounds with the rules of [`PointBounds::new`] (matching nonempty
 /// vectors, no NaN, ordered, infinite only outward), and the finite nonnegative back-off `d`, in
 /// design units for one-sided bounds and as a fraction of the width for two-sided bounds.
 /// Output: the tightened lower and upper bounds (`lower <= upper`) and `s_min`, finite and
-/// nonnegative. Errors (`InvalidInput`): `"constraint_backoff must be finite and nonnegative"`,
-/// and the messages of `PointBounds::new`.
+/// nonnegative.
+///
+/// # Errors
+///
+/// `InvalidInput` for a negative or nonfinite `d`, and the errors of [`PointBounds::new`].
 pub fn backed_off_bounds(
     lower: ArrayView1<'_, f64>,
     upper: ArrayView1<'_, f64>,
@@ -339,7 +327,7 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
                 }
             }
             SolverDetails::Bayesian(record) => {
-                // The incumbent after each iteration. As in DesignOptPy, its residuals enter the batch.
+                // The incumbent after each iteration. Its residuals enter the counted batch.
                 for item in &record.history {
                     push(&item.point, Some(item.objective_value), None);
                 }
@@ -382,8 +370,8 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
 /// objective and residuals of its candidate, and no verdict yet: the caller qualifies it.
 ///
 /// Errors: callback errors, and an `Evaluation` error with the denial message when the budget
-/// denies the batch. The denied rows run no callback. DesignOptPy raises
-/// `EvaluationBudgetExceededError` at this point, so the denial is not a budget-stop result.
+/// denies the batch. The denied rows run no callback. The denial is an error, not a budget-stop
+/// result.
 pub(super) fn select_best_feasible(
     problem: &mut PointProblem<'_, '_>,
     mut result: SolveResult,
@@ -417,8 +405,8 @@ pub(super) fn select_best_feasible(
             for (row, &index) in missing.iter().enumerate() {
                 points.row_mut(row).assign(&list[index].point);
             }
-            // A denied batch is an error, as DesignOptPy raises EvaluationBudgetExceededError
-            // here. Only the final qualification turns a denial into MaxEvaluations.
+            // A denied batch is an error. Only the final qualification turns a denial into
+            // MaxEvaluations.
             let mut reservation = ledger.reserve(0, points.nrows()).map_err(budget_error)?;
             let records = constraints.evaluate_channel(points.view(), &mut reservation)?;
             for (&index, record) in missing.iter().zip(records) {
@@ -501,7 +489,7 @@ pub(super) enum Witness {
 /// `constraint_violation` gets the largest of the domain excess and the raw residual excess of
 /// the evidence that decided the verdict, and `None` with an unavailable verdict. Outside the
 /// domain the witness still adds its excess when the budget rule selects one, but no query runs,
-/// so the value is then a lower bound, as in DesignOptPy.
+/// so the value is then a lower bound.
 ///
 /// `tolerance` judges the residuals of the recorded witness and of the query (`passes`); a
 /// `Witness::Known` verdict was judged by the caller. The domain test stays exact.
@@ -586,7 +574,7 @@ fn query_point(
 /// Inputs: the result, the evidence, the raw excess of that evidence (used only when the verdict
 /// is available), and the sticky denial flag. `qualify_result` sets `status`, `success`, and
 /// `feasible`: a converged infeasible design becomes `Infeasible` in `status` and
-/// `solver_status`, with the message of DesignOptPy, and a denied check gives `MaxEvaluations`.
+/// `solver_status`, and a denied check gives `MaxEvaluations`.
 fn apply_verdict(
     result: &mut SolveResult,
     evidence: QualificationEvidence,
@@ -731,8 +719,8 @@ pub(super) fn refinement_is_returned(
 /// without one record per row, gives no observation until the next call of that callback. A
 /// disabled recorder keeps nothing; `solve` enables it only under a finite budget with constraints.
 ///
-/// Theory: this is the evidence rule of the DesignOptPy accounting boundary for a result without
-/// its own witness, and a two-phase result is such a result. The rule matches the returned design
+/// Theory: this is the evidence rule of the accounting boundary for a result without its own
+/// witness, and a two-phase result is such a result. The rule matches the returned design
 /// by its coordinates only, so it cannot tell which observation the returned phase accepted. Equal
 /// coordinates with different verdicts come only from a noisy or stateful model. Then no
 /// observation can be chosen safely, and `verdict` gives `None`, so one counted query decides.
@@ -799,9 +787,8 @@ impl Observations {
     /// Inputs: the returned design and the constraint source of the solve. Output:
     /// `Some((verdict, violation))` when at least one verified observation has the coordinates of
     /// `point` and all of them give the same verdict under the source tolerances; `violation` is
-    /// the largest raw residual excess of these observations, as DesignOptPy takes the largest
-    /// matching excess. `None` when there is no such observation, the verdicts disagree, or the
-    /// source has no constraints. A record that the source would reject (other widths or a NaN) is
+    /// the largest raw residual excess of these observations. `None` when there is no such
+    /// observation, the verdicts disagree, or the source has no constraints. A record that the source would reject (other widths or a NaN) is
     /// no evidence. `tolerance` judges the records (`passes`: the source tolerances, or one
     /// returned-design tolerance). The domain test of the design stays with the caller.
     pub(super) fn verdict(

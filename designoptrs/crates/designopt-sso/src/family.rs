@@ -1,24 +1,100 @@
-//! Group product variants and optimize shared component designs in native Rust.
+//! Group product variants and optimize shared component designs.
 //!
-//! An assignment is a set partition. Equal labels select variants that share one design.
-//! A commonality pattern is a Boolean vector that selects one possible group.
-//! Exact box intersections can prove emptiness. A finite search miss cannot prove emptiness.
+//! A product family has several product variants. Each variant has its own region of acceptable designs
+//! for one component. Variants that share one component design must all accept that design.
 //!
-//! `AssignmentScheme` holds canonical restricted-growth labels: the first label is zero, and each later
-//! label opens at most one new group. One partition then has one label vector, so a memo or a search
-//! visits each partition once. The number of partitions grows as the Bell numbers, so complete
-//! traversals are practical only for small families. Use the lazy iterators or a budgeted enumeration otherwise.
+//! # Terms
 //!
-//! Box geometry is exact: the shared bounds of a group are the intersection of its boxes, and in one
-//! dimension the greedy interval cover gives a certified minimum group count. General regions need a
-//! search for a common design (`common`). Every search result is `Feasible` (a verified witness),
-//! `CertifiedInfeasible` (a proof of emptiness), or a search miss, which proves nothing.
+//! - An *assignment* ([`AssignmentScheme`]) is a set partition of the variants. Equal labels select
+//!   variants that share one design. The labels are a canonical *restricted-growth string*: the first
+//!   label is zero, and each later label opens at most one new group. One partition then has one label
+//!   vector, so a memo or a search visits each partition once.
+//! - A *commonality pattern* is a Boolean vector that selects one candidate group of variants.
+//! - A *witness* is a finite design that passes the independent check of the section
+//!   [Verification](#verification).
+//! - A *search miss* ends a search without a witness and without a proof of emptiness. It proves
+//!   nothing, so a superset of a missed subset stays eligible. [`SearchOutcome`] names the three results.
 //!
-//! Every region has a finite declared product domain, and family designs must lie inside it.
-//! Actual classifier membership fixes the sign of a region score: accepted rows are nonpositive and
-//! rejected rows strictly positive. The variant score combines the region scores of one design as
-//! requirement deficits to rank candidates. No rule or callback can make a rejected row a witness.
-//! Every returned design passes an independent check (`verification`).
+//! The number of partitions grows as the Bell numbers ([`compute_bell_number`]), so complete traversals
+//! are practical only for small families. Use the lazy iterators ([`AssignmentIter`],
+//! [`CommonalityPatternIter`]) or a budgeted enumeration ([`enumerate_assignment_schemes`]) otherwise.
+//! A budget counts *search states*: one search state is one partial assignment, counted when the
+//! depth-first search enters it. A budget stop keeps the assignments found and reports the list as
+//! incomplete. With allowed patterns ([`restricted_assignment_schemes`]), a partial group survives only
+//! if an allowed pattern can extend it, so the search prunes whole subtrees without an allowed assignment.
+//!
+//! # Box geometry
+//!
+//! Box geometry is exact. The shared bounds of a group are the intersection of its boxes, and an empty
+//! intersection proves that the group has no common design. In one dimension, the greedy interval cover
+//! of [`group_intervals`] gives a certified minimum group count.
+//!
+//! # Common-design search
+//!
+//! General regions need a search for a design that every region of a group accepts
+//! ([`find_common_design_with_execution`]). Every region has a finite declared product domain, and the
+//! design must lie inside it. The search has three steps, from cheap to expensive:
+//!
+//! 1. Rank the known designs and the retained inside samples that pass the bounds, the signed region
+//!    scores, and the linear rows. Test the physical constraint in rank order and keep the first passing row.
+//! 2. Refine with a score search. The solver minimizes the membership-signed score under the physical
+//!    residuals and optional membership guidance. Guidance never replaces the membership check.
+//! 3. When no witness exists and every region is planar or a box, run the linear-program test
+//!    ([`polyhedral_intersection_with_equalities`]). It gives a witness candidate or a checked
+//!    certificate of emptiness. [`LinearProgramPlacement`] can move this test before step 2.
+//!
+//! The *membership-signed score* ranks candidates. Actual classifier membership fixes its sign: a design
+//! that every region accepts gets a nonpositive score, and any other design a strictly positive score.
+//! The *variant score* sets its magnitude: it combines the region scores of one design as requirement
+//! deficits ([`component_cumulative_score_with_policy`]). No rule or callback can make a rejected design a
+//! witness. The magnitude still changes continuously near a smooth region boundary, so a gradient-based
+//! solver receives a direction toward the shared region.
+//!
+//! A local constrained method, such as sequential quadratic programming, can miss a disconnected feasible
+//! set that a more expensive global search finds.
+//!
+//! # Verification
+//!
+//! A witness must pass an independent check, in this order: a finite design of the bound width, the
+//! exact bounds, the hard linear rows, region membership, the nonlinear residuals, and a finite cost
+//! ([`RejectionReason`]). An inequality residual `c` passes when `c <= tolerance`, and an equality
+//! residual `h` when `|h| <= tolerance`. The hard linear rows `A x <= b` and `E x = e` use the same
+//! tolerance, and a nonfinite linear residual rejects the design. Bounds and membership stay exact.
+//! Solver scores and solver observations never select the returned design.
+//!
+//! The local solver needs finite rows. At the solver boundary, an inactive `-inf` inequality becomes
+//! `-1`, and a rejecting `+inf` inequality becomes `+1`. The checks read the raw residuals, and an
+//! infinite equality residual rejects the design.
+//!
+//! # Grouping
+//!
+//! Clique grouping ([`clique_compatible_groups`]) records each pair of variants as witnessed, unresolved,
+//! or certified impossible. Pairwise feasibility does not prove that a larger group is feasible, so every
+//! accepted group needs a verified joint witness. Unresolved pairs stay eligible. The clique methods
+//! ([`CliqueSelectionMethod`]) differ in how they retry after a failed joint search. None certifies a
+//! minimum cover.
+//!
+//! Each grouping or family call keeps a memo of conclusive subsets. A verified witness or a certified
+//! emptiness is reused. A certified empty subset also rejects every superset, because a superset of an
+//! empty intersection is empty.
+//!
+//! Random grouping ([`random_compatible_groups`]) samples the proposal envelope and counts which regions
+//! accept each row after the domain and physical filters. The pattern with the largest coverage wins.
+//! Commonality validation ([`validate_component_commonality`]) grows subsets in increasing cardinality,
+//! so certified failures prune their supersets before they are searched.
+//!
+//! # Family optimization
+//!
+//! [`optimize_product_family_with_execution`] visits canonical assignments: every assignment, the
+//! built-in genetic heuristic, or a caller metaheuristic ([`FamilyAssignmentSearch`]). For
+//! each requested assignment, the group searches give the admissible bounds and starts. One bounded
+//! continuous solve then minimizes the family cost of the *packed design*: one block of component
+//! coordinates per group, in group-label order. The packed width depends on the assignment, so the
+//! linear rows of the packed design are given per assignment ([`PreparedFamilyAssignment`]).
+//!
+//! A certified infeasible group skips the cost solve. Only a verified finite-cost design can become the
+//! best candidate. The evaluation budget counts requested entries, memo answers included, so it admits a
+//! fixed prefix of the traversal. A complete traversal does not prove a continuous global optimum.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -31,16 +107,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-/// Canonical labels of a set partition, stored in product-variant order.
+/// Canonical labels of a set partition, one label per product variant.
+///
 /// The first label is zero. Each later label is at most the previous maximum plus one.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_sso::family::AssignmentScheme;
+///
+/// let assignment = AssignmentScheme::canonicalize(&[7, 3, 7]);
+/// assert_eq!(assignment.groups(), &[0, 1, 0]);
+/// assert_eq!(assignment.memberships(), vec![vec![0, 2], vec![1]]);
+/// assert!(AssignmentScheme::new(vec![1, 0]).is_err());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct AssignmentScheme {
     groups: Vec<usize>,
 }
 
 impl AssignmentScheme {
-    /// Validate canonical nonnegative labels and return their owned assignment.
-    /// Empty input describes the single partition of an empty variant set.
+    /// Take canonical labels and return their assignment.
+    ///
+    /// An empty vector describes the single partition of an empty variant set.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when the labels are not a zero-based restricted-growth string.
     pub fn new(groups: Vec<usize>) -> Result<Self> {
         let mut next_label = 0;
         for &group in &groups {
@@ -56,8 +149,7 @@ impl AssignmentScheme {
         Ok(Self { groups })
     }
 
-    /// Relabel arbitrary nonnegative identifiers in first-occurrence order.
-    /// Return the same partition with unique canonical labels.
+    /// Relabel arbitrary identifiers in first-occurrence order and return the same partition.
     pub fn canonicalize(labels: &[usize]) -> Self {
         let mut mapping = BTreeMap::new();
         let groups = labels
@@ -92,30 +184,38 @@ impl AssignmentScheme {
 
 /// Relabel group labels by first appearance and move the matching column blocks of companion matrices.
 ///
-/// Behavior: `labels` holds one group label per product variant. The function returns the canonical
-/// first-appearance labels of [`AssignmentScheme::canonicalize`]. Each companion matrix in `arrays` holds
-/// equal-width column blocks, one block per distinct label, in ascending order of the distinct labels:
-/// for `N` distinct labels and `K` columns per label, the label of rank `j` (zero-based, ascending) owns
-/// the columns `j K .. (j + 1) K`. Gapped labels are valid, and a large label needs no large array.
-/// The returned matrix keeps every row. Its block `g` is the input block of the label that becomes
-/// canonical label `g`, so each group keeps its own values. Labels `[2, 0, 2, 1]` with the companion
-/// `[[0, 1, 10, 11, 20, 21]]` give `[0, 1, 0, 2]` and `[[20, 21, 0, 1, 10, 11]]`. Labels `[9, 5, 9]` with
-/// `[[50, 51, 90, 91]]` (label 5 owns columns 0 and 1, label 9 owns columns 2 and 3) give `[0, 1, 0]` and
-/// `[[90, 91, 50, 51]]`. Labels `0..k` give the same blocks as a label-indexed layout, because their rank
-/// equals their value.
+/// `labels` holds one group label per product variant; gapped labels are valid. Each companion matrix
+/// in `arrays` holds equal-width column blocks, one block per distinct label, in ascending label order:
+/// for `K` columns per label, the label of rank `j` (zero-based, ascending) owns the columns
+/// `j K .. (j + 1) K`. Pass a one-dimensional companion as a one-row matrix. The function returns the
+/// labels of [`AssignmentScheme::canonicalize`] and one matrix per companion, in input order and with the
+/// input shape. Block `g` of a returned matrix is the input block of the label that becomes canonical
+/// label `g`, so each group keeps its own values.
 ///
-/// Inputs: `labels`, a nonempty vector of nonnegative labels; `arrays`, zero or more matrices whose
-/// column count is a multiple of the number `k` of distinct labels. Pass a one-dimensional companion
-/// as a one-row matrix.
-/// Output: the canonical assignment and one reordered matrix per companion, in input order, with the
-/// input shapes.
-/// Errors (`InvalidInput`): `"groups must be a nonempty label vector"` and
-/// `"grouped array columns must divide evenly by the group count"`.
+/// # Errors
 ///
-/// Theory: a set partition does not depend on the names of its labels. Canonical relabeling is a
-/// permutation of the label names. The companion blocks are indexed by the label ranks, so the same
-/// permutation must move the blocks, or a group would read the values of another group. The output
-/// is therefore a block permutation of the columns of each companion.
+/// `InvalidInput` when `labels` is empty, or when the column count of a companion is not a multiple of
+/// the number of distinct labels.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_sso::family::canonicalize_assignment_with_arrays;
+/// use ndarray::array;
+///
+/// // Label 5 owns columns 0 and 1; label 9 owns columns 2 and 3.
+/// let companion = array![[50.0, 51.0, 90.0, 91.0]];
+/// let (assignment, arrays) =
+///     canonicalize_assignment_with_arrays(&[9, 5, 9], &[companion.view()]).unwrap();
+/// assert_eq!(assignment.groups(), &[0, 1, 0]);
+/// assert_eq!(arrays[0], array![[90.0, 91.0, 50.0, 51.0]]);
+/// ```
+///
+/// # Notes
+///
+/// A set partition does not depend on the names of its labels, so canonical relabeling permutes the
+/// names. The companion blocks follow the label ranks, so the same permutation must move the blocks, or
+/// a group would read the values of another group.
 pub fn canonicalize_assignment_with_arrays(
     labels: &[usize],
     arrays: &[ArrayView2<'_, f64>],
@@ -174,7 +274,7 @@ pub enum AssignmentOrder {
 }
 
 impl AssignmentOrder {
-    /// Return the hyphenated name that DesignOptPy also uses: `by-groups` or `restricted-growth`.
+    /// Return the hyphenated name: `by-groups` or `restricted-growth`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ByGroups => "by-groups",
@@ -182,8 +282,8 @@ impl AssignmentOrder {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
-    /// Accept `by-groups` and `restricted-growth`.
+    /// Parse a name of [`as_str`](Self::as_str) under the rule of [`designopt_core::choice_names`].
+    /// Return `None` for an unsupported name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["by-groups", "restricted-growth"]) {
             Some("by-groups") => Some(Self::ByGroups),
@@ -255,8 +355,10 @@ struct AssignmentFrame {
     candidate: usize,
 }
 
-/// Lazy canonical partitions with memory proportional to variant count and supplied restrictions.
-/// No Bell-number calculation or complete collection is required before the first result.
+/// Lazy iterator over canonical set partitions.
+///
+/// Memory grows with the variant count and the supplied patterns only. The first partition needs no
+/// Bell-number calculation and no complete collection.
 #[derive(Debug, Clone)]
 pub struct AssignmentIter {
     labels: Vec<usize>,
@@ -269,7 +371,8 @@ pub struct AssignmentIter {
 
 impl AssignmentIter {
     /// Enumerate every partition of `n_variants` in the selected order.
-    /// The empty set produces one empty assignment. Callers can stop after any prefix.
+    ///
+    /// Zero variants give one empty assignment. A caller can stop after any prefix.
     pub fn new(n_variants: usize, order: AssignmentOrder) -> Self {
         Self {
             labels: vec![0; n_variants],
@@ -289,9 +392,14 @@ impl AssignmentIter {
         }
     }
 
-    /// Enumerate partitions whose complete groups occur in `patterns`.
-    /// Each nonempty Boolean row has `n_variants` entries. Empty pattern input admits no nonempty partition.
-    /// Partial groups prune only when no allowed row can extend them without changing assigned labels.
+    /// Enumerate the partitions whose groups all occur as rows of `patterns`.
+    ///
+    /// An empty `patterns` admits no nonempty partition. The search prunes a partial group only when no
+    /// allowed row can extend it without changing an assigned label.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a row does not have `n_variants` entries or has no `true` entry.
     pub fn restricted(
         n_variants: usize,
         patterns: &[Vec<bool>],
@@ -320,7 +428,7 @@ impl Iterator for AssignmentIter {
     type Item = AssignmentScheme;
 
     /// Return the next canonical partition, or `None` after complete traversal.
-    /// Iterative depth-first search keeps the defining label decisions visible and avoids recursive stack growth.
+    /// An iterative depth-first search avoids recursive stack growth.
     fn next(&mut self) -> Option<Self::Item> {
         if self.empty_pending {
             self.empty_pending = false;
@@ -390,17 +498,27 @@ pub struct BellNumberResult {
 
 /// Return the Bell number of `n_elements`, its final Stirling row, and the complete Stirling table.
 ///
-/// Inputs: `n_elements`, the number of labeled elements; zero is valid.
-/// Output: a [`BellNumberResult`]. For four elements, the row is `[1, 7, 6, 1]`, the number is 15, and
-/// the table rows are `[1, 0, 0, 0]`, `[1, 1, 0, 0]`, `[1, 3, 1, 0]`, and `[1, 7, 6, 1]`. Zero elements
-/// give the number 1, the row `[1]`, and the table `[[1]]`.
-/// Errors: `Numerical` when an exact count does not fit `u128`. The Bell number fits up to
-/// `n_elements = 42`. The function never rounds a count.
+/// `n_elements` is the number of labeled elements; zero is valid. The table holds `n^2` exact integers,
+/// one row per level of the recurrence `S(m, k) = k S(m - 1, k) + S(m - 1, k - 1)`: element `m` joins one
+/// of the `k` existing groups of a partition of the first `m - 1` elements, or it opens a new group.
+/// `S(0, 0) = 1` starts the recurrence.
 ///
-/// Theory: the recurrence `S(m, k) = k S(m - 1, k) + S(m - 1, k - 1)` adds element `m` to a partition of
-/// the first `m - 1` elements. The element joins one of the `k` existing groups, or it opens a new group.
-/// `S(0, 0) = 1` starts the recurrence. Each table row is one level of this dynamic program, so a reader
-/// can inspect every level. The table holds `n^2` integers.
+/// # Errors
+///
+/// `Numerical` when an exact count does not fit `u128`. The Bell number fits up to `n_elements = 42`.
+/// The function never rounds a count.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_sso::family::compute_bell_number;
+///
+/// let result = compute_bell_number(4).unwrap();
+/// assert_eq!(result.number, 15);
+/// assert_eq!(result.stirling_row, vec![1, 7, 6, 1]);
+/// assert_eq!(result.stirling_table[2], vec![1, 3, 1, 0]);
+/// assert_eq!(compute_bell_number(0).unwrap().stirling_table, vec![vec![1]]);
+/// ```
 pub fn compute_bell_number(n_elements: usize) -> Result<BellNumberResult> {
     if n_elements == 0 {
         return Ok(BellNumberResult {
@@ -459,9 +577,12 @@ fn stirling_rows(n_elements: usize) -> Result<Vec<Vec<u128>>> {
 /// Return `S(n, 1), ..., S(n, n)`, the number of partitions of `n_elements` into each group count.
 ///
 /// This is the `stirling_row` of [`compute_bell_number`]. Zero elements give the single entry
-/// `S(0, 0) = 1`. Three elements give `[1, 3, 1]`.
-/// Errors: `Numerical` when an entry does not fit `u128`. The row needs no Bell number, so it stays
-/// available for a set size whose Bell number exceeds `u128`.
+/// `S(0, 0) = 1`. Three elements give `[1, 3, 1]`. The row needs no Bell number, so it stays available
+/// for a set size whose Bell number exceeds `u128`.
+///
+/// # Errors
+///
+/// `Numerical` when an entry does not fit `u128`.
 pub fn stirling_numbers(n_elements: usize) -> Result<Vec<u128>> {
     if n_elements == 0 {
         return Ok(vec![1]);
@@ -473,15 +594,19 @@ pub fn stirling_numbers(n_elements: usize) -> Result<Vec<u128>> {
 
 /// Return the Bell number, the count of all set partitions of `n_elements`.
 ///
-/// This is the `number` of [`compute_bell_number`]. Checked `u128` arithmetic returns a `Numerical` error
-/// when the exact integer is not representable (above `n_elements = 42`).
+/// This is the `number` of [`compute_bell_number`].
+///
+/// # Errors
+///
+/// `Numerical` when the exact integer does not fit `u128` (above `n_elements = 42`).
 pub fn bell_number(n_elements: usize) -> Result<u128> {
     Ok(compute_bell_number(n_elements)?.number)
 }
 
-/// Collect every canonical partition without an item-count cap.
-/// Use AssignmentIter when only a prefix is needed. Allocation failure is not a work-budget result.
-/// `enumerate_assignment_schemes` bounds the work with a search-state budget and reports completion.
+/// Collect every canonical partition, without a work limit.
+///
+/// Use [`AssignmentIter`] when only a prefix is needed. [`enumerate_assignment_schemes`] bounds the work
+/// with a search-state budget and reports completion.
 pub fn all_assignment_schemes(
     n_variants: usize,
     order: AssignmentOrder,
@@ -526,7 +651,7 @@ impl Iterator for Combinations {
     }
 }
 
-/// Lazy Boolean vectors with an exact number of selected entries.
+/// Lazy iterator over Boolean vectors with an exact number of `true` entries.
 #[derive(Debug, Clone)]
 pub struct BinaryVectorIter {
     n_elements: usize,
@@ -534,8 +659,10 @@ pub struct BinaryVectorIter {
 }
 
 impl BinaryVectorIter {
-    /// Enumerate length-n Boolean vectors with k true entries in active-index lexicographic order.
-    /// k greater than n produces no vectors. n=k=0 produces one empty vector.
+    /// Enumerate the vectors of length `n_elements` with `n_ones` true entries.
+    ///
+    /// The order is lexicographic in the indices of the true entries. `n_ones > n_elements` gives no
+    /// vector, and `n_elements = n_ones = 0` gives one empty vector.
     pub fn new(n_elements: usize, n_ones: usize) -> Self {
         Self {
             n_elements,
@@ -559,9 +686,10 @@ impl Iterator for BinaryVectorIter {
     }
 }
 
-/// Lazy nonempty sharing patterns, by default ordered by decreasing selected-member count.
-/// Within a count, false entries increase lexicographically as in Boolean-product order.
-/// [`CommonalityPatternIter::with_order`] also offers the unsorted Boolean-product order.
+/// Lazy iterator over the nonempty commonality patterns of a variant set.
+///
+/// [`CommonalityPatternIter::with_order`] defines the two orders. Memory grows with the variant count
+/// only, and no order has a machine-word bit limit.
 #[derive(Debug, Clone)]
 pub struct CommonalityPatternIter {
     n_variants: usize,
@@ -582,29 +710,26 @@ enum PatternTraversal {
 }
 
 impl CommonalityPatternIter {
-    /// Enumerate every nonempty subset by decreasing selected count. Optionally omit one-variant subsets.
-    /// Memory grows with n_variants. No power-of-two allocation or bit-width limit is required.
-    /// This is `with_order(n_variants, exclude_singletons, true)`.
+    /// Enumerate every nonempty pattern by decreasing selected count.
+    ///
+    /// This is [`with_order`](Self::with_order)`(n_variants, exclude_singletons, true)`.
     pub fn new(n_variants: usize, exclude_singletons: bool) -> Self {
         Self::with_order(n_variants, exclude_singletons, true)
     }
 
-    /// Enumerate every nonempty subset in the sorted or the unsorted order.
+    /// Enumerate every nonempty pattern of width `n_variants` in the sorted or the unsorted order.
     ///
-    /// Inputs: `n_variants`, the pattern width; `exclude_singletons`, which omits the rows that select
-    /// one variant; `sort_by_shared_count`, which selects the order. The all-false row is always omitted.
+    /// `exclude_singletons` omits the rows that select one variant; the all-false row is always omitted.
+    /// The iterator yields `2^n - 1` rows, or `2^n - 1 - n` without singletons, and both orders hold the
+    /// same rows.
     ///
-    /// With `sort_by_shared_count = true` (the order of [`CommonalityPatternIter::new`]), rows come by
-    /// decreasing number of selected variants. Within one count, false entries increase lexicographically,
-    /// as in Boolean-product order. With `false`, rows come in Boolean-product order: the order of
-    /// counting in binary with the first position as the most significant bit, so the last position
-    /// changes fastest and the first row selects only the last variant. For `n_variants = 3`, the
-    /// unsorted rows are `001, 010, 011, 100, 101, 110, 111` and the sorted rows are
-    /// `111, 011, 101, 110, 001, 010, 100` (`1` selects a variant). DesignOptPy uses the same two orders.
+    /// - `sort_by_shared_count = true`: rows come by decreasing number of selected variants. Within one
+    ///   count, the false entries increase lexicographically.
+    /// - `false`: Boolean-product order, which counts in binary with the first position as the most
+    ///   significant bit. The last position changes fastest, and the first row selects only the last variant.
     ///
-    /// Output: an iterator of `2^n - 1` rows (`2^n - 1 - n` without singletons). Both orders hold the
-    /// same rows. The unsorted iterator steps an odometer over one Boolean row, so neither order has a
-    /// machine-word bit limit, and each keeps memory proportional to `n_variants`.
+    /// For `n_variants = 3`, the unsorted rows are `001, 010, 011, 100, 101, 110, 111` and the sorted rows
+    /// are `111, 011, 101, 110, 001, 010, 100` (`1` selects a variant).
     pub fn with_order(
         n_variants: usize,
         exclude_singletons: bool,
@@ -672,9 +797,9 @@ impl Iterator for CommonalityPatternIter {
     }
 }
 
-/// Collect all nonempty commonality patterns, sorted by decreasing selected count, without an item-count cap.
-/// Singleton exclusion removes one-member rows. The lazy iterator avoids a machine-word bit-mask limit.
-/// This is `all_commonality_patterns_with_order(n_variants, exclude_singletons, true)`.
+/// Collect all nonempty commonality patterns by decreasing selected count, without a work limit.
+///
+/// This is [`all_commonality_patterns_with_order`]`(n_variants, exclude_singletons, true)`.
 pub fn all_commonality_patterns(
     n_variants: usize,
     exclude_singletons: bool,
@@ -682,13 +807,9 @@ pub fn all_commonality_patterns(
     all_commonality_patterns_with_order(n_variants, exclude_singletons, true)
 }
 
-/// Collect all nonempty commonality patterns in the sorted or the unsorted order, without an item-count cap.
+/// Collect all nonempty commonality patterns in the sorted or the unsorted order, without a work limit.
 ///
-/// Inputs and order: as [`CommonalityPatternIter::with_order`]. `sort_by_shared_count = false` gives
-/// Boolean-product order, in which the last position changes fastest and the first row selects only the
-/// last variant (`n_variants = 3`: `001, 010, 011, 100, 101, 110, 111`). `true` gives decreasing selected
-/// count; within one count, false entries increase lexicographically.
-/// Output: `2^n - 1` rows, or `2^n - 1 - n` without singletons. Allocation failure is not a work-budget result.
+/// The inputs, the rows, and the orders are those of [`CommonalityPatternIter::with_order`].
 pub fn all_commonality_patterns_with_order(
     n_variants: usize,
     exclude_singletons: bool,
@@ -702,15 +823,15 @@ pub fn all_commonality_patterns_with_order(
 
 /// Add one selected member to each Boolean row, then remove duplicate rows.
 ///
-/// Input rows have one common width and one common cardinality (number of `true` entries): the rows of one level
-/// of a commonality frontier. Zero rows give zero rows. Output: every row that turns one `false` entry of an input row
-/// into `true`, once each, in descending lexicographic Boolean order (first entry most significant), as in
-/// DesignOptPy. A budget stop then tests the same patterns in both implementations. A row with only `true` entries
-/// adds nothing.
+/// The input rows are one level of a commonality frontier: one common width and one common cardinality
+/// (number of `true` entries). The output holds every row that turns one `false` entry of an input row
+/// into `true`, once each, in descending lexicographic order (first entry most significant). A row with
+/// only `true` entries adds nothing, and zero rows give zero rows.
 ///
-/// Errors (`InvalidInput`), checked in this order: `"binary vectors must have one common width"` and
-/// `"binary vectors must have one common cardinality"`. Rows of different cardinality would mix two levels, so the
-/// output would not be one level. DesignOptPy rejects them too.
+/// # Errors
+///
+/// `InvalidInput`, checked in this order: the rows have different widths, or different cardinalities.
+/// Rows of different cardinality would mix two levels, so the output would not be one level.
 pub fn increase_binary_cardinality(patterns: &[Vec<bool>]) -> Result<Vec<Vec<bool>>> {
     let width = patterns.first().map_or(0, Vec::len);
     if patterns.iter().any(|pattern| pattern.len() != width) {
@@ -756,11 +877,14 @@ fn validate_patterns(patterns: &[Vec<bool>], width: usize) -> Result<()> {
     }
 }
 
-/// Logical termination of a family operation. Completion describes work, not global optimality.
+/// Why a family operation or a continuous search stopped.
+///
+/// Completion describes the work done, not global optimality. [`FamilyStopReason`] is the coarser
+/// vocabulary of the discrete operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FamilyTermination {
-    /// The requested discrete/native schedule ended, or a caller bounded algorithm returned normally.
+    /// The requested schedule ended, or a caller algorithm returned normally.
     /// This does not certify numerical convergence or optimality.
     Complete,
     /// The explicit assignment limit prevented more work.
@@ -777,40 +901,36 @@ pub enum FamilyTermination {
     WitnessFound,
 }
 
-/// Actual work performed by one operation, independent of diagnostic-history retention.
+/// Actual work of one family operation, counted also when no history is kept.
+///
+/// `search_misses`, `pooled_rows`, `pooled_member_rows`, and `linear_program_reuses` read back as zero
+/// from a saved record without them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FamilyDiagnostics {
-    /// Processed discrete assignment schemes, including exact infeasible schemes.
+    /// Processed assignments, including assignments with a certified infeasible group.
     pub assignment_evaluations: usize,
     /// Subset queries, including cache hits, or sampled pattern-selection batches in random grouping.
     pub pattern_checks: usize,
     /// Started common-design searches, excluding cache hits and exact subset pruning.
     pub common_design_searches: usize,
-    /// Common-design searches of this call that ended as a search miss: neither a verified witness nor a
-    /// proof of infeasibility. Counted with `common_design_searches`. A reused miss (`reuse_search_misses`)
-    /// is a cache hit and does not count again. A search that a cancellation stopped without a witness
-    /// counts here too, because it decided nothing. Each search of the call ends as a verified witness, a
-    /// proof of infeasibility, or a search miss, so `common_design_searches` minus `search_misses` is the
-    /// number of conclusive searches. DesignOptPy `SearchDiagnostics.search_misses` has the same meaning.
-    /// Saved records without this field read back with the default 0.
+    /// Common-design searches of this call that ended as a search miss, also when a cancellation stopped
+    /// them without a witness. `common_design_searches` minus `search_misses` is the number of
+    /// conclusive searches. A reused miss (`reuse_search_misses`) is a cache hit and does not count again.
     #[serde(default)]
     pub search_misses: usize,
-    /// Classified design-region pairs. A batch of n rows in m regions costs n*m cells.
+    /// Classified design-region pairs. A batch of `n` rows in `m` regions costs `n * m` cells.
     /// A reused classification of the same point or retained row costs no cell.
     pub classification_cells: usize,
-    /// Candidate rows scored during common-design search.
+    /// Candidate rows scored during common-design search, including every scored solver point.
     pub scored_rows: usize,
     /// Rows that the retained-sample step of the common-design search scores: the known designs plus the
-    /// retained inside samples. Only that step counts here; `scored_rows` also counts every scored solver
-    /// point. Zero when the step scores nothing: no regions, disjoint bounds, an empty pool, or cancellation.
+    /// retained inside samples. Zero when the step scores nothing: no regions, disjoint bounds, an empty
+    /// pool, or cancellation.
     #[serde(default)]
     pub pooled_rows: usize,
-    /// Pooled rows inside the exact common bounds whose membership-signed score is at most zero and that pass
-    /// the hard linear rows of the options (`CommonDesignOptions::linear_inequalities` and
-    /// `linear_equalities`, when set), counted before the physical check. They are the candidates of that
-    /// check, and without a physical constraint each of them is a verified witness. With the default score
-    /// this means that every region accepts the row; a custom score must also be at most zero. Without
-    /// linear rows the count is unchanged. At most `pooled_rows`.
+    /// Pooled rows that are candidates of the physical check: inside the exact common bounds, with a
+    /// membership-signed score of at most zero, and passing the hard linear rows of the options. Without
+    /// a physical constraint, each of them is a verified witness. At most `pooled_rows`.
     #[serde(default)]
     pub pooled_member_rows: usize,
     /// Family objective callback calls.
@@ -838,8 +958,9 @@ pub struct FamilyDiagnostics {
     pub requested_method: Option<CliqueSelectionMethod>,
     /// Resolved clique method. `None` means that no method applied, for example without regions.
     pub selected_method: Option<CliqueSelectionMethod>,
-    /// Product and selected component variant counts, when applicable.
+    /// Number of product variants of a clique grouping call. `None` for other operations.
     pub number_product_variants: Option<usize>,
+    /// Number of accepted groups (component variants) of a clique grouping call. `None` for other operations.
     pub number_component_variants: Option<usize>,
     /// Total elapsed wall time in seconds.
     pub elapsed_seconds: f64,
@@ -853,9 +974,14 @@ fn add_count(counter: &mut usize, increment: usize) -> Result<()> {
     Ok(())
 }
 
-/// Exact intersection of nonempty finite boxes with one common dimension.
-/// Return `None` exactly when a coordinate's maximum lower bound exceeds its minimum upper bound.
-/// Inclusive faces retain touching and fixed-coordinate intersections.
+/// Return the exact intersection of boxes of one common dimension, or `None` when it is empty.
+///
+/// The intersection is empty exactly when, in some coordinate, the largest lower bound exceeds the
+/// smallest upper bound. Faces are inclusive, so touching boxes intersect in a box with a fixed coordinate.
+///
+/// # Errors
+///
+/// `InvalidInput` for an empty slice or boxes of different dimensions.
 pub fn intersect_boxes(boxes: &[DesignBox]) -> Result<Option<DesignBox>> {
     validate_boxes(boxes)?;
     intersect_box_sequence(boxes.iter())
@@ -887,8 +1013,11 @@ fn intersect_box_sequence<'a>(
     }
 }
 
-/// Return the smallest axis-aligned box containing all nonempty input boxes.
-/// Every box has the same positive dimension and finite ordered endpoints.
+/// Return the smallest axis-aligned box that contains every input box.
+///
+/// # Errors
+///
+/// `InvalidInput` for an empty slice or boxes of different dimensions.
 pub fn all_inclusive_bounds(boxes: &[DesignBox]) -> Result<DesignBox> {
     let dimension = validate_boxes(boxes)?;
     let mut lower = boxes[0].lower().clone();
@@ -942,22 +1071,27 @@ fn project_box(bounds: &DesignBox, coordinates: &[usize]) -> Result<DesignBox> {
     )
 }
 
-/// A complete grouping and each group's exact intersection in canonical label order.
+/// A complete grouping of product boxes and the exact intersection of each group.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxGrouping {
-    /// Group of each variant in original variant order.
+    /// Group of each variant, in variant order.
     pub assignment: AssignmentScheme,
-    /// Exact intersection of every group's projected boxes.
+    /// Exact intersection of the projected boxes of each group, in canonical label order.
     pub shared_boxes: Vec<DesignBox>,
-    /// True only for the one-dimensional greedy stabbing algorithm.
+    /// True when the group count is a proven minimum: only for a one-dimensional component.
     pub minimum_group_count_certified: bool,
 }
 
-/// Group finite ordered intervals with the fewest shared designs.
-/// Input holds one `[lower, upper]` pair per variant. Empty input returns an empty grouping.
-/// Select the largest remaining lower endpoint and remove every interval that contains it.
-/// Moving any required stabbing point to that endpoint preserves all intervals it previously hit.
-/// Repeating this exchange argument proves the minimum group count in one dimension.
+/// Group intervals with the fewest shared designs.
+///
+/// `intervals` holds one `[lower, upper]` pair per variant; an empty slice gives an empty grouping. The
+/// greedy step selects the largest remaining lower endpoint and groups every interval that contains it.
+/// The group count is a proven minimum: any point that stabs the interval of that endpoint can move to
+/// the endpoint and still stab every remaining interval that it stabbed before.
+///
+/// # Errors
+///
+/// `InvalidInput` for a nonfinite or unordered pair.
 pub fn group_intervals(intervals: &[[f64; 2]]) -> Result<BoxGrouping> {
     if intervals
         .iter()
@@ -981,11 +1115,18 @@ pub fn group_intervals(intervals: &[[f64; 2]]) -> Result<BoxGrouping> {
     Ok(group_boxes(&boxes, Some(&[vec![0]]))?.remove(0))
 }
 
-/// Greedily group product boxes independently for each requested component.
-/// `None` or an empty coordinate list makes each coordinate a separate component.
-/// Process coordinates in caller order. In each coordinate, retain boxes containing the largest selected lower endpoint.
-/// Recompute exact intersections after selection because later coordinates can remove an earlier endpoint's owner.
-/// The result minimizes group count for one-dimensional components only. Coordinate order can change multidimensional results.
+/// Group product boxes greedily, independently for each component, and return one grouping per component.
+///
+/// A component is an ordered list of coordinates. `None` or an empty list makes each coordinate a
+/// separate component; an empty `boxes` gives no grouping. Each greedy step visits the coordinates of the
+/// component in the given order and keeps the boxes that contain the largest lower endpoint of the kept
+/// boxes. The group count is a proven minimum for one-dimensional components only; for a larger component,
+/// the coordinate order can change the result.
+///
+/// # Errors
+///
+/// `InvalidInput` for boxes of different dimensions, or for a component list that is empty, repeats a
+/// coordinate, or names a coordinate out of range.
 pub fn group_boxes(
     boxes: &[DesignBox],
     component_indices: Option<&[Vec<usize>]>,
@@ -1047,32 +1188,39 @@ pub fn group_boxes(
     Ok(output)
 }
 
-/// A tested sharing pattern and its exact projected box intersection.
+/// A tested commonality pattern and the exact intersection of its projected boxes.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxCommonalityEntry {
-    /// One selected-member flag per original variant.
+    /// One selected-member flag per variant.
     pub pattern: Vec<bool>,
-    /// `None` certifies an empty intersection for this tested pattern.
+    /// The intersection, or `None`, which certifies that the selected boxes share no design.
     pub intersection: Option<DesignBox>,
 }
 
-/// Tested commonality entries. Untested patterns are absent, never marked infeasible.
+/// Tested commonality patterns of one component. An untested pattern is absent, never marked infeasible.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxCommonalityResult {
-    /// Coordinates in the component's local order.
+    /// Coordinates of the component, in its local order.
     pub coordinates: Vec<usize>,
-    /// All processed patterns, including proven empty intersections.
+    /// Every tested pattern, including the certified empty intersections.
     pub entries: Vec<BoxCommonalityEntry>,
-    /// Why traversal ended. Only Complete means every requested pattern was tested.
+    /// Why the traversal ended. Only `Complete` means that every requested pattern was tested.
     pub termination: FamilyTermination,
-    /// Actual pattern work and elapsed wall time.
+    /// Pattern count and elapsed wall time of this component.
     pub diagnostics: FamilyDiagnostics,
 }
 
-/// Test exact box commonality for each component with an optional operation-wide pattern budget.
-/// `patterns=None` lazily enumerates all nonempty subsets. Explicit rows must match the variant count.
-/// Count one processed pattern per component. A zero limit performs no intersection work.
-/// A cancellation predicate runs before each pattern. The result retains tested entries and marks partial traversal.
+/// Test exact box commonality for each component, with an optional pattern budget for the whole call.
+///
+/// `component_indices` follows [`group_boxes`]. `patterns = None` enumerates every nonempty pattern
+/// lazily. One tested pattern of one component costs one unit of `evaluation_budget`; a zero budget
+/// tests nothing. `cancellation` runs before each pattern. After a stop, each later component returns no
+/// entry and the same termination.
+///
+/// # Errors
+///
+/// `InvalidInput` for an empty `boxes`, boxes of different dimensions, an invalid component list, or a
+/// pattern row of another width or without a `true` entry.
 pub fn box_commonality(
     boxes: &[DesignBox],
     component_indices: Option<&[Vec<usize>]>,
@@ -1156,8 +1304,15 @@ pub fn box_commonality(
     Ok(output)
 }
 
-/// Return concatenated exact group intersections for one component assignment.
-/// Blocks follow canonical group labels, then caller coordinate order. An empty group intersection returns `None`.
+/// Return the exact group intersections of one assignment as one packed box, or `None` when a group is empty.
+///
+/// The packed box holds one block per group in canonical label order, and each block lists `coordinates`
+/// in the given order.
+///
+/// # Errors
+///
+/// `InvalidInput` for an empty `boxes`, boxes of different dimensions, an invalid coordinate list, or an
+/// assignment whose width differs from the box count.
 pub fn box_assignment_bounds(
     boxes: &[DesignBox],
     coordinates: &[usize],
@@ -1197,23 +1352,30 @@ pub fn box_assignment_bounds(
 
 /// Pack the pattern-row values of one assignment into one flat vector, in group-label order.
 ///
-/// Behavior: for each group of `assignment`, in canonical label order, the function finds the pattern
-/// row whose true entries are exactly the group members. It concatenates the matching rows of `values`.
-/// The result has one block per group, so each shared design reads the values of its own group.
-/// Patterns `[[1, 1, 0], [0, 0, 1]]`, assignment `[0, 0, 1]`, and values `[[10, 20], [30, 40]]` give
-/// `[10, 20, 30, 40]`.
+/// For each group of `assignment`, in canonical label order, the function finds the pattern row whose
+/// true entries are exactly the group members, and it appends the matching row of `values`. A pattern row
+/// is the indicator vector of one group, so a unique row identifies the values of a group. `patterns`
+/// holds unique rows of the assignment width; an all-false row is valid and matches no group. `values`
+/// has one row per pattern row, and the function copies its entries without interpretation. The result
+/// has `groups * values.ncols()` entries.
 ///
-/// Inputs: `assignment`, the canonical labels of `n` variants; `patterns`, unique Boolean rows of
-/// width `n`. An all-false row is valid and matches no group. `values` has one row per pattern row and
-/// any finite or nonfinite entries; the function copies them without interpretation.
-/// Output: a vector of `groups * values.ncols()` entries.
-/// Errors (`InvalidInput`), checked in this order: `"patterns must be a binary matrix matching assignment width"`,
-/// `"patterns must be unique"`, `"pattern values must have one matrix row per pattern"`, and
-/// `"assignment membership is absent from the supplied patterns"`.
+/// # Errors
 ///
-/// Theory: a group of an assignment is a set of variants, and a pattern row is the indicator vector of
-/// one such set. Equal sets have equal indicator vectors, so a unique row identifies the values of a
-/// group without ambiguity. A duplicate row would give two candidate value rows for one group.
+/// `InvalidInput`, checked in this order: a pattern row of another width, a repeated pattern row, a
+/// `values` row count other than the pattern count, and a group without a matching pattern row.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_sso::family::{AssignmentScheme, vectors_for_assignment_scheme};
+/// use ndarray::array;
+///
+/// let assignment = AssignmentScheme::new(vec![0, 0, 1]).unwrap();
+/// let patterns = vec![vec![true, true, false], vec![false, false, true]];
+/// let values = array![[10.0, 20.0], [30.0, 40.0]];
+/// let packed = vectors_for_assignment_scheme(&assignment, &patterns, values.view()).unwrap();
+/// assert_eq!(packed, array![10.0, 20.0, 30.0, 40.0]);
+/// ```
 pub fn vectors_for_assignment_scheme(
     assignment: &AssignmentScheme,
     patterns: &[Vec<bool>],
@@ -1236,39 +1398,31 @@ pub struct AssignmentVectorization {
     pub values_by_assignment: Vec<Vec<Array1<f64>>>,
 }
 
-/// Pack the pattern values of several value inputs for the supplied or generated assignments of each component type.
+/// Pack several value inputs for the supplied or generated assignments of each component type.
 ///
-/// Behavior: for component `c`, the function takes the supplied assignments, or generates every
-/// assignment whose groups all equal pattern rows. It then packs each value input for each assignment
-/// as [`vectors_for_assignment_scheme`] does. Several value inputs (for example lower bounds, upper
-/// bounds, and starts) are packed with the same group order.
+/// Each value input (for example lower bounds, upper bounds, and starts) is packed per assignment as
+/// [`vectors_for_assignment_scheme`] does, so all inputs share one group order.
 ///
-/// Inputs:
-/// - `n_variants[c]`: the variant count of component `c`. Rust pattern rows cannot carry a width when a
-///   component has no row, so the width is declared, as for [`restricted_assignment_schemes`].
-/// - `patterns_by_component[c]`: Boolean rows of width `n_variants[c]`. An all-false row is valid and
-///   matches no group.
+/// - `n_variants[c]`: the variant count of component `c`. It is declared, because a component without a
+///   pattern row has no row to give its width.
+/// - `patterns_by_component[c]`: Boolean rows of width `n_variants[c]`. An all-false row matches no group.
 /// - `values_by_input[j][c]`: the matrix of value input `j` for component `c`, with one row per pattern
 ///   row of `c`. An empty slice packs no vector.
 /// - `assignments_by_component`: `None`, or one entry per component. `None`, a `None` entry, or an empty
-///   list generates the assignments of that component with the complete restricted enumeration
-///   `restricted_assignment_schemes(.., AssignmentOrder::ByGroups, None)`, without a work budget.
+///   list generates every assignment whose groups are all pattern rows, with
+///   [`restricted_assignment_schemes`] in [`AssignmentOrder::ByGroups`] and without a work budget. The
+///   number of such assignments can grow as the Bell numbers. To bound that work, run
+///   [`restricted_assignment_schemes`] with a budget and pass its assignments.
 ///
-/// Output: one [`AssignmentVectorization`] per component, in component order.
+/// The result has one [`AssignmentVectorization`] per component, in component order.
 ///
-/// Errors (`InvalidInput`): `"variant counts must match component pattern collections"`,
-/// `"assignment_schemes must contain one entry per component type"`,
-/// `"pattern values must contain one matrix per component type"`, and
-/// `"patterns must have the declared variant width"`, before any component work. Then, for each packed
-/// assignment, the errors of [`vectors_for_assignment_scheme`]. The width error
-/// `"patterns must be a binary matrix matching assignment width"` compares the assignment with the declared
-/// `n_variants[c]`, so it also holds for a component without a pattern row. Uniqueness and the value rows are
-/// checked only when a component packs at least one assignment, so a component without an assignment checks neither.
+/// # Errors
 ///
-/// Theory: the generated assignments are the set partitions whose blocks are all allowed patterns.
-/// The number of set partitions grows as the Bell numbers, so the complete generation can be large.
-/// To bound that work, run [`restricted_assignment_schemes`] with an `evaluation_budget` and pass its
-/// assignments.
+/// `InvalidInput`, before any component work, when `n_variants`, `assignments_by_component`, or an entry
+/// of `values_by_input` does not have one entry per component, or when a pattern row does not have its
+/// declared width. Then, for each packed assignment, the errors of [`vectors_for_assignment_scheme`]; the
+/// assignment width is compared with `n_variants[c]`. A component without an assignment checks neither
+/// the uniqueness of its rows nor its value rows.
 pub fn vectors_for_assignment_schemes(
     n_variants: &[usize],
     patterns_by_component: &[Vec<Vec<bool>>],
@@ -1425,60 +1579,74 @@ fn pack_pattern_values(
         .collect())
 }
 
-/// Evidence status of a common-design search.
+/// Evidence status of a common-design search or an assignment solve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SearchOutcome {
-    /// A finite design passed every membership and constraint check.
+    /// A finite design passed every check of the section [Verification](crate::family#verification).
     Feasible,
-    /// Certified outer membership boxes have an empty intersection.
+    /// A proof shows that no common design exists: an empty exact box intersection, a checked
+    /// linear-program certificate, or a certified infeasible subset. A caller finder
+    /// ([`CommonDesignFinder`]) can also return it; the grouping does not check that claim.
     CertifiedInfeasible,
-    /// Finite search found no verified design. Supersets remain eligible for search.
+    /// The finite search found no verified design. This proves nothing, so supersets stay eligible.
     SearchMiss,
 }
 
-/// Native continuous search strategy. Both methods are finite heuristics.
+/// Built-in continuous search method. Every method is a finite heuristic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ContinuousSearchMethod {
-    /// One local native sequential quadratic programming solve; high-level APIs supply raw residual channels.
+    /// One local sequential quadratic programming solve on the raw residuals of a family subproblem.
+    /// [`search_bounded`] has no residuals, so it returns an input error when a search step would run.
     SequentialQuadraticProgramming,
-    /// Differential evolution with random difference mutation and binomial crossover.
+    /// Differential evolution (DE/rand/1/bin): random difference mutation and binomial crossover.
     DifferentialEvolution,
-    /// Coordinate polling with shrinking domain-relative steps.
+    /// Coordinate polling with shrinking steps relative to the box widths. It can miss disconnected
+    /// feasible sets and nonlocal improvements.
     CoordinatePoll,
 }
 
-/// Controls for finite native continuous search on a finite box.
-/// The default of this type is differential evolution, for a direct `search_bounded` call. High-level family options select sequential quadratic programming.
+/// Controls of a built-in continuous search on a finite box.
+///
+/// The defaults of this type select differential evolution for a direct [`search_bounded`] call. The
+/// family options ([`CommonDesignOptions`], [`FamilyOptimizationOptions`]) select sequential quadratic
+/// programming instead.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContinuousSearchOptions {
-    /// Requested native method.
+    /// Search method. Default: [`ContinuousSearchMethod::DifferentialEvolution`].
     pub method: ContinuousSearchMethod,
-    /// Maximum complete mutation generations or coordinate-poll iterations.
+    /// Maximum complete generations (differential evolution) or polls (coordinate polling). Zero runs
+    /// only the starts. Default: `100`.
     pub maximum_iterations: usize,
-    /// Maximum candidate rows, including known candidates and the initial midpoint.
+    /// Maximum evaluated candidate rows, including the known designs and the midpoint start. `None` sets
+    /// no limit. Default: `None`.
     pub maximum_evaluations: Option<usize>,
-    /// Differential-evolution population multiplier per nonfixed coordinate; at least four members are used.
+    /// Differential-evolution population members per free coordinate, at least 1. The population has at
+    /// least four members. Default: `15`.
     pub population_per_dimension: usize,
-    /// Differential-evolution difference scale in (0,2].
+    /// Differential-evolution difference scale, in `(0, 2]`. Default: `0.8`.
     pub mutation_factor: f64,
-    /// Probability of accepting a mutant coordinate in `[0,1]`. One free coordinate always crosses over.
+    /// Probability in `[0, 1]` that a coordinate takes the mutant value. One random free coordinate always
+    /// takes it. Default: `0.7`.
     pub crossover_probability: f64,
-    /// Initial coordinate-poll step as a fraction of each box width.
+    /// Initial coordinate-poll step, as a fraction in `(0, 1]` of each box width. Default: `0.25`.
     pub initial_step: f64,
-    /// Coordinate-poll stopping threshold as a fraction of each box width.
+    /// Coordinate-poll step below which the search stops, as a fraction in `(0, initial_step]` of each
+    /// box width. Default: `1e-8`.
     pub minimum_step: f64,
-    /// Coordinate-poll step multiplier after an unsuccessful poll, in (0,1).
+    /// Coordinate-poll step multiplier after a poll without improvement, in `(0, 1)`. Default: `0.5`.
     pub step_contraction: f64,
-    /// Stop at the first fully verified feasible row instead of optimizing its ranking score.
+    /// Stop at the first verified feasible row instead of improving its cost. Faster, but the returned
+    /// design is the first witness, not the best one found. Default: `false`.
     pub stop_when_feasible: bool,
-    /// Retain each actually evaluated trial, including infeasible proposals.
+    /// Keep every evaluated trial, infeasible ones included, in
+    /// [`ContinuousSearchResult::history`]. Default: `false`.
     pub retain_history: bool,
 }
 
 impl Default for ContinuousSearchOptions {
-    /// Use differential evolution with 100 generations and 15 population members per free coordinate.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             method: ContinuousSearchMethod::DifferentialEvolution,
@@ -1497,7 +1665,11 @@ impl Default for ContinuousSearchOptions {
 }
 
 impl ContinuousSearchOptions {
-    /// Validate finite step and mutation controls. Zero iterations or evaluations deliberately permit an unrun search.
+    /// Check the domains of the controls. Zero iterations or evaluations are valid and run no search step.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a control is outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         if self.population_per_dimension == 0
             || !self.mutation_factor.is_finite()
@@ -1523,37 +1695,39 @@ impl ContinuousSearchOptions {
     }
 }
 
-/// One actually evaluated continuous-search trial.
+/// One evaluated continuous-search trial.
 #[derive(Debug, Clone, Serialize)]
 pub struct FamilyTrial {
-    /// Finite candidate design in local coordinate order.
+    /// Finite candidate design, in local coordinate order.
     pub design: Array1<f64>,
-    /// Ranking objective. Positive infinity is an unavailable or rejected cost.
+    /// Ranking cost. Positive infinity marks an unavailable or rejected cost.
     pub objective: f64,
-    /// True only after every authoritative membership and constraint check passed.
+    /// True only when every membership and constraint check passed.
     pub feasible: bool,
-    /// Nonnegative aggregate rejection measure. Zero alone does not establish membership.
+    /// Nonnegative aggregate violation that ranks infeasible trials. Zero alone does not establish
+    /// membership.
     pub violation: f64,
-    /// Raw inequality residuals, separate from the aggregate violation.
+    /// Raw inequality residuals. Empty for a trial of [`search_bounded`], whose callback returns none.
     pub inequality: Vec<f64>,
-    /// Raw equality residuals, before absolute values or tolerance.
+    /// Raw equality residuals, before absolute values and tolerance. Empty for [`search_bounded`].
     pub equality: Vec<f64>,
 }
 
-/// Continuous-search output, retaining feasible incumbents independently from diagnostic proposals.
+/// Result of a continuous search. Feasible trials and the best proposal are kept apart.
 #[derive(Debug, Clone, Serialize)]
 pub struct ContinuousSearchResult {
     /// Lowest-cost verified feasible trial, if any.
     pub best: Option<FamilyTrial>,
-    /// Best ranking trial, useful when no feasible design was found.
+    /// Best trial of any kind, useful when no feasible design was found. A feasible trial ranks before an
+    /// infeasible one. Feasible trials rank by cost, and infeasible trials by violation, then cost.
     pub best_proposal: Option<FamilyTrial>,
-    /// Actual evaluated candidate rows.
+    /// Evaluated candidate rows.
     pub evaluations: usize,
-    /// Completed generations or polls. A stopped partial generation does not count as completed.
+    /// Completed generations or polls. A partial generation does not count.
     pub iterations: usize,
-    /// Logical stop reason. Complete does not certify a global optimum.
+    /// Why the search stopped. `Complete` does not certify a global optimum.
     pub termination: FamilyTermination,
-    /// Optional chronological trial history, independent of work counts.
+    /// Every evaluated trial in evaluation order, when `retain_history` is set.
     pub history: Option<Vec<FamilyTrial>>,
 }
 
@@ -1656,11 +1830,21 @@ fn evaluate_trial(
     Ok(Some(trial))
 }
 
-/// Search a finite box using a native finite continuous heuristic and an explicit random generator.
-/// `known_designs` contains finite in-box starts. Each callback returns `(objective, feasible, nonnegative_violation)`.
-/// Known designs are evaluated first, then the midpoint, then the requested native search.
-/// Feasibility ranks before cost. Search never replaces a verified incumbent with an unverified proposal.
-/// Differential evolution uses DE/rand/1/bin. Coordinate polling can miss disconnected feasible sets and nonlocal improvements.
+/// Search a finite box with a built-in heuristic and a caller-owned random generator.
+///
+/// The search evaluates the finite in-box `known_designs` first, then the box midpoint (unless it is a
+/// known design), then the method of `options`. `evaluator` returns `(cost, feasible, violation)` for one
+/// design. A feasible trial ranks before an infeasible one, so an unverified proposal never replaces a
+/// verified incumbent. `cancellation` runs before each evaluation.
+///
+/// # Errors
+///
+/// - `InvalidInput` for invalid options, a known design outside the box or of another width, or a
+///   population size overflow.
+/// - `InvalidInput` for the method [`ContinuousSearchMethod::SequentialQuadraticProgramming`], after the
+///   starts are evaluated, when the box has a free coordinate and `maximum_iterations` is positive.
+/// - `Evaluation` when the evaluator returns a NaN value, a negative violation, or a feasible trial
+///   without a finite cost and a zero violation. Evaluator errors propagate.
 pub fn search_bounded<R: Rng>(
     bounds: &DesignBox,
     known_designs: &[Array1<f64>],
@@ -1850,12 +2034,16 @@ pub fn search_bounded<R: Rng>(
     Ok(result)
 }
 
-/// Separate raw inequality and equality residual vectors for a complete family subproblem.
+/// Raw inequality and equality residuals of one family design.
+///
+/// An inequality residual `c` passes when `c <= tolerance`; `-inf` marks an inactive row, and `+inf`
+/// rejects the design. An equality residual `h` passes when `|h| <= tolerance`; an infinite value rejects
+/// the design. NaN is an evaluation error in both vectors.
 #[derive(Debug, Clone, Default)]
 pub struct FamilyConstraints {
-    /// Inequality residuals, including signed infinity but excluding NaN.
+    /// Inequality residuals. Signed infinities are valid; NaN is not.
     pub inequalities: Vec<f64>,
-    /// Equality residuals, including infinity but excluding NaN.
+    /// Equality residuals. Infinities are valid and reject the design; NaN is not.
     pub equalities: Vec<f64>,
 }
 
@@ -1912,7 +2100,7 @@ fn validate_regions(regions: &[&dyn CandidateRegion]) -> Result<usize> {
     Ok(dimension)
 }
 
-/// Map detailed native stopping evidence to the public family completion vocabulary.
+/// Map a detailed termination to the coarser `FamilyStopReason`.
 fn stop_reason(termination: FamilyTermination) -> FamilyStopReason {
     match termination {
         FamilyTermination::Complete | FamilyTermination::WitnessFound => {

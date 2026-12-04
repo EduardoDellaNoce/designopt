@@ -1,55 +1,58 @@
-//! Enumerate set partitions and allowed complete sharing groups with an explicit search-state budget.
-//!
-//! The enumeration is a depth-first search over partial assignments. A search state is one partial
-//! assignment, counted when the search enters it. The budget stops the search before it would enter a
-//! state beyond the budget, keeps the assignments found, and reports that the enumeration is incomplete.
-//! With allowed patterns, a partial group survives only if an allowed complete pattern can extend it,
-//! so the search prunes whole subtrees that cannot give an allowed assignment.
+//! Enumerate set partitions and allowed sharing groups under a search-state budget.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
 
-/// Set partitions of one variant set from a budgeted enumeration, with the exact entered search-state count.
+/// Set partitions from a budgeted enumeration, with the exact count of entered search states.
 #[derive(Debug, Clone, Serialize)]
 pub struct AssignmentEnumeration {
-    /// Canonical assignments found, in the order of `AssignmentIter` with the same order. A stopped
-    /// enumeration keeps the prefix that it found. It holds no checkpoint for a resumption.
+    /// Canonical assignments found, in the order of [`AssignmentIter`] with the same order. A stopped
+    /// enumeration keeps the prefix that it found, without a checkpoint to resume from.
     pub schemes: Vec<AssignmentScheme>,
     /// True exactly when the enumeration ended naturally, so `schemes` holds every set partition.
     pub complete: bool,
     /// `Completed`, or `EvaluationBudget` when the state budget stopped the enumeration.
     pub stop_reason: FamilyStopReason,
-    /// Search states entered: partial assignments of length at least one, counted once when entered.
-    /// Zero variants have one state, the empty partition. This is the unit of `restricted_assignment_schemes`.
+    /// Entered search states: partial assignments of length at least one, each counted once. Zero
+    /// variants have one state, the empty partition.
     pub visited_states: usize,
 }
 
-/// Enumerate every set partition of `n_variants` products, with an optional budget of entered search states.
+/// Enumerate every set partition of `n_variants` products, with an optional budget of search states.
 ///
-/// Inputs: the variant count (zero is valid), the order, and `evaluation_budget` (`None` means no limit).
-/// Output: an [`AssignmentEnumeration`]. A complete run returns exactly the assignments of `AssignmentIter`
-/// with the same order; a budgeted run returns a prefix of them.
-/// Errors: `Numerical` when the state counter overflows `usize`.
+/// A search state is a restricted-growth prefix of length `L >= 1`. The depth-first search counts a
+/// state once, when it enters it; resuming a state to try its next label costs nothing.
 ///
-/// Behavior: a search state is one partial assignment, a restricted-growth prefix of length `L >= 1`. The
-/// search counts a state once, when it enters it; resuming a state to try its next label costs nothing.
-/// - `RestrictedGrowth`: one depth-first traversal from the root `(0)`. A state of length `L < n` has the
-///   children `0, ..., max + 1` (its largest label plus one) in increasing order. A state of length `n`
-///   gives its assignment when entered. A complete run enters `B(1) + ... + B(n)` states (Bell numbers).
-/// - `ByGroups`: one traversal from the root for each target group count `t = 1, ..., n`. The search enters a
-///   child only when its group count `g` satisfies `g <= t` and `g + (n - L) >= t`, because each of the
-///   `n - L` open positions adds at most one group. A skipped child costs nothing. The counts add up.
+/// - [`AssignmentOrder::RestrictedGrowth`]: one traversal from the root `(0)`. A state of length `L < n`
+///   has the children `0, ..., max + 1` in increasing order. A complete run enters `B(1) + ... + B(n)`
+///   states (Bell numbers).
+/// - [`AssignmentOrder::ByGroups`]: one traversal for each target group count `t = 1, ..., n`. The search
+///   enters a child only when its group count `g` satisfies `g <= t` and `g + (n - L) >= t`, because each
+///   of the `n - L` open positions adds at most one group.
 ///
-/// Budget: immediately before the search enters a state, a count equal to the budget stops it with
-/// `complete = false` and `EvaluationBudget`. A search that needs exactly `budget` states completes.
-/// Zero variants enter one state, the empty partition; a budget of zero then gives no assignment.
-/// For three variants, a complete run enters 12 states by groups and 8 in restricted-growth order.
+/// `evaluation_budget = None` sets no limit. Otherwise the search stops just before it would enter a
+/// state beyond the budget, so a search that needs exactly `budget` states completes. Zero variants enter
+/// one state, the empty partition, so a zero budget gives no assignment there. A complete run returns the
+/// assignments of [`AssignmentIter`] with the same order; a stopped run returns a prefix of them.
 ///
-/// Theory: the eager `all_assignment_schemes` has no work limit, and the number of partitions grows as the
-/// Bell numbers. The state budget bounds the work of the traversal itself, also when few states give an
-/// assignment, and the result says whether the list is complete.
+/// # Errors
+///
+/// `Numerical` when the state counter overflows `usize`.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_sso::family::{AssignmentOrder, enumerate_assignment_schemes};
+///
+/// let full = enumerate_assignment_schemes(3, AssignmentOrder::RestrictedGrowth, None).unwrap();
+/// assert_eq!((full.schemes.len(), full.visited_states), (5, 8));
+/// let by_groups = enumerate_assignment_schemes(3, AssignmentOrder::ByGroups, None).unwrap();
+/// assert_eq!(by_groups.visited_states, 12);
+/// let stopped = enumerate_assignment_schemes(3, AssignmentOrder::RestrictedGrowth, Some(4)).unwrap();
+/// assert!(!stopped.complete);
+/// ```
 pub fn enumerate_assignment_schemes(
     n_variants: usize,
     order: AssignmentOrder,
@@ -123,20 +126,30 @@ pub fn enumerate_assignment_schemes(
 /// Completed assignments and the exact admitted search-state count.
 #[derive(Debug, Clone, Serialize)]
 pub struct RestrictedAssignmentEnumeration {
-    /// One assignment collection per independent component type.
+    /// The assignments of each component type, in component order.
     pub schemes_by_component: Vec<Vec<AssignmentScheme>>,
     /// True exactly when every component search ended naturally.
     pub complete: bool,
-    /// Completion or the operation-wide state-budget stop.
+    /// `Completed`, or `EvaluationBudget` when the budget of the call stopped a search.
     pub stop_reason: FamilyStopReason,
-    /// New restricted-growth states entered. Resuming a frame costs no new state.
+    /// Entered search states of all components, as in [`AssignmentEnumeration::visited_states`].
     pub visited_states: usize,
 }
 
-/// Enumerate allowed group patterns for independent component types.
-/// Each component supplies Boolean rows of its declared variant width. Empty rows are ignored.
-/// A group must match a complete allowed row; partial groups only require an allowed extension.
-/// One optional nonnegative budget covers all components. Results retain the completed prefix.
+/// Enumerate, for each component type, the assignments whose groups are all allowed patterns.
+///
+/// Component `c` has `n_variants[c]` variants and the allowed rows `patterns_by_component[c]`. Rows
+/// without a `true` entry and repeated rows are ignored. A component whose rows leave a variant
+/// uncovered, or that has no row, gets no assignment. The search prunes a partial group that no allowed
+/// row can extend. One optional budget of search states covers all components. After a stop, the stopped
+/// component keeps the assignments found, and every later component gets an empty list.
+/// [`AssignmentOrder::ByGroups`] sorts each list by group count, then lexicographically.
+///
+/// # Errors
+///
+/// - `InvalidInput` when `n_variants` and `patterns_by_component` differ in length, or a row does not
+///   have its declared width.
+/// - `Numerical` when the state counter overflows `usize`.
 pub fn restricted_assignment_schemes(
     n_variants: &[usize],
     patterns_by_component: &[Vec<Vec<bool>>],

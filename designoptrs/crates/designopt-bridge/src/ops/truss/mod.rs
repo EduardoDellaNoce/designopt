@@ -1,8 +1,4 @@
-//! Native sparse truss analysis and parametric truss batches.
-//!
-//! All numerical decisions remain in designopt-truss. Physical rejection stays distinct from input and
-//! arithmetic failures: it has category `Evaluation` and the error detail `truss_rejection = true`.
-//! The model assumes pin joints, small displacements, and axial linear elasticity.
+//! Truss family handlers: sparse truss analysis and parametric truss batches.
 
 use super::evidence::{array_value, to_value};
 use crate::{
@@ -25,7 +21,9 @@ use designopt_truss::{
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
-/// Keep physical rejection separate from input and arithmetic failures.
+/// Map a truss error to its bridge category. A physically rejected design is an `Evaluation` error
+/// with the evidence `truss_rejection = true`, distinct from input (`InvalidInput`) and arithmetic
+/// (`Numerical`) failures.
 fn truss_error(error: TrussError) -> BridgeError {
     match error {
         TrussError::InvalidInput(message) => BridgeError::invalid(message),
@@ -178,6 +176,7 @@ fn condition_method(args: &Args) -> BridgeResult<ConditionMethod> {
 }
 
 /// Solve sparse supported linear equilibrium for a finite small-displacement truss.
+/// The model assumes pin joints, small displacements, and axial linear elasticity.
 /// Return displacements, reactions, tensile-positive forces, strains, stresses, and conditioning evidence.
 /// `condition_method` selects exact conditions (the default) or Hager-Higham lower bounds; the
 /// result names the method.

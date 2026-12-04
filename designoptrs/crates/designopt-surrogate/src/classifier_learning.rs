@@ -1,7 +1,4 @@
-//! Boundary-focused classifier learning with physical evaluation ledgers and an evaluation budget.
-//!
-//! Decision margins rank proximity to a learned boundary. They are not misclassification probabilities.
-//! Native support-vector fitting can start from one observed label and later fit both labels.
+//! Classifier active learning: [`train_classifier_active`] and [`train_svm_active`].
 
 use crate::learning::{
     append_ledger, append_rows, validate_designs, validate_initial_evaluations,
@@ -19,10 +16,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-/// A classifier that can replace its fitted boundary using Boolean labels and observation weights.
+/// A classifier that can be fitted to labels and observation weights.
 pub trait TrainableClassifier: ClassifierModel {
-    /// Fit finite sample-major designs and Boolean labels, with optional nonnegative observation weights.
-    /// Return a typed failure for invalid configuration or unsuccessful required numerical fitting.
+    /// Fit designs (one per row) and labels, with optional nonnegative observation weights.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for invalid inputs or options; [`DesignOptError::Numerical`] when the
+    /// numerical fit fails.
     fn fit_labels(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -32,7 +33,7 @@ pub trait TrainableClassifier: ClassifierModel {
 }
 
 impl TrainableClassifier for SvmClassifier {
-    /// Fit native two-class or one-class support-vector classification with explicitly supplied weights.
+    /// Call [`SvmClassifier::fit`].
     fn fit_labels(
         &mut self,
         x: ArrayView2<'_, f64>,
@@ -44,7 +45,7 @@ impl TrainableClassifier for SvmClassifier {
 }
 
 impl TrainableClassifier for LogisticClassifier {
-    /// Fit native weighted logistic classification, including its explicitly reported constant one-label model.
+    /// Call [`LogisticClassifier::fit`].
     fn fit_labels(
         &mut self,
         x: ArrayView2<'_, f64>,
@@ -56,14 +57,14 @@ impl TrainableClassifier for LogisticClassifier {
 }
 
 impl<T: ClassifierModel + ?Sized> ClassifierModel for Box<T> {
-    /// Forward finite sample-major classification to the boxed boundary model.
+    /// Classify with the boxed classifier.
     fn classify(&self, x: ArrayView2<'_, f64>) -> Result<ClassificationPrediction> {
         (**self).classify(x)
     }
 }
 
 impl<T: TrainableClassifier + ?Sized> TrainableClassifier for Box<T> {
-    /// Forward aligned labels and explicit observation weights without silently dropping fitting metadata.
+    /// Fit the boxed classifier.
     fn fit_labels(
         &mut self,
         x: ArrayView2<'_, f64>,
@@ -74,25 +75,33 @@ impl<T: TrainableClassifier + ?Sized> TrainableClassifier for Box<T> {
     }
 }
 
-/// Initial physical-design source or already evaluated observations for classifier learning.
+/// Source of the first training data of a classifier learning run.
 #[derive(Clone, Copy)]
 pub enum ClassifierInitialization<'a> {
-    /// Draw one uniform batch and keep its distinct rows unless repeats are enabled.
+    /// Draw `initial_evaluations` uniform designs (capped by the budget) and evaluate the distinct ones,
+    /// or all of them if repeats are allowed.
     Uniform,
-    /// Evaluate novel supplied designs. Their rows consume the new-evaluation budget.
+    /// Evaluate the supplied designs that are new. They count against the evaluation budget.
     Designs(ArrayView2<'a, f64>),
-    /// Resume paired observations without spending new physical evaluations. Add all supplied designs to the ledger.
+    /// Start from already evaluated designs. They cost no evaluation and all enter the evaluation ledger.
     Observations {
+        /// Evaluated designs, one per row.
         samples: ArrayView2<'a, f64>,
+        /// Responses of `samples`, one row per design. NaN is not allowed; infinity is allowed.
         measures: ArrayView2<'a, f64>,
     },
 }
 
-/// Physical evaluation and boundary-pool controls for classifier active learning.
+/// Options of [`train_classifier_active`].
 #[derive(Debug, Clone)]
 pub struct ClassifierActiveLearningOptions {
+    /// Rounds, budgets, and retained diagnostics. Default: [`LearningRunOptions::default`].
     pub run: LearningRunOptions,
+    /// Number of uniform candidates in the first pool of each round, at least 1. Default: `1000`.
+    ///
+    /// A larger pool finds candidates closer to the boundary, at a higher prediction cost.
     pub candidate_count: usize,
+    /// Keep each round's novel candidates and their decision scores in the history. Default: `false`.
     pub retain_candidates: bool,
 }
 
@@ -106,63 +115,106 @@ impl Default for ClassifierActiveLearningOptions {
     }
 }
 
-/// One complete proposal round. An empty selection consumes a proposal round but no physical rows or model fits.
+/// One proposal round of classifier learning. A round without a new candidate evaluates nothing and fits nothing.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ClassifierLearningIteration {
+    /// One-based round number.
     pub iteration: usize,
+    /// Designs evaluated in this round, one per row.
     pub evaluated_designs: Array2<f64>,
+    /// Responses of the evaluated designs.
     pub evaluated_measures: Array2<f64>,
+    /// Labels of the evaluated designs.
     pub evaluated_labels: Array1<bool>,
-    /// Signed boundary decisions before the new physical evaluations. Absolute values are selection margins, not probabilities.
+    /// Decision score of each evaluated design before the refit. The absolute value is the selection margin,
+    /// not a probability.
     pub decision_before_update: Array1<f64>,
+    /// Novel candidates of the last pool. `None` unless `retain_candidates` is set.
     pub candidates: Option<Array2<f64>>,
+    /// Decision scores of `candidates`. `None` unless `retain_candidates` is set.
     pub candidate_decisions: Option<Array1<f64>>,
+    /// Candidate pools drawn in this round: 1, or 2 with the retry pool.
     pub candidate_pools: usize,
+    /// Rows classified in this round.
     pub predictor_rows: usize,
+    /// Candidates dropped because they were already evaluated.
     pub skipped_known_candidates: usize,
+    /// Total evaluated rows of the run after this round.
     pub evaluated_rows: usize,
+    /// Total model fits of the run after this round.
     pub model_fits: usize,
+    /// Training designs before the refit. `None` unless `retain_training_snapshots` is set and the round
+    /// evaluated a design.
     pub training_samples_before_update: Option<Array2<f64>>,
+    /// Training labels before the refit, under the same condition.
     pub training_labels_before_update: Option<Array1<bool>>,
+    /// Wall-clock time from the start of the run to the end of this round, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// A classifier, accumulated physical labels, and exact work/termination evidence.
+/// Result of [`train_classifier_active`]: the final classifier, all labeled data, and the work done.
 pub struct ClassifierActiveLearningResult<M> {
+    /// Response channel and limits that produced the labels.
     pub predicate: ClassificationPredicate,
+    /// Final classifier. `Some` for every returned result.
     pub model: Option<M>,
+    /// All training designs, one per row: initial designs first, then each round in order.
     pub design_samples: Array2<f64>,
-    /// Raw physical responses can contain signed infinity. Boolean labels remain valid fitting targets.
+    /// Responses of `design_samples`. They can contain infinity; the labels are always valid fit targets.
     pub measures: Array2<f64>,
+    /// Labels of `design_samples`.
     pub labels: Array1<bool>,
+    /// Every design that the run evaluated or received, used for the novelty test.
     pub evaluation_ledger: Array2<f64>,
+    /// One record per proposal round. `None` unless `retain_history` is set.
     pub history: Option<Vec<ClassifierLearningIteration>>,
+    /// New evaluations, initialization included. Supplied observations do not count.
     pub evaluated_rows: usize,
+    /// Classifier fits, the initial fit included.
     pub model_fits: usize,
+    /// Rounds that evaluated designs and refitted.
     pub completed_rounds: usize,
-    /// Loop rounds that requested proposals: every round that passed the evaluation-budget check and drew its
-    /// first candidate pool. It counts also the final round without a novel candidate (whose retry pool belongs
-    /// to that round) and does not depend on `retain_history`; with a retained history it equals the history
-    /// length. A round that the budget check prevents is not counted. `completed_rounds` counts the rounds that
-    /// evaluated designs and refitted, so `proposal_rounds - completed_rounds` is 0 or 1. The name and meaning are
-    /// those of `ActiveLearningResult::proposal_rounds` and of DesignOptPy `SvmActiveLearningResult.proposal_rounds`.
+    /// Rounds that passed the budget check and drew a candidate pool, also the last round without a new
+    /// candidate. `proposal_rounds - completed_rounds` is 0 or 1. With a kept history, it equals the history
+    /// length.
     pub proposal_rounds: usize,
     /// Candidate pools drawn, retry pools included.
     pub candidate_pools: usize,
+    /// Rows classified to rank candidates.
     pub predictor_rows: usize,
+    /// Why the run stopped.
     pub stop_reason: LearningStopReason,
+    /// Options in force for the run.
     pub effective_options: ClassifierActiveLearningOptions,
+    /// Wall-clock time of the run, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Train a classifier by physically evaluating novel candidates nearest its predicted decision boundary.
-/// `factory` creates a fresh classifier for every fit. `evaluate` returns non-NaN responses with one row per design.
-/// Inclusive response limits produce Boolean labels, so infinite rejection responses never become numerical fitting targets.
-/// Initialization and selected batches respect the physical-row budget. Resumed observations do not consume that budget.
-/// Every candidate pool is validated by prediction before exact-coordinate novelty filtering and stable margin ranking.
-/// Histories and training snapshots are optional. Work counts and the stop reason remain available independently.
+/// Train a classifier by evaluating new designs nearest to its predicted decision boundary.
 ///
-/// Progress records: the run writes live records through the `log` facade, with the target
+/// This is boundary-focused active learning. A classifier separates good designs from bad ones; its errors lie
+/// near its decision boundary, so new labels there improve it the most. Each round draws a uniform candidate
+/// pool in `bounds`, drops the candidates already evaluated (exact coordinate equality) unless repeats are
+/// allowed, and evaluates those with the smallest absolute decision score, up to the batch size and the budget.
+/// The absolute decision score ranks proximity to the boundary; it is not a misclassification probability. If the
+/// first pool holds no new candidate, one larger retry pool ([`classifier_retry_count`](crate::classifier_retry_count))
+/// follows. `factory` creates a new classifier for each fit, and the run refits it on all labels after each round.
+///
+/// `evaluate` returns one response row per design, without NaN. `limits` turns responses into labels
+/// ([`classify_designs`]): a design is good when every response lies inside its limits. Infinite responses
+/// therefore become labels and never numerical fit targets.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for invalid options, limits, or initial data; for a zero budget with an
+/// initialization that needs an evaluation; or when initialization yields no distinct design.
+/// [`DesignOptError::Evaluation`] if `evaluate` returns, or `Observations` supplies, responses of the wrong
+/// shape or with NaN. [`DesignOptError::Numerical`]
+/// if a prediction is not finite or misaligned. Errors of `evaluate` and of each fit are returned unchanged.
+///
+/// # Progress records
+///
+/// The run writes live records through the `log` facade, with the target
 /// `designopt_surrogate::classifier_learning`. `K` is the one-based iteration, `N` a count, and `T` a stage time:
 /// - `Info` `Performing initial sampling...` before the `Uniform` initialization draws its designs.
 /// - `Info` `Initial model fitted: new evaluations N; evaluation T s, fitting T s` after the initial fit of every
@@ -170,19 +222,20 @@ pub struct ClassifierActiveLearningResult<M> {
 /// - `Info` `Starting iteration K...` when a round starts, after the budget check.
 /// - `Info` `No new unique samples to evaluate in iteration K. Trying a candidate pool of N rows...` before the
 ///   one retry with the larger pool, when the first pool holds no novel candidate.
-/// - `Warn` `No new points to evaluate found in iteration K. Stopping.` when the retry pool also holds no novel candidate.
+/// - `Warn` `No new points to evaluate found in iteration K. Stopping.` when the retry pool also holds no novel
+///   candidate.
 /// - `Info` `Done with iteration K: new evaluations N; proposal T s, evaluation T s, fitting T s` at the end of
 ///   every round, also of the empty last round.
 /// - `Info` `Completed N rounds; REASON` once at the end. `N` is `completed_rounds`, the productive rounds, and
 ///   `REASON` is [`LearningStopReason::as_str`].
 ///
-/// Each `T` is a wall-clock time in seconds ([`Instant`]) with three significant digits in the general format
-/// of [`format_general`], the `%.3g` of DesignOptPy. The proposal stage covers the candidate pools, their
-/// predictions, the novelty filter, the retry, the margin ranking, and the budget truncation, but not the
-/// training-row copies. The evaluation stage covers the evaluator call and its output check. The fitting stage
-/// covers the classifier creation and fit. The labeling of new responses lies in no stage. A skipped stage
-/// reports 0. The crate installs no logger, so the application selects the records with its backend.
-/// The records change no result, count, or random draw. DesignOptPy `train_svm_active` writes the same texts.
+/// Each `T` is a wall-clock time in seconds ([`Instant`]) with three significant digits ([`format_general`]).
+/// The proposal stage covers the candidate pools, their predictions, the novelty filter, the retry, the margin
+/// ranking, and the budget truncation. The evaluation stage covers the evaluator call and its output check.
+/// The fitting stage covers the classifier creation and fit. The training-row copies and the labeling of new
+/// responses lie in no stage. A skipped stage reports 0. The crate installs no
+/// logger, so the application selects the records with its backend. The records change no result, count, or
+/// random draw.
 pub fn train_classifier_active<M, F, E, R>(
     mut factory: F,
     mut evaluate: E,
@@ -449,14 +502,17 @@ where
     Ok(result)
 }
 
-/// Native support-vector classifier controls and boundary-focused learning budgets.
+/// Options of [`train_svm_active`].
 #[derive(Debug, Clone, Default)]
 pub struct SvmActiveLearningOptions {
+    /// Options of each support vector machine fit. Default: [`SvmClassifierOptions::default`].
     pub classifier: SvmClassifierOptions,
+    /// Options of the learning loop. Default: [`ClassifierActiveLearningOptions::default`].
     pub learning: ClassifierActiveLearningOptions,
-    /// Fits after each hyperparameter search that reuse its selected `(C, gamma)` pair. The default 0 searches at
-    /// every fit. With `k > 0`, a fit that ran a search is followed by `k` fixed fits with that pair, then the next
-    /// fit searches again. A fit without search (one class, or a minority below two) leaves the schedule unchanged.
+    /// Fits after each hyperparameter search that reuse its selected `(C, gamma)` pair. Default: `0`, which
+    /// searches at every fit. With `k > 0`, a fit that ran a search is followed by `k` fixed fits with that pair,
+    /// then the next fit searches again. A fit without a search (one class, or a minority class below two rows)
+    /// leaves the schedule unchanged.
     ///
     /// Tradeoff: a reused fit runs one dual solve in place of the full search (50 trials of up to 5 folds by
     /// default), but it does not test other pairs on the new labels. A pair can become poor after the labels
@@ -520,16 +576,18 @@ impl TrainableClassifier for ScheduledSvm {
     }
 }
 
-/// Learn a native support-vector boundary, including a one-class bootstrap when only one Boolean label is available.
-/// Physical response limits create labels. Novel candidates nearest the absolute decision margin receive priority.
-/// With `options.reuse_search_fits > 0`, fits between hyperparameter searches reuse the last selected pair.
-/// Progress records: the run writes the records of [`train_classifier_active`] (target `designopt_surrogate::classifier_learning`).
+/// Run [`train_classifier_active`] with an [`SvmClassifier`] (support vector machine).
 ///
-/// Every search uses `options.classifier.search_validation` (k-fold or holdout, with optional repartition).
-/// The run checks that option at entry, before any draw or evaluation. A supplied partition returns
-/// `InvalidInput("the active SVM route needs k-fold or holdout search validation; a supplied partition fits one
-/// training set")`, because each update changes the row count, so the partition would fail at a later search,
-/// after expensive evaluations.
+/// With one observed label, the support vector machine fits a one-class boundary; it fits two classes once
+/// both labels exist. With `options.reuse_search_fits > 0`, the fits between hyperparameter searches reuse
+/// the last selected pair. The run writes the progress records of [`train_classifier_active`].
+///
+/// # Errors
+///
+/// The errors of [`train_classifier_active`]. [`DesignOptError::InvalidInput`] at entry, before any draw or
+/// evaluation, if `options.classifier.search_validation` is invalid or is
+/// [`SvmSearchValidation::Partition`]: each update changes the row count, so a fixed partition would fail at
+/// a later search, after expensive evaluations.
 pub fn train_svm_active<E, R>(
     evaluate: E,
     bounds: &DesignBox,
@@ -598,7 +656,7 @@ where
     })
 }
 
-/// Validate physical response shape and NaN rejection before converting responses into Boolean labels.
+/// Check the response shape and reject NaN before the responses become labels.
 fn validate_classifier_responses(
     measures: ArrayView2<'_, f64>,
     rows: usize,
@@ -617,7 +675,7 @@ fn validate_classifier_responses(
     Ok(())
 }
 
-/// Validate one finite signed decision and optional bounded true-class probability per queried design.
+/// Check one finite decision score and an optional probability in `[0, 1]` per queried design.
 fn validate_classifier_prediction(
     prediction: &ClassificationPrediction,
     rows: usize,

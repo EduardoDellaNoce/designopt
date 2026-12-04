@@ -1,19 +1,4 @@
 //! Minimize a constraint merit with a local gradient method and qualify the returned design.
-//!
-//! Behavior: [`minimize_merit`] runs the core of steepest descent, conjugate gradient, quasi-Newton,
-//! modified Newton, limited-memory BFGS, or trust region on the merit of an [`EvaluationOptions`]
-//! policy instead of the raw objective. Every merit row costs one physical objective row and one
-//! constraint row, admitted on one evaluation ledger in that channel order. After the core returns,
-//! the module decides the physical feasibility of the returned design and reports the qualified
-//! status, the physical counts, and the constraint violation.
-//!
-//! Theory: the merit adds penalty, barrier, multiplier, and weight terms to the objective, so a local
-//! method can minimize it with its unconstrained algorithm. A merit minimum can still violate a
-//! constraint, because a finite penalty only discourages a violation. The final qualification
-//! therefore reads the residuals, never the merit. The merit of each row comes from `merit_record`,
-//! the one merit formula of the crate that `ObjectiveEvaluator` also uses, so the merit agrees with
-//! the evaluator bit for bit. The rows go through `ModelCalls`, the admission order of the
-//! constrained methods: a whole objective batch first, then a whole constraint batch.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -70,17 +55,22 @@ impl MeritQualification {
 
 /// Run a local core on the merit of `evaluation` and qualify the returned design.
 ///
-/// Inputs: the raw scalar objective, the bounds, the constraint source, the total row cap of
-/// objective plus constraint rows (`None` for no cap), the merit policy, the core (which receives a
-/// transformed counting boundary without its own row limit), and a function that reads the
-/// [`CoreOutcome`] of the core result. Output: the core result and its [`MeritQualification`].
+/// The merit adds penalty, barrier, multiplier, and weight terms to the objective, so the core
+/// (steepest descent, conjugate gradient, quasi-Newton, modified Newton, limited-memory BFGS, or
+/// trust region) minimizes it with its unconstrained algorithm. A merit minimum can still violate
+/// a constraint, because a finite penalty only discourages a violation. The final qualification
+/// therefore reads the residuals, never the merit. The core receives a transformed counting
+/// boundary without its own row limit; `max_evaluations` caps objective plus constraint rows
+/// (`None`: no cap). `outcome` reads the [`CoreOutcome`] of the core result.
 ///
 /// Algorithm:
 /// 1. Validate the policy and the tolerances before any model call. A source whose known residual
 ///    rows are empty is an input error, as for the constrained methods.
-/// 2. Evaluate each merit batch through `ModelCalls::evaluate_batch` and `merit_record`. A physical
-///    denial returns no merit, so the core stops with `MaxEvaluations` at its last accepted design.
-///    Objective rows invoked before a late constraint denial stay counted.
+/// 2. Evaluate each merit batch through `ModelCalls::evaluate_batch` (a whole objective batch,
+///    then a whole constraint batch, on one ledger) and `merit_record`, the merit formula that
+///    `ObjectiveEvaluator` also uses. A physical denial returns no merit, so the core stops with
+///    `MaxEvaluations` at its last accepted design. Objective rows invoked before a late
+///    constraint denial stay counted.
 /// 3. The boundary runs in the mode of `CountedObjective::with_infinite_trial_merits`: a `+inf`
 ///    trial merit stays `+inf` and marks a rejected trial, and a `+inf` probe merit is an
 ///    `Evaluation` error. It reports the physical ledger counts, so the iteration records of the
@@ -90,19 +80,23 @@ impl MeritQualification {
 ///    rows of derivative probe batches. A probe can lie at the returned design (a probe step that
 ///    reaches the next iterate), and its residuals are evidence of that design as well.
 /// 5. Qualify the returned design. Without a design, the evidence is a budget denial. Without a cap,
-///    one fresh constraint query decides, as in DesignOptPy. Under a cap, the witnesses at the returned
-///    design, from all batches, decide without a row when they agree; conflicting or missing witnesses
-///    lead to the fresh query, which the cap can deny. `qualify_result` then sets the statuses and
+///    one fresh constraint query decides. Under a cap, the witnesses at the returned design, from
+///    all batches, decide without a row when they agree; conflicting or missing witnesses lead to
+///    the fresh query, which the cap can deny. `qualify_result` then sets the statuses and
 ///    `success`.
 ///
 /// Memory: under a finite cap the run keeps one witness (one design vector and three scalars) for
-/// each admitted objective row, so at most `max_evaluations` design vectors until it returns. Without
-/// a cap it keeps no witness.
+/// each admitted objective row, so at most `max_evaluations` design vectors until it returns.
+/// Without a cap it keeps no witness.
 ///
 /// Limits: the fresh-query rule differs from the conjunction rule of the constrained methods, which
 /// also require the accepted witness to be feasible. For a deterministic constraint callback both
-/// rules agree. Errors: `InvalidInput` from the policy or the tolerances, `Evaluation` from the
-/// callbacks, the merit formula, or an infinite probe merit; and every error of the core.
+/// rules agree.
+///
+/// # Errors
+///
+/// `InvalidInput` from the policy or the tolerances. `Evaluation` from the callbacks, the merit
+/// formula, or an infinite probe merit. Every error of the core.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn minimize_merit<R>(
     objective: &mut dyn Objective,
@@ -160,8 +154,8 @@ pub(crate) fn minimize_merit<R>(
                 )?;
                 merits[row] = record.objective;
                 // `validate_point` has checked the box, so the residuals decide the verdict.
-                // Every row is evidence, also a probe row: as in DesignOptPy, the final check
-                // reads the observations of all batches at the returned design.
+                // Every row is evidence, also a probe row: the final check reads the
+                // observations of all batches at the returned design.
                 if keep_witnesses {
                     witnesses.push(ObservationWitness::new(
                         point.to_owned(),

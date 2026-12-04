@@ -1,11 +1,11 @@
 //! Opt-in parallel loops over independent work items.
 //!
-//! Behavior: [`map_ordered`] and [`try_map_ordered`] apply one function to every item of a slice.
+//! [`map_ordered`] and [`try_map_ordered`] apply one function to every item of a slice.
 //! They return the outputs in input order. With one worker, every item runs on the calling
 //! thread in input order, exactly as a plain loop does. With more workers, scoped threads take
 //! the items one at a time from a shared counter.
 //!
-//! Theory: the outputs do not depend on the worker count when each item depends only on its own
+//! The outputs do not depend on the worker count when each item depends only on its own
 //! input. The functions keep each output at the position of its input, so a caller that reduces
 //! the outputs in input order (sums, minima, first errors) gets the same values as a serial loop.
 //! This property is called determinism under scheduling. A shared random stream breaks it,
@@ -38,18 +38,12 @@ impl WorkerCount {
     /// One worker: the serial loop on the calling thread.
     pub const ONE: Self = Self(NonZeroUsize::MIN);
 
-    /// Returns a worker count, or `None` for zero.
-    ///
-    /// Input: `count`, the number of threads, at least one.
-    /// Output: the worker count, or `None` when `count` is zero.
+    /// Returns a count of `count` threads, or `None` when `count` is zero.
     pub fn new(count: usize) -> Option<Self> {
         NonZeroUsize::new(count).map(Self)
     }
 
-    /// Returns the number of threads that the operating system reports as available.
-    ///
-    /// Output: `std::thread::available_parallelism`, or one worker when the system
-    /// does not report a value.
+    /// Returns `std::thread::available_parallelism`, or one worker when the system reports no value.
     pub fn available() -> Self {
         std::thread::available_parallelism().map_or(Self::ONE, Self)
     }
@@ -73,10 +67,23 @@ impl Default for WorkerCount {
 
 /// Applies `work` to every item and returns the outputs in input order.
 ///
-/// Inputs: `workers`, the largest number of threads; `items`, the work items; and `work`,
-/// which receives the index and the item. Output: one value per item, at the index of its item.
-/// With one worker or at most one item, the items run on the calling thread in input order.
+/// `workers` is the largest number of threads, and `work` receives the index and the item. Output `i` belongs
+/// to item `i`. With one worker or at most one item, the items run on the calling thread in input order.
 /// The number of threads is at most the number of items.
+///
+/// # Panics
+///
+/// A panic in `work` reaches the caller when the threads end.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_core::parallel::{WorkerCount, map_ordered};
+///
+/// let workers = WorkerCount::new(2).unwrap();
+/// let squares = map_ordered(workers, &[1, 2, 3], |_, item| item * item);
+/// assert_eq!(squares, [1, 4, 9]);
+/// ```
 pub fn map_ordered<T, R, F>(workers: WorkerCount, items: &[T], work: F) -> Vec<R>
 where
     T: Sync,
@@ -93,16 +100,21 @@ where
 
 /// Applies a fallible `work` to every item and returns the outputs in input order.
 ///
-/// Inputs: as for [`map_ordered`]. Output: all outputs in input order, or the error of the
-/// item with the lowest index that fails.
+/// The inputs are those of [`map_ordered`].
 ///
-/// The returned error is the same error that a serial loop returns, which stops at its first
-/// failure. Workers take indices in increasing order and finish every item that they take.
-/// After a failure, no worker takes a new item. Every item below the failed index was therefore
-/// taken and finished, so the lowest failed index among the finished items is the first failure
-/// of the serial order. Items above that index can run before the stop takes effect; their
-/// outputs are dropped. A caller that counts work inside `work` can therefore count more items
-/// than a serial loop does when an item fails.
+/// # Errors
+///
+/// The error of the failed item with the lowest index: the error that a serial loop returns,
+/// which stops at its first failure. Workers take indices in increasing order and finish every
+/// item that they take. After a failure, no worker takes a new item. Every item below the failed
+/// index was therefore taken and finished, so the lowest failed index among the finished items is
+/// the first failure of the serial order. Items above that index can run before the stop takes
+/// effect; their outputs are dropped. A caller that counts work inside `work` can therefore count
+/// more items than a serial loop does when an item fails.
+///
+/// # Panics
+///
+/// A panic in `work` reaches the caller when the threads end.
 pub fn try_map_ordered<T, R, E, F>(workers: WorkerCount, items: &[T], work: F) -> Result<Vec<R>, E>
 where
     T: Sync,
@@ -161,10 +173,8 @@ where
 
 /// Returns an independent random stream for one work item.
 ///
-/// Inputs: `seed`, the seed of the whole run, and `item`, the index of the work item.
-/// Output: a ChaCha8 generator seeded with `seed` whose stream number is `item`.
-///
-/// ChaCha8 keeps a 64-bit stream number next to its seed. Generators with the same seed and
+/// The result is a ChaCha8 generator seeded with `seed`, the seed of the whole run, whose stream number is
+/// `item`. ChaCha8 keeps a 64-bit stream number next to its seed. Generators with the same seed and
 /// different stream numbers produce unrelated sequences, so a parallel loop gets one fixed
 /// sequence per item, whatever the schedule. The sequence of item zero is the sequence of
 /// `ChaCha8Rng::seed_from_u64(seed)`.

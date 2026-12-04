@@ -1,13 +1,16 @@
 //! Select finite nonnegative line steps with golden-section refinement or Armijo backtracking.
 //!
-//! Behavior: a search minimizes `phi(t) = f(x + t d)` over `0 <= t <= maximum_step`. Golden
-//! section, the default, expands or contracts trial steps until three samples bracket a local
-//! minimum, shrinks the bracket by golden-ratio comparisons, and then evaluates one guarded
-//! parabola through three samples. It accepts the parabola step only on a strict decrease.
-//! Armijo backtracking starts at `initial_step` and multiplies the step by the contraction factor
-//! until `phi(t) <= phi(0) + fraction * t * phi'(0)` holds (equality accepts).
+//! A search minimizes `phi(t) = f(x + t d)` over `0 <= t <= maximum_step`.
 //!
-//! Theory: golden section needs no derivative and reduces the bracket by a fixed ratio per sample,
+//! - Golden section ([`golden_section_search`]) expands or contracts trial steps until three
+//!   samples bracket a local minimum, shrinks the bracket by golden-ratio comparisons, and then
+//!   evaluates one guarded parabola through three samples. It accepts the parabola step only on a
+//!   strict decrease.
+//! - Armijo backtracking ([`backtracking_search`]) starts at `initial_step` and multiplies the
+//!   step by the contraction factor until `phi(t) <= phi(0) + fraction * t * phi'(0)` holds
+//!   (equality accepts).
+//!
+//! Golden section needs no derivative and reduces the bracket by a fixed ratio per sample,
 //! but it assumes a unimodal line. Armijo needs the directional derivative and accepts any step
 //! with a fixed fraction of the predicted linear decrease, so it costs fewer samples. The policy
 //! changes the path and can change solution quality. Trial points are clipped to the bounds and
@@ -50,11 +53,12 @@ pub(crate) const REJECTED_MERIT: f64 = 1e110;
 
 /// Select a finite line multiplier with a mutable scalar callback and borrowed line data.
 ///
-/// Inputs are the scalar objective, finite start and direction vectors, and maximum step.
-/// Return a `LineSearchResult` with a finite multiplier inside `[0, maximum_step]`.
-/// A true `converged` flag accepts the selected step. A false flag rejects it.
-/// The local solver reuses only the last actual observation at a matching accepted endpoint.
-/// Scalar probes share the solver's hard objective budget. The callback owns its probe domain.
+/// The search receives the counted scalar objective, the finite start and direction vectors, and
+/// the maximum step. It returns a [`LineSearchResult`](crate::LineSearchResult) with a finite
+/// multiplier inside `[0, maximum_step]`. A true `converged` flag accepts the selected step; a
+/// false flag rejects it. The local solver reuses only the last actual observation at a matching
+/// accepted endpoint. Scalar probes share the hard objective budget of the solver. The callback
+/// owns its probe domain.
 pub trait LineSearch {
     /// Return a selected multiplier and optional trace from the supplied bounded step interval.
     fn search(
@@ -90,17 +94,18 @@ where
 /// Configure expansion, contraction, golden-section refinement, and guarded interpolation.
 #[derive(Clone, Debug)]
 pub struct GoldenSectionOptions {
-    /// Positive separate iteration limit for bracketing and sectioning.
+    /// Positive separate iteration limit for bracketing and sectioning. Default: `20`.
     pub max_iterations: usize,
-    /// Positive finite target width relative to the initial sectioning interval.
+    /// Target width in `(0, 1]` relative to the initial sectioning interval. Default: `0.1`.
     pub sectioning_relative_tolerance: f64,
-    /// Positive absolute first trial; use the relative factor only when this trial exceeds the maximum.
+    /// Positive finite absolute first trial; the relative factor applies only when this trial
+    /// exceeds the maximum. Default: `1.0`.
     pub initial_step: f64,
-    /// Initial step as a fraction in `(0, 1]` of the admissible maximum.
+    /// Initial step as a fraction in `(0, 1]` of the admissible maximum. Default: `0.01`.
     pub initial_step_relative_factor: f64,
-    /// Finite expansion/contraction factor greater than one used for bracketing.
+    /// Finite expansion/contraction factor greater than one used for bracketing. Default: `2.0`.
     pub bracketing_update_factor: f64,
-    /// Section a valid bracket from its sampled middle point. False is the default.
+    /// Section a valid bracket from its sampled middle point. Default: `false`.
     ///
     /// The default samples two new symmetric golden points inside the bracket and discards the
     /// middle sample. With this switch, a bracket whose middle value is at most both end values
@@ -109,12 +114,12 @@ pub struct GoldenSectionOptions {
     /// bracketing with factor 2, so the first reductions are smaller and the total can differ.
     /// The sample positions and the selected step change.
     pub reuse_bracket_middle: bool,
-    /// Keep optional phase, point, scalar, and interval records.
+    /// Keep optional phase, point, scalar, and interval records. Default: `true`.
     pub retain_history: bool,
 }
 
 impl Default for GoldenSectionOptions {
-    /// Return the Python line-search defaults with retained diagnostics.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             max_iterations: 20,
@@ -130,6 +135,10 @@ impl Default for GoldenSectionOptions {
 
 impl GoldenSectionOptions {
     /// Validate positive counts, finite widths, and bracketing fractions before model work.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a value outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         if self.max_iterations == 0
             || !self.sectioning_relative_tolerance.is_finite()
@@ -152,15 +161,15 @@ impl GoldenSectionOptions {
 /// Configure Armijo sufficient decrease along a supplied finite descent direction.
 #[derive(Clone, Debug)]
 pub struct BacktrackingOptions {
-    /// Sufficient-decrease fraction in `(0, 1)` of the linear model decrease.
+    /// Sufficient-decrease fraction in `(0, 1)` of the linear model decrease. Default: `0.3`.
     pub sufficient_decrease_fraction: f64,
-    /// Step contraction multiplier in `(0, 1)`.
+    /// Step contraction multiplier in `(0, 1)`. Default: `0.707`.
     pub step_contraction_factor: f64,
-    /// Positive trial limit, excluding the starting scalar.
+    /// Positive trial limit, excluding the starting scalar. Default: `30`.
     pub max_iterations: usize,
-    /// Positive finite absolute first trial, limited by the admissible maximum.
+    /// Positive finite absolute first trial, limited by the admissible maximum. Default: `1.0`.
     pub initial_step: f64,
-    /// Estimate an omitted directional derivative along the line. False is the default.
+    /// Estimate an omitted directional derivative along the line. Default: `false`.
     ///
     /// The default differences the full gradient with 2n objective rows and projects it on the
     /// direction. With this switch, `backtracking_search` uses phi(t) = f(x + t d) and the
@@ -169,12 +178,12 @@ pub struct BacktrackingOptions {
     /// Armijo decision at its margin can change. A segment too short for two distinct probes uses
     /// the full gradient. Solvers that pass the derivative ignore this switch.
     pub line_slope_estimate: bool,
-    /// Keep optional evaluated-trial records, including the starting scalar.
+    /// Keep optional evaluated-trial records, including the starting scalar. Default: `true`.
     pub retain_history: bool,
 }
 
 impl Default for BacktrackingOptions {
-    /// Return Python backtracking defaults with retained diagnostics.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             sufficient_decrease_fraction: 0.3,
@@ -189,6 +198,10 @@ impl Default for BacktrackingOptions {
 
 impl BacktrackingOptions {
     /// Validate positive trial count and finite fractions strictly between zero and one.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a value outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         if self.max_iterations == 0
             || !self.initial_step.is_finite()
@@ -209,7 +222,7 @@ impl BacktrackingOptions {
     }
 }
 
-/// Select a local scalar line-search policy. Golden section is the Python local-method default.
+/// Select a local scalar line-search policy. Default: golden section with its default options.
 #[derive(Clone, Debug)]
 pub enum LineSearchOptions {
     /// Bracket a local minimum, reduce the interval, then try quadratic interpolation.
@@ -227,6 +240,10 @@ impl Default for LineSearchOptions {
 
 impl LineSearchOptions {
     /// Validate the selected line-search controls before model work.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the `validate` method of the selected options.
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::GoldenSection(options) => options.validate(),
@@ -301,7 +318,7 @@ pub struct ScalarLineSearchResult {
     /// Golden section: the `QuadraticInterpolation` record of the returned step, also when the search
     /// reused the stored value of a sampled step. Backtracking: the accepted trial. With retained
     /// history it equals the last record. `None` when the search rejects its selection, when a
-    /// budget ended it, and for a custom search. DesignOptPy has the same field.
+    /// budget ended it, and for a custom search.
     pub accepted_trial: Option<LineSearchIteration>,
     /// Last rejected trial, independent of history retention.
     ///
@@ -309,13 +326,13 @@ pub struct ScalarLineSearchResult {
     /// record (phase `ZeroLength`, step `0`). Backtracking: the last trial. `None` when the search
     /// accepts, when a budget ended it, when backtracking evaluated no trial (a zero step limit or a
     /// direction that is not a descent direction), and for a custom search. A rejected trial of an
-    /// evaluator search holds its merit `+inf`. DesignOptPy has the same field.
+    /// evaluator search holds its merit `+inf`.
     pub last_rejected_trial: Option<LineSearchIteration>,
     /// Decomposition record of the accepted design, from the evaluator of
-    /// `golden_section_search_with_evaluator` or `backtracking_search_with_evaluator`.
+    /// [`golden_section_search_with_evaluator`] or [`backtracking_search_with_evaluator`].
     ///
     /// Its `point` equals the accepted point, and its `objective` is the true finite merit. `None` for
-    /// a rejected search and for every search without an evaluator. DesignOptPy has the same field.
+    /// a rejected search and for every search without an evaluator.
     pub accepted_evaluation: Option<ObjectiveEvaluation>,
     /// Optional ordered phase and interval records.
     pub history: Vec<LineSearchIteration>,
@@ -335,15 +352,45 @@ impl From<ScalarLineSearchResult> for crate::LineSearchResult {
 
 /// Minimize a finite scalar along a nonnegative line with optional interval bounds.
 ///
-/// Inputs are a finite nonempty starting point/direction, a maximum multiplier in [0,+inf],
-/// validated options, and an optional finite known starting scalar.
-/// Return the evaluated selected step, acceptance flag, actual callback count, and optional trace.
-/// Golden section assumes local unimodality. Acceptance requires a strict decrease at the returned step.
-/// The final parabola needs three measured samples. Beside a sample of magnitude at least `1e100`, which
-/// a constrained merit uses for a rejected or clipped design, the search takes the best sample instead.
-/// A final step equal to a sampled step reuses that sample, so the search calls the objective once less.
-/// `accepted_trial` and `last_rejected_trial` do not depend on `options.retain_history`.
-/// The objective must return finite values; a nonfinite value is an `Evaluation` error.
+/// `starting_point` and `direction` are finite nonempty vectors of the same length, and
+/// `maximum_step` lies in `[0, +inf]`. `starting_value` is the known finite scalar at the start,
+/// which saves one call. The result holds the selected step, the acceptance flag, the actual
+/// callback count, and the optional trace. Acceptance requires a strict decrease at the returned
+/// step. The final parabola needs three measured samples; beside a sample of magnitude at least
+/// `1e100`, which a constrained merit uses for a rejected or clipped design, the search takes the
+/// best sample instead. A final step equal to a sampled step reuses that sample, so the search
+/// calls the objective once less.
+///
+/// # Errors
+///
+/// - `InvalidInput` for empty or nonfinite vectors, different lengths, a `starting_point`
+///   outside `bounds`, a negative or NaN `maximum_step`, a nonfinite `starting_value`, or options
+///   that fail [`GoldenSectionOptions::validate`].
+/// - `Evaluation` for a nonfinite objective value.
+/// - Errors of the objective pass through.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_point::line_search::{GoldenSectionOptions, golden_section_search};
+/// use ndarray::{ArrayView1, array};
+///
+/// let mut objective =
+///     |x: ArrayView1<'_, f64>| -> designopt_core::Result<f64> { Ok((x[0] - 0.3).powi(2)) };
+/// let options = GoldenSectionOptions::default();
+/// let result = golden_section_search(
+///     &mut objective,
+///     array![0.0].view(),
+///     array![1.0].view(),
+///     1.0,
+///     None,
+///     &options,
+///     None,
+/// )?;
+/// assert!(result.converged);
+/// assert!((result.step_size - 0.3).abs() < 0.05);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn golden_section_search(
     objective: &mut dyn Objective,
     starting_point: ArrayView1<'_, f64>,
@@ -367,20 +414,23 @@ pub fn golden_section_search(
 
 /// Minimize the merit of an objective evaluator along a line and keep the accepted decomposition record.
 ///
-/// Inputs and outputs follow `golden_section_search`; `evaluator` replaces the objective. Each search
-/// row is one [`ObjectiveEvaluator::evaluate`] call, so the penalty and barrier policies run for every
-/// trial, also at `penalty_constant == 0`, and the callback rows equal those of the plain evaluator.
+/// Inputs and outputs follow [`golden_section_search`]; `evaluator` replaces the objective. Each
+/// search row is one [`ObjectiveEvaluator::evaluate`] call, so the penalty and barrier policies run
+/// for every trial, also at `penalty_constant == 0`, and the callback rows equal those of the plain
+/// evaluator.
 /// An accepted search sets `accepted_evaluation` to the record of its accepted design, also when the
 /// final step reused a stored sample value.
 ///
 /// Infinite merits: a `+inf` trial merit (a barrier at or beyond its boundary, a saturated penalty, or
 /// a rejected design) is a valid value. The search keeps it as `+inf`, which ranks after every finite
 /// merit, so the decrease test rejects the trial at any finite merit magnitude. The trial records hold
-/// `+inf`, as in DesignOptPy. The accepted record keeps its true finite merit. Errors: those of
-/// `golden_section_search` and of the evaluator. DesignOptPy `golden_section_search` accepts an
-/// `ObjectiveEvaluator` in place of its objective.
+/// `+inf`. The accepted record keeps its true finite merit.
 ///
 /// Memory: the search keeps the record of every one-row evaluation (one per trial) until it returns.
+///
+/// # Errors
+///
+/// The errors of [`golden_section_search`] and of the evaluator.
 pub fn golden_section_search_with_evaluator(
     evaluator: &mut ObjectiveEvaluator<'_, '_>,
     starting_point: ArrayView1<'_, f64>,
@@ -441,13 +491,18 @@ fn golden_section_standalone(
 
 /// Perform Armijo backtracking with a finite scalar directional derivative.
 ///
-/// Inputs follow golden_section_search. A supplied derivative is gradient dotted with direction.
-/// Omission uses bound-aware finite differences with the known center value: the full gradient
-/// by default, or two probes along the line with `line_slope_estimate`.
-/// Start at min(initial_step,maximum_step). Accept threshold equality, including equal stored values.
-/// Return zero on rejection. An accepted rounded endpoint can equal the start; the solver owns that stop decision.
-/// `accepted_trial` and `last_rejected_trial` do not depend on `options.retain_history`.
-/// The objective must return finite values; a nonfinite value is an `Evaluation` error.
+/// Inputs follow [`golden_section_search`]. `directional_derivative` is the gradient dotted with
+/// the direction. Without it, the search uses bound-aware finite differences with the known center
+/// value: the full gradient by default, or two probes along the line with `line_slope_estimate`.
+/// The first trial is `min(initial_step, maximum_step)`. The test accepts threshold equality,
+/// including equal stored values. A rejected search returns step zero. An accepted rounded
+/// endpoint can equal the start; the solver owns that stop decision.
+///
+/// # Errors
+///
+/// The input errors of [`golden_section_search`] (with [`BacktrackingOptions::validate`]), a
+/// nonfinite `directional_derivative`, `Numerical` for a nonfinite estimated derivative, and
+/// `Evaluation` for a nonfinite objective value. Errors of the objective pass through.
 #[allow(clippy::too_many_arguments)]
 pub fn backtracking_search(
     objective: &mut dyn Objective,
@@ -474,19 +529,22 @@ pub fn backtracking_search(
 
 /// Perform Armijo backtracking on the merit of an objective evaluator and keep the accepted record.
 ///
-/// Inputs and outputs follow `backtracking_search`; `evaluator` replaces the objective. Each trial
-/// is one [`ObjectiveEvaluator::evaluate`] call, so the penalty and barrier policies run for every
-/// trial, also at `penalty_constant == 0`. The finite-difference probes of an omitted directional
-/// derivative are evaluator calls too. An accepted search sets `accepted_evaluation` to the record of
-/// its accepted design.
+/// Inputs and outputs follow [`backtracking_search`]; `evaluator` replaces the objective. Each
+/// trial is one [`ObjectiveEvaluator::evaluate`] call, so the penalty and barrier policies run for
+/// every trial, also at `penalty_constant == 0`. The finite-difference probes of an omitted
+/// directional derivative are evaluator calls too. An accepted search sets `accepted_evaluation` to
+/// the record of its accepted design.
 ///
 /// Infinite merits: a `+inf` trial merit stays `+inf` in the records, so the trial fails the Armijo
 /// test at any finite merit magnitude and is rejected. A `+inf` merit at a finite-difference probe,
 /// including the two line probes of `line_slope_estimate`, is an `Evaluation` error, because the
-/// slope is undefined there. Errors: those of `backtracking_search` and of the evaluator. DesignOptPy
-/// `backtracking_search` accepts an `ObjectiveEvaluator` in place of its objective.
+/// slope is undefined there.
 ///
 /// Memory: the search keeps the record of every one-row evaluation (one per trial) until it returns.
+///
+/// # Errors
+///
+/// The errors of [`backtracking_search`] and of the evaluator.
 #[allow(clippy::too_many_arguments)]
 pub fn backtracking_search_with_evaluator(
     evaluator: &mut ObjectiveEvaluator<'_, '_>,

@@ -1,7 +1,4 @@
-//! Two-ray boundary sampling and regional chord exploration.
-//!
-//! Start from retained observations, search both bounded directions, then rank novel candidates.
-//! Membership can change more than once along a ray. Sampled probes can miss narrow or earlier crossings.
+//! Two-ray boundary and exploration samplers: [`sample_limit_line_search`] and [`sample_exploration_line_search`].
 
 use crate::learning::retain_novel;
 use crate::{
@@ -16,10 +13,15 @@ use rand::{Rng, RngCore, seq::SliceRandom};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// Return the default random-pool candidate count for a positive design width.
-/// The count is `min(1_000_000, floor(53_687_091 / (3*d+8)))`. Explicit counts can exceed it.
-/// A random pool predicts each candidate once, so this count is also the predicted-row budget of one
-/// default pool. The two-ray samplers size their default ray count to the same budget ([`default_ray_count`]).
+/// Return the default random-pool candidate count for the design width `dimension`.
+///
+/// The count is `min(1_000_000, floor(53_687_091 / (3*d+8)))`. An explicit count can exceed it. A random pool
+/// predicts each candidate once, so this count is also the predicted-row budget of one default pool. The two-ray
+/// samplers size their default ray count to the same budget ([`default_ray_count`]).
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for a zero width, or a width so large that the count is zero.
 pub fn default_candidate_count(dimension: usize) -> Result<usize> {
     let denominator = dimension
         .checked_mul(3)
@@ -58,18 +60,21 @@ pub const LIMIT_RAY_PREDICTION_ROWS: usize = 85;
 /// two boundary candidates. It is the largest number of rows that one ray predicts with the default options.
 pub const EXPLORATION_RAY_PREDICTION_ROWS: usize = 84;
 
-/// Return the default ray count of a two-ray sampler for a positive design width.
+/// Return the default ray count of a two-ray sampler for the design width `d`.
 ///
-/// Input: the design width `d` and the sampler mode. Output: `max(1, floor(default_candidate_count(d) / r))`,
-/// with `r` = [`LIMIT_RAY_PREDICTION_ROWS`] (85) for limit sampling and [`EXPLORATION_RAY_PREDICTION_ROWS`] (84)
-/// for exploration. This is 11,764 limit rays and 11,904 exploration rays for `d <= 15`. A zero width is an
-/// input error, as in [`default_candidate_count`].
+/// The count is `max(1, floor(default_candidate_count(d) / r))`, with `r` = [`LIMIT_RAY_PREDICTION_ROWS`] (85)
+/// for limit sampling and [`EXPLORATION_RAY_PREDICTION_ROWS`] (84) for exploration. This is 11,764 limit rays
+/// and 11,904 exploration rays for `d <= 15`.
 ///
-/// Theory: one ray predicts up to `r` rows with the default 20 line-search iterations, so a default call
-/// predicts about as many rows as one default random pool. More rays give more boundary or chord points for
-/// the maximin choice, but no ray count guarantees that a sampled crossing is found. The count does not
-/// depend on `maximum_line_search_iterations`: a larger allowance makes each ray more expensive, so pass an
-/// explicit ray count to keep the budget.
+/// One ray predicts up to `r` rows with the default 20 line-search iterations, so a default call predicts about
+/// as many rows as one default random pool. More rays give more boundary or chord points for the maximin choice,
+/// but no ray count guarantees that a sampled crossing is found. The count does not depend on
+/// `maximum_line_search_iterations`: a larger allowance makes each ray more expensive, so pass an explicit ray
+/// count to keep the budget.
+///
+/// # Errors
+///
+/// As [`default_candidate_count`].
 pub fn default_ray_count(dimension: usize, mode: RegionalSamplingMode) -> Result<usize> {
     let rows_per_ray = match mode {
         RegionalSamplingMode::Limit => LIMIT_RAY_PREDICTION_ROWS,
@@ -93,36 +98,63 @@ fn resolve_ray_count(
     }
 }
 
-/// Selected response column and scalar region limits. An absent limit leaves that side unspecified.
-/// Limit sampling interprets absent sides as unbounded. Exploration needs at least one supplied side.
+/// Response column and limits that define the region of a boundary or exploration sampler.
+///
+/// Limit sampling looks for the boundary of the closed interval `[lower, upper]` of the predicted response; an
+/// absent limit is unbounded on that side. Exploration looks for designs in a region: with two limits, the
+/// closed interval `[lower, upper]`; with only `upper`, the values strictly above `upper`; with only `lower`, the
+/// values strictly below `lower`. Exploration needs at least one limit.
+///
+/// The boundary margin of a predicted value is its distance to the nearer limit, divided by a scale: the
+/// interval width if it is finite and positive, otherwise `|upper|`, `|lower|`, or `1`, the first that is finite
+/// and positive. The regional margin is the signed distance to the nearer limit, positive inside the region.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SamplingTarget {
+    /// Index of the response column.
     pub output: usize,
+    /// Lower limit, not NaN; `None` for no lower limit.
     pub lower: Option<f64>,
+    /// Upper limit, not NaN and not below `lower`; `None` for no upper limit.
     pub upper: Option<f64>,
 }
 
-/// Controls for both ray directions. An omitted separate ray count uses [`default_ray_count`].
+/// Options of the two-ray samplers.
 #[derive(Debug, Clone)]
 pub struct LineSearchSamplingOptions {
+    /// Power `p` of the vector norm that normalizes the ray directions, `p >= 1` or positive infinity.
+    /// Default: `2.0`. Ray steps are lengths in this norm.
     pub vector_norm: f64,
-    /// Each direction permits this many initial probing iterations and this many binary refinements.
-    /// One ray therefore predicts up to `2 * maximum_line_search_iterations + 1` rows per direction
-    /// (the first probe, the probe iterations, and the refinements), plus its start row, which both
-    /// directions share.
+    /// Positive count of probe iterations, and also of bisection refinements, in each direction. Default: `20`.
+    ///
+    /// One ray predicts up to `2 * maximum_line_search_iterations + 1` rows per direction (the first probe, the
+    /// probe iterations, and the refinements), plus its start row, which both directions share.
     pub maximum_line_search_iterations: usize,
+    /// Probe schedule along a ray. Default: [`RaySearchStrategy::Bracketing`], which doubles the step from
+    /// `2^-iterations` times the box step. `Linear` uses equal steps; `None` probes only the box face.
     pub first_search: RaySearchStrategy,
-    /// Optional positive absolute step-width tolerance. `None` keeps the full refinement allowance.
+    /// Stop a bisection when the bracket is at most this absolute step width, finite and positive.
+    /// Default: `None`, which uses the full refinement allowance.
     pub step_tolerance: Option<f64>,
+    /// Draw the ray starts with replacement. Default: `true`. Without replacement, the ray count must not exceed
+    /// the available starts.
     pub sample_starts_with_replacement: bool,
-    /// Default direction components are uniform on this finite increasing interval.
+    /// Finite increasing interval of the uniform direction components before normalization. Default: `(-1.0, 1.0)`.
     pub direction_bounds: (f64, f64),
+    /// First boundary-margin cutoff of limit sampling, finite and positive. Default: `1e-6`.
+    ///
+    /// The candidates with a boundary margin at or below the cutoff are eligible. While none is, the cutoff grows
+    /// tenfold up to `maximum_tolerance_cutoff`. If none is eligible at the maximum, the closest candidate is
+    /// selected and [`LineSearchSamplingDiagnostics::used_closest_boundary_fallback`] is set.
     pub minimum_tolerance_cutoff: f64,
+    /// Largest boundary-margin cutoff of limit sampling, finite and not below the minimum. Default: `1e-1`.
     pub maximum_tolerance_cutoff: f64,
-    /// Distances use original design coordinates. Euclidean distance matches the source default.
+    /// Metric of the maximin distance, in design coordinates. Default: [`DistanceMetric::Euclidean`].
     pub distance_metric: DistanceMetric,
+    /// Keep the ray starts, directions, and results in [`LineSearchSamplingDiagnostics::rays`]. Default: `false`.
     pub retain_rays: bool,
+    /// Keep the rays as `retain_rays` does, plus every predictor query of the ray search. Default: `false`.
     pub retain_history: bool,
+    /// Keep the novel candidates, their predictions, and their margins. Default: `false`.
     pub retain_candidates: bool,
 }
 
@@ -145,9 +177,14 @@ impl Default for LineSearchSamplingOptions {
     }
 }
 
-/// Mutable collaborator that chooses training-region indices. Replacement and repeated indices are permitted.
+/// Custom choice of the ray starts among the training rows in the region. Closures with the signature of
+/// [`RayStartSelector::select`] implement it.
 pub trait RayStartSelector {
-    /// Return exactly `count` indices below `available`, using the caller-owned random source when needed.
+    /// Return exactly `count` indices below `available`. An index can repeat.
+    ///
+    /// # Errors
+    ///
+    /// The error that stops the sampler.
     fn select(
         &mut self,
         available: usize,
@@ -170,9 +207,13 @@ where
     }
 }
 
-/// Mutable collaborator that supplies direction rows without thread-safety requirements.
+/// Custom ray directions. Closures with the signature of [`RayDirectionSampler::sample`] implement it.
 pub trait RayDirectionSampler {
-    /// Return a finite `count × dimension` matrix with no zero direction. The sampler normalizes an owned copy.
+    /// Return a finite `count` by `dimension` matrix without a zero row. The sampler normalizes the rows.
+    ///
+    /// # Errors
+    ///
+    /// The error that stops the sampler.
     fn sample(
         &mut self,
         count: usize,
@@ -195,107 +236,161 @@ where
     }
 }
 
-/// Optional borrowed native collaborators. Omitted callbacks select uniform starts and uniform direction components.
+/// Optional custom collaborators of the two-ray samplers.
 #[derive(Default)]
 pub struct RaySamplingCallbacks<'a> {
+    /// Choice of the ray starts. `None` draws uniform indices, with or without replacement as
+    /// [`LineSearchSamplingOptions::sample_starts_with_replacement`] sets.
     pub start_selector: Option<&'a mut dyn RayStartSelector>,
+    /// Ray directions. `None` draws uniform components in [`LineSearchSamplingOptions::direction_bounds`].
     pub direction_sampler: Option<&'a mut dyn RayDirectionSampler>,
 }
 
-/// Why a single bounded ray stopped. A missing sampled crossing does not prove constant membership.
+/// Why the search along one ray direction stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SamplingRayTermination {
+    /// No probe up to the box face changed the membership. This does not prove that the membership is constant.
     NoSampledChange,
+    /// A change was found, and the bisection used all its iterations.
     RefinementLimit,
+    /// A change was found, and the bracket reached [`LineSearchSamplingOptions::step_tolerance`].
     StepTolerance,
+    /// A change was found, and the bracket midpoint equals an end in `f64`.
     FloatingPointResolution,
 }
 
-/// One vectorized predictor query during ray search. Row indices refer to the original ray batch.
-/// The `Initial` query predicts each distinct ray start once for both directions. Its row indices name the
-/// first ray of each start. It is the first entry of the positive history; the negative history has none.
+/// One batched predictor query of the ray search. Row indices refer to the ray batch.
+///
+/// The `Initial` query predicts each distinct ray start once for both directions, and its indices name the first
+/// ray of each start. It is the first entry of the positive history; the negative history has none.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SamplingRayIteration {
+    /// Search phase of the query.
     pub phase: SamplingRayPhase,
+    /// Ray of each queried row.
     pub ray_indices: Vec<usize>,
+    /// Step of each queried row along its ray.
     pub steps: Array1<f64>,
+    /// Queried designs, one row per entry of `ray_indices`.
     pub designs: Array2<f64>,
+    /// Predicted region membership of each queried design.
     pub membership: Array1<bool>,
 }
 
-/// Query phase within the initial probing and bracket-refinement algorithm.
+/// Phase of a ray-search query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SamplingRayPhase {
+    /// Prediction of the ray starts.
     Initial,
+    /// Probe step that looks for a membership change.
     Probe,
+    /// Bisection step inside a bracket.
     Refinement,
 }
 
-/// Returned endpoints retain or change the ray's initial membership state, which can be either true or false.
+/// Result of the search along one direction of every ray.
+///
+/// The initial membership of a ray can be `true` or `false`; "same state" and "changed state" refer to it.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SamplingRayResult {
+    /// Predicted membership of each ray start.
     pub initial_membership: Array1<bool>,
+    /// Largest known step with the initial membership; the box step when no change was found.
     pub same_state_steps: Array1<f64>,
+    /// Smallest known step with the other membership; `None` when no change was found.
     pub changed_state_steps: Vec<Option<f64>>,
+    /// Step to the box face along each ray.
     pub box_boundary_steps: Array1<f64>,
+    /// Why each ray stopped.
     pub termination: Vec<SamplingRayTermination>,
+    /// Predictor queries, with [`LineSearchSamplingOptions::retain_history`].
     pub history: Option<Vec<SamplingRayIteration>>,
 }
 
-/// Optional complete evidence of both normalized rays and their regional brackets.
+/// Starts, directions, and search results of both ray directions.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TwoRaySamplingEvidence {
+    /// Ray starts, clamped to the bounds.
     pub starts: Array2<f64>,
+    /// Normalized positive directions. The negative search uses their negatives.
     pub directions: Array2<f64>,
+    /// Search along `directions`.
     pub positive: SamplingRayResult,
+    /// Search along the negated directions.
     pub negative: SamplingRayResult,
-    /// One interpolation fraction per exploration chord. Boundary sampling does not interpolate.
+    /// Interpolation fraction of each exploration chord; `None` for limit sampling.
     pub chord_fractions: Option<Array1<f64>>,
 }
 
-/// Actual prediction work and optional proposal evidence. Counts include the shared start prediction, both ray
-/// searches, and final candidate classification. They count each distinct ray start once.
+/// Work and optional evidence of one two-ray sampler call.
+///
+/// The prediction counts include the start prediction, both ray searches, and the candidate prediction. They count
+/// each distinct ray start once.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LineSearchSamplingDiagnostics {
+    /// Predictor calls.
     pub predictor_calls: usize,
+    /// Predicted rows over all calls.
     pub predictor_rows: usize,
+    /// Candidates before the novelty filter: two per ray for limit sampling, one per ray for exploration.
     pub proposed_candidates: usize,
+    /// Candidates after the novelty filter.
     pub novel_candidates: usize,
+    /// Candidates that the cutoff or the region admitted to the maximin choice.
     pub eligible_candidates: usize,
+    /// Selected designs, `0` or `1`.
     pub selected_rows: usize,
+    /// No training row was in the region, so the rays started from all training rows.
     pub used_all_training_starts: bool,
+    /// Final boundary-margin cutoff of limit sampling; `None` for exploration or without a novel candidate.
     pub boundary_cutoff: Option<f64>,
+    /// No candidate met the largest cutoff, so limit sampling selected the closest candidate.
     pub used_closest_boundary_fallback: bool,
+    /// Ray evidence, with [`LineSearchSamplingOptions::retain_rays`] or `retain_history`.
     pub rays: Option<TwoRaySamplingEvidence>,
+    /// Novel candidates, with [`LineSearchSamplingOptions::retain_candidates`].
     pub candidates: Option<Array2<f64>>,
+    /// Predicted target response of each novel candidate, with the same option.
     pub predicted_measures: Option<Array1<f64>>,
-    /// Normalized absolute boundary distance, or signed regional margin for exploration.
+    /// Boundary margin of each novel candidate, or its regional margin for exploration ([`SamplingTarget`]), with
+    /// the same option.
     pub candidate_margins: Option<Array1<f64>>,
+    /// Predicted region membership of each novel candidate, with the same option; exploration only.
     pub candidate_membership: Option<Array1<bool>>,
+    /// Wall-clock time of the call, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// A selected design and independent regional/ray evidence. Existing `CandidateSelection` remains unchanged.
+/// Selection and diagnostics of one two-ray sampler call.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LineSearchSamplingResult {
+    /// Selected design, at most one row.
     pub selection: CandidateSelection,
+    /// Exploration only: whether the prediction puts the selected design in the region. `false` marks the
+    /// fallback. It describes the prediction, not the unevaluated response.
     pub is_in_requested_region: Option<Array1<bool>>,
+    /// Work and evidence of the call.
     pub diagnostics: LineSearchSamplingDiagnostics,
 }
 
-/// Native limit-boundary strategy. Each call proposes at most one design, matching the standalone sampler.
+/// [`CandidateStrategy`] of [`sample_limit_line_search`]. Each call proposes at most one design.
 pub struct LimitLineSearchStrategy<'a> {
+    /// Response column and limits.
     pub target: SamplingTarget,
+    /// Positive ray count.
     pub ray_count: usize,
+    /// Sampler options.
     pub options: LineSearchSamplingOptions,
+    /// Custom starts and directions.
     pub callbacks: RaySamplingCallbacks<'a>,
+    /// Diagnostics of the last successful call.
     pub last_diagnostics: Option<LineSearchSamplingDiagnostics>,
 }
 
 impl LimitLineSearchStrategy<'_> {
-    /// Construct a boundary strategy with explicit target and positive ray count. Validate settings when selecting.
+    /// Create the strategy with default options. The first selection validates the settings.
     pub fn new(target: SamplingTarget, ray_count: usize) -> Self {
         Self {
             target,
@@ -308,7 +403,7 @@ impl LimitLineSearchStrategy<'_> {
 }
 
 impl CandidateStrategy for LimitLineSearchStrategy<'_> {
-    /// Search both rays and retain the actual work and optional ray history from the successful call.
+    /// Run [`sample_limit_line_search`] and keep its diagnostics.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -327,18 +422,24 @@ impl CandidateStrategy for LimitLineSearchStrategy<'_> {
     }
 }
 
-/// Native regional chord strategy. A useful outside-region proposal remains explicitly labelled as a fallback.
+/// [`CandidateStrategy`] of [`sample_exploration_line_search`]. Each call proposes at most one design.
 pub struct ExplorationLineSearchStrategy<'a> {
+    /// Response column and limits.
     pub target: SamplingTarget,
+    /// Positive ray count.
     pub ray_count: usize,
+    /// Sampler options.
     pub options: LineSearchSamplingOptions,
+    /// Custom starts and directions.
     pub callbacks: RaySamplingCallbacks<'a>,
+    /// Diagnostics of the last successful call.
     pub last_diagnostics: Option<LineSearchSamplingDiagnostics>,
+    /// [`LineSearchSamplingResult::is_in_requested_region`] of the last successful call.
     pub last_membership: Option<Array1<bool>>,
 }
 
 impl ExplorationLineSearchStrategy<'_> {
-    /// Construct a regional strategy. Two limits define an inclusive interval; one limit selects its strict exterior.
+    /// Create the strategy with default options. The first selection validates the settings.
     pub fn new(target: SamplingTarget, ray_count: usize) -> Self {
         Self {
             target,
@@ -352,7 +453,7 @@ impl ExplorationLineSearchStrategy<'_> {
 }
 
 impl CandidateStrategy for ExplorationLineSearchStrategy<'_> {
-    /// Sample across regional chords, then retain prediction work and the selected regional membership label.
+    /// Run [`sample_exploration_line_search`] and keep its diagnostics and membership label.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -372,15 +473,29 @@ impl CandidateStrategy for ExplorationLineSearchStrategy<'_> {
     }
 }
 
-/// Search both bounded directions for predicted interval crossings and select a novel endpoint near either response limit.
-/// Apply an expanding dimensionless cutoff, then maximize distance to the nearest retained training design.
-/// If no endpoint meets the maximum cutoff, return the closest finite endpoint and report that fallback separately.
-/// No uncertainty is required. Predictor counts include every queried row. Rays whose clamped start rows are
-/// equal, bit for bit, share one start prediction, so a repeated start is predicted once. Rays from one training
-/// observation, from equal training rows, or from rows that clamp to one point share a start.
-/// Each ray predicts up to `1 + 2 * (2 * maximum_line_search_iterations + 1) + 2` rows, 85 with the default options.
-/// An omitted ray count uses `default_ray_count` with limit mode: 11,764 rays for up to 15 design variables,
-/// which predicts about as many rows as one default random pool. Pass an explicit count for another budget.
+/// Propose one novel design near the boundary of the predicted limit interval, by search along random rays.
+///
+/// Each ray starts at a training design inside the interval of [`SamplingTarget`] (all training designs when
+/// none is inside), clamped to the bounds, and has a random direction. The search runs in both directions. It
+/// probes increasing steps until the predicted membership changes or the box face is reached, then bisects the
+/// bracket. The last step with the start membership is a candidate, so a ray gives two candidates. The sampler
+/// removes repeated candidates, keeps those within the boundary-margin cutoff
+/// ([`LineSearchSamplingOptions::minimum_tolerance_cutoff`]), and selects the one farthest from its nearest
+/// training design (the maximin choice). The model needs no uncertainty.
+///
+/// The membership can change more than once along a ray, and the probes can miss a narrow or an earlier crossing.
+/// So a candidate is not always the nearest boundary point.
+///
+/// `ray_count` is positive; `None` uses [`default_ray_count`]. Each ray predicts up to
+/// `1 + 2 * (2 * maximum_line_search_iterations + 1) + 2` rows, 85 with the default options. Rays whose clamped
+/// starts are equal bit for bit share one start prediction. `callbacks` replaces the random starts or directions.
+/// A request for zero designs returns an empty selection without a prediction.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for invalid options, limits, or training data, a zero ray count, more rays than
+/// starts without replacement, or invalid callback output. [`DesignOptError::Numerical`] for a ray point or margin
+/// outside the `f64` range. Model and callback errors propagate.
 pub fn sample_limit_line_search(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -397,19 +512,24 @@ pub fn sample_limit_line_search(
     sample_rays(request, target, ray_count, options, callbacks, rng, false)
 }
 
-/// Search both regional rays, interpolate one point per chord, and choose the novel in-region point with largest nearest-training distance.
-/// A chord point with the fraction `t` in `[0, 1)` is the weighted sum `(1 - t) * first + t * second` of the chord endpoints.
-/// Each term is at most the larger endpoint magnitude, so the sum cannot overflow before its final rounding.
-/// The equal form `first + t * (second - first)` overflows in the difference on the box `[-1e308, 1e308]`.
-/// A chord point that is still not finite returns a numerical error instead of being clipped to a box face.
-/// Rounding can leave the box by one unit in the last place, so each finite chord point is clipped to the box.
-/// If no novel point belongs to the region, choose its largest signed regional margin and label the fallback.
-/// Two limits include their boundaries. Only an upper limit selects values above it; only a lower limit selects values below it.
-/// Selected membership describes the prediction, not the unevaluated physical truth.
-/// Each ray predicts up to `1 + 2 * (2 * maximum_line_search_iterations + 1) + 1` rows, 84 with the default options.
-/// Rays whose clamped start rows are equal, bit for bit, share one start prediction.
-/// An omitted ray count uses `default_ray_count` with exploration mode: 11,904 rays for up to 15 design variables,
-/// which predicts about as many rows as one default random pool. Pass an explicit count for another budget.
+/// Propose one novel design inside the predicted region, by interpolation along chords of random rays.
+///
+/// The rays and their search are those of [`sample_limit_line_search`], with the region of [`SamplingTarget`]
+/// for exploration. The last steps with the start membership in both directions are the ends of a chord. A random
+/// fraction `t` in `[0, 1)` gives one candidate `(1 - t) * first + t * second` per chord. Each term is at most the
+/// larger end magnitude, so the sum cannot overflow before its final rounding, and the point is clipped to the
+/// box to remove a rounding excess. The sampler removes repeated candidates and selects, among those inside the
+/// predicted region, the one farthest from its nearest training design. If no candidate is inside, it selects the
+/// candidate with the largest regional margin and marks the fallback in
+/// [`CandidateSelection::used_region_fallback`] and [`LineSearchSamplingResult::is_in_requested_region`].
+///
+/// `ray_count` is positive; `None` uses [`default_ray_count`]. Each ray predicts up to
+/// `1 + 2 * (2 * maximum_line_search_iterations + 1) + 1` rows, 84 with the default options.
+///
+/// # Errors
+///
+/// As [`sample_limit_line_search`], and [`DesignOptError::InvalidInput`] for a target without a limit.
+/// [`DesignOptError::Numerical`] for a chord point that is not finite.
 pub fn sample_exploration_line_search(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -1066,7 +1186,7 @@ fn ray_points(
     Ok(points)
 }
 
-/// Apply the source's interval or strict one-sided regional membership rule to one finite response.
+/// Apply the membership rule of [`SamplingTarget`] to one finite response.
 pub(crate) fn membership(value: f64, target: &SamplingTarget, exploration: bool) -> bool {
     if exploration {
         match (target.lower, target.upper) {
@@ -1110,7 +1230,7 @@ pub(crate) fn region_margin(value: f64, target: &SamplingTarget) -> Result<f64> 
     }
 }
 
-/// Calculate source-compatible dimensionless distances: positive finite span, absolute upper/lower bound, then one.
+/// Return the boundary margins of [`SamplingTarget`]: distances to the nearer limit, divided by the scale.
 pub(crate) fn boundary_margins(
     measures: &Array1<f64>,
     target: &SamplingTarget,
@@ -1141,7 +1261,7 @@ pub(crate) fn boundary_margins(
     Ok(margins)
 }
 
-/// Expand the source boundary cutoff tenfold, then retain the nearest valid margin if its maximum still misses every point.
+/// Grow the boundary cutoff tenfold from `minimum` to `maximum`; keep the nearest margin if the maximum admits none.
 pub(crate) fn boundary_cutoff(
     margins: &Array1<f64>,
     minimum: f64,

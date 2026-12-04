@@ -1,4 +1,5 @@
-//! Native egui window of Box X-Ray. This module never calls Python.
+//! Native egui window of Box X-Ray.
+//!
 //! The layout has configuration tabs on the left, square projections and one legend tile on the right,
 //! and the command row below. Automated callers can render and tessellate
 //! frames without creating an operating-system window.
@@ -145,36 +146,58 @@ const PLOT_FRAME_COLOR: Color32 = Color32::from_gray(190);
 const WARNING_FILL: Color32 = Color32::from_rgb(255, 244, 222);
 const ERROR_FILL: Color32 = Color32::from_rgb(253, 234, 234);
 
-/// Actual headless paint output counts. Tessellation verifies the complete egui paint commands without a display.
+/// The paint counts of one offscreen frame of [`XRayApp::render_headless`].
+///
+/// Tessellation checks the complete egui paint commands without a display.
 #[derive(Debug, Clone)]
 pub struct HeadlessRenderSummary {
+    /// The egui shapes that the frame painted.
     pub shapes: usize,
+    /// The clipped primitives that tessellation produced from the shapes.
     pub primitives: usize,
+    /// The projection panels that the frame drew.
     pub displayed_panels: usize,
+    /// The samples of the drawn panels.
     pub displayed_samples: usize,
+    /// The column count of the projection grid.
     pub displayed_columns: usize,
 }
 
-/// One native monitor's physical desktop origin and size, independent of the GUI point scale.
+/// One monitor in physical desktop pixels, independent of the GUI point scale.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonitorGeometry {
+    /// The name that the operating system reports.
     pub name: String,
+    /// The top-left corner `[x, y]` on the desktop.
     pub origin: [f32; 2],
+    /// The width and height. Both must be finite and positive.
     pub size: [f32; 2],
+    /// The monitor is the primary monitor.
     pub is_primary: bool,
 }
 
-/// A resolved one-based monitor and a physical desktop position inside it.
+/// The monitor that a window opens on and the physical desktop position of its top-left corner.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonitorPlacement {
+    /// The one-based ordinal that the caller asked for.
     pub requested_monitor: usize,
+    /// The one-based ordinal of the chosen monitor: the requested one, or the last one when the request is too
+    /// large.
     pub selected_monitor: usize,
+    /// The name of the chosen monitor.
     pub monitor_name: String,
+    /// The window position, inset from the monitor origin by 5 % of each side, at most 64 pixels.
     pub physical_position: [f32; 2],
 }
 
-/// Resolve a one-based ordinal in an already ordered monitor list; use the final monitor when the ordinal is too large.
-/// Reject an empty list, zero ordinal, or nonfinite/nonpositive geometry. No display or window is accessed.
+/// Choose the monitor of a one-based ordinal in an ordered monitor list.
+///
+/// An ordinal larger than the list selects the last monitor. The function accesses no display or window.
+///
+/// # Errors
+///
+/// `InvalidInput` for an empty list, an ordinal of zero, or a monitor origin or size that is not finite, or a
+/// size that is not positive.
 pub fn plan_monitor_placement(
     monitors: &[MonitorGeometry],
     requested_monitor: usize,
@@ -204,20 +227,28 @@ pub fn plan_monitor_placement(
     })
 }
 
-/// Column count and tile side of the projection grid, in GUI points.
+/// Column count and tile side of the projection grid.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GridLayout {
+    /// The number of tile columns, at least one.
     pub columns: usize,
+    /// The side of one square tile, in GUI points.
     pub tile: f32,
 }
 
 /// Choose the column count and tile side of the projection grid without dropping tiles or samples.
 ///
 /// `tile_count` includes the legend tile. The grid uses at most `requested_columns` columns.
-/// When every tile fits in `available` with a side of at least `MINIMUM_TILE_WIDTH`, the grid uses
-/// the column count that gives the largest tiles, so no scrolling is necessary. Otherwise the tiles
-/// fill the width with as many columns as stay usable, and the grid scrolls. Return at least one column.
-/// Larger tiles show the same samples with less overlap; a scrolled grid shows fewer tiles at a time.
+/// When every tile fits in `available` (GUI points) with a side of at least 220 GUI points, the grid
+/// uses the column count that gives the largest tiles, so no scrolling is necessary. Otherwise the
+/// tiles fill the width with as many columns as stay usable, and the grid scrolls. Return at least
+/// one column. Larger tiles show the same samples with less overlap; a scrolled grid shows fewer
+/// tiles at a time.
+///
+/// # Errors
+///
+/// `InvalidInput` when a side of `available` is not finite and positive, or when `requested_columns`
+/// or `tile_count` is zero.
 pub fn projection_grid(
     available: Vec2,
     requested_columns: usize,
@@ -296,7 +327,9 @@ pub fn move_range_handle(
 }
 
 /// Return the shortest text that converts back to exactly the same number.
-/// Rust's shortest round-trip format never rounds a bound. Infinite values read `Inf` and `-Inf`.
+///
+/// The text is the shortest round-trip format of Rust without a trailing `.0`, so a bound is never rounded.
+/// Infinite values read `Inf` and `-Inf`; NaN reads `NaN`.
 pub fn exact_text(value: f64) -> String {
     if value.is_infinite() {
         return if value > 0.0 { "Inf" } else { "-Inf" }.into();
@@ -356,9 +389,11 @@ fn tick_values(lower: f64, upper: f64, maximum_ticks: usize) -> (Vec<f64>, f64) 
     (values, step)
 }
 
-/// Plan the ticks of one axis over a finite interval with `lower < upper`.
-/// A large or small interval shares one power of ten, so the labels stay short.
-/// The plots and the range sliders use the same ticks, so one quantity reads the same in both.
+/// Plan at most about `maximum_ticks + 1` ticks of one axis over a finite interval with `lower < upper`.
+///
+/// The tick step is 1, 2, or 5 times a power of ten. When the largest bound magnitude is at least `1e4` or
+/// below `1e-3`, the labels share one power of ten, so they stay short. The plots and the range sliders use
+/// the same ticks, so one quantity reads the same in both.
 pub fn axis_ticks(lower: f64, upper: f64, maximum_ticks: usize) -> AxisTicks {
     let (values, step) = tick_values(lower, upper, maximum_ticks);
     let largest = lower.abs().max(upper.abs());
@@ -384,8 +419,11 @@ pub fn axis_ticks(lower: f64, upper: f64, maximum_ticks: usize) -> AxisTicks {
 /// Vertical position of one part of a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Script {
+    /// On the base line.
     Normal,
+    /// Lowered: after `_`, or the index digits of a word such as `v0`.
     Subscript,
+    /// Raised, after `^`.
     Superscript,
 }
 
@@ -560,15 +598,23 @@ fn shown_name<'a>(display_name: &'a str, name: &'a str) -> &'a str {
 /// Tab of the left panel. The first five tabs show the study inputs and results. Settings holds the extra native options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
+    /// Design Variables: the design-space and box bounds.
     DesignVariable,
+    /// System Parameters: the model summary and its constant parameters.
     SystemParameters,
+    /// Quantities of Interest: the requirements, their limits, and their colors.
     QuantitiesOfInterest,
+    /// Values from Plot: the selected sample.
     ValuesFromPlot,
+    /// Post-processing: the optimization result and the saves.
     PostProcessing,
+    /// Settings: the model, the sampler, the limits, and the projection pairs.
     Settings,
 }
 
 /// One edit from a control. Every edit validates before it changes the domain, and none evaluates the model.
+///
+/// `variable`, `parameter`, and `quantity` are zero-based indices. `upper` selects the upper bound or limit.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     /// Text of one solution-box bound.
@@ -1525,8 +1571,11 @@ enum LineState {
     LockedForJob,
 }
 
-/// Native application state. A single worker owns model jobs; cached drawing never evaluates the model.
+/// The state of the native window: the session, the model worker, and the display choices.
+///
+/// One worker owns the model jobs. Drawing reads retained evidence and never evaluates the model.
 pub struct XRayApp {
+    /// The session that holds the live domain and the committed evidence.
     pub session: XRaySession,
     registry: EvaluatorRegistry,
     worker: XRayWorker,
@@ -1655,8 +1704,10 @@ pub struct XRayApp {
 }
 
 impl XRayApp {
-    /// Construct a dormant native application around an owned session and compiled evaluator registry.
-    /// No window opens and no model runs. Call `refresh` or `run_native` to start model work.
+    /// Construct a dormant application around an owned session and a compiled evaluator registry.
+    ///
+    /// No window opens and no model runs. `seed` is the root of the job seeds. Call [`refresh`](Self::refresh)
+    /// or [`run_native`] to start model work.
     pub fn new(session: XRaySession, registry: EvaluatorRegistry, seed: u64) -> Self {
         let draft = session.domain.config().clone();
         let sampling_options = serde_json::to_string_pretty(&draft.projection_sampling.options)
@@ -1760,7 +1811,7 @@ impl XRayApp {
     ///
     /// Default: false, so Update Plot always draws new samples and calls the model. With true, an
     /// admitted edit keeps the earlier samples, seed, and evaluation counts, and the status names
-    /// the relabel; any other edit still draws new samples (see `relabel_projections`).
+    /// the relabel; any other edit still draws new samples (see [`relabel_projections`](crate::relabel_projections)).
     pub fn set_relabel_retained_samples(&mut self, relabel: bool) {
         self.relabel_retained_samples = relabel;
     }
@@ -1769,7 +1820,8 @@ impl XRayApp {
     ///
     /// Default: false, so Update Plot draws and evaluates every pair. With true, a pair that shows
     /// every edited variable keeps its earlier samples and labels, and the status names the copied
-    /// pairs (see `compute_projections_reusing`). Turning it on declares that the model responses do
+    /// pairs (see [`compute_projections_reusing`](crate::compute_projections_reusing)). Turning it on
+    /// declares that the model responses do
     /// not depend on the box bounds; the model receives the whole configuration, so it could read
     /// them. The new pairs draw other values of the seeded stream than a full update, so the plots
     /// differ from a full update with the same seed. A reusing update runs serially.
@@ -1779,11 +1831,12 @@ impl XRayApp {
     /// Choose the number of threads that evaluate the model over the projection pairs of Update Plot.
     ///
     /// Default: `WorkerCount::ONE`, the serial loop on the job thread. With more threads, a model
-    /// projection job with a built-in sampler uses `compute_projections_in_parallel`: the result is
+    /// projection job with a built-in sampler uses
+    /// [`compute_projections_in_parallel`](crate::compute_projections_in_parallel): the result is
     /// the same, for both marker criteria, when the registry factory makes independent model
     /// instances. The progress bar then advances only after all pairs are evaluated.
     /// A custom sampler or a live input observer keeps the serial loop. See
-    /// `XRayWorker::set_workers`. A running job keeps its count.
+    /// [`XRayWorker::set_workers`](crate::XRayWorker::set_workers). A running job keeps its count.
     pub fn set_model_workers(&mut self, workers: WorkerCount) {
         self.worker.set_workers(workers);
     }
@@ -1793,20 +1846,26 @@ impl XRayApp {
     /// mesh again when its plot size, scale, colors, hidden classes, marker style, emphasized class,
     /// or evidence changed, so a resize drag or a color edit rebuilds all meshes in each frame. Each
     /// mesh is a pure function of its inputs and has its own tessellator, so the meshes, and so the
-    /// drawn frame, are the same for every count. A frame that rebuilds fewer than
-    /// `PARALLEL_MESH_SAMPLES` samples stays on the window thread, because starting the threads
-    /// would take longer than the build.
+    /// drawn frame, are the same for every count. A frame that rebuilds fewer than 4000 samples
+    /// stays on the window thread, because starting the threads would take longer than the build.
     pub fn set_mesh_workers(&mut self, workers: WorkerCount) {
         self.mesh_workers = workers;
     }
-    /// Set the folder below which Save writes each new `XRay-<time>` folder.
+    /// Set the folder below which Save writes each new `XRay-<time>` folder. Default: `RESULTS/XRay`,
+    /// relative to the current folder.
     pub fn set_save_root(&mut self, root: impl Into<String>) {
         self.save_root = root.into();
     }
     /// Start Save, as the Save button and key S do: one SVG per projection, the results table,
-    /// and the session, written by a separate thread to a new folder. `poll_jobs` reports the
-    /// outcome in the status field. Return an error for evidence that is not current or for a
-    /// save that still runs; the window then keeps its retained evidence.
+    /// and the session, written by a separate thread to a new folder.
+    ///
+    /// [`poll_jobs`](Self::poll_jobs) reports the outcome in the status field. The window keeps its
+    /// retained evidence after an error.
+    ///
+    /// # Errors
+    ///
+    /// `Worker` while a save still runs, `InvalidInput` when the save root cannot be created, and the
+    /// errors of [`XRaySession::bundle_evidence`] for evidence that is not current.
     pub fn save(&mut self) -> Result<()> {
         self.save_bundle()
     }
@@ -1823,7 +1882,7 @@ impl XRayApp {
     pub fn tab(&self) -> Tab {
         self.tab
     }
-    /// Show a tab. A press on a projection selects a sample only on `Tab::ValuesFromPlot`.
+    /// Show a tab. A press on a projection selects a sample only on [`Tab::ValuesFromPlot`].
     pub fn set_tab(&mut self, tab: Tab) {
         self.tab = tab;
     }
@@ -1883,13 +1942,26 @@ impl XRayApp {
     pub fn status_row_rects(&self) -> &[Rect] {
         &self.status_row_rects
     }
-    /// Start an independent copied projection calculation using the next deterministic native child seed.
+    /// Start Update Plot: a projection job on a copy of the inputs, with the next child seed of the root seed.
+    ///
+    /// Unfinished field text is applied first. With the relabel or reuse options on, an admitted edit
+    /// starts a relabel or a reusing job instead.
+    ///
+    /// # Errors
+    ///
+    /// The error of a rejected field text, of binding the registered model, or of starting the job, for
+    /// example `Worker` while another job runs.
     pub fn refresh(&mut self) -> Result<()> {
         self.start(JobKind::Projections)
     }
-    /// Start native box SSO, or the trim of stored rows for a stored source.
-    /// Its completed candidate commits only if all declared inputs still match.
-    /// A completed optimization starts a projection job for its new box, so the plots show the new box at once.
+    /// Start box SSO (solution space optimization), or the trim of stored rows for a stored source.
+    ///
+    /// The completed candidate box commits only if all declared inputs still match. A completed
+    /// optimization starts a projection job for its new box, so the plots show the new box at once.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`refresh`](Self::refresh).
     pub fn optimize(&mut self) -> Result<()> {
         self.start(JobKind::Optimization)
     }
@@ -1955,8 +2027,10 @@ impl XRayApp {
             }
         }
     }
-    /// Poll once without waiting and commit only complete results with matching producing configuration.
-    /// Recoverable failures retain earlier evidence and become available through `last_error`.
+    /// Poll the jobs once without waiting, and commit only complete results whose producing inputs still match.
+    ///
+    /// A recoverable failure keeps the earlier evidence and becomes available through
+    /// [`last_error`](Self::last_error).
     pub fn poll_jobs(&mut self) {
         self.poll_save();
         let Some((answer, checked_records)) = self.worker.poll_with_checked_records() else {
@@ -5604,7 +5678,14 @@ impl XRayApp {
         }
         Ok(())
     }
-    /// Render and tessellate one offscreen frame. No window, graphics context, or operating-system figure is created.
+    /// Render and tessellate one offscreen frame of `width` by `height` GUI points.
+    ///
+    /// No window, graphics context, or operating-system figure is created. Each call uses a new egui context.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `width` is not finite and in `[640, 8192]`, or `height` is not finite and in
+    /// `[480, 8192]`.
     pub fn render_headless(&mut self, width: f32, height: f32) -> Result<HeadlessRenderSummary> {
         if !width.is_finite()
             || !height.is_finite()
@@ -7382,7 +7463,7 @@ impl XRayApp {
                     }
                     // `patch_relative_width` sets the grab tolerance of a bound line as a fraction of the
                     // design-space length of its variable, which the axis of that variable spans. A thin line
-                    // keeps at least the native tolerance, as DesignOptPy keeps its pixel minimum.
+                    // keeps at least the native tolerance, so it stays easy to grab.
                     let [grab_x, grab_y] = grab_tolerances(&display.display, plot);
                     // The offset is the signed distance from the position to the line.
                     let near_bound = |position: Pos2| {
@@ -7782,9 +7863,15 @@ impl eframe::App for XRayApp {
     }
 }
 
-/// Open the native desktop application and start initial projection work when no current evidence is present.
-/// `workers` sets both `XRayApp::set_model_workers` and `XRayApp::set_mesh_workers`; one worker keeps every loop serial.
-/// Call this only from an interactive main thread. Automated qualification uses `XRayApp::render_headless` instead.
+/// Open the native desktop window, and start Update Plot when the session holds no current projections.
+///
+/// `workers` sets both [`XRayApp::set_model_workers`] and [`XRayApp::set_mesh_workers`]; one worker keeps
+/// every loop serial. The call returns when the window closes. Call it only from an interactive main thread;
+/// [`XRayApp::render_headless`] draws a frame without a window.
+///
+/// # Errors
+///
+/// The errors of [`XRayApp::refresh`], and `Worker` when the native window fails.
 pub fn run_native(
     session: XRaySession,
     registry: EvaluatorRegistry,
@@ -9049,9 +9136,9 @@ fn grab_tolerances(display: &crate::XRayDisplayOptions, plot: Rect) -> [f32; 2] 
 /// Draw the selection patches: a band around each bound line, when `patch_alpha` or `patch_options` is set.
 ///
 /// The half-width of a band is `patch_relative_width` times the design-space length of its variable, without the
-/// minimum of the grab tolerance, as DesignOptPy draws its patches; without `patch_relative_width` it is the native
+/// minimum of the grab tolerance; without `patch_relative_width` it is the native
 /// grab tolerance of 6 GUI points, so the band shows the grab area. The fill is `patch_options.facecolor`, else the
-/// color of the current box lines, at opacity `patch_alpha` (default 0.01, the DesignOptPy default). The edge is
+/// color of the current box lines, at opacity `patch_alpha` (default 0.01). The edge is
 /// `patch_options.edgecolor` with `patch_options.linewidth` points times 4/3 (default 1 point), and no edge without
 /// an edge color. Without either option, no band is drawn: the native look.
 fn draw_patches(

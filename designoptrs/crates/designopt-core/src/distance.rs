@@ -1,4 +1,4 @@
-//! Prepared distance metrics keep their coordinate scales fixed throughout later comparisons.
+//! Distance metrics between point rows, prepared once and reused.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,7 +23,11 @@ mod matrices;
 mod decisions;
 pub(super) use decisions::{ColumnDecisions, DecisionDistances};
 
-/// Distance settings for finite point rows.
+/// A distance between two finite points of equal width, with its parameters.
+///
+/// Prepare it with [`PreparedDistanceMetric::new`] before use. The serialized names follow SciPy `cdist`:
+/// `euclidean`, `sqeuclidean`, `cityblock`, `chebyshev`, `minkowski`, `seuclidean`, `mahalanobis`, `cosine`, and
+/// `correlation`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DistanceMetric {
@@ -37,22 +41,29 @@ pub enum DistanceMetric {
     Manhattan,
     /// Largest absolute coordinate difference.
     Chebyshev,
-    /// General positive-power distance. Powers below one do not satisfy the triangle inequality.
+    /// `(sum |difference|^power)^(1 / power)`, with a positive finite `power`. A power below one does not satisfy
+    /// the triangle inequality.
     Minkowski { power: f64 },
     #[serde(rename = "seuclidean")]
-    /// Euclidean distance after dividing each coordinate by its positive standard deviation.
+    /// Euclidean distance after dividing each coordinate difference by the square root of its positive finite
+    /// `variance`.
     StandardizedEuclidean { variance: Array1<f64> },
-    /// Correlation-aware distance from a supplied symmetric inverse covariance matrix.
-    /// The matrix must be positive definite and have reciprocal 1-norm condition above `100 * EPSILON`.
+    /// `sqrt(d^T * inverse_covariance * d)` for the difference `d`: a distance that accounts for correlated
+    /// coordinates. [`PreparedDistanceMetric::new`] states the checks of the matrix.
     Mahalanobis { inverse_covariance: Array2<f64> },
-    /// One minus the cosine between vectors. A zero vector is undefined.
+    /// One minus the cosine of the angle between the two vectors, in `[0, 2]`. A zero vector is an error.
     Cosine,
-    /// One minus centered cosine, also called correlation distance. Constant vectors are undefined.
+    /// One minus the cosine of the centered vectors (one minus the Pearson correlation), in `[0, 2]`. A constant
+    /// vector is an error.
     Correlation,
 }
 
-/// Validated metric settings and an optional precomputed coordinate transform.
-/// No population statistics are recomputed during pairwise comparisons.
+/// A checked metric for a fixed width, with its derived data computed once.
+///
+/// A prepared metric keeps its parameters fixed for every later comparison. A statistical metric estimated from
+/// a population ([`from_population`](Self::from_population)) therefore gives the same distance for a pair, whatever
+/// other points an operation compares. The preparation also computes derived data once: the factor of a
+/// Mahalanobis matrix and the square roots of standardized-Euclidean variances.
 #[derive(Debug, Clone, Serialize)]
 pub struct PreparedDistanceMetric {
     dimension: usize,
@@ -64,15 +75,21 @@ pub struct PreparedDistanceMetric {
 }
 
 impl PreparedDistanceMetric {
-    /// Validate a metric for a fixed coordinate count and prepare any matrix factorization.
-    /// Variance vectors must match the dimension and contain positive finite values.
-    /// Mahalanobis inverse covariance must be finite, dimension-matching, positive definite, and well-conditioned.
-    /// Symmetry uses the global absolute tolerance `100 * spacing(max(abs(matrix)))`.
-    /// Reciprocal 1-norm condition must exceed `100 * EPSILON`. Empty coordinate geometry is valid.
-    /// A Cholesky factor expresses that matrix as `L * L.transpose()` for a triangular `L`.
-    /// Accepted roundoff asymmetry keeps the existing lower-triangle interpretation for this factor.
-    /// The returned metric keeps the chosen geometry. Invalid statistics return an input error.
-    /// Condition checks use a scaled matrix to avoid unnecessary overflow in matrix norms and inversion.
+    /// Check `metric` for points of width `dimension` and prepare its derived data.
+    ///
+    /// A Mahalanobis matrix is factored as `L * L.transpose()` with a lower triangular `L` (a Cholesky factor).
+    /// The factor reads the lower triangle, so a tolerated rounding asymmetry does not change it. Width zero is
+    /// valid. Invalid parameters never fall back to another metric.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for:
+    /// - a Minkowski power that is not positive and finite;
+    /// - a variance vector of another length or with a value that is not positive and finite;
+    /// - a Mahalanobis matrix that is not finite, not `dimension` by `dimension`, not symmetric within
+    ///   `100 * spacing(max(abs(matrix)))`, not positive definite, or with a reciprocal 1-norm condition number of
+    ///   at most `100 * f64::EPSILON`. The condition check scales the matrix first, so a large norm does not
+    ///   overflow.
     pub fn new(metric: DistanceMetric, dimension: usize) -> Result<Self> {
         let cholesky = match &metric {
             DistanceMetric::Minkowski { power } if !power.is_finite() || *power <= 0.0 => {
@@ -111,15 +128,22 @@ impl PreparedDistanceMetric {
         })
     }
 
-    /// Return the validated coordinate count for point comparisons.
+    /// Return the point width that this metric compares.
     pub fn dimension(&self) -> usize {
         self.dimension
     }
 
-    /// Compare two finite vectors with the validated metric and return a finite nonnegative distance.
-    /// Vector lengths must match the prepared dimension. Undefined cosine or correlation inputs return numerical errors.
-    /// Stable norm and scaled cosine reductions avoid unnecessary overflow.
-    /// Unrepresentable positive weighted products or squared norms return numerical errors instead of exact zero distances.
+    /// Return the finite nonnegative distance between two finite points.
+    ///
+    /// Norms use a stable fold of `hypot`, and cosine reductions scale the vectors first, so no intermediate
+    /// overflows when the result is representable.
+    ///
+    /// # Errors
+    ///
+    /// - [`DesignOptError::InvalidInput`] for a nonfinite value or a length other than
+    ///   [`dimension`](Self::dimension).
+    /// - [`DesignOptError::Numerical`] for a zero cosine vector or a constant correlation vector, a distance that
+    ///   is not finite, or a positive weighted product or square that underflows (a false zero distance).
     pub fn distance(&self, first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> Result<f64> {
         if first.len() != self.dimension
             || second.len() != self.dimension
@@ -136,16 +160,15 @@ impl PreparedDistanceMetric {
         self.distance_prevalidated(first, second, &mut workspace)
     }
 
-    /// Compare one query vector with each row of a point matrix and return one distance per row, in row order.
+    /// Return the distance from `query` to each row of `points`, in row order.
     ///
-    /// Inputs: a query of the prepared dimension and a matrix with one candidate point per row.
-    /// Both must hold finite values. An empty matrix returns an empty vector without any check.
-    /// Output: finite nonnegative distances. Each value has the bits of `distance(query, row)`.
-    /// The first failing row decides the error, so the error equals that of a loop of `distance` calls.
+    /// Each value has the bits of [`distance`](Self::distance)`(query, row)`. The call checks the query once and
+    /// uses one workspace for all rows, so it costs less than a loop of `distance` calls. An empty matrix returns
+    /// an empty vector without any check.
     ///
-    /// The query is checked once, before the first row. Each row is checked when its comparison starts.
-    /// One temporary workspace serves all rows. Compared with repeated `distance` calls, this removes
-    /// one vector check and one workspace per pair. The arithmetic of each pair does not change.
+    /// # Errors
+    ///
+    /// The error of `distance` for the first failing row: the error of a loop of `distance` calls.
     pub fn distances_from(
         &self,
         query: ArrayView1<'_, f64>,
@@ -317,25 +340,35 @@ impl DistanceWorkspace {
     }
 }
 
-/// Return finite pairwise distances with guarded sum-of-squares arithmetic for ordinary norm inputs.
-/// Both widths must match the prepared metric. Output rows and columns follow the two input row orders.
-/// Euclidean, squared Euclidean, and standardized Euclidean use four positive partial sums when safe.
-/// Contiguous matrices can establish safety once from input coordinates and cached standard deviations.
-/// Coordinates must be zero or have magnitude in `[2^-256, 2^256]`; scales must lie in `[2^-128, 2^128]`.
-/// This domain removes repeated coordinate checks and difference storage from the ordinary pair loop.
-/// Otherwise, at most 1024 coordinates and nonzero scaled differences in `[2^-450, 2^450]` permit per-pair guarding.
-/// These bounds keep products and sums normal and finite. Other inputs retain the stable hypot calculation.
-/// Ordinary norm results can differ from the scalar distance through floating-point rounding.
-/// Coordinate validation, numerical errors, empty shapes, and exact zero results retain their checked contracts.
-/// Core selection and path algorithms use the private stable path to preserve their original decisions.
-/// Contiguous bounded Manhattan and Chebyshev batches retain scalar bits using four independent pair lanes.
-/// Cosine and correlation retain scalar bits through cached rows and four independent dot-product lanes.
-/// Mahalanobis retains the original difference-first transformed vector and guards its squared-sum norm reduction.
-/// Its relative envelope against scalar hypot is `1024 * EPS * (d + 1)`, where `EPS = 2^-52`.
-/// This assumes each library hypot has relative error at most `256 * EPS`, finite nonnegative representable norms, and positive-zero zero norms.
-/// These are explicit library assumptions, not a universal Rust precision guarantee.
-/// See the private matrix module for numerical bounds and temporary storage costs.
-/// `pairwise_distances_with_workers` gives the same matrix, with the rows filled on several threads.
+/// Return the matrix of distances from each row of `first` to each row of `second`.
+///
+/// Entry `(i, j)` is the distance from row `i` of `first` to row `j` of `second`. The batch uses faster
+/// reductions than a loop of [`PreparedDistanceMetric::distance`] calls where they are safe:
+///
+/// - Manhattan, Chebyshev, cosine, and correlation: every value has the bits of the scalar distance.
+/// - Euclidean, squared Euclidean, and standardized Euclidean, with at most 1024 coordinates: four partial sums
+///   of squares replace the `hypot` fold when every square is normal and finite. This holds for contiguous inputs
+///   whose coordinates are zero or have magnitudes in `[2^-256, 2^256]`, with scales in `[2^-128, 2^128]`, or
+///   per pair when the nonzero scaled differences lie in `[2^-450, 2^450]`. A value can then differ from the
+///   scalar distance by rounding. Other inputs keep the `hypot` fold.
+/// - Mahalanobis: the transformed difference vector has the bits of the scalar path; its norm can differ by a
+///   relative `1024 * EPS * (d + 1)` with `EPS = 2^-52` and width `d`. This bound assumes that the library
+///   `hypot` has a relative error of at most `256 * EPS`, returns finite nonnegative values for representable
+///   norms, and returns positive zero for two zeros. Rust does not guarantee this accuracy on every platform.
+/// - Minkowski: the scalar path.
+///
+/// Exact zero distances, input checks, and numerical errors are those of the scalar path. The selection
+/// functions of this crate do not use these reductions, so their decisions keep the scalar rounding and ties.
+///
+/// Memory besides the output: the bounded Manhattan, Chebyshev, cosine, correlation, and Mahalanobis kernels pack
+/// `4 * ceil(n_second / 4) * d` values of `second`; cosine and correlation also cache the scaled rows of both
+/// inputs; Mahalanobis also stores `d * d` factor coefficients.
+///
+/// [`pairwise_distances_with_workers`] gives the same matrix with the rows filled on several threads.
+///
+/// # Errors
+///
+/// The errors of [`PreparedDistanceMetric::distance`], for the first failing pair in row-major order.
 pub fn pairwise_distances(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
@@ -344,21 +377,18 @@ pub fn pairwise_distances(
     pairwise_distances_with_workers(first, second, metric, WorkerCount::ONE)
 }
 
-/// Return the pairwise distances of `pairwise_distances`, with the output rows filled on up to
-/// `workers` threads.
+/// Return the matrix of [`pairwise_distances`], with the output rows filled on up to `workers` threads.
 ///
-/// Inputs, output, numerical domains, and errors are those of `pairwise_distances`.
-/// `WorkerCount::ONE` gives the serial fill on the calling thread.
+/// The output rows are cut into contiguous blocks of whole rows. An output row depends only on its own row of
+/// `first` and on read-only shared data, and each pair keeps its arithmetic order, so every value keeps its bits
+/// for any worker count. An output with too little work, about `2^18` coordinate operations per block, stays
+/// serial. Every worker count is valid: the fill uses at most one thread per output row.
+/// [`WorkerCount::ONE`] gives the serial fill on the calling thread.
 ///
-/// Behavior: the output rows are cut into contiguous blocks of whole rows. Each block fills its
-/// rows with the kernel that `pairwise_distances` selects. An output with too little work for a
-/// thread start, about `2^18` coordinate operations per block, stays serial. Every accepted worker
-/// count is valid: the fill uses at most one thread per output row.
+/// # Errors
 ///
-/// Theory: an output row depends only on its own first-input row and on read-only data that all
-/// rows share, such as packed second rows. Each pair keeps its arithmetic order, so every value
-/// keeps its bits for any worker count. A failing kernel returns the error of the first failing
-/// pair in row-major order, which is the error of the serial fill.
+/// The errors of [`pairwise_distances`]: the error of the first failing pair in row-major order, as in the
+/// serial fill.
 pub fn pairwise_distances_with_workers(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,

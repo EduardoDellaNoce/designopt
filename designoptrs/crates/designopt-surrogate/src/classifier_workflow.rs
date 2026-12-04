@@ -1,19 +1,4 @@
-//! Native classifier learning through the shared scientific runner and full physical-channel facade.
-//!
-//! Boolean labels become exact zero/one numerical training targets for orchestration only.
-//! Classifier decisions remain signed margins. They are neither physical response means nor calibrated error probabilities.
-//!
-//! Behavior: `train_classifier_workflow` labels the selected physical channel with inclusive response limits
-//! and fits a [`TrainableClassifier`] on the Boolean labels; raw responses stay in the mapping result.
-//! [`ClassifierWorkflowModel`] wraps the classifier for the shared runner. Its prediction column holds signed
-//! decisions, and its predictive standard deviation is unavailable. [`ClassifierBoundaryStrategy`] predicts
-//! a full candidate pool and proposes the novel rows with the smallest absolute decision margin.
-//!
-//! Theory: the smallest margin marks the candidates nearest the learned boundary, where a new label best
-//! locates that boundary. A resumed classifier carries the [`ClassificationPredicate`] (channel and limits) that produced its
-//! labels; a mismatched predicate fails before any sampling, because labels from other limits would mix two
-//! different sets. Snapshot providers must copy every mutable state that later fits could change; external
-//! callback effects and completed physical work cannot be rolled back.
+//! Classifier learning on the configurable learning loop: [`train_classifier_workflow`].
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,7 +18,11 @@ use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::RngCore;
 
-/// A classifier plus its exact retained labels. This adapter gives the response runner finite targets and decision queries.
+/// A classifier with its training labels, adapted to the response model traits of the learning loop.
+///
+/// The learning loop fits response models, so this adapter stores each label as an exact target of 0 or 1. Its
+/// [`PredictionModel::predict`] returns one column of decision scores and no standard deviation. A decision score
+/// is a signed margin, not a response mean or a calibrated error probability.
 pub struct ClassifierWorkflowModel<M> {
     model: M,
     data: Option<TrainingData>,
@@ -41,7 +30,7 @@ pub struct ClassifierWorkflowModel<M> {
 }
 
 impl<M> ClassifierWorkflowModel<M> {
-    /// Wrap an unfitted classifier. A later workflow fit records accepted labels and their optional sample weights.
+    /// Wrap an unfitted classifier. Each later fit stores the accepted labels and their optional weights.
     pub fn new(model: M) -> Self {
         Self {
             model,
@@ -49,26 +38,32 @@ impl<M> ClassifierWorkflowModel<M> {
             predicate: None,
         }
     }
-    /// Borrow the actual native classifier, including its one-class/two-class and numerical fit diagnostics.
+    /// Borrow the classifier, with its fit diagnostics.
     pub fn classifier(&self) -> &M {
         &self.model
     }
-    /// Return the actual classifier without copying it. Retained orchestration data is released.
+    /// Return the classifier without a copy. The stored labels are dropped.
     pub fn into_classifier(self) -> M {
         self.model
     }
-    /// Return an owned Boolean label vector, or None before successful fitting.
+    /// Return a copy of the training labels, or `None` before the first successful fit.
     pub fn labels(&self) -> Option<Array1<bool>> {
         self.data
             .as_ref()
             .map(|data| data.measures.column(0).mapv(|value| value == 1.0))
     }
-    /// Borrow the labeling rule, or None when no workflow or resumed-label provenance was supplied.
+    /// Borrow the predicate that produced the labels, or `None` if no workflow or resumed model supplied one.
     pub fn predicate(&self) -> Option<&ClassificationPredicate> {
         self.predicate.as_ref()
     }
-    /// Copy a complete model checkpoint through an explicit independent classifier provider. No generic Clone bound is required.
-    /// Known finite label arrays and weights are copied separately from the provider's classifier state.
+    /// Copy the model: `provider` copies the classifier, and this method copies the labels, weights, and predicate.
+    ///
+    /// `provider` must return an independent copy of every state that a later fit can change. This method needs
+    /// no `Clone` bound on `M`.
+    ///
+    /// # Errors
+    ///
+    /// An error of `provider`, unchanged.
     pub fn snapshot_with(&self, provider: &mut impl FnMut(&M) -> Result<M>) -> Result<Self> {
         Ok(Self {
             model: provider(&self.model)?,
@@ -76,8 +71,14 @@ impl<M> ClassifierWorkflowModel<M> {
             predicate: self.predicate.clone(),
         })
     }
-    /// Reuse a fitted classifier with supplied finite historical designs and exact Boolean labels, without fitting it again.
-    /// Historical rows may lie outside the current proposal domain. The caller owns consistency with the classifier's fitted state.
+    /// Wrap an already fitted classifier with its training designs and labels, without a new fit.
+    ///
+    /// The designs can lie outside the current design box. The caller must make sure that `samples` and `labels`
+    /// are the data that `model` was fitted to.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if a design is not finite, or if `labels` does not match the row count.
     pub fn from_fitted(
         model: M,
         samples: ArrayView2<'_, f64>,
@@ -104,7 +105,13 @@ impl<M> ClassifierWorkflowModel<M> {
 }
 
 impl<M: TrainableClassifier> ClassifierModel for ClassifierWorkflowModel<M> {
-    /// Return actual signed decisions and optional classifier probabilities for finite fitted-width rows.
+    /// Classify with the wrapped classifier and check its output.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before the first fit or for an invalid query.
+    /// [`DesignOptError::Numerical`] if the output is misaligned, a score is not finite, or a probability is
+    /// outside `[0, 1]`.
     fn classify(&self, samples: ArrayView2<'_, f64>) -> Result<ClassificationPrediction> {
         let data = self.data.as_ref().ok_or_else(crate::protocol::unfitted)?;
         validate_query(samples, data.samples.ncols())?;
@@ -126,7 +133,7 @@ impl<M: TrainableClassifier> ClassifierModel for ClassifierWorkflowModel<M> {
 }
 
 impl<M: TrainableClassifier> PredictionModel for ClassifierWorkflowModel<M> {
-    /// Expose one column of signed decision margins to native candidate strategies. Predictive standard deviation is unavailable.
+    /// Return one column of decision scores as the mean, and no standard deviation.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let predicted = self.classify(samples)?;
         Prediction::new(predicted.decision.insert_axis(Axis(1)), None, None)
@@ -134,11 +141,18 @@ impl<M: TrainableClassifier> PredictionModel for ClassifierWorkflowModel<M> {
 }
 
 impl<M: TrainableClassifier> TrainableModel for ClassifierWorkflowModel<M> {
-    /// Fit finite paired exact zero/one targets as Boolean classifier labels. Commit retained data after the classifier accepts the fit.
+    /// Fit targets of exactly 0 or 1 as labels. Call [`TrainableModel::fit_weighted`] without weights.
     fn fit(&mut self, x: ArrayView2<'_, f64>, y: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(x, y, None)
     }
-    /// Fit accepted labels with explicit nonnegative sample weights, preserving the paired finite-row mask.
+    /// Fit targets of exactly 0 or 1 as labels, with optional nonnegative weights.
+    ///
+    /// Rows with nonfinite values are dropped. The stored labels change only after the classifier accepts the fit.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `y` has more than one column or a target other than 0 or 1, or for
+    /// invalid weights. Errors of the classifier fit are returned unchanged.
     fn fit_weighted(
         &mut self,
         x: ArrayView2<'_, f64>,
@@ -167,23 +181,26 @@ impl<M: TrainableClassifier> TrainableModel for ClassifierWorkflowModel<M> {
 }
 
 impl<M: TrainableClassifier> SurrogateModel for ClassifierWorkflowModel<M> {
-    /// Borrow finite designs and exact zero/one labels. Physical response channels remain in the mapping result.
+    /// Borrow the training designs and the labels as targets of 0 or 1. The responses stay in the mapping result.
     fn training_data(&self) -> Option<&TrainingData> {
         self.data.as_ref()
     }
 }
 
-/// Classifier boundary-pool controls. The bounded retry rule is fixed and full candidate evidence is retained.
+/// Options of [`ClassifierBoundaryStrategy`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ClassifierBoundaryOptions {
-    /// Positive first-pool size. Default 1000. A pool without novel rows triggers one retry of
-    /// [`classifier_retry_count`] rows.
+    /// Number of candidates in the first pool of each round, at least 1. Default: `1000`.
+    /// A pool without new rows triggers one retry pool of [`classifier_retry_count`] rows.
+    ///
+    /// A larger pool finds candidates closer to the boundary, at a higher prediction cost.
     pub candidate_count: usize,
+    /// Keep the pools and their decision scores in [`ClassifierBoundaryDiagnostics`]. Default: `true`.
     pub retain_candidates: bool,
 }
 
 impl Default for ClassifierBoundaryOptions {
-    /// Use 1000 candidates and one 10000-row retry when the first pool has no novel design.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             candidate_count: 1000,
@@ -192,32 +209,51 @@ impl Default for ClassifierBoundaryOptions {
     }
 }
 
-/// Actual candidate work and optional aligned signed decisions. Selection uses absolute margin, not probability.
+/// Diagnostics of one proposal round of [`ClassifierBoundaryStrategy`].
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ClassifierBoundaryDiagnostics {
+    /// Pools drawn: 1, or 2 with the retry pool.
     pub candidate_pools: usize,
+    /// Rows drawn over all pools.
     pub proposed_rows: usize,
+    /// New rows in the last pool.
     pub novel_rows: usize,
+    /// Rows dropped over all pools because they were already evaluated.
     pub skipped_known_rows: usize,
+    /// Prediction calls (actual invocations).
     pub predictor_calls: usize,
+    /// Rows predicted.
     pub predictor_rows: usize,
+    /// True when the first pool held no new row and the retry pool was drawn.
     pub used_retry: bool,
+    /// Last pool, before the novelty filter. `None` unless `retain_candidates` is set.
     pub proposals: Option<Array2<f64>>,
+    /// New rows of the last pool. `None` unless `retain_candidates` is set.
     pub candidates: Option<Array2<f64>>,
+    /// Decision score of each row of `candidates`. `None` unless `retain_candidates` is set.
     pub signed_decisions: Option<Array1<f64>>,
-    /// Signed decisions for every row of the retained proposal pool, before novelty filtering.
+    /// Decision score of each row of `proposals`, before the novelty filter. `None` unless `retain_candidates`
+    /// is set.
     pub proposal_decisions: Option<Array1<f64>>,
 }
 
-/// Boundary learning with a mutable bounded sampler. One-class classifiers can bootstrap before both labels are observed.
+/// Learning strategy that proposes the new candidates nearest to the predicted decision boundary.
+///
+/// Each round samples a candidate pool, predicts its decision scores, drops the rows already evaluated, and
+/// proposes the rows with the smallest absolute decision score. If the first pool holds no new row, one larger
+/// retry pool follows. The proposal acquisition is the negative absolute decision score. A one-class classifier
+/// can start the run before both labels exist.
 pub struct ClassifierBoundaryStrategy<'a> {
+    /// Options. Default: [`ClassifierBoundaryOptions::default`].
     pub options: ClassifierBoundaryOptions,
+    /// Pool sampler. `None` selects [`uniform_design_box_sampler`].
     pub sampler: Option<&'a mut dyn BoxSamplingFunction>,
+    /// Diagnostics of the last round.
     pub last_diagnostics: ClassifierBoundaryDiagnostics,
 }
 
 impl Default for ClassifierBoundaryStrategy<'_> {
-    /// Use the source pool/retry defaults and the core uniform sampler.
+    /// Use the default options and the uniform sampler.
     fn default() -> Self {
         Self {
             options: ClassifierBoundaryOptions::default(),
@@ -229,19 +265,19 @@ impl Default for ClassifierBoundaryStrategy<'_> {
 
 impl LearningWorkflowStrategy for ClassifierBoundaryStrategy<'_> {
     type RoundState = ClassifierBoundaryDiagnostics;
-    /// Validate counts and reserve the enlarged retry count without integer overflow before candidate work.
+    /// Require exactly one label output and a positive pool size, before any candidate work.
     fn validate(&self, outputs: usize) -> Result<()> {
         if outputs != 1 || self.options.candidate_count == 0 {
             return Err(DesignOptError::InvalidInput("classifier boundary learning requires one label output and positive representable pool/retry counts".into()));
         }
         Ok(())
     }
-    /// Copy only bounded numeric sampling evidence into the workflow record. The classifier is not cloned.
+    /// Copy the diagnostics of the last round into the round record. The classifier is not cloned.
     fn snapshot_state(&self) -> Self::RoundState {
         self.last_diagnostics.clone()
     }
-    /// Predict and validate each full pool, then rank novel candidates by smallest absolute signed margin.
-    /// An all-known first pool triggers one bounded retry. Both pools contribute their actual prediction work.
+    /// Propose up to the requested count of new candidates nearest to the boundary, as
+    /// [`ClassifierBoundaryStrategy`] describes. Both pools count toward the prediction work.
     fn propose(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -305,13 +341,26 @@ impl LearningWorkflowStrategy for ClassifierBoundaryStrategy<'_> {
     }
 }
 
-/// Train a native classifier with full physical-channel history, typed metadata, custom sampling, and all shared snapshot policies.
-/// Physical responses may contain signed infinity, but not NaN. Inclusive limits convert the selected channel into Boolean labels.
-/// The factory creates actual classifiers; callbacks operate on `ClassifierWorkflowModel` to keep labels and classifier state aligned.
-/// Reuse a fitted classifier through `ClassifierWorkflowModel::from_fitted` and the mapping Model initialization route.
-/// Classifier rounds retain empty requests and stop after the first exhausted retry. Fresh fits are the default.
-/// Progress records: the run writes the records of [`crate::train_learning_workflow`] through
-/// [`train_mapping_workflow`] (target `designopt_surrogate::learning_controls`).
+/// Train a classifier by boundary-focused active learning on the configurable learning loop.
+///
+/// The run labels the response channel `choice` with the inclusive `limits` ([`classify_designs`]) and fits a
+/// classifier from `factory` on the labels. The raw responses, which can contain infinity but not NaN, stay in
+/// the mapping result. A new label near the predicted boundary locates the boundary best, so
+/// [`ClassifierBoundaryStrategy`] proposes the candidates with the smallest absolute decision score. Callbacks
+/// receive the [`ClassifierWorkflowModel`] wrapper, which keeps labels and classifier aligned.
+///
+/// The run keeps empty rounds and stops after the first round without a new candidate, whatever `options`
+/// say. To continue from a fitted classifier, wrap it with [`ClassifierWorkflowModel::from_fitted`] and pass
+/// it as [`MappingLearningInitialization::Model`]. Its [`ClassificationPredicate`] must match `choice` and
+/// `limits`, because labels from other limits would mix two different sets. A snapshot provider must copy
+/// every state that a later fit can change; callback side effects and completed evaluations cannot be undone.
+/// The run writes the progress records of [`train_mapping_workflow`].
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if `limits` or the strategy options are invalid, or if a resumed model has
+/// no matching predicate; this check runs before any sampling. Other errors are those of
+/// [`train_mapping_workflow`].
 #[allow(clippy::too_many_arguments)] // Physical labeling remains distinct from scientific work controls and model collaborators.
 pub fn train_classifier_workflow<'a, M, F, E, P, D>(
     mut factory: F,
@@ -381,8 +430,12 @@ where
     Ok(result)
 }
 
-/// Return the one retry-pool size for positive candidate count and design width.
-/// Tenfold growth is capped at two million rows and an estimated 512 MiB, but never below the first pool.
+/// Return the size of the one retry pool: ten times `candidate_count`, capped at two million rows and at an
+/// estimated 512 MiB of pool memory, but never below `candidate_count`.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if `candidate_count` or `dimension` is zero.
 pub fn classifier_retry_count(candidate_count: usize, dimension: usize) -> Result<usize> {
     if candidate_count == 0 || dimension == 0 {
         return Err(DesignOptError::InvalidInput(

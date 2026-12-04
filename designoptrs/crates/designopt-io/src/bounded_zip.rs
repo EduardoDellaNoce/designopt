@@ -1,25 +1,36 @@
-//! Shared limits for ZIP containers. No archive entry is extracted onto the filesystem.
+//! ZIP container checks shared by the run archive and workbook readers. See [`ZipLimits`].
 
 use crate::{DesignOptError, Result, invalid, io_error};
 use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
-/// Upper bounds for compressed input, expanded entries, and archive entry count.
+/// Upper bounds for one ZIP container: its compressed length, its expanded entries, and its entry count.
+///
+/// Every ZIP reader of this crate (run archives, XLSX, and OpenDocument) checks a container with these bounds
+/// and reads it from memory. No entry is extracted onto the filesystem. The reader also rejects:
+/// an entry name that starts with `/`, holds `\`, `:` (drive syntax), or NUL, or has an empty, `.`, or `..`
+/// component; a duplicate entry name; a symbolic link; and a multi-disk or ZIP64 container.
+/// The default byte limits do not need ZIP64 addressing.
+///
+/// Theory: a ZIP directory declares the expanded length of each entry, so a small file can declare or produce
+/// a very large expansion (a *ZIP bomb*). The reader checks the end record and the central directory before the
+/// ZIP library allocates its entry table. It then reads each entry with a bound of one byte more than the limit,
+/// so an entry that expands beyond its declared length still fails at the limit.
 #[derive(Clone, Debug)]
 pub struct ZipLimits {
-    /// Maximum compressed container length in bytes.
+    /// Maximum compressed container length in bytes. Default: 64 MiB.
     pub max_file_bytes: usize,
-    /// Maximum expanded length of one entry in bytes.
+    /// Maximum expanded length of one entry in bytes. Default: 64 MiB.
     pub max_entry_bytes: usize,
-    /// Maximum sum of expanded entry lengths in bytes.
+    /// Maximum sum of expanded entry lengths in bytes. Default: 128 MiB.
     pub max_total_bytes: usize,
-    /// Maximum count of entries, including directory entries.
+    /// Maximum count of entries, including directory entries. Default: 256.
     pub max_entries: usize,
 }
 
 impl Default for ZipLimits {
-    /// Return limits of 64 MiB compressed, 64 MiB per entry, 128 MiB total, and 256 entries.
+    /// Return the default of each field.
     fn default() -> Self {
         Self {
             max_file_bytes: 64 * 1024 * 1024,
@@ -31,7 +42,12 @@ impl Default for ZipLimits {
 }
 
 impl ZipLimits {
-    /// Reject zero limits and arithmetic values that cannot support a one-byte sentinel.
+    /// Check that the limits are usable.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a limit is 0, or when a byte limit is `usize::MAX`, because the bounded read needs
+    /// one byte more than the limit.
     pub fn validate(&self) -> Result<()> {
         if self.max_file_bytes == 0
             || self.max_entry_bytes == 0
@@ -79,8 +95,8 @@ fn read_bounded_into(reader: impl Read, limit: usize, mut bytes: Vec<u8>) -> Res
     Ok(bytes)
 }
 
-/// Reject absolute paths, traversal, Windows drive syntax, and ambiguous separators.
-/// Safe relative names are returned unchanged. Directory names may end in one slash.
+/// Reject an absolute path, traversal, Windows drive syntax, and ambiguous separators in an entry name.
+/// A directory name may end in one slash.
 pub(crate) fn validate_name(name: &str) -> Result<()> {
     let trimmed = name.strip_suffix('/').unwrap_or(name);
     if trimmed.is_empty()
@@ -157,8 +173,7 @@ const DIRECTORY_OUTSIDE: &str = "ZIP directory lies outside its container";
 /// Input: an error of those functions. Output: true for every `Io` error (the ZIP library could not open or
 /// inflate the data) and for the three structural messages of `check_directory_bounds` (end record missing or
 /// invalid, central directory outside the input). False for every limit, entry-name, duplicate-name, link, and
-/// ZIP64 rule, whose own messages stay more precise. A reader with a shared "not a readable archive" message
-/// uses this test, so the messages of this module keep one source.
+/// ZIP64 rule, whose own messages are more precise.
 pub(crate) fn is_unreadable_archive(error: &DesignOptError) -> bool {
     match error {
         DesignOptError::Io(_) => true,
@@ -169,8 +184,8 @@ pub(crate) fn is_unreadable_archive(error: &DesignOptError) -> bool {
     }
 }
 
-/// Bound the ZIP end record before the dependency allocates its central-directory table.
-/// Accept single-disk, non-ZIP64 containers. Current byte limits do not require ZIP64 addressing.
+/// Bound the ZIP end record before the ZIP library allocates its central-directory table.
+/// Accept single-disk, non-ZIP64 containers only.
 fn check_directory_bounds(bytes: &[u8], limits: &ZipLimits) -> Result<()> {
     if bytes.len() < 22 {
         return Err(invalid(END_RECORD_MISSING));

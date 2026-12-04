@@ -1,6 +1,4 @@
-//! Projected limited-memory Broyden-Fletcher-Goldfarb-Shanno optimization.
-//!
-//! The native solver owns projection, curvature safeguards, budgets, and convergence.
+//! Projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) optimization.
 
 use super::support::*;
 use crate::{Args, BridgeResult, CallContext, ParamKind as K, Registry, Value};
@@ -158,7 +156,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     Ok(callbacks.finish(result)?.value())
 }
 
-/// Register native limited-memory BFGS and its default options without foundation duplicates.
+/// Register native L-BFGS and its default options.
 pub(super) fn register(registry: &mut Registry) {
     add(
         registry,

@@ -3,7 +3,36 @@
 //! The hypervolume of a Pareto archive is the measure of the objective-space region that the
 //! archive dominates and that the reference point bounds. A larger value means a front that is
 //! closer to the ideal point or that covers more of the tradeoff. It is the success measure of the
-//! hypervolume target stop of `pareto_search`.
+//! hypervolume target stop ([`HypervolumeTarget`]) of [`crate::population::pareto_search`].
+//!
+//! # Method
+//!
+//! Each row `y` dominates the box of points `z` with `y_j <= z_j <= r_j` for every objective `j`,
+//! where `r` is the reference point. The hypervolume is the measure of the union of these boxes.
+//! The method is exact as an algorithm (no sampling). Its floating-point value has the rounding
+//! of ordinary sums and products. With the distances `a_ij = r_j - y_ij`, every box becomes
+//! `[0, a_i]`.
+//!
+//! - Two objectives: sort the rows by `a_i1`, largest first. The union is a staircase, so the
+//!   measure is the sum of `a_i1 * (a_i2 - h)` over rows that raise the running height `h`.
+//! - More objectives: hypervolume by slicing objectives (HSO). Sort the rows by the last distance,
+//!   largest first. Between two successive last distances, the cross-section is the union of the
+//!   boxes of the rows above the slice, which is an `(m-1)`-objective hypervolume. The work grows
+//!   at most like `n^(m-1)` for `n` rows and `m` objectives. [`HypervolumeOptions`] selects
+//!   shortcuts that reduce this work.
+//!
+//! # Scaling and the unavailable value
+//!
+//! Before any product, each objective's distances are multiplied by one power of two, so that the
+//! largest distance of every objective lies in `[1, 2)`. A power-of-two scale is exact. The scaled
+//! measure is at most `2^m`, so no intermediate cross-section overflows, and objectives with very
+//! different units do not underflow because of their units alone. The scaling cannot help a
+//! distance more than about `2^1022` times smaller than the largest distance of its objective, or
+//! a slice product below the normal range: such a contribution would be lost or rounded without a
+//! bound, so the hypervolume is unavailable (`None`) instead of a value that is too small. A front
+//! with one such extreme row therefore gives `None`, even when that row adds a negligible share.
+//! The final value multiplies the scaled measure by the product of the scales, which is exact
+//! while the result is a normal double; a result outside the normal range is unavailable.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,14 +53,21 @@ pub struct HypervolumeTarget {
     /// Finite reference point, one value per minimized objective. Rows that are not strictly
     /// better than it in every objective add no measure.
     pub reference_point: Array1<f64>,
-    /// Positive finite hypervolume that ends the search with `ObjectiveThreshold`.
+    /// Positive finite hypervolume that ends the search with
+    /// [`OptimizationStatus::ObjectiveThreshold`](crate::OptimizationStatus::ObjectiveThreshold).
     pub target: f64,
 }
 
 impl HypervolumeTarget {
     /// Check a nonempty finite reference point and a positive finite target.
-    /// Return an input error otherwise. The Pareto searches compare the reference width with the
-    /// objective count at their first evaluated objective vector, whatever the archive holds.
+    ///
+    /// The Pareto searches compare the reference width with the objective count at their first
+    /// evaluated objective vector, whatever the archive holds.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an empty or nonfinite reference point, or a target that is not positive
+    /// and finite.
     pub fn validate(&self) -> Result<()> {
         if self.reference_point.is_empty()
             || self.reference_point.iter().any(|value| !value.is_finite())
@@ -48,10 +84,10 @@ impl HypervolumeTarget {
 }
 
 /// Choose optional preprocessing, slicing shortcuts, and threads for
-/// `pareto_hypervolume_with_options`.
+/// [`pareto_hypervolume_with_options`].
 ///
 /// The default keeps every row, slices every cross-section, and uses one thread, so it gives the
-/// same value as `pareto_hypervolume`.
+/// same value as [`pareto_hypervolume`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HypervolumeOptions {
     /// Remove each row whose box another row contains before the slicing. Default: false.
@@ -133,37 +169,30 @@ fn slicing_visits(count: usize, columns: usize) -> f64 {
 
 /// Return the hypervolume that the rows of `objectives` dominate up to `reference`.
 ///
-/// Inputs: one minimized objective vector per row (finite values, at least one column), and one
-/// finite reference value per column. Zero rows are valid and give zero.
-/// Output: `Some(value)` with `value >= 0`, or `None` when the value is unavailable: a distance or
-/// the measure overflows the floating-point range, or a scaled distance, a slice product, or the
-/// measure falls below the normal range, where measure can be lost. A row with any value at or
-/// above its reference value adds no measure.
-/// Errors: an input error for a nonfinite value, zero columns, or a reference of another width.
+/// `objectives` holds one minimized objective vector per row (finite values, at least one column),
+/// and `reference` one finite value per column. Zero rows are valid and give zero. A row with any
+/// value at or above its reference value adds no measure. The output is `Some(value)` with
+/// `value >= 0`, or `None` when the value is unavailable: a distance or the measure overflows the
+/// floating-point range, or a scaled distance, a slice product, or the measure falls below the
+/// normal range, where measure can be lost. The [module docs](crate::hypervolume) explain the
+/// method and the scaling.
 ///
-/// Behavior: each row `y` dominates the box of points `z` with `y_j <= z_j <= r_j` for every
-/// objective `j`. The result is the measure of the union of these boxes. It is exact as an
-/// algorithm (no sampling). Its floating-point value has the rounding of ordinary sums and
-/// products.
+/// # Errors
 ///
-/// Theory: with the distances `a_ij = r_j - y_ij`, every box becomes `[0, a_i]`.
-/// - Two objectives: sort the rows by `a_i1`, largest first. The union is a staircase, so the
-///   measure is the sum of `a_i1 * (a_i2 - h)` over rows that raise the running height `h`.
-/// - More objectives: hypervolume by slicing objectives (HSO). Sort the rows by the last distance,
-///   largest first. Between two successive last distances, the cross-section is the union of the
-///   boxes of the rows above the slice, which is an `(m-1)`-objective hypervolume. The work grows
-///   at most like `n^(m-1)` for `n` rows and `m` objectives.
+/// `InvalidInput` for a nonfinite value, zero columns, or a reference of another width.
 ///
-/// Scaling: before any product, each objective's distances are multiplied by one power of two, so
-/// that the largest distance of every objective lies in `[1, 2)`. A power-of-two scale is exact.
-/// The scaled measure is at most `2^m`, so no intermediate cross-section overflows, and objectives
-/// with very different units do not underflow because of their units alone. The scaling cannot
-/// help a distance more than about `2^1022` times smaller than the largest distance of its
-/// objective, or a slice product below the normal range: such a contribution would be lost or
-/// rounded without a bound, so the function returns `None` instead of a value that is too small.
-/// Tradeoff: a front with one such extreme row gives `None`, even when that row adds a negligible
-/// share. The final value multiplies the scaled measure by the product of the scales, which is
-/// exact while the result is a normal double; a result outside the normal range gives `None`.
+/// # Examples
+///
+/// ```
+/// use designopt_point::hypervolume::pareto_hypervolume;
+/// use ndarray::array;
+///
+/// // Two points of a two-objective front; the union of their boxes up to (2, 2) has area 3.
+/// let front = array![[0.0, 1.0], [1.0, 0.0]];
+/// let value = pareto_hypervolume(front.view(), array![2.0, 2.0].view())?;
+/// assert_eq!(value, Some(3.0));
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn pareto_hypervolume(
     objectives: ArrayView2<'_, f64>,
     reference: ArrayView1<'_, f64>,
@@ -171,17 +200,12 @@ pub fn pareto_hypervolume(
     pareto_hypervolume_with_options(objectives, reference, &HypervolumeOptions::default())
 }
 
-/// Return the hypervolume of `pareto_hypervolume`, with optional row preprocessing.
+/// Return the hypervolume of [`pareto_hypervolume`], with optional preprocessing and threads.
 ///
-/// Inputs, output, errors, and the slicing method are those of `pareto_hypervolume`. `options`
-/// selects the preprocessing; the default options give the same value as `pareto_hypervolume`.
-/// With `remove_dominated_rows`, the rows that another row contains are removed after the
-/// distances are formed. Of several equal rows, the first one stays. With
-/// `remove_contained_section_rows`, every cross-section drops its contained rows during the
-/// slicing. With `dimension_sweep`, every three-objective cross-section is measured by a dimension
-/// sweep. See `HypervolumeOptions` for the effect of these three options on rounding and on the
-/// unavailable signal. With `workers` above one, four or more objectives compute the top-level
-/// slices on several threads; the value does not change.
+/// Inputs, output, and errors are those of [`pareto_hypervolume`]. `options` selects the
+/// preprocessing; the default options give the same value. With `remove_dominated_rows`, of
+/// several equal rows the first one stays. [`HypervolumeOptions`] states the effect of each option
+/// on rounding, on the unavailable value, and on the run time.
 pub fn pareto_hypervolume_with_options(
     objectives: ArrayView2<'_, f64>,
     reference: ArrayView1<'_, f64>,

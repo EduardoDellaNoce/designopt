@@ -1,18 +1,4 @@
-//! Native Gaussian-process Bayesian optimization with host sampling, acquisition, exploration, and stop callbacks.
-//!
-//! Behavior: `bayesian_optimization` binds a host objective, a finite `DesignBox`, and optional host
-//! constraints to the native solver. The native Gaussian-process trainer and the native SQP
-//! acquisition search always run; the host can replace the sampler, the acquisition, the exploration
-//! schedule, and the stop decision. Fitted models reach the host as `BayesianSurrogate` objects with a
-//! `predict` method.
-//!
-//! Theory: a custom acquisition needs the current model, but the native solver lends it only for one
-//! call. The bridge therefore gives the host the model as the scope service
-//! `point.surrogate_prediction`, which expires with the callback. Models that outlive a call (the
-//! records and the result) are shared reference-counted values, so they become objects. The feasibility
-//! model of a modeled-feasibility iteration shares its inequality models with the record, so it becomes a
-//! `FeasibilityModel` object too; its `probability` method keeps one formula for the probability of
-//! feasibility in the search and in a host redraw.
+//! Gaussian-process Bayesian optimization with host sampling, acquisition, exploration, and stop callbacks.
 
 use super::support::*;
 use crate::{
@@ -257,7 +243,19 @@ object_getter!(
 );
 object_getter!(feasibility_tolerances, FeasibilityModel, tolerances);
 
-/// Run native Bayesian optimization with the optional host collaborators of the call.
+/// Run `bayesian_optimization`: a host objective, a finite `DesignBox`, and optional host constraints.
+///
+/// The native Gaussian-process trainer and the native sequential quadratic programming (SQP)
+/// acquisition search always run. The host can replace the sampler, the acquisition, the
+/// exploration schedule, and the stop decision.
+///
+/// A custom acquisition needs the current model, but the native solver lends it only for one call.
+/// The bridge therefore gives the host the model as the scope service `point.surrogate_prediction`,
+/// which expires with the callback. Models that outlive a call (in the records and the result) are
+/// shared reference-counted values, so they become `BayesianSurrogate` objects with a `predict`
+/// method. The feasibility model of a modeled-feasibility iteration shares its inequality models
+/// with the record, so it becomes a `FeasibilityModel` object; its `probability` method uses the
+/// formula of the search, so a host redraw and the search agree.
 fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let objective = args.callback("objective")?;
     let domain: DesignBox = design_box(args.required("bounds")?)?;

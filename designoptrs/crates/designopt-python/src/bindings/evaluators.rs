@@ -1,5 +1,5 @@
-//! Stateful native composite evaluators. Evaluators report row counts as diagnostics.
-//! Only logical design budgets stop a run.
+//! `NativeEvaluator`: native leaf, prediction, multi-fidelity, and compensation evaluators that can be
+//! composed.
 
 use super::regions::{to_python, to_python_except};
 use super::scalars::checked_extract;
@@ -22,16 +22,18 @@ use std::{cell::RefCell, rc::Rc};
 
 type ErrorSlot = Rc<RefCell<Option<PyErr>>>;
 
-/// Immutable native prediction trust and retained training schema.
-/// A missing training-data box means no training row satisfied every requirement.
+/// The design range in which a prediction model is trusted, with the schema of its training data.
+///
+/// A missing training-data box means that no training row satisfied every requirement.
 #[pyclass(name = "PredictionRange", frozen, module = "designoptrs")]
 struct PyPredictionRange {
     inner: PredictionRange,
 }
 #[pymethods]
 impl PyPredictionRange {
-    /// Construct inclusive trust bounds with matching positive widths and no NaN.
-    /// Infinity permits extrapolation along a coordinate. Reversed bounds define an empty range.
+    /// Create an inclusive trust range from bounds of equal positive width without NaN.
+    ///
+    /// An infinite endpoint permits extrapolation along its coordinate. Reversed bounds define an empty range.
     #[staticmethod]
     fn from_bounds(lower: RealArray1, upper: RealArray1) -> PyResult<Self> {
         Ok(Self {
@@ -39,7 +41,7 @@ impl PyPredictionRange {
         })
     }
 
-    /// Return the concrete native trust-policy name.
+    /// Return the name of the trust policy.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner {
@@ -50,8 +52,9 @@ impl PyPredictionRange {
             PredictionRange::RejectAll => "reject-all",
         }
     }
-    /// Return copied finite ordered trust bounds, or None when no DesignBox represents this policy.
-    /// Infinite or reversed explicit endpoints remain available through lower and upper.
+    /// Return the trust bounds as a `DesignBox`, or None when no finite ordered box represents the policy.
+    ///
+    /// Infinite or reversed endpoints are available through `lower` and `upper`.
     #[getter]
     fn bounds(&self) -> Option<super::PyDesignBox> {
         match &self.inner {
@@ -71,8 +74,7 @@ impl PyPredictionRange {
             _ => None,
         }
     }
-    /// Return copied lower trust endpoints, or None when this policy has no retained bounds.
-    /// Explicit trusted endpoints can be infinite or form a reversed empty interval.
+    /// Return a copy of the lower trust endpoints, or None when the policy has no bounds.
     #[getter]
     fn lower<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray1<f64>>> {
         let lower = match &self.inner {
@@ -86,8 +88,7 @@ impl PyPredictionRange {
         lower.map(|values| values.to_owned().into_pyarray(py))
     }
 
-    /// Return copied upper trust endpoints, or None when this policy has no retained bounds.
-    /// Explicit trusted endpoints can be infinite or form a reversed empty interval.
+    /// Return a copy of the upper trust endpoints, or None when the policy has no bounds.
     #[getter]
     fn upper<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray1<f64>>> {
         let upper = match &self.inner {
@@ -101,7 +102,7 @@ impl PyPredictionRange {
         upper.map(|values| values.to_owned().into_pyarray(py))
     }
 
-    /// Return the declared design width for training evidence or a supplied box, otherwise None.
+    /// Return the design width of the training data or of a supplied box, otherwise None.
     #[getter]
     fn design_dimension(&self) -> Option<usize> {
         match &self.inner {
@@ -113,27 +114,21 @@ impl PyPredictionRange {
             _ => None,
         }
     }
-    /// Return the retained trained-response width, or None for a trust policy without training-response evidence.
+    /// Return the response width of the training data, or None without training data.
     #[getter]
     fn response_width(&self) -> Option<usize> {
         self.inner.response_width()
     }
 }
 
-/// Evaluate the sample batches of one SSO run with its `evaluator` argument.
+/// Evaluate the sample batches of one solution space run with its `evaluator` argument.
 ///
-/// Behavior: a `NativeEvaluator` runs natively on the samples of the run. Any other callable receives a
-/// copied float64 sample matrix and returns a `DesignEvaluation`, whose record is copied. Both forms
-/// report a failure in the same way: the first Python exception goes into `errors`, and the run receives
-/// a callback failure. For a native error, that exception is the Python form of the error.
-///
-/// Theory: a Python call of a `NativeEvaluator` runs `NativeEvaluator.__call__`, which evaluates the same
-/// native graph. The call copies the samples twice and the record once more, and it converts each
-/// failure to a Python exception. The native form skips the Python round trip and the copies. After each
-/// batch it moves the evaluator's own stored exception into `errors`, and it converts a native error with
-/// `native_error`, as `__call__` does. So the results, the errors, and their order stay the same.
-///
-/// An optional `evaluator_snapshot` callable supplies the run-record snapshot (`DesignEvaluator::snapshot`).
+/// A `NativeEvaluator` runs natively, without the Python round trip and its copies. Any other callable
+/// receives a copied float64 sample matrix and returns a `DesignEvaluation`. Both forms report a failure in
+/// the same way: the first Python exception goes into `errors`, and the run receives a callback failure. The
+/// native form converts errors as `NativeEvaluator.__call__` does, so the results, the errors, and their
+/// order are the same for both forms. An optional `evaluator_snapshot` callable supplies the run-record
+/// snapshot.
 pub(super) struct PythonEvaluator<'a, 'py> {
     py: Python<'py>,
     callback: Bound<'py, PyAny>,
@@ -145,10 +140,9 @@ pub(super) struct PythonEvaluator<'a, 'py> {
 }
 
 impl<'a, 'py> PythonEvaluator<'a, 'py> {
-    /// Adapt the evaluator argument of a run, and unwrap a `NativeEvaluator` once for native calls.
+    /// Adapt the evaluator argument of a run; a `NativeEvaluator` is unwrapped once for native calls.
     ///
-    /// Inputs: the Python token, the evaluator callable, and the error slot of the run.
-    /// Output: the adapter, or the extraction error of a busy `NativeEvaluator`.
+    /// A `NativeEvaluator` that is already in use raises an error.
     pub(super) fn new(
         py: Python<'py>,
         callback: Bound<'py, PyAny>,
@@ -168,10 +162,9 @@ impl<'a, 'py> PythonEvaluator<'a, 'py> {
         })
     }
 
-    /// Attach the optional host `evaluator_snapshot` callable of a run.
+    /// Attach the optional `evaluator_snapshot(evaluator)` callable of a run.
     ///
-    /// Input: None (no snapshot) or a callable that receives the evaluator argument of the run.
-    /// Output: this adapter with the snapshot. Error: `TypeError` for a value that is not callable.
+    /// A value that is not callable raises `TypeError`.
     pub(super) fn with_snapshot(mut self, snapshot: Option<Bound<'py, PyAny>>) -> PyResult<Self> {
         if let Some(callback) = &snapshot
             && !callback.is_callable()
@@ -186,11 +179,10 @@ impl<'a, 'py> PythonEvaluator<'a, 'py> {
 }
 
 impl DesignEvaluator for PythonEvaluator<'_, '_> {
-    /// Call `evaluator_snapshot(evaluator)` once and keep the returned object, or return None without it.
+    /// Call `evaluator_snapshot(evaluator)` once, before the first batch, and keep the returned object.
     ///
-    /// The run calls this once before its first batch. The returned Python object is the run-record
-    /// value itself, shared and not copied, so `evaluator_snapshot` of the result is that same object;
-    /// a returned None reads as None. A raised exception goes into `errors` and stops the run.
+    /// The result key `evaluator_snapshot` is that same object, not a copy. A raised exception goes into
+    /// `errors` and stops the run.
     fn snapshot(&self) -> Result<Option<designopt_core::EvaluationMetadata>> {
         let Some(callback) = &self.snapshot else {
             return Ok(None);
@@ -204,7 +196,7 @@ impl DesignEvaluator for PythonEvaluator<'_, '_> {
         }
     }
 
-    /// Return the checked deficit record of the finite input rows, preserving original callback failures.
+    /// Return the checked deficit record of the rows; a callback failure keeps its original exception.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         if let Some(native) = self.native.as_mut() {
             let result = native.evaluate(samples);
@@ -229,13 +221,13 @@ impl DesignEvaluator for PythonEvaluator<'_, '_> {
     }
 }
 
-/// Invoke an ordinary Python leaf model with owned input and preserve its original exception.
+/// A Python model leaf: `callback(samples)` returns a `DesignEvaluation`.
 struct PythonLeaf {
     callback: Py<PyAny>,
     errors: ErrorSlot,
 }
 impl DesignEvaluator for PythonLeaf {
-    /// Copy sample-major finite rows into Python and copy the returned checked deficit record.
+    /// Call the model with a copy of the rows and copy the returned record.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         Python::attach(|py| {
             match self
@@ -255,13 +247,13 @@ impl DesignEvaluator for PythonLeaf {
     }
 }
 
-/// Keep a design-aware multi-fidelity selection callback and its original error evidence.
+/// The Python decision of a multi-fidelity evaluator: which rows the high-fidelity model evaluates.
 struct PythonDecision {
     callback: Py<PyAny>,
     errors: ErrorSlot,
 }
 impl FidelityDecision for PythonDecision {
-    /// Return strict Boolean selection for each row from copied designs and an independent deficit record.
+    /// Call `decision(samples, low_evaluation)` and return one Boolean per row.
     fn select(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -284,13 +276,15 @@ impl FidelityDecision for PythonDecision {
     }
 }
 
-/// Adapt one vectorized score callback without changing authoritative native satisfaction labels.
+/// A Python score of compensation candidates; it changes the ranking only, not the native labels.
 pub(super) struct PythonScore {
     pub(super) callback: Py<PyAny>,
     pub(super) errors: ErrorSlot,
 }
 impl DeficitScore for PythonScore {
-    /// Pass owned selected deficits and expanded positive weights; copy one returned real score per row.
+    /// Call the score with copies of the selected deficits and the positive weights.
+    ///
+    /// Return one real score per row.
     fn score(
         &mut self,
         deficits: ArrayView2<'_, f64>,
@@ -313,13 +307,13 @@ impl DeficitScore for PythonScore {
     }
 }
 
-/// Adapt a mutable A-coordinate distance callback with strict scalar result validation.
+/// A Python distance between two A-space vectors, which returns one real scalar.
 struct PythonDistance {
     callback: Py<PyAny>,
     errors: ErrorSlot,
 }
 impl CompensationDistance for PythonDistance {
-    /// Pass two independent finite vectors and return the original real scalar distance.
+    /// Call `distance(first, second)` with copies of the vectors.
     fn distance(&mut self, first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> Result<f64> {
         Python::attach(|py| {
             match self
@@ -338,15 +332,16 @@ impl CompensationDistance for PythonDistance {
     }
 }
 
-/// Adapt a mutable one-to-many A-coordinate distance callback: one Python call per native distance request.
-/// The callback receives an owned query vector and an owned candidate matrix with one row per candidate.
-/// It returns one real distance per candidate row. Native code validates the length and every value.
+/// A one-to-many Python distance in the A-space: one Python call per native distance request.
+///
+/// `distance_batch(query, candidates)` receives copies of a query vector and a matrix with one candidate per
+/// row, and returns one real distance per candidate. The native code checks the length and every value.
 struct PythonDistanceBatch {
     callback: Py<PyAny>,
     errors: ErrorSlot,
 }
 impl CompensationDistance for PythonDistanceBatch {
-    /// Answer one pair as a single-row batch request and return its only distance.
+    /// Answer one pair as a batch request of one row.
     fn distance(&mut self, first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> Result<f64> {
         let distances = self.distance_batch(first, second.insert_axis(Axis(0)))?;
         if distances.len() != 1 {
@@ -356,7 +351,7 @@ impl CompensationDistance for PythonDistanceBatch {
         }
         Ok(distances[0])
     }
-    /// Pass the owned query and candidate matrix once and copy the returned real vector.
+    /// Call the batch distance once and copy the returned vector.
     fn distance_batch(
         &mut self,
         query: ArrayView1<'_, f64>,
@@ -379,7 +374,7 @@ impl CompensationDistance for PythonDistanceBatch {
     }
 }
 
-/// Own independent score and distance hooks for one compensation evaluator.
+/// The optional score and distance hooks of one compensation evaluator.
 #[derive(Default)]
 struct CallbackSet {
     performance_good: Option<PythonScore>,
@@ -392,7 +387,7 @@ struct CallbackSet {
     start_batch_row_metadata: Option<Box<StartBatchRowMetadata<'static>>>,
 }
 impl CallbackSet {
-    /// Borrow callback trait objects without Send, Sync, global state, or retained Python array views.
+    /// Borrow the hooks as native compensation callbacks.
     fn native(&mut self) -> CompensationCallbacks<'_> {
         CompensationCallbacks {
             scorers: LabelScorers {
@@ -425,11 +420,11 @@ impl CallbackSet {
     }
 }
 
-/// Share one stateful native child inside an acyclic composite graph on the creating Python thread.
+/// A shared handle to one stateful evaluator of an acyclic composite graph, on the creating Python thread.
 #[derive(Clone)]
 pub(super) struct SharedEvaluator(Rc<RefCell<Node>>);
 impl DesignEvaluator for SharedEvaluator {
-    /// Forward rows to the concrete native evaluator. A recursive call returns an error.
+    /// Evaluate the rows with the evaluator; a recursive call returns an error.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         self.0
             .try_borrow_mut()
@@ -442,7 +437,7 @@ impl DesignEvaluator for SharedEvaluator {
     }
 }
 
-/// Own one heap-stored evaluator while shared child handles retain graph state.
+/// One evaluator of the graph; its children are shared handles.
 enum Node {
     Prediction {
         evaluator: Box<FastForwardEvaluator<'static>>,
@@ -466,7 +461,7 @@ enum Node {
     },
 }
 impl DesignEvaluator for Node {
-    /// Execute the concrete native adapter with its optional callbacks.
+    /// Evaluate the rows with this evaluator and its optional callbacks.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         match self {
             Self::Prediction { evaluator, .. } => evaluator.evaluate(samples),
@@ -481,7 +476,7 @@ impl DesignEvaluator for Node {
     }
 }
 impl SharedEvaluator {
-    /// Recover the first original Python callback exception after native borrows have ended.
+    /// Return the first kept Python callback exception of this evaluator or its children.
     pub(super) fn take_error(&self) -> Option<PyErr> {
         let node = self.0.try_borrow().ok()?;
         match &*node {
@@ -501,7 +496,7 @@ impl SharedEvaluator {
         }
     }
 
-    /// Return latest native adapter evidence, preserving absence before an evaluation and for plain leaves.
+    /// Return the diagnostics of the last evaluation, or None before an evaluation and for plain leaves.
     fn diagnostics(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         let node = self
             .0
@@ -550,10 +545,10 @@ impl SharedEvaluator {
     }
 }
 
-/// Copy native compensation diagnostics and expose selected deficit records through their checked Python class.
-/// Each row and the record serialize once; the replaced fields are None placeholders until their typed value is set.
-/// Each retained base record also gets `evaluation_metadata`, the metadata of its verified base evaluation (see
-/// `metadata_to_python`), or None. Serde skips that field, so the binding adds it.
+/// Copy compensation diagnostics to a dict, with the selected deficit records as `DesignEvaluation` objects.
+///
+/// Each retained base record also gets `evaluation_metadata`: the metadata of its verified base evaluation,
+/// or None.
 pub(super) fn compensation_diagnostics(
     py: Python<'_>,
     value: &CompensationDiagnostics,
@@ -606,24 +601,30 @@ pub(super) fn compensation_diagnostics(
     Ok(output.into_any().unbind())
 }
 
-/// Own stateful native leaf or composite evaluators without cross-thread callback requirements.
-/// Children share native state. Compensation can retain bounded warm-start caches across calls.
-/// Calling the object returns checked deficits. `diagnostics` holds row counts and optional retained evidence.
+/// A stateful native evaluator: a Python model leaf, a prediction model, or a composite of other evaluators.
+///
+/// Calling the object returns a `DesignEvaluation`. The solvers run it natively, without a Python round trip.
+/// Children share their state; a compensation evaluator can keep bounded warm-start caches across calls.
+/// `diagnostics` holds the row counts and the optional retained records of the last call. The row counts are
+/// diagnostics only; only the design budgets of a run stop it. The object stays on its creating Python thread.
 #[pyclass(name = "NativeEvaluator", unsendable, module = "designoptrs")]
 pub(super) struct PyNativeEvaluator {
     inner: SharedEvaluator,
 }
 impl PyNativeEvaluator {
-    /// Borrow a stateful evaluator handle for a native workflow.
+    /// Return a shared handle for a native workflow.
     pub(super) fn shared(&self) -> SharedEvaluator {
         self.inner.clone()
     }
 }
 #[pymethods]
 impl PyNativeEvaluator {
-    /// Predict response measures through native deficit conversion and explicit design-domain trust.
-    /// Omitted predictors repeat supplied deficit defaults; omitted defaults declare zero requirements.
-    /// Prediction trust is unrestricted by default. A supplied box rejects outside rows using positive infinity.
+    /// Create an evaluator that predicts response measures and converts them to deficits.
+    ///
+    /// `performance` and `physical` are optional predictors `(samples) -> measures`. The `*_conversion`
+    /// dicts hold the options of `measure_to_deficit`. Without a predictor, the group repeats its `*_default`
+    /// deficits; without a default, the group has zero requirements. A `*_range` (`PredictionRange`) gives the
+    /// trusted designs; a row outside it gets the deficit +inf. The default trusts every design.
     #[staticmethod]
     #[pyo3(signature = (performance=None, physical=None, *, performance_default=None, physical_default=None, performance_conversion=None, physical_conversion=None, performance_range=None, physical_range=None, retain_diagnostics=false))]
     #[allow(
@@ -666,7 +667,7 @@ impl PyNativeEvaluator {
         })
     }
 
-    /// Mark an ordinary Python callable as a model leaf.
+    /// Create a leaf evaluator from a Python model `callback(samples) -> DesignEvaluation`.
     #[staticmethod]
     fn leaf(callback: Py<PyAny>) -> Self {
         let errors = ErrorSlot::default();
@@ -681,9 +682,13 @@ impl PyNativeEvaluator {
         }
     }
 
-    /// Combine native children with a design-aware Boolean decision and explicit physical-fidelity policy.
-    /// trust-low-fidelity keeps low physical deficits on unselected rows. It is the default, as in DesignOptPy.
-    /// verify-all evaluates every physical row with high fidelity. Low-model rejection forces detailed replacement.
+    /// Combine a low-fidelity and a high-fidelity evaluator with a decision of the high-fidelity rows.
+    ///
+    /// `decision(samples, low_evaluation)` returns one Boolean per row. `physical_policy`
+    /// "trust-low-fidelity" (default) keeps the low-fidelity physical deficits on unselected rows;
+    /// "verify-all" evaluates the physical group of every row with high fidelity. A row that the low model
+    /// rejects is always evaluated with high fidelity. `retain_evaluations` (default False) keeps both
+    /// records in the diagnostics.
     #[staticmethod]
     #[pyo3(signature = (low, high, decision, *, physical_policy="trust-low-fidelity", retain_evaluations=false))]
     fn multi_fidelity(
@@ -724,16 +729,18 @@ impl PyNativeEvaluator {
         })
     }
 
-    /// Search bounded B-space coordinates for each fixed A-space row with the native sequential optimizer.
-    /// Boolean a_mask selects A-space coordinates. Bounds cover B-space coordinates or the full design.
-    /// The default native sequential quadratic solver can follow different trajectories from SciPy SLSQP.
-    /// Custom scorers change ranking only. Custom distance receives copied A vectors and returns a real scalar.
-    /// `distance_batch(query, candidates)` is the one-to-many form: one call per native distance request,
-    /// returning one real per candidate row. It gives the same distances with fewer Python calls.
-    /// Supply at most one of `distance` and `distance_batch`.
-    /// With `options["batch_start_evaluation"]`, one base call evaluates all starts of an A-space row.
-    /// `start_batch_row_metadata(call_metadata, row)` then returns the metadata of each start (row is zero-based
-    /// within that call), or None. Without it a batched start has no metadata; a call without metadata makes no call.
+    /// Create a compensation evaluator: for each A-space row, search the bounded B-space for a valid design.
+    ///
+    /// `base` is the evaluator of full designs. The Boolean `a_mask` selects the A-space coordinates. `lower`
+    /// and `upper` cover the B-space coordinates or the full design. `options` holds the keys of
+    /// `compensation_defaults`; the default search is a sequential quadratic programming solver.
+    /// `precomputed_designs` supplies known designs. `scorers` change the ranking of candidates only.
+    /// `distance(first, second)` receives copies of two A-space vectors and returns a real scalar;
+    /// `distance_batch(query, candidates)` returns one real per candidate row and gives the same distances
+    /// with fewer Python calls. Supply at most one of them. With `options["batch_start_evaluation"]`, one base
+    /// call evaluates all starts of an A-space row; `start_batch_row_metadata(call_metadata, row)` then
+    /// returns the metadata of each start (row is zero-based within that call), or None. Without it, a batched
+    /// start has no metadata; for a base call without metadata, it is not called.
     #[staticmethod]
     #[pyo3(signature = (base, a_mask, lower, upper, *, options=None, precomputed_designs=None, distance=None, distance_batch=None, scorers=None, start_batch_row_metadata=None))]
     #[allow(
@@ -820,7 +827,7 @@ impl PyNativeEvaluator {
         })
     }
 
-    /// Evaluate finite sample-major rows and return checked deficits. Original Python callback exceptions propagate unchanged.
+    /// Evaluate finite design rows and return a `DesignEvaluation`; a callback exception propagates unchanged.
     fn __call__(&self, samples: RealArray2) -> PyResult<PyDesignEvaluation> {
         let result = self.shared().evaluate(samples.as_array());
         if let Some(error) = self.inner.take_error() {
@@ -831,19 +838,18 @@ impl PyNativeEvaluator {
         })
     }
 
-    /// Return copied latest adapter diagnostics, or None before the first attempt and for plain leaves.
+    /// Return a copy of the diagnostics of the last call, or None before the first call and for plain leaves.
     #[getter]
     fn diagnostics(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         self.inner.diagnostics(py)
     }
 }
 
-/// Adapt a Python `start_batch_row_metadata(call_metadata, row)` callable as the native start-metadata hook.
+/// Adapt `start_batch_row_metadata(call_metadata, row)` as the native start-metadata hook.
 ///
-/// Inputs: the callable and the error slot of the evaluator. The callable receives the Python form of the call
-/// metadata (see `metadata_to_python`) and the zero-based row of one start in that call. It returns the metadata
-/// of that start, which the start keeps shared, or None for no metadata. Output: the native hook; the first Python
-/// exception is kept in `errors`. Error: `TypeError` for a value that is not callable.
+/// The callable receives the Python form of the call metadata and the zero-based row of one start in that
+/// call, and returns the metadata of that start, or None. The first Python exception is kept in `errors`. A
+/// value that is not callable raises `TypeError`.
 fn start_row_metadata(
     callback: Py<PyAny>,
     errors: ErrorSlot,
@@ -870,13 +876,13 @@ fn start_row_metadata(
     ))
 }
 
-/// Return native compensation options with independent retention flags and unchanged search defaults.
+/// Return the default compensation options as a dict.
 #[pyfunction]
 fn compensation_defaults(py: Python<'_>) -> PyResult<Py<PyAny>> {
     to_python(py, &CompensationOptions::default())
 }
 
-/// Register stateful contextual evaluators and their native compensation defaults.
+/// Register the evaluator bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyPredictionRange>()?;
     module.add_class::<PyNativeEvaluator>()?;
@@ -886,8 +892,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Canonical names of `parameter-free metric`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The parameter-free metric names, matched under the rule of `designopt_core::choice_names`.
 const PARAMETER_FREE_METRIC_NAMES: &[&str] = &[
     "euclidean",
     "sqeuclidean",
@@ -897,15 +902,13 @@ const PARAMETER_FREE_METRIC_NAMES: &[&str] = &[
     "correlation",
 ];
 
-/// Canonical names of `pooled metric`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The pooled metric names, matched under the rule of `designopt_core::choice_names`.
 const POOLED_METRIC_NAMES: &[&str] = &["seuclidean", "mahalanobis"];
 
-/// Canonical names of `parameterized metric`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The parameterized metric names, matched under the rule of `designopt_core::choice_names`.
 const PARAMETERIZED_METRIC_NAMES: &[&str] = &["minkowski", "seuclidean", "mahalanobis"];
 
-/// Parse the supplied or pooled native distance policy without implicit statistical fallbacks.
+/// Parse the compensation distance policy, a supplied or pooled metric; no statistic is estimated implicitly.
 fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePolicy> {
     let dictionary = value.cast::<PyDict>()?;
     if dictionary.len() != 1 {
@@ -1019,7 +1022,7 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
     Ok(CompensationDistancePolicy::Pooled { metric })
 }
 
-/// Parse source input order or a bounded native nearest-neighbor traversal policy.
+/// Parse the path policy: the input order, or a bounded nearest-neighbor traversal.
 fn path_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationPathPolicy> {
     if value
         .extract::<String>()
@@ -1055,7 +1058,7 @@ fn path_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationPathPolicy> {
     })
 }
 
-/// Parse CompensationScoring overrides while preserving omitted native choices and strict scalar domains.
+/// Read `CompensationScoring` overrides; an omitted key keeps the native default.
 fn compensation_scoring(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CompensationScoring> {
     let mut options = CompensationScoring::default();
     if let Some(dictionary) = dictionary {
@@ -1100,7 +1103,7 @@ fn compensation_scoring(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
     Ok(options)
 }
 
-/// Parse CompensationRetention overrides while preserving omitted native choices and strict scalar domains.
+/// Read `CompensationRetention` overrides; an omitted key keeps the native default.
 fn compensation_retention(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<CompensationRetention> {
@@ -1125,12 +1128,11 @@ fn compensation_retention(
     Ok(options)
 }
 
-/// Canonical names of `selection_policy`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The names of `selection_policy`, matched under the rule of `designopt_core::choice_names`.
 const SELECTION_POLICY_NAMES: &[&str] =
     &["performance-score", "physical-violation-then-performance"];
 
-/// Parse CompensationOptions overrides while preserving omitted native choices and strict scalar domains.
+/// Read `CompensationOptions` overrides; an omitted key keeps the native default.
 fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CompensationOptions> {
     let mut options = CompensationOptions::default();
     if let Some(dictionary) = dictionary {
@@ -1215,7 +1217,7 @@ fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
     Ok(options)
 }
 
-/// Construct a native prediction group with an owned callback, fixed conversion scales, and explicit trust policy.
+/// Build one prediction group: the predictor, its fixed conversion, and its trust range.
 fn prediction_group(
     callback: Option<Py<PyAny>>,
     defaults: Option<RealArray1>,
@@ -1290,8 +1292,11 @@ fn prediction_group(
     .map_err(native_error)
 }
 
-/// Derive native prediction trust with design/response widths and an optional satisfying training box.
-/// Empty-policy rejection retains the schema and None bounds. It does not discard trained-response evidence.
+/// Return a `PredictionRange` that trusts the bounding box of the training rows that satisfy every requirement.
+///
+/// `conversion` holds the options of `measure_to_deficit`. When no training row satisfies every requirement,
+/// `empty_policy` "error" (default) raises `ValueError`, and "reject-all" returns a range that rejects every
+/// design and keeps the training schema.
 #[pyfunction(signature = (samples, measures, *, conversion=None, empty_policy="error"))]
 fn prediction_range_from_training(
     samples: RealArray2,
@@ -1319,8 +1324,7 @@ fn prediction_range_from_training(
     })
 }
 
-/// Canonical names of `calibration`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The names of `calibration`, matched under the rule of `designopt_core::choice_names`.
 const CALIBRATION_NAMES: &[&str] = &[
     "unspecified",
     "observed-errors",
@@ -1329,7 +1333,7 @@ const CALIBRATION_NAMES: &[&str] = &[
     "insufficient-evidence",
 ];
 
-/// Read one native inclusive uncertainty band and explicit calibration evidence without scalar coercion.
+/// Read one inclusive uncertainty band of deficit scores with its calibration record.
 fn threshold_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ScoreThreshold> {
     let mut threshold = ScoreThreshold::default();
     if let Some(dictionary) = dictionary {
@@ -1378,8 +1382,11 @@ fn threshold_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ScoreTh
     Ok(threshold)
 }
 
-/// Select detailed-model rows using native inclusive deficit-score bands and explicit calibration evidence.
-/// Conservative no-error or insufficient-evidence policies select every row. None intervals otherwise disable a group.
+/// Select the rows that need the detailed model: the rows with a low-fidelity score in an uncertainty band.
+///
+/// `performance` and `physical` hold the inclusive band and the calibration record of each group; None
+/// interval disables a group. A calibration of "no-errors-conservative" or "insufficient-evidence" selects
+/// every row.
 #[pyfunction(signature = (samples, low_evaluation, *, performance=None, physical=None))]
 fn score_threshold_decision<'py>(
     py: Python<'py>,

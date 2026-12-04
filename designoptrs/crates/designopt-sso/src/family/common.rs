@@ -1,18 +1,4 @@
-//! Find and verify a design shared by candidate regions inside their product domains.
-//!
-//! The search has three steps, from cheap to expensive:
-//!
-//! 1. Rank the known designs and the retained inside samples that pass the bounds, the signed region
-//!    scores, and the linear rows. Test the physical constraint in rank order and keep the first passing row.
-//! 2. Refine with a score search. The solver minimizes the signed common score under the physical
-//!    residuals and optional membership guidance. Guidance never replaces membership verification.
-//! 3. When no witness exists and every region is planar or a box, run the linear-program test (`polyhedral`).
-//!    It can give a checked witness or a certificate of emptiness. `linear_program_placement` can move it before step 2.
-//!
-//! The default solver is sequential quadratic programming, a local constrained method. A local method
-//! can miss a disconnected feasible set that a more expensive global search finds. Only a design that
-//! passes the independent check of the bounds, the linear rows, membership, and the raw residuals can be
-//! the witness, so solver scores never select it.
+//! Find and verify a design that several candidate regions share.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,18 +9,23 @@ use designopt_core::{DeficitScore, DeficitScoringPolicy, score_deficits_with_cal
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-/// Finite product-domain intersection, with optional membership-box restrictions.
+/// Intersection of the product domains and the membership boxes of several regions.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CertifiedCommonBounds {
-    /// Product domains or certified membership boxes are disjoint.
+    /// The domains or the membership boxes are disjoint, which proves that no common design exists.
     Empty,
-    /// Finite admissible bounds. Membership still requires classification.
+    /// The finite admissible bounds. A design inside them still needs the membership check.
     Bounded(DesignBox),
 }
 
-/// Intersect every product domain and each available containing membership box.
-/// Declared domains are family admissibility requirements, even for unbounded classifiers.
+/// Intersect the product domain of every region and each membership box that a region declares.
+///
+/// The declared domain bounds every family design, also for a region whose classifier is unbounded.
+///
+/// # Errors
+///
+/// `InvalidInput` for an empty region list or regions of different dimensions.
 pub fn certified_common_bounds(regions: &[&dyn CandidateRegion]) -> Result<CertifiedCommonBounds> {
     validate_regions(regions)?;
     let mut boxes = regions
@@ -52,8 +43,13 @@ pub fn certified_common_bounds(regions: &[&dyn CandidateRegion]) -> Result<Certi
     })
 }
 
-/// Return admissible intersection bounds, or None for certified empty intersection.
+/// Return the bounds of [`certified_common_bounds`], or `None` for a certified empty intersection.
+///
 /// A nonempty box is an outer envelope, not a common-design witness.
+///
+/// # Errors
+///
+/// The errors of [`certified_common_bounds`].
 pub fn common_bounds(regions: &[&dyn CandidateRegion]) -> Result<Option<DesignBox>> {
     Ok(match certified_common_bounds(regions)? {
         CertifiedCommonBounds::Empty => None,
@@ -99,17 +95,12 @@ pub(super) fn classify_region_scores(
     Ok((inside, scores))
 }
 
-/// Optional mutable callbacks of the variant score. Each one replaces a built-in rule of the policy.
+/// Optional callbacks of the variant score. Each one replaces a built-in rule of the policy.
 ///
-/// The variant score treats the region scores `d_i` of one design row as requirement deficits.
-/// Input of each callback: the region-score rows of its kind and the expanded positive weights of the
-/// scored regions. `variant_good` receives the rows whose active scores are all nonpositive, with each
-/// inactive (negative-infinity) score as NaN. `variant_bad` receives the other finite rows, with each
-/// nonpositive and inactive score as zero. Output: one finite value per row, of either sign. A row with a
-/// positive-infinity score never reaches a callback. A callback runs once per scored batch.
-///
-/// The value ranks rows only. Region membership alone decides feasibility, and it fixes the sign of
-/// the membership-signed score, so a callback cannot make a rejected design a witness.
+/// Each callback receives the region-score rows of its kind and the expanded positive weights of the
+/// scored regions, once per scored batch. It returns one finite value per row, of either sign. A row
+/// with a positive-infinity score never reaches a callback. The value ranks rows only: membership fixes
+/// the sign of the membership-signed score, so a callback cannot make a rejected design a witness.
 #[derive(Default)]
 pub struct VariantScorers<'a> {
     /// Rank satisfying region-score rows. Inactive scores arrive as NaN.
@@ -250,12 +241,17 @@ pub(super) fn classify_common_rows(
     Ok((inside, scores))
 }
 
-/// Return one membership-signed score per finite sample-major design row.
-/// True membership gives a nonpositive score. False membership remains strictly positive.
+/// Return one membership-signed score per design row, with the default variant score.
 ///
-/// `use_variant_score` true scores the region scores with the default variant-score policy (unit
-/// weights, the geometric mean of satisfying rows, and the Euclidean norm of violating rows); false takes
-/// the largest region score. `component_cumulative_score_with_policy` takes other weights and rules.
+/// `use_variant_score = true` scores the region scores with the default policy and unit weights;
+/// `false` takes the largest region score. [`component_cumulative_score_with_policy`] defines the score
+/// and takes other weights and rules.
+///
+/// # Errors
+///
+/// `InvalidInput` for an empty region list, regions of different dimensions, or designs that are not
+/// finite or not of the region width. `Evaluation` when a region classification fails or returns a NaN
+/// score or another row count.
 pub fn component_cumulative_score(
     designs: ArrayView2<'_, f64>,
     regions: &[&dyn CandidateRegion],
@@ -277,30 +273,23 @@ pub fn component_cumulative_score(
 
 /// Return one membership-signed variant score per design row, with explicit weights, rules, and callbacks.
 ///
-/// Inputs: finite sample-major designs of the region width, regions of one width, the built-in rules
-/// `policy`, optional positive finite `weights` (`None` for unit weights, one entry for every region, or one
-/// entry per region), and optional `scorers` that replace the built-in rules. Output: one score per row.
-/// Errors (`InvalidInput`, before any region classification): `"variant_score_weights must be positive
-/// finite values with scalar or region width"`; invalid regions or designs as in
-/// `component_cumulative_score`. A callback that returns a nonfinite value is an `Evaluation` error.
+/// The region scores `d_i` of a row are requirement deficits: `-inf` marks an inactive score, and `+inf`
+/// rejects the row. [`designopt_core::score_deficits`] defines the rules of `policy` (by default the
+/// geometric mean of a satisfying row and the Euclidean norm of a violating row). `weights` holds positive
+/// finite values: `None` for unit weights, one entry for every region, or one entry per region. `scorers`
+/// replace the built-in rules. Membership then fixes the sign of the aggregate `s`: a row inside every
+/// region gets `-|s|`, and any other row `max(|s|, f64::MIN_POSITIVE)`. The score is therefore at most zero
+/// exactly when every region accepts the row, whatever the rules.
 ///
-/// Behavior: the region scores `d_i` of a row are requirement deficits; `-inf` marks an inactive score
-/// and `+inf` rejects the row. With weights `w_i` over the active scores:
-/// - a satisfying row (every active `d_i <= 0`), geometric mean: `-prod(|d_i| ^ (w_i / sum(w_i)))`. A
-///   zero margin gives zero, and a row without an active score gives -1. A common factor of all weights
-///   leaves this score unchanged.
-/// - a violating row, Euclidean norm: `norm(w_i * max(d_i, 0))`. The weights keep their absolute scale.
-/// - worst case (either kind): the largest weighted active score; a positive score is multiplied by its
-///   weight and a nonpositive score divided by it.
+/// With the default rules, region scores `[-1, -4]` inside both regions give `-2`. The scores `[3, -4]`
+/// outside the first region give `3`, and `6` with the weights `[2, 2]`.
 ///
-/// Membership then fixes the sign: a row inside every region gets `-|s|`, and any other row
-/// `max(|s|, f64::MIN_POSITIVE)`. The score is therefore at most zero exactly when every region accepts the
-/// row, whatever the rules. Region scores `[-1, -4]` inside both regions give -2; `[3, -4]` outside the
-/// first region give 3, and 6 with the weights `[2, 2]`.
+/// # Errors
 ///
-/// Theory: the rules order designs, and membership decides feasibility. One signed value keeps both roles.
-/// Its magnitude still changes continuously near a smooth region boundary, so a gradient-based solver
-/// receives a direction toward the shared region.
+/// - `InvalidInput`, before any classification, for invalid weights, and the input errors of
+///   [`component_cumulative_score`].
+/// - `Evaluation` for the region errors of [`component_cumulative_score`], and when a callback returns a
+///   nonfinite value. Callback errors propagate.
 pub fn component_cumulative_score_with_policy(
     designs: ArrayView2<'_, f64>,
     regions: &[&dyn CandidateRegion],
@@ -323,13 +312,21 @@ pub fn component_cumulative_score_with_policy(
     .1)
 }
 
-/// Build component coverage scores followed by per-group physical inequalities.
-/// Packed rows contain one region-width design per canonical assignment group.
-/// This primitive keeps raw inequalities and never applies feasibility tolerance itself.
+/// Return the coverage score of each group, then the physical inequalities of each group, per packed row.
 ///
-/// `use_variant_score` selects the default variant score or the largest region score of each group, as
-/// `component_cumulative_score`. `component_product_family_constraints_with_policy` takes other weights,
-/// rules, and callbacks.
+/// Each row of `designs` is a packed design: one region-width block per group of `assignment`, in group
+/// order. One region per product variant. The coverage score of a group is the membership-signed score of
+/// its block in the regions of its members ([`component_cumulative_score`]); `use_variant_score` selects
+/// the score as there. The physical inequalities are the raw values of `constraint` on each block, with no
+/// tolerance applied. [`component_product_family_constraints_with_policy`] takes other weights, rules, and
+/// callbacks.
+///
+/// # Errors
+///
+/// - `InvalidInput` for invalid regions, an assignment of another width than the region count, packed
+///   designs that are not finite or not of the packed width, or zero rows with a `constraint`.
+/// - `Evaluation` for a failed classification, a NaN residual, or residual widths that change between
+///   calls. Callback errors propagate.
 pub fn component_product_family_constraints(
     designs: ArrayView2<'_, f64>,
     regions: &[&dyn CandidateRegion],
@@ -350,17 +347,17 @@ pub fn component_product_family_constraints(
     )
 }
 
-/// Build the coverage columns and physical inequalities of `component_product_family_constraints` with
-/// explicit variant-score weights, rules, and callbacks.
+/// Return the rows of [`component_product_family_constraints`] with explicit variant-score weights, rules,
+/// and callbacks.
 ///
-/// Inputs: as `component_product_family_constraints`, with the variant score on, plus `policy`, optional
-/// positive finite `weights` with one entry for every region or one entry per region of `regions` (one per
-/// product variant), and optional `scorers`. Each group column uses the weights of its members, in member
-/// order (`weights[members]`); a length-1 vector applies to every group. Output: one row per design, the
-/// coverage score of each group (see `component_cumulative_score_with_policy`), then the raw physical
-/// inequalities of each group. Errors: those of `component_product_family_constraints`, and
-/// `"variant_score_weights must be positive finite values with scalar or region width"`, before any
-/// region classification.
+/// The variant score is on. `weights` holds one entry for every region, or one entry per region (one per
+/// product variant). Each group column uses the weights of its members, in member order; a length-1 vector
+/// applies to every group. [`component_cumulative_score_with_policy`] defines the coverage score.
+///
+/// # Errors
+///
+/// The errors of [`component_product_family_constraints`], and `InvalidInput` for invalid weights,
+/// before any classification.
 #[allow(
     clippy::too_many_arguments,
     reason = "Packed designs, regions, assignment, the three variant-score inputs, and the constraint are distinct inputs."
@@ -469,82 +466,89 @@ fn family_constraint_rows(
         .map_err(|error| DesignOptError::Numerical(error.to_string()))
 }
 
-/// Common-design controls. Defaults use one local constrained score solve.
+/// Controls of a common-design search ([`find_common_design_with_execution`]).
+///
+/// The defaults rank the retained samples, refine with one local sequential quadratic programming solve,
+/// and run the linear-program test last.
 #[derive(Debug, Clone)]
 pub struct CommonDesignOptions {
-    /// Finite candidate vectors. Out-of-domain rows remain diagnostic candidates only.
+    /// Caller candidate designs, finite and of the region width. They join the retained samples in the
+    /// first step; a design outside the common bounds can only become the diagnostic proposal.
+    /// Default: empty.
     pub known_designs: Vec<Array1<f64>>,
-    /// Include retained region rows whose stored inside label is true.
+    /// Add the retained inside samples of each region to the candidates of the first step.
+    /// Default: `true`.
     pub check_existing_samples: bool,
-    /// Return before refinement when a retained witness passes every check.
+    /// Return before the score search when a candidate of the first step passes every check. Faster, but
+    /// the witness is not refined. Default: `false`.
     pub stop_when_existing_feasible: bool,
-    /// Run a score solve after retained-row selection.
+    /// Run the score search after the first step. Default: `true`.
     pub check_score_optimization: bool,
-    /// Rule selecting among verified retained rows.
+    /// Rank of the candidates of the first step. Default: [`SampleRanking::WorstCase`].
     pub existing_sample_ranking: SampleRanking,
-    /// Explicit finite in-bound solver start, validated after an early retained stop.
+    /// Start of the score search, finite and inside the common bounds. `None` starts from the best
+    /// candidate of the first step, or from the midpoint of the common bounds. Default: `None`.
     pub initial_design: Option<Array1<f64>>,
-    /// Aggregate deficit scores when true; otherwise use the worst raw region score.
+    /// Aggregate the region scores with the variant score; `false` takes the largest region score.
+    /// Default: `true`.
     pub use_variant_score: bool,
-    /// Built-in rules of the variant score. Default: the geometric mean of satisfying rows and the
-    /// Euclidean norm of violating rows (see `component_cumulative_score_with_policy`).
+    /// Built-in rules of the variant score ([`component_cumulative_score_with_policy`]).
+    /// Default: [`DeficitScoringPolicy::default`].
     ///
-    /// The variant score reaches the solver objective, the membership inequality of the solver, the
-    /// `Cumulative` retained-row ranking, the comparison of the refinement with the retained witness, and
-    /// the finder witness check. It ranks designs only; membership alone decides feasibility. A rule
-    /// other than the default needs `use_variant_score` and no custom `CommonDesignExecution::score`.
+    /// The variant score reaches the solver cost, the membership inequality of the solver, the
+    /// [`SampleRanking::Cumulative`] rank, the comparison of the refinement with the retained witness, and
+    /// the witness check of a caller finder. It ranks designs only. A rule other than the default needs
+    /// `use_variant_score` and no custom [`CommonDesignExecution::score`].
     pub variant_score_policy: DeficitScoringPolicy,
-    /// Optional positive finite variant-score weights. Default `None`: unit weights.
+    /// Positive finite variant-score weights. `None` gives unit weights. Default: `None`.
     ///
-    /// `find_common_design` takes one entry for every region or one entry per supplied region. The grouping
-    /// functions and the family workflows take one entry per product variant of the call, and each subset
-    /// search uses the entries of its members in member order. The good score does not change when every
-    /// weight is multiplied by one factor; the violation norm does. Weights need `use_variant_score` and no
-    /// custom `CommonDesignExecution::score`.
+    /// A direct search takes one entry for every region or one entry per region. The grouping and family
+    /// functions take one entry per product variant of the call, and each subset search uses the entries
+    /// of its members in member order. A common factor of all weights leaves the score of a satisfying
+    /// row unchanged, but scales the violation norm. Weights need `use_variant_score` and no custom
+    /// [`CommonDesignExecution::score`].
     pub variant_score_weights: Option<Array1<f64>>,
-    /// One absolute allowance for raw physical residuals and for the residuals of `linear_inequalities`
-    /// and `linear_equalities`. Bounds and membership stay exact.
+    /// Absolute allowance, finite and nonnegative, of the physical residuals and of the residuals of
+    /// `linear_inequalities` and `linear_equalities`. Bounds and membership stay exact.
+    /// Default: [`DEFAULT_FEASIBILITY_TOLERANCE`].
     pub feasibility_tolerance: f64,
-    /// Explicit local or global solver method and optional history controls.
+    /// Method and controls of the score search.
+    /// Default: [`ContinuousSearchMethod::SequentialQuadraticProgramming`] with the other defaults of
+    /// [`ContinuousSearchOptions`].
     pub search: ContinuousSearchOptions,
-    /// Run the linear-program intersection test when the retained rows (and, by default, the score
-    /// search) kept no witness and every region is planar or a box. Default true. False keeps the
-    /// sampled and numerical search alone.
+    /// Run the linear-program test when no earlier step kept a witness and every region is planar or a
+    /// box. `false` keeps the sampled and numerical search alone. Default: `true`.
     pub check_with_linear_program: bool,
-    /// When the linear-program test runs: after the score search (default) or before it.
-    /// It has no effect when `check_with_linear_program` is false.
+    /// When the linear-program test runs. No effect when `check_with_linear_program` is `false`.
+    /// Default: [`LinearProgramPlacement::AfterScoreSearch`].
     pub linear_program_placement: LinearProgramPlacement,
-    /// Optional outer linear description of the physical constraint, used only by the linear program.
-    /// Every physically feasible design must satisfy these rows within `feasibility_tolerance`.
+    /// Outer linear description of the physical constraint, used only by the linear-program test. Every
+    /// physically feasible design must satisfy these rows within `feasibility_tolerance`; the constraint
+    /// callback still decides every witness. Default: `None`.
     pub physical_linear_inequalities: Option<LinearInequalities>,
-    /// Optional hard linear inequality rows `A x <= b` of every witness, one column per design coordinate.
-    /// Default None.
+    /// Hard linear inequality rows `A x <= b` of every witness, one column per design coordinate.
+    /// Default: `None`.
     ///
-    /// They hold within `feasibility_tolerance`: a residual `a x - b` passes at most the tolerance, and a
-    /// nonfinite residual rejects the design. They qualify the known designs and retained samples, reach the
-    /// score search as solver rows, decide the verification of every point (after the bounds, before
-    /// membership; `RejectionReason::LinearInequality`), and enter the linear-program test before the
-    /// physical rows. `physical_linear_inequalities` stays a description of the physical constraint for the
-    /// linear program only. The family searches reject these rows in their common-design options and take
-    /// their linear rows per sharing assignment (`PreparedFamilyAssignment`); the grouping searches keep them.
-    /// DesignOptPy has the same field.
+    /// A residual `a x - b` passes at most `feasibility_tolerance`, and a nonfinite residual rejects the
+    /// design. The rows filter the candidates of the first step, reach the score search as solver rows,
+    /// take part in every check, and enter the linear-program test before the physical rows. The family
+    /// searches reject them here and take their rows per assignment ([`PreparedFamilyAssignment`]).
     pub linear_inequalities: Option<LinearInequalities>,
-    /// Optional hard linear equality rows `E x = e` of every witness: `|e_row x - e| <= feasibility_tolerance`.
-    /// Default None. Otherwise as `linear_inequalities` (`RejectionReason::LinearEquality`); the
-    /// linear-program test holds them as equality rows.
+    /// Hard linear equality rows `E x = e` of every witness: `|e_row x - e| <= feasibility_tolerance`.
+    /// Otherwise as `linear_inequalities`. Default: `None`.
     pub linear_equalities: Option<LinearEqualities>,
 }
 
 /// Position of the linear-program intersection test in the common-design search.
 ///
-/// The test runs only when the retained rows kept no witness. Its certificate of emptiness is a
-/// proof, so an earlier test never changes the outcome of an empty subset. It changes which work runs.
-/// The program point of the test is its witness candidate: the Chebyshev center of an interior test or
-/// the minimax-residual point of an undecided test. The search checks it like every other witness.
+/// The test runs only when the first step kept no witness. Its certificate of emptiness is a proof, so
+/// an earlier test never changes the outcome of an empty subset; it changes which work runs. The program
+/// point of the test ([`PolyhedralEvidence::minimax_point`]) is a witness candidate, and the search checks
+/// it like every other witness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LinearProgramPlacement {
-    /// Run the test as the last step, when the score search kept no witness either. Default.
+    /// Run the test as the last step, when the score search kept no witness either. This is the default.
     /// A subset without a common design pays the complete score search before the proof.
     #[default]
     AfterScoreSearch,
@@ -563,7 +567,7 @@ pub enum LinearProgramPlacement {
 }
 
 impl Default for CommonDesignOptions {
-    /// Rank retained witnesses by worst-case margin, then refine with native sequential quadratic programming.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             known_designs: Vec::new(),
@@ -590,16 +594,13 @@ impl Default for CommonDesignOptions {
 }
 
 impl CommonDesignOptions {
-    /// Validate numerical controls. Region-dependent widths and bounds are checked by the operation.
+    /// Check the controls that need no region. The search checks the widths against the regions.
     ///
-    /// Errors (`InvalidInput`): an invalid feasibility tolerance or search control;
-    /// `"linear rows need finite coefficients and one right-hand side per row"` for `linear_inequalities` or
-    /// `linear_equalities` with a nonfinite entry or another right-hand side count than rows;
-    /// `"variant_score_weights must be positive finite values with scalar or region width"` for a
-    /// nonpositive or nonfinite weight; `"variant scoring requires use_variant_score"` for a rule other
-    /// than the default or for weights with `use_variant_score` false, because the largest region score
-    /// uses neither. The common-design search and the grouping functions check the column count of the linear
-    /// rows against the region width.
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid tolerance or search control, linear rows with a nonfinite entry or
+    /// another right-hand side count than rows, a nonpositive or nonfinite weight, or a custom rule or
+    /// weights with `use_variant_score = false` (the largest region score uses neither).
     pub fn validate(&self) -> Result<()> {
         validate_feasibility_tolerance(self.feasibility_tolerance)?;
         self.search.validate()?;
@@ -644,12 +645,10 @@ pub(super) fn linear_rows_are_valid(matrix: &Array2<f64>, rhs: &Array1<f64>) -> 
     matrix.nrows() == rhs.len() && matrix.iter().chain(rhs).all(|value| value.is_finite())
 }
 
-/// Require one column per design coordinate in the hard linear rows of the options.
+/// Require `dimension` columns, the region width, in the hard linear rows of the options.
 ///
-/// Inputs: the common-design options and the shared coordinate width of the regions. Output: `Ok(())` when
-/// `linear_inequalities` and `linear_equalities` are absent or have `dimension` columns. Every product `A x` of a
-/// witness check needs this width, so the common-design search and the grouping functions run this check before
-/// any search or finder call. Errors: `InvalidInput("linear rows need one column per design coordinate")`.
+/// Every product `A x` of a witness check needs this width, so the common-design search and the grouping
+/// functions run this check before any search or finder call.
 pub(super) fn check_linear_row_width(
     options: &CommonDesignOptions,
     dimension: usize,
@@ -673,12 +672,10 @@ pub(super) fn check_linear_row_width(
 
 /// Return the caller inequality rows of the linear-program test: the hard linear rows, then the physical rows.
 ///
-/// Input: the common-design options. Output: `linear_inequalities` stacked over `physical_linear_inequalities`
-/// (either part can be absent), or None without both. A single part is borrowed. The caller equality rows of
-/// the test are `linear_equalities`. The test relaxes every caller row by `feasibility_tolerance`, the
-/// allowance of the hard linear check, so a certificate excludes every design that the search could accept.
-/// Errors: `InvalidInput` when the two parts have different column counts, with the text of
-/// `polyhedral_intersection_with_equalities`.
+/// Either part can be absent; the result is `None` without both, and a single part is borrowed. The caller
+/// equality rows of the test are `linear_equalities`. The test relaxes every caller row by
+/// `feasibility_tolerance`, the allowance of the hard linear check, so a certificate excludes every design
+/// that the search could accept. Two parts with different column counts are an input error.
 pub(super) fn caller_rows(
     options: &CommonDesignOptions,
 ) -> Result<Option<Cow<'_, LinearInequalities>>> {
@@ -712,12 +709,10 @@ fn variant_score_needs_flag() -> DesignOptError {
 
 /// Reject a variant-score input that the search would not use, before any model work.
 ///
-/// Inputs: `use_variant_score`, whether the rules or weights of the options differ from the defaults
-/// (`custom_options`), and the callbacks of the search. A rule other than the default, weights, or a
-/// callback of `execution.variant_scorers` needs `use_variant_score`, because the largest region score
-/// uses none of them (`"variant scoring requires use_variant_score"`). They also need the default
-/// common-design score, because a custom `execution.score` replaces the variant score
-/// (`"variant scoring requires the default common-design score"`).
+/// `custom_options` is true when the rules or weights of the options differ from the defaults. A custom
+/// rule, weights, or a callback of `execution.variant_scorers` needs `use_variant_score`, because the
+/// largest region score uses none of them. They also need the default common-design score, because a
+/// custom `execution.score` replaces the variant score.
 pub(super) fn validate_variant_scoring(
     use_variant_score: bool,
     custom_options: bool,
@@ -737,50 +732,52 @@ pub(super) fn validate_variant_scoring(
     Ok(())
 }
 
-/// Stateful callbacks for one common-design call. Callback settings remain caller-owned.
+/// Callbacks of one common-design call. The caller keeps ownership of every callback.
 #[derive(Default)]
 pub struct CommonDesignExecution<'a> {
-    /// Optional inequality-only physical constraints on one component design.
+    /// Physical inequality constraint on one component design. Default: none.
     pub constraint: Option<&'a mut VariantConstraint<'a>>,
-    /// Optional custom scalar score on a sample-major batch.
+    /// Custom score that replaces the variant score. Membership still fixes its sign. Default: none.
     pub score: Option<&'a mut CommonScore<'a>>,
-    /// Optional finite solver guidance residuals, following physical and score residuals.
+    /// Finite guidance residuals for the solver, after the physical and score residuals. They never
+    /// replace the membership check. Default: none.
     pub membership_residual: Option<&'a mut MembershipResidual<'a>>,
-    /// Optional bounded solver. Its observations do not select the final proposal.
+    /// Caller solver of the score search. Its observations never select the returned design.
+    /// Default: none, the method of [`CommonDesignOptions::search`].
     pub optimizer: Option<&'a mut dyn FamilyContinuousOptimizer>,
-    /// Optional callbacks of the variant score, used with the weights of `CommonDesignOptions`.
-    /// They need `use_variant_score` and no custom `score`. Default: none, the built-in rules.
+    /// Callbacks of the variant score, used with the weights of [`CommonDesignOptions`]. They need
+    /// `use_variant_score` and no custom `score`. Default: none, the built-in rules.
     pub variant_scorers: VariantScorers<'a>,
 }
 
-/// Verified witness or explicit unresolved/infeasible common-design result.
+/// Result of a common-design search: a verified witness, a proof of emptiness, or a search miss.
 #[derive(Debug, Clone, Serialize)]
 pub struct CommonDesignResult {
-    /// Distinguish witnesses, certified empty intersections, and finite search misses.
+    /// Evidence status of the search.
     pub outcome: SearchOutcome,
-    /// Witness for Feasible; diagnostic final proposal for SearchMiss.
+    /// The witness for `Feasible`. For `SearchMiss`, the best unverified proposal, when one exists.
     pub design: Option<Array1<f64>>,
-    /// Raw score, retaining inactive negative infinity where applicable.
+    /// Membership-signed score of `design`, or `+inf` without a design.
     pub score: Option<f64>,
-    /// Admissible product-domain intersection, when nonempty.
+    /// Admissible common bounds ([`certified_common_bounds`]), when nonempty.
     pub bounds: Option<DesignBox>,
-    /// Detailed native solver stop. This does not certify a global optimum.
+    /// Why the solver stopped. This does not certify a global optimum.
     pub termination: FamilyTermination,
-    /// Actual work, independent of optional solver history.
+    /// Work of this search, counted also without history.
     pub diagnostics: FamilyDiagnostics,
-    /// Optional solver observations and reported iterations.
+    /// Solver trials and counts, when the score search ran.
     pub search: Option<ContinuousSearchResult>,
-    /// Caller or native local-solver output.
+    /// Output of the caller or built-in local solver, when it ran.
     pub adapter_output: Option<ContinuousOptimizerOutput>,
-    /// Independent start/proposal checks.
+    /// Checks of the solver start and proposal, when the score search ran.
     pub evidence: Option<SubproblemEvidence>,
-    /// Explicit search or preparation explanation.
+    /// Which step decided the outcome.
     pub reason: CommonDesignReason,
-    /// Evidence of the linear-program intersection test. None when it did not run.
+    /// Evidence of the linear-program test. `None` when it did not run.
     pub linear_program: Option<PolyhedralEvidence>,
 }
 
-/// Why a common-design search ended with its outcome. This explains the search and certifies nothing by itself.
+/// Which step decided a common-design outcome. A reason explains the search; it certifies nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CommonDesignReason {
@@ -843,7 +840,7 @@ pub(super) fn unavailable_common(
 /// known designs. A subset search assembles the classification of its pool from these entries, so each
 /// pair of row block and region is classified once per call, instead of once per subset that holds both.
 /// This assumes that a region classifies each row independently of the other rows of its batch, which
-/// holds for the native regions. Searches with a dynamic region do not use the table.
+/// holds for the built-in regions. Searches with a dynamic region do not use the table.
 #[derive(Default)]
 pub(super) struct PoolClassifications {
     entries: std::collections::HashMap<PoolKey, PoolEntry>,
@@ -1061,8 +1058,13 @@ impl CommonCalls<'_, '_, '_, '_> {
     }
 }
 
-/// Seek a shared design using the standard scoring rule and optional physical inequalities.
-/// Input regions share one finite coordinate width. Output distinguishes exact emptiness from a finite search miss.
+/// Search for a design that every region accepts, with the default score and an optional physical constraint.
+///
+/// This is [`find_common_design_with_execution`] with only `constraint` among the callbacks.
+///
+/// # Errors
+///
+/// The errors of [`find_common_design_with_execution`].
 pub fn find_common_design<'a, R: Rng>(
     regions: &[&dyn CandidateRegion],
     options: &CommonDesignOptions,
@@ -1077,36 +1079,39 @@ pub fn find_common_design<'a, R: Rng>(
     find_common_design_with_execution(regions, options, rng, &mut execution, cancellation)
 }
 
-/// Select retained witnesses, solve once, and independently verify start and final proposal.
-/// Custom scores never override actual membership. Guidance supplies finite solver inequalities only.
+/// Search for a design that every region accepts, and verify it independently.
 ///
-/// Inputs: regions of one finite coordinate width, the options, a random generator for random
-/// search methods, the callbacks, and an optional cancellation predicate. Output: a verified witness
-/// (`Feasible`), a proof of emptiness (`CertifiedInfeasible`), or a `SearchMiss` with its evidence.
+/// The regions share one finite coordinate width. The search runs the steps of the section
+/// [Common-design search](crate::family#common-design-search):
 ///
-/// Steps: (1) classify the known designs and the retained inside rows; a row qualifies when every region
-/// accepts it, it lies in the common bounds, and it passes the hard linear rows of the options
-/// (`linear_inequalities`, `linear_equalities`); (2) test the physical constraint on the qualifying rows in
-/// rank order, and keep the first row that passes; (3) by option, run the linear-program test before the
-/// score search; (4) run the score search, whose solver receives the linear rows as residual columns and whose
-/// checks of the start and the proposal apply the bounds, the linear rows, membership, the nonlinear
-/// residuals, and the cost in this order; (5) run the linear-program test last when no step kept a witness.
-/// See `LinearProgramPlacement`. The caller rows of the test are the linear inequality rows followed by the
-/// physical rows, and the linear equality rows (`caller_rows`). The linear-program steps check the program
-/// point like any witness (score, linear rows, physical constraint): the Chebyshev center of an interior test
-/// or the minimax point of an undecided test. A passing point gives `CommonDesignReason::LinearProgram`.
+/// 1. Rank the known designs and the retained inside rows that lie in the common bounds, that every
+///    region accepts, and that pass the hard linear rows. Test the physical constraint in rank order and
+///    keep the first row that passes.
+/// 2. By [`LinearProgramPlacement`], run the linear-program test before the score search.
+/// 3. Run the score search. Its solver receives the hard linear rows as residual columns. The start and
+///    the proposal are then checked in the order of [`RejectionReason`].
+/// 4. Run the linear-program test last when no step kept a witness. Its caller rows are the hard linear
+///    inequality rows, then `physical_linear_inequalities`, and the hard linear equality rows.
 ///
-/// Theory: the linear rows are requirements of every witness, unlike the physical rows, which only describe
-/// the physical constraint for the linear program. Every step checks them with the one allowance
-/// `feasibility_tolerance`, so every returned witness satisfies them within that allowance, and a certificate
-/// covers the same rows with the same allowance.
+/// The program point of the test is checked like any witness; a passing point gives
+/// [`CommonDesignReason::LinearProgram`]. Every step checks the hard linear rows with the one allowance
+/// `feasibility_tolerance`, so every witness meets them within that allowance, and a certificate covers
+/// the same rows with the same allowance. The variant score of `options` and of
+/// `execution.variant_scorers` ranks the rows, the solver points, and the refinement only. `rng` serves
+/// the random search methods, and `cancellation` stops the search with
+/// [`CommonDesignReason::Cancelled`].
 ///
-/// Errors: `InvalidInput` from `CommonDesignOptions::validate`, and
-/// `"linear rows need one column per design coordinate"` for linear rows of another width than the regions,
-/// checked after the regions and before the common bounds. A search without regions returns `NoRegions` first.
+/// After the option checks, a call without regions returns a search miss with
+/// [`CommonDesignReason::NoRegions`].
 ///
-/// The variant score of `options` (rules and weights) and of `execution.variant_scorers` ranks the rows,
-/// the solver points, and the refinement; membership alone decides feasibility.
+/// # Errors
+///
+/// - `InvalidInput` for invalid options ([`CommonDesignOptions::validate`]), regions of different
+///   dimensions, linear rows of another width than the regions (checked before the common bounds),
+///   known designs that are not finite or not of the region width, or an `initial_design` outside the
+///   common bounds. Weights need one entry or one entry per region. Variant-score inputs need
+///   `use_variant_score` and no custom `execution.score`.
+/// - `Evaluation` for invalid region classifications or callback values. Callback errors propagate.
 pub fn find_common_design_with_execution<R: Rng>(
     regions: &[&dyn CandidateRegion],
     options: &CommonDesignOptions,
@@ -1127,10 +1132,11 @@ pub fn find_common_design_with_execution<R: Rng>(
 /// Run `find_common_design_with_execution`, with optional evidence of earlier searches of the same call.
 ///
 /// `reuse.linear_program` is the evidence of an earlier test of the same regions, common bounds, caller
-/// rows of the options (`caller_rows` and `linear_equalities`), and tolerance. The test reads no callback and draws no random number, so a repeat gives the same
-/// evidence. The search then reuses it instead of solving the program again, and counts it in
-/// `linear_program_reuses`. The point of a stored test (the interior point or the minimax point of an
-/// undecided test) is still checked again, because the callbacks can hold state.
+/// rows of the options (`caller_rows` and `linear_equalities`), and tolerance. The test reads no callback
+/// and draws no random number, so a repeat gives the same evidence. The search then reuses it instead of
+/// solving the program again, and counts it in `linear_program_reuses`. The point of a stored test (the
+/// interior point or the minimax point of an undecided test) is still checked again, because the
+/// callbacks can hold state.
 /// `reuse.pool` supplies stored classifications of the known designs and retained rows (see
 /// `PoolClassifications`). Only newly classified cells count in `classification_cells`.
 pub(super) fn find_common_design_reusing<R: Rng>(

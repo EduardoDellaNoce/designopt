@@ -1,16 +1,4 @@
-//! Bind the Bayesian optimization figures: one progress frame of a one-variable run and the
-//! scalar history of a run of any dimension, with the inspection helpers of the history view.
-//!
-//! The caller fills a frame mapping from a retained run (design grid, surrogate mean and standard
-//! deviation, designs, and acquisition values) and a history mapping from the result record
-//! (`initial_objective_value`, `history`, and `n_iterations`). No function needs a model or calls
-//! an objective.
-//!
-//! The optional key `acquisition_kind` of the acquisition panel and of each history record names the
-//! plotted score: `acquisition` (the default), `feasibility_weighted` (the acquisition times the
-//! probability of feasibility of modeled feasibility), or `feasibility` (that probability alone). The
-//! views then name the score by its kind, so a feasibility-weighted score is never labeled as the
-//! plain acquisition. A `bayesian_optimization` record holds the key, so its history passes unchanged.
+//! Bayesian optimization figures: a progress frame, the scalar history, and history inspection helpers.
 
 use super::plotting::{PySvgPlot, check_keys, plot_options, required};
 use super::plotting_population::{optional, points_array};
@@ -23,9 +11,11 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-/// Copy `[x, y]` rows of a required field: an array of shape `(n, 2)`, or an empty sequence for
-/// no rows. Nonfinite rows stay; the figure omits and counts them. Another shape raises
-/// `ValueError("{key} must hold [x, y] rows with two columns")`.
+/// Copy the `[x, y]` rows of a required field.
+///
+/// The field is an array of shape `(n, 2)`, or an empty sequence for no rows. Nonfinite rows stay; the
+/// figure omits and counts them. Another shape raises `ValueError("{key} must hold [x, y] rows with two
+/// columns")`.
 fn point_rows(record: &Bound<'_, PyDict>, key: &str) -> PyResult<Vec<[f64; 2]>> {
     let array = required(record, key)?.extract::<RealArrayDyn>()?.0;
     if array.shape() == [0] {
@@ -50,9 +40,9 @@ fn vector(record: &Bound<'_, PyDict>, key: &str) -> PyResult<Vec<f64>> {
 
 /// Read the optional score kind `acquisition_kind` of a panel or a history record.
 ///
-/// Output: the native `BayesianScoreKind`; an absent key or None keeps the native default
-/// `acquisition`. Errors: `ValueError("acquisition_kind must be acquisition, feasibility_weighted, or
-/// feasibility")` for another text. Names match under the choice-name rule of `designopt_core::choice_names`.
+/// An absent key or None gives `acquisition`. Another text raises `ValueError("acquisition_kind must be
+/// acquisition, feasibility_weighted, or feasibility")`. Names match under the rule of
+/// `designopt_core::choice_names`.
 fn score_kind(record: &Bound<'_, PyDict>) -> PyResult<BayesianScoreKind> {
     let Some(value) = optional(record, "acquisition_kind")? else {
         return Ok(BayesianScoreKind::default());
@@ -65,11 +55,9 @@ fn score_kind(record: &Bound<'_, PyDict>) -> PyResult<BayesianScoreKind> {
     })
 }
 
-/// Copy the acquisition panel mapping: `name`, optional `abbreviation` (None for a supplied
-/// acquisition), optional `values` (None for the initial frame; otherwise one value per grid
-/// point), optional `zero_test` (`{"scale", "scale_label"}`, or None for no test), and optional
-/// `acquisition_kind` (the score of `values`; `score_kind`). `name` and `abbreviation` stay the
-/// acquisition of the run for every kind.
+/// Copy the acquisition panel mapping with the keys that `bayesian_frame_svg` lists.
+///
+/// An absent optional key gives None, and an absent `acquisition_kind` gives `acquisition`.
 fn acquisition_panel(record: &Bound<'_, PyDict>) -> PyResult<BayesianAcquisitionPanel> {
     check_keys(
         record,
@@ -109,12 +97,9 @@ fn acquisition_panel(record: &Bound<'_, PyDict>) -> PyResult<BayesianAcquisition
     })
 }
 
-/// Copy a Bayesian frame mapping into the native `BayesianFrame`.
+/// Copy a Bayesian frame mapping into a `BayesianFrame`; the keys are listed on `bayesian_frame_svg`.
 ///
-/// Required keys: `title`, `design` (the grid), `mean`, `standard_deviation`, `mean_label`,
-/// `earlier_designs` and `new_designs` (`[design, objective]` rows; an empty sequence for none),
-/// `earlier_label`, and `acquisition`. Optional key: `objective_curve` (`{"label", "points"}`, or
-/// None or absent for no curve). Unknown keys raise `ValueError`; the native frame checks values.
+/// Unknown keys raise `ValueError`; the frame checks the values.
 fn bayesian_frame(frame: &Bound<'_, PyDict>) -> PyResult<BayesianFrame> {
     check_keys(
         frame,
@@ -156,15 +141,7 @@ fn bayesian_frame(frame: &Bound<'_, PyDict>) -> PyResult<BayesianFrame> {
     })
 }
 
-/// Copy a Bayesian history mapping into the native `BayesianHistory`.
-///
-/// Keys (all required, no others): `initial_objective_value` (a float, or None when the run has no
-/// observation), `records`, and `n_iterations` (completed iterations, independent of retention).
-/// Each record needs `iteration`, `objective_value` (the incumbent after the iteration; nonfinite
-/// values are not drawn), and `predicted_improvement` (the candidate scores; empty when the
-/// iteration scored none), and may hold `acquisition_kind` (the score of `predicted_improvement`;
-/// `score_kind`). A record may hold other keys, so the `history` records of a
-/// `bayesian_optimization` result pass unchanged; they are not read.
+/// Copy a Bayesian history mapping into a `BayesianHistory`; the keys are listed on `bayesian_history_svg`.
 fn bayesian_history(history: &Bound<'_, PyDict>) -> PyResult<BayesianHistory> {
     check_keys(
         history,
@@ -190,18 +167,28 @@ fn bayesian_history(history: &Bound<'_, PyDict>) -> PyResult<BayesianHistory> {
     })
 }
 
-/// Draw one Bayesian progress frame: the surrogate prediction with its 95 % band above and the
-/// acquisition of the previous model below, on one design axis.
+/// Draw one Bayesian progress frame of a one-variable run.
 ///
-/// Inputs: `frame` (see `BayesianFrame`), `include_legend` (the native `BayesianFigureOptions`
-/// switch), and `options` (`PlotOptions`: the prediction panel size, the title that replaces
-/// `frame["title"]` when not empty, the item limit, and the text sizes; linear axes only). A panel
-/// whose `acquisition_kind` is `feasibility_weighted` or `feasibility` names its score with the
-/// feasibility texts (for example the vertical label `EI × PF`); the initial frame keeps the
-/// acquisition texts. Output: `plotted` counts the finite grid, curve, and design points; `skipped`
-/// the nonfinite curve points and designs. Errors (`ValueError`): the native frame checks, such as
-/// a grid that does not increase strictly, misaligned or negative values, and a band edge that
-/// overflows.
+/// The upper panel shows the surrogate prediction with its 95 % band, and the lower panel shows the
+/// acquisition of the previous model, on one design axis. Fill `frame` from a retained run; the function
+/// needs no model and calls no objective. Required keys: `title`, `design` (the grid), `mean`,
+/// `standard_deviation`, `mean_label`, `earlier_designs` and `new_designs` (`[design, objective]` rows; an
+/// empty sequence for none), `earlier_label`, and `acquisition`. Optional key: `objective_curve` (`{"label",
+/// "points"}`, or None or absent for no curve). The `acquisition` panel holds `name`, the optional
+/// `abbreviation` (None for a supplied acquisition), `values` (None for the initial frame; otherwise one
+/// value per grid point), `zero_test` (`{"scale", "scale_label"}`, or None for no test), and
+/// `acquisition_kind`. `name` and `abbreviation` name the acquisition of the run for every kind.
+///
+/// `acquisition_kind` names the plotted score: `acquisition` (default), `feasibility_weighted` (the
+/// acquisition times the probability of feasibility), or `feasibility` (that probability alone). A panel of
+/// the two feasibility kinds names its score with the feasibility texts (for example the vertical label `EI ×
+/// PF`), so a feasibility-weighted score is never labeled as the plain acquisition; the initial frame keeps
+/// the acquisition texts.
+///
+/// `options` sets the prediction panel size, the title that replaces `frame["title"]` when not empty, the
+/// item limit, and the text sizes; the axes are linear. Output: `plotted` counts the finite grid, curve, and
+/// design points; `skipped` the nonfinite curve points and designs. Errors (`ValueError`): a grid that does
+/// not increase strictly, misaligned or negative values, a band edge that overflows, and an unknown key.
 #[pyfunction(name = "bayesian_frame_svg", signature = (frame, *, include_legend=true, options=None))]
 fn py_bayesian_frame_svg(
     frame: &Bound<'_, PyDict>,
@@ -219,11 +206,20 @@ fn py_bayesian_frame_svg(
     })
 }
 
-/// Draw the scalar history of a Bayesian run: the best objective as a step line above and the
-/// largest acquisition value of each iteration below, on one iteration axis.
+/// Draw the scalar history of a Bayesian run.
 ///
-/// Inputs: `history` (see `BayesianHistory`), `include_legend`, and `options` (`PlotOptions`; the
-/// view chooses its panel scales, so the axes in `options` stay linear). Retention gaps break both
+/// The upper panel shows the best objective as a step line, and the lower panel shows the largest
+/// acquisition value of each iteration, on one iteration axis.
+///
+/// `history` holds exactly the keys `initial_objective_value` (a float, or None when the run has no
+/// observation), `records`, and `n_iterations` (completed iterations, independent of retention); fill
+/// it from a `bayesian_optimization` result. Each record needs `iteration`, `objective_value` (the
+/// incumbent after the iteration; nonfinite values are not drawn), and `predicted_improvement` (the
+/// candidate scores; empty when the iteration scored none), and can hold `acquisition_kind` (as for
+/// `bayesian_frame_svg`). The function does not read other record keys, so the `history` records of a
+/// `bayesian_optimization` result pass unchanged.
+///
+/// The view chooses its panel scales, so the axes in `options` stay linear. Retention gaps break both
 /// lines; a record without candidate scores breaks only the acquisition line. When a record has
 /// another `acquisition_kind` than `acquisition`, the lower panel draws one series per kind present
 /// (circles, diamonds, squares) and names the search score; no line joins two kinds. Output:
@@ -245,9 +241,10 @@ fn py_bayesian_history_svg(
     })
 }
 
-/// Return the points of the best-objective panel (`BayesianHistory::objective_points`):
-/// `[0, initial value]` (NaN for None), then `[iteration, objective_value]` of each record, as a
-/// float64 array of shape `(n_records + 1, 2)`.
+/// Return the points of the best-objective panel as a float64 array of shape `(n_records + 1, 2)`.
+///
+/// The first row is `[0, initial value]` (NaN for None), then one `[iteration, objective_value]` row
+/// follows per record.
 #[pyfunction(name = "bayesian_history_objective_points", signature = (history))]
 fn py_bayesian_history_objective_points<'py>(
     py: Python<'py>,
@@ -259,9 +256,10 @@ fn py_bayesian_history_objective_points<'py>(
     ))
 }
 
-/// Return the points of the acquisition panel (`BayesianHistory::acquisition_points`):
-/// `[iteration, largest predicted improvement]` of each record, shape `(n_records, 2)`. The
-/// largest value is NaN for a record without scores and for a record with a NaN score.
+/// Return the points of the acquisition panel as an array of shape `(n_records, 2)`.
+///
+/// Each record gives the row `[iteration, largest predicted improvement]`. The largest value is NaN for a
+/// record without scores and for a record with a NaN score.
 #[pyfunction(name = "bayesian_history_acquisition_points", signature = (history))]
 fn py_bayesian_history_acquisition_points<'py>(
     py: Python<'py>,
@@ -273,7 +271,7 @@ fn py_bayesian_history_acquisition_points<'py>(
     ))
 }
 
-/// Return the acquisition points of each score kind present (`BayesianHistory::acquisition_series`).
+/// Return the acquisition points of each score kind present.
 ///
 /// Output: a list of `(kind, points)` pairs in the kind order `acquisition`, `feasibility_weighted`,
 /// `feasibility`; `points` holds the `[iteration, largest score]` rows of the records of that kind,
@@ -292,8 +290,7 @@ fn py_bayesian_history_acquisition_series<'py>(
     Ok(output)
 }
 
-/// Return the line segments of a history point list (`BayesianHistory::segments`) as lists of
-/// zero-based row indices.
+/// Return the line segments of a history point list as lists of zero-based row indices.
 ///
 /// Input: points of shape `(n, 2)`, `[iteration, value]` rows. A segment is a maximal run of finite
 /// rows whose neighboring iteration numbers differ by exactly one; a row with a nonfinite entry
@@ -314,9 +311,10 @@ fn py_bayesian_history_segments(points: RealArray2) -> PyResult<Vec<Vec<usize>>>
     Ok(BayesianHistory::segments(&rows))
 }
 
-/// Return whether the best-objective panel of `bayesian_history_svg` uses a logarithmic axis
-/// (`BayesianHistory::objective_axis_is_logarithmic`): at least two finite values, all finite
-/// values positive, and the largest more than 100 times the smallest.
+/// Return whether the best-objective panel of `bayesian_history_svg` uses a logarithmic axis.
+///
+/// The axis is logarithmic when the panel has at least two finite values, all finite values are positive,
+/// and the largest is more than 100 times the smallest.
 #[pyfunction(name = "bayesian_history_objective_axis_is_logarithmic", signature = (history))]
 fn py_bayesian_history_objective_axis_is_logarithmic(
     history: &Bound<'_, PyDict>,

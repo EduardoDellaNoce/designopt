@@ -1,4 +1,4 @@
-//! Multistart limit-acquisition and constrained regional-uncertainty sampling.
+//! Multistart acquisition sampling near a limit or inside a region: [`OptimalRegionalStrategy`].
 
 use crate::regional_pool::{validate_regional_request, validate_sampled_pool};
 use crate::sampling::{empty_selection, predicted_means, region_margin};
@@ -15,27 +15,39 @@ use rand::RngCore;
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
-/// Policy for an optimizer that explicitly reports nonconvergence. Unknown convergence remains unknown and is accepted.
+/// What optimal sampling does with a trial whose optimizer reports `converged: Some(false)`.
+///
+/// A trial with unknown convergence (`None`) is always kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SamplingNonconvergence {
+    /// Keep the final design of the trial as a candidate.
     UseCandidate,
+    /// Stop with [`DesignOptError::Numerical`].
     Error,
 }
 
-/// Native multistart settings. Every trial is optimized; reducing the trial count reduces the search coverage.
+/// Options of [`sample_limit_optimal_acquisition`] and [`sample_exploration_optimal_acquisition`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OptimalSamplingOptions {
+    /// Number of starts. Each start is optimized. Default: `10`. More starts cover the box better and cost more
+    /// predictions.
     pub trial_count: usize,
-    /// Weight of predictive deviation in limit sampling. `None` selects the default 0.5, as in DesignOptPy.
-    /// Regional exploration always requests pure uncertainty (positive infinity), so it rejects `Some`.
+    /// Weight of the standard deviation in the limit gain, in `[0, inf]`. Default: `None`, which uses `0.5`.
+    /// Exploration always scores the standard deviation only (an infinite weight), so it rejects `Some`.
     pub exploration_factor: Option<f64>,
+    /// Options of the local search of each start. Default: [`AcquisitionOptimizerOptions::default`].
+    /// `refined_starts` must be `None`, because every start is optimized.
     pub optimizer: AcquisitionOptimizerOptions,
+    /// Handling of a trial that reports nonconvergence. Default: [`SamplingNonconvergence::UseCandidate`].
     pub nonconvergence: SamplingNonconvergence,
+    /// Keep the starts, the candidates, their gains, and their region membership in the diagnostics.
+    /// Default: `false`.
     pub retain_candidates: bool,
 }
 
 impl Default for OptimalSamplingOptions {
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             trial_count: 10,
@@ -47,9 +59,17 @@ impl Default for OptimalSamplingOptions {
     }
 }
 
-/// Mutable selected-output acquisition callback. Captured typed settings replace untyped keyword-option mappings.
+/// Gain of one-output predictions in optimal sampling, for limit and exploration requests.
+///
+/// A closure with the signature of [`LimitSamplingAcquisition::score`] implements this trait.
 pub trait LimitSamplingAcquisition {
-    /// Return one finite gain per prediction row. The prediction has one selected output and latent uncertainty when available.
+    /// Return one finite gain per prediction row. The prediction holds the target output only, with the latent
+    /// standard deviation when the model has one. `limits` holds the target limits (both infinite for
+    /// exploration), and `exploration_factor` is the resolved weight (infinite for exploration).
+    ///
+    /// # Errors
+    ///
+    /// The error that stops the sampler.
     fn score(
         &mut self,
         prediction: &Prediction,
@@ -62,6 +82,7 @@ impl<F> LimitSamplingAcquisition for F
 where
     F: FnMut(&Prediction, &ResponseLimits, f64) -> Result<Array1<f64>>,
 {
+    /// Call the closure with the prediction, the limits, and the weight.
     fn score(
         &mut self,
         prediction: &Prediction,
@@ -72,32 +93,47 @@ where
     }
 }
 
-/// Optional borrowed native collaborators. Omitted collaborators use uniform starts, Gaussian margin acquisition, and native pattern search.
+/// Replacements for the parts of optimal sampling. Each `None` part uses its default.
 #[derive(Default)]
 pub struct OptimalSamplingCallbacks<'a> {
+    /// Start sampler. It returns `trial_count` rows inside the box. `None` uses
+    /// [`uniform_design_box_sampler`].
     pub sampler: Option<&'a mut dyn BoxSamplingFunction>,
+    /// Gain function. `None` uses [`gaussian_straddle_acquisition`].
     pub acquisition: Option<&'a mut dyn LimitSamplingAcquisition>,
+    /// Local optimizer of each start. `None` uses [`native_internal_acquisition_optimizer`].
     pub optimizer: Option<&'a mut dyn SamplingAcquisitionOptimizer>,
 }
 
-/// Actual prediction counts and independently reported local-search evidence from all trial starts.
+/// Work counts and optimizer reports of one optimal sampling call.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OptimalSamplingDiagnostics {
+    /// Requested output and region.
     pub target: SamplingTarget,
+    /// Limit or exploration request.
     pub mode: RegionalSamplingMode,
+    /// Options of the call.
     pub effective_options: OptimalSamplingOptions,
-    /// Model prediction calls and rows. For a model whose `latent_mean_equals_mean` is true, a constraint
-    /// request on the batch that the acquisition has just predicted reuses that prediction and adds no model
-    /// call. For every other model each constraint request is a model call.
+    /// Model prediction calls. For a model whose `latent_mean_equals_mean` is true, a constraint request on the
+    /// batch that the acquisition has just predicted reuses that prediction and adds no model call. For every
+    /// other model each constraint request is a model call.
     pub predictor_calls: usize,
+    /// Rows of all model prediction calls.
     pub predictor_rows: usize,
-    /// Acquisition and constraint requests, whether or not a request needed a new model prediction.
+    /// Gain requests, whether or not a request needed a new model prediction.
     pub acquisition_calls: usize,
+    /// Constraint requests, whether or not a request needed a new model prediction. Zero for a limit request.
     pub constraint_calls: usize,
+    /// Optimizer calls: one per trial.
     pub optimizer_calls: usize,
+    /// Optimizer result of each trial, in trial order, before any start replacement.
     pub trial_results: Vec<SamplingOptimizationTrial>,
+    /// `Some(false)` if a trial reports nonconvergence, `Some(true)` if every trial reports convergence, and
+    /// `None` otherwise.
     pub combined_converged: Option<bool>,
+    /// Sum of the query rows that the trials report. `None` if a trial does not report it.
     pub reported_optimizer_rows: Option<usize>,
+    /// Sum of the iterations that the trials report. `None` if a trial does not report it.
     pub reported_optimizer_iterations: Option<usize>,
     /// One entry per trial, in trial order. True means that the trial design is the start, not the endpoint.
     ///
@@ -109,38 +145,67 @@ pub struct OptimalSamplingDiagnostics {
     /// A start is not compared with the endpoints of other trials. A replaced start that equals a kept earlier
     /// endpoint therefore stays marked, and the novelty filter removes it, so the pool can hold fewer rows than
     /// trials. A start that repeats an earlier start is never a replacement, also when the earlier trial kept
-    /// its endpoint. DesignOptPy reports the same rule in `CandidateSelection.used_start_fallback`.
+    /// its endpoint.
     pub used_start_fallback: Array1<bool>,
+    /// Trial designs that remain after the novelty filter.
     pub novel_candidates: usize,
+    /// Novel trial designs predicted inside the exploration region. Zero for a limit request.
     pub regional_candidates: usize,
+    /// Selected designs: `0` or `1`.
     pub selected_rows: usize,
+    /// Start designs, with [`OptimalSamplingOptions::retain_candidates`].
     pub starts: Option<Array2<f64>>,
+    /// Novel trial designs, with [`OptimalSamplingOptions::retain_candidates`].
     pub candidates: Option<Array2<f64>>,
+    /// Gain of each novel trial design, with [`OptimalSamplingOptions::retain_candidates`].
     pub candidate_acquisition: Option<Array1<f64>>,
+    /// Predicted region membership of each novel trial design, with
+    /// [`OptimalSamplingOptions::retain_candidates`], for an exploration request that has candidates.
     pub candidate_membership: Option<Array1<bool>>,
+    /// Wall-clock time of the call, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Selected useful coordinates, predicted regional membership, and work/convergence evidence without fabricated optimizer success.
+/// Result of one optimal sampling call.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OptimalSamplingResult {
+    /// Selected design (at most one) and its gain.
     pub selection: CandidateSelection,
+    /// For an exploration request with a selected design: `true` when that design is predicted inside the region.
+    /// `None` otherwise.
     pub is_in_requested_region: Option<Array1<bool>>,
+    /// Work counts and optimizer reports.
     pub diagnostics: OptimalSamplingDiagnostics,
 }
 
-/// Multistart strategy with replaceable sampling, acquisition, and optimizer collaborators.
+/// Candidate strategy that optimizes a predicted gain from several starts and proposes the best end design.
+///
+/// Optimal sampling draws `trial_count` starts in the box and runs one local acquisition search from each start.
+/// A limit request maximizes [`gaussian_straddle_acquisition`] for the target output, so it seeks designs near a
+/// limit or with a large standard deviation. An exploration request maximizes the latent standard deviation
+/// under the constraint that the predicted mean is inside the region. The searches find local optima only; more
+/// starts improve the chance to find the global one.
+///
+/// When repeated evaluations are not allowed, an end design that repeats a ledger design or an earlier end design
+/// is replaced by its start, if the start is novel ([`OptimalSamplingDiagnostics::used_start_fallback`]). The
+/// novelty filter then keeps the first occurrence of each design. Each call proposes at most one design.
 pub struct OptimalRegionalStrategy<'a> {
+    /// Output and region to sample.
     pub target: SamplingTarget,
+    /// Limit or exploration request.
     pub mode: RegionalSamplingMode,
+    /// Sampling options. Default: [`OptimalSamplingOptions::default`].
     pub options: OptimalSamplingOptions,
+    /// Replacement parts. Default: none.
     pub callbacks: OptimalSamplingCallbacks<'a>,
+    /// Diagnostics of the last successful call.
     pub last_diagnostics: Option<OptimalSamplingDiagnostics>,
+    /// Region membership of the last successful call; see [`OptimalSamplingResult::is_in_requested_region`].
     pub last_membership: Option<Array1<bool>>,
 }
 
 impl OptimalRegionalStrategy<'_> {
-    /// Construct a limit or constrained-exploration strategy with source-default ten trial starts.
+    /// Create a strategy with default options and parts.
     pub fn new(target: SamplingTarget, mode: RegionalSamplingMode) -> Self {
         Self {
             target,
@@ -154,7 +219,7 @@ impl OptimalRegionalStrategy<'_> {
 }
 
 impl CandidateStrategy for OptimalRegionalStrategy<'_> {
-    /// Run all configured trials and retain complete successful selection evidence. Each call proposes at most one design.
+    /// Run all trials and store the diagnostics. Propose at most one design.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -182,12 +247,19 @@ impl CandidateStrategy for OptimalRegionalStrategy<'_> {
     }
 }
 
-/// Optimize selected-output limit acquisition independently from every sampled start and return the largest eligible gain.
-/// When repeated evaluations are disabled, a refinement that repeats a ledger design or an earlier refinement of the
-/// same call falls back to its start when that start is neither in the ledger nor a repeat of an earlier start.
-/// Its gain is then recomputed. The final novelty filter keeps the first occurrence of each trial design that is not
-/// in the ledger. `OptimalSamplingDiagnostics::used_start_fallback` states the rule and marks the replaced trials.
-/// Trial evidence retains the original optimizer output.
+/// Propose the novel trial design with the largest limit gain for one output.
+///
+/// The method is that of [`OptimalRegionalStrategy`]. A replaced start gets its own gain. A tie keeps the first
+/// trial. A request for zero designs returns an empty selection without work.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if the request or target is invalid, `trial_count = 0`,
+/// `exploration_factor` is NaN or negative, `optimizer.refined_starts` is set, the sampler returns invalid
+/// starts, or an optimizer returns a design that is not finite and inside the box, or an objective that is not
+/// finite. [`DesignOptError::Numerical`] if a gain is not finite, a prediction has the wrong shape, or a trial
+/// reports nonconvergence under [`SamplingNonconvergence::Error`]. Errors of the model and the callbacks are
+/// returned unchanged.
 pub fn sample_limit_optimal_acquisition(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -205,18 +277,21 @@ pub fn sample_limit_optimal_acquisition(
     )
 }
 
-/// Optimize pure latent uncertainty with a closed constraint, then apply the requested region membership rule.
-/// Intervals include boundaries. One-sided exteriors exclude their boundary. Missing regions fail before work.
-/// Before the membership rule, and when repeated evaluations are disabled, a refinement that repeats a ledger design
-/// or an earlier refinement of the same call falls back to its start when that start is neither in the ledger nor a
-/// repeat of an earlier start, with a recomputed gain. The novelty filter then keeps the first occurrence of each
-/// trial design that is not in the ledger (see `OptimalSamplingDiagnostics::used_start_fallback`).
-/// Trial evidence retains the original optimizer output.
-/// If no eligible result belongs, keep the largest gain and explicitly report regional fallback.
-/// The constraint reads the predicted target mean. When the model declares equal latent and ordinary means
-/// (`PredictionModel::latent_mean_equals_mean`), the constraint on the batch that the acquisition has just
-/// scored reuses the mean of that latent prediction instead of a second model call. Otherwise, the default,
-/// the constraint predicts its batch with the ordinary mean.
+/// Propose the novel trial design with the largest standard deviation inside a region of one output.
+///
+/// The method is that of [`OptimalRegionalStrategy`]. The search constraint is the closed region of the predicted
+/// target mean. The final membership rule is that of [`SamplingTarget`]: an interval includes its limits, and a
+/// one-sided exterior excludes its limit. The proposal is the best novel trial design predicted in the region.
+/// If none is, it is the best novel trial design, and the selection reports `used_region_fallback`.
+///
+/// When the model declares equal latent and ordinary means (`PredictionModel::latent_mean_equals_mean`), the
+/// constraint on the batch that the gain has just scored reuses that mean instead of a second model call.
+/// Otherwise the constraint predicts its batch with the ordinary mean.
+///
+/// # Errors
+///
+/// As [`sample_limit_optimal_acquisition`], and also [`DesignOptError::InvalidInput`] if the target has no limit
+/// or `exploration_factor` is `Some`, and [`DesignOptError::Numerical`] if a constraint residual is NaN.
 pub fn sample_exploration_optimal_acquisition(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -360,7 +435,7 @@ fn sample_optimal(
     };
     let mut constraint = |designs: ArrayView2<'_, f64>| -> Result<Array1<f64>> {
         constraint_calls.set(constraint_calls.get() + 1);
-        // The native optimizer asks for the constraint on the batch it has just scored. Reuse those means.
+        // The built-in optimizer asks for the constraint on the batch it has just scored. Reuse those means.
         // Bitwise equality makes the reuse exact, including the sign of zero coordinates.
         let reused = last_acquisition
             .borrow()

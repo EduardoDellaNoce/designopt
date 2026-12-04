@@ -1,7 +1,10 @@
-//! Grow, sample, evaluate, and trim a Cartesian product of native component regions.
+//! Grow, sample, evaluate, and trim a Cartesian product of component regions.
 //!
-//! A component uses an ordered subset of full-design coordinates. Components form a disjoint complete
-//! partition. Every model design combines one feasible local sample from each region.
+//! Component solution spaces split the design variables into components. A component uses an ordered
+//! subset of full-design coordinates ([`ComponentLayout`]), and the components form a disjoint complete
+//! partition. The candidate solution space is the Cartesian product of one region per component, here
+//! called the product. Every model design combines one feasible local sample from each region.
+//! A viable row is acceptable and useful.
 //! Trimming removes a rejected full-design row by changing one component. Finite sampled purity does
 //! not certify feasibility between sampled designs or over every Cartesian combination.
 //!
@@ -11,7 +14,9 @@
 //! 2. Measure the regions. Rejection-sample feasible local rows in each region and combine them into full designs.
 //! 3. Evaluate the designs and label them good, physically feasible, acceptable, and useful.
 //!    An exploration batch without jointly acceptable and useful rows rolls back to the prior regions.
-//! 4. Add the configured reused, shape, and padding rows, and trim the rejected rows (`trim_components`).
+//! 4. Add the configured reused, shape, and padding rows, and trim the rejected rows ([`trim_components`]).
+//!    Shape rows are unevaluated designs on the region boundaries; padding rows are rejected sampler
+//!    proposals outside the regions.
 //! 5. Apply the configured leanness, record diagnostics, and test convergence.
 //!
 //! Trimming is a greedy search. For each rejected row, it tries the configured cut directions of every
@@ -25,12 +30,13 @@
 //! Volume growth adaptation treats the prior regions as acceptable. For grown measure `G`, prior measure
 //! `P`, and clipped purity `p`, the acceptable fraction of the added measure is `max(G p - P, 0) / (G - P)`.
 //! This is a sampled heuristic, not a continuous-feasibility guarantee.
-//! Exploration convergence compares successive regions with `component_geometry_change`. For convex sets it
+//! Exploration convergence compares successive regions with [`component_geometry_change`]. For convex sets it
 //! is the symmetric L-infinity Hausdorff distance: the largest coordinate difference to the nearest point of
 //! the other set, in either direction.
 //!
 //! Work limits and unavailable geometry keep the last accepted regions. A dropped proposal or a work limit
-//! makes the trim incomplete, which blocks convergence.
+//! makes the trim incomplete, which blocks convergence. [`ComponentTerminationReason`] states why a run stopped.
+//! [`crate::component_strategies`] holds the trimming search and its custom strategies.
 //!
 //! The run writes progress records through the `log` facade with the target `designopt_sso::components`.
 //! `PHASE` is `exploration` or `consolidation`, `N` is the one-based iteration of the phase, and numbers use
@@ -77,9 +83,10 @@ use std::{collections::HashSet, time::Instant};
 
 /// A disjoint partition of zero-based full-design column indices.
 ///
-/// `new` requires a complete partition: every column belongs to exactly one component. `new_partial` also accepts
-/// columns that no component covers. Only `sample_individual_feasible_with` accepts such a partial layout; every
-/// other function that takes a layout refuses one built with `new_partial` (see `require_complete`).
+/// [`ComponentLayout::new`] requires a complete partition: every column belongs to exactly one component.
+/// [`ComponentLayout::new_partial`] also accepts columns that no component covers. Only
+/// [`sample_individual_feasible_with`] accepts such a partial layout; every other function that takes a layout
+/// refuses it with an input error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ComponentLayout {
     indices: Vec<Vec<usize>>,
@@ -89,8 +96,14 @@ pub struct ComponentLayout {
 }
 
 impl ComponentLayout {
-    /// Validate nonempty components that cover every column from zero through `dimension - 1` exactly once.
-    /// Preserve coordinate order inside each component. Return a configuration error for gaps or overlap.
+    /// Build a complete partition: nonempty components that cover every column of `0..dimension` exactly once.
+    ///
+    /// Each component keeps its coordinate order.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a zero dimension, no component, an empty component, an index outside
+    /// `0..dimension`, an index in two components, or a column that no component covers.
     pub fn new(indices: Vec<Vec<usize>>, dimension: usize) -> Result<Self> {
         let layout = Self::new_partial(indices, dimension)?;
         if !layout.covers_every_column() {
@@ -103,13 +116,15 @@ impl ComponentLayout {
             ..layout
         })
     }
-    /// Validate nonempty, in-range, disjoint components that need not cover every column (a partial partition).
+    /// Build a partial partition: nonempty, in-range, disjoint components that need not cover every column.
     ///
-    /// Inputs: zero-based column indices per component, in their coordinate order, and the positive full-design
-    /// dimension. Output: a layout with `require_complete() == false`. Errors: `InvalidInput` for a zero dimension,
-    /// no component, an empty component, an index outside `0..dimension`, or an index in two components.
-    /// Only `sample_individual_feasible_with` with `require_complete_component_partition = false` accepts this layout;
-    /// it leaves the uncovered columns NaN. Every other component function refuses it.
+    /// The layout has `require_complete() == false`. Only [`sample_individual_feasible_with`] with
+    /// `require_complete_component_partition = false` accepts it; it leaves the uncovered columns NaN.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a zero dimension, no component, an empty component, an index outside `0..dimension`,
+    /// or an index in two components.
     pub fn new_partial(indices: Vec<Vec<usize>>, dimension: usize) -> Result<Self> {
         if dimension == 0 || indices.is_empty() || indices.iter().any(Vec::is_empty) {
             return Err(DesignOptError::InvalidInput(
@@ -154,8 +169,11 @@ impl ComponentLayout {
     pub fn n_components(&self) -> usize {
         self.indices.len()
     }
-    /// Project a finite design box to one component's ordered coordinates.
-    /// Return an input error for a box-width mismatch or an invalid component index.
+    /// Project a finite design box to the ordered coordinates of one component.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when the box dimension differs from the layout or `component` is out of range.
     pub fn project_box(&self, bounds: &DesignBox, component: usize) -> Result<DesignBox> {
         if bounds.dimension() != self.dimension || component >= self.indices.len() {
             return Err(DesignOptError::InvalidInput(
@@ -169,7 +187,7 @@ impl ComponentLayout {
     }
 }
 
-/// Concrete native candidate type used when initializing regions from local boxes.
+/// Native region type of one component, used when regions are initialized from local boxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ComponentRegionKind {
@@ -183,10 +201,16 @@ pub enum ComponentRegionKind {
     CornerRemoval,
 }
 
-/// Initialize one region per component from a contained full-design seed box.
-/// Require one kind per component and a complete layout (`ComponentLayout::new`).
-/// Hull seeds need positive width and complete corner enumeration.
-/// Fixed coordinates remain valid seeds for the other concrete region types.
+/// Initialize one region per component from a full-design seed box inside `domain`.
+///
+/// Each component region gets the projection of `domain` as its declared domain and the projection of `initial`
+/// as its starting geometry. A hull seed needs positive width and a complete corner enumeration under `policy`.
+/// Fixed coordinates remain valid seeds of the other region types.
+///
+/// # Errors
+///
+/// `InvalidInput` for a partial layout, a `kinds` length other than the component count, or a box dimension
+/// other than the layout dimension; and the construction errors of each region, such as a seed outside `domain`.
 pub fn initialize_component_regions(
     initial: &DesignBox,
     domain: &DesignBox,
@@ -226,10 +250,15 @@ pub fn initialize_component_regions(
     Ok(regions)
 }
 
-/// Construct a configured native or dynamic region for one local declared domain.
+/// Constructor of a native or dynamic region for one local declared domain.
 pub trait ComponentRegionFactory {
-    /// Return independent geometry configuration with exactly the supplied local bounds.
-    /// The initializer then calls that region's own initialize_from_box operation.
+    /// Return a new region whose declared domain is exactly `bounds`.
+    ///
+    /// The initializer then sets its starting geometry from the seed box.
+    ///
+    /// # Errors
+    ///
+    /// Any construction error of the factory.
     fn create(&mut self, bounds: &DesignBox) -> RegionResult<Region>;
 }
 
@@ -237,16 +266,22 @@ impl<F> ComponentRegionFactory for F
 where
     F: FnMut(&DesignBox) -> RegionResult<Region>,
 {
-    /// Invoke the mutable factory without replacing its geometry by a native envelope.
+    /// Call the closure.
     fn create(&mut self, bounds: &DesignBox) -> RegionResult<Region> {
         self(bounds)
     }
 }
 
-/// Initialize custom/native components through one shared factory or one factory per component.
-/// Require a contained full-design seed, exact local domains, and a complete layout (`ComponentLayout::new`).
-/// Each provider constructs its own candidate geometry.
-/// Factory, snapshot, and initialization failures remain explicit errors; no fake native geometry is substituted.
+/// Initialize component regions through one shared factory or one factory per component.
+///
+/// Each factory builds its own region type, native or dynamic, for the projected domain. Its region then
+/// starts from the projected seed box. No native geometry replaces a failed factory.
+///
+/// # Errors
+///
+/// `InvalidInput` for a partial layout, a factory count other than one or the component count, a box
+/// dimension other than the layout dimension, a seed outside `domain`, or a region whose domain differs from
+/// its projected domain; and every factory, snapshot, and initialization error.
 pub fn initialize_component_regions_with_factories(
     initial: &DesignBox,
     domain: &DesignBox,
@@ -292,15 +327,18 @@ pub fn initialize_component_regions_with_factories(
     Ok(regions)
 }
 
-/// Greedy component trimming controls. A restricted search can select a smaller retained solution space.
+/// Controls of the greedy component trimming search and of leanness.
+///
+/// A restricted search can select a smaller retained solution space.
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentTrimmingOptions {
-    /// Sample-count ranking matches the source workflow. Measure ranking is an explicit scientific alternative.
+    /// Cut ranking. Default `SampleCounts`, which needs no trial measure.
     pub ranking: ComponentCutRanking,
     /// Anchor search, the batch-table column `trimming_passes`. Default `Reduced`: an anchor group runs only for a viable row that no best pass retained.
     /// `Full` runs one group per initial viable row. It costs more passes and can select other regions, without a certificate of a better one.
     pub passes: TrimmingPasses,
-    /// Exclusion ordering. Both independently examines ascending and descending scores.
+    /// Exclusion ordering. Default `ScoreAscendingThenDescending`, which examines ascending and descending
+    /// scores as two independent orders.
     pub order: TrimmingOrderMode,
     /// Removal order of leanness, independent of `order`. Default `ScoreAscending` (lowest score first).
     ///
@@ -308,28 +346,27 @@ pub struct ComponentTrimmingOptions {
     /// `ScoreDescending` visits the highest score first, and `Random` draws a permutation from the run generator, so
     /// every later draw of the run changes. Sorts are stable. Leanness takes one order, so
     /// `ScoreAscendingThenDescending` is an input error. A `leanness_ordering` callback takes precedence over it.
-    /// DesignOptPy `CommonSsoOptions.leanness_order` has the same values.
     pub leanness_order: TrimmingOrderMode,
-    /// Optional cap on complete order/anchor passes. None runs the configured search. A stopped search reports `search_complete=false`.
+    /// Cap on complete order and anchor passes. Default `None`, which runs the configured search.
+    /// A stopped search reports `search_complete = false`.
     pub maximum_passes: Option<usize>,
-    /// Planar proposal settings used by boxes, hulls, and half-space regions.
+    /// Planar proposal settings used by boxes, hulls, and half-space regions. Default: `PlanarTrimmingOptions::default()`.
     pub planar: PlanarTrimmingOptions,
-    /// Corner proposal settings. All orientations remain the default.
+    /// Corner proposal settings. Default: `CornerTrimmingOptions::default()`, which tests all corners.
     pub corner: CornerTrimmingOptions,
-    /// Explicit geometry enumeration limits. A limit makes search incomplete.
+    /// Geometry enumeration limits. A reached limit makes the search incomplete. Default `GeometryWorkPolicy::default()`.
     pub geometry_work: GeometryWorkPolicy,
     /// Region measure policy. Planar trial measures use a deterministic local Monte Carlo estimate.
     /// `seed` is the seed of component 0: component `i` (zero-based) estimates with `seed + i` (wrapping addition), so
     /// the components draw independent estimates. The product of independent unbiased estimates is unbiased; one
-    /// shared seed would correlate them and bias the product. DesignOptPy `MeasureOptions.seed` follows the same rule.
+    /// shared seed would correlate them and bias the product. Default `MeasureOptions::default()`.
     /// Every other field passes unchanged to the estimate of each component, also `evaluation_batch_size`, which
     /// bounds the rows drawn and classified per batch and changes no estimate. A zero count or batch size is an input
     /// error of the run, before any model call.
     pub measure: MeasureOptions,
-    /// Retain per-selected-cut diagnostics when true.
+    /// Retain one diagnostic record per selected cut. Default `false`.
     pub retain_diagnostics: bool,
-    /// Defer the region updates of exact-mask components in leanness to one combined update. Default `false`,
-    /// the default of DesignOptPy `ComponentSsoOptions.defer_leanness_updates`.
+    /// Defer the region updates of exact-mask components in leanness to one combined update. Default `false`.
     ///
     /// With `false`, leanness applies the update of every accepted exclusion at once: one update per exclusion and
     /// component (per-removal updates). With `true`, a component with exact proposal masks (a planar region, or a
@@ -338,7 +375,7 @@ pub struct ComponentTrimmingOptions {
     /// update is available and that the starting members inside the updated region are exactly the rows that the
     /// masks keep. A failed check repeats the exclusions with per-removal updates (the fallback). Boxes, hulls, and
     /// dynamic regions always use per-removal updates. Retained cut diagnostics (`retain_diagnostics`) need the
-    /// measure after each exclusion, so they keep per-removal updates also with `true`; DesignOptPy defers then too.
+    /// measure after each exclusion, so they keep per-removal updates also with `true`.
     ///
     /// Tradeoff: the combined update replaces one region update per exclusion with one per component, so it saves
     /// most of the leanness time when many rows are not useful. Each per-removal update of an exact-mask component
@@ -356,8 +393,7 @@ pub struct ComponentTrimmingOptions {
 }
 
 impl Default for ComponentTrimmingOptions {
-    /// Use the reduced anchor search (the DesignOptPy default), all keep-plane references, all corner orientations,
-    /// ascending-score leanness, per-removal leanness updates (the DesignOptPy default), and one worker.
+    /// Return the defaults that each field documents.
     fn default() -> Self {
         Self {
             ranking: ComponentCutRanking::SampleCounts,
@@ -376,12 +412,12 @@ impl Default for ComponentTrimmingOptions {
     }
 }
 
-/// Cut ranking policy. Both choices examine the same configured directions and order/anchor passes.
+/// Cut ranking policy. Both choices examine the same configured directions and order and anchor passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ComponentCutRanking {
     /// Prefer global viable retention, global exclusion removal, then component-local counts.
-    /// This matches the source component workflow and avoids trial measure calculations.
+    /// This needs no trial measure calculation.
     SampleCounts,
     /// Prefer global viable retention, then usefulness-weighted measure, then exclusion removal.
     /// This costs more geometry work and can select different cuts.
@@ -447,7 +483,6 @@ pub struct ComponentTrimResult {
     /// selected product that are not acceptable. A row is inside the product when every component region contains its
     /// coordinates. The rows are those of the trimming input in the order the trimmer received them, so a component run
     /// numbers its evaluated, reused, shape, and padding rows together. Its length equals `residual_exclusions`.
-    /// DesignOptPy `ComponentTrimResult.residual_exclusion_indices` has the same meaning.
     pub residual_exclusion_indices: Vec<usize>,
     /// Actual complete order/anchor passes executed.
     pub passes_completed: usize,
@@ -462,10 +497,9 @@ pub struct ComponentTrimResult {
     /// The built-in search gives `Some(true)` only then, and `Some(false)` otherwise: also when the search used exactly
     /// the allowed passes, or stopped only because geometry was unavailable. A whole trimmer gives `None`, because the
     /// run cannot observe its passes. `search_complete = false` alone does not tell a pass-cap stop from unavailable
-    /// geometry, so component SSO reads this field for `SsoOperationSummary::trimming_search_incomplete`.
-    /// DesignOptPy `ComponentTrimResult.stopped_at_pass_cap` has the same meaning.
+    /// geometry, so component SSO reads this field for [`SsoOperationSummary::trimming_search_incomplete`](crate::SsoOperationSummary::trimming_search_incomplete).
     pub stopped_at_pass_cap: Option<bool>,
-    /// Machine-readable search outcome.
+    /// Search outcome. The variants state their meaning.
     pub status: ComponentTrimStatus,
     /// First unavailable geometry status, if any. This is a record: the selected regions stay in use.
     pub geometry_status: Option<GeometryStatus>,
@@ -492,16 +526,22 @@ impl ComponentTrimResult {
     }
 }
 
-/// Trim a region product using full-design labels and component-local geometric proposals.
+/// Trim a region product with full-design labels and component-local cut proposals.
 ///
-/// Samples have one finite full-design row each. All label and score vectors align with those rows.
-/// Jointly acceptable and useful rows supply viable evidence. Rejected rows request exclusions.
-/// For each score order and optional viable anchor, try every component's configured cut directions.
-/// Planar and corner regions rank from their masks. Boxes and hulls use a membership helper. Other regions use a trial.
-/// Default cut ranking uses global viable retention, global exclusion removal, and component-local counts.
-/// Optional measure ranking can choose different cuts and requires a measure calculation per trial.
-/// The search is greedy. It is not a global geometric optimum.
-/// A pass cap returns valid selected geometry with `search_complete=false`; it never claims convergence.
+/// `samples` holds one finite full-design row per sample, and `acceptable`, `useful`, and `scores` align with
+/// those rows. Viable rows supply the evidence to keep, and rejected rows request exclusions. For each score
+/// order and optional viable anchor, the search tries the configured cut directions of every component.
+/// Planar and corner regions rank from their masks, boxes and hulls use a membership helper, and other
+/// regions use a trial. `options.ranking` selects the cut ranking. The search is greedy, not a global
+/// geometric optimum. A pass cap returns valid selected geometry with `search_complete = false`.
+///
+/// # Errors
+///
+/// - `InvalidInput` for a partial layout, regions that do not match the layout, misaligned or nonfinite
+///   evidence, NaN scores, and invalid trim controls.
+/// - `Numerical` when the initial membership is unavailable, and when applied cuts do not remove exactly
+///   the rows of their proposal masks.
+/// - Every provider error of a dynamic region, unchanged.
 #[allow(clippy::too_many_arguments)] // Keep aligned sample labels and the algorithm's region inputs explicit.
 pub fn trim_components(
     regions: &[Region],
@@ -518,9 +558,14 @@ pub fn trim_components(
     )
 }
 
-/// Trim the region product with checked custom exclusion orders, or the configured built-in orders.
-/// The callback receives selected scores and returns complete local permutations. Other trim contracts remain unchanged.
-/// This runs the one search of `trim_components_with_strategies` without custom strategies.
+/// Run [`trim_components`] with checked custom exclusion orders, or the configured built-in orders.
+///
+/// `ordering` receives the scores of the rejected rows and returns complete local permutations (see
+/// [`trimming_order_with`]). `None` uses `options.order`.
+///
+/// # Errors
+///
+/// The errors of [`trim_components`], and the errors of [`trimming_order_with`].
 #[allow(clippy::too_many_arguments)]
 pub fn trim_components_with_ordering(
     regions: &[Region],
@@ -562,27 +607,26 @@ pub fn trim_components_with_ordering(
 ///
 /// The work caps (`maximum_evaluations`, `maximum_batches`, `maximum_refill_batch_size`, `adaptive_batch_size`, `maximum_padding`)
 /// stay in `RegionSamplingOptions`. A custom base sampler is the `base_sampler` argument of
-/// `sample_individual_feasible_with`. A closure carries its own settings, so no separate sampler-options field exists.
+/// [`sample_individual_feasible_with`].
 #[derive(Debug, Clone, Serialize)]
 pub struct IndividualSamplingOptions {
-    /// Propose in each region's outer `bounds` instead of its `sampling_box`. Default false.
+    /// Propose in the outer `bounds` of each region instead of its `sampling_box`. Default `false`.
     /// Fresh padding fillers use the same box. Region membership still decides acceptance, so a larger box
     /// only lowers the acceptance rate; it also serves a region whose sampling box misses part of the region.
     pub sample_design_space: bool,
     /// Additional cap on the membership rows of one component, in the unit of `maximum_evaluations`
-    /// (one membership test of one local row; one fresh padding filler row also counts one). Default None, no cap.
+    /// (one membership test of one local row; one fresh padding filler row also counts one). Default `None`, no cap.
     /// A component that reaches it stops the request with `RegionSamplingTermination::ProposalLimit`.
     /// Zero is an input error.
     pub maximum_evaluations_per_component: Option<usize>,
-    /// Require the layout to cover every design column. Default true.
+    /// Require the layout to cover every design column. Default `true`.
     /// False accepts a layout from `ComponentLayout::new_partial` that leaves columns uncovered;
     /// those columns are NaN in `samples` and `padding_samples`.
     pub require_complete_component_partition: bool,
 }
 
 impl Default for IndividualSamplingOptions {
-    /// Propose in the sampling boxes, set no per-component cap, and require a complete partition:
-    /// the behavior of `sample_individual_feasible`.
+    /// Return the defaults that each field documents: the behavior of [`sample_individual_feasible`].
     fn default() -> Self {
         Self {
             sample_design_space: false,
@@ -593,9 +637,11 @@ impl Default for IndividualSamplingOptions {
 }
 
 impl IndividualSamplingOptions {
-    /// Require a positive per-component cap when one is set.
+    /// Check the options.
     ///
-    /// Output: `Ok`, or `InvalidInput("maximum_evaluations_per_component must be positive")`.
+    /// # Errors
+    ///
+    /// `InvalidInput` when `maximum_evaluations_per_component` is `Some(0)`.
     pub fn validate(&self) -> Result<()> {
         if self.maximum_evaluations_per_component == Some(0) {
             return Err(DesignOptError::InvalidInput(
@@ -606,14 +652,19 @@ impl IndividualSamplingOptions {
     }
 }
 
-/// Independently rejection-sample every component and combine local rows into complete designs.
-/// Rejected local rows supply optional padding. Fresh box rows fill missing padding coordinates.
-/// The proposal cap counts local membership rows and fresh local padding fillers, across all components.
-/// The batch cap counts per component, with default 1000, as in DesignOptPy. A later component does not inherit the batches of an earlier one.
-/// Optional padding uses the largest prefix that fits the remaining proposal cap.
-/// An exhausted sampler reports `BatchLimit` or `ProposalLimit` in `termination`, with the attempted work and no full rows. It never exposes unfilled coordinates.
-/// `optimize_components` then stops with `work-limit` and keeps its last accepted regions.
-/// This is `sample_individual_feasible_with` with `IndividualSamplingOptions::default()` and no base sampler.
+/// Rejection-sample every component independently and combine the local rows into complete designs.
+///
+/// Rejected local rows supply optional padding, and fresh box rows fill missing padding coordinates. The
+/// proposal cap counts local membership rows and fresh local padding fillers, across all components. The batch
+/// cap counts per component: a later component does not inherit the batches of an earlier one. Optional padding
+/// uses the largest prefix that fits the remaining proposal cap. An exhausted sampler reports `BatchLimit` or
+/// `ProposalLimit` in `termination`, with the attempted work and no full rows; it never exposes unfilled
+/// coordinates. [`optimize_components`] then stops with `WorkLimit` and keeps its last accepted regions.
+/// This is [`sample_individual_feasible_with`] with `IndividualSamplingOptions::default()` and no base sampler.
+///
+/// # Errors
+///
+/// The errors of [`sample_individual_feasible_with`].
 pub fn sample_individual_feasible(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -632,34 +683,32 @@ pub fn sample_individual_feasible(
     )
 }
 
-/// Independently rejection-sample every component with the choices of `IndividualSamplingOptions` and an optional
-/// custom base sampler, then combine the local rows into complete designs.
+/// Rejection-sample every component independently with the choices of [`IndividualSamplingOptions`] and an
+/// optional custom base sampler, then combine the local rows into `count` complete designs.
 ///
-/// Inputs: one region per layout component, the layout, the `count` of designs (0 or more), a caller-owned
-/// generator, the shared work caps `options`, the choices `individual`, and `base_sampler`.
-///
-/// Behavior:
-/// - Each component fills `count` local rows by rejection sampling, as `sample_individual_feasible` describes.
+/// - Each component fills `count` local rows by rejection sampling, as [`sample_individual_feasible`] describes.
 ///   Without a base sampler and with `sample_design_space` false, a component draws through `sample_region`,
 ///   which also serves dynamic regions with a direct sampler. Otherwise it runs the same rejection rules
 ///   (batch sizes, the needed prefix, padding, history, and limits) in its proposal box: the region `bounds` with
 ///   `sample_design_space`, else its `sampling_box`. A dynamic region needs the rejection-sampling capability there.
-/// - `base_sampler(box, n, rng)` draws the proposal rows instead of the uniform sampler. Its output must have the
-///   shape `(n, box width)`, finite values, and every row inside the box (faces included); otherwise the call returns
-///   `InvalidInput("sampler must return finite samples with the requested shape")` or
-///   `InvalidInput("sampler samples must lie within the proposal box")`. The sampler decides the proposal
-///   distribution: rejection keeps its distribution restricted to the region, so only a uniform sampler gives uniform
-///   samples. Fresh padding fillers use the same box and the same sampler.
+/// - `base_sampler(box, n, rng)` draws the proposal rows instead of the uniform sampler. The sampler decides the
+///   proposal distribution: rejection keeps its distribution restricted to the region, so only a uniform sampler
+///   gives uniform samples. Fresh padding fillers use the same box and the same sampler.
 /// - `maximum_evaluations_per_component` caps the membership rows of each component in addition to the total cap:
 ///   the local cap of a component is `min(remaining total, per-component cap)`. Its exhaustion is
-///   `ProposalLimit`. The padding prefix also keeps each component's work with fillers within that cap.
-/// - `require_complete_component_partition` true requires a layout whose components cover every column, else
-///   `InvalidInput("components must form a complete zero-based partition")`. False accepts a layout from
-///   `ComponentLayout::new_partial`; the uncovered columns of `samples` and `padding_samples` are NaN.
-///   No other component function accepts such a layout.
+///   `ProposalLimit`. The padding prefix also keeps the filler work of each component within that cap.
+/// - With `require_complete_component_partition` false, the uncovered columns of a partial layout are NaN in
+///   `samples` and `padding_samples`.
 ///
-/// Output: the `RegionSamplingResult` of `sample_individual_feasible`, with the work of every component.
-/// Errors: invalid options or layout, a base sampler error or invalid output, and region errors.
+/// The output holds the work of every component.
+///
+/// # Errors
+///
+/// - `InvalidInput` for invalid options, regions that do not match the layout, and a partial layout with
+///   `require_complete_component_partition` true.
+/// - `InvalidInput` for base sampler output with another shape, nonfinite values, or a row outside the
+///   proposal box (faces belong to the box).
+/// - Every base sampler error and region error.
 pub fn sample_individual_feasible_with(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -843,14 +892,12 @@ pub fn sample_individual_feasible_with(
 
 /// Rejection-sample one component region in a chosen proposal box, optionally through a custom base sampler.
 ///
-/// Inputs: the region, its proposal box (its `bounds` or its `sampling_box`), the `count` of rows, the generator,
-/// the work caps `options` (with the local proposal cap of this component), and an optional base sampler.
-/// Behavior: the rules of `designopt_regions::sample_rejection`. Each batch holds `min(count, maximum_refill_batch_size, remaining
+/// `proposal` is the `bounds` or the `sampling_box` of the region, and `options` holds the local proposal cap of
+/// this component. The rules are those of `designopt_regions::sample_rejection`. Each batch holds `min(count, maximum_refill_batch_size, remaining
 /// proposals)` rows, or the `need_sized_batch` rows with `adaptive_batch_size` after an accepted row. Rows after the
 /// last needed accepted row are unused; rejected rows before it become padding up to `maximum_padding`.
-/// Output: `count` accepted rows on success. At `maximum_batches` or the proposal cap, the result holds no rows, the
-/// limit in `termination`, and the attempted work, as `sample_individual_feasible` reports a limit.
-/// Errors: a dynamic region without the rejection-sampling capability (unavailable geometry), a zero batch size,
+/// At `maximum_batches` or the proposal cap, the result holds no rows, the limit in `termination`, and the
+/// attempted work. Errors: a dynamic region without the rejection-sampling capability (unavailable geometry), a zero batch size,
 /// base sampler errors and invalid output, and membership errors.
 fn sample_component_rejection(
     region: &Region,
@@ -955,10 +1002,9 @@ fn sample_component_rejection(
 
 /// Draw `count` proposal rows in `proposal` with the base sampler, or uniformly without one.
 ///
-/// Inputs: the proposal box, the row count, the generator, and an optional base sampler. Output: a
-/// `(count, box width)` matrix. The uniform draw is `designopt_core::sample_box` and needs no check.
-/// Errors: a base sampler error; `InvalidInput("sampler must return finite samples with the requested shape")`;
-/// `InvalidInput("sampler samples must lie within the proposal box")` (the faces belong to the box).
+/// The output is a `(count, box width)` matrix. The uniform draw is `designopt_core::sample_box` and needs no check.
+/// Errors: a base sampler error, and `InvalidInput` for sampler output with another shape, nonfinite values, or a
+/// row outside the box (the faces belong to the box).
 fn draw_proposals(
     proposal: &DesignBox,
     count: usize,
@@ -989,17 +1035,21 @@ fn draw_proposals(
 /// Choices of the joint product sampler that are not shared work caps.
 ///
 /// The work caps stay in `RegionSamplingOptions`. A custom base sampler is the `base_sampler` argument of
-/// `sample_all_feasible_with`.
+/// [`sample_all_feasible_with`].
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct JointSamplingOptions {
-    /// Propose in each region's outer `bounds` instead of its `sampling_box`. Default false.
+    /// Propose in the outer `bounds` of each region instead of its `sampling_box`. Default `false`.
     /// Membership still decides acceptance; the larger box lowers the acceptance rate.
     pub sample_design_space: bool,
 }
 
 /// Rejection-sample complete designs that lie inside every component region, with the default choices.
 ///
-/// This is `sample_all_feasible_with` with `JointSamplingOptions::default()` and no base sampler.
+/// This is [`sample_all_feasible_with`] with `JointSamplingOptions::default()` and no base sampler.
+///
+/// # Errors
+///
+/// The errors of [`sample_all_feasible_with`].
 pub fn sample_all_feasible(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -1020,40 +1070,37 @@ pub fn sample_all_feasible(
 
 /// Rejection-sample complete designs that lie inside every component region (the joint product sampler).
 ///
-/// Inputs: one region per layout component, a layout from `ComponentLayout::new`, the `count` of designs (0 or more),
-/// a caller-owned generator, the work caps `options`, the choices `joint`, and an optional `base_sampler`.
+/// This is rejection sampling. With independent uniform proposals, the accepted designs are independent and
+/// uniform in the product of the component regions within the proposal box. The acceptance rate is the
+/// product of the component acceptance rates, so this sampler needs more proposals than
+/// [`sample_individual_feasible`], which fills each component separately. Its designs are joint draws, so it
+/// serves as an independent validation sampler of the product. "Feasible" means inside every component region:
+/// no requirement is evaluated, so the sampler says nothing about good or valid designs.
 ///
-/// Behavior: the proposal box places each component's `sampling_box` (its `bounds` with `sample_design_space`)
-/// at its layout columns. Each batch draws complete designs in this box, tests every component region on its
-/// columns, and accepts a design only when every region accepts it. A batch holds
-/// `min(missing, maximum_refill_batch_size, remaining proposals / k)` designs, with `k` the component count; `maximum_refill_batch_size` is the
-/// refill cap (default: no cap). With `adaptive_batch_size`, a batch after an accepted design holds
-/// `need_sized_batch(missing, proposed, accepted, min(count, maximum_refill_batch_size))` designs, then the proposal cap applies.
-/// The kept rows end at the last needed accepted design; rejected designs before it become padding, in stream order,
-/// up to `maximum_padding`. A `base_sampler` draws the batches instead of the uniform sampler; its output must have
-/// the shape `(n, layout.dimension())`, finite values, and every row inside the proposal box (else `InvalidInput`).
+/// The proposal box places the `sampling_box` of each component (its `bounds` with `sample_design_space`) at
+/// its layout columns. Each batch draws complete designs in this box and accepts a design only when every
+/// region accepts it. A batch holds `min(missing, maximum_refill_batch_size, remaining proposals / k)` designs,
+/// with `k` the component count. With `adaptive_batch_size`, a batch after an accepted design holds
+/// `need_sized_batch(missing, proposed, accepted, min(count, maximum_refill_batch_size))` designs, then the
+/// proposal cap applies. The kept rows end at the last needed accepted design; rejected designs before it become
+/// padding, in stream order, up to `maximum_padding`. A `base_sampler` draws the batches instead of the uniform
+/// sampler.
 ///
-/// Theory: this is rejection sampling. With independent uniform proposals, the accepted designs are independent and
-/// uniform in the Cartesian product of the component regions within the proposal box. The acceptance rate is the
-/// product of the component acceptance rates, so this sampler needs more proposals than `sample_individual_feasible`,
-/// which fills each component separately. Its designs are joint draws, so it serves as an independent validation
-/// sampler of the product. "Feasible" means inside every component region: no requirement is evaluated, so the
-/// sampler says nothing about good or valid designs.
-///
-/// Work: each proposed design costs `k` membership tests, so `attempted_count = k * proposed designs`, and each draw is
-/// one batch. `direction_draws` is 0. With `retain_history`, one `RegionSamplingRecord` follows each batch.
-///
-/// Limits: at `maximum_batches`, or when the proposal cap admits no further design, the result holds the limit in
+/// Each proposed design costs `k` membership tests, so `attempted_count = k * proposed designs`, and each draw
+/// is one batch. `direction_draws` is 0. With `retain_history`, one `RegionSamplingRecord` follows each batch.
+/// At `maximum_batches`, or when the proposal cap admits no further design, the result holds the limit in
 /// `termination` (`BatchLimit` or `ProposalLimit`), the attempted work and batches, and no sample or padding row.
-/// A partial sample is never `Complete`. A request with `count * k > maximum_evaluations` can never fill, so it returns
-/// `ProposalLimit` at once with zero work, as `sample_individual_feasible` does. DesignOptPy `sample_all_feasible`
-/// has no such precheck: it spends the allowance and raises a sampling-limit error; only its component SSO checks first.
+/// A partial sample is never `Complete`. A request with `count * k > maximum_evaluations` can never fill, so it
+/// returns `ProposalLimit` at once with zero work.
 ///
-/// Errors: a region count or width that differs from the layout, a layout from `ComponentLayout::new_partial`
-/// (`InvalidInput("all-feasible sampling requires a complete component partition")`), a dynamic region without
-/// the `rejection_sampling` capability (a `Numerical` error that holds the unavailable-geometry status
-/// `CapabilityUnavailable`, before any proposal), `maximum_refill_batch_size == Some(0)`, base sampler errors and invalid output,
-/// and region membership errors.
+/// # Errors
+///
+/// - `InvalidInput` for a region count or width that differs from the layout, a partial layout,
+///   `maximum_refill_batch_size == Some(0)`, and base sampler output with another shape than
+///   `(n, layout.dimension())`, nonfinite values, or a row outside the proposal box.
+/// - `Numerical` with the status `CapabilityUnavailable`, before any proposal, for a dynamic region without
+///   the `rejection_sampling` capability.
+/// - Every base sampler error and region membership error.
 ///
 /// Component SSO can use this sampler through `ComponentSsoCallbacks::sampler` with a closure. Component SSO checks
 /// that the padding lies inside the combined sampling boxes, so keep `sample_design_space` false there when the run
@@ -1231,7 +1278,9 @@ pub fn sample_all_feasible_with(
     Ok(result)
 }
 
-/// Full-design completion policy for unevaluated component shape evidence.
+/// How shape rows complete the coordinates of the other components.
+///
+/// A shape row is an unevaluated full design built from the retained boundary evidence of one component.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ComponentShapeType {
@@ -1243,11 +1292,17 @@ pub enum ComponentShapeType {
 
 /// Assemble finite full-design shape rows from retained component boundary evidence.
 ///
-/// Shape rows receive no model evaluations. Simple groups inside and outside shape evidence separately.
-/// It uses the largest local row count per group and fills absent coordinates from proposal boxes.
-/// Advanced draws feasible full designs, then inserts one component's boundary coordinates per block.
+/// Shape rows receive no model evaluations. `Simple` groups inside and outside shape evidence separately;
+/// it uses the largest local row count per group and fills absent coordinates from proposal boxes.
+/// `Advanced` draws feasible full designs, then inserts the boundary coordinates of one component per block.
 /// Its complements remain region-feasible; inserted outside evidence can make the full row outside.
-/// Counts include uniform local fillers and feasible-complement proposals. Limits return incomplete output.
+/// Counts include uniform local fillers and feasible-complement proposals. A reached limit returns incomplete
+/// output, not an error.
+///
+/// # Errors
+///
+/// `InvalidInput` for a partial layout or regions that do not match the layout, and the sampling and region
+/// errors of the complements.
 pub fn sample_component_shapes(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -1258,8 +1313,15 @@ pub fn sample_component_shapes(
     sample_component_shapes_with_sampler(regions, layout, shape_type, rng, options, &mut None)
 }
 
-/// Assemble shape rows with checked custom feasible complements. All counts include complement sampling.
-/// The proposal cap applies across every component block. The batch cap applies per component in each block.
+/// Run [`sample_component_shapes`] with checked custom feasible complements.
+///
+/// All counts include complement sampling. The proposal cap applies across every component block. The batch
+/// cap applies per component in each block.
+///
+/// # Errors
+///
+/// The errors of [`sample_component_shapes`], every error of the custom sampler, and the input errors of the
+/// checks of its returned rows and work counts.
 pub fn sample_component_shapes_with_sampler(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -1443,7 +1505,7 @@ pub fn sample_component_shapes_with_sampler(
     Ok(result)
 }
 
-/// Aligned trimming evidence. Synthetic shape/padding rows remain separate from evaluated model evidence.
+/// Aligned trimming evidence. Synthetic shape and padding rows stay marked apart from evaluated model evidence.
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentTrimData {
     /// Finite full-design rows, including any reused or synthetic rows.
@@ -1458,7 +1520,7 @@ pub struct ComponentTrimData {
     pub is_auxiliary: Array1<bool>,
 }
 
-/// Result of removing unsupported geometry while protecting every initially retained evaluated viable row.
+/// Result of [`make_components_lean`].
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentLeannessResult {
     /// Valid selected native regions, each obtained from actual checked geometric cuts or refits.
@@ -1520,36 +1582,38 @@ pub struct ComponentLeannessResult {
 
 /// Remove non-useful evaluated rows while every protected row stays inside every component.
 ///
-/// Protect every evaluated acceptable/useful row that initially belongs to every component.
-/// Auxiliary shape/padding rows are neither protected nor requested for removal.
-/// Offer non-useful targets in stable ascending score order to every component.
-/// Refresh each region with the rows first, so that the trials and the output start from the same regions.
-/// A proposal is safe by its final-update membership: a mask, a box or hull helper, or a `trial=false` update gives it.
-/// Combine all proposals that remove an unprotected row and no protected row in one update.
-/// If the combination loses a protected row, retains the target, or is unavailable, use the first safe proposal.
-/// A proposal that a `trial=false` update measured keeps that update. A mask or a helper membership must match its update, otherwise this returns a numerical error.
+/// Leanness shrinks the regions where no evaluated row supports them. It protects every evaluated viable row
+/// that is initially inside the product. Auxiliary shape and padding rows are neither protected nor requested
+/// for removal. The guarantee covers the supplied protected rows; it does not certify unsampled performance.
 ///
-/// Combined update (only with `options.defer_leanness_updates`; the default applies one update per exclusion):
-/// a planar region and a corner region with zero detach tolerance give each proposal's
-/// membership exactly by its mask. During the exclusions, such a component takes its membership from the
-/// masks and stores the accepted cuts. After the last exclusion, one update applies all of its cuts to the
-/// starting region. A check then requires that the update is available and that the starting members
-/// inside the updated region are exactly the rows that the masks keep, so every kept row stays inside.
-/// If a check fails, leanness repeats the exclusions with one update per exclusion and returns that
-/// result (`combined_update_fallbacks = 1`). Boxes and hulls always use one update per exclusion. Retained
-/// cut diagnostics need the measure after each exclusion, so they also select one update per exclusion.
-/// Theory: the region of a set of cuts is the envelope intersected with the side that each cut keeps, so
-/// one update with every cut gives the same region as the last of the per-exclusion updates, which also
-/// applies every accepted cut to the starting region. The proposals of these classes depend only on the
-/// rows, the target, the keep labels, and the options, so deferring the update does not change them.
-/// The results are those of the per-exclusion updates whenever each per-exclusion update is available.
-/// A proposal whose hull update is rank-deficient (its inside rows cannot span a full-dimensional hull) is rejected
-/// and counted in `rank_deficient_trials`. It has zero measure, so it is not unavailable, and the search stays complete.
-/// Other unavailable proposal updates are dropped, counted in `unavailable_trials`, and make the search incomplete.
-/// Repeated masks: a box or hull trial depends only on the retained labels, and equal removal masks retain equal labels.
-/// A proposal that repeats an earlier mask of the same target and component would repeat that trial and its safety
-/// decision. Its cut would add nothing to the combined refit, which uses only the retained labels, so leanness skips it.
-/// The guarantee concerns supplied protected rows. It does not certify unsampled performance.
+/// The steps are:
+///
+/// 1. Refresh each region with the rows, so that the trials and the output start from the same regions.
+/// 2. Offer the non-useful targets, in the order of `options.leanness_order`, to every component.
+/// 3. Judge a proposal safe by its final-update membership: a mask, a box or hull helper, or a `trial=false`
+///    update gives it. Combine all safe proposals that remove an unprotected row in one update. If the
+///    combination loses a protected row, keeps the target, or is unavailable, use the first safe proposal.
+/// 4. Keep the update that measured a proposal. A mask or a helper membership must match its update.
+///
+/// A rank-deficient hull update is rejected, counted in `rank_deficient_trials`, and keeps the search complete
+/// (see [`crate::component_strategies`]). Other unavailable proposal updates are dropped, counted in
+/// `unavailable_trials`, and make the search incomplete. A box or hull trial depends only on the retained
+/// labels, so a proposal that repeats an earlier removal mask of the same target and component is skipped.
+///
+/// With `options.defer_leanness_updates`, a planar region and a corner region with zero detach tolerance take
+/// their memberships from the exact proposal masks and apply all accepted cuts in one combined update after the
+/// last exclusion. The region of a set of cuts is the envelope intersected with the side that each cut keeps,
+/// so this update gives the region of the last per-exclusion update whenever each per-exclusion update is
+/// available. A check requires that the combined update is available and keeps exactly the rows that the masks
+/// keep. A failed check repeats the exclusions with one update per exclusion (`combined_update_fallbacks = 1`).
+///
+/// # Errors
+///
+/// - `InvalidInput` for a partial layout, regions that do not match the layout, invalid or misaligned trimming
+///   data, invalid planar or corner options, and `leanness_order` `ScoreAscendingThenDescending`.
+/// - `Numerical` when the evidence refresh is unavailable, and when a mask or helper membership does not match
+///   its update.
+/// - Every provider error of a dynamic region, unchanged.
 pub fn make_components_lean(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -1575,11 +1639,16 @@ struct LeannessTrial {
     applied: Option<Region>,
 }
 
-/// Remove unsupported evaluated evidence with a checked custom exclusion order, or with `options.leanness_order`.
-/// The callback takes precedence and must return one complete local permutation, because leanness takes one order.
-/// Empty selections request no removals. The `random` leanness order draws from the supplied generator;
-/// `make_components_lean` then draws from its fixed seed-0 generator. The score orders draw nothing.
-/// `ScoreAscendingThenDescending` is an input error. All containment and protected-row contracts remain unchanged.
+/// Run [`make_components_lean`] with a checked custom exclusion order, or with `options.leanness_order`.
+///
+/// `ordering` takes precedence and must return one complete local permutation, because leanness takes one
+/// order. An empty selection requests no removal. The `Random` leanness order draws from `rng`;
+/// [`make_components_lean`] passes a fixed seed-0 generator. The score orders draw nothing.
+///
+/// # Errors
+///
+/// The errors of [`make_components_lean`], and `InvalidInput` when `ordering` returns other than one complete
+/// permutation.
 pub fn make_components_lean_with_ordering(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -2117,17 +2186,15 @@ type ComputedLeannessUpdate = RegionResult<(Array1<bool>, ConvexHullRegion)>;
 
 /// Run the hull updates of one leanness target on scoped threads, before the serial proposal loop takes them.
 ///
-/// Inputs: the trimming options, the prepared trials of the step, the proposals, the local target position, the
-/// member labels of all rows, and the member row indices.
-/// Output: `None` when the serial loop runs the updates itself, else one entry per proposal. An entry holds the
+/// The output is `None` when the serial loop runs the updates itself, else one entry per proposal. An entry holds the
 /// update of each proposal that the loop tries: it removes the target, and its mask occurs for the first time.
 ///
-/// Behavior: the updates run only for a hull without `fast_trial_membership`, with more than one worker
+/// The updates run only for a hull without `fast_trial_membership`, with more than one worker
 /// (`ComponentTrimmingOptions::workers`), and with at least two updates. Step 1 (serial) selects the proposals
 /// that the loop tries, with their retained labels and planar cuts. Step 2 (parallel) applies each cut with
 /// `trial=false` and classifies every row. The loop then counts and decides in proposal order, so every count,
 /// status, and region is the same as without threads.
-/// Theory: the updates of one target change the same prepared hull with the same rows, and only the retained
+/// The updates of one target change the same prepared hull with the same rows, and only the retained
 /// labels differ, so they are independent. A dropped update adds no count, because the loop counts at use.
 fn parallel_leanness_trials(
     options: &ComponentTrimmingOptions,
@@ -2194,7 +2261,11 @@ pub enum ComponentCountSchedule {
 }
 
 impl ComponentCountSchedule {
-    /// Return the count for a zero-based iteration. Empty sequences return an input error.
+    /// Return the count of a zero-based phase iteration. An iteration past the end reads the last entry.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an empty `Values` sequence.
     pub fn value(&self, iteration: usize) -> Result<usize> {
         match self {
             Self::Fixed(value) => Ok(*value),
@@ -2236,7 +2307,7 @@ pub enum ComponentGeometryChangeStatus {
     MembershipTolerance,
 }
 
-/// Compact comparison evidence. Actual work remains available without dense solver histories.
+/// Result of one geometry comparison, with its actual work and without dense solver histories.
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentGeometryEvidence {
     /// Finite nonnegative normalized change, or None when unavailable.
@@ -2265,9 +2336,14 @@ pub struct ComponentGeometryEvidence {
     pub provider_work: Option<DynamicWorkEvidence>,
 }
 
-/// Compare matching-domain native regions under the default explicit geometry work policy.
-/// Boxes use qualified normalized endpoints. Convex sets use real nearest-set linear programs.
-/// Corners use canonical exposed faces. Numerical or work failures remain unavailable evidence, never false zero change.
+/// Compare two regions of one domain under `GeometryWorkPolicy::default()`.
+///
+/// Boxes compare normalized endpoints. Convex sets solve nearest-set linear programs. Corner regions compare
+/// canonical exposed faces. A numerical or work failure gives unavailable evidence, never a false zero change.
+///
+/// # Errors
+///
+/// The errors of [`component_geometry_change_with_policy`].
 pub fn component_geometry_change(
     prior: &Region,
     current: &Region,
@@ -2275,8 +2351,13 @@ pub fn component_geometry_change(
     component_geometry_change_with_policy(prior, current, &GeometryWorkPolicy::default())
 }
 
-/// Compare matching-domain native sets under the supplied reconstruction, solve-count, and pivot limits.
-/// Return compact complete/unavailable evidence with actual work. Invalid domains or mixed corner/convex input return errors.
+/// Compare two regions of one domain under the supplied reconstruction, solve-count, and pivot limits.
+///
+/// The result holds the change or its unavailable status, with the actual work.
+///
+/// # Errors
+///
+/// `InvalidInput` for regions with different domains and for a corner region compared with a convex region.
 pub fn component_geometry_change_with_policy(
     prior: &Region,
     current: &Region,
@@ -2315,69 +2396,73 @@ pub fn component_geometry_change_with_policy(
     })
 }
 
-/// Native component solution-space optimization controls.
-/// Fixed phase counts remain explicit. No continuous-feasibility certificate is inferred from sampled purity.
+/// Options of [`optimize_components`].
+///
+/// Fixed phase counts remain explicit. Sampled purity never certifies continuous feasibility.
+/// [`ComponentSsoOptions::effective_options`] states the options that a run executes.
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentSsoOptions {
-    /// Optional repeat-last schedule overriding number_samples for both phases.
+    /// Repeat-last sample schedule of both phases. It overrides `number_samples`. Default `None`.
     pub sample_schedule: Option<ComponentCountSchedule>,
-    /// Optional exploration schedule overriding the common sample schedule.
+    /// Exploration sample schedule. It overrides `sample_schedule`. Default `None`.
     pub exploration_samples: Option<ComponentCountSchedule>,
-    /// Optional consolidation schedule overriding the common sample schedule.
+    /// Consolidation sample schedule. It overrides `sample_schedule`. Default `None`.
     pub consolidation_samples: Option<ComponentCountSchedule>,
-    /// Optional repeat-last minimum padding schedule, indexed separately within each phase.
+    /// Repeat-last minimum padding schedule, indexed separately within each phase. Default `None`, which uses
+    /// `minimum_padding`.
     pub minimum_padding_schedule: Option<ComponentCountSchedule>,
-    /// Optional repeat-last maximum padding schedule. None uses maximum_padding.
+    /// Repeat-last maximum padding schedule. Default `None`, which uses `maximum_padding`.
     pub maximum_padding_schedule: Option<ComponentCountSchedule>,
-    /// Additional hard row cap for exploration. None disables it.
+    /// Additional row cap of exploration. Default `None`, no cap.
     pub maximum_exploration_evaluations: Option<usize>,
-    /// Additional hard row cap for consolidation. None disables it.
+    /// Additional row cap of consolidation. Default `None`, no cap.
     pub maximum_consolidation_evaluations: Option<usize>,
-    /// Disable sampled exploration convergence when true. Source default true.
+    /// Run every exploration iteration without the sampled convergence test. Default `true`.
     pub fixed_exploration_iterations: bool,
-    /// Disable sampled consolidation early stopping when true. Source default true.
+    /// Run every consolidation iteration without the sampled early stop. Default `true`.
     pub fixed_consolidation_iterations: bool,
-    /// Retain exploration geometry comparisons under fixed iteration counts.
+    /// Retain exploration geometry comparisons also under fixed iteration counts. Default `false`.
     pub save_geometry_change: bool,
-    /// Accept suitable consolidation samples before trimming at this purity in `[0,1]`. Default 1.
+    /// Purity in `[0, 1]` at which a consolidation batch is accepted before trimming. Default `1.0`.
     pub consolidation_purity: f64,
-    /// Required sampled acceptability for exploration convergence. Default 0.95.
+    /// Sampled purity in `[0, 1]` that exploration convergence requires. Default `0.95`.
     pub exploration_purity: f64,
-    /// Largest complete normalized geometry change for exploration convergence. Default 0.01.
+    /// Largest complete normalized geometry change of exploration convergence. Default `0.01`.
     pub exploration_geometry_tolerance: f64,
-    /// Keep the current rate at full purity before clipping. Source default true.
+    /// Keep the current growth rate at full purity, before clipping. Default `true`.
     pub do_not_adapt_on_full_purity: bool,
-    /// Lower clipped purity for source adaptation. Default 0.001.
+    /// Lower clip of the purity that growth adaptation reads. Default `0.001`.
     pub minimum_purity_for_adaptation: f64,
-    /// Upper clipped purity for source adaptation; must be below one. Default 0.999.
+    /// Upper clip of the purity that growth adaptation reads, below one. Default `0.999`.
     pub maximum_purity_for_adaptation: f64,
-    /// Lower multiplicative source growth factor. Default 0.2.
+    /// Smallest multiplicative growth factor of one adaptation. Default `0.2`.
     pub minimum_growth_factor: f64,
-    /// Upper multiplicative source growth factor. Default 1.5.
+    /// Largest multiplicative growth factor of one adaptation. Default `1.5`.
     pub maximum_growth_factor: f64,
-    /// Source built-in volume, conservative volume, or linear multiplier. Default Volume.
+    /// Growth adaptation policy. Default `Volume`.
     pub growth_adaptation: GrowthAdaptation,
     /// Lower endpoint `m` of the effective exponent `n - (n - m) * f` of the two volume policies. Default `1.0`.
     /// Finite and positive, normally at most the full design dimension `n`. `f` is the acceptable fraction of the
-    /// added product measure. `Linear` and a custom growth callback ignore it. See `BoxSsoOptions::minimum_growth_exponent`.
+    /// added product measure. `Linear` and a custom growth callback ignore it. See [`BoxSsoOptions::minimum_growth_exponent`](crate::BoxSsoOptions::minimum_growth_exponent).
     pub minimum_growth_exponent: f64,
-    /// Remove unsupported non-useful evaluated rows after each complete trim and/or at the end. Default Always.
+    /// When leanness removes unsupported non-useful evaluated rows. Default `Always`.
     pub apply_leanness: LeannessPolicy,
-    /// Include generated padding as acceptable, non-useful auxiliary rows. Default true.
+    /// Include generated padding as acceptable, non-useful auxiliary rows. Default `true`.
     pub use_padding: bool,
     /// Minimum full-design padding rows per iteration, supplemented uniformly from the combined proposal box.
+    /// Default `0`.
     pub minimum_padding: usize,
-    /// Maximum retained full-design padding rows. None keeps every available rejection row.
+    /// Maximum retained full-design padding rows. Default `None`, which keeps every available rejected row.
     pub maximum_padding: Option<usize>,
-    /// Shape policy during exploration. None disables shape augmentation. Default Advanced.
+    /// Shape type of exploration. `None` disables shape rows. Default `Advanced`.
     pub shape_exploration: Option<ComponentShapeType>,
-    /// Shape policy during consolidation. None disables shape augmentation. Default Simple.
+    /// Shape type of consolidation. `None` disables shape rows. Default `Simple`.
     pub shape_consolidation: Option<ComponentShapeType>,
-    /// Permit exploration shape rows as intermediate viable anchors. They never protect leanness. Default false.
+    /// Let exploration shape rows serve as viable anchors of trimming. They never protect leanness. Default `false`.
     pub shape_samples_useful_exploration: bool,
-    /// Permit consolidation shape rows as intermediate viable anchors. They never protect leanness. Default false.
+    /// Let consolidation shape rows serve as viable anchors of trimming. They never protect leanness. Default `false`.
     pub shape_samples_useful_consolidation: bool,
-    /// Use earlier evaluated rows in consolidation trimming without reevaluation. Default false.
+    /// Use earlier evaluated rows in consolidation trimming without reevaluation. Default `false`.
     /// The first consolidation batch receives the last accepted exploration rows.
     /// The reused rows accumulate: each consolidation iteration appends its batch to them.
     pub reuse_previous_samples: bool,
@@ -2391,66 +2476,68 @@ pub struct ComponentSsoOptions {
     /// has less support. The regions, the record counts, and the final status can then differ from the
     /// uncapped run. The random stream does not change.
     pub maximum_reused_samples: Option<usize>,
-    /// Retain generated padding arrays in iteration records. Default false.
+    /// Retain generated padding arrays in iteration records. Default `false`.
     pub retain_padding_samples: bool,
-    /// Retain generated shape arrays in iteration records. Default false.
+    /// Retain generated shape arrays in iteration records. Default `false`.
     pub retain_shape_samples: bool,
-    /// Retain aligned current/reused/shape/padding trimming input arrays. Default false.
+    /// Retain the aligned current, reused, shape, and padding trimming input arrays. Default `false`.
     pub retain_trimming_samples: bool,
-    /// Performance/physical-feasibility label combination. Default Omega2.
+    /// Combination of performance and physical feasibility labels. Default `Omega2`.
     pub requirement_space: RequirementSpace,
-    /// Built-in ranking policy for performance deficits. Labels still use the original deficit signs.
-    /// A physical row gets only its physical-feasibility label from its deficit signs and no score,
-    /// so the options hold no physical policy and no physical weights.
+    /// Built-in ranking policy of performance deficits. Labels still use the original deficit signs.
+    /// A physical row gets only its physical feasibility label from its deficit signs and no score,
+    /// so the options hold no physical policy and no physical weights. Default `DeficitScoringPolicy::default()`.
     pub performance_scoring: DeficitScoringPolicy,
-    /// Optional finite positive performance weights, expanded against the evaluator requirement columns.
+    /// Finite positive performance weights, expanded against the evaluator requirement columns.
+    /// Default `None`, which weighs every requirement equally.
     pub performance_weights: Option<Array1<f64>>,
-    /// Positive full-design samples per iteration. Default 100.
+    /// Full-design samples per iteration, at least 1. Default `100`.
     pub number_samples: usize,
-    /// Optional total iteration allowance. None resolves to 40 when a phase limit is missing.
+    /// Total iteration allowance. Default `None`, which resolves to 40 when a phase limit is missing.
     pub maximum_iterations: Option<usize>,
-    /// Explicit exploration iterations, each with growth. None allocates the missing count automatically.
+    /// Exploration iterations, each with growth. Default `None`, which allocates the count from the total.
     pub maximum_exploration_iterations: Option<usize>,
-    /// Explicit consolidation iterations without growth. None allocates the missing count automatically.
+    /// Consolidation iterations without growth. Default `None`, which allocates the count from the total.
     pub maximum_consolidation_iterations: Option<usize>,
-    /// Whole-model-batch row cap. None disables it.
+    /// Row cap of all model batches together. Default `None`, no cap.
     pub maximum_function_evaluations: Option<usize>,
-    /// Initial domain-scaled region growth fraction. Default 0.1.
+    /// Initial region growth fraction, scaled by the domain. Default `0.1`.
     pub growth_rate: f64,
-    /// Adapt the next exploration rate after each outcome using the selected growth policy.
+    /// Adapt the next exploration rate after each outcome with `growth_adaptation`. Default `true`.
     pub adaptive_growth: bool,
-    /// Smallest source adapted rate. Default zero.
+    /// Smallest adapted growth rate. Default `0.0`.
     pub minimum_growth_rate: f64,
-    /// Largest source adapted rate. Default 0.2.
+    /// Largest adapted growth rate. Default `0.2`.
     pub maximum_growth_rate: f64,
-    /// Purity target in the closed interval from 0 to 1. Adaptive growth needs a positive value. Default 0.7.
+    /// Purity target in `[0, 1]`. Adaptive growth needs a positive value. Default `0.7`.
     pub target_accepted_fraction: f64,
-    /// Adaptive exploration samples below this acceptable fraction roll back. Default 0.15.
+    /// Acceptable fraction below which an adaptive exploration batch rolls back. Default `0.15`.
     pub minimum_purity_reset: f64,
-    /// Component sampler controls. The default holds 1000 batches per component and no proposal cap, as in DesignOptPy.
-    /// An exhausted sampler stops the run with `work-limit`, charges the attempted work, and keeps the last accepted regions.
+    /// Component sampler controls. Default `RegionSamplingOptions::default()`: 1000 batches per component and
+    /// no proposal cap. An exhausted sampler stops the run with `WorkLimit`, charges the attempted work, and
+    /// keeps the last accepted regions.
     pub sampling: RegionSamplingOptions,
-    /// Complete greedy trimming search and geometry/measure work controls.
+    /// Trimming search, leanness, and geometry and measure work controls. Default `ComponentTrimmingOptions::default()`.
     pub trimming: ComponentTrimmingOptions,
-    /// Retain iteration metrics. Default true.
+    /// Retain iteration records. Default `true`.
     pub retain_iterations: bool,
-    /// Retain sampled arrays in iteration records. Default false.
+    /// Retain sampled arrays in iteration records. Default `false`.
     pub retain_samples: bool,
-    /// Retain model deficits and labels in iteration records. Default false. The retained evaluation carries
+    /// Retain model deficits and labels in iteration records. Default `false`. The retained evaluation carries
     /// the evaluator metadata, and the record also keeps it in `evaluation_metadata`.
     pub retain_evaluations: bool,
-    /// Retain the evaluator metadata of each batch in `ComponentIterationRecord::evaluation_metadata`. Default false.
-    /// The value is shared with the evaluation, not copied, and not serialized. The name is the option name of
-    /// DesignOptPy, which both languages share, not the `retain_*` form of the neighboring fields.
+    /// Retain the evaluator metadata of each batch in [`ComponentIterationRecord::evaluation_metadata`]. Default
+    /// `false`. The value is shared with the evaluation, not copied, and not serialized. The name is the batch-table
+    /// column name.
     pub save_evaluation_metadata: bool,
-    /// Retain independent before/after region copies in iteration records. Default false.
+    /// Retain independent before and after region copies in iteration records. Default `false`.
     pub retain_regions: bool,
-    /// Retain complete trimming results in iteration records. Default false; summary signals remain available.
+    /// Retain complete trimming results in iteration records. Default `false`; summary signals remain available.
     pub retain_trimming: bool,
 }
 
 impl Default for ComponentSsoOptions {
-    /// Return the component defaults, the same as in DesignOptPy.
+    /// Return the defaults that each field documents.
     fn default() -> Self {
         Self {
             sample_schedule: None,
@@ -2513,7 +2600,14 @@ impl Default for ComponentSsoOptions {
 }
 
 impl ComponentSsoOptions {
-    /// Resolve a positive sample count for one zero-based phase iteration. Repeat the last schedule entry.
+    /// Return the sample count of one zero-based phase iteration.
+    ///
+    /// The count comes from the phase schedule, else `sample_schedule`, else `number_samples`. A schedule repeats
+    /// its last entry.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an empty schedule and for a zero count.
     pub fn sample_count(&self, phase: OptimizationPhase, iteration: usize) -> Result<usize> {
         let value = match self.phase_schedule(phase) {
             Some(schedule) => schedule.value(iteration)?,
@@ -2527,10 +2621,15 @@ impl ComponentSsoOptions {
         Ok(value)
     }
 
-    /// Allocate nonnegative phase counts from explicit limits and the total iteration allowance.
-    /// Two explicit limits take precedence. Otherwise use maximum_iterations or the default total of 40.
-    /// Subtract one explicit phase with saturation, or split the total evenly when neither phase is explicit.
-    /// Evaluation caps admit complete scheduled batches at runtime. They never allocate phase counts.
+    /// Return the exploration and consolidation iteration counts.
+    ///
+    /// Two explicit phase limits take precedence. Otherwise the total is `maximum_iterations`, or 40 when it is
+    /// `None`. One explicit phase leaves `max(0, total - explicit)` to the other phase; without explicit phases,
+    /// exploration gets `total / 2` and consolidation the rest. Evaluation caps never allocate phase counts.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::validate`].
     pub fn phase_iterations(&self) -> Result<(usize, usize)> {
         self.validate()?;
         let (exploration, consolidation) = (
@@ -2551,7 +2650,7 @@ impl ComponentSsoOptions {
 
     /// Return the options that a run executes: the effective options.
     ///
-    /// Input: the requested options. Output: a validated copy with these rules applied:
+    /// The output is a validated copy with these rules applied:
     ///
     /// 1. The phase limits come from `phase_iterations`. Two explicit limits stay as given. Otherwise the total
     ///    (`maximum_iterations`, default 40) gives `total / 2` to exploration and the rest to consolidation
@@ -2567,11 +2666,11 @@ impl ComponentSsoOptions {
     /// Every other field keeps its value. A set shape type needs no step: `shape_exploration` and
     /// `shape_consolidation` already state the executed shape policies. The rules are idempotent. The record states
     /// what ran. It is not a template for a new run: its explicit phase fields take precedence over a later edit of
-    /// `maximum_iterations`, `sample_schedule`, or `number_samples`. `sample_schedule` and `number_samples` together
-    /// are the Rust form of the DesignOptPy `number_samples` schedule, so rule 4 matches DesignOptPy
-    /// `CommonSsoOptions.effective_options`.
+    /// `maximum_iterations`, `sample_schedule`, or `number_samples`.
     ///
-    /// Errors: the input errors of `validate`.
+    /// # Errors
+    ///
+    /// The input errors of [`Self::validate`].
     pub fn effective_options(&self) -> Result<ComponentSsoOptions> {
         let (exploration, consolidation) = self.phase_iterations()?;
         let resolved = |phase| {
@@ -2607,7 +2706,7 @@ impl ComponentSsoOptions {
         Ok(effective)
     }
 
-    /// Select the phase override, then the common schedule. None uses the fixed number_samples count.
+    /// Select the phase override, then the common schedule. `None` uses the fixed `number_samples` count.
     fn phase_schedule(&self, phase: OptimizationPhase) -> Option<&ComponentCountSchedule> {
         (if phase == OptimizationPhase::Exploration {
             &self.exploration_samples
@@ -2618,7 +2717,14 @@ impl ComponentSsoOptions {
         .or(self.sample_schedule.as_ref())
     }
 
-    /// Resolve nonnegative minimum and optional maximum padding for a zero-based phase iteration.
+    /// Return the minimum and the optional maximum padding of a zero-based phase iteration.
+    ///
+    /// Each limit comes from its schedule, else from `minimum_padding` or `maximum_padding`. A maximum of `None`
+    /// means no cap.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an empty schedule and for a minimum above the maximum.
     pub fn padding_limits(&self, iteration: usize) -> Result<(usize, Option<usize>)> {
         let minimum = match &self.minimum_padding_schedule {
             Some(schedule) => schedule.value(iteration)?,
@@ -2636,8 +2742,21 @@ impl ComponentSsoOptions {
         Ok((minimum, maximum))
     }
 
-    /// Validate finite positive performance weights, positive sample/batch sizes, finite ordered growth
-    /// bounds, purity fractions, a finite positive minimum growth exponent, and a leanness order with one order.
+    /// Check the options before any model work.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for:
+    /// - performance weights that are not finite and positive;
+    /// - an empty or zero sample schedule, an empty padding schedule, or a minimum padding above the maximum;
+    /// - a zero `number_samples`, `sampling.maximum_refill_batch_size`, `trimming.maximum_passes`, measure sample
+    ///   count, or measure batch size;
+    /// - a purity, `target_accepted_fraction`, or `minimum_purity_reset` outside `[0, 1]`, unordered adaptation
+    ///   purities, and, with `adaptive_growth`, a maximum adaptation purity of 1 or a zero target;
+    /// - negative, nonfinite, or unordered growth rates and growth factors, and a negative or nonfinite
+    ///   `exploration_geometry_tolerance`;
+    /// - a minimum growth exponent that is not finite and positive, and a `trimming.leanness_order` with two orders;
+    /// - invalid planar or corner trimming options.
     pub fn validate(&self) -> Result<()> {
         crate::models::validate_minimum_growth_exponent(self.minimum_growth_exponent)?;
         crate::models::validate_leanness_order(self.trimming.leanness_order)?;
@@ -2733,7 +2852,11 @@ impl ComponentSsoOptions {
     }
 }
 
-/// Logical run termination. Geometry availability and sampled convergence remain distinct.
+/// Why a component run stopped.
+///
+/// No reason certifies feasibility at unsampled designs. Geometry availability and sampled convergence are
+/// separate reasons. [`ComponentOptimizationResult::termination_reasons`] lists every applicable reason in
+/// priority order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ComponentTerminationReason {
@@ -2806,7 +2929,7 @@ pub struct ComponentIterationRecord {
     pub leanness_per_removal_updates: Option<usize>,
     /// Per-iteration fallbacks (0 or 1) from a failed combined leanness update. None when leanness did not run.
     pub leanness_combined_update_fallbacks: Option<usize>,
-    /// Optional complete per-iteration leanness result, controlled by retain_trimming.
+    /// Optional complete per-iteration leanness result, controlled by `retain_trimming`.
     pub leanness: Option<ComponentLeannessResult>,
     /// One-based phase iteration number.
     pub iteration: usize,
@@ -2889,14 +3012,14 @@ impl ComponentIterationRecord {
     }
 }
 
-/// Selected native component regions and all requested run evidence.
+/// Result of a component run: the last accepted regions and all requested run evidence.
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentOptimizationResult {
     /// Every custom strategy invocation, including interrupted validation, independent of history retention.
     pub trimming_strategy_work: Vec<crate::component_strategies::ComponentStrategyWork>,
     /// Completion signal of final leanness after any ordinary run termination, when configured and evidence exists.
     pub final_leanness_status: Option<ComponentTrimStatus>,
-    /// Optional complete final leanness result, controlled by retain_trimming.
+    /// Optional complete final leanness result, controlled by `retain_trimming`.
     pub final_leanness: Option<ComponentLeannessResult>,
     /// Actual convex geometry-comparison solver calls, independent of retained iterations.
     pub geometry_linear_programs: usize,
@@ -2946,7 +3069,7 @@ pub struct ComponentOptimizationResult {
     pub evaluation_batches: usize,
     /// Actual local proposal/filler rows and minimum-padding supplements, including interrupted sampling work.
     pub sampler_proposals: usize,
-    /// Run stop reason. No value certifies unsampled feasibility.
+    /// Run stop reason. The variants of [`ComponentTerminationReason`] state their meaning.
     pub termination_reason: ComponentTerminationReason,
     /// All applicable stopping facts in priority order. The first entry is `termination_reason`, with one
     /// exception given at the end. The order is stopped, not-run, no-valid-sample, consolidation-complete, exploration-converged, work and
@@ -3090,27 +3213,30 @@ where
     }
 }
 
-/// Optional mutable native strategies. Missing callbacks preserve the documented complete built-in searches.
+/// Custom strategies of a component run. A `None` field keeps the built-in behavior.
+///
+/// The run checks the output of every callback before it uses it.
 #[derive(Default)]
 pub struct ComponentSsoCallbacks<'a> {
-    /// Independent whole-trimmer and cut/component/pass rankings, with counted mandatory validation.
+    /// Whole trimmer and cut, component, and pass rankings. The run checks their output and counts the work.
     pub trimming: crate::component_strategies::ComponentTrimmingStrategies<'a>,
-    /// Observe each completed iteration independently of history retention.
+    /// Observe each completed iteration, also without history retention.
     pub progress: Option<&'a mut ComponentProgress<'a>>,
-    /// Replace candidate sampling. The coordinator checks actual product membership and returned work counts.
+    /// Replace candidate sampling. The run checks product membership and the returned work counts.
     pub sampler: Option<&'a mut dyn ComponentSampler>,
     /// Replace fresh padding from the combined proposal box. Output must contain the exact requested finite rows.
     pub padding_sampler: Option<&'a mut dyn BoxSampler>,
-    /// Replace full-design boundary shapes. The coordinator checks proposal-box membership and excludes padding.
+    /// Replace full-design boundary shapes. The run checks proposal-box membership and excludes padding.
     pub shape_sampler: Option<&'a mut dyn ComponentShapeSampler>,
-    /// Replace the source growth multiplier. The configured purity, multiplier, and growth bounds still apply.
+    /// Replace the built-in growth multiplier. The configured purity, multiplier, and growth bounds still apply.
     pub growth_adaptation: Option<&'a mut BoxGrowthAdaptation<'a>>,
     /// Replace the performance good/bad ranking functions independently. Labels remain deficit-based.
     /// Physical rows get no score, so the run takes no physical scorer.
     pub scorers: PerformanceScorers<'a>,
     /// Replace complete local exclusion permutations in the greedy trimmer.
     pub ordering: Option<&'a mut dyn BoxOrdering>,
-    /// Replace the leanness order, independently of `ordering`. It must return one order. The default is ascending scores.
+    /// Replace the leanness order, independently of `ordering`. It must return one order. `None` uses
+    /// `options.trimming.leanness_order`.
     pub leanness_ordering: Option<&'a mut dyn BoxOrdering>,
     /// Replace the exploration geometry comparison with a custom function.
     /// It receives the previous and the trimmed regions, and it must return a finite nonnegative value.
@@ -3224,14 +3350,20 @@ fn sample_components_checked(
 /// Observe one completed iteration. Return true to stop normally after retaining its accepted geometry.
 pub type ComponentProgress<'a> = dyn FnMut(&ComponentIterationRecord) -> bool + 'a;
 
-/// Optimize a Cartesian product of native regions using a caller-owned random generator.
-/// Inputs require complete ordered layout, matching positive-width region domains, and a mutable evaluator.
-/// Return the last accepted regions, ordinary termination signals, work counts, and requested diagnostics.
-/// Exploration grows before sampling. Consolidation samples without growth and can accept its purity threshold before trimming.
-/// The generator type must own its state (`'static`). After the input checks and before the first draw, the run
-/// copies a `ChaCha8Rng` generator into `initial_rng_state`; another generator type gives `None`. Then it records
-/// `options.effective_options()` in `effective_options` and calls `evaluator.snapshot()` once for
-/// `evaluator_snapshot`, before the first batch and also when no batch runs. An error of the snapshot propagates.
+/// Optimize a product of component regions with a caller-owned random generator.
+///
+/// The [module documentation](self) describes one iteration. The result holds the last accepted regions, the
+/// termination signals, the work counts, and the requested diagnostics. A budget stop is no error: it keeps the
+/// last accepted regions. The generator type must own its state (`'static`). After the input checks and before
+/// the first draw, the run copies a `ChaCha8Rng` generator into `initial_rng_state`; another generator type
+/// gives `None`. Then it records `options.effective_options()` in `effective_options` and calls
+/// `evaluator.snapshot()` once for `evaluator_snapshot`, also when no batch runs.
+///
+/// # Errors
+///
+/// - `InvalidInput` for a partial layout, regions whose domains do not match the projected `design_space`,
+///   and invalid `options`.
+/// - Every error of the evaluator and of its snapshot, and every provider error of a dynamic region.
 pub fn optimize_components(
     evaluator: &mut impl DesignEvaluator,
     initial_regions: &[Region],
@@ -3251,9 +3383,13 @@ pub fn optimize_components(
     )
 }
 
-/// Optimize native component regions with a reproducible local ChaCha8 generator.
-/// The seed gives reproducible native samples; it does not imply NumPy sequence equality.
-/// `initial_rng_state` holds `ChaCha8Rng::seed_from_u64(seed)`.
+/// Run [`optimize_components`] with the generator `ChaCha8Rng::seed_from_u64(seed)`.
+///
+/// The same seed, inputs, and deterministic evaluator repeat the run. `random_provenance` records the seed.
+///
+/// # Errors
+///
+/// The errors of [`optimize_components`].
 pub fn optimize_components_seeded(
     evaluator: &mut impl DesignEvaluator,
     initial_regions: &[Region],
@@ -3278,10 +3414,15 @@ pub fn optimize_components_seeded(
     Ok(result)
 }
 
-/// Optimize native component regions and invoke an optional progress callback after each completed iteration.
-/// Geometry/model/configuration failures remain distinct. Budget stops keep the last accepted regions.
-/// Optional stored arrays are independent of callback delivery and the actual work counters.
-/// Unavailable initial measurement returns a typed stop, unchanged regions, no final measure, and zero work counts.
+/// Run [`optimize_components`] and call an optional progress callback after each completed iteration.
+///
+/// The callback can stop the run (see [`ComponentProgress`]). Stored arrays and work counters do not depend on
+/// the callback. An unavailable initial measure returns a typed stop, unchanged regions, no final measure, and
+/// zero work counts.
+///
+/// # Errors
+///
+/// The errors of [`optimize_components`].
 pub fn optimize_components_with(
     evaluator: &mut impl DesignEvaluator,
     initial_regions: &[Region],
@@ -3309,8 +3450,14 @@ pub fn optimize_components_with(
     )
 }
 
-/// Optimize component geometry using checked mutable sampling, ranking, growth, shape, and ordering strategies.
-/// Inputs and result signals match `optimize_components_with`. Callback failures remain explicit input or evaluator errors.
+/// Run [`optimize_components`] with the custom strategies of [`ComponentSsoCallbacks`].
+///
+/// The run checks the output of every callback. The result signals are those of [`optimize_components`].
+///
+/// # Errors
+///
+/// The errors of [`optimize_components`], every callback error, and `InvalidInput` for callback output that
+/// fails its checks.
 pub fn optimize_components_with_callbacks(
     evaluator: &mut impl DesignEvaluator,
     initial_regions: &[Region],
@@ -3335,9 +3482,14 @@ pub fn optimize_components_with_callbacks(
 /// Optimize component regions from one numeric seed box.
 ///
 /// `initial` is a finite full-design box inside `design_space`, and `kinds` holds one region type per component.
-/// A zero-width interval needs a positive effective growth rate when exploration runs. Otherwise this returns an input error.
+/// A zero-width interval needs a positive effective growth rate when exploration runs.
 /// The seed defines no earlier solution space, so the first accepted batch makes no geometry comparison and cannot converge.
-/// Return the same result signals as `optimize_components_with_callbacks`.
+/// The result signals are those of [`optimize_components`].
+///
+/// # Errors
+///
+/// The errors of [`initialize_component_regions`] and [`optimize_components_with_callbacks`], and
+/// `InvalidInput` for a zero-width seed interval without a positive effective growth rate.
 #[allow(
     clippy::too_many_arguments,
     reason = "The seed, the domain, the layout, the region kinds, and the callbacks are independent inputs."
@@ -4396,9 +4548,17 @@ fn run_components(
     })
 }
 
-/// Adapt a finite nonnegative rate using purity in `[0,1]`, nonnegative finite sizes, and positive dimension.
-/// Source clipping order is purity, built-in factor, then rate. Full purity bypasses every clip.
-/// Return the clipped adapted rate, or the unchanged input rate for that explicit bypass.
+/// Return the next exploration growth rate from the purity of a batch and the grown and previous measures.
+///
+/// `rate` is finite and nonnegative, `purity` is in `[0, 1]`, `grown` and `previous` are finite nonnegative
+/// product measures, and `dimension` is positive. The clipping order is purity, then the growth factor, then
+/// the rate. The input rate returns unchanged at full purity with `do_not_adapt_on_full_purity`, and when the
+/// grown measure is not larger than the previous one. The acceptable fraction of the added measure follows
+/// the [module documentation](self).
+///
+/// # Errors
+///
+/// `InvalidInput` for an input outside its domain and for invalid `options`.
 pub fn adapt_component_growth(
     rate: f64,
     purity: f64,
@@ -4410,9 +4570,15 @@ pub fn adapt_component_growth(
     adapt_component_growth_with(rate, purity, grown, previous, dimension, options, &mut None)
 }
 
-/// Adapt growth with an optional custom multiplier and the same source clipping and bypass rules.
-/// The callback receives clipped purity, target, positive dimension, and the accepted added-volume fraction.
-/// A nonfinite fraction marks unavailable added-volume evidence. The returned multiplier must be finite and nonnegative.
+/// Run [`adapt_component_growth`] with an optional custom multiplier and the same clipping and bypass rules.
+///
+/// The callback receives the clipped purity, the target, the positive dimension, and the acceptable fraction of
+/// the added measure. It returns a finite nonnegative multiplier.
+///
+/// # Errors
+///
+/// The errors of [`adapt_component_growth`], every callback error, and `InvalidInput` for a multiplier that is
+/// not finite and nonnegative.
 pub fn adapt_component_growth_with(
     rate: f64,
     purity: f64,
@@ -4522,9 +4688,7 @@ fn append_trim_data(
 
 /// Append the fresh evaluated rows of one consolidation iteration to the reused rows, reused rows first.
 ///
-/// Inputs: the reused rows (`previous`, oldest first), the fresh rows, and the optional cap of
-/// `ComponentSsoOptions::maximum_reused_samples`. Output: the trimming evidence of the iteration.
-/// With `Some(cap)` and more than `cap` reused rows, only the newest `cap` reused rows stay, so the
+/// `previous` holds the reused rows, oldest first. With `Some(cap)` and more than `cap` reused rows, only the newest `cap` reused rows stay, so the
 /// evidence holds at most `cap` plus the fresh rows. Without a cap, every reused row stays.
 fn append_reused_rows(
     previous: &ComponentTrimData,
@@ -4560,7 +4724,7 @@ fn combined_sampling_box(regions: &[Region], layout: &ComponentLayout) -> Result
     DesignBox::new(lower, upper)
 }
 
-/// Combine current/reused evaluated evidence, then unevaluated shapes and padding with source fixed labels.
+/// Combine current and reused evaluated evidence, then unevaluated shapes and padding with their fixed labels.
 /// Reuse holds evaluated evidence only. Shape and padding rows belong to one trim and never reach leanness.
 #[allow(clippy::too_many_arguments)]
 fn prepare_component_evidence(
@@ -4697,9 +4861,8 @@ fn append_rows(first: &Array2<f64>, second: ArrayView2<'_, f64>) -> Result<Array
 
 /// Copy unique eligible shape rows from each region in stable lexicographic coordinate order.
 ///
-/// Input: the regions and the requested row groups. `Some(true)` selects inside shape rows, `Some(false)`
-/// outside shape rows, and `None` all shape rows. Output: one entry per requested group, in request
-/// order, and in each entry one matrix per region. Only retained shape evidence inside the current
+/// In `groups`, `Some(true)` selects inside shape rows, `Some(false)` outside shape rows, and `None` all shape
+/// rows. The output holds one entry per requested group, in request order, and in each entry one matrix per region. Only retained shape evidence inside the current
 /// proposal box can become synthetic full-design evidence.
 /// Each group keeps the first row of every set of equal rows. Equal means equal coordinates under `==`,
 /// so the two signed zeros are equal. A set of row keys finds a repeat in one lookup: the keys are the
@@ -4818,11 +4981,11 @@ fn measure_checked(
 
 /// Run one leanness pass on the accepted `regions`, and accept its regions only when they can be measured.
 ///
-/// Inputs are the accepted regions, their measures, and the evaluated evidence. On return, both hold the regions to keep.
+/// On return, `regions` and `measures` hold the regions to keep.
 /// A leaner region without an available measure keeps the input regions and their measures, and the result reports an incomplete search.
 /// The evidence and the input regions stay valid, so the run continues.
-/// Output: the leanness result and the nonnegative seconds spent measuring the lean regions, which the
-/// iteration timings report in `measure` instead of `leanness`.
+/// The second output is the seconds spent measuring the lean regions, which the iteration timings report in
+/// `measure` instead of `leanness`.
 fn apply_component_leanness(
     regions: &mut Vec<Region>,
     measures: &mut Vec<MeasureEstimate>,
@@ -4856,8 +5019,7 @@ fn apply_component_leanness(
 
 /// Run leanness on trimmed regions whose measure was deferred, and measure the trimmed regions only as the fallback.
 ///
-/// Inputs: the trimmed regions, the last accepted regions and their measures, the evaluated evidence, and
-/// the leanness controls. Behavior, in order:
+/// The steps, in order:
 /// 1. Leanness runs on the trimmed regions, as it would after a measured trim.
 /// 2. Lean regions with an available measure become the accepted regions with their measures.
 /// 3. Otherwise the leanness result keeps the trimmed regions (an incomplete search), and the trimmed regions
@@ -4868,7 +5030,7 @@ fn apply_component_leanness(
 /// The third output holds the nonnegative seconds of the lean and the fallback measures, which the iteration
 /// timings report in `measure` instead of `leanness`.
 ///
-/// Theory: leanness replaces the trimmed regions whenever it can measure its own regions, so the measure
+/// Leanness replaces the trimmed regions whenever it can measure its own regions, so the measure
 /// of the trimmed regions is needed only in steps 3 and 4. Steps 2 and 3 accept the regions and measures that
 /// measuring first would accept. The order changes only when the trimmed regions have no available
 /// measure: leanness has then already run, and its measurable regions are accepted in step 2.
@@ -4983,8 +5145,7 @@ fn intersect_membership(components: &[Array1<bool>], rows: usize) -> Array1<bool
 
 /// Measure each concrete region with complete work limits and one deterministic estimate seed per component.
 ///
-/// Inputs: the regions of every component in component order, the measure options of the run, and the work limits.
-/// Output: one estimate per region. Region `i` estimates with `component_measure_options(options, i)`, so its seed is
+/// The output holds one estimate per region. Region `i` estimates with `component_measure_options(options, i)`, so its seed is
 /// `options.seed + i`. Every caller passes the full component list, so the list position is the component index.
 fn measure_regions(
     regions: &[Region],
@@ -5006,17 +5167,15 @@ fn measure_regions(
 
 /// Return the measure options of component `component`: a copy whose seed is `options.seed + component`.
 ///
-/// Inputs: the measure options of the run and the zero-based component index. Output: the same options with the seed
-/// `options.seed.wrapping_add(component)`; every other field passes through. The addition wraps at `2^64`, so the
-/// components of one run keep distinct seeds while the run has fewer than `2^64` components. DesignOptPy uses the rule
-/// `seed + i` and agrees while `seed + i < 2^64`.
+/// The seed is `options.seed.wrapping_add(component)`; every other field passes through. The addition wraps at
+/// `2^64`, so the components of one run keep distinct seeds.
 ///
-/// Behavior: each component draws its Monte Carlo estimate from its own generator, `ChaCha8Rng::seed_from_u64`,
+/// Each component draws its Monte Carlo estimate from its own generator, `ChaCha8Rng::seed_from_u64`,
 /// and restarts it for every estimate, so all estimates of one component in a run use the same draws. A region with an
 /// exact measure draws nothing, and its estimate still records the component seed. `MeasureEstimate::seed` states the
 /// seed, so `estimate_measure` with that seed and the same sample count reproduces the estimate.
 ///
-/// Theory: the product region is a Cartesian product, so its measure is the product of the component measures. For
+/// The product region is a Cartesian product, so its measure is the product of the component measures. For
 /// independent component estimates `X` and `Y`, `E[XY] = E[X] E[Y]`, so unbiased component estimates give an unbiased
 /// product. One shared seed makes every component transform the same uniform numbers, so the estimates are correlated,
 /// and `E[XY] = E[X] E[Y] + Cov(X, Y)` adds a bias. Within one component, the repeated draws are common random numbers:
@@ -5083,10 +5242,8 @@ fn validate_regions(
 
 /// Refuse a layout built with `ComponentLayout::new_partial`.
 ///
-/// Input: a layout. Output: `Ok` for a layout from `ComponentLayout::new`, otherwise
-/// `InvalidInput("component layout must cover every design variable")`. Component initialization, shape sampling,
-/// trimming, leanness, optimization, purity, and batches need every design column, so they call this check before
-/// any region or random work. Only `sample_individual_feasible_with` accepts a partial layout.
+/// Errors: `InvalidInput` for a layout from `ComponentLayout::new_partial`. Every component function except
+/// `sample_individual_feasible_with` needs every design column, so it calls this check before any region or random work.
 pub(crate) fn require_complete_layout(layout: &ComponentLayout) -> Result<()> {
     if !layout.require_complete() {
         return Err(DesignOptError::InvalidInput(
@@ -5195,7 +5352,7 @@ fn component_stop_reason(reason: SsoTerminationReason) -> ComponentTerminationRe
 }
 
 /// Update component growth from rollback, purity, and measured product increase.
-/// Inputs have the same domains as adapt_component_growth_with; output includes its decision.
+/// Inputs have the same domains as `adapt_component_growth_with`; output includes its decision.
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep rollback, purity, measured product sizes, dimension, and the mutable growth policy explicit."
@@ -5236,9 +5393,16 @@ fn update_component_growth(
 }
 
 impl ComponentSsoOptions {
-    /// Validate a numeric seed before converting it into explicit region objects, as `optimize_components_from_box` does.
-    /// A flat seed requires positive effective growth when exploration is enabled.
-    /// Explicit region inputs must bypass this numeric-input check.
+    /// Check a numeric seed box before it becomes regions, as [`optimize_components_from_box`] does.
+    ///
+    /// A seed with a zero-width interval needs a positive effective growth rate when exploration runs, because
+    /// otherwise the regions can never grow. The effective rate is `growth_rate`, clipped to the growth-rate
+    /// bounds with `adaptive_growth`. Explicit initial regions are not checked here.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::phase_iterations`], and `InvalidInput` for a zero-width interval with a zero effective
+    /// growth rate while exploration runs.
     pub fn validate_numeric_seed(&self, initial: &DesignBox) -> Result<()> {
         let (exploration, _) = self.phase_iterations()?;
         let rate = if self.adaptive_growth {

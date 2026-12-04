@@ -1,4 +1,4 @@
-//! Exact typed result records from the owning native/PyO3 conversion contract.
+//! Typed result records of the surrogate operations, with native field names.
 use super::*;
 
 /// Copy native metrics_result evidence without changing unavailable fields or numerical status.

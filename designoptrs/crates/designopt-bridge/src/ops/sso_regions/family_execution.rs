@@ -1,7 +1,4 @@
 //! Counted native solver requests and prepared product-family assignments.
-//!
-//! Solver callbacks request evaluate with a raw sample-major real matrix.
-//! Native work admission and final qualification stay authoritative.
 
 use super::family::{assignment, linear_rows};
 use super::shared::*;
@@ -33,6 +30,9 @@ fn optimizer_report(value: &Value) -> BridgeResult<ContinuousOptimizerOutput> {
     Ok(output)
 }
 /// Host proposal adapter with synchronous native evaluation probes and owner-thread callbacks.
+///
+/// The host requests the scope service `evaluate` with a raw sample-major real matrix. Native work
+/// admission and the final qualification of the proposal stay authoritative.
 pub(super) struct HostOptimizer {
     callback: CallbackRef,
     options: Option<Value>,

@@ -1,4 +1,4 @@
-//! Bind native local gradient methods without conflating progress stops and stationarity.
+//! Local gradient methods inside bounds, with their line searches.
 
 use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
 use designopt_core::Result;
@@ -26,7 +26,9 @@ use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Read a complete native line policy while retaining all omitted native controls.
+/// Read a line-search dictionary: `kind` ("golden-section" or "backtracking-search") and its controls.
+///
+/// An omitted control keeps its default. An unknown key raises `ValueError`.
 pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearchOptions> {
     let kind: String = dictionary
         .get_item("kind")?
@@ -106,7 +108,7 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
     }
 }
 
-/// Read local method controls without silently replacing the native line-search default.
+/// Read the local method options over the defaults; an omitted `line_search` keeps golden section.
 pub(super) fn local_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LocalOptions> {
     local_options_onto(dictionary, LocalOptions::default())
 }
@@ -195,7 +197,7 @@ pub(super) fn local_options_onto(
     Ok(options)
 }
 
-/// Copy line completion and evaluated-point evidence, preserving unevaluated proposal values as None.
+/// Copy a line-search result; the value of a proposal that was not evaluated stays None.
 pub(super) fn line_to_python<'py>(
     py: Python<'py>,
     result: &ScalarLineSearchResult,
@@ -240,7 +242,7 @@ pub(super) fn line_to_python<'py>(
     Ok(item)
 }
 
-/// Copy distinct local direction, curvature, safeguard, and optional derivative evidence.
+/// Copy one iteration record: direction, curvature, safeguards, and optional derivatives.
 fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &GradientIteration,
@@ -312,7 +314,7 @@ fn iteration_to_python<'py>(
     Ok(item)
 }
 
-/// Copy a bounded local endpoint and its independently verified stationarity signal.
+/// Copy a local method result and its stationarity status.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: GradientOptimizationResult,
@@ -349,8 +351,7 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
-/// Canonical names of `local gradient method`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The local gradient method names, matched under the rule of `designopt_core::choice_names`.
 const LOCAL_GRADIENT_METHOD_NAMES: &[&str] = &[
     "steepest-descent",
     "conjugate-gradient",
@@ -358,33 +359,43 @@ const LOCAL_GRADIENT_METHOD_NAMES: &[&str] = &[
     "modified-newton",
 ];
 
-/// Run one explicitly selected native local gradient method inside PointBounds or DesignBox.
+/// Minimize `objective` from `initial_point` inside `bounds` with a local gradient method.
 ///
-/// Method selects steepest-descent, conjugate-gradient, quasi-newton, or
-/// modified-newton. Scalar, gradient, and optional Hessian callbacks receive owned
-/// points. Derivatives return finite matching arrays directly, or generators
-/// yielding bounded points and receiving actual counted scalar observations.
-/// The generator returns its derivative array. Conjugacy receives owned current
-/// and previous projected gradients. Convergence
-/// receives one ConvergenceState record (iteration, point, starting_point,
-/// objective_value, starting_objective_value, tolerance, constraints=None); True
-/// requests a stationarity check. Progress receives an owned iteration and True requests a
-/// stop. Original callback exceptions propagate unchanged. Options retain native
-/// defaults, including golden-section line search. Only verified projected
-/// stationarity gives converged; progress without stationarity can give stalled.
-/// Optional line_search receives owned point, direction, and maximum step. Return
-/// a selection dictionary, or yield owned probe vectors from a generator. Each
-/// yield receives a counted objective scalar through send. Return a dictionary
-/// with step_size, converged, and optional iterations. Native code independently
-/// rejects a false converged flag and reuses the last matching accepted observation.
-/// With vectorized=True the objective receives one 2-D array of design rows per call and
-/// returns a 1-D array with one value per row; complete batches then form one call.
-/// Optional constraints returns ConstraintResiduals (a sequence of them per row with vectorized=True).
-/// The method then minimizes the merit of options["evaluation"] (penalty_constant, penalty and barrier
-/// callables, Lagrange multipliers, merit weights; the default merit equals the objective) and qualifies
-/// the returned design with the residuals and the optional tolerances. objective_value and the records
-/// then report the merit; feasible, success, status, and constraint_violation come from the residuals.
-/// max_evaluations caps objective plus constraint rows. Tolerances or evaluation without constraints raise.
+/// `bounds` is a `PointBounds` or a `DesignBox`. Only a verified projected stationarity gives the status
+/// "converged"; progress without stationarity can give "stalled". Each callback receives copies, and its
+/// exception propagates unchanged.
+///
+/// Parameters:
+/// - `method`: "steepest-descent", "conjugate-gradient", "quasi-newton", or "modified-newton".
+/// - `options`: a dict over the defaults: `max_iterations` 100, `max_evaluations` None (it counts objective
+///   and constraint rows), `objective_tolerance` 1e-6, `objective_relative_tolerance` 0.0,
+///   `gradient_tolerance` 1e-6, `gradient_step` 6.06e-6, `hessian_step` 1e-4, `typical_x` 1.0,
+///   `use_relative_step_size` True, `gradient_relative_points` and `hessian_relative_points` None (the
+///   default stencils), `evaluation_batch_size` None, `retain_derivative_records` False,
+///   `curvature_tolerance` 1e-12, `normalize_direction` False, `line_search` (a dict with `kind`
+///   "golden-section", the default, or "backtracking-search"), `retain_history`, `retain_derivatives`, and
+///   `retain_line_search` True, `history_stride` 1, `history_limit` None, and `evaluation` (the merit, see
+///   `constraints`).
+/// - `gradient`, `hessian` ("modified-newton" only): return a finite array of matching shape, or a generator
+///   that yields points inside the bounds, receives each counted objective value, and returns the array.
+/// - `convergence(state)`: receives a dict with `iteration`, `point`, `starting_point`, `objective_value`,
+///   `starting_objective_value`, `tolerance`, and `constraints` (ConstraintResiduals or None); True requests a
+///   stationarity check.
+/// - `progress(iteration)`: receives an iteration record; True requests a stop.
+/// - `conjugacy_coefficient(gradient, previous_gradient)` ("conjugate-gradient" only): receives the current
+///   and previous projected gradients and returns a real coefficient.
+/// - `line_search(point, direction, maximum_step)`: returns `{step_size, converged, iterations=None}`, or is
+///   a generator that yields probe points, receives each counted objective value, and returns that dict. The
+///   native code rejects a false `converged` flag and reuses the last matching observation.
+/// - `vectorized`: when True, `objective` receives a 2-D array of design rows and returns one value per row.
+/// - `constraints`: returns ConstraintResiduals (one per row when vectorized). The method then minimizes the
+///   merit of `options["evaluation"]` (`penalty_constant`, penalty and barrier callables, Lagrange
+///   multipliers, merit weights; the default merit is the objective). `objective_value` and the records then
+///   report the merit; `feasible`, `success`, `status`, and `constraint_violation` come from the residuals
+///   and the optional `inequality_tolerances` and `equality_tolerances`.
+///
+/// Raises `ValueError` for an unknown method or option, `hessian` or `conjugacy_coefficient` with another
+/// method, and tolerances or `evaluation` without `constraints`.
 #[pyfunction(signature = (method, objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, convergence=None, progress=None, conjugacy_coefficient=None, line_search=None, vectorized=false, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -498,7 +509,7 @@ fn optimize_gradient<'py>(
             }
         },
     );
-    // The host callback receives one copied `ConvergenceState` record and returns a stop request.
+    // The Python callback receives one copied `ConvergenceState` record and returns a stop request.
     let mut stop_rule = |state: &designopt_point::ConvergenceState<'_>| {
         let result = super::point_records::convergence_state(py, state)
             .and_then(|record| {
@@ -702,7 +713,7 @@ fn optimize_gradient<'py>(
     result_to_python(py, result.map_err(native_error)?)
 }
 
-/// Register the explicit native gradient-method selection interface.
+/// Register the local gradient method binding.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(optimize_gradient, module)?)?;
     Ok(())

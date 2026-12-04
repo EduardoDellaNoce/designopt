@@ -1,8 +1,26 @@
 //! Solve a braced planar bridge with a pin support and a roller support.
 //!
+//! The bridge has a bottom and a top chord of `bays` panels, a vertical at every joint, and one
+//! diagonal per panel. The pin at the bottom-left joint holds both coordinates; the roller at the
+//! bottom-right joint holds only the vertical one. A 100 kN load pulls the middle top joint down.
+//! The example shows a sparse solve of about 200 free coordinates and the diagnostics that
+//! `TrussAnalysisOptions::keep_diagnostics` keeps.
+//!
 //! Run `cargo run -p designopt-truss --example braced_bridge` from designoptrs.
-//! Coordinates use metres. Area uses square metres. Modulus uses pascals. Loads use newtons.
-//! Change `bays` to inspect sparse storage growth. Change `load` to inspect linear response scaling.
+//! Coordinates use metres, area square metres, the modulus pascals, and loads newtons.
+//!
+//! What the output means:
+//!
+//! - The vertical displacement of the loaded joint is negative: the joint moves down.
+//! - The two vertical reactions point up and sum to the load magnitude, because the structure is in
+//!   equilibrium.
+//! - The stored stiffness entries grow linearly with `bays`, while a dense matrix would grow with the
+//!   square of the free coordinates.
+//! - The condition estimate measures how strongly input errors can grow in the displacements.
+//! - The equilibrium backward error is small for an accepted solve; above `1e-8` the solve fails.
+//!
+//! Change `bays` to see the sparse storage grow. Change `load` to see that every response scales
+//! linearly with the load.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,7 +28,7 @@
 use designopt_truss::{TrussAnalysisOptions, TrussModel, analyze_truss_with_options};
 use ndarray::Array2;
 
-/// Build an axial bridge, solve its sparse equations, and print reactions, deflection, and storage evidence.
+/// Build the bridge, solve it, and print the deflection, the reactions, and the solve diagnostics.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bays = 50usize;
     let load = -100_000.0;

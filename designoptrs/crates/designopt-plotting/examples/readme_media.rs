@@ -1,10 +1,15 @@
 //! Generate the README animation of the plotting crate: `designoptrs/media/gradient_progress.gif`.
 //!
-//! Run `cargo run -p designopt-plotting --features gif-export --example readme_media` from `designoptrs`.
-//! The example runs conjugate gradients on the Rosenbrock function `f(x) = (1 - x1)^2 + 100 (x2 - x1^2)^2`
-//! in `[-2, 2]^2` from `(-1.5, 1.5)`. Its curved valley makes the search directions turn at every step. It converts the retained steps into the plain records
-//! of `gradient_progress_svg` and writes one GIF frame per step. Each frame shows the gradient and the
-//! search direction of one step beside the accepted path in the whole design space.
+//! Run `cargo run -p designopt-plotting --features gif-export --example readme_media` from
+//! `designoptrs`.
+//!
+//! The example runs conjugate gradients on the Rosenbrock function
+//! `f(x) = (1 - x1)^2 + 100 (x2 - x1^2)^2` in `[-2, 2]^2` from `(-1.5, 1.5)`. Its curved valley
+//! makes the search directions turn at every step. The example converts the retained steps into
+//! the plain records of `gradient_progress_svg` and writes one GIF frame per step. Each frame
+//! shows the gradient and the search direction of one step beside the accepted path in the whole
+//! design space.
+//!
 //! The file replaces an earlier copy. Keep it under 2 MB: Git keeps every version of a binary file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce

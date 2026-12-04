@@ -1,20 +1,4 @@
-//! Surrogate-model figures that query the model through a prediction closure.
-//!
-//! Behavior: [`surrogate_sections_svg`] draws one-variable sections of a fitted model through the
-//! mean of its training designs, as a grid with one panel per selected measure and design
-//! variable. The function takes the training arrays and a closure that predicts query rows, so
-//! this crate needs no surrogate types. The caller converts its model into these plain inputs.
-//!
-//! Theory: a section holds every design variable except one at a reference point and varies the
-//! remaining variable over a range. It is a one-dimensional cut through the response surface of
-//! the model, so it shows the response along one coordinate direction only. It does not show how
-//! the response changes away from the reference point, where variables can interact.
-//!
-//! The module also draws two figures of supplied surrogate results. [`cross_validation_svg`]
-//! compares held-out predictions with observations, pooled over the folds or with one panel per
-//! fold and measure. [`classifier_training_svg`] and [`classifier_training_scene`] split classifier
-//! training designs into the group of one class (the positive class) and all other rows, and mark
-//! the support vectors.
+//! Surrogate-model figures: model sections, cross-validation panels, and classifier training data.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,41 +37,41 @@ pub struct SectionPrediction {
 pub struct SectionPlotOptions {
     /// Number of equally spaced coordinates in each section, from the training minimum to the
     /// training maximum of its variable; at least 2. It sets the display resolution and the rows of
-    /// each prediction call, not the model. Default 100.
+    /// each prediction call, not the model. Default: `100`.
     pub interpolation_points: usize,
     /// Display names of the design variables, one per column of the training designs, also for
-    /// unselected columns. `None` gives "x1", "x2", and so on. DesignOptPy writes math text instead.
+    /// unselected columns. Default: `None`, which writes "x1", "x2", and so on.
     pub design_variable_names: Option<Vec<String>>,
     /// Display names of the measures, one per column of the training measures, also for unselected
-    /// columns. `None` gives "f1", "f2", and so on.
+    /// columns. Default: `None`, which writes "f1", "f2", and so on.
     pub measure_names: Option<Vec<String>>,
     /// Draw the band of two predicted standard deviations around a section whose prediction has
-    /// deviations. False draws the means only and ignores returned deviations. Default true.
+    /// deviations. `false` draws the means only and ignores returned deviations, so the closure can
+    /// return `standard_deviation: None` and skip the variance work. Default: `true`.
     pub show_uncertainty: bool,
-    /// Zero-based design-variable columns to vary. `None` selects every column. The panels follow
-    /// the column order; the order and repeats of the selection do not change them. Unselected
-    /// variables stay at the training mean. Default `None`.
+    /// Zero-based design-variable columns to vary. The panels follow the column order; the order
+    /// and repeats of the selection do not change them. Unselected variables stay at the training
+    /// mean. Default: `None`, which selects every column.
     pub variable_indices: Option<Vec<usize>>,
-    /// Zero-based measure columns to draw. `None` selects every column. The panels follow the
-    /// column order. Default `None`.
+    /// Zero-based measure columns to draw. The panels follow the column order. Default: `None`,
+    /// which selects every column.
     pub measure_indices: Option<Vec<usize>>,
     /// Width in pixels of a first-column panel, which holds the vertical tick labels and the axis
     /// label; at least 240. Panels of the other columns leave out that margin, so every data area
-    /// has the same width. Default 360.
+    /// has the same width. Default: `360`.
     pub panel_width: u32,
     /// Height in pixels of a bottom-row panel, which holds the horizontal tick labels and the axis
     /// label; at least 200. Panels of the other rows leave out that band, so every data area has
-    /// the same height. Default 300.
+    /// the same height. Default: `300`.
     pub panel_height: u32,
-    /// Maximum number of training points over all panels: the training rows times the panel
-    /// count; positive. A larger figure is an input error. No silent subsampling occurs.
-    /// Default 100000.
+    /// Maximum number of training points over all panels (the training rows times the panel
+    /// count), positive. A larger figure is an input error; nothing is subsampled. Default:
+    /// `100_000`.
     pub max_points: usize,
 }
 
 impl Default for SectionPlotOptions {
-    /// Return the DesignOptPy defaults: 100 points per section, the uncertainty band, every column,
-    /// and default names; with 360 by 300 pixel panels and a 100000-point limit.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             interpolation_points: 100,
@@ -104,12 +88,14 @@ impl Default for SectionPlotOptions {
 }
 
 impl SectionPlotOptions {
-    /// Validate the point count, the panel size, the point limit, and the name texts.
+    /// Check the options that do not depend on the data. [`surrogate_sections_svg`] checks the
+    /// names and selections against the column counts.
     ///
-    /// Errors: `InvalidInput` for fewer than two interpolation points, a panel narrower than 240 or
-    /// lower than 200 pixels, a zero point limit, or a name longer than 4096 bytes or with a
-    /// character that XML forbids. The checks that need the column counts run in
-    /// [`surrogate_sections_svg`].
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for fewer than two interpolation points, a panel narrower
+    /// than 240 or lower than 200 pixels, a zero point limit, or a name longer than 4096 bytes or
+    /// with a character that XML forbids.
     pub fn validate(&self) -> Result<()> {
         if self.interpolation_points < 2 {
             return Err(invalid(
@@ -182,75 +168,58 @@ struct PlacedPanel {
 
 /// Draw one-variable sections of a model through the mean of its training designs.
 ///
-/// Inputs: `training_designs` holds finite training designs, one row per sample and one column per
-/// design variable. `training_measures` holds finite training measures with the same rows, one
-/// column per measure. `predict` receives finite query rows with the columns of
-/// `training_designs` and returns a [`SectionPrediction`] for them. `options` selects the
-/// variables and measures and sets the point count, the names, the band, and the panel size.
+/// A section holds every design variable except one at the training mean and varies the remaining
+/// variable over its training range. It is a one-dimensional cut through the response surface of
+/// the model, so it shows the response along one coordinate direction only, and it can pass
+/// through combinations of variables that the training data do not contain. The projected
+/// training points leave out the other coordinates, so a point can lie far from a correct section;
+/// this distance is not a prediction error. For a Gaussian marginal prediction, the band of two
+/// standard deviations holds the response with a probability of about 95 %.
 ///
-/// Queries: the center is the column mean of the training designs. For each selected design
-/// variable `j`, in column order, the function calls `predict` exactly once with
-/// `interpolation_points` rows: the center repeated, with column `j` replaced by equally spaced
-/// values from the training minimum to the training maximum of column `j`, both ends included.
-/// The figure thus costs one call and `interpolation_points` predicted rows per selected variable.
+/// `training_designs` holds finite designs, one row per sample, and `training_measures` finite
+/// measures with the same rows. The function takes a prediction closure instead of a model, so
+/// this crate needs no surrogate types. For each selected design variable `j`, in column order,
+/// it calls `predict` exactly once with `interpolation_points` rows: the column means repeated,
+/// with column `j` replaced by equally spaced values from its training minimum to its maximum,
+/// both ends included.
+/// An error of `predict` returns unchanged. The figure uses the default text sizes of
+/// [`PlotOptions`] and the [`crate::TextInterpreter::Tex`] markup.
 ///
-/// Output: an [`SvgPlot`] with one panel per selected measure (rows) and selected design variable
-/// (columns), in column order. Panels of a row share the vertical range; panels of a column share
-/// the horizontal range. The bottom row labels the horizontal axes; the first column labels the
-/// vertical axes. Each panel draws, from back to front: the band of the mean ±2 standard deviations
-/// (a light fill with thin edges) when `show_uncertainty` is true and the section has deviations;
-/// the training data projected onto the variable and the measure as small grey points; and the
-/// predicted mean as a line in the first item color. A legend above the grid names
-/// `prediction, other variables at the training mean` (`prediction` with one design variable),
-/// `prediction ±2 standard deviations` when the first section draws a band, and
-/// `training data (other variables vary)` (`training data` with one design variable).
+/// # Figure
 ///
-/// Notes: when the first section draws a band, a note states the largest band half-width (two
-/// standard deviations) of each selected measure, for example `maximum band half-width: 0.2 (f1)`.
-/// One panel shows it above the panel, more panels under the grid. The note ends with
-/// `; band includes observation noise` or `; band excludes observation noise`, from the
-/// `includes_observation_noise` of the last section that draws a band; `None` there gives no
-/// clause. A band whose full width is below 2 % of the vertical range of its row loses its edge
-/// lines, because they would look like a doubled line, and a second note line names its measures:
-/// `band narrower than 2 % of the axis range, hardly visible: f1`. Bands of later sections are
-/// drawn also when the first section has none; then no band note appears.
+/// One panel per selected measure (rows) and design variable (columns). Panels of a row share the
+/// vertical range, and panels of a column the horizontal range. Each panel draws, from back to
+/// front: the band of the mean ±2 standard deviations, when `show_uncertainty` is true and the
+/// section has deviations; the training data as small grey points; and the predicted mean as a
+/// line. With one design variable, the points are the training data themselves. The legend names
+/// `prediction, other variables at the training mean`, `prediction ±2 standard deviations` when
+/// the first section draws a band, and `training data (other variables vary)`; with one design
+/// variable, the first and last read `prediction` and `training data`. With a band in the first
+/// section, a note states the largest band half-width of each measure, such as `maximum band
+/// half-width: 0.2 (f1)`, followed by `; band includes observation noise` or `; band excludes
+/// observation noise` from the last section that draws a band (no clause for `None`). Bands of
+/// later sections are drawn also when the first section has none, but then no band note appears.
+/// A band narrower than 2 % of its vertical range loses its edge lines, and a second note line
+/// names its measures.
 ///
-/// Result signals: `plotted` counts the training points over all panels (the training rows times
-/// the panel count); the points of the prediction lines and bands do not count. `skipped` is zero,
-/// because the training data must be finite. The figure ends with the count note
-/// `training points shown: N; omitted as nonfinite: 0`.
+/// `plotted` counts the training points over all panels (the training rows times the panel
+/// count); the prediction lines and bands do not count. `skipped` is zero, because the training
+/// data must be finite.
 ///
-/// Errors: `InvalidInput` before the first call for invalid options (see
-/// [`SectionPlotOptions::validate`]); empty, nonfinite, or row-misaligned training arrays
-/// (`training designs and measures must be finite with equal nonzero row counts`) or arrays
-/// without columns; a name count other than the column count
-/// (`design variable names must match the number of columns`, and the same for measures); an empty
-/// selection (`variable_indices must select at least one column`) or an index at or above the
-/// column count `d` (`variable_indices must lie below the column count d`), and the same for
-/// `measure_indices`; more than 64 panels; or more training points over all panels than
-/// `max_points`. `Numerical` when the mean of a design column overflows `f64`. `Evaluation` when a
-/// prediction does not have one finite row per query row and one column per measure
-/// (`section predictions must be finite, with one row per query design and one column per measure`),
-/// or when a read deviation is negative. `Numerical` also when a band edge, the mean ±2 standard
-/// deviations, overflows `f64`. An error of `predict` returns unchanged. A panel too narrow for its
-/// tick labels returns an input error from the layout.
+/// # Errors
 ///
-/// Theory: the training mean is the mean training coordinate in each column. A section through it
-/// varies one coordinate and fixes all others, so it can pass through combinations of variables
-/// that the training data do not contain. The projected training points show one coordinate and
-/// one measure and leave out the other coordinates. A projected point can therefore lie far from a
-/// correct section, because its other coordinates differ from the mean; this distance is not a
-/// prediction error. With one design variable, the points are the training data themselves. For a
-/// Gaussian marginal prediction, the band holds the response with a probability of about 95 %.
-/// More interpolation points change the display resolution, not the model.
+/// - [`DesignOptError::InvalidInput`], before the first call of `predict`, when `options` fail
+///   [`SectionPlotOptions::validate`]; when the training arrays are empty, nonfinite, without
+///   columns, or of different row counts; when a names list does not match its column count; when
+///   a selection is empty or holds an index at or above the column count; when there are more than
+///   64 panels; or when the training points over all panels exceed `max_points`. Also when a panel
+///   is too narrow for its tick labels.
+/// - [`DesignOptError::Evaluation`] when a prediction does not have one finite row per query row
+///   and one column per measure, or when a read deviation is negative.
+/// - [`DesignOptError::Numerical`] when the mean of a design column, or a band edge, overflows
+///   `f64`.
 ///
-/// Text: the figure draws the default text sizes of [`PlotOptions`] (12-pixel notes, 14-pixel tick
-/// labels and legend entries, 16-pixel axis labels) and the [`crate::TextInterpreter::Tex`] markup
-/// of axis labels; [`SectionPlotOptions`] has no text-size fields.
-///
-/// `show_uncertainty` false ignores the returned deviations. A caller that does not need the band
-/// can then return `standard_deviation: None` and skip the variance work, as DesignOptPy does with
-/// its mean-only prediction. DesignOptPy has the same function as `plot_surrogate_sections`.
+/// # Examples
 ///
 /// Conversion from a `designopt_surrogate` model (`designopt-plotting` does not depend on it):
 ///
@@ -425,8 +394,8 @@ fn section_grid(
     // projections of designs whose other coordinates differ from the mean.
     let projected = training_designs.ncols() > 1;
 
-    // Band evidence. The band legend entry and the band note follow the first section, as in
-    // DesignOptPy. The uncertainty kind follows the last section that draws a band.
+    // Band evidence. The band legend entry and the band note follow the first section. The
+    // uncertainty kind follows the last section that draws a band.
     let first_band = sections[0].deviation.is_some();
     let kind = sections
         .iter()
@@ -791,8 +760,7 @@ fn section_grid(
 /// Return the display names of `count` columns: the supplied names, or `symbol` followed by the
 /// one-based column number ("x1", "x2", ...).
 ///
-/// Errors: `InvalidInput` (`<kind> names must match the number of columns`) when the supplied
-/// names do not number `count`.
+/// Errors: an input error when the supplied names do not number `count`.
 pub(crate) fn column_names(
     names: Option<&[String]>,
     count: usize,
@@ -813,8 +781,7 @@ pub(crate) fn column_names(
 /// Return the distinct selected zero-based columns in increasing order. `None` selects every one
 /// of the `count` columns.
 ///
-/// Errors: `InvalidInput` (`<name> must select at least one column`) for an empty selection, and
-/// (`<name> must lie below the column count <count>`) for an index at or above `count`.
+/// Errors: an input error for an empty selection or an index at or above `count`.
 pub(crate) fn column_selection(
     indices: Option<&[usize]>,
     count: usize,
@@ -838,10 +805,9 @@ pub(crate) fn column_selection(
 /// Check one section prediction: finite means with `rows` rows and `measures` columns and, when
 /// `with_deviation` is true, supplied deviations of the same shape that are finite and nonnegative.
 ///
-/// Errors: `Evaluation` (`section predictions must be finite, with one row per query design and one
-/// column per measure`) for a wrong shape or a nonfinite value, and (`section standard deviations
-/// must be nonnegative`) for a negative deviation. `Numerical` when a band edge, the mean ±2
-/// standard deviations, overflows `f64`. Unread deviations are not checked.
+/// Errors: `Evaluation` for a wrong shape, a nonfinite value, or a negative deviation;
+/// `Numerical` when a band edge, the mean ±2 standard deviations, overflows `f64`. Unread
+/// deviations are not checked.
 fn check_section_prediction(
     prediction: &SectionPrediction,
     rows: usize,
@@ -923,18 +889,13 @@ use ndarray::ArrayView1;
 /// Training labels of a classifier and the class that the training figures draw as the accepted
 /// group.
 ///
-/// Behavior: the rows whose label equals the positive class form the accepted group; all other rows
-/// form the rejected group. Equality is `==`, so the numeric labels `-0.0` and `0.0` are one class.
-/// The default positive class (`positive_class: None`) is `true` for Boolean labels, the largest
-/// label for numeric labels, and the last distinct label in code-point (byte) order for text
-/// labels. Numeric or text labels without rows select no class. Both Boolean values are valid
-/// classes, also when the labels hold only one of them; a numeric or text class must equal one of
-/// the labels.
-///
-/// Theory: a binary classifier, such as a support-vector machine, predicts one class against all
-/// others. A positive decision score predicts the accepted group; for sorted classes this is the
-/// larger class, as the default selects. DesignOptPy takes the same rule from the `labels` and
-/// `positive_class` arguments of `plot_classifier_training_data_2d` and `_3d`.
+/// A binary classifier, such as a support-vector machine, predicts one class against all others.
+/// The rows whose label equals the positive class form the accepted group; all other rows form the
+/// rejected group. A positive decision score predicts the accepted group; for sorted classes this
+/// is the larger class, as the default selects. Equality is `==`, so the numeric labels `-0.0` and
+/// `0.0` are one class. Numeric or text labels without rows select no class. Both Boolean values
+/// are valid classes, also when the labels hold only one of them; a numeric or text class must
+/// equal one of the labels.
 #[derive(Clone, Copy, Debug)]
 pub enum ClassLabels<'a> {
     /// Boolean labels. `None` selects `true`.
@@ -983,10 +944,8 @@ struct TrainingGroups {
 /// give `accepted (no label)` and `rejected (no other label)`. A label reads `true` or `false`, a
 /// number as [`number_label`] writes it, and text as itself. Distinct labels are counted with `==`.
 ///
-/// Errors: `InvalidInput` for a label count other than `rows`
-/// (`labels must contain one entry per training sample`), a NaN numeric label
-/// (`labels must not contain NaN`), and a numeric or text positive class that equals no label
-/// (`positive_class must equal one of the training labels`).
+/// Errors: an input error for a label count other than `rows`, a NaN numeric label, or a numeric
+/// or text positive class that equals no label.
 fn training_groups(labels: ClassLabels<'_>, rows: usize) -> Result<TrainingGroups> {
     let count = match labels {
         ClassLabels::Boolean { labels, .. } => labels.len(),
@@ -1037,7 +996,7 @@ fn training_groups(labels: ClassLabels<'_>, rows: usize) -> Result<TrainingGroup
                 },
             };
             // Distinct other labels under `==`: sorted with `total_cmp`, then equal neighbors are
-            // merged, so `-0.0` and `0.0` count once, as NumPy `unique` counts them.
+            // merged, so `-0.0` and `0.0` count once.
             let mut others: Vec<f64> = labels
                 .iter()
                 .copied()
@@ -1089,8 +1048,7 @@ fn training_groups(labels: ClassLabels<'_>, rows: usize) -> Result<TrainingGroup
 ///
 /// Input: any non-NaN value. Output: an integral value of magnitude below `1e15` as an integer
 /// (`-1`, `2`, and `0` for `-0.0`); any other value as its shortest text that reads back to the same
-/// `f64` (`0.5`, `inf`). DesignOptPy writes the same texts for integers and plain decimals; its
-/// exponent form can differ (`1e-07` against `1e-7`).
+/// `f64` (`0.5`, `inf`, `1e-7`).
 fn number_label(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         // The magnitude is below 1e15, so the conversion is exact.
@@ -1102,8 +1060,7 @@ fn number_label(value: f64) -> String {
 
 /// Check classifier training samples: finite values in exactly `columns` columns.
 ///
-/// Errors: `InvalidInput` (`training samples must be finite with <columns> columns`) otherwise. A
-/// matrix without rows is valid.
+/// Errors: an input error otherwise. A matrix without rows is valid.
 fn check_training_samples(samples: ArrayView2<'_, f64>, columns: usize) -> Result<()> {
     if samples.ncols() != columns || samples.iter().any(|value| !value.is_finite()) {
         return Err(DesignOptError::InvalidInput(format!(
@@ -1116,9 +1073,7 @@ fn check_training_samples(samples: ArrayView2<'_, f64>, columns: usize) -> Resul
 /// Return the support vectors to draw: `None` for none or for a matrix without rows, otherwise the
 /// checked rows.
 ///
-/// Errors: `InvalidInput` for rows with another column count than `columns`
-/// (`support vectors must have <columns> columns`) and for a nonfinite value
-/// (`support vectors must be finite`).
+/// Errors: an input error for another column count than `columns` or a nonfinite value.
 fn support_rows(
     vectors: Option<ArrayView2<'_, f64>>,
     columns: usize,
@@ -1140,37 +1095,32 @@ fn support_rows(
 /// Draw two-column classifier training designs as the accepted group, the rejected group, and
 /// optional support-vector rings.
 ///
-/// Inputs: `samples` holds finite training designs with two columns, one row per sample. `labels`
-/// holds one label per row and the positive class (see [`ClassLabels`]). `support_vectors` holds
-/// optional finite support vectors with two columns, in the coordinates of `samples`; a matrix
-/// without rows counts as none. `options` sets `title`, `x_label`, `y_label`, `width`, `height`,
-/// `x_limits`, `y_limits`, `max_points`, and `equal_aspect`, as for [`crate::scatter_svg`].
+/// The figure shows the data that a classifier learned from; it does not evaluate the accuracy of
+/// the classifier. Support vectors are the training rows that define the boundary of a fitted
+/// support-vector machine.
 ///
-/// Output: an [`SvgPlot`]. The accepted group is drawn as green filled circles, the rejected group
-/// as red crosses, and each support vector as a dark grey open ring about 1.8 times the
+/// `samples` holds finite training designs with two columns. `support_vectors` holds optional
+/// finite support vectors in the coordinates of `samples`; a matrix without rows counts as none.
+/// `options` sets the title, axis labels, size, axis limits, `max_points`, and `equal_aspect`, as
+/// for [`crate::scatter_svg`]. The accepted group is drawn as green filled circles, the rejected
+/// group as red crosses, and each support vector as a dark grey open ring about 1.8 times the
 /// class-marker radius, drawn last. Above 40 samples, the markers and rings are smaller and the
-/// rings are lighter, so dense regions stay readable. The legend above the axes names
-/// `accepted (label: <p>)`, the rejected text of [`ClassLabels`] (`rejected (label: <o>)`,
-/// `rejected (other labels)`, or `rejected (no other label)`), and, when at least one support
-/// vector is supplied, `support vector`. Automatic axes include the support vectors. One screen
-/// scale on both axes follows `options.equal_aspect`, or, when that is `None`, both axis labels
-/// ending with the same unit in parentheses.
+/// rings lighter, so dense regions stay readable. The legend names `accepted (label: <p>)`, the
+/// rejected text (`rejected (label: <o>)`, `rejected (other labels)`, or `rejected (no other
+/// label)`), and `support vector` when one is supplied. Automatic axes include the support
+/// vectors. With `options.equal_aspect` set to `None`, the axes share one screen scale when both
+/// axis labels end with the same unit in parentheses. `plotted` counts the training rows;
+/// `skipped` is zero, because the samples must be finite.
 ///
-/// Result signals: `plotted` counts the training rows; `skipped` is zero, because the samples must
-/// be finite. The figure ends with the note `training samples shown: N; omitted as nonfinite: 0`.
+/// # Errors
 ///
-/// Errors: `InvalidInput` for invalid options; an axis scale that is not linear
-/// (`this plot draws linear axes only: set x_scale and y_scale to linear`); samples that are not
-/// finite with two columns (`training samples must be finite with 2 columns`); the label and
-/// positive-class errors (`labels must contain one entry per training sample`,
-/// `labels must not contain NaN`, `positive_class must equal one of the training labels`); support
-/// vectors with another column count or a nonfinite value (`support vectors must be finite`); more
-/// training rows plus support vectors than `max_points`; and a label text that XML cannot hold.
+/// [`DesignOptError::InvalidInput`] when `options` fail [`PlotOptions::validate`] or an axis
+/// scale is not linear; when the samples are not finite with two columns; when `labels` break the
+/// rules of [`ClassLabels`] or do not have one entry per row; when the support vectors have another
+/// column count or a nonfinite value; when the training rows plus support vectors exceed
+/// `max_points`; or when a label text is too long or holds characters that XML forbids.
 ///
-/// Theory: the figure shows the data that a classifier learned from; it does not evaluate the
-/// accuracy of the classifier. Support vectors are the training rows that define the boundary of a
-/// fitted support-vector machine. DesignOptPy draws the same figure with
-/// `plot_classifier_training_data_2d`.
+/// # Examples
 ///
 /// Conversion from a `designopt_surrogate` support-vector classifier (`designopt-plotting` does not
 /// depend on it):
@@ -1298,32 +1248,26 @@ pub fn classifier_training_svg(
 /// rejected group, and optional support-vector markers, for composition with a decision-boundary
 /// scene.
 ///
-/// Inputs: `samples` holds finite training designs with three columns, one row per sample.
-/// `labels` holds one label per row and the positive class (see [`ClassLabels`]).
-/// `support_vectors` holds optional finite support vectors with three columns; a matrix without
-/// rows counts as none.
+/// The groups and their legend texts are those of [`classifier_training_svg`]. `samples` holds
+/// finite training designs with three columns; `support_vectors` holds optional finite support
+/// vectors with three columns, and a matrix without rows counts as none.
 ///
-/// Output: a [`Scene3d`] without title, axis limits, lines, or triangles. Its points are, in this
-/// order: one larger grey ([`NEUTRAL_COLOR`]) point per support vector (1.8 times the class-marker
-/// radius), the accepted rows as green ([`GOOD_COLOR`]) points, and the rejected rows as red
-/// ([`BAD_COLOR`]) points, which [`crate::scene3d_svg`] draws as crosses. Scene points have no
-/// open-ring shape: a support point at a training row sorts at the same depth and comes first, so
-/// it is drawn below the class marker and shows as a grey ring around it. `Scene3d::legend` holds
-/// the accepted and the rejected text of [`ClassLabels`] and, when at least one support vector is
-/// supplied, `support vector`, each as a [`SceneSymbol::Point`] entry; the renderer appends the
-/// point count of each color.
+/// The result has no title, axis limits, lines, or triangles. Its points are, in this order: one
+/// larger grey ([`NEUTRAL_COLOR`]) point per support vector (1.8 times the class-marker radius),
+/// the accepted rows as green ([`GOOD_COLOR`]) points, and the rejected rows as red
+/// ([`BAD_COLOR`]) points, which [`crate::scene3d_svg`] draws as crosses. A support point at a
+/// training row sorts at the same depth and comes first, so it shows as a grey ring around the
+/// class marker. `Scene3d::legend` holds one [`SceneSymbol::Point`] entry per group, with
+/// `support vector` only when one is supplied; the renderer appends the point count of each color.
 ///
-/// Composition: extend the vectors of one scene, for example the triangles of
+/// To compose a figure, extend the vectors of one scene, for example the triangles of
 /// [`crate::candidate_slice_scene`] or [`crate::isosurface_scene`], with these points and legend
-/// entries, and render the result with [`crate::scene3d_svg`] and a caller [`crate::Camera3d`].
+/// entries, and render the result with [`crate::scene3d_svg`].
 ///
-/// Errors: `InvalidInput` for samples that are not finite with three columns
-/// (`training samples must be finite with 3 columns`), the label and positive-class errors of
-/// [`classifier_training_svg`], support vectors with another column count or a nonfinite value,
-/// and a label text that XML cannot hold.
+/// # Errors
 ///
-/// Theory: see [`classifier_training_svg`]. DesignOptPy draws the same groups with
-/// `plot_classifier_training_data_3d`.
+/// [`DesignOptError::InvalidInput`] when the samples are not finite with three columns, and for
+/// the label, support-vector, and text errors of [`classifier_training_svg`].
 pub fn classifier_training_scene(
     samples: ArrayView2<'_, f64>,
     labels: ClassLabels<'_>,
@@ -1428,9 +1372,8 @@ impl CrossValidationPanels {
         }
     }
 
-    /// Return the layout that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for any
-    /// other text. No alias applies. DesignOptPy rejects another name with
-    /// `panels must be one of 'pooled', 'per-fold'`.
+    /// Return the layout that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name. No alias applies.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["pooled", "per-fold"]) {
             Some("pooled") => Some(Self::Pooled),
@@ -1443,39 +1386,37 @@ impl CrossValidationPanels {
 /// Layout, names, metrics, residual panels, and size of a cross-validation figure.
 #[derive(Clone, Debug)]
 pub struct CrossValidationPlotOptions {
-    /// Panel layout: one panel per measure (`Pooled`, the default) or one per measure and fold.
+    /// Panel layout. Default: [`CrossValidationPanels::Pooled`].
     pub panels: CrossValidationPanels,
-    /// Display names of the measures, one per column. `None` gives "f1", "f2", and so on.
-    /// DesignOptPy writes math text instead.
+    /// Display names of the measures, one per column. Default: `None`, which writes "f1", "f2",
+    /// and so on.
     pub measure_names: Option<Vec<String>>,
     /// Draw the dotted identity line (exact prediction) across each panel and the zero line of
-    /// each residual panel. Default true.
+    /// each residual panel. Default: `true`.
     pub show_reference_line: bool,
     /// Write the coefficient of determination and the root mean squared error above each panel:
-    /// the pooled metrics, or with `PerFold` the metrics of the panel's fold. Default true.
+    /// the pooled metrics, or with `PerFold` the metrics of the fold of the panel. Default: `true`.
     pub show_metrics: bool,
     /// Add a residual panel below each comparison panel: the held-out prediction minus the
-    /// observation against the observation. Default false.
+    /// observation against the observation. Default: `false`.
     pub show_residuals: bool,
     /// Largest number of panels per row, at least 1: measures with `Pooled`, folds with `PerFold`,
-    /// where each measure starts a new row. Default 3.
+    /// where each measure starts a new row. Default: `3`.
     pub max_columns: usize,
     /// Width in pixels of one panel, at least 240. The data area is the largest square that fits
-    /// the panel. Default 360.
+    /// the panel. Default: `360`.
     pub panel_width: u32,
     /// Height in pixels of one comparison panel, at least 200; a residual panel adds about half of
-    /// the data height below it. Default 360.
+    /// the data height below it. Default: `360`.
     pub panel_height: u32,
-    /// Maximum number of drawn markers over all panels, the count that `plotted` reports: one per
-    /// finite pair of observation and prediction, and with residual panels one more per finite
-    /// residual; positive. A larger figure is an input error. Default 100000.
+    /// Maximum number of drawn markers over all panels, positive: one per finite pair of
+    /// observation and prediction, and with residual panels one more per finite residual. A larger
+    /// figure is an input error. Default: `100_000`.
     pub max_points: usize,
 }
 
 impl Default for CrossValidationPlotOptions {
-    /// Return the DesignOptPy defaults: pooled panels with the identity line and the metrics, no
-    /// residual panels, at most three panels per row, and default names; with 360 by 360 pixel
-    /// panels and a 100000-marker limit.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             panels: CrossValidationPanels::Pooled,
@@ -1492,12 +1433,13 @@ impl Default for CrossValidationPlotOptions {
 }
 
 impl CrossValidationPlotOptions {
-    /// Validate the column limit, the panel size, the marker limit, and the name texts.
+    /// Check the options that do not depend on the data. [`cross_validation_svg`] checks the rest.
     ///
-    /// Errors: `InvalidInput` for a zero column limit (`max_columns must be positive`), a panel
-    /// narrower than 240 or lower than 200 pixels, a zero marker limit, or a name longer than 4096
-    /// bytes or with a character that XML forbids. The checks that need the data run in
-    /// [`cross_validation_svg`].
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for a zero column limit, a panel narrower than 240 or
+    /// lower than 200 pixels, a zero marker limit, or a name longer than 4096 bytes or with a
+    /// character that XML forbids.
     pub fn validate(&self) -> Result<()> {
         if self.max_columns == 0 {
             return Err(invalid("max_columns must be positive"));
@@ -1536,67 +1478,58 @@ struct FoldCell {
 /// Compare held-out predictions with observations: one panel per measure, or one panel per
 /// measure and fold.
 ///
-/// Inputs: `data` holds the observed measures and the held-out predictions (equal shapes, one row
-/// per held-out design), the zero-based fold of each row, the pooled metrics, and the metrics of
-/// each fold; see [`CrossValidationData`]. `options` sets the layout, the names, the reference
-/// lines, the metric titles, the residual panels, and the size.
+/// A held-out prediction comes from a model fitted without the fold of its row, so the distance of
+/// a point from the identity line is an out-of-fold prediction error in the units of the measure.
+/// Fold metrics show how much this error varies between folds: a fold whose rows lie in a region
+/// that the other folds do not cover can have a much larger error. A pooled metric averages over
+/// all folds and hides that spread. The residual panel enlarges the vertical scale of the errors,
+/// so it shows a trend with the observed value or a spread that grows with the response.
 ///
-/// Output: an [`SvgPlot`] with one legend above the panels and one count note under them.
+/// The figure uses the default text sizes of [`PlotOptions`] and the
+/// [`crate::TextInterpreter::Tex`] markup. The metrics are displayed as supplied, never
+/// recomputed.
+///
+/// # Figure
 ///
 /// - `Pooled`: one panel per measure with all rows, at most `max_columns` per row.
 /// - `PerFold`: one block of panels per measure, in column order. The folds are the sorted distinct
 ///   values of `fold_index`; the panel of fold `k` shows the rows with `fold_index == k`. Folds run
 ///   left to right, at most `max_columns` per row, and each measure starts a new row.
 ///
-/// Each panel plots the predicted against the observed values with points in the first item
-/// color, on a square data area whose two axes have one shared range, so both axes have one screen
-/// scale. All panels of one measure share this range: the finite observed and predicted values of
-/// the measure over all rows, padded by 5 % of their span (5 % of `max(|value|, 1)` for a constant
-/// value). With `show_reference_line`, a dotted grey identity line crosses each panel. With
-/// `show_metrics`, the panel title holds `R² = <value>, RMSE = <value>` (with `PerFold` after
-/// `fold <k + 1>: `), with three significant digits; `R² = 1 − <gap>` for `0.995 <= R² < 1`, so the
-/// digits of a near-perfect fit stay visible; a nonfinite value or a `None` fold record reads
-/// `unavailable`. Without `show_metrics`, a `PerFold` panel title is `fold <k + 1>` and a `Pooled`
-/// panel has none. The metrics are displayed as supplied, never recomputed. The vertical axis of
-/// the left panels reads `predicted <name>`, the horizontal axis of the bottom panels of each
-/// measure reads `observed <name>`. The legend reads `held-out prediction (<n> samples, <K> folds)`
-/// (singular for one) and, when the first panel draws it, `predicted = observed`.
+/// Each panel plots the predicted against the observed values on a square data area with one
+/// screen scale. All panels of one measure share one range: the finite observed and predicted
+/// values, padded by 5 % of their span (5 % of `max(|value|, 1)` for a constant value). With
+/// `show_metrics`, the panel title holds `R² = <value>, RMSE = <value>` with three significant
+/// digits (with `PerFold` after `fold <k + 1>: `). `R² = 1 − <gap>` is written for
+/// `0.995 <= R² < 1`, so the digits of a near-perfect fit stay visible. A nonfinite value or a
+/// `None` fold record reads `unavailable`. Without `show_metrics`, a `PerFold` panel title is
+/// `fold <k + 1>`, and a `Pooled` panel has none. The axes read `predicted <name>` and
+/// `observed <name>`. The legend reads `held-out prediction (<n> samples, <K> folds)` and, with
+/// the identity line, `predicted = observed`.
 ///
-/// With `show_residuals`, each comparison panel has a residual panel below it, on the same
-/// horizontal axis: the error, the held-out prediction minus the observation, against the
-/// observation, with the zero line as reference line. The residual panels of one measure share
-/// one symmetric vertical range, `±1.1` times the largest finite error (`±1` when that is zero).
-/// Their vertical axis reads `error in <name>`, and a note under the panels reads
+/// With `show_residuals`, each comparison panel has a residual panel below it on the same
+/// horizontal axis: the held-out prediction minus the observation, against the observation. The
+/// residual panels of one measure share the symmetric range `±1.1` times the largest finite error
+/// (`±1` when that is zero). Their vertical axis reads `error in <name>`, and a note reads
 /// `error = held-out prediction − observation`.
 ///
-/// Result signals: `plotted` counts every drawn marker over all panels, so with `show_residuals`
-/// a row counts once in its comparison panel and once in its residual panel. `skipped` counts the
-/// omitted markers in the same way: a row whose observation or prediction is not finite, and a
-/// residual that is not finite (also when the difference overflows `f64`). The figure ends with the
-/// note `held-out predictions shown: N; omitted as nonfinite: M`.
+/// `plotted` counts every drawn marker over all panels, so with `show_residuals` a row counts in
+/// its comparison panel and in its residual panel. `skipped` counts the omitted markers in the same
+/// way: a row whose observation or prediction is not finite, and a residual that is not finite
+/// (also when the difference overflows `f64`).
 ///
-/// Errors: `InvalidInput` for invalid options (see [`CrossValidationPlotOptions::validate`]);
-/// arrays of different shapes or without columns; a `fold_index` length other than the row count;
-/// a name count other than the measure count (`measure names must match the number of columns`);
-/// a metric view without one value per measure; with `PerFold`, data without rows
-/// (`per-fold panels need at least one held-out row`) and, with `show_metrics`, a fold-metric count
-/// other than the largest fold plus one (`fold_metrics must hold one record per fold`); more than 64
-/// comparison panels (`cross-validation figures hold at most 64 panels`); and more drawn markers
-/// (the `plotted` count) than `max_points`. A panel too small for its tick labels returns an input
-/// error from the layout.
+/// # Errors
 ///
-/// Text: the figure draws the default text sizes of [`PlotOptions`] (12-pixel notes, 14-pixel tick
-/// labels and legend entries, 16-pixel axis labels) with the [`crate::TextInterpreter::Tex`]
-/// markup; [`CrossValidationPlotOptions`] has no text-size fields.
+/// [`DesignOptError::InvalidInput`] when:
+/// - `options` fail [`CrossValidationPlotOptions::validate`];
+/// - the arrays differ in shape or have no columns, or `fold_index` has another length;
+/// - the names or a metric view do not have one entry per measure;
+/// - with `PerFold`, the data have no rows, or, with `show_metrics`, `fold_metrics` does not have
+///   one record per fold up to the largest fold;
+/// - there are more than 64 comparison panels, or the drawn markers exceed `max_points`;
+/// - a panel is too small for its tick labels.
 ///
-/// Theory: a held-out prediction comes from a model fitted without the fold of its row, so the
-/// distance of a point from the identity line is an out-of-fold prediction error in the units of
-/// the measure. Fold metrics show how much this error varies between folds: a fold whose rows lie
-/// in a region that the other folds do not cover can have a much larger error. A pooled metric
-/// averages over all folds and hides that spread. The residual panel enlarges the vertical scale of
-/// the errors, so it shows a trend with the observed value (a bias at high or low responses) or a
-/// spread that grows with the response. DesignOptPy draws the same figure with
-/// `plot_cross_validation_predictions` (`panels="pooled"` or `"per-fold"`).
+/// # Examples
 ///
 /// Conversion from a `designopt_surrogate` cross-validation result (`designopt-plotting` does not
 /// depend on it):

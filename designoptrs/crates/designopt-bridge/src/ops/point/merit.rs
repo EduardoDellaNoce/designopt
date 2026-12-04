@@ -1,7 +1,4 @@
-//! Native merit-evaluation policies of the scalar solvers: scalarizer, penalties, barrier, and weights.
-//!
-//! The record `evaluation` has the field names of `designopt_point::merit::EvaluationOptions`. Host
-//! callbacks replace the native closures. Numerical rules and validation stay in `designopt-point`.
+//! Merit-evaluation policies of the scalar solvers: scalarizer, penalties, barrier, and weights.
 
 use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, Value};
@@ -46,8 +43,10 @@ fn coefficient(value: &Value) -> BridgeResult<Array1<f64>> {
     }
 }
 
-/// Read the merit-evaluation policy record of one scalar solve.
+/// Read the merit-evaluation policy record `evaluation` of one scalar solve.
 ///
+/// The record has the field names of `designopt_point::merit::EvaluationOptions`, and host
+/// callbacks take the place of the native closures.
 /// Inputs: None (the native default: row sum, no penalty constant, default penalties, no barrier, zero
 /// multipliers and weights) or the record `{scalarizer, penalty_constant, inequality_penalty,
 /// equality_penalty, inequality_barrier, inequality_lagrange, equality_lagrange, inequality_merit_weight,

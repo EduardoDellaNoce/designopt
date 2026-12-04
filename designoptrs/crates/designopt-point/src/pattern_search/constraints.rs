@@ -1,7 +1,4 @@
-//! Poll real inequality/equality residuals before comparing objective values.
-//!
-//! Numerical selection keeps the nonrejected feasibility rule. Final feasibility uses the accepted
-//! constraint/domain witness alone. RejectedDesign separately identifies an infinite accepted objective.
+//! Feasibility-first coordinate polling with inequality and equality residuals.
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -25,8 +22,10 @@ use crate::{
 #[derive(Clone, Debug, Default)]
 pub struct ConstrainedPatternSearchOptions {
     /// Coordinate mesh, total callback-row cap, poll order, and history controls.
+    /// Default: [`PatternSearchOptions::default`].
     pub search: PatternSearchOptions,
-    /// Skip the constraint row of a poll candidate that its objective already rules out. False is the default.
+    /// Skip the constraint row of a poll candidate that its objective already rules out.
+    /// Default: `false`.
     ///
     /// While the incumbent is feasible, a candidate replaces it only when the candidate is feasible
     /// and its objective is below `incumbent - objective_tolerance`. A candidate whose objective
@@ -122,7 +121,7 @@ pub struct ConstrainedPatternSearchResult {
     /// Largest raw residual excess (tolerance zero) of the retained residuals:
     /// `final_constraints.violation()`, or None without a complete observation. Unlike
     /// `violation`, it applies no tolerance, so a feasible design can report a small positive value
-    /// up to its tolerance. DesignOptPy has the same result field.
+    /// up to its tolerance.
     pub constraint_violation: Option<f64>,
     /// Geometric convergence, callback stop, work limit, or unsupported mesh arithmetic.
     pub status: OptimizationStatus,
@@ -340,7 +339,7 @@ impl PollCalls<'_, '_> {
 /// candidate needs at most one objective row and one constraint row, so admit as many candidates
 /// as half the remaining rows hold. The row-by-row poll evaluates the same leading candidates
 /// completely. Return one result per admitted candidate, in poll order. The poll loop evaluates any
-/// later candidate row by row, which records the budget stop and any partial objective work as before.
+/// later candidate row by row, which records the budget stop and any partial objective work.
 fn complete_poll_observations(
     calls: &mut PollCalls<'_, '_>,
     current: &Array1<f64>,
@@ -366,7 +365,7 @@ fn complete_poll_observations(
 }
 
 /// Compare actual physical feasibility first, then tolerance-adjusted violation and objective.
-/// A close infeasible violation uses the Python comparison scale: 1e-8 absolute plus 1e-5 relative.
+/// Two infeasible violations are close within 1e-8 absolute plus 1e-5 relative.
 fn improves(candidate: &Observation, current: &Observation, objective_tolerance: f64) -> bool {
     if candidate.feasible != current.feasible {
         return candidate.feasible;
@@ -387,21 +386,40 @@ fn improves(candidate: &Observation, current: &Observation, objective_tolerance:
 
 /// Minimize a finite or explicitly rejected scalar by feasibility-first bounded coordinate polling.
 ///
-/// Supply a mutable objective, finite bounded start, public physical constraints, options, and optional progress callback.
-/// Constraint inequalities use c<=tolerance; equalities use abs(h)<=tolerance. Tolerances must be finite and nonnegative.
-/// NaN residuals and NaN/negative-infinite objectives return errors. Positive infinity rejects; negative-infinite inequalities are inactive.
-/// A summed violation that overflows from finite excesses returns `Numerical`, not a rejection or a feasibility verdict.
-/// Return actual retained objective/residual evidence, separate counts, geometric status, time, and optional history.
-/// Admit the objective row before the combined residual row. A later denial preserves charged objective work.
-/// A denied trial retains the preceding accepted witness. Errors propagate without replacement merits.
-/// With `complete_poll` and a callback that accepts row batches, all objective rows of a poll are
-/// evaluated before all its constraint rows. A stateful callback then sees this other order.
+/// The polls, the mesh rule, and the convergence limits are those of
+/// [`pattern_search`](crate::pattern_search()). A candidate replaces the incumbent by a
+/// feasibility-first comparison:
 ///
-/// A feasible observation beats an infeasible observation. Otherwise compare actual violation beyond each source tolerance,
-/// then the objective for close infeasible violations. Qualify against the incumbent once before complete-poll ranking.
-/// Expand after acceptance; contract only after a complete unsuccessful poll. An incomplete poll cannot certify convergence.
-/// Success requires that geometric stop plus actual nonrejected physical feasibility. No gradient or global-optimum certificate is produced.
-/// Final residuals come from the actual retained evaluation; this function does not claim a fresh independent final model check.
+/// 1. a feasible observation beats an infeasible one, whatever the objectives;
+/// 2. two feasible observations compare the objective decrease against `objective_tolerance`;
+/// 3. two infeasible observations compare the summed residual excess beyond the tolerances;
+/// 4. close violations (absolute `1e-8` plus relative `1e-5`) let the objective break the tie.
+///
+/// This ranking needs no penalty weight, so objective and residual units never mix. A candidate is
+/// feasible when every inequality meets `c <= tolerance` and every equality `|h| <= tolerance`.
+/// Under [`NonfiniteModelPolicy::Reject`](crate::constrained::NonfiniteModelPolicy::Reject), a
+/// `+inf` objective or residual or an infinite equality rejects the observation, and a `-inf`
+/// inequality is inactive; under the default policy, a nonfinite value is an error. Success
+/// requires the geometric stop and a nonrejected feasible retained observation; a converged run
+/// whose retained objective is `+inf` reports
+/// [`OptimizationStatus::RejectedDesign`](crate::OptimizationStatus::RejectedDesign). The final
+/// residuals come from that retained observation; no fresh final callback runs. Failure to find a
+/// feasible design does not prove infeasibility.
+///
+/// Each candidate admits its objective row before its constraint row; a later denial keeps the
+/// charged objective work, and a denied trial keeps the preceding accepted witness. With
+/// `complete_poll` and a callback that accepts row batches, all objective rows of a poll are
+/// evaluated before all its constraint rows, so a stateful callback sees this other order.
+///
+/// # Errors
+///
+/// - `InvalidInput` for invalid options, a start that is not finite or lies outside `bounds`, or
+///   tolerances that are not finite and nonnegative.
+/// - `Evaluation` for a NaN residual, a NaN or `-inf` objective, or another nonfinite value that
+///   the nonfinite policy of `constraints` refuses.
+/// - `Numerical` when a summed violation of finite excesses overflows; this is neither a rejection
+///   nor a feasibility verdict.
+/// - Errors of the callbacks pass through.
 pub fn pattern_search_with_constraints(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,

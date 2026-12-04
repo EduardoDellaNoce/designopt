@@ -1,6 +1,6 @@
 //! Thread-affine payload storage. Global metadata contains no native state.
-//!
-//! Never hold a metadata lock or a local-store borrow across a host callback.
+
+// Never hold a metadata lock or a local-store borrow across a host callback.
 use super::status::{ABI_MISUSE, BUSY, Fault, LEAKED, Result, WRONG_THREAD};
 use std::any::Any;
 use std::cell::RefCell;
@@ -76,7 +76,7 @@ pub(crate) fn mark_leaked(key: usize) {
 /// store of the thread that created it. Then only the domain needs a check, without the global lock.
 /// Every other case takes the global metadata lock to tell an expired handle from a wrong-thread one.
 /// Both paths report the same statuses in the same order: missing handle, wrong thread, wrong domain.
-/// A busy or destroyed local store also uses the global path, as before this fast path existed.
+/// A busy or destroyed local store also uses the global path.
 pub(crate) fn check(key: usize, kind: Kind) -> Result<()> {
     let local = LOCAL
         .try_with(|local| {

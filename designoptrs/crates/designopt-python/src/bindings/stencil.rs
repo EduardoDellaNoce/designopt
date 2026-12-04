@@ -1,4 +1,5 @@
-//! Expose native custom finite-difference plans, grouped responses, and conditioning evidence.
+//! Bind custom finite-difference plans, grouped response differentiation, and stencil conditioning
+//! records.
 
 use super::scalars::checked_extract;
 use super::{
@@ -16,7 +17,7 @@ use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-/// Parse a derivative order without guessing from the requested result shape.
+/// Parse a derivative order: "jacobian" or "hessian".
 fn derivative_order(order: &str) -> PyResult<DerivativeOrder> {
     match designopt_core::choice!(order, ["jacobian", "hessian"]) {
         Some("jacobian") => Ok(DerivativeOrder::Jacobian),
@@ -25,7 +26,8 @@ fn derivative_order(order: &str) -> PyResult<DerivativeOrder> {
     }
 }
 
-/// Parse native step and retention controls; reject unknown controls before evaluating a model.
+/// Read the `options` mapping of `StencilDifferentiationPlan`; unknown keys fail before any model
+/// call.
 fn stencil_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<StencilDifferentiationOptions> {
     let mut settings = StencilDifferentiationOptions::default();
     if let Some(options) = options {
@@ -72,13 +74,16 @@ fn stencil_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<StencilDiffe
                 "retain_evaluation_trace" => {
                     settings.retain_evaluation_trace = checked_extract(&value)?
                 }
-                // Hard cap on the rows of one evaluation, checked before any model call; None means no cap.
+                // Hard cap on the rows of one evaluation, checked before any model call; None means
+                // no cap.
                 "max_evaluations" => settings.max_evaluations = checked_extract(&value)?,
-                // Largest row count of one model call; None sends all rows in one call. Zero is invalid.
+                // Largest row count of one model call; None sends all rows in one call. Zero is
+                // invalid.
                 "evaluation_batch_size" => {
                     settings.evaluation_batch_size = checked_extract(&value)?
                 }
-                // Known finite model rows at the single sample, one row per output group, in group order.
+                // Known finite model rows at the single sample, one row per output group, in group
+                // order.
                 "base_value" => {
                     settings.base_value = if value.is_none() {
                         None
@@ -102,7 +107,7 @@ fn stencil_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<StencilDiffe
     Ok(settings)
 }
 
-/// Retain copied grouped derivatives, optional Hessians, and the exact native plan diagnostics.
+/// Copy grouped derivatives, the optional Hessians, and the plan diagnostics.
 fn result_to_python<'py>(
     py: Python<'py>,
     result: designopt_core::StencilDerivativeResult,
@@ -110,7 +115,8 @@ fn result_to_python<'py>(
     super::regions::to_python(py, &result).map(|value| value.into_bound(py))
 }
 
-/// Read one model or adapter reply: a `FunctionEvaluation` keeps its metadata; a sequence of matrices has none.
+/// Read one model or adapter reply: a `FunctionEvaluation` keeps its metadata; a sequence of
+/// matrices has none.
 fn stencil_reply(output: &Bound<'_, PyAny>) -> PyResult<FunctionEvaluation> {
     if let Ok(evaluation) = output.cast::<super::programming_callbacks::PyFunctionEvaluation>() {
         return Ok(evaluation.get().inner.clone());
@@ -127,9 +133,9 @@ fn stencil_reply(output: &Bound<'_, PyAny>) -> PyResult<FunctionEvaluation> {
 
 /// Call a Python model, or an adapter with the original model, once per native stencil call.
 ///
-/// Each call receives an owned copy of its rows. The reply is a sequence of finite matrices or a
-/// `FunctionEvaluation`, whose textual metadata the plan keeps once per call in `batch_metadata`.
-/// The first Python exception is kept in `errors` and raised after the native call returns.
+/// Each call receives a copy of its rows. The reply is a sequence of finite matrices or a
+/// `FunctionEvaluation`, whose text metadata the plan keeps once per call in `batch_metadata`. The
+/// first Python exception is kept in `errors` and raised after the native call returns.
 struct PythonStencilModel<'a, 'py> {
     model: &'a Bound<'py, PyAny>,
     adapter: Option<&'a Bound<'py, PyAny>>,
@@ -145,7 +151,7 @@ impl StencilFunction for PythonStencilModel<'_, '_> {
         Ok(self.evaluate_with_metadata(samples)?.values)
     }
 
-    /// Return the response groups and the textual metadata of one call.
+    /// Return the response groups and the text metadata of one call.
     fn evaluate_with_metadata(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -163,10 +169,24 @@ impl StencilFunction for PythonStencilModel<'_, '_> {
     }
 }
 
-/// A checked finite-difference plan for finite sample rows and distinct integer stencil offsets.
+/// A finite-difference plan for finite sample rows and distinct integer stencil offsets.
 ///
-/// The native plan shares base evaluations and keeps sample-first evaluation order.
-/// Independent optional bounds fit each coordinate's stencil before any model call.
+/// The plan shares the base evaluations between coordinates and keeps the sample-first order of the
+/// evaluation rows. Optional bounds fit the stencil of each coordinate inside them before any model
+/// call. No callback runs during construction.
+///
+/// Parameters:
+/// - `samples` (2D array of float): finite designs, one per row.
+/// - `order` (str): "jacobian" (default) or "hessian".
+/// - `options` (dict or None): the fields of the native `StencilDifferentiationOptions`
+///   (designopt-core), which documents their meanings and defaults: `relative_points` (the integer
+///   offsets), `step_size` (None or "default", "automatic", or positive steps as a scalar or one
+///   per coordinate), `use_relative_step_size`, `typical_x`, `lower_bound`, `upper_bound` (None, a
+///   scalar, or one value per coordinate), `retain_evaluation_trace`, `max_evaluations` (a cap on
+///   the rows of one evaluation, checked before any model call; None sets no cap),
+///   `evaluation_batch_size` (the largest row count of one model call; None sends all rows in one
+///   call; 0 is invalid), and `base_value` (known finite model rows at a single sample, one row per
+///   output group). An unknown key raises `ValueError`.
 #[pyclass(name = "StencilDifferentiationPlan", frozen, module = "designoptrs")]
 struct PyStencilPlan {
     inner: StencilDifferentiationPlan,
@@ -174,7 +194,7 @@ struct PyStencilPlan {
 
 #[pymethods]
 impl PyStencilPlan {
-    /// Plan finite samples with native absolute or relative steps; no callback runs during construction.
+    /// Check the samples and the options and build the plan.
     #[new]
     #[pyo3(signature = (samples, *, order="jacobian", options=None))]
     fn new(
@@ -191,44 +211,47 @@ impl PyStencilPlan {
             .map_err(native_error)?,
         })
     }
-    /// Return copied model evaluation rows, ordered by base sample then stencil block.
+    /// The model evaluation rows, as a new array, ordered by sample and then by stencil block.
     #[getter]
     fn evaluation_points<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.evaluation_points().to_owned().into_pyarray(py)
     }
-    /// Return requested physical steps before bound fitting, shaped samples by coordinates.
+    /// The requested steps before bound fitting, as a new array of shape `(samples, coordinates)`.
     #[getter]
     fn step_sizes<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.step_sizes().to_owned().into_pyarray(py)
     }
-    /// Return copied original integer offsets, including pruned zero-weight entries.
+    /// The original integer offsets, as a new array, including the pruned zero-weight entries.
     #[getter]
     fn relative_points<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.relative_points().to_owned().into_pyarray(py)
     }
-    /// Return copied per-sample row layouts and per-coordinate fitted stencil records.
-    /// Each record has global response-row indices. Fixed coordinates remain None.
+    /// The row layout of each sample and the fitted stencil record of each coordinate.
+    ///
+    /// Each record holds global response-row indices. A fixed coordinate has None.
     #[getter]
     fn sample_layouts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         super::regions::to_python(py, &self.inner.sample_layouts())
             .map(|value| value.into_bound(py))
     }
-    /// Return whether the known `base_value` replaced planned row 0, so `evaluation_points` omits it.
+    /// Whether the known `base_value` replaced planned row 0, so `evaluation_points` omits it.
     #[getter]
     fn replaces_base_row(&self) -> bool {
         self.inner.replaces_base_row()
     }
-    /// Return the smallest applied fitted-stencil reciprocal condition, or one when no stencil is applied.
+    /// The smallest reciprocal condition of the applied fitted stencils, or 1 when no stencil is
+    /// applied.
     #[getter]
     fn reciprocal_condition(&self) -> f64 {
         self.inner.reciprocal_condition()
     }
-    /// Return whether reciprocal condition falls below 1e-12; no warning state changes.
+    /// Whether `reciprocal_condition` is below 1e-12; no warning is issued.
     #[getter]
     fn ill_conditioned(&self) -> bool {
         self.inner.is_ill_conditioned()
     }
-    /// Reconstruct one output group's derivatives from finite row-aligned stored responses.
+    /// Return the derivatives of one output group from stored responses aligned with
+    /// `evaluation_points`.
     #[pyo3(name = "from_function_values")]
     fn reconstruct_from_values<'py>(
         &self,
@@ -242,10 +265,11 @@ impl PyStencilPlan {
                 .map_err(native_error)?,
         )
     }
-    /// Reconstruct the derivatives of output group `group` from finite row-aligned stored responses.
+    /// Return the derivatives of output group `group` from stored responses aligned with
+    /// `evaluation_points`.
     ///
-    /// With a known `base_value`, the row `base_value[group]` fills planned row 0 when the plan replaced it.
-    /// Without `base_value` the group index is unused and the result equals `from_function_values`.
+    /// When the plan replaced row 0 with a known `base_value`, the row `base_value[group]` fills
+    /// it. Without `base_value`, `group` is not used and the result equals `from_function_values`.
     #[pyo3(name = "from_group_values")]
     fn reconstruct_from_group_values<'py>(
         &self,
@@ -260,11 +284,13 @@ impl PyStencilPlan {
                 .map_err(native_error)?,
         )
     }
-    /// Evaluate owned point rows and differentiate every returned finite matrix group.
+    /// Evaluate the plan rows with `model` and differentiate every returned response group.
     ///
-    /// Model returns a nonempty sequence of matrices, including zero-column matrices, or a
-    /// `FunctionEvaluation` whose metadata reaches `batch_metadata`. With `evaluation_batch_size` the
-    /// rows go to consecutive calls. Optional adapter receives the original Python model and copied rows.
+    /// `model` takes a copied 2D array of rows and returns a nonempty sequence of finite matrices
+    /// (a zero-column matrix is valid) or a `FunctionEvaluation`, whose metadata reaches
+    /// `batch_metadata`. With `evaluation_batch_size`, the rows go to consecutive calls.
+    /// `adapter(model, rows)`, when given, is called instead of `model`. Returns one derivative
+    /// record per response group. The first exception of a callable is raised unchanged.
     #[pyo3(signature = (model, *, adapter=None))]
     fn evaluate<'py>(
         &self,
@@ -290,7 +316,10 @@ impl PyStencilPlan {
     }
 }
 
-/// Plan and evaluate grouped finite responses with optional Hessians and copied native diagnostics.
+/// Plan and evaluate a finite-difference derivative in one call.
+///
+/// The parameters are as for `StencilDifferentiationPlan` and
+/// `StencilDifferentiationPlan.evaluate`; the result is as for `evaluate`.
 #[pyfunction(name = "differentiate_stencil", signature = (samples, model, *, order="jacobian", options=None, adapter=None))]
 fn py_differentiate<'py>(
     py: Python<'py>,
@@ -303,7 +332,11 @@ fn py_differentiate<'py>(
     PyStencilPlan::new(samples, order, options)?.evaluate(py, model, adapter)
 }
 
-/// Return polynomial derivative weights and native conditioning evidence for finite distinct offsets.
+/// Return the polynomial derivative weights of finite distinct `offsets` and their conditioning
+/// record.
+///
+/// `order` (int) is the derivative order. `threshold` (float; default 1e-12) is the reciprocal
+/// condition below which the record reports ill conditioning.
 #[pyfunction(name = "finite_differences_coefficients_with_diagnostics", signature = (offsets, order, *, threshold=1e-12))]
 fn py_coefficients<'py>(
     py: Python<'py>,
@@ -320,7 +353,25 @@ fn py_coefficients<'py>(
     super::regions::to_python(py, &result).map(|value| value.into_bound(py))
 }
 
-/// Differentiate finite uniformly spaced signal values and retain the worst native stencil condition estimate.
+/// Differentiate a finite signal on a uniform grid with polynomial finite-difference stencils.
+///
+/// Each stencil is centered on its sample and shifted inward at the ends, so every stencil has the
+/// full width. The weights are exact for polynomials up to degree `stencil_width - 1`.
+///
+/// Parameters:
+/// - `values` (1D array of float): the finite signal.
+/// - `spacing` (float, 1D array of float, or None): a positive step, or strictly increasing uniform
+///   coordinates, one per sample. None uses a step of 1.
+/// - `order` (int): the derivative order, at least 1. Default 1.
+/// - `stencil_width` (int): odd, at least 3, larger than `order`, and at most the signal length.
+///   Default 3.
+///
+/// Returns: the record with one derivative per sample and the worst conditioning estimate of the
+/// stencils used.
+///
+/// Raises:
+/// - `ValueError`: an invalid order, width, value, or spacing.
+/// - `RuntimeError`: a derivative that is not finite.
 #[pyfunction(name = "signal_derivative", signature = (values, spacing=None, *, order=1, stencil_width=3))]
 fn py_signal<'py>(
     py: Python<'py>,
@@ -351,7 +402,24 @@ fn py_signal<'py>(
     .map(|value| value.into_bound(py))
 }
 
-/// Reuse finite stored sample-first response blocks to compute sample/output/coordinate Jacobians.
+/// Return Jacobians from stored response blocks of a finite-difference stencil.
+///
+/// Parameters:
+/// - `values` (2D array of float): one finite response row per evaluated point and one column per
+///   output. Each sample has one block of rows: the base response first when
+///   `is_base_point_included`, then the perturbation rows, grouped by coordinate in coefficient
+///   order.
+/// - `is_base_point_included` (bool): whether each block starts with the base response.
+/// - `active_coefficients` (1D array of float): the base weight first (when included), then at
+///   least one perturbation weight.
+/// - `step_sizes` (2D array of float): positive finite steps, shape `(samples, coordinates)`.
+///
+/// Returns: a 3D array of shape `(samples, outputs, coordinates)`.
+///
+/// Raises:
+/// - `ValueError`: a nonfinite value or weight, no perturbation weight, an invalid step, or a row
+///   count that does not match the block layout.
+/// - `RuntimeError`: a product, sum, or derivative that is not finite or underflows to zero.
 #[pyfunction(name = "gradient_from_function_values")]
 fn py_reuse<'py>(
     py: Python<'py>,
@@ -370,7 +438,7 @@ fn py_reuse<'py>(
     .into_pyarray(py))
 }
 
-/// Register complete custom-stencil workflows and stored-response reuse.
+/// Register the stencil plan and the derivative functions.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyStencilPlan>()?;
     module.add_function(wrap_pyfunction!(py_differentiate, module)?)?;

@@ -1,7 +1,24 @@
-//! Named native operations, native classes, and machine-readable descriptions.
+//! Named native operations, native classes, and their machine-readable description.
 //!
-//! Handlers own conversion and numerical decisions. The registry owns binding,
-//! callback failure precedence, panic isolation, and exact class dispatch.
+//! A [`Registry`] maps public names to handler functions. The handlers own value conversion and
+//! every numerical decision. The registry owns argument binding, the precedence of host callback
+//! failures, panic isolation, and dispatch of methods by the exact class of an object.
+//! [`Registry::describe`] lists only registered handlers; no stub stands for a missing one.
+//!
+//! # Examples
+//!
+//! ```
+//! use designopt_bridge::{Registry, Value};
+//!
+//! let registry = Registry::shared();
+//! let input = Value::Record(vec![(
+//!     "positional".into(),
+//!     Value::List(vec![Value::Real(f64::NEG_INFINITY)]),
+//! )]);
+//! let output = registry.call("_bridge_identity", &input).unwrap();
+//! assert!(matches!(output.value, Value::Real(x) if x == f64::NEG_INFINITY));
+//! assert!(output.warnings.is_empty());
+//! ```
 
 use crate::args::check_params;
 use crate::error::merge_details;
@@ -12,27 +29,31 @@ use crate::{
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
-/// One warning emitted during a completed call.
+/// One warning of a completed call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
+    /// The warning category, for a host warning class.
     pub category: String,
+    /// The human-readable message.
     pub message: String,
 }
 
-/// Per-call state shared by all family callbacks and warnings. Never share between outer calls.
+/// The state of one outer call, shared by its callbacks and warnings. Never share it between calls.
 #[derive(Default)]
 pub struct CallContext {
+    /// The first host failure of the call.
     pub failure_latch: FailureLatch,
+    /// The warnings of the call, in emission order.
     pub warnings: Vec<Warning>,
 }
 
 impl CallContext {
-    /// Create a fresh operation context with an empty failure latch and warnings.
+    /// Create a context with an empty failure latch and no warnings.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Append a warning category and message for the foreign caller.
+    /// Append a warning for the foreign caller.
     pub fn warn(&mut self, category: impl Into<String>, message: impl Into<String>) {
         self.warnings.push(Warning {
             category: category.into(),
@@ -40,74 +61,97 @@ impl CallContext {
         });
     }
 
-    /// Create one callback scope with this call's latch and optional counted native probes.
-    /// The returned scope does not borrow the context, so a native callback can retain a latch clone.
+    /// Create one callback scope with the latch of this call and optional native probe services.
+    /// The scope does not borrow the context, so a native callback can keep a clone of the latch.
     pub fn callback_scope<'a>(&self, services: Option<&'a mut dyn ScopeServices>) -> CallScope<'a> {
         CallScope::new(self.failure_latch.clone(), services)
     }
 }
 
-/// A completed call and its ordered warnings. Native convergence fields remain in value.
+/// The result of a completed call.
 #[derive(Debug)]
 pub struct CallOutput {
+    /// The result value. Native status and convergence fields are inside it.
     pub value: Value,
+    /// The warnings of the call, in emission order.
     pub warnings: Vec<Warning>,
 }
 
-/// A constructed native object and its ordered warnings.
+/// The result of a completed constructor call.
 #[derive(Debug)]
 pub struct ObjectOutput {
+    /// The new object.
     pub object: ObjectRef,
+    /// The warnings of the call, in emission order.
     pub warnings: Vec<Warning>,
 }
 
-/// A free operation handler. Family handlers perform the native call.
+/// The handler of a free operation.
 pub type OperationFn = fn(&Args, &mut CallContext) -> BridgeResult<Value>;
-/// A method handler. The registered type owner performs the checked native state borrow.
+/// The handler of a method. The handler borrows the object state with
+/// [`ObjectCell::with`](crate::ObjectCell::with) or [`ObjectCell::with_mut`](crate::ObjectCell::with_mut).
 pub type MethodFn = fn(&ObjectRef, &Args, &mut CallContext) -> BridgeResult<Value>;
-/// A property getter. The registered type owner performs the checked native state borrow.
+/// The handler of a read-only property. It borrows the object state as a method does.
 pub type GetterFn = fn(&ObjectRef, &mut CallContext) -> BridgeResult<Value>;
 
-/// A free operation's exact public name, metadata, signature, and native handler.
+/// A free operation: its public name, documentation, signature, and handler.
 #[derive(Clone, Copy)]
 pub struct Operation {
+    /// The public name, unique among all operations and classes.
     pub name: &'static str,
+    /// The operation family, for example `point`.
     pub family: &'static str,
+    /// The user documentation, which the language bindings show.
     pub doc: &'static str,
+    /// The signature.
     pub params: &'static [Param],
+    /// The handler.
     pub run: OperationFn,
 }
 
-/// A class method's exact public name, metadata, signature, and native handler.
+/// A class method: its public name, documentation, signature, and handler.
 #[derive(Clone, Copy)]
 pub struct Method {
+    /// The name, unique among the methods and getters of the class.
     pub name: &'static str,
+    /// The user documentation.
     pub doc: &'static str,
+    /// The signature, without the object.
     pub params: &'static [Param],
+    /// The handler.
     pub run: MethodFn,
 }
 
-/// A read-only property. The foreign method API calls it with no arguments.
+/// A read-only property. A foreign caller reads it as a method call with no arguments.
 #[derive(Clone, Copy)]
 pub struct Getter {
+    /// The name, unique among the methods and getters of the class.
     pub name: &'static str,
+    /// The user documentation.
     pub doc: &'static str,
+    /// The handler.
     pub get: GetterFn,
 }
 
-/// A registered native class with an optional public constructor.
-/// Factory-only classes keep method and getter dispatch without inventing a constructor.
-/// Options and result records remain ordinary Value::Record values.
+/// A native class: the type of a native object.
+///
+/// Options and result records are not classes; they are ordinary [`Value::Record`] values.
 #[derive(Clone, Copy)]
 pub struct Class {
+    /// The class name, unique among all operations and classes.
     pub name: &'static str,
+    /// The user documentation.
     pub doc: &'static str,
+    /// The public constructor, or `None` for a factory-only class. A registered factory
+    /// operation, such as `CandidateRegion.fit_box`, creates the objects of such a class.
     pub constructor: Option<Operation>,
+    /// The methods.
     pub methods: &'static [Method],
+    /// The read-only properties.
     pub getters: &'static [Getter],
 }
 
-/// A registry of implemented operations and native classes. No unsupported stubs are inserted.
+/// The registered operations and native classes.
 #[derive(Default)]
 pub struct Registry {
     operations: Vec<Operation>,
@@ -115,32 +159,31 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// Create an empty registry. Family owners can register a subset for focused qualification.
+    /// Create an empty registry. A test can register a subset of the operations.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Register foundation and all compiled native family modules in fixed order.
+    /// Create a registry with every operation and class of every family.
     pub fn standard() -> Self {
         let mut registry = Self::new();
         crate::ops::register(&mut registry);
         registry
     }
 
-    /// Borrow the process-wide standard registry. The first use builds it; later uses only read it.
+    /// Borrow the process-wide [`Registry::standard`] registry. The first use builds it.
     ///
-    /// Output: the same registry that `standard` returns, shared by all threads.
-    /// Each registration scans all earlier names, so one build costs about n*n/2 name comparisons
-    /// for n registered names. Native callable objects dispatch through this registry at every call,
-    /// so one shared build replaces one build per call. The registry holds only static metadata and
-    /// handler function pointers. It holds no native object, callback, or per-call state.
+    /// One build costs about n*n/2 name comparisons for n registered names, because each
+    /// registration checks all earlier names. Native callable objects dispatch through the
+    /// registry at every call, so one shared build saves one build per call. The registry holds
+    /// only static metadata and function pointers, so all threads can share it.
     pub fn shared() -> &'static Self {
         static SHARED: OnceLock<Registry> = OnceLock::new();
         SHARED.get_or_init(Self::standard)
     }
 
     /// Return whether the registered class `class` has a method named `method`.
-    /// Getters are not methods. An unregistered class has no methods.
+    /// A getter is not a method. An unregistered class has no methods.
     pub fn has_method(&self, class: &str, method: &str) -> bool {
         self.classes
             .iter()
@@ -148,7 +191,12 @@ impl Registry {
             .is_some_and(|entry| entry.methods.iter().any(|entry| entry.name == method))
     }
 
-    /// Add one implemented operation. Reject duplicate public names and malformed signatures.
+    /// Add one operation.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when an operation or class already has the name, or for a malformed
+    /// signature (see [`Args::bind`]).
     pub fn register_operation(&mut self, operation: Operation) -> BridgeResult<()> {
         if self
             .operations
@@ -169,8 +217,12 @@ impl Registry {
         Ok(())
     }
 
-    /// Add one native class and its handlers. Reject duplicate names, methods, getters, and parameters.
-    /// Validate constructor parameters only when a public constructor is present.
+    /// Add one class and its handlers.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when an operation or class already has the name, when two members of the
+    /// class share a name, or for a malformed constructor or method signature (see [`Args::bind`]).
     pub fn register_class(&mut self, class: Class) -> BridgeResult<()> {
         if self.classes.iter().any(|entry| entry.name == class.name)
             || self.operations.iter().any(|entry| entry.name == class.name)
@@ -214,8 +266,8 @@ impl Registry {
         Ok(())
     }
 
-    /// List implemented operation and public-constructor families, sorted by name.
-    /// Factory-only classes contribute no inferred family; their registered factory operations do.
+    /// List the families of the operations and public constructors, sorted and without repeats.
+    /// A factory-only class adds no family; its factory operations do.
     pub fn families(&self) -> Vec<&'static str> {
         let mut names: Vec<_> = self
             .operations
@@ -233,7 +285,11 @@ impl Registry {
         names
     }
 
-    /// Require an implemented family. Return Unsupported when it has no registered handlers.
+    /// Check that `family` has a registered handler.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` when no operation or public constructor has this family.
     pub fn require_family(&self, family: &str) -> BridgeResult<()> {
         if self.families().contains(&family) {
             Ok(())
@@ -245,9 +301,19 @@ impl Registry {
         }
     }
 
-    /// Bind and run an implemented operation. Catch panics and preserve the first host failure.
-    /// The input must use the positional/keywords envelope. Numerical status stays in the result.
-    /// Registration already checked every signature, so binding skips that check (`Args::bind_registered`).
+    /// Bind `input` and run the operation `name`.
+    ///
+    /// `input` is the call record of [`Args::bind`]. A panic in the handler becomes an error.
+    /// Numerical status stays in the result value.
+    ///
+    /// # Errors
+    ///
+    /// - `Unsupported` for an unregistered name. The message lists the registered families.
+    /// - The binding errors of [`Args::bind`].
+    /// - `CallbackFailed` after a host callback failure, with the first host message (see
+    ///   [the error module](crate::error)).
+    /// - The error of the handler, or `Panic` for a panic in it.
+    /// - The errors of [`Value::validate`] for the result.
     pub fn call(&self, name: &str, input: &Value) -> BridgeResult<CallOutput> {
         let operation = self
             .operations
@@ -258,8 +324,14 @@ impl Registry {
         invoke(|context| (operation.run)(&args, context))
     }
 
-    /// Construct a registered class from bound arguments. Require an object of that exact class.
-    /// Return InvalidInput for a factory-only class. Call its registered factory operation instead.
+    /// Construct an object of the class `name` with its public constructor.
+    ///
+    /// # Errors
+    ///
+    /// - `Unsupported` for an unregistered class.
+    /// - `InvalidInput` for a factory-only class. Call its factory operation instead.
+    /// - The errors of [`Registry::call`] for the constructor call.
+    /// - `Type` when the constructor returns no object, or an object of another class.
     pub fn new_object(&self, name: &str, input: &Value) -> BridgeResult<ObjectOutput> {
         let class = self
             .classes
@@ -284,8 +356,13 @@ impl Registry {
         })
     }
 
-    /// Call a method or no-argument getter through the object's registered class.
-    /// Handlers borrow exact native types; no method is dispatched by unchecked state casts.
+    /// Call the method or getter `name` of `object`. A getter takes no arguments.
+    ///
+    /// # Errors
+    ///
+    /// - `WrongThread` outside the owner thread of the object.
+    /// - `Unsupported` for an unregistered class or member.
+    /// - The errors of [`Registry::call`] for the member call.
     pub fn call_method(
         &self,
         object: &ObjectRef,
@@ -312,9 +389,12 @@ impl Registry {
         ))
     }
 
-    /// Describe only implemented handlers as an ordered Value tree in schema version 1.
-    /// Description data contains no objects or callbacks.
-    /// Factory-only classes have None for constructor and its derived family metadata.
+    /// Describe the registered operations and classes as a [`Value`] tree.
+    ///
+    /// The record has the schema `designopt.bridge.registry/1`. It holds the version, the thread
+    /// contract, the families, and the operations and classes sorted by name, each with its
+    /// documentation and parameters. A factory-only class has `None` for `constructor` and
+    /// `family`. The tree holds no object or callback.
     pub fn describe(&self) -> Value {
         let mut operations: Vec<_> = self.operations.iter().collect();
         operations.sort_unstable_by_key(|operation| operation.name);
@@ -420,7 +500,7 @@ impl Registry {
         ])
     }
 
-    /// Explain a missing registration without claiming that known scope has been implemented.
+    /// Build the `Unsupported` error of a missing registration. It lists the registered families.
     fn unregistered(&self, kind: &str, name: &str) -> BridgeError {
         BridgeError::new(
             ErrorKind::Unsupported,
@@ -432,9 +512,9 @@ impl Registry {
     }
 }
 
-/// Isolate panic payloads before applying first-host-failure precedence.
-/// Merge host evidence before native evidence, so first fields win without losing partial native work.
-/// Replace malformed evidence with checked rejection text. Record a later caught native panic as plain evidence.
+/// Run one handler with a fresh call context, catch its panic, and apply host failure precedence.
+/// Host evidence merges before native evidence, so the host fields win and native fields are kept.
+/// A native panic after a host failure becomes `native_panic` evidence.
 fn invoke(run: impl FnOnce(&mut CallContext) -> BridgeResult<Value>) -> BridgeResult<CallOutput> {
     let mut context = CallContext::new();
     let outcome = catch_unwind(AssertUnwindSafe(|| run(&mut context)));
@@ -477,7 +557,7 @@ fn invoke(run: impl FnOnce(&mut CallContext) -> BridgeResult<Value>) -> BridgeRe
     })
 }
 
-/// Describe parameter metadata in declaration order without materializing runtime defaults.
+/// Describe parameters in declaration order. A default appears only as its `default_doc` text.
 fn describe_params(params: &[Param]) -> Value {
     Value::List(
         params

@@ -1,16 +1,4 @@
-//! Native boundary-band selection of the training designs near a requirement limit.
-//!
-//! Behavior: `select_boundary_band` receives the requirement deficits of evaluated training designs, one row per
-//! design. It selects every design whose absolute deficit is at most `band` and widens the selection to the
-//! `minimum_count` designs nearest to a limit when fewer lie in the band. It returns the native selection record
-//! as a dictionary.
-//!
-//! Theory: a refit on the selected designs is a weighted least-squares fit with weight one inside the band and
-//! zero outside it (a local fit). It spends the shape of the model on the region that decides the labels. The
-//! selection rule and the checks of the deficit values stay in `designopt_surrogate::select_boundary_band`. This
-//! file checks the Python types and the control values first, with the DesignOptPy order and texts, because a
-//! Python call can pass a Boolean, a float count, a negative count, or a Boolean array that the typed native
-//! fields cannot hold or would read silently.
+//! Boundary-band selection of the training designs near a requirement limit.
 
 use super::native_error;
 use super::regions::to_python;
@@ -21,21 +9,18 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyFloat, PyInt};
 
-/// Return whether a Python value is a Python or NumPy Boolean.
+/// Return true for a Python `bool` or a `numpy.bool_` value.
 ///
-/// Input: any Python object. Output: True for `bool` and `numpy.bool_` values. Python treats `bool` as a subclass
-/// of `int`, so the control readers call this check before their integer checks.
+/// The control readers check the Python types before the native call, because a Boolean, a float count, or a
+/// Boolean array would otherwise convert silently to a typed native field. Python treats `bool` as a subclass
+/// of `int`, so this check comes before the integer checks.
 fn is_boolean(value: &Bound<'_, PyAny>, numpy: &Bound<'_, PyModule>) -> PyResult<bool> {
     Ok(value.is_instance_of::<PyBool>() || value.is_instance(&numpy.getattr("bool_")?)?)
 }
 
-/// Read `band` with the DesignOptPy type and value rule.
+/// Read `band` as a finite positive float, with the errors that `select_boundary_band` lists.
 ///
-/// Input: any Python object. Output: the band as a finite positive `f64`.
-/// Errors: `TypeError("band must be a real number")` for a Python or NumPy Boolean and for a value that is not a
-/// Python or NumPy integer or float; `ValueError("band must be positive and finite")` for zero, a negative value,
-/// NaN, or an infinity. An integer too large for a float raises the `OverflowError` of the float conversion, as
-/// `float(band)` does in DesignOptPy.
+/// An integer too large for a float raises the `OverflowError` of `float(band)`.
 fn checked_band(value: &Bound<'_, PyAny>) -> PyResult<f64> {
     let numpy = PyModule::import(value.py(), "numpy")?;
     let is_real = value.is_instance_of::<PyInt>()
@@ -52,15 +37,7 @@ fn checked_band(value: &Bound<'_, PyAny>) -> PyResult<f64> {
     Ok(band)
 }
 
-/// Read `minimum_count` with the rule and texts of the DesignOptPy `validate_integer(..., minimum=1)`.
-///
-/// Input: any Python object. Output: the count as `usize`, in `[1, usize::MAX]` (`usize::MAX` is `2**64 - 1` on
-/// 64-bit platforms). The count is read without a narrower intermediate type, so every count that the native
-/// field holds is accepted.
-/// Errors: `TypeError("minimum_count must be a positive integer; received <type name>")` for a Python or NumPy
-/// Boolean and for a value that is not a Python or NumPy integer, also a float such as `2.0`;
-/// `ValueError("minimum_count must be a positive integer; received <value>")` for an integer below one; and
-/// `OverflowError` for an integer above `usize::MAX`, which the native count cannot hold.
+/// Read `minimum_count` as an integer in `[1, usize::MAX]`, with the errors that `select_boundary_band` lists.
 fn checked_minimum_count(value: &Bound<'_, PyAny>) -> PyResult<usize> {
     let py = value.py();
     let numpy = PyModule::import(py, "numpy")?;
@@ -82,17 +59,14 @@ fn checked_minimum_count(value: &Bound<'_, PyAny>) -> PyResult<usize> {
     count.extract()
 }
 
-/// Read `deficits` with the DesignOptPy type and rank rule as a `(n_samples, n_requirements)` matrix.
+/// Read `deficits` as an owned `(n_samples, n_requirements)` float64 matrix.
 ///
-/// Input: any object that `numpy.asarray` accepts. Output: an owned float64 matrix; a one-dimensional input becomes
-/// one requirement column. The native call checks the column count and the finiteness afterwards.
-/// Errors: `ValueError("deficits must be a real array of shape (n_samples,) or (n_samples, n_requirements)")` when
-/// the NumPy data type is not a real number type (Boolean, complex, text, and object arrays) or the rank is not one
-/// or two; the errors of `numpy.asarray` itself, for example for a ragged list.
+/// A one-dimensional input becomes one requirement column. The native call checks the column count and the
+/// finiteness. The errors are those that `select_boundary_band` lists, and those of `numpy.asarray`.
 fn checked_deficits(deficits: &Bound<'_, PyAny>) -> PyResult<Array2<f64>> {
     let numpy = PyModule::import(deficits.py(), "numpy")?;
     let raw = numpy.call_method1("asarray", (deficits,))?;
-    // The DesignOptPy rule: a NumPy number type that is not complex. Boolean, text, and object data types are
+    // A real array has a NumPy number type that is not complex. Boolean, text, and object data types are
     // not number types, so a Boolean array is not read as zeros and ones.
     let is_real = numpy
         .call_method1(
@@ -126,28 +100,25 @@ fn checked_deficits(deficits: &Bound<'_, PyAny>) -> PyResult<Array2<f64>> {
 
 /// Select the training designs whose absolute deficit lies in a band, widened to a minimum count.
 ///
-/// Inputs: `deficits`, finite real deficits of the evaluated training designs, shape (n_samples,) for one
-/// requirement or (n_samples, n_requirements) with at least one column (a deficit at or below zero satisfies its
-/// requirement; pass the finite training rows of the model, for example from `measure_to_deficit`); `band`
-/// (default 0.1), the finite positive largest absolute deficit inside the band, a Python or NumPy integer or
-/// float; `minimum_count` (default 20), the smallest number of selected designs, a Python or NumPy integer in
+/// A refit on the selected designs is a local fit: a weighted least-squares fit with weight one inside the
+/// band and zero outside it. It spends the shape of the model on the region that decides the labels.
+///
+/// Parameters: `deficits` holds the finite deficits of the evaluated training designs, with shape
+/// (n_samples,) or (n_samples, n_requirements) and at least one column; for example the output of
+/// `measure_to_deficit`. `band` (default 0.1) is the finite positive largest absolute deficit inside the
+/// band. `minimum_count` (default 20) is the smallest number of selected designs, an integer in
 /// `[1, 2**64 - 1]` on 64-bit platforms.
 ///
-/// Output: `{band, minimum_count, absolute_deficit, is_selected, design_count, largest_deficit, is_widened}`. The
-/// absolute deficit of a row is `|max_j d_ij|`, in `[0, inf)`. A row is selected when it is at most `band`
-/// (inclusive). When fewer than `minimum_count` rows lie in the band, the selection widens to the
-/// `min(minimum_count, n)` rows of smallest absolute deficit, in a stable order (equal values keep their row
-/// order), and `is_widened` is True. `largest_deficit` is the largest selected absolute deficit, or None without a
-/// selected row (zero rows only). The outputs are exact functions of the inputs.
+/// Returns `{band, minimum_count, absolute_deficit, is_selected, design_count, largest_deficit, is_widened}`.
+/// The absolute deficit of a row is `|max_j d_ij|`. A row is selected when this value is at most `band`.
+/// When fewer than `minimum_count` rows lie in the band, the selection widens to the `min(minimum_count, n)`
+/// rows of smallest absolute deficit (equal values keep their row order), and `is_widened` is True.
+/// `largest_deficit` is the largest selected absolute deficit, or None when there are no rows.
 ///
-/// Errors, in the DesignOptPy order and with its texts, all before any work: `TypeError("band must be a real
-/// number")` for a Boolean or a value that is not an integer or a float; `ValueError("band must be positive and
-/// finite")`; `TypeError("minimum_count must be a positive integer; received <type name>")` for a Boolean or a
-/// value that is not an integer, also `2.0`; `ValueError("minimum_count must be a positive integer; received
-/// <value>")` for a count below one (`OverflowError` above `2**64 - 1`, which the native count cannot hold);
-/// `ValueError("deficits must be a real array of shape (n_samples,) or (n_samples, n_requirements)")` for a
-/// Boolean, complex, text, or object array or another rank; `ValueError("deficits must have at least one
-/// requirement column")`; and `ValueError("deficits must be finite")` for NaN or a signed infinity.
+/// Raises, before any work: `TypeError` when `band` is a Boolean or not a real number, or when
+/// `minimum_count` is a Boolean or not an integer (also `2.0`); `ValueError` when `band` is not positive and
+/// finite, when `minimum_count` is below one, when `deficits` is not a real array of rank one or two, has no
+/// column, or holds NaN or an infinity; `OverflowError` when `minimum_count` exceeds `2**64 - 1`.
 #[pyfunction(
     name = "select_boundary_band",
     signature = (deficits, *, band=0.1, minimum_count=20)
@@ -159,7 +130,7 @@ fn py_select_boundary_band(
     #[pyo3(from_py_with = checked_minimum_count)] minimum_count: usize,
 ) -> PyResult<Py<PyAny>> {
     // PyO3 reads the arguments in declaration order, so `band` and then `minimum_count` are checked before the
-    // deficits are read, as in DesignOptPy and in the native call.
+    // deficits are read.
     let deficits = checked_deficits(deficits)?;
     let options = BoundaryBandOptions {
         band,

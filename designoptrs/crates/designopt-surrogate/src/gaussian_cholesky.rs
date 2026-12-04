@@ -1,28 +1,4 @@
-//! Cholesky factorization of covariance and kernel matrices, in safe Rust.
-//!
-//! Behavior: [`cholesky`] factors a square symmetric matrix `A` into `A = L L^T`, with `L` lower triangular.
-//! It returns the same stored matrix, bit for bit, as `nalgebra::linalg::Cholesky::new`, and it fails for
-//! the same matrices. It only reads the lower triangle and keeps the input values in the strict upper triangle.
-//! It is faster for every size that the Gaussian process and kernel ridge use, because it reuses each loaded
-//! factor entry several times.
-//!
-//! Theory: the entries of `L` are `l_jj = sqrt(a_jj - sum_{k<j} l_jk^2)` and
-//! `l_ij = (a_ij - sum_{k<j} l_ik l_jk) / l_jj` for `i > j`. The column algorithm of nalgebra subtracts the
-//! products from `a_ij` one at a time, in increasing `k`, and then divides by the pivot `l_jj`.
-//! Floating-point subtraction is not associative, so this order fixes the rounding of every entry.
-//! Any loop order that keeps, for each entry, the order of its subtractions gives the same bits.
-//! Two reorderings use that freedom:
-//! - Column panels. The columns are factored in panels of [`PANEL`] columns. Before a panel is factored,
-//!   the products of all earlier columns are subtracted from every panel entry. Each earlier column is then
-//!   read once per panel instead of once per column. This is a left-looking blocked factorization.
-//! - Register tiles. During that subtraction, a tile of [`TILE`] rows by [`TILE`] columns of the panel stays
-//!   in registers while `k` runs over the earlier columns. Each step loads `2 * TILE` factor entries for
-//!   `TILE * TILE` multiply-subtracts. The plain column algorithm loads two values and stores one for each.
-//!
-//! The decisions are the same too. The factorization stops at the first pivot `d` that is zero, negative,
-//! or NaN, which is the test of `Cholesky::new`. With the same bits, the same pivot fails first.
-//! The method does not pivot and does not estimate the condition number. A successful factorization does
-//! not prove that the matrix is well conditioned.
+//! Tiled Cholesky factorization of covariance and kernel matrices: [`cholesky`].
 
 use nalgebra::{DMatrix, Dyn, linalg::Cholesky};
 
@@ -34,9 +10,29 @@ const TILE: usize = 4;
 
 /// Return the Cholesky factor of a square symmetric matrix, or `None` when a pivot is zero, negative, or NaN.
 ///
-/// Input: a square matrix whose lower triangle holds the matrix to factor. The strict upper triangle is
-/// not read. Output: the factor in nalgebra's form, with `L` in the lower triangle and the input values in the
-/// strict upper triangle, exactly as `Cholesky::new` returns it. See the module documentation for the method.
+/// Input: a square matrix whose lower triangle holds the matrix `A` to factor. The strict upper triangle is
+/// not read. Output: `A = L L^T` in nalgebra's form, with `L` in the lower triangle and the input values in the
+/// strict upper triangle. The stored matrix and the failures are those of `nalgebra::linalg::Cholesky::new`,
+/// bit for bit. This function is faster for the sizes of the Gaussian process and kernel ridge, because it
+/// reuses each loaded factor entry several times.
+///
+/// Theory: the entries of `L` are `l_jj = sqrt(a_jj - sum_{k<j} l_jk^2)` and
+/// `l_ij = (a_ij - sum_{k<j} l_ik l_jk) / l_jj` for `i > j`. The column algorithm of nalgebra subtracts the
+/// products from `a_ij` one at a time, in increasing `k`, and then divides by the pivot `l_jj`.
+/// Floating-point subtraction is not associative, so this order fixes the rounding of every entry.
+/// Any loop order that keeps, for each entry, the order of its subtractions gives the same bits.
+/// Two reorderings use that freedom:
+/// - Column panels. The columns are factored in panels of [`PANEL`] columns. Before a panel is factored,
+///   the products of all earlier columns are subtracted from every panel entry. Each earlier column is then
+///   read once per panel instead of once per column. This is a left-looking blocked factorization.
+/// - Register tiles. During that subtraction, a tile of [`TILE`] rows by [`TILE`] columns of the panel stays
+///   in registers while `k` runs over the earlier columns. Each step loads `2 * TILE` factor entries for
+///   `TILE * TILE` multiply-subtracts. The plain column algorithm loads two values and stores one for each.
+///
+/// The factorization stops at the first pivot that is zero, negative, or NaN, which is the test of
+/// `Cholesky::new`. With the same bits, the same pivot fails first. The method does not pivot and does not
+/// estimate the condition number, so a successful factorization does not prove that the matrix is well
+/// conditioned.
 ///
 /// # Panics
 ///

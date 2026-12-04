@@ -1,4 +1,5 @@
-//! Native candidate geometry and copied region evidence for Python workflows.
+//! Bind `CandidateRegion`, region sampling and measure, trimming proposals, and the region record
+//! converter.
 
 use super::dynamic_regions::finish;
 use super::scalars::checked_extract;
@@ -11,7 +12,8 @@ use pyo3::types::{PyDict, PyList};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Preserve invalid input as ValueError and attach the native status to unavailable geometry.
+/// Map a region error: invalid input to `ValueError`, everything else to `RuntimeError` with its
+/// status attribute.
 pub(super) fn region_error(error: RegionError) -> PyErr {
     match error {
         RegionError::InvalidInput(message) => PyValueError::new_err(message),
@@ -31,7 +33,7 @@ pub(super) fn region_error(error: RegionError) -> PyErr {
             });
             error
         }
-        // A sampling limit keeps the `work-limit` status of the bindings. Its counts stay in the message.
+        // A sampling limit reports the `work-limit` status; its counts stay in the message.
         error @ RegionError::SamplingLimit { .. } => {
             let error = PyRuntimeError::new_err(error.to_string());
             Python::attach(|py| {
@@ -42,7 +44,7 @@ pub(super) fn region_error(error: RegionError) -> PyErr {
     }
 }
 
-/// Parse optional geometry caps with strict integer controls. None disables each cap.
+/// Parse the geometry work mapping that `CandidateRegion` documents.
 pub(super) fn geometry_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<GeometryWorkPolicy> {
@@ -65,7 +67,7 @@ pub(super) fn geometry_options(
                 "maximum_linear_program_iterations" => {
                     options.maximum_linear_program_iterations = checked_extract(&value)?
                 }
-                // Feasibility tolerance of the convex-comparison programs, a real in [1e-10, 1e-3]; `validate` checks it.
+                // A real in [1e-10, 1e-3]; `validate` checks it.
                 "linear_program_tolerance" => {
                     options.linear_program_tolerance = checked_extract(&value)?
                 }
@@ -81,7 +83,7 @@ pub(super) fn geometry_options(
     Ok(options)
 }
 
-/// Parse rejection work caps and optional evidence controls without changing native defaults.
+/// Parse the rejection-sampling mapping of `sample_region`; omitted keys keep the native defaults.
 pub(super) fn sampling_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<RegionSamplingOptions> {
@@ -108,9 +110,7 @@ pub(super) fn sampling_options(
     Ok(options)
 }
 
-/// Parse measure count, seed, confidence, refresh, and membership-row cap controls.
-/// None selects the native evidence-derived count. `maximum_membership_rows` caps the Monte Carlo points
-/// classified against the region; None, the default, sets no cap.
+/// Parse the `options` mapping of `estimate_region_measure`; omitted keys keep the native defaults.
 pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<MeasureOptions> {
     let mut options = MeasureOptions::default();
     if let Some(dictionary) = dictionary {
@@ -124,7 +124,8 @@ pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                 "maximum_membership_rows" => {
                     options.maximum_membership_rows = checked_extract(&value)?
                 }
-                // Positive row count of one membership call, or None for one batch; `Some(0)` is a native input error.
+                // A positive row count of one membership call, or None for one batch; 0 is a native
+                // input error.
                 "evaluation_batch_size" => options.evaluation_batch_size = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
@@ -137,7 +138,7 @@ pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
     Ok(options)
 }
 
-/// Parse positive facet weights and independent built-in score rules. No scorer changes membership labels.
+/// Parse the scoring mapping that `CandidateRegion` documents; `enabled` is the initial switch.
 pub(super) fn scoring_options(
     dictionary: Option<&Bound<'_, PyDict>>,
     enabled: bool,
@@ -209,7 +210,7 @@ pub(super) fn scoring_options(
     Ok(options)
 }
 
-/// Parse planar lifecycle choices without accepting removed digit-rounding pruning controls.
+/// Parse the `options` mapping of `CandidateRegion.planar`.
 fn planar_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<PlanarRegionOptions> {
     let mut options = PlanarRegionOptions::default();
     if let Some(dictionary) = dictionary {
@@ -284,12 +285,11 @@ fn planar_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<PlanarRegi
     Ok(options)
 }
 
-/// Canonical names of `growth_direction_type`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Accepted names of `growth_direction_type` for corner regions.
 const GROWTH_DIRECTION_TYPE_NAMES: &[&str] =
     &["proportional", "isotropic", "corner-direction", "diagonal"];
 
-/// Parse corner lifecycle choices. Partition proof batching remains a fixed internal detail.
+/// Parse the `options` mapping of `CandidateRegion.corner_removal`.
 fn corner_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CornerRegionOptions> {
     let mut options = CornerRegionOptions::default();
     if let Some(dictionary) = dictionary {
@@ -367,7 +367,7 @@ fn corner_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CornerRegi
     Ok(options)
 }
 
-/// Parse hull projection units, explicit tolerance, growth scaling, optional built-in facet ranking, and fast trial membership.
+/// Parse the `options` mapping of `CandidateRegion.fit_hull` and `CandidateRegion.pending_hull`.
 fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOptions> {
     let mut options = HullRegionOptions::default();
     if let Some(dictionary) = dictionary {
@@ -389,7 +389,8 @@ fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOp
                     options.scoring =
                         scoring_options(Some(value.cast::<PyDict>()?), options.scoring.enabled)?
                 }
-                // Relative widening of the proposal box toward the outside evidence, a real in [0, 1].
+                // Relative widening of the proposal box toward the outside evidence, a real in [0,
+                // 1].
                 "sampling_box_slack" => options.sampling_box_slack = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
@@ -403,9 +404,7 @@ fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOp
     Ok(options)
 }
 
-/// Parse box evidence options. `keep_defining_rows_only` (default false) keeps only the rows that define
-/// the box after each full update. `sampling_box_slack` (default 0, a real in [0, 1]) widens the proposal box
-/// toward the outside evidence; the native constructor checks it. Membership does not change.
+/// Parse the `options` mapping of `CandidateRegion.box_region` and `CandidateRegion.fit_box`.
 fn box_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<BoxRegionOptions> {
     let mut options = BoxRegionOptions::default();
     if let Some(dictionary) = dictionary {
@@ -424,7 +423,7 @@ fn box_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<BoxRegionOpti
     Ok(options)
 }
 
-/// Parse finite planar anchors, directions, and coordinate scales from sample-independent cut descriptions.
+/// Parse planar cuts: (anchor, inward normal, normalization) triples of finite vectors.
 fn planar_cuts(values: &Bound<'_, PyAny>) -> PyResult<Vec<PlanarCut>> {
     values
         .try_iter()?
@@ -435,7 +434,7 @@ fn planar_cuts(values: &Bound<'_, PyAny>) -> PyResult<Vec<PlanarCut>> {
         .collect()
 }
 
-/// Parse finite corner anchors and strict Boolean directions. Numeric direction arrays are invalid.
+/// Parse corner cuts: (anchor, direction) pairs; a direction must be a Boolean array.
 fn corner_cuts(values: &Bound<'_, PyAny>) -> PyResult<Vec<CornerCut>> {
     values
         .try_iter()?
@@ -446,10 +445,35 @@ fn corner_cuts(values: &Bound<'_, PyAny>) -> PyResult<Vec<CornerCut>> {
         .collect()
 }
 
-/// Immutable checked native geometry with finite, positive-width domain metadata.
-/// Use box_region(), fit_box(), fit_hull(), planar(), or corner_removal() to construct concrete geometry.
-/// Membership labels are authoritative. Scores rank points and need not be physical distances.
-/// Dynamic geometry can accept points outside its domain metadata and retains an optional containment certificate.
+/// An immutable candidate region: a design-space subset with a membership rule.
+///
+/// A region has a kind: "bounding-box", "convex-hull", "planar" (a box cut by half-spaces),
+/// "corner-removal" (a box with open orthants removed), or "dynamic" (a Python provider). Build one
+/// with `box_region`, `fit_box`, `fit_hull`, `pending_hull`, `planar`, or `corner_removal`. Every
+/// operation returns a new region and leaves this one unchanged.
+///
+/// The membership labels are authoritative. A score only ranks points: it is not a physical
+/// distance, and no score changes a label. A region carries four boxes with different meanings:
+/// `bounds` is the declared domain, `sampling_box` is a proposal box, `membership_box` is a
+/// certified containing box, and `plot_envelope` is a drawing extent. A dynamic region can accept
+/// points outside its domain.
+///
+/// Shared mappings:
+/// - `geometry_work` (also `geometry`; dict or None): the work caps of exact geometry, with the
+///   fields of the native `GeometryWorkPolicy` (designopt-regions), which documents their meanings
+///   and defaults: `precision_digits`, `maximum_combinations`, `planar_vertex_method`,
+///   `maximum_facets`, `maximum_cells`, `maximum_linear_programs`,
+///   `maximum_linear_program_iterations`, and `linear_program_tolerance` (in [1e-10, 1e-3]). None
+///   as a cap value disables that cap. An unknown key raises `ValueError("unknown geometry option:
+///   <name>")`.
+/// - `scoring` (dict or None): the built-in score of cut and hull regions. Keys: `enabled` (bool),
+///   `weights` (None, or a positive finite scalar or one weight per cut or facet), `score_good`
+///   ("geometric-mean" or "worst-case"), and `score_bad` ("euclidean-norm" or "worst-case").
+///
+/// Errors: invalid input raises `ValueError`. Unavailable geometry (degenerate points, a work cap,
+/// or unavailable arithmetic) raises `RuntimeError` with a `geometry_status` attribute, such as
+/// "work-limit". A failed provider call raises `RuntimeError` with a `region_operation` attribute,
+/// unless the original Python exception is raised.
 #[pyclass(name = "CandidateRegion", frozen, unsendable, module = "designoptrs")]
 #[derive(Clone)]
 pub(super) struct PyCandidateRegion {
@@ -458,14 +482,18 @@ pub(super) struct PyCandidateRegion {
 
 #[pymethods]
 impl PyCandidateRegion {
-    /// Return true only when native cut or hull geometry needs its first evidence-defined envelope.
+    /// True when a cut or hull region still needs evidence to define its first envelope.
     #[getter]
     fn needs_initial_evidence(&self) -> bool {
         self.inner.needs_initial_evidence()
     }
 
-    /// Replace cut geometry and evidence. An omitted candidate envelope is inferred from retained in-domain rows.
-    /// Classify each supplied row once. This operation accepts planar and corner geometry only.
+    /// Return the planar or corner region with new cuts and new evidence.
+    ///
+    /// `samples` (2D array of float) is classified once, row by row. `cuts` has the form of the
+    /// constructor (`planar` or `corner_removal`). `candidate` (`DesignBox` or None) sets the
+    /// envelope; None infers it from the retained in-domain rows. Raises `ValueError` for another
+    /// region kind.
     #[pyo3(signature=(samples,cuts,*,candidate=None))]
     fn generated(
         &self,
@@ -494,8 +522,11 @@ impl PyCandidateRegion {
         Ok(Self { inner })
     }
 
-    /// Add native cuts and refresh evidence once under the stored pruning controls.
-    /// Trial mode skips detailed redundancy proofs. The membership envelope stays fixed after initialization.
+    /// Return the planar or corner region with added cuts and evidence refreshed once.
+    ///
+    /// The stored pruning options apply. `trial=True` skips the detailed redundancy proofs. The
+    /// membership envelope stays fixed after initialization. `geometry_work` is checked but not
+    /// used. Raises `ValueError` for another region kind.
     #[pyo3(signature=(samples,cuts,*,trial=false,geometry_work=None))]
     fn updated(
         &self,
@@ -524,7 +555,9 @@ impl PyCandidateRegion {
         };
         Ok(Self { inner })
     }
-    /// Construct an uninitialized hull or a pending box seed without enumerating any corners.
+    /// Return an uninitialized hull region, or a hull seeded from the `candidate` box.
+    ///
+    /// `options`: as for `fit_hull`.
     #[staticmethod]
     #[pyo3(signature=(domain,*,candidate=None,options=None))]
     fn pending_hull(
@@ -547,13 +580,20 @@ impl PyCandidateRegion {
             inner: Region::ConvexHull(region),
         })
     }
-    /// Attach finite native evidence through the region's initialization or fixed-envelope rule.
+    /// Return the region with finite evidence rows attached by its initialization or fixed-envelope
+    /// rule.
     fn with_evidence(&self, samples: RealArray2) -> PyResult<Self> {
         Ok(Self {
             inner: finish(self.inner.with_evidence(samples.as_array()), &[&self.inner])?,
         })
     }
-    /// Expose fitted hull deficits before aggregate ranking, including the configured or query tolerance.
+    /// Return the facet deficits of a hull region before aggregate ranking.
+    ///
+    /// The result has one row per sample and one column per facet; a positive deficit rejects the
+    /// point. `tolerance` (float or None) replaces the automatic allowance; None uses the stored
+    /// tolerance, then the automatic allowance. Raises `ValueError` for another region kind or
+    /// invalid rows, and `RuntimeError` with `geometry_status` for a pending box seed (it has no
+    /// facets) or a deficit that is not finite.
     #[pyo3(signature=(samples,*,tolerance=None))]
     fn facet_deficits<'py>(
         &self,
@@ -571,8 +611,11 @@ impl PyCandidateRegion {
             )),
         }
     }
-    /// Compare matching-domain geometry using native exact box, convex Hausdorff, or canonical corner-face rules.
-    /// Return complete/unavailable evidence and actual geometry work. A work cap never becomes false zero change.
+    /// Compare this region with `other` on the same domain.
+    ///
+    /// The rule depends on the kinds: exact box comparison, convex Hausdorff distance, or canonical
+    /// corner faces. Returns the comparison record with the actual geometry work. A work cap gives
+    /// an incomplete record, never a false zero change.
     #[pyo3(signature = (other, *, geometry_work=None))]
     fn geometry_change(
         &self,
@@ -587,8 +630,11 @@ impl PyCandidateRegion {
         to_python(py, &result)
     }
 
-    /// Check complete native containment under explicit reconstruction and linear-program work caps.
-    /// Matching convex domains use native solver tolerances. Mixed corner/convex comparisons are invalid.
+    /// Return whether this region lies completely inside `container`.
+    ///
+    /// Convex comparisons on matching domains use the solver tolerance of `geometry_work`. A
+    /// comparison between corner and convex geometry raises `ValueError`. A work cap raises
+    /// `RuntimeError` with `geometry_status`.
     #[pyo3(signature = (container, *, geometry_work=None))]
     fn is_subset(
         &self,
@@ -604,8 +650,12 @@ impl PyCandidateRegion {
             &[&self.inner, &container.inner],
         )
     }
-    /// Fit the tight inclusive box of inside finite evidence rows; retain the original aligned labels.
-    /// Optional evidence options act at later full updates.
+    /// Fit the tight inclusive box of the finite rows labeled inside, and keep the aligned labels.
+    ///
+    /// `options` (dict or None): `keep_defining_rows_only` (default False) keeps only the rows that
+    /// define the box after each full update; `sampling_box_slack` (a real in [0, 1], default 0)
+    /// widens the proposal box toward the outside evidence. Both act at later full updates and do
+    /// not change membership.
     #[staticmethod]
     #[pyo3(signature = (domain, samples, inside, *, options=None))]
     fn fit_box(
@@ -624,8 +674,9 @@ impl PyCandidateRegion {
             ),
         })
     }
-    /// Construct a domain box or a contained candidate box. Fixed candidate coordinates are valid.
-    /// Optional evidence options act at later full updates.
+    /// Return a box region: the whole domain, or the contained `candidate` box.
+    ///
+    /// Fixed candidate coordinates are valid. `options`: as for `fit_box`.
     #[staticmethod]
     #[pyo3(signature = (domain, candidate=None, *, options=None))]
     fn box_region(
@@ -647,8 +698,14 @@ impl PyCandidateRegion {
         })
     }
 
-    /// Fit a full-dimensional convex hull to finite rows marked inside by aligned Boolean labels.
-    /// Degenerate evidence or exceeded geometry caps raise a geometry-status RuntimeError.
+    /// Fit a full-dimensional convex hull to the finite rows labeled inside.
+    ///
+    /// `options` (dict or None): the fields of the native `HullRegionOptions` (designopt-regions),
+    /// which documents their meanings and defaults: `normalize_variables`,
+    /// `normalize_growth_direction`, `classification_tolerance`, `fast_trial_membership`,
+    /// `keep_defining_rows_only`, `sampling_box_slack`, `compute_variant_score` (the scoring
+    /// switch), and `variant_score_policy` (a scoring mapping, see `CandidateRegion`). Degenerate
+    /// evidence or an exceeded geometry cap raises `RuntimeError` with `geometry_status`.
     #[staticmethod]
     #[pyo3(signature = (domain, samples, inside, *, geometry_work=None, options=None))]
     fn fit_hull(
@@ -672,7 +729,19 @@ impl PyCandidateRegion {
         })
     }
 
-    /// Intersect a box with inclusive half-spaces, each supplied as (anchor, inward_normal, normalization).
+    /// Return a box intersected with inclusive half-spaces.
+    ///
+    /// `cuts`: a sequence of (anchor, inward_normal, normalization) triples of finite vectors.
+    /// `candidate` (`DesignBox` or None) sets the envelope. `variant_score` (bool) is the initial
+    /// scoring switch. `options` (dict or None): the fields of the native `PlanarRegionOptions`
+    /// (designopt-regions), which documents their meanings and defaults: `tolerance`,
+    /// `shape_definition`, `measure_samples`, `measure_estimation_factor`,
+    /// `normalize_growth_direction`, `check_redundant_trimming_growth`,
+    /// `check_redundant_trimming_update`, `check_duplicate_points_growth`,
+    /// `check_duplicate_points_update`, `check_redundancy_cadence`,
+    /// `perform_detailed_redundancy_check`, `redundancy_margin`, `redundancy_rule`,
+    /// `witness_source` ("evidence" or "anchors"), and `growth_direction_type` ("plane-direction"
+    /// or "away-from-center"). `scoring`: see `CandidateRegion`.
     #[staticmethod]
     #[pyo3(signature = (domain, cuts, *, candidate=None, variant_score=false, options=None, scoring=None))]
     fn planar(
@@ -699,8 +768,19 @@ impl PyCandidateRegion {
         })
     }
 
-    /// Remove open orthants, each supplied as (finite_anchor, Boolean_direction_vector).
-    /// True removes above the anchor. Equality stays inside. Numeric direction labels are invalid.
+    /// Return a box with open orthants removed.
+    ///
+    /// `cuts`: a sequence of (finite_anchor, direction) pairs; `direction` is a Boolean array,
+    /// where True removes the side above the anchor. Points equal to the anchor stay inside. A
+    /// numeric direction array raises `TypeError`. `options` (dict or None): the fields of the
+    /// native `CornerRegionOptions` (designopt-regions), which documents their meanings and
+    /// defaults: `measure_samples`, `measure_estimation_factor`, `detach_tolerance`,
+    /// `shape_definition`, `normalize_growth_direction`, `check_redundant_trimming_growth`,
+    /// `check_redundant_trimming_update`, `check_duplicate_points_growth`,
+    /// `check_duplicate_points_update`, `check_redundancy_cadence`, `redundancy_maximum_cells`,
+    /// `redundancy_neighbor_count`, `sampling_box_maximum_points`,
+    /// `perform_detailed_redundancy_check`, and `growth_direction_type` ("proportional",
+    /// "isotropic", "corner-direction", or "diagonal"). The other parameters are as for `planar`.
     #[staticmethod]
     #[pyo3(signature = (domain, cuts, *, candidate=None, variant_score=false, options=None, scoring=None))]
     fn corner_removal(
@@ -727,7 +807,7 @@ impl PyCandidateRegion {
         })
     }
 
-    /// Return the concrete native geometry name.
+    /// The region kind: "bounding-box", "convex-hull", "planar", "corner-removal", or "dynamic".
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner {
@@ -739,8 +819,8 @@ impl PyCandidateRegion {
         }
     }
 
-    /// Return an independent immutable copy of the declared finite domain metadata.
-    /// Inspect membership_box for a certified containing box.
+    /// The declared finite domain, as a new `DesignBox`. It is not a containment certificate; see
+    /// `membership_box`.
     #[getter]
     fn bounds(&self) -> PyDesignBox {
         PyDesignBox {
@@ -748,8 +828,8 @@ impl PyCandidateRegion {
         }
     }
 
-    /// Return an immutable proposal box. Its points still need region membership checks.
-    /// The proposal box does not certify that every accepted point lies inside it.
+    /// The proposal box, as a new `DesignBox`. Proposed points still need a membership check, and
+    /// accepted points can lie outside it.
     #[getter]
     fn sampling_box(&self) -> PyDesignBox {
         PyDesignBox {
@@ -757,8 +837,7 @@ impl PyCandidateRegion {
         }
     }
 
-    /// Return a certified containing box, or None when no finite membership containment certificate is declared.
-    /// A proposal box alone does not prove that every accepted design lies inside it.
+    /// A certified box that contains every member, or None when the region declares none.
     #[getter]
     fn membership_box(&self) -> Option<PyDesignBox> {
         self.inner.membership_box().map(|inner| PyDesignBox {
@@ -766,7 +845,7 @@ impl PyCandidateRegion {
         })
     }
 
-    /// Return an immutable plotting envelope. It does not replace certified membership bounds.
+    /// The plotting extent, as a new `DesignBox`. It is not a membership bound.
     #[getter]
     fn plot_envelope(&self) -> PyDesignBox {
         PyDesignBox {
@@ -774,7 +853,8 @@ impl PyCandidateRegion {
         }
     }
 
-    /// Return retained sample, inside, and shape arrays, or None when evidence is unavailable.
+    /// The retained evidence (sample, inside, and shape arrays), or None when the region keeps
+    /// none.
     #[getter]
     fn definition(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         self.inner
@@ -783,7 +863,11 @@ impl PyCandidateRegion {
             .transpose()
     }
 
-    /// Classify finite sample-major rows. Return aligned Boolean is_inside and real score arrays.
+    /// Classify finite rows (one design per row) and return the record `{is_inside, score}`.
+    ///
+    /// `include_bounding_box=False` drops the envelope box from the test, and
+    /// `distance_to_plane_tolerance` (float or None) replaces the stored plane tolerance. Both need
+    /// cut geometry; the tolerance needs a planar region. Otherwise they raise `ValueError`.
     #[pyo3(signature=(samples,*,include_bounding_box=true,distance_to_plane_tolerance=None))]
     fn classify(
         &self,
@@ -812,9 +896,10 @@ impl PyCandidateRegion {
         to_python(py, &result)
     }
 
-    /// Return one inclusive membership label per finite query row of the local region dimension.
-    /// The labels come from the score-free native label path. They equal the `is_inside` labels of `classify`;
-    /// errors that only the score arithmetic raises do not occur.
+    /// Return one inclusive membership label per finite row.
+    ///
+    /// The labels equal the `is_inside` labels of `classify`, but no score is computed, so errors
+    /// that only the score arithmetic raises do not occur.
     fn contains<'py>(
         &self,
         py: Python<'py>,
@@ -823,7 +908,9 @@ impl PyCandidateRegion {
         Ok(finish(self.inner.inside_labels(samples.as_array()), &[&self.inner])?.into_pyarray(py))
     }
 
-    /// Grow by a finite nonnegative fraction of domain widths. Return independent native geometry.
+    /// Return the region grown by `rate`, a finite nonnegative fraction of the domain widths.
+    ///
+    /// A required refit that exceeds `geometry_work` raises `RuntimeError` with `geometry_status`.
     #[pyo3(signature = (rate, *, geometry_work=None))]
     fn expanded(
         &self,
@@ -838,7 +925,7 @@ impl PyCandidateRegion {
         })
     }
 
-    /// Return exact ambient measure when available, or None when estimation is required.
+    /// Return the exact measure in design-space units, or None when only an estimate is available.
     #[pyo3(signature = (*, geometry_work=None))]
     fn exact_measure(&self, geometry_work: Option<&Bound<'_, PyDict>>) -> PyResult<Option<f64>> {
         finish(
@@ -847,14 +934,21 @@ impl PyCandidateRegion {
         )
     }
 
-    /// Planar regions only: return the vertices, facets, and measure of the region or of one slice.
+    /// Return the vertices, facets, and measure of a planar region or of one slice.
     ///
-    /// Inputs: `tolerance` (finite, at least 0, default 1e-9), the nonnegative plane tolerance in unit-envelope
-    /// coordinates; `fixed_variables` (None, or one value per coordinate with NaN for a free coordinate and fixed
-    /// values inside the domain); and `maximum_candidates` (positive, or None for no cap; default 1000000), the
-    /// cap on the plane choices examined. Output: the `PlanarHullEvidence` record. A work cap or unavailable
-    /// arithmetic gives no arrays, no measure, and an explicit `status`; an empty slice is complete with measure 0.
-    /// Errors: `ValueError` for invalid inputs and for a region that is not planar.
+    /// Parameters:
+    /// - `tolerance` (float): the plane tolerance in unit-envelope coordinates, finite and at least
+    ///   0. Default 1e-9.
+    /// - `fixed_variables` (array of float or None): one value per coordinate, NaN for a free
+    ///   coordinate. A fixed value must lie inside the domain.
+    /// - `maximum_candidates` (int or None): positive cap on the plane choices examined; None sets
+    ///   no cap. Default 1000000.
+    ///
+    /// Returns: the `PlanarHullEvidence` record. A work cap or unavailable arithmetic gives no
+    /// arrays, no measure, and an explicit `status`. An empty slice is complete with measure 0.
+    ///
+    /// Raises:
+    /// - `ValueError`: invalid inputs, or a region that is not planar.
     #[pyo3(
         signature = (tolerance=1e-9, fixed_variables=None, *, maximum_candidates=Some(1_000_000)),
         text_signature = "($self, tolerance=1e-9, fixed_variables=None, *, maximum_candidates=1000000)"
@@ -887,11 +981,17 @@ impl PyCandidateRegion {
 
 /// Return the normalized description of a region that the geometry comparisons use.
 ///
-/// Inputs: a native region and the optional geometry work policy `geometry`, whose `precision_digits` sets the
-/// rounding. Output: the `GeometryDescription` record `{kind, bounds, boundary, complete, status}` in coordinates
-/// normalized to the declared domain. A work or arithmetic limit gives `complete=False`, no arrays, and the
-/// geometry status; it is not an error. Errors: `ValueError` for an invalid policy and for a dynamic region,
-/// which has no native description.
+/// Parameters:
+/// - `region` (`CandidateRegion`): a native region.
+/// - `geometry` (dict or None): the geometry work mapping (see `CandidateRegion`);
+///   `precision_digits` sets the rounding.
+///
+/// Returns: the `GeometryDescription` record `{kind, bounds, boundary, complete, status}`, in
+/// coordinates normalized to the declared domain. A work or arithmetic limit gives
+/// `complete=False`, no arrays, and the status; it is not an error.
+///
+/// Raises:
+/// - `ValueError`: an invalid policy, or a dynamic region, which has no native description.
 #[pyfunction(name = "describe_geometry", signature = (region, *, geometry=None))]
 fn py_describe_geometry(
     py: Python<'_>,
@@ -905,10 +1005,30 @@ fn py_describe_geometry(
     to_python(py, &description)
 }
 
-/// Draw feasible rows through declared native providers, rejection, or exact-chord hit-and-run with an independent seed.
-/// Return partial samples, actual work counts, termination, elapsed time, and optional history.
-/// Rejection draws cover the full set only with a containing proposal box. Direct provider distributions are provider-defined.
-/// Finite hit-and-run chains can remain correlated.
+/// Draw `count` rows inside a region.
+///
+/// Parameters:
+/// - `region` (`CandidateRegion`): the region.
+/// - `count` (int): the number of rows to draw.
+/// - `method` (str): "rejection" (default) draws uniform proposals in the sampling box and keeps
+///   the members; the rows cover the whole region only when the sampling box contains it. "native"
+///   uses a direct provider of the region when it declares one, else rejection; a provider defines
+///   its own distribution. "hit-and-run" runs an exact-chord hit-and-run chain; a finite chain can
+///   stay correlated.
+/// - `options` (dict or None): for "rejection" and "native", the fields of the native
+///   `RegionSamplingOptions` (designopt-regions): `maximum_evaluations`, `maximum_batches`,
+///   `maximum_refill_batch_size`, `adaptive_batch_size`, `maximum_padding`, and `retain_history`.
+///   For "hit-and-run", the fields of the native `HitAndRunOptions`: `burn_in`, `thinning`,
+///   `maximum_direction_attempts`, `maximum_seed_proposals`, `initial_point`, `maximum_proposals`,
+///   `maximum_transitions`, and `retain_history`. The native types document the meanings and
+///   defaults.
+/// - `seed` (int): the seed of an independent random stream. Default 0.
+///
+/// Returns: the sampling record: the samples (possibly fewer than `count`), the actual work counts,
+/// the termination, the elapsed time, and the optional history.
+///
+/// Raises:
+/// - `ValueError`: an unknown method or option key, or invalid input.
 #[pyfunction(name = "sample_region", signature = (region, count, *, method="rejection", options=None, seed=0))]
 fn py_sample_region(
     py: Python<'_>,
@@ -976,8 +1096,19 @@ fn py_sample_region(
     to_python(py, &result)
 }
 
-/// Return exact or Monte Carlo ambient measure with actual sample counts and standard error.
-/// A zero Monte Carlo estimate does not prove emptiness. None inside_count denotes exact geometry.
+/// Return the exact or Monte Carlo measure of a region, in design-space units.
+///
+/// Parameters:
+/// - `region` (`CandidateRegion`): the region.
+/// - `options` (dict or None): the fields of the native `MeasureOptions` (designopt-regions), which
+///   documents their meanings and defaults: `number_samples` (None uses the default count of the
+///   region), `seed`, `confidence_level`, `refresh`, `prefer_exact`, `maximum_membership_rows`
+///   (None sets no cap), and `evaluation_batch_size` (a positive row count, or None for one batch).
+/// - `geometry_work` (dict or None): see `CandidateRegion`.
+///
+/// Returns: the measure record with the actual sample counts and the standard error. `inside_count`
+/// is None for an exact measure. A zero Monte Carlo estimate does not prove that the region is
+/// empty.
 #[pyfunction(name = "estimate_region_measure", signature = (region, *, options=None, geometry_work=None))]
 fn py_estimate_measure(
     py: Python<'_>,
@@ -996,7 +1127,8 @@ fn py_estimate_measure(
     to_python(py, &result)
 }
 
-/// Register checked region geometry and native sampling/measure workflows.
+/// Register `CandidateRegion` and the region sampling, measure, trimming, and description
+/// functions.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyCandidateRegion>()?;
     module.add_function(wrap_pyfunction!(py_sample_region, module)?)?;
@@ -1006,8 +1138,24 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Generate native planar or strict-corner cuts from finite evidence and aligned Boolean keep labels.
-/// Each proposal retains its actual removal mask. Preferred keep labels do not guarantee every preferred row survives.
+/// Propose planar or corner cuts that remove a target row from finite evidence.
+///
+/// Parameters:
+/// - `samples` (2D array of float): finite rows, one design per row.
+/// - `target` (int): the zero-based row to remove.
+/// - `keep` (1D array of bool): one preferred keep label per row.
+/// - `kind` (str): "planar" (default) or "corner-removal".
+/// - `options` (dict or None): the fields of the native `PlanarTrimmingOptions` or
+///   `CornerTrimmingOptions` (designopt-regions); omitted keys keep their defaults.
+/// - `geometry_work` (dict or None): checked but not used.
+///
+/// Returns: the list of proposals. Each proposal holds its cut and its actual removal mask. A
+/// preferred keep row can still be removed, and the target can remain.
+///
+/// Raises:
+/// - `ValueError`: an unknown kind or invalid input.
+/// - `RuntimeError` with `geometry_status`: more candidates than `maximum_candidates`, or
+///   arithmetic that cannot be represented.
 #[pyfunction(signature = (samples, target, keep, *, kind="planar", options=None, geometry_work=None))]
 fn region_trimming_candidates(
     py: Python<'_>,
@@ -1042,7 +1190,8 @@ fn region_trimming_candidates(
     to_python(py, &proposals)
 }
 
-/// Serialize native evidence directly into copied Python values, preserving nonfinite real numbers and None.
+/// Convert a native record into copied Python values; nonfinite numbers stay unchanged and absent
+/// values become None.
 pub(super) fn to_python<T: serde::Serialize + ?Sized>(
     py: Python<'_>,
     value: &T,
@@ -1052,12 +1201,12 @@ pub(super) fn to_python<T: serde::Serialize + ?Sized>(
         .map_err(|error| error.0)
 }
 
-/// Serialize one native record like `to_python`, but write None for the named top-level fields.
+/// Convert one native record like `to_python`, but write None for the named top-level fields.
 ///
-/// The caller replaces each named field with a typed conversion afterwards.
-/// The placeholder keeps the key order of `to_python`, because a Python dictionary
-/// keeps the position of a key when its value is replaced. This avoids a serde
-/// conversion whose result the caller discards. Nested records serialize completely.
+/// The caller replaces each named field with a typed conversion afterwards. The placeholder keeps
+/// the key order of `to_python`, because a Python dictionary keeps the position of a key when its
+/// value is replaced. This avoids a conversion whose result the caller discards. Nested records
+/// convert completely.
 pub(super) fn to_python_except<T: serde::Serialize + ?Sized>(
     py: Python<'_>,
     value: &T,
@@ -1068,7 +1217,8 @@ pub(super) fn to_python_except<T: serde::Serialize + ?Sized>(
         .map_err(|error| error.0)
 }
 
-/// Direct Python serialization keeps numerical evidence out of JSON's restricted real-number domain.
+/// Convert native records directly to Python objects, so nonfinite numbers do not pass through
+/// JSON.
 mod evidence {
     use super::*;
     use numpy::PyArrayMethods;

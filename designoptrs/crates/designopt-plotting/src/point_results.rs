@@ -3,27 +3,6 @@
 
 //! Result views of point optimization: the dashboard of one run, the per-variable summaries, the
 //! scalarized-objective views, and the Pareto archive view.
-//!
-//! Behavior: [`point_optimization_results_svg`] composes the histories of one run (design
-//! variables, objective, optional normalized, per-variable, and pairwise projection panels) and,
-//! for two design variables, the objective contour and surface of a caller-supplied landscape into
-//! one figure. [`design_variable_summaries_svg`] draws one three-panel figure per design variable.
-//! [`scalarized_objectives_svg`] draws the raw objective columns of a scalarized run along its
-//! recorded path. [`pareto_archive_svg`] draws a Pareto archive in objective space next to its
-//! designs. All take plain data: the caller converts solver results (for example with
-//! `designopt_point::trajectory`) and supplies the landscape and the raw objectives. No view calls
-//! a model; [`crate::objective_landscape`] evaluates a caller closure on the grid, and
-//! [`crate::LandscapeGrid::data`] lends the result to the dashboard. The history panels take the
-//! six DesignOptPy renderers (`HistoryRenderer`), including stems and logarithmic axes.
-//!
-//! Theory: the views are ports of the DesignOptPy views `plot_point_optimization_results`,
-//! `plot_point_design_variable_summaries`, `plot_point_scalarized_objective_results`, and
-//! `plot_point_multiobjective_optimization_results`. A history shows recorded values against the
-//! retained iteration numbers, so sparse retention keeps its gaps. Differences "final minus
-//! current" measure the change that remained to the final design; they are not errors relative to
-//! a known optimum. The contour levels sit at value quantiles of the sampled field, so each band
-//! between two levels covers about the same area of the slice, and the color key states the band
-//! limits.
 
 use crate::chart::{HistoryLine, HistoryRenderer, draw_stems, has_position};
 use crate::diagnostic::label_check;
@@ -44,17 +23,13 @@ use crate::{
 use ndarray::{Array2, ArrayView1, ArrayView2};
 use std::fmt::Write;
 
-/// Record count above which a history or path drops its per-record markers and thins its line
-/// (DesignOptPy `DENSE_POINTS`).
+/// Record count above which a history or path drops its per-record markers and thins its line.
 const DENSE_POINTS: usize = 40;
-/// Display margin around the design bounds of the contour panel, as a fraction of each span
-/// (DesignOptPy `DESIGN_MARGIN`).
+/// Display margin around the design bounds of the contour panel, as a fraction of each span.
 const DESIGN_MARGIN: f64 = 0.03;
-/// Largest ratio of the two design spans that still gets equal scaling in the contour panel
-/// (DesignOptPy `EQUAL_SCALE_SPAN_RATIO`).
+/// Largest ratio of the two design spans that still gets equal scaling in the contour panel.
 const EQUAL_SCALE_SPAN_RATIO: f64 = 4.0;
-/// Largest number of constraint boundaries of one kind that get one legend entry each
-/// (DesignOptPy `MAX_BOUNDARY_ENTRIES`).
+/// Largest number of constraint boundaries of one kind that get one legend entry each.
 const MAX_BOUNDARY_ENTRIES: usize = 4;
 /// Largest number of panels of one figure (the [`svg_grid`] limit) and of contour levels.
 const MAX_PANELS: usize = 64;
@@ -64,7 +39,7 @@ const DOT: &str = "1.5 3.5";
 /// colors: solid, dashed, dotted, dash-dot.
 const SERIES_DASHES: [Option<&str>; 4] = [None, Some("6 3"), Some("1.5 3"), Some("6 3 1.5 3")];
 /// Dash patterns of inequality boundaries 1, 2, 3, 4 (then repeated): solid, dash-dot, dotted,
-/// dash-dot-dot (the DesignOptPy patterns scaled by the 1.6-pixel line width).
+/// dash-dot-dot, scaled by the 1.6-pixel line width.
 const INEQUALITY_DASHES: [Option<&str>; 4] = [
     None,
     Some("6.4 2.4 1.6 2.4"),
@@ -96,10 +71,10 @@ pub struct PointHistoryData<'a> {
     pub upper_bounds: &'a [f64],
     /// Optional feasibility verdict of each row. `Some(false)` marks an infeasible design with a
     /// red cross on the objective history. `Some(true)` marks a feasible record (rows 1 and later)
-    /// with a green circle. Row 0 gets a cross when it is infeasible and never a circle, as in
-    /// DesignOptPy, which marks only an infeasible start. The plotting crate evaluates no
-    /// constraint: the caller supplies the verdict of the start, for example from its own
-    /// constraint evaluation (a `PointTrajectory` gives `None` for row 0).
+    /// with a green circle. Row 0 gets a cross when it is infeasible and never a circle: the view
+    /// marks only an infeasible start. The plotting crate evaluates no constraint, so supply the
+    /// verdict of the start, for example from your own constraint evaluation (a `PointTrajectory`
+    /// gives `None` for row 0). `None` draws no marks.
     pub feasible: Option<&'a [Option<bool>]>,
 }
 
@@ -160,7 +135,7 @@ pub enum SubplotStructure {
 }
 
 impl SubplotStructure {
-    /// Return the DesignOptPy spelling: `"grid"`, `"horizontal"`, or `"vertical"`.
+    /// Return the canonical name: `"grid"`, `"horizontal"`, or `"vertical"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Grid => "grid",
@@ -169,7 +144,9 @@ impl SubplotStructure {
         }
     }
 
-    /// Return the layout that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
+    /// Return the layout that a name selects, or `None`.
+    ///
+    /// The name matches under the choice-name rule of [`designopt_core::choice_names`].
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["grid", "horizontal", "vertical"]) {
             Some("grid") => Some(Self::Grid),
@@ -190,7 +167,7 @@ pub enum ContourLevels {
 }
 
 impl Default for ContourLevels {
-    /// Return `Count(10)`, the DesignOptPy default.
+    /// Return `Count(10)`.
     fn default() -> Self {
         Self::Count(10)
     }
@@ -219,10 +196,9 @@ pub struct PointResultPlotOptions {
     /// contour panel take display limits from the bounds; an infinite bound is replaced by the
     /// padded history extreme. False fits the contour panel to the grid box and the path.
     pub use_design_space_as_axis_limits: bool,
-    /// Renderer of the history panels (default `Line`): the DesignOptPy `line_type` values
-    /// `line`, `stairs`, `stem`, `semilogx`, `semilogy`, and `loglog`. It sets the line shape and
-    /// the axis scales of the history panels only; the contour, surface, and pairwise panels keep
-    /// linear axes. With `Line` or `Stairs`, the objective panel takes a logarithmic vertical axis
+    /// Renderer of the history panels (default `Line`), one of [`HistoryRenderer`]. It sets the
+    /// line shape and the axis scales of the history panels only; the contour, surface, and
+    /// pairwise panels keep linear axes. With `Line` or `Stairs`, the objective panel takes a logarithmic vertical axis
     /// by [`AxisScale::log_if_wide`].
     pub line_type: HistoryRenderer,
     /// Panel arrangement (default `Grid`).
@@ -250,9 +226,9 @@ pub struct PointResultPlotOptions {
 }
 
 impl Default for PointResultPlotOptions {
-    /// Return the DesignOptPy defaults: contour and surface on, ten quantile levels, bounds as
-    /// design limits, the `line` renderer, a two-column grid, an arrow scale of 0.25, no pairwise
-    /// panels, and automatic history ticks.
+    /// Return contour and surface on, ten quantile levels, bounds as design limits, the `line`
+    /// renderer, a two-column grid, an arrow scale of 0.25, no pairwise panels, and automatic
+    /// history ticks.
     fn default() -> Self {
         Self {
             design_variable_names: Vec::new(),
@@ -329,13 +305,21 @@ pub struct PointResultFigure {
 
 /// Draw the result dashboard of one point-optimization run from supplied plain data.
 ///
+/// The dashboard composes the histories of one run and, for two design variables, the objective
+/// contour and surface of a supplied landscape. A history shows recorded values against the
+/// retained iteration numbers, so sparse retention keeps its gaps. Differences "final minus
+/// current" measure the change that remained to the final design; they are not errors relative to
+/// a known optimum. No view calls a model: convert solver results (for example with
+/// `designopt_point::trajectory`), evaluate the landscape with [`crate::objective_landscape`], and
+/// lend it with [`crate::LandscapeGrid::data`].
+///
 /// Inputs: `data` holds the history (row 0 the initial design), an optional landscape of a
 /// two-variable result, and an optional gradient arrow; `style` holds the drawing choices; `options`
 /// sets the size (`width`, `height`) and the item limit (`max_points`) of each panel, and its
 /// `title`, when not empty, titles the first panel. Each panel sets its own axis labels.
 /// Output: a [`PointResultFigure`] with the composed figure and the drawn panels.
 ///
-/// Panels, in drawing order (the panels of DesignOptPy `plot_point_optimization_results`):
+/// Panels, in drawing order:
 ///
 /// | Panel | Condition | Content |
 /// | --- | --- | --- |
@@ -349,7 +333,7 @@ pub struct PointResultFigure {
 ///
 /// Layout: two columns (`Grid`), one row (`Horizontal`), or one column (`Vertical`). At most 64
 /// panels: every pair of `n >= 12` variables exceeds that limit together with the history
-/// panels, so `selected_pairs` keeps a large design inside it. DesignOptPy has no panel limit.
+/// panels, so `selected_pairs` keeps a large design inside it.
 ///
 /// Pairwise panels: selecting two coordinates of every recorded design is a coordinate
 /// projection. Designs that differ only in the other coordinates fall on one point, and the colors
@@ -370,16 +354,19 @@ pub struct PointResultFigure {
 /// Visibility: `show_contour`, `show_surface`, and `show_constraints` hide supplied landscape
 /// matrices. A hidden matrix is checked, but no panel draws or counts it.
 ///
-/// Contour panel: the field is drawn cell-wise. Each landscape cell takes the shade of the band
-/// that holds the mean of its four corner values; the bands lie between the finite field minimum,
+/// Contour panel: quantile levels give each band between two levels about the same area of the
+/// slice, so the shape of the field stays visible where it is flat and where it is steep; the
+/// color key states the band limits. The field is drawn cell-wise. Each landscape cell takes the
+/// shade of the band that holds the mean of its four corner values; the bands lie between the finite field minimum,
 /// the levels, and the finite field maximum, and band `b` of `B` takes the color `b / max(B - 1, 1)`
 /// of the white-to-slate ramp. Unavailable values (`+inf`, masking): a cell with an unavailable
 /// corner gets no shade and no contour line; a grey hatch in a group of class
 /// `objective-unavailable` covers exactly those cells, and the legend adds one entry "objective
 /// unavailable". White is the low end of the ramp, so an unmasked blank cell would read as a low
-/// value. The levels, the band limits, and the key use the finite values only. `Count(c)` places the levels at value quantiles (linear interpolation,
-/// rounded to three significant digits, unique, strictly inside the sampled range) when at least two
-/// remain; otherwise it uses `c` evenly spaced levels `low + (high - low) k / (c + 1)`. The color key
+/// value. The levels, the band limits, and the key use the finite values only. `Count(c)` places
+/// the levels at value quantiles (linear interpolation, rounded to three significant digits,
+/// unique, strictly inside the sampled range) when at least two remain; otherwise it uses `c`
+/// evenly spaced levels `low + (high - low) k / (c + 1)`. The color key
 /// reads `"{scalar_name}, levels at quantiles"` only when the quantile rule set the levels, and
 /// `"{scalar_name}"` otherwise. A constant field draws no shades, no lines, and no key, and the
 /// panel notes "constant objective on this slice". Constraint boundaries are the zero level of
@@ -400,30 +387,27 @@ pub struct PointResultFigure {
 /// landscape grid; `use_design_space_as_axis_limits` does not change it, because scenes take no
 /// axis limits.
 ///
-/// History renderers (`style.line_type`, the DesignOptPy `line_type` values): `Line` joins records
-/// by straight segments, `Stairs` by steps, and `Stem` draws one stem from zero per record over a
-/// grey baseline at zero (the automatic vertical range then includes zero); `SemilogX`, `SemilogY`,
-/// and `LogLog` draw straight segments on a base-10 logarithmic iteration axis, value axis, or both.
-/// The renderer sets the scales of the history panels only. With `Line` or `Stairs`, the objective
+/// History renderers (`style.line_type`): `Line` joins records by straight segments, `Stairs` by
+/// steps, and `Stem` draws one stem from zero per record over a grey baseline at zero (the
+/// automatic vertical range then includes zero); `SemilogX`, `SemilogY`, and `LogLog` draw
+/// straight segments on a base-10 logarithmic iteration axis, value axis, or both. The renderer sets the scales of the history panels only. With `Line` or `Stairs`, the objective
 /// panel takes a logarithmic vertical axis when its finite values are at least two, all positive,
-/// and the largest is more than 100 times the smallest ([`AxisScale::log_if_wide`], the DesignOptPy
-/// rule); the other renderers keep the scales they set.
+/// and the largest is more than 100 times the smallest ([`AxisScale::log_if_wide`]); the other
+/// renderers keep the scales they set.
 ///
 /// Values that a logarithmic axis cannot place: on a logarithmic iteration axis the initial row
 /// (iteration 0) has no position, and on a logarithmic value axis a value that is not positive has
 /// none. The panel omits the vertex and the marker of that record, breaks the line there, and
 /// counts it in `skipped`; the count note adds "omitted as nonpositive on a log axis: k". A dotted
 /// final-value or zero line and a feasibility mark without a position are not drawn, and their
-/// legend entries are left out; they add no count. DesignOptPy lets Matplotlib clip such values,
-/// which draws the line from the panel edge at a false height; the native panels omit and count
-/// them instead.
+/// legend entries are left out; they add no count. Omission is chosen over clipping, which would
+/// draw the line from the panel edge at a false height.
 ///
 /// Fixed ranges on a logarithmic value axis: the normalized range `[0, 1.05]`, the display limits
 /// of the individual value panels, and the shared range of the individual difference panels apply
 /// only when both limits are positive. Otherwise the panel takes the automatic logarithmic range of
 /// its drawn positive values (an axis without one spans `[1, 10]`), and the difference panels share
-/// the automatic logarithmic range of all their drawn positive values. DesignOptPy keeps a
-/// positive upper limit such as 1.05 and lets Matplotlib choose the lower one.
+/// the automatic logarithmic range of all their drawn positive values.
 ///
 /// Numerical domain: finite iterations, designs, and landscape residual values; landscape
 /// objective values finite or `+inf` (unavailable, masked), with at least one finite value; recorded
@@ -439,29 +423,31 @@ pub struct PointResultFigure {
 /// is not drawn: the panels name their own keys. The panels choose their own scales, so
 /// `options.x_scale` and `options.y_scale` must stay linear.
 ///
-/// Errors (`InvalidInput`): set `options.x_limits` or `y_limits`; an `options.x_scale` or
-/// `options.y_scale` that is not linear ("this plot draws linear axes only: set x_scale and
-/// y_scale to linear"); row counts that disagree; no row
-/// or no design column; nonfinite or nonincreasing iterations; nonfinite designs; bounds of another
-/// length, with NaN, with `lower > upper`, or with an inward infinity; a name count other than the
-/// column count; `selected_pairs` without `pairwise_projections` ("selected_pairs requires
-/// pairwise_projections"); `pairwise_projections` with one design variable ("pairwise projections
-/// require at least two design variables"); an empty `selected_pairs` or a pair that is not two
-/// distinct indices below the dimension ("selected_pairs must contain distinct valid zero-based
-/// coordinate pairs"); `maximum_history_ticks` below two ("maximum_history_ticks must be at least
-/// two"); a landscape for a result with other than two columns; landscape nodes that are not
-/// finite, strictly increasing, and at least two per axis; more landscape nodes than
-/// `options.max_points`; matrix shapes other than `[y, x]`; nonfinite residual values; NaN or
-/// `-inf` objective values ("objective landscape values must not be NaN or negative infinity;
-/// positive infinity marks an unavailable value") or an objective without a finite value
-/// ("objective landscape has no finite value"); a
-/// two-variable result with `show_contour` or `show_surface` and no landscape objective; a
-/// landscape with neither an objective nor a residual matrix; a gradient arrow
-/// without a drawn contour panel, outside the grid box, or with nonfinite values; a negative or
-/// nonfinite `gradient_arrow_scale`; contour levels outside the count and value rules; more than
-/// 64 panels; more history values or surface primitives than `options.max_points`; label texts with
-/// invalid XML characters or above 4096 bytes. A legend that leaves no room for a panel's data is an
-/// error of the frame: increase `options.height`.
+/// # Errors
+///
+/// `InvalidInput` for:
+/// - a set `options.x_limits` or `y_limits`, or an `options.x_scale` or `options.y_scale` that is
+///   not linear;
+/// - row counts that disagree; no row or no design column; nonfinite or nonincreasing
+///   iterations; nonfinite designs;
+/// - bounds of another length, with NaN, with `lower > upper`, or with an inward infinity;
+/// - a name count other than the column count;
+/// - `selected_pairs` without `pairwise_projections`; `pairwise_projections` with one design
+///   variable; an empty `selected_pairs` or a pair that is not two distinct indices below the
+///   dimension;
+/// - `maximum_history_ticks` below two;
+/// - a landscape for a result with other than two columns; landscape nodes that are not finite,
+///   strictly increasing, and at least two per axis; more landscape nodes than
+///   `options.max_points`; matrix shapes other than `[y, x]`; nonfinite residual values; NaN or
+///   `-inf` objective values, or an objective without a finite value;
+/// - a two-variable result with `show_contour` or `show_surface` and no landscape objective; a
+///   landscape with neither an objective nor a residual matrix;
+/// - a gradient arrow without a drawn contour panel, outside the grid box, or with nonfinite
+///   values; a negative or nonfinite `gradient_arrow_scale`;
+/// - contour levels outside the count and value rules;
+/// - more than 64 panels; more history values or surface primitives than `options.max_points`;
+/// - label texts with invalid XML characters or above 4096 bytes;
+/// - a legend that leaves no room for the data of a panel (increase `options.height`).
 pub fn point_optimization_results_svg(
     data: &PointResultData<'_>,
     style: &PointResultPlotOptions,
@@ -540,7 +526,7 @@ pub fn point_optimization_results_svg(
                     .filter(|v| v.is_finite())
                     .map(|&last| vec![(last, format!("final value, {}", number(last)))])
                     .unwrap_or_default();
-                // DesignOptPy applies its wide-range rule to the line and step renderers only.
+                // The wide-range rule applies to the line and step renderers only.
                 let y = match style.line_type {
                     HistoryRenderer::Line | HistoryRenderer::Stairs => {
                         AxisScale::log_if_wide(values.iter().copied())
@@ -757,7 +743,7 @@ impl DashboardPlan {
             }
             check_landscape(landscape, options)?;
             let residuals = !landscape.inequality.is_empty() || !landscape.equality.is_empty();
-            // The show_* switches hide supplied matrices, as the DesignOptPy switches hide them.
+            // The show_* switches hide supplied matrices.
             constraints_drawn = style.show_constraints && residuals;
             if landscape.objective.is_none() && !residuals {
                 return Err(invalid(
@@ -874,8 +860,7 @@ fn check_design_rows(
     check_bounds(lower, upper, designs.ncols())
 }
 
-/// Validate the pairwise-projection switch and resolve its coordinate pairs (DesignOptPy
-/// `_projection_pairs`).
+/// Validate the pairwise-projection switch and resolve its coordinate pairs.
 ///
 /// Inputs: the design dimension `n`, the switch, and the optional selection. Checks, in this
 /// order: a selection without the switch; the switch with fewer than two variables; the pairs (the
@@ -921,8 +906,7 @@ fn history_tick_cap(maximum: Option<usize>) -> Result<Option<usize>> {
     Ok(maximum)
 }
 
-/// Select at most `maximum` retained iteration coordinates as ticks, keeping both ends
-/// (DesignOptPy `_history_ticks`).
+/// Select at most `maximum` retained iteration coordinates as ticks, keeping both ends.
 ///
 /// Inputs: the iteration coordinates of a history (finite, any order; a repeated value counts
 /// once) and the cap, at least two. Output: the sorted unique coordinates `u` when there are at
@@ -1047,7 +1031,7 @@ fn verdict_marks(feasible: Option<&[Option<bool>]>) -> Vec<(usize, bool)> {
 }
 
 /// Return finite display limits: unequal limits stay; equal limits widen by
-/// `0.05 * max(1, |low|)` on each side (DesignOptPy `_finite_limits`).
+/// `0.05 * max(1, |low|)` on each side.
 ///
 /// Input: finite `low <= high`. Output: `(low, high)` with `low < high`.
 pub(crate) fn finite_limits(low: f64, high: f64) -> (f64, f64) {
@@ -1058,8 +1042,7 @@ pub(crate) fn finite_limits(low: f64, high: f64) -> (f64, f64) {
     (low - half_width, high + half_width)
 }
 
-/// Return finite display limits of one design coordinate from its bounds and its recorded values
-/// (DesignOptPy `_design_limits`).
+/// Return finite display limits of one design coordinate from its bounds and its recorded values.
 ///
 /// Inputs: the bounds (`-inf` lower and `+inf` upper allowed, `lower <= upper`), the recorded
 /// values of the coordinate, and the rule. With `use_design_space_limits` and two finite bounds, the
@@ -1114,7 +1097,7 @@ pub(crate) fn design_limits(
     Ok((low, high))
 }
 
-/// Normalize each design column for the normalized panels (the DesignOptPy dashboard rule).
+/// Normalize each design column for the normalized panels.
 ///
 /// Inputs: finite designs, one row per record, and bounds per column. A column with two finite
 /// bounds maps `lower` to 0 and `upper` to 1. Another column maps its history minimum to 0 and its
@@ -1183,7 +1166,7 @@ fn linear_quantile(sorted: &[f64], q: f64) -> f64 {
 }
 
 /// Return about `count` contour levels at value quantiles of the finite samples, or `None` when the
-/// quantile rule keeps the count (DesignOptPy `_contour_levels`).
+/// quantile rule keeps fewer than two levels.
 ///
 /// Input: any samples (nonfinite samples are ignored) and a count. The levels are the quantiles
 /// `k / (count + 1)`, `k = 1..=count` (linear interpolation), each rounded to three significant
@@ -1263,7 +1246,7 @@ fn resolve_levels(
     }
 }
 
-/// Return the displacement of the schematic gradient arrow (the DesignOptPy dashboard rule).
+/// Return the displacement of the schematic gradient arrow.
 ///
 /// Inputs: the arrow origin inside the grid box `[low, low + span]`, a finite gradient, and a
 /// finite nonnegative scale. The displacement is `d = scale * span * g / ||g||` (componentwise), then
@@ -1798,7 +1781,7 @@ fn cell_corners(values: ArrayView2<'_, f64>, i: usize, j: usize) -> [f64; 4] {
 /// Return whether cell `(i, j)` of a `[y, x]` objective matrix has an unavailable corner (`+inf`).
 ///
 /// The check reads the corners, not their mean, so a cell of large finite values whose corner sum
-/// overflows stays available. DesignOptPy also marks the corners directly (`np.isposinf`).
+/// overflows stays available.
 fn cell_unavailable(values: ArrayView2<'_, f64>, i: usize, j: usize) -> bool {
     cell_corners(values, i, j).contains(&f64::INFINITY)
 }
@@ -2252,7 +2235,7 @@ struct DesignAxes {
 
 /// Return the axes of a dashboard design panel of the coordinates `pair` (across, up).
 ///
-/// With `use_bounds` (DesignOptPy `_set_design_axis_limits`): the display limits of both
+/// With `use_bounds`: the display limits of both
 /// coordinates widened by 3 % (`DESIGN_MARGIN`) of each span, a bounds outline when all four
 /// bounds are finite, and one screen scale when the two spans differ by at most a factor of four
 /// (`EQUAL_SCALE_SPAN_RATIO`); `options.equal_aspect` `Some(b)` overrides that rule. Without it:
@@ -2373,11 +2356,10 @@ struct ProjectionPanel<'a> {
 /// Return the shared color range of recorded scalars: their finite range, or `None` when no
 /// scalar is finite.
 ///
-/// A constant scalar `c` widens by 0.5 on each side (DesignOptPy `Normalize(c - 0.5, c + 0.5)`).
-/// From `|c| = 2^52` (about `4.5e15`), `c - 0.5` and `c + 0.5` can round back to `c`, which would
-/// give a key without span: one color and two overlapping end labels. The range then widens by
-/// 10 % of `|c|` on each side, the range that the DesignOptPy color bar shows in that case; a
-/// widened end that is not finite keeps `c`. The markers then take the middle color of the ramp.
+/// A constant scalar `c` widens by 0.5 on each side. From `|c| = 2^52` (about `4.5e15`), `c - 0.5`
+/// and `c + 0.5` can round back to `c`, which would give a key without span: one color and two
+/// overlapping end labels. The range then widens by 10 % of `|c|` on each side; a widened end that
+/// is not finite keeps `c`. The markers then take the middle color of the ramp.
 ///
 /// Input: any scalars. Output: `None`, or a finite range with `low < high`.
 fn scalar_key_range(scalars: &[f64]) -> Option<Axis> {
@@ -2665,8 +2647,8 @@ pub struct ParetoArchivePlotOptions {
     /// Ring the final population members that are not in the archive (default true). False hides
     /// a supplied `final_population_objectives`: it is not drawn or counted.
     pub show_population: bool,
-    /// Renderer of the front line on the objective panel (default `Line`): the DesignOptPy
-    /// `line_type` values. `Stairs` joins the archive rows by steps, `Stem` draws one stem from
+    /// Renderer of the front line on the objective panel (default `Line`), one of
+    /// [`HistoryRenderer`]. `Stairs` joins the archive rows by steps, `Stem` draws one stem from
     /// zero per archive row, and `SemilogX`, `SemilogY`, and `LogLog` make the first objective
     /// axis, the second, or both logarithmic. The design panel keeps linear axes.
     pub line_type: HistoryRenderer,
@@ -2678,8 +2660,8 @@ pub struct ParetoArchivePlotOptions {
 }
 
 impl Default for ParetoArchivePlotOptions {
-    /// Return the DesignOptPy defaults: generated names, the population shown, the `line` front
-    /// renderer, and design axes fitted to the designs.
+    /// Return generated names, the population shown, the `line` front renderer, and design axes
+    /// fitted to the designs.
     fn default() -> Self {
         Self {
             design_variable_names: Vec::new(),
@@ -2790,20 +2772,23 @@ fn magnification(designs: ArrayView2<'_, f64>) -> Option<(usize, usize, f64)> {
 /// markers that a logarithmic axis cannot place. A population hidden by `show_population: false`
 /// adds to neither count.
 ///
-/// Limits: the design panel always has linear axes, as in DesignOptPy. The view chooses its own
-/// scales, so `options.x_scale` and `options.y_scale` must stay linear.
+/// Limits: the design panel always has linear axes. The view chooses its own scales, so
+/// `options.x_scale` and `options.y_scale` must stay linear.
 ///
-/// Errors (`InvalidInput`): set `options.x_limits` or `y_limits`; an `options.x_scale` or
-/// `options.y_scale` that is not linear; archive design and objective row
-/// counts that differ; nonfinite archive values; no design column; fewer than two objective columns
-/// ("multiobjective plotting requires at least two objectives"; an empty `ParetoResult` archive has
-/// shape `(0, 0)`); population columns other than the objective count, also for a hidden
-/// population; bounds of another length, with NaN, with `lower > upper`, or with an
-/// inward infinity; name counts ("objective_value_names must match the objective count",
-/// "design_variable_names must match the design dimension"); an infinite bound of a displayed design
-/// coordinate with `use_design_space_as_axis_limits` ("use_design_space_as_axis_limits needs finite
-/// bounds of the displayed design coordinates"); more archive and shown population rows than
-/// `options.max_points`; label texts with invalid XML characters or above 4096 bytes.
+/// # Errors
+///
+/// `InvalidInput` for:
+/// - a set `options.x_limits` or `y_limits`, or an `options.x_scale` or `options.y_scale` that is
+///   not linear;
+/// - archive design and objective row counts that differ; nonfinite archive values; no design
+///   column; fewer than two objective columns (an empty `ParetoResult` archive has shape
+///   `(0, 0)`);
+/// - population columns other than the objective count, also for a hidden population;
+/// - bounds of another length, with NaN, with `lower > upper`, or with an inward infinity;
+/// - name counts other than the objective count or the design dimension;
+/// - an infinite bound of a displayed design coordinate with `use_design_space_as_axis_limits`;
+/// - more archive and shown population rows than `options.max_points`;
+/// - label texts with invalid XML characters or above 4096 bytes.
 pub fn pareto_archive_svg(
     data: &ParetoArchiveData<'_>,
     style: &ParetoArchivePlotOptions,
@@ -3155,13 +3140,11 @@ pub fn pareto_archive_svg(
     svg_grid(&[objective_panel, design_panel], 2)
 }
 
-/// Largest finite base-objective magnitude that [`scalarized_objectives_svg`] draws (DesignOptPy
-/// `SCALARIZED_MAGNITUDE_LIMIT`).
+/// Largest finite base-objective magnitude that [`scalarized_objectives_svg`] draws.
 ///
 /// The difference panels show `final - value`, which reaches twice the largest magnitude and
 /// overflows for magnitudes above half the largest `f64`. The limit `1e307` keeps every
-/// difference finite with a margin, and it is the DesignOptPy limit, so both implementations
-/// accept the same rows.
+/// difference finite with a margin.
 const SCALARIZED_MAGNITUDE_LIMIT: f64 = 1e307;
 
 /// Largest objective count of [`scalarized_objectives_svg`]: `k^2 + k + 2` panels must fit the 64
@@ -3198,9 +3181,9 @@ pub struct ScalarizedObjectivePlotOptions {
     /// Name of the recorded scalar in the color key `"recorded {scalar_name}"`. Default
     /// `"scalar objective"`; write `"merit"` for a merit with constraint terms.
     pub scalar_name: String,
-    /// Renderer of the history panels (default `Line`): the DesignOptPy `line_type` values, with
-    /// the rules of `PointResultPlotOptions::line_type` for history panels. The projection panels
-    /// keep linear axes.
+    /// Renderer of the history panels (default `Line`), with the rules of
+    /// [`PointResultPlotOptions::line_type`] for history panels. The projection panels keep linear
+    /// axes.
     pub line_type: HistoryRenderer,
     /// Set every axis that shows objective `i` (the vertical axis of its history, and the axes of
     /// its projections) to the finite range of column `i`, widened when constant, or `(0, 1)`
@@ -3209,8 +3192,8 @@ pub struct ScalarizedObjectivePlotOptions {
 }
 
 impl Default for ScalarizedObjectivePlotOptions {
-    /// Return the DesignOptPy defaults: generated names, the key "recorded scalar objective", the
-    /// `line` renderer, and automatic objective ranges.
+    /// Return generated names, the key "recorded scalar objective", the `line` renderer, and
+    /// automatic objective ranges.
     fn default() -> Self {
         Self {
             objective_value_names: Vec::new(),
@@ -3272,8 +3255,7 @@ struct ScalarizedColumns {
     normalized_differences: Array2<f64>,
 }
 
-/// Mask unavailable objective values, then derive the differences and the normalized columns
-/// (DesignOptPy `_scalarized_columns`).
+/// Mask unavailable objective values, then derive the differences and the normalized columns.
 ///
 /// Input: raw rows, one per recorded design, with finite or `+inf` entries. Output: the columns of
 /// [`ScalarizedColumns`]. The display copy is masked first, so an unavailable final value gives
@@ -3326,9 +3308,10 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 /// Draw the raw objective columns of a scalarized run along its recorded path.
 ///
 /// A scalarized run optimizes one scalar built from several objective columns, for example a
-/// weighted sum. The figure shows each raw column over the recorded designs: the initial design,
-/// then each retained record. It is the port of DesignOptPy
-/// `plot_point_scalarized_objective_results`.
+/// weighted sum, so a decrease of the scalar can hide an increase of one column. The figure shows
+/// each raw column over the recorded designs (the initial design, then each retained record), so
+/// it shows which objective the scalar traded. These views describe the recorded path. They do not
+/// establish a Pareto front (see [`pareto_archive_svg`]) or a known optimum.
 ///
 /// Inputs: `data` holds the iterations, the raw objective rows, and the recorded scalars; `style`
 /// holds the names and the drawing choices; `options` sets the size (`width`, `height`) and the
@@ -3356,40 +3339,34 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 /// axes, values without a position omitted and counted, and fixed ranges with a limit at or below
 /// zero (`[0, 1.05]`, fitted ranges, the iteration range of a panel without a final value) replaced
 /// by the automatic logarithmic range of the drawn positive values. The projections keep linear
-/// axes, as in DesignOptPy.
-///
-/// Theory: scalarization combines several objective columns into one scalar, so a decrease of the
-/// scalar can hide an increase of one column; each raw column shows which objective the scalar
-/// traded. These views describe the recorded path. They do not establish a Pareto front or a known
-/// optimum. A Pareto front contains objective vectors that cannot improve one objective without
-/// worsening another.
+/// axes.
 ///
 /// Numerical domain: finite iterations; base objectives finite with a magnitude of at most `1e307`
-/// or `+inf`; the differences then stay finite. DesignOptPy has the same limit (a Matplotlib axis
-/// limit there). Recorded scalars may be nonfinite. The shared key range is the finite range of
-/// the recorded scalars; a constant scalar widens it by 0.5 on each side, or by 10 % of its
+/// or `+inf`; the differences then stay finite. Recorded scalars may be nonfinite. The shared key
+/// range is the finite range of the recorded scalars; a constant scalar widens it by 0.5 on each side, or by 10 % of its
 /// magnitude where 0.5 rounds away (from about `4.5e15`), so the key always has a span.
 ///
 /// Result signals: the counts sum the panel counts. History panels count drawn values and skip
 /// unavailable ones; a projection counts its colored markers and skips the other designs.
 ///
 /// Limits: the projections keep independent scales unless `options.equal_aspect` is `Some(b)`;
-/// the history panels keep independent scales. Unlike DesignOptPy, which draws one colorbar for
-/// all projections, each projection draws its own key with the same range. At most 7 objectives
-/// (the 64-panel limit of [`svg_grid`]); DesignOptPy has no such limit. `options.color_label` is
-/// not drawn. The panels choose their own scales, so `options.x_scale` and `options.y_scale` must
-/// stay linear.
+/// the history panels keep independent scales. Each projection draws its own key with the same
+/// range. At most 7 objectives (the 64-panel limit of [`svg_grid`]). `options.color_label` is not
+/// drawn. The panels choose their own scales, so `options.x_scale` and `options.y_scale` must stay
+/// linear.
 ///
-/// Errors (`InvalidInput`): set `options.x_limits` or `y_limits`; an `options.x_scale` or
-/// `options.y_scale` that is not linear; row counts of `iterations`, `base_objectives`, and
-/// `scalar_objectives` that disagree; no row; nonfinite or nonincreasing iterations; fewer than
-/// two objective columns ("scalarized objective views require at least two objective columns");
-/// more than 7 ("scalarized objective views support at most 7 objectives"); a NaN or `-inf` base
-/// objective ("base objectives must not contain NaN or negative infinity"); a finite base objective
-/// above `1e307` in magnitude ("finite base objectives must not exceed 1e307 in magnitude"); more
-/// base objective values than `options.max_points`; a name count other than the objective count
-/// ("objective_value_names must match the objective count"); label texts with invalid XML
-/// characters or above 4096 bytes.
+/// # Errors
+///
+/// `InvalidInput` for:
+/// - a set `options.x_limits` or `y_limits`, or an `options.x_scale` or `options.y_scale` that is
+///   not linear;
+/// - row counts of `iterations`, `base_objectives`, and `scalar_objectives` that disagree; no row;
+///   nonfinite or nonincreasing iterations;
+/// - fewer than two or more than 7 objective columns;
+/// - a NaN or `-inf` base objective, or a finite base objective above `1e307` in magnitude;
+/// - more base objective values than `options.max_points`;
+/// - a name count other than the objective count;
+/// - label texts with invalid XML characters or above 4096 bytes.
 pub fn scalarized_objectives_svg(
     data: &ScalarizedObjectiveData<'_>,
     style: &ScalarizedObjectivePlotOptions,
@@ -3628,8 +3605,8 @@ pub struct DesignVariableSummaryPlotOptions {
     /// difference panels (default true): its two finite bounds, or the padded history extreme for
     /// an infinite bound. False uses the automatic value range instead.
     pub use_design_space_as_axis_limits: bool,
-    /// Renderer of the three histories (default `Line`): the DesignOptPy `line_type` values, with
-    /// the rules of `PointResultPlotOptions::line_type` for the history panels.
+    /// Renderer of the three histories (default `Line`), with the rules of
+    /// [`PointResultPlotOptions::line_type`] for the history panels.
     pub line_type: HistoryRenderer,
     /// Largest number of iteration ticks of each panel. `None` (default) keeps the automatic
     /// ticks; `Some(m)` with `m >= 2` places them at retained iteration numbers, as
@@ -3638,8 +3615,8 @@ pub struct DesignVariableSummaryPlotOptions {
 }
 
 impl Default for DesignVariableSummaryPlotOptions {
-    /// Return the DesignOptPy defaults: generated names, the display limits in the shared range,
-    /// the `line` renderer, and automatic iteration ticks.
+    /// Return generated names, the display limits in the shared range, the `line` renderer, and
+    /// automatic iteration ticks.
     fn default() -> Self {
         Self {
             design_variable_names: Vec::new(),
@@ -3659,7 +3636,7 @@ impl Default for DesignVariableSummaryPlotOptions {
 /// data area of the stack keeps one height. Output: one composed figure per design variable, in
 /// variable order. Each figure stacks three panels in one column that share the iteration axis;
 /// only the bottom panel shows the iteration label and tick labels, and the three data areas are
-/// aligned. A lesson saves figure `k` (one-based) as `design_variable_summary_<k>.svg`.
+/// aligned.
 ///
 /// | Panel | Content |
 /// | --- | --- |
@@ -3681,10 +3658,10 @@ impl Default for DesignVariableSummaryPlotOptions {
 /// value and difference panels then share the automatic logarithmic range of all their drawn
 /// positive values. `maximum_history_ticks` places the iteration ticks as in the dashboard.
 ///
-/// Theory: the difference `x[last] - x` describes the change still to come relative to the final
-/// recorded design, not the error relative to a known optimum. Limiting tick labels changes axis
-/// decoration only; every retained record stays drawn, and a sparse history gets no label for an
-/// omitted iteration. The figures are the port of DesignOptPy `plot_point_design_variable_summaries`.
+/// The difference `x[last] - x` describes the change still to come relative to the final recorded
+/// design, not the error relative to a known optimum. Limiting tick labels changes axis decoration
+/// only; every retained record stays drawn, and a sparse history gets no label for an omitted
+/// iteration.
 ///
 /// Numerical domain: finite iterations and designs; bounds may be infinite outward.
 ///
@@ -3695,13 +3672,18 @@ impl Default for DesignVariableSummaryPlotOptions {
 /// as for the dashboard history panels. `options.color_label` is not drawn. The panels choose their
 /// own scales, so `options.x_scale` and `options.y_scale` must stay linear.
 ///
-/// Errors (`InvalidInput`): set `options.x_limits` or `y_limits`; an `options.x_scale` or
-/// `options.y_scale` that is not linear; a design row count other than the iteration count; no row
-/// or no design column; nonfinite or nonincreasing iterations; nonfinite designs; bounds of another
-/// length, with NaN, with `lower > upper`, or with an inward infinity; a name count other than the
-/// column count; more rows than `options.max_points`; `maximum_history_ticks` below two
-/// ("maximum_history_ticks must be at least two"); a history outside a finite bound of its
-/// coordinate (display limits); label texts with invalid XML characters or above 4096 bytes.
+/// # Errors
+///
+/// `InvalidInput` for:
+/// - a set `options.x_limits` or `y_limits`, or an `options.x_scale` or `options.y_scale` that is
+///   not linear;
+/// - a design row count other than the iteration count; no row or no design column; nonfinite or
+///   nonincreasing iterations; nonfinite designs;
+/// - bounds of another length, with NaN, with `lower > upper`, or with an inward infinity;
+/// - a name count other than the column count; more rows than `options.max_points`;
+/// - `maximum_history_ticks` below two;
+/// - a history outside a finite bound of its coordinate (display limits);
+/// - label texts with invalid XML characters or above 4096 bytes.
 pub fn design_variable_summaries_svg(
     history: &DesignHistoryData<'_>,
     style: &DesignVariableSummaryPlotOptions,

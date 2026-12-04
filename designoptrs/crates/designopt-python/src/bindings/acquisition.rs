@@ -1,4 +1,4 @@
-//! Bind native acquisition scores and bounded coordinate searches with copied callback arrays.
+//! Acquisition scores, response limits, and the bounded coordinate search of an acquisition.
 
 use super::scalars::checked_extract;
 use super::surrogate::PyPrediction;
@@ -13,7 +13,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
-/// Inclusive per-output response intervals. NaN endpoints disable the corresponding bound.
+/// Inclusive response intervals, one `[lower, upper]` pair per model output.
+///
+/// A NaN endpoint disables that bound: it is stored as negative or positive infinity.
 #[pyclass(name = "ResponseLimits", frozen, module = "designoptrs")]
 pub(super) struct PyResponseLimits {
     pub(super) inner: ResponseLimits,
@@ -21,7 +23,9 @@ pub(super) struct PyResponseLimits {
 
 #[pymethods]
 impl PyResponseLimits {
-    /// Copy equally sized real endpoint vectors; reject empty, reversed, or invalid infinite endpoints.
+    /// Copy two float vectors of equal length.
+    ///
+    /// Raises `ValueError` for empty vectors, unequal lengths, or `lower > upper`.
     #[new]
     fn new(lower: RealArray1, upper: RealArray1) -> PyResult<Self> {
         Ok(Self {
@@ -29,13 +33,13 @@ impl PyResponseLimits {
         })
     }
 
-    /// Return copied lower endpoints after disabled-bound normalization.
+    /// Return a copy of the lower endpoints; a disabled bound is negative infinity.
     #[getter]
     fn lower<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.lower.to_owned().into_pyarray(py)
     }
 
-    /// Return copied upper endpoints after disabled-bound normalization.
+    /// Return a copy of the upper endpoints; a disabled bound is positive infinity.
     #[getter]
     fn upper<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.upper.to_owned().into_pyarray(py)
@@ -53,7 +57,7 @@ fn direction(value: &str) -> PyResult<OptimizationDirection> {
     }
 }
 
-/// Parse native coordinate-search controls and reject every unknown key.
+/// Parse the coordinate-search options of [`optimize_acquisition`]; an unknown key raises `ValueError`.
 pub(super) fn optimizer_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<AcquisitionOptimizerOptions> {
@@ -78,7 +82,11 @@ pub(super) fn optimizer_options(
     Ok(options)
 }
 
-/// Classify non-NaN response rows against inclusive limits; positive infinity always rejects its row.
+/// Return one bool per row of `measures`: True when every measure lies inside its limits.
+///
+/// `measures` is a float array (n_rows, n_outputs). A measure of positive infinity always gives False.
+/// Negative infinity satisfies an upper-only limit and violates a finite lower limit.
+/// Raises `ValueError` for a NaN measure or limits whose length is neither 1 nor n_outputs.
 #[pyfunction]
 fn classify_designs<'py>(
     py: Python<'py>,
@@ -92,7 +100,13 @@ fn classify_designs<'py>(
     )
 }
 
-/// Score Gaussian boundary proximity from finite means and available nonnegative deviations.
+/// Score each prediction row by how close it lies to a response limit (straddle acquisition).
+///
+/// The score of one output is `exploration_factor * deviation - distance`, where `distance` is the distance
+/// from the mean to the nearest finite limit. The row score is the largest output score, in response units.
+/// A larger score marks a row near a limit or with a large deviation. `exploration_factor` is in `[0, inf]`.
+/// Returns one float per row. Raises `ValueError` when the prediction has no standard deviation or the
+/// limits do not match the outputs, and `RuntimeError` when a score is not finite.
 #[pyfunction]
 #[pyo3(signature=(prediction, limits, exploration_factor=0.0))]
 fn gaussian_straddle_acquisition<'py>(
@@ -110,7 +124,12 @@ fn gaussian_straddle_acquisition<'py>(
     .into_pyarray(py))
 }
 
-/// Return expected positive improvement for a finite best response and nonnegative exploration margin.
+/// Return the expected improvement of each prediction row over the best response `best` of one output.
+///
+/// The improvement is `I = s * (mean - best) - exploration`, with `s = -1` for "minimize" and `+1` for
+/// "maximize". The score is `I * Phi(I / sd) + sd * phi(I / sd)`, clipped at zero; a zero deviation gives
+/// `max(I, 0)`. `output` is a zero-based column, `best` is finite, and `exploration` is a finite nonnegative
+/// margin in response units. Raises `ValueError` for invalid inputs or a prediction without deviation.
 #[pyfunction]
 #[pyo3(signature=(prediction, output, best, *, exploration=0.0, direction="minimize"))]
 fn expected_improvement<'py>(
@@ -132,7 +151,10 @@ fn expected_improvement<'py>(
     .into_pyarray(py))
 }
 
-/// Return the probability of strict improvement; zero deviation gives a deterministic zero or one.
+/// Return the probability that each prediction row improves on `best` by more than `exploration`.
+///
+/// The score is `Phi(I / sd)` with the improvement `I` of `expected_improvement`. A zero deviation gives 1
+/// for `I > 0` and 0 otherwise. The parameters and errors are those of `expected_improvement`.
 #[pyfunction]
 #[pyo3(signature=(prediction, output, best, *, exploration=0.0, direction="minimize"))]
 fn probability_of_improvement<'py>(
@@ -154,7 +176,11 @@ fn probability_of_improvement<'py>(
     .into_pyarray(py))
 }
 
-/// Return signed mean plus factor times deviation, with a maximized score for either response direction.
+/// Return the confidence-bound score `s * mean + factor * sd` of each prediction row for one output.
+///
+/// `s = -1` for "minimize" and `+1` for "maximize", so a larger score is better in both directions.
+/// `factor` is a finite deviation multiplier in `[0, inf)`. Raises `ValueError` for invalid inputs or a
+/// prediction without deviation.
 #[pyfunction]
 #[pyo3(signature=(prediction, output, *, factor=1.0, direction="minimize"))]
 fn confidence_bound<'py>(
@@ -174,7 +200,9 @@ fn confidence_bound<'py>(
     .into_pyarray(py))
 }
 
-/// Return the largest available marginal deviation in each finite prediction row.
+/// Return the largest predicted standard deviation over the outputs of each prediction row.
+///
+/// Raises `ValueError` when the prediction has no standard deviation or no output.
 #[pyfunction]
 fn maximum_uncertainty<'py>(
     py: Python<'py>,
@@ -185,13 +213,7 @@ fn maximum_uncertainty<'py>(
         .into_pyarray(py))
 }
 
-/// Copy native coordinate-search results without inferring counts or global optimality.
-///
-/// Output keys: `designs`, `acquisition`, `converged`, `terminations` (kebab-case names), `predictor_rows`,
-/// `optimizer_iterations`, `objective_history` (None when not retained), and `trials`: one `SamplingOptimizationTrial`
-/// record per start (design row), in start order, with the native snake-case termination token
-/// (`"step_tolerance"`, `"iteration_limit"`, `"fixed_domain"`, `"not_refined"`). The trial rows sum to
-/// `predictor_rows` and the trial iterations sum to `optimizer_iterations`.
+/// Copy a coordinate-search result to the dictionary that [`optimize_acquisition`] describes.
 pub(super) fn optimization_result<'py>(
     py: Python<'py>,
     record: &AcquisitionOptimizationResult,
@@ -227,7 +249,8 @@ pub(super) fn optimization_result<'py>(
     Ok(result)
 }
 
-/// Copy selected designs and each optional native evidence field independently.
+/// Copy a candidate selection: `designs`, and the optional `acquisition`, `candidates`,
+/// `candidate_acquisition`, `optimizer_result`, and `used_region_fallback` entries.
 pub(super) fn selection_result<'py>(
     py: Python<'py>,
     record: &CandidateSelection,
@@ -267,8 +290,23 @@ pub(super) fn selection_result<'py>(
     Ok(result)
 }
 
-/// Maximize a Python batch acquisition by native bounded coordinate search from finite bounded starts.
-/// The callback receives an owned matrix and returns one finite real score per row. Original Python errors propagate.
+/// Maximize a Python batch acquisition by bounded coordinate search from each start row.
+///
+/// Parameters: `acquisition(samples)` receives a float array (n, dimension) and returns one finite
+/// score per row. `bounds` is a `DesignBox`. `starts` is a finite (n_starts, dimension) array inside
+/// `bounds`. `options` is None or a dict with the keys `maximum_iterations` (default 100),
+/// `initial_step` (default 0.25, in normalized box coordinates), `step_tolerance` (default 1e-6),
+/// `retain_history` (default False), and `refined_starts` (default None: refine every start; k refines
+/// only the k starts with the largest start scores, which costs about k / n_starts of the predictor
+/// rows but can miss the largest maximum).
+///
+/// Returns a dict: `designs` and `acquisition` (one row per start, in start order), `converged`,
+/// `terminations` ("step-tolerance", "iteration-limit", "fixed-domain", or "not-refined" per start),
+/// `predictor_rows`, `optimizer_iterations`, `objective_history` (None unless retained), and `trials`
+/// (one `SamplingOptimizationTrial` per start, whose `termination` is in snake case, such as "step_tolerance").
+/// The trial rows sum to `predictor_rows`, and the trial iterations sum to `optimizer_iterations`. The search
+/// is local, so the result is not a certified global maximum. Raises the original exception of the callback, or
+/// `ValueError` for invalid inputs or an unknown option key.
 #[pyfunction]
 #[pyo3(signature=(acquisition, bounds, starts, *, options=None))]
 fn optimize_acquisition<'py>(
@@ -298,7 +336,7 @@ fn optimize_acquisition<'py>(
     optimization_result(py, &result.map_err(native_error)?)
 }
 
-/// Register complete native response-limit and acquisition interfaces.
+/// Register the response-limit and acquisition bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyResponseLimits>()?;
     module.add_function(wrap_pyfunction!(classify_designs, module)?)?;

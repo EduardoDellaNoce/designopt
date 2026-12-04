@@ -1,5 +1,4 @@
-//! Population progress view: the current and next population of each retained generation in the
-//! coordinate pairs of a lower-triangle scatterplot matrix.
+//! Population progress view.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,9 +16,8 @@ use crate::style::{BLUE, MEMBER_EDGE_COLOR};
 use crate::{Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, invalid};
 use ndarray::{ArrayView1, ArrayView2};
 
-/// Default number of variables of the population matrix: the first `POPULATION_MATRIX_VARIABLES`
-/// design variables are shown unless a selection chooses others. It equals DesignOptPy
-/// `MAX_MATRIX_VARIABLES` (the matrix cap).
+/// Number of variables of the population matrix without a selection: the view shows the first
+/// `POPULATION_MATRIX_VARIABLES` design variables.
 pub const POPULATION_MATRIX_VARIABLES: usize = 6;
 
 /// Largest number of selected variables of one figure: 11 variables give 55 pair panels, and a
@@ -27,26 +25,23 @@ pub const POPULATION_MATRIX_VARIABLES: usize = 6;
 const MAX_SELECTED_VARIABLES: usize = 11;
 
 /// Return the zero-based `[across, up]` variable pairs of the lower-triangle population matrix, in
-/// panel order (DesignOptPy `_population_matrix`).
+/// panel order.
 ///
-/// Inputs: the problem `dimension`, at least 2, and an optional selection of zero-based variables
-/// in display order: at least two distinct entries below `dimension`, with no upper limit on the
-/// count. `None` selects the first `min(dimension, POPULATION_MATRIX_VARIABLES)` variables.
+/// `dimension` is at least 2. `selected_variables` lists zero-based variables in display order: at
+/// least two distinct entries below `dimension`. `None` selects the first
+/// `min(dimension, POPULATION_MATRIX_VARIABLES)` variables. With `k` shown variables
+/// `s_0, ..., s_{k-1}`, the panel in matrix cell `[i - 1, j]` (`1 <= i < k`, `0 <= j < i`,
+/// row-major order) plots `s_j` across and `s_i` up. So each matrix column shares one variable
+/// across and each row one variable up. Each unordered pair shows once, because the swapped panel
+/// would repeat the same designs.
 ///
-/// Output: with `k` shown variables `s_0, ..., s_{k-1}`, the panel in matrix cell `[i - 1, j]`
-/// (`1 <= i < k`, `0 <= j < i`, row-major order) plots `s_j` across and `s_i` up, so each matrix
-/// column shares one variable across and each row one variable up. Two variables give the one
-/// pair `[s_0, s_1]`. Each unordered pair shows once: the swapped panel would repeat the same
-/// designs.
+/// This function has no panel bound: it returns all `k (k - 1) / 2` pairs.
+/// [`population_progress_svg`] rejects more than 11 variables before it stores a pair.
 ///
-/// The function has no panel bound: it returns exactly the requested `k (k - 1) / 2` pairs, so its
-/// memory grows with the square of the selection length. [`population_progress_svg`] checks its
-/// bound of 11 variables before it stores a pair. The duplicate check sorts a copy of the
-/// selection, so it needs no memory that grows with `dimension`.
+/// # Errors
 ///
-/// Errors (`InvalidInput`): "population matrix needs at least two design variables" for a
-/// dimension below 2, and "selected_variables must contain at least two distinct zero-based
-/// variable indices below the problem dimension".
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when `dimension` is
+/// below 2, or when the selection does not hold at least two distinct entries below `dimension`.
 pub fn population_matrix_pairs(
     dimension: usize,
     selected_variables: Option<&[usize]>,
@@ -111,9 +106,9 @@ fn title_note(dimension: usize, shown: usize, selected: bool) -> String {
 pub struct PopulationFrame<'a> {
     /// One-based generation number, used in the title.
     pub iteration: usize,
-    /// Population that the generation started from (DesignOptPy start rule: the record's starting
-    /// population, else the initial population for iteration 1, else the population of the
-    /// preceding record when its iteration is one less).
+    /// Population that the generation started from: the starting population of the record, else
+    /// the initial population for iteration 1, else the population of the preceding record when
+    /// its iteration is one less.
     pub current: ArrayView2<'a, f64>,
     /// Population that the generation produced.
     pub next: ArrayView2<'a, f64>,
@@ -123,19 +118,18 @@ pub struct PopulationFrame<'a> {
 #[derive(Clone, Debug)]
 pub struct PopulationProgressData<'a> {
     /// Generations in history order; at least one. Each population has one column per design
-    /// variable; a member with a nonfinite coordinate in a pair is omitted from that panel and
-    /// counted.
+    /// variable. A member with a nonfinite coordinate in a pair is omitted from that panel and
+    /// counted as skipped.
     pub frames: &'a [PopulationFrame<'a>],
-    /// Initial population, at least one finite design row with one column per design variable. Its
-    /// row count sets the marker area, and without design-space axis limits it enters the observed
-    /// limits together with every `next` population, as in DesignOptPy.
+    /// Initial population: at least one finite design row, one column per design variable. Its row
+    /// count sets the marker area, and it takes part in the observed limits.
     pub initial_population: ArrayView2<'a, f64>,
     /// Lower bounds, one per design variable (at least two); `-inf` allowed.
     pub lower: ArrayView1<'a, f64>,
     /// Upper bounds, one per design variable; `+inf` allowed.
     pub upper: ArrayView1<'a, f64>,
-    /// Method of the title: "Differential evolution", "Genetic algorithm", "Particle swarm", or
-    /// "Population" (DesignOptPy names the method from the record type).
+    /// Method name in the title, for example "Differential evolution", "Genetic algorithm",
+    /// "Particle swarm", or "Population".
     pub method: &'a str,
     /// Background contours of the objective of a two-variable problem, in the orientation of the
     /// shown panel: coordinate 0 across, or coordinate 1 across for `selected_variables = [1, 0]`.
@@ -152,23 +146,21 @@ impl PopulationProgressData<'_> {
 /// Variable selection, names, legend, and axis options of [`population_progress_svg`].
 #[derive(Clone, Debug)]
 pub struct PopulationProgressOptions {
-    /// Zero-based variables of the matrix in display order, at least two distinct entries below
-    /// the dimension and at most 11 (55 panels); `None` shows the first
-    /// [`POPULATION_MATRIX_VARIABLES`] variables. DesignOptPy has the same option with no upper
-    /// limit.
+    /// Zero-based variables of the matrix in display order: at least two distinct entries below
+    /// the dimension, and at most 11 (55 panels). Default: `None`, which shows the first
+    /// [`POPULATION_MATRIX_VARIABLES`] variables.
     pub selected_variables: Option<Vec<usize>>,
-    /// One name per design variable, or `None` for "x1", "x2", ....
+    /// One name per design variable. Default: `None`, which writes "x1", "x2", and so on.
     pub variable_names: Option<Vec<String>>,
-    /// Draw the legend above the first panel. Default true.
+    /// Draw the legend above the first panel. Default: `true`.
     pub include_legend: bool,
-    /// Use the design limits with a 3 % margin (true, default) or the limits of all observed
-    /// populations with a 5 % margin for the axes.
+    /// Limit the axes to the design limits with a 3 % margin (`true`) or to the observed
+    /// populations with a 5 % margin (`false`). Default: `true`.
     pub use_design_space_as_axis_limits: bool,
 }
 
 impl Default for PopulationProgressOptions {
-    /// Return the DesignOptPy defaults: the first [`POPULATION_MATRIX_VARIABLES`] variables,
-    /// default names, a legend, and design-space axes.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             selected_variables: None,
@@ -180,8 +172,12 @@ impl Default for PopulationProgressOptions {
 }
 
 impl PopulationProgressOptions {
-    /// Validate the names (bounded valid XML text). The selection needs the dimension;
-    /// [`population_matrix_pairs`] and [`population_progress_svg`] check it.
+    /// Check the names. [`population_matrix_pairs`] checks the selection.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when a name is too
+    /// long or holds characters that XML forbids.
     pub fn validate(&self) -> Result<()> {
         for name in self.variable_names.iter().flatten() {
             label_check(name)?;
@@ -208,61 +204,65 @@ struct PanelPlan {
     outside: Vec<[f64; 2]>,
 }
 
-/// Draw the current and next population of one retained generation in every shown coordinate pair
-/// (DesignOptPy `plot_population_progress` with `stage="none"`).
+/// Draw the current and next population of one retained generation in every shown coordinate pair.
 ///
-/// Inputs: `data` holds at least one generation (`frames`), the initial population, the bounds of
-/// at least two design variables, the method name of the title, and, for a two-variable problem,
-/// an optional objective contour in the orientation of the shown panel. `frame: None` draws the
-/// static view of the last generation; `frame: Some(k)` draws generation `k <` `frames.len()`.
-/// `plot.width` and `plot.height` are the size of one panel cell, `plot.max_points` bounds the
-/// drawn members, and a nonempty `plot.title` replaces the generated title. `plot.x_label`,
-/// `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and `plot.equal_aspect` are
-/// not used, because each panel names and limits itself; `plot.x_scale` and `plot.y_scale` must
-/// stay linear.
+/// A generation of a population method replaces the current population by the next one, so the
+/// panels show where the method placed its new designs relative to the old ones. A pair panel is a
+/// projection: members that coincide in one pair can differ in other variables. The contour of a
+/// two-variable problem is the whole landscape; build it with [`crate::objective_landscape`],
+/// [`crate::LandscapeGrid::quantile_levels`], and [`crate::LandscapeGrid::contours`], in the
+/// orientation of the shown panel.
 ///
-/// Output: the pairs of [`population_matrix_pairs`]. Two shown variables give one panel; `k > 2`
-/// give the lower triangle of a `(k - 1)` by `(k - 1)` matrix that the view places itself, with the
-/// axis labels and tick labels on the bottom row and the left column only. Each panel draws the
-/// contour, the "current population" (open grey circles of area `a`) and the "next population"
-/// (filled blue circles of area `0.8 a`), with `a` = 30 square points for up to 40 members of the
-/// initial population, else `max(8, 30 sqrt(40 / count))`. One legend above the first panel lists
-/// both populations, and "objective unavailable" when the contour hatches omitted cells. The title
-/// reads "{method}, iteration {i}, population size {m}{note}", with the note ", first {k} of {n}
-/// variables" for the default selection above the matrix cap and ", {k} of {n} variables" for a
-/// selection of fewer than all variables.
+/// `frame: None` draws the static view of the last generation; `frame: Some(k)` draws generation
+/// `k`. `plot.width` and `plot.height` set the size of one panel cell, `plot.max_points` bounds the
+/// drawn members, and a nonempty `plot.title` replaces the generated title. Each panel names and
+/// limits its own axes, so the axis labels and limits, `color_label`, and `equal_aspect` of `plot`
+/// have no effect.
 ///
-/// Axes: with `use_design_space_as_axis_limits`, the design limits of each variable widened by 3 %,
-/// a thin outline at four finite bounds, and one screen scale for spans within a factor of four
-/// (an infinite bound takes the range of the observed populations); otherwise the range of the
-/// initial and every `next` population with a 5 % margin. Every frame keeps these limits, so the
-/// frames and the unzoomed static view have one size. The static view zooms each variable whose
-/// central designs (the 1 % and 99 % quantiles of the shown current and next members) span at most
-/// 15 % and at least `1e-5` of its display range to 1.2 times that span, with the equal-scale rule
-/// of the stage views. It marks each member outside a window with a grey edge triangle (group
-/// `edge-glyph`) and adds the title lines "axes zoomed to the designs in {names} (not the bounds)",
-/// ", {m} markers outside the views in total (grey triangles at the edges)", and ", some panels not
-/// to scale" as they apply; such a static view is taller than the frames by its caption lines.
+/// # Panels
 ///
-/// Counts: each panel counts its drawn members; a member with a nonfinite coordinate of the pair
-/// is omitted and counted in `skipped`. Contours and edge glyphs add no count.
+/// The pairs come from [`population_matrix_pairs`]. Two shown variables give one panel; `k > 2`
+/// give the lower triangle of a `(k - 1)` by `(k - 1)` matrix, with axis labels and tick labels on
+/// the bottom row and the left column only. Each panel draws the contour, the "current population"
+/// (open grey circles of area `a`), and the "next population" (filled blue circles of area
+/// `0.8 a`). The area `a` is 30 square points for up to 40 initial members, else
+/// `max(8, 30 sqrt(40 / count))`. One legend above the first panel lists both populations, and
+/// "objective unavailable" when the contour hatches omitted cells. The title reads "{method},
+/// iteration {i}, population size {m}", followed by ", first {k} of {n} variables" for the default
+/// selection of a larger problem or ", {k} of {n} variables" for a partial selection.
 ///
-/// Errors (`InvalidInput`), in this order: the errors of `plot.validate()` and a caller scale that
-/// is not linear; label texts that are too long or invalid; a selection of more than 11 variables
-/// ("population matrix of {k} variables needs {p} panels; select at most 11 variables"), checked
-/// before any data is read or any pair is stored; the errors of [`population_matrix_pairs`]; no
-/// generation; bounds of another length, with NaN, or with `lower > upper`; an initial population
-/// without a row, of another width, or with a nonfinite value; a population of another width; a
-/// contour of a problem with other than two variables, or a contour that is not drawable; a names
-/// list of the wrong length; more drawn members than `plot.max_points`; and a frame outside the
-/// generations.
+/// # Axes
 ///
-/// Theory: a generation of a population method replaces the current population by the next one;
-/// the panels show where the method placed its new designs relative to the old ones. A pair panel
-/// is a projection: members that coincide in one pair can differ in other variables. The contour of
-/// a two-variable problem is the whole landscape; build it with [`crate::objective_landscape`],
-/// [`crate::LandscapeGrid::quantile_levels`] (DesignOptPy draws 6 levels), and
-/// [`crate::LandscapeGrid::contours`].
+/// With design-space limits, each variable has its design limits widened by 3 %, a thin outline at
+/// four finite bounds, and one screen scale for spans within a factor of four. An infinite bound
+/// takes the range of the observed populations, which are the initial and every next population.
+/// Every frame keeps these limits. The static view zooms each variable whose central designs (the
+/// 1 % and 99 % quantiles of the shown members) span at most 15 % and at least `1e-5` of its
+/// display range, to 1.2 times that span, with the equal-scale rule of the stage views. It marks
+/// each member outside a zoom window with a grey edge triangle and adds the title line "axes zoomed
+/// to the designs in {names} (not the bounds)", with ", {m} markers outside the views in total
+/// (grey triangles at the edges)" and ", some panels not to scale" as they apply. Such a static
+/// view is taller than the frames by its caption lines.
+///
+/// # Counts
+///
+/// Each panel counts its drawn members; a member with a nonfinite coordinate of the pair is counted
+/// as skipped. Contours and edge triangles add no count.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput), in this order, when:
+/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear;
+/// - `options` fail [`PopulationProgressOptions::validate`];
+/// - the selection has more than 11 variables (checked before any data is read);
+/// - the selection fails [`population_matrix_pairs`];
+/// - there is no generation, or the bounds have another length, a NaN, or `lower > upper`;
+/// - the initial population has no row, another width, or a nonfinite value, or another
+///   population has another width;
+/// - a contour is given without two variables, or it cannot be drawn;
+/// - the names list has the wrong length;
+/// - the drawn members exceed `plot.max_points`;
+/// - `frame` is not below the generation count.
 pub fn population_progress_svg(
     data: &PopulationProgressData<'_>,
     frame: Option<usize>,
@@ -454,7 +454,7 @@ fn validate(data: &PopulationProgressData<'_>, dimension: usize) -> Result<()> {
 }
 
 /// Return the finite values of column `v` of the observed populations: the initial population and
-/// every next population (DesignOptPy stacks `initial_population` and the record populations).
+/// every next population.
 fn observed(data: &PopulationProgressData<'_>, v: usize) -> Vec<f64> {
     std::iter::once(data.initial_population)
         .chain(data.frames.iter().map(|f| f.next))
@@ -466,8 +466,7 @@ fn observed(data: &PopulationProgressData<'_>, v: usize) -> Vec<f64> {
 /// Return the plan of every pair panel of the `variables` matrix: its cell and its axes from the
 /// whole record, so every frame keeps them.
 ///
-/// With design-space limits, an infinite bound takes the range of the observed populations
-/// (DesignOptPy takes the recorded best designs, which a population view does not receive).
+/// With design-space limits, an infinite bound takes the range of the observed populations.
 fn panel_plans(
     data: &PopulationProgressData<'_>,
     variables: &[usize],

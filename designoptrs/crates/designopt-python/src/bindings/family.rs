@@ -1,4 +1,4 @@
-//! Native product-family assignment, commonality, grouping, and bounded design workflows.
+//! Product families: assignment schemes, common designs, grouping of regions, and family optimization.
 
 use super::components::region_values;
 use super::dynamic_regions::finish_native;
@@ -19,7 +19,7 @@ use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// Immutable canonical labels identifying which variants share each component design.
+/// An assignment scheme: canonical group labels that state which variants share a component design.
 #[pyclass(name = "AssignmentScheme", frozen, module = "designoptrs")]
 #[derive(Clone)]
 pub(super) struct PyAssignmentScheme {
@@ -27,55 +27,57 @@ pub(super) struct PyAssignmentScheme {
 }
 #[pymethods]
 impl PyAssignmentScheme {
-    /// Check restricted-growth canonical group labels; the empty assignment represents zero variants.
+    /// Create a scheme from canonical labels in restricted-growth form; invalid labels raise `ValueError`.
+    ///
+    /// The empty list is the scheme of zero variants.
     #[new]
     fn new(#[pyo3(from_py_with = checked_extract)] groups: Vec<usize>) -> PyResult<Self> {
         Ok(Self {
             inner: AssignmentScheme::new(groups).map_err(native_error)?,
         })
     }
-    /// Relabel arbitrary nonnegative group labels by first appearance, preserving their sharing relation.
+    /// Relabel nonnegative group labels in order of first appearance; the sharing relation does not change.
     #[staticmethod]
     fn canonicalize(#[pyo3(from_py_with = checked_extract)] labels: Vec<usize>) -> Self {
         Self {
             inner: AssignmentScheme::canonicalize(&labels),
         }
     }
-    /// Return independent canonical labels in original variant order.
+    /// Return a copy of the canonical labels, in variant order.
     #[getter]
     fn groups(&self) -> Vec<usize> {
         self.inner.groups().to_vec()
     }
-    /// Return the number of canonical shared-component groups.
+    /// Return the number of groups.
     #[getter]
     fn number_of_groups(&self) -> usize {
         self.inner.number_of_groups()
     }
-    /// Return original zero-based variant indices in each canonical group.
+    /// Return the zero-based variant indices of each group.
     #[getter]
     fn memberships(&self) -> Vec<Vec<usize>> {
         self.inner.memberships()
     }
 }
 
-/// Lazy native partition traversal with storage proportional to variant count and supplied restrictions.
+/// A lazy iterator over assignment schemes; its memory grows with the variant count and the restrictions only.
 #[pyclass(name = "AssignmentIterator", module = "designoptrs")]
 struct PyAssignmentIterator {
     inner: AssignmentIter,
 }
 #[pymethods]
 impl PyAssignmentIterator {
-    /// Return this iterator without collecting the remaining assignment space.
+    /// Return this iterator.
     fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
     }
-    /// Return the next canonical partition, or stop after complete traversal.
+    /// Return the next assignment scheme, or stop after the last one.
     fn __next__(&mut self) -> Option<PyAssignmentScheme> {
         self.inner.next().map(|inner| PyAssignmentScheme { inner })
     }
 }
 
-/// Parse the explicit native lazy assignment order.
+/// Parse the assignment order: "by-groups" or "restricted-growth".
 fn assignment_order(name: &str) -> PyResult<AssignmentOrder> {
     match designopt_core::choice!(name, ["by-groups", "restricted-growth"]) {
         Some("by-groups") => Ok(AssignmentOrder::ByGroups),
@@ -86,7 +88,10 @@ fn assignment_order(name: &str) -> PyResult<AssignmentOrder> {
     }
 }
 
-/// Iterate every canonical partition, optionally restricting complete groups to supplied Boolean membership patterns.
+/// Return a lazy iterator over every assignment scheme of `n_variants` variants.
+///
+/// `order` is "by-groups" (default) or "restricted-growth". `allowed_patterns` optionally lists the Boolean
+/// membership patterns that a complete group may have.
 #[pyfunction(signature = (n_variants, *, order="by-groups", allowed_patterns=None))]
 fn iter_assignment_schemes(
     #[pyo3(from_py_with = checked_extract)] n_variants: usize,
@@ -103,7 +108,9 @@ fn iter_assignment_schemes(
     })
 }
 
-/// Collect all canonical partitions without an item-count cap. Use the lazy iterator for a prefix.
+/// Return the list of every assignment scheme of `n_variants` variants, without a count cap.
+///
+/// The count grows as the Bell number; use `iter_assignment_schemes` for a prefix.
 #[pyfunction(signature = (n_variants, *, order="by-groups"))]
 fn assignment_schemes(
     #[pyo3(from_py_with = checked_extract)] n_variants: usize,
@@ -116,7 +123,7 @@ fn assignment_schemes(
         .collect())
 }
 
-/// Copy finite immutable boxes from a Python sequence into native input geometry.
+/// Copy a sequence of `DesignBox` objects.
 fn box_values(boxes: &Bound<'_, PyAny>) -> PyResult<Vec<DesignBox>> {
     boxes
         .try_iter()?
@@ -124,7 +131,9 @@ fn box_values(boxes: &Bound<'_, PyAny>) -> PyResult<Vec<DesignBox>> {
         .collect()
 }
 
-/// Copy canonical assignment wrappers or strictly checked index sequences without silently canonicalizing invalid input.
+/// Copy `AssignmentScheme` objects or label sequences.
+///
+/// A label sequence that is not canonical raises `ValueError`.
 fn assignment_values(values: &Bound<'_, PyAny>) -> PyResult<Vec<AssignmentScheme>> {
     values
         .try_iter()?
@@ -142,7 +151,7 @@ fn assignment_values(values: &Bound<'_, PyAny>) -> PyResult<Vec<AssignmentScheme
         .collect()
 }
 
-/// Copy native exact grouping and replace geometry and assignments with checked immutable Python classes.
+/// Copy a box grouping to a dict, with `DesignBox` and `AssignmentScheme` objects.
 fn box_group_to_python<'py>(py: Python<'py>, value: &BoxGrouping) -> PyResult<Bound<'py, PyDict>> {
     let output = to_python(py, value)?.into_bound(py).cast_into::<PyDict>()?;
     output.set_item(
@@ -164,7 +173,7 @@ fn box_group_to_python<'py>(py: Python<'py>, value: &BoxGrouping) -> PyResult<Bo
     Ok(output)
 }
 
-/// Group ordered finite intervals with the native minimum-cardinality one-dimensional stabbing algorithm.
+/// Group finite intervals into the fewest groups that share a common point (interval stabbing).
 #[pyfunction(name = "group_intervals")]
 fn py_group_intervals<'py>(
     py: Python<'py>,
@@ -173,8 +182,9 @@ fn py_group_intervals<'py>(
     box_group_to_python(py, &group_intervals(&intervals).map_err(native_error)?)
 }
 
-/// Greedily group boxes independently for each requested ordered coordinate component.
-/// Only one-dimensional components receive a minimum-group-count certificate.
+/// Group boxes greedily for each requested component, a list of coordinate indices.
+///
+/// Only a one-dimensional component gets a certificate that its group count is minimal.
 #[pyfunction(name = "group_boxes", signature = (boxes, component_indices=None))]
 fn py_group_boxes<'py>(
     py: Python<'py>,
@@ -190,15 +200,14 @@ fn py_group_boxes<'py>(
     Ok(output)
 }
 
-/// Canonical names of `continuous search method`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The continuous search method names, matched under the rule of `designopt_core::choice_names`.
 const CONTINUOUS_SEARCH_METHOD_NAMES: &[&str] = &[
     "sequential-quadratic-programming",
     "differential-evolution",
     "coordinate-poll",
 ];
 
-/// Parse ContinuousSearchOptions overrides with strict controls and unchanged omitted native defaults.
+/// Read `ContinuousSearchOptions` overrides; an omitted key keeps the native default.
 fn continuous_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ContinuousSearchOptions> {
     let mut options = ContinuousSearchOptions {
         method: ContinuousSearchMethod::SequentialQuadraticProgramming,
@@ -256,11 +265,9 @@ fn continuous_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Contin
 /// Copy optional linear rows `{matrix, rhs}`: `matrix @ x <= rhs` for inequality rows, `matrix @ x = rhs` for
 /// equality rows.
 ///
-/// Input: None (no rows) or a mapping with the real `matrix` (one row per linear row, one column per design
-/// coordinate) and the real vector `rhs` (one right-hand side per row), and the option name for the error text.
-/// Output: the copied `(matrix, rhs)` pair, or None. The native validation checks finiteness, the right-hand side
-/// count, and the width. Errors: `ValueError("<name> needs matrix")` or `"... needs rhs"` for a missing field,
-/// `TypeError` for a value that is not a mapping, and the array-reader error for a field that is not a real array.
+/// `matrix` has one row per linear row and one column per design coordinate; `rhs` has one value per row.
+/// None gives no rows. The native validation checks finiteness, the count, and the width. A missing field
+/// raises `ValueError`, and a value that is not a mapping raises `TypeError`.
 pub(super) fn linear_rows(
     value: &Bound<'_, PyAny>,
     name: &str,
@@ -279,10 +286,12 @@ pub(super) fn linear_rows(
     )))
 }
 
-/// Parse CommonDesignOptions overrides with strict controls and unchanged omitted native defaults.
+/// Read `CommonDesignOptions` overrides.
 ///
-/// The keys `physical_linear_inequalities`, `linear_inequalities`, and `linear_equalities` take a `{matrix, rhs}`
-/// mapping or None (`linear_rows`). Unknown keys raise `ValueError("unknown common_options option: <name>")`.
+/// An omitted key keeps the native default, and an unknown key raises `ValueError`.
+///
+/// The keys `physical_linear_inequalities`, `linear_inequalities`, and `linear_equalities` take a `{matrix,
+/// rhs}` mapping or None.
 fn common_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CommonDesignOptions> {
     let mut options = CommonDesignOptions::default();
     if let Some(dictionary) = dictionary {
@@ -353,7 +362,7 @@ fn common_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CommonDesi
     Ok(options)
 }
 
-/// Parse GroupingOptions overrides with strict controls and unchanged omitted native defaults.
+/// Read `GroupingOptions` overrides; an omitted key keeps the native default.
 fn grouping_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<GroupingOptions> {
     let mut options = GroupingOptions::default();
     if let Some(dictionary) = dictionary {
@@ -378,7 +387,7 @@ fn grouping_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Grouping
     Ok(options)
 }
 
-/// Parse RandomGroupingOptions overrides with strict controls and unchanged omitted native defaults.
+/// Read `RandomGroupingOptions` overrides; an omitted key keeps the native default.
 fn random_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<RandomGroupingOptions> {
     let mut options = RandomGroupingOptions::default();
     if let Some(dictionary) = dictionary {
@@ -402,7 +411,7 @@ fn random_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<RandomGrou
     Ok(options)
 }
 
-/// Parse AssignmentGeneticOptions overrides with strict controls and unchanged omitted native defaults.
+/// Read `AssignmentGeneticOptions` overrides; an omitted key keeps the native default.
 fn genetic_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<AssignmentGeneticOptions> {
     let mut options = AssignmentGeneticOptions::default();
     if let Some(dictionary) = dictionary {
@@ -427,7 +436,7 @@ fn genetic_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Assignmen
     Ok(options)
 }
 
-/// Parse FamilyOptimizationOptions overrides with strict controls and unchanged omitted native defaults.
+/// Read `FamilyOptimizationOptions` overrides; an omitted key keeps the native default.
 fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOptimizationOptions> {
     let mut options = FamilyOptimizationOptions::default();
     if let Some(dictionary) = dictionary {
@@ -489,14 +498,12 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
     Ok(options)
 }
 
-/// Parse the random generator policy of the assignment solves.
+/// Parse the random stream policy of the assignment solves: "shared" (default) or `{"per-assignment":
+/// {"seed": int}}`.
 ///
-/// Input: `"shared"` (the default policy) or `{"per-assignment": {"seed": int}}`.
-/// Output: `AssignmentStreams::Shared` or `AssignmentStreams::PerAssignment { seed }`.
-/// With `per-assignment`, requested entry `k` solves with its own stream `item_stream(seed, k)`, so a
-/// solve that draws does not change the draws of a later solve. It is a random-stream option: seeded
-/// results of drawing methods (differential evolution, custom optimizers, component group searches)
-/// differ from those of the shared stream.
+/// With "per-assignment", requested entry `k` solves with its own stream `item_stream(seed, k)`, so a solve
+/// that draws does not change the draws of a later solve. The seeded results of drawing methods (differential
+/// evolution, custom optimizers, component group searches) then differ from those of the shared stream.
 fn assignment_streams(value: &Bound<'_, PyAny>) -> PyResult<AssignmentStreams> {
     if value.extract::<String>().is_ok_and(|name| name == "shared") {
         return Ok(AssignmentStreams::Shared);
@@ -526,8 +533,8 @@ fn assignment_streams(value: &Bound<'_, PyAny>) -> PyResult<AssignmentStreams> {
 
 /// Read optional variant-score weights: None keeps unit weights, otherwise a real vector.
 ///
-/// The native operation checks that every weight is positive and finite and that the count matches
-/// the regions or product variants of the call, before any model callback runs.
+/// Before any model call, the native operation checks that every weight is positive and finite and that
+/// there is one weight per region or product variant.
 fn variant_weights(value: &Bound<'_, PyAny>) -> PyResult<Option<Array1<f64>>> {
     if value.is_none() {
         Ok(None)
@@ -536,13 +543,13 @@ fn variant_weights(value: &Bound<'_, PyAny>) -> PyResult<Option<Array1<f64>>> {
     }
 }
 
-/// Call one variant-score callback and copy one real value per scored row.
+/// Call `variant_good(scores, weights)` or `variant_bad(scores, weights)` and copy one real value per row.
 ///
-/// Input: owned region-score rows of one kind, one row per design and one column per scored region, and
-/// the expanded positive weights of those regions. `variant_good` rows mark an inactive score as NaN;
-/// `variant_bad` rows hold nonnegative violations. Output: one finite value per row, of either sign.
-/// The value only ranks rows; region membership alone decides feasibility. The first Python exception is
-/// kept in `errors` and raised after the native call returns.
+/// `scores` has one row per design and one column per scored region; `weights` holds the positive weights
+/// of those regions. A `variant_good` row marks an inactive score as NaN; a `variant_bad` row holds
+/// nonnegative violations. The callback returns one finite value per row, of either sign. The value only
+/// ranks rows; region membership alone decides acceptance. The first Python exception is kept in `errors`
+/// and raised after the native call returns.
 fn variant_score_value(
     py: Python<'_>,
     callback: &Bound<'_, PyAny>,
@@ -562,7 +569,7 @@ fn variant_score_value(
     }
 }
 
-/// Parse the two documented ranking names without historical aliases.
+/// Parse the sample ranking name.
 fn ranking(value: &Bound<'_, PyAny>) -> PyResult<SampleRanking> {
     match designopt_core::choice!(
         value.extract::<String>()?.as_str(),
@@ -576,7 +583,7 @@ fn ranking(value: &Bound<'_, PyAny>) -> PyResult<SampleRanking> {
     }
 }
 
-/// Read a configured callback or options dictionary, treating Python None as unavailable.
+/// Read a callback or options dictionary from the options; None is unavailable.
 fn setting<'py>(
     dictionary: Option<&Bound<'py, PyDict>>,
     name: &str,
@@ -588,10 +595,9 @@ fn setting<'py>(
         .filter(|value| !value.is_none()))
 }
 
-/// Flatten a real scalar or residual array without accepting complex values or Boolean scalars.
+/// Flatten a real scalar or residual array in row-major order.
 ///
-/// The output lists the values in logical (row-major) order. A row-major extracted copy
-/// already stores them in that order, so its buffer becomes the vector without a second copy.
+/// Complex values and Boolean scalars raise `TypeError`.
 fn flat_residuals(value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     let array = value.extract::<super::RealArray<ndarray::IxDyn>>()?.0;
     if array.is_standard_layout() {
@@ -606,12 +612,10 @@ fn flat_residuals(value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     Ok(array.iter().copied().collect())
 }
 
-/// Reuse one immutable Python assignment object while consecutive callback calls share an assignment.
+/// Reuse one `AssignmentScheme` object while consecutive callback calls share an assignment.
 ///
-/// A continuous solve evaluates one assignment many times. AssignmentScheme is a frozen Python
-/// class, so a callback cannot change the shared object. A different native assignment builds a
-/// new object. The callbacks therefore receive equal values as before, and consecutive calls with
-/// the same assignment receive the same object.
+/// A continuous solve evaluates one assignment many times. `AssignmentScheme` is frozen, so a callback
+/// cannot change the shared object. A different assignment builds a new object.
 struct AssignmentObjects<'py> {
     last: RefCell<Option<Bound<'py, PyAssignmentScheme>>>,
 }
@@ -646,8 +650,7 @@ impl<'py> AssignmentObjects<'py> {
 
 /// Map the address of each native region to the position of its Python object.
 ///
-/// The map replaces a linear search per selected region in each subset callback.
-/// When one region appears twice, the first position wins, as in a linear search.
+/// When one region appears twice, the first position wins.
 fn region_positions(all: &[&dyn CandidateRegion]) -> HashMap<*const (), usize> {
     let mut positions = HashMap::with_capacity(all.len());
     for (index, region) in all.iter().enumerate() {
@@ -658,7 +661,7 @@ fn region_positions(all: &[&dyn CandidateRegion]) -> HashMap<*const (), usize> {
     positions
 }
 
-/// Copy inequality-only physical residuals. Equalities belong to the complete-family callback.
+/// Copy the inequality residuals of a group constraint; equalities belong to the complete-family callback.
 fn constraint_value(
     py: Python<'_>,
     callback: &Bound<'_, PyAny>,
@@ -682,8 +685,9 @@ fn constraint_value(
     })
 }
 
-/// Flatten each complete-family channel separately. Equalities retain their raw signed values.
-/// The callback receives the shared immutable assignment object of `assignments`.
+/// Call the complete-family constraint and flatten each residual group; equalities keep their signed values.
+///
+/// The callback receives the shared assignment object of `assignments`.
 fn family_constraint_value<'py>(
     py: Python<'py>,
     callback: &Bound<'py, PyAny>,
@@ -723,7 +727,7 @@ fn family_constraint_value<'py>(
     }
 }
 
-/// Preserve a Python cancellation error and stop before the next numerical request.
+/// Call the cancellation callback; True, or a Python error, stops before the next numerical request.
 fn cancellation_value(callback: &Bound<'_, PyAny>, errors: &RefCell<Option<PyErr>>) -> bool {
     match callback
         .call0()
@@ -737,7 +741,8 @@ fn cancellation_value(callback: &Bound<'_, PyAny>, errors: &RefCell<Option<PyErr
     }
 }
 
-/// Copy the exact selected Python region objects into a new list for a subset callback.
+/// Return a new list of the selected Python region objects for a subset callback.
+///
 /// `positions` comes from `region_positions` over every region of the call.
 fn selected_objects<'py>(
     py: Python<'py>,
@@ -755,7 +760,7 @@ fn selected_objects<'py>(
     Ok(output)
 }
 
-/// Copy a configured finder answer. Native code independently verifies every claimed witness.
+/// Parse the answer of a custom finder; the native code checks every claimed witness.
 fn finder_value(
     py: Python<'_>,
     callback: &Bound<'_, PyAny>,
@@ -811,7 +816,7 @@ fn finder_value(
     }
 }
 
-/// Copy common-design evidence and expose immutable native bounds.
+/// Copy a common-design result to a dict, with its bounds as a `DesignBox`.
 fn common_to_python<'py>(
     py: Python<'py>,
     value: &CommonDesignResult,
@@ -826,7 +831,7 @@ fn common_to_python<'py>(
     Ok(output)
 }
 
-/// Copy conclusive subset answers without exposing mutable memo state.
+/// Copy the conclusive subset answers.
 fn subsets_to_python<'py>(
     py: Python<'py>,
     values: &[SubsetResult],
@@ -841,7 +846,7 @@ fn subsets_to_python<'py>(
     Ok(output)
 }
 
-/// Copy canonical group labels, witnesses, completion, and subset evidence together.
+/// Copy a grouping result: labels, witnesses, completion, and subset answers.
 fn grouping_to_python<'py>(
     py: Python<'py>,
     value: &GroupingResult,
@@ -886,6 +891,7 @@ fn grouping_to_python<'py>(
 }
 
 /// Return the box that contains every admissible shared design, or None when no shared design exists.
+///
 /// The box intersects the declared bounds and every available membership box. A nonempty box is an
 /// outer envelope for nonconvex regions, not a witness of a shared design.
 #[pyfunction(name = "common_bounds", signature = (regions))]
@@ -900,10 +906,11 @@ fn py_common_bounds(regions: &Bound<'_, PyAny>) -> PyResult<Option<PyDesignBox>>
         .map(|inner| PyDesignBox { inner }))
 }
 
-/// Find a shared design with authoritative membership, one tolerance, and independent final verification.
+/// Find one design that lies in every region, and verify it at the end.
 ///
-/// `variant_good(scores, weights)` and `variant_bad(scores, weights)` optionally replace the built-in
-/// rules of the variant score. Each returns one finite value per row; the value ranks designs only.
+/// Region membership decides the answer, with one tolerance. `variant_good(scores, weights)` and
+/// `variant_bad(scores, weights)` optionally replace the built-in rules of the variant score. Each returns
+/// one finite value per row; the value ranks designs only.
 #[pyfunction(name = "find_common_design", signature = (regions, *, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, optimizer=None, variant_good=None, variant_bad=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -1043,8 +1050,8 @@ fn py_find_common_design<'py>(
     common_to_python(py, &finish_native(result, &owned)?)
 }
 
-/// Canonical names of `grouping method` (random coverage and the clique searches), matched under the
-/// choice-name rule of `designopt_core::choice_names`.
+/// The grouping method names (random coverage and the clique searches), matched under the rule of
+/// `designopt_core::choice_names`.
 const GROUPING_METHOD_NAMES: &[&str] = &[
     "random",
     "clique-auto",
@@ -1053,9 +1060,11 @@ const GROUPING_METHOD_NAMES: &[&str] = &[
     "clique-pure-backtracking",
 ];
 
-/// Group regions with clique search or physically filtered random coverage. Removed score-grouping policies are not accepted.
+/// Group regions so that the regions of each group share a common design.
 ///
-/// `variant_good` and `variant_bad` replace built-in variant-score rules of the clique searches.
+/// `method` is "clique-auto" (default), "clique-repeat-search", "clique-depth-level",
+/// "clique-pure-backtracking", or "random" (random coverage filtered by physical feasibility).
+/// `variant_good` and `variant_bad` replace the built-in variant-score rules of the clique searches.
 #[pyfunction(signature = (regions, *, method="clique-auto", common_options=None, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, finder=None, sampler=None, variant_good=None, variant_bad=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -1280,9 +1289,10 @@ fn group_regions<'py>(
     grouping_to_python(py, &finish_native(result, &owned)?)
 }
 
-/// Validate cardinality-frontier commonality patterns and expose unresolved/next-row evidence.
+/// Check which commonality patterns of each component admit a common design, by cardinality frontier.
 ///
-/// `variant_good` and `variant_bad` replace built-in variant-score rules of the subset searches.
+/// The result lists the unresolved patterns and the next rows to test. `variant_good` and `variant_bad`
+/// replace the built-in variant-score rules of the subset searches.
 #[pyfunction(name = "validate_component_commonality", signature = (regions, patterns=None, *, common_options=None, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, finder=None, variant_good=None, variant_bad=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -1453,7 +1463,7 @@ fn py_component_commonality<'py>(
     Ok(output)
 }
 
-/// Copy a qualified assignment and its immutable geometry/evidence.
+/// Copy one qualified assignment with its geometry and records.
 fn candidate_to_python<'py>(
     py: Python<'py>,
     value: &FamilyOptimizationCandidate,
@@ -1474,15 +1484,18 @@ fn candidate_to_python<'py>(
     Ok(output)
 }
 
-/// Optimize packed family costs with separate group inequalities and whole-family residuals.
-/// High-level defaults use native local constrained solves. Global search remains explicit.
+/// Optimize a product family: choose the assignment scheme and the shared designs that minimize `cost`.
 ///
-/// metaheuristic is the caller outer assignment search, and supplying it selects
-/// options["assignment_search"] = "custom" when the options omit assignment_search:
-/// metaheuristic(lower_bounds, upper_bounds, **metaheuristic_options) returns a report dictionary or a
-/// generator that yields integer label vectors, receives the native cost of each through send (+inf without a
-/// verified design), and returns {"assignment_values": labels, "output": text}. A metaheuristic with another
-/// explicit search, or the custom search without one, raises ValueError before model work.
+/// `constraint` gives the inequality residuals of each group, and `family_constraint` the residuals of the
+/// whole family. The default solves are local constrained solves; a global search must be selected in
+/// `options`.
+///
+/// `metaheuristic` is a custom outer assignment search. Supplying it selects
+/// `options["assignment_search"] = "custom"` when the options omit `assignment_search`.
+/// `metaheuristic(lower_bounds, upper_bounds, **metaheuristic_options)` returns a report dict, or is a
+/// generator that yields integer label vectors, receives the cost of each through `send` (+inf without a
+/// verified design), and returns `{"assignment_values": labels, "output": text}`. A metaheuristic with
+/// another search, or the custom search without one, raises `ValueError` before any model call.
 #[pyfunction(name = "optimize_product_family", signature = (cost, *, boxes=None, coordinates=None, regions=None, assignments=None, options=None, seed=0, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, optimizer=None, optimizer_options=None, common_optimizer=None, finder=None, variant_good=None, variant_bad=None, metaheuristic=None, metaheuristic_options=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -1543,13 +1556,12 @@ fn py_optimize_family<'py>(
 
 /// Run several genetic family searches that share solved assignments, one per seed, in seed order.
 ///
-/// Inputs follow `optimize_product_family` without `assignments`, `optimizer`, `optimizer_options`, and
-/// `common_optimizer`; `seeds` gives one generator per run. A Python optimizer receives a seed drawn from
-/// the native generator on every call, so it is never repeatable, and the native call would reject it
-/// (`FamilyContinuousOptimizer::is_repeatable`). A `score_optimizer` in `options["common_design"]` is
-/// rejected for the same reason when the group score search runs.
-/// Output: one family result per run. A later run reuses the answers of earlier runs, so it reports
-/// fewer solves and more cache hits, and a shorter elapsed time, than an independent run with its seed.
+/// The parameters are those of `optimize_product_family`, without `assignments`, `optimizer`,
+/// `optimizer_options`, and `common_optimizer`; `seeds` gives one random stream per run. A Python optimizer
+/// is not repeatable, because it receives a new seed on every call, so it is not accepted; for the same
+/// reason a `score_optimizer` in `options["common_design"]` is rejected when the group score search runs.
+/// Returns one family result per run. A later run reuses the answers of earlier runs, so it reports fewer
+/// solves, more cache hits, and a shorter elapsed time than an independent run with its seed.
 #[pyfunction(name = "optimize_product_family_runs", signature = (cost, *, seeds, boxes=None, coordinates=None, regions=None, options=None, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, finder=None, variant_good=None, variant_bad=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -1617,7 +1629,8 @@ enum FamilyRuns {
 }
 
 /// Prepare the Python callbacks of a family call, run it, and convert each result.
-/// Inputs follow `optimize_product_family`. Output: one result dictionary per run.
+///
+/// The inputs are those of `optimize_product_family`. Returns one result dict per run.
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -1845,8 +1858,8 @@ fn family_search<'py>(
             .map(|value| value as &mut dyn AssignmentMetaheuristic),
     };
     let mut family_options = family_options(options)?;
-    // A metaheuristic selects the custom search, as in DesignOptPy. Another explicit search would leave
-    // it unused, and the custom search has no proposals without one.
+    // A metaheuristic selects the custom search. Another explicit search would leave it unused, and the
+    // custom search has no proposals without one.
     let explicit_search = match options {
         Some(dictionary) => dictionary.contains("assignment_search")?,
         None => false,
@@ -1969,12 +1982,11 @@ fn family_result_to_python<'py>(
     Ok(output)
 }
 
-/// Enumerate every set partition of `n_variants` products under an optional budget of entered search states.
+/// Enumerate the assignment schemes of `n_variants` variants under an optional budget of visited search states.
 ///
-/// Input: a nonnegative variant count, the order `"by-groups"` or `"restricted-growth"`, and
-/// `evaluation_budget` (None means no limit). Output: `schemes` (the assignments found, a prefix when the
-/// budget stops the search), `complete`, `stop_reason` (`"completed"` or `"evaluation-budget"`), and the
-/// exact `visited_states`, the unit of `restricted_assignment_schemes`.
+/// `order` is "by-groups" (default) or "restricted-growth"; `evaluation_budget` None means no limit. Returns
+/// `schemes` (a prefix when the budget stops the search), `complete`, `stop_reason` ("completed" or
+/// "evaluation-budget"), and `visited_states`, the budget unit that `restricted_assignment_schemes` also uses.
 #[pyfunction(name = "enumerate_assignment_schemes", signature = (n_variants, *, order="by-groups", evaluation_budget=None))]
 fn py_enumerate_assignments(
     py: Python<'_>,
@@ -1989,7 +2001,10 @@ fn py_enumerate_assignments(
     )
 }
 
-/// Enumerate restricted component assignments under one shared admitted-state budget.
+/// Enumerate the assignment schemes of each component, restricted to its patterns, under one shared budget.
+///
+/// `patterns_by_component` lists the allowed Boolean membership patterns of each component. `order` and
+/// `evaluation_budget` are those of `enumerate_assignment_schemes`.
 #[pyfunction(name = "restricted_assignment_schemes", signature = (n_variants, patterns_by_component, *, order="by-groups", evaluation_budget=None))]
 fn py_restricted_assignments(
     py: Python<'_>,
@@ -2010,7 +2025,7 @@ fn py_restricted_assignments(
     )
 }
 
-/// Register maintained family interfaces. Removed persistent-cache and score-grouping interfaces are absent.
+/// Register the product family bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyAssignmentScheme>()?;
     module.add_class::<PyAssignmentIterator>()?;

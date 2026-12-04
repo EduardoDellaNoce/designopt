@@ -1,8 +1,22 @@
-//! Evaluate two steel tube designs under a 60 kN downward load.
+//! Evaluate two steel tube designs of the two-bar truss under a 60 kN downward load.
+//!
+//! Each design row holds the outer radius, the wall thickness, and Young's modulus of both bars.
+//! The density and the yield strength of steel are fixed. The example shows how a parametric
+//! evaluator turns design rows into named performance measures.
 //!
 //! Run `cargo run -p designopt-truss --example two_bar_tubes` from designoptrs.
-//! Lengths use metres, forces use newtons, and moduli use pascals.
-//! Change the radius, thickness, or modulus below to inspect stiffness and mass tradeoffs.
+//! Lengths use metres, forces newtons, moduli and stresses pascals, and mass kilograms.
+//!
+//! What the output means, per design:
+//!
+//! - `displacement_in_load_direction` is the displacement of the loaded node along the load.
+//! - `mass` is the total bar mass.
+//! - `stress_to_yield_ratio[i]` above one means that bar `i` yields.
+//! - `buckling_ratio[i]` above one means that the compression of bar `i` exceeds its Euler load.
+//! - The axial forces are positive in tension; the equilibrium backward error checks the solve.
+//!
+//! The second design has a larger radius, so it is stiffer and heavier. Change the radius, thickness,
+//! or modulus below to see the tradeoff between stiffness and mass.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,7 +27,7 @@ use designopt_truss::{
 };
 use ndarray::array;
 
-/// Evaluate two positive tube-property rows and print aligned engineering measures and equilibrium evidence.
+/// Evaluate the two designs and print their performance measures and their axial forces.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let definition = two_bar_definition(-60_000.0)?;
     // Each element consumes radius, wall thickness, and Young's modulus.

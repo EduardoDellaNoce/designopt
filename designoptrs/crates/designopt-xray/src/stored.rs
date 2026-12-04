@@ -35,8 +35,10 @@ pub enum XRaySourceMode {
     Stored,
 }
 
-/// Owned design rows and direct measures. Names preserve column meaning after record reordering.
-/// Coordinates are finite. Measures may be infinite, but never NaN. Unsampled designs remain untested.
+/// Owned design rows and their direct measures: the observations of a stored source.
+///
+/// Coordinates are finite. Measures can be infinite, but never NaN; `+inf` marks a rejected response. Column
+/// names keep the meaning of each column when the records are reordered. Designs between the rows stay untested.
 ///
 /// The observations never change after construction, so the clones of one value share them.
 /// A clone of a configuration with many stored rows therefore copies no observation, and
@@ -122,9 +124,15 @@ impl<'de> Deserialize<'de> for XRaySampleData {
 }
 
 impl XRaySampleData {
-    /// Copy nonempty finite design rows and their aligned direct measures.
-    /// Performance needs at least one column. None or zero physical columns means no physical requirements.
-    /// Names are unique nonblank text or empty for binding to the first domain's record order.
+    /// Copy design rows and their row-aligned direct measures.
+    ///
+    /// The performance measures need at least one column. `None` or zero physical columns means no physical
+    /// feasibility requirement. Each name list holds one unique, nonblank name per column, or is empty: empty
+    /// columns bind to the record order of the first domain.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when [`validate`](Self::validate) rejects the copy.
     pub fn new(
         design_samples: ArrayView2<'_, f64>,
         performance_measures: ArrayView2<'_, f64>,
@@ -159,7 +167,7 @@ impl XRaySampleData {
     ///
     /// The first call reads every value once; later calls, also on clones, return the kept record.
     /// `XRayDomain::new` makes the first call, so the stamps of a domain do not pay it.
-    /// Equal digests identify equal observations (see `ObservationDigest` for the collision bound).
+    /// Equal digests identify equal observations (see [`ObservationDigest`] for the collision bound).
     pub fn observation_digest(&self) -> &ObservationDigest {
         let columns = &self.columns;
         columns.digest.get_or_init(|| {
@@ -180,7 +188,13 @@ impl XRaySampleData {
         }
     }
 
-    /// Check matrix domains, row alignment, and optional unique names without changing any observation.
+    /// Check the value domains, the row alignment, and the optional names.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for zero rows or design columns, a nonfinite coordinate, zero performance columns, a
+    /// measure matrix with another row count, a NaN measure, or a name list that is not empty and does not hold
+    /// one unique, nonblank name per column.
     pub fn validate(&self) -> Result<()> {
         let rows = self.columns.design_samples.nrows();
         if rows == 0
@@ -253,8 +267,14 @@ impl XRaySampleData {
         &self.columns.quantity_names
     }
 
-    /// Copy the same observations into an exact named variable and performance order.
-    /// Initially unnamed columns bind in their existing order. Missing, repeated, or unknown names fail.
+    /// Copy the observations with the design and performance columns in the order of the given names.
+    ///
+    /// Unnamed columns bind to the names in their existing order. The physical columns keep their order.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when [`validate`](Self::validate) fails, when a name list does not hold one unique,
+    /// nonblank name per column, or when a name is not a stored column name.
     pub fn aligned(&self, variables: &[String], quantities: &[String]) -> Result<Self> {
         self.validate()?;
         column_names(variables, self.columns.design_samples.ncols(), true)?;
@@ -321,7 +341,8 @@ impl XRaySampleData {
 
 /// Okabe-Ito colorblind-safe palette in eight-bit RGB, in the published order: black, orange, sky blue,
 /// bluish green, yellow, blue, vermilion, and reddish purple.
-/// The first entry is black. `XRayDomain::from_stored_data` assigns these colors to quantities in order, and repeats them.
+/// The first entry is black. [`XRayDomain::from_stored_data`] assigns these colors to quantities in order, and repeats
+/// them.
 pub const OKABE_ITO: [[u8; 3]; 8] = [
     [0, 0, 0],
     [230, 159, 0],
@@ -333,21 +354,21 @@ pub const OKABE_ITO: [[u8; 3]; 8] = [
     [204, 121, 167],
 ];
 
-/// Optional overrides for `XRayDomain::from_stored_data`. `Default` selects every default.
-///
-/// - `design_space`: finite outer box. Default: each observed range, extended by 2 percent of the range at each end.
-/// - `solution_box`: selected box. Default: the design space.
-/// - `quantity_lower`, `quantity_upper`: one inclusive measure limit per quantity.
-///   Default: negative and positive infinity, which means no requirement.
-/// - `quantity_colors`: one violation color per quantity. Default: `OKABE_ITO`, repeated.
-/// - `desired_pairs`: projection pairs. Default: all unordered pairs of variables.
+/// Optional overrides for [`XRayDomain::from_stored_data`]. `Default` selects every default.
 #[derive(Debug, Clone, Default)]
 pub struct StoredDataOptions {
+    /// The finite outer box. Default (`None`): each observed range, extended by 2 percent of the range at each
+    /// end; a constant column gets the half-width `max(|value|, 1) / 2`.
     pub design_space: Option<DesignBox>,
+    /// The selected box. Default (`None`): the design space.
     pub solution_box: Option<DesignBox>,
+    /// One inclusive lower measure limit per quantity. Default (`None`): negative infinity, no lower requirement.
     pub quantity_lower: Option<Vec<f64>>,
+    /// One inclusive upper measure limit per quantity. Default (`None`): positive infinity, no upper requirement.
     pub quantity_upper: Option<Vec<f64>>,
+    /// One violation color per quantity. Default (`None`): [`OKABE_ITO`], repeated.
     pub quantity_colors: Option<Vec<[u8; 3]>>,
+    /// The projection pairs. Default (`None`): all unordered pairs of variables.
     pub desired_pairs: Option<Vec<[usize; 2]>>,
 }
 
@@ -379,12 +400,15 @@ fn default_design_space(samples: ArrayView2<'_, f64>) -> (Array1<f64>, Array1<f6
 impl XRayDomain {
     /// Build a stored-data domain from observations, with defaults for everything that the data do not fix.
     ///
-    /// Input: validated `XRaySampleData` and `StoredDataOptions`.
-    /// Output: a domain with no model. Missing column names become `x1`, `x2`, ... and `q1`, `q2`, ....
-    /// The design space, solution box, limits, colors, and pairs follow the defaults of `StoredDataOptions`.
-    /// Theory: the default bounds make the end points of the data visible. They do not establish
-    /// behavior between observed designs. A column whose width is not finite after clipping is rejected,
-    /// because X-Ray needs a finite design width.
+    /// The domain has no model. Missing column names become `x1`, `x2`, ... and `q1`, `q2`, .... The design
+    /// space, solution box, limits, colors, and pairs follow [`StoredDataOptions`]. The default bounds make the
+    /// end points of the data visible; they do not establish behavior between observed designs.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `data` fails [`XRaySampleData::validate`]; a bound, limit, or color list does not
+    /// hold one entry per variable or quantity; a variable or quantity record is invalid (for example a design
+    /// width that is not finite after clipping); or the configuration fails validation.
     pub fn from_stored_data(data: XRaySampleData, options: &StoredDataOptions) -> Result<Self> {
         data.validate()?;
         let variables = data.variable_names().to_vec();
@@ -472,8 +496,15 @@ impl XRayDomain {
     }
 }
 
-/// Return source rows inside the design space and the hidden coordinates of the selected solution box.
-/// Displayed coordinates span the design space. Row order and duplicate observations remain unchanged.
+/// Return the stored rows that projection `pair` shows, in ascending order.
+///
+/// A row is eligible when every coordinate lies in the design space and every hidden coordinate (outside the
+/// pair) lies in the solution box. Duplicate observations stay.
+///
+/// # Errors
+///
+/// `InvalidInput` for a configuration without stored observations, observations that do not match the
+/// records, or a pair without two distinct variable indices in range.
 pub fn projection_row_indices(config: &XRayConfig, pair: [usize; 2]) -> Result<Vec<usize>> {
     let data = validated_stored_data(config)?;
     eligible_rows(data, config, pair)
@@ -602,9 +633,14 @@ fn select_rows(matrix: ArrayView2<'_, f64>, rows: &[usize]) -> Array2<f64> {
     })
 }
 
-/// Convert direct stored measures using the current declared inclusive limits and the conversion options
-/// (`performance_deficit_options`, `physical_deficit_options`).
-/// Return aligned deficits and raw measures. Positive infinity retains explicit response rejection. No model runs.
+/// Convert the stored measures of a domain to deficits with its limits and conversion options.
+///
+/// The conversion uses [`XRayConfig::performance_deficit_options`] and [`XRayConfig::physical_deficit_options`].
+/// Return row-aligned deficits and raw measures. A measure of `+inf` keeps its rejection. No model runs.
+///
+/// # Errors
+///
+/// `InvalidInput` for a domain without stored observations, or observations that do not match the records.
 pub fn stored_evaluation(domain: &XRayDomain) -> Result<XRayEvaluation> {
     let config = domain.config();
     let data = config
@@ -662,24 +698,35 @@ pub struct StoredEvaluation {
     /// The `retain_raw_measures` flag of the configuration of the result.
     #[serde(skip)]
     pub retain_raw_measures: bool,
+    /// The raw performance deficits, one row per stored row, before activation.
     #[serde(with = "crate::wire::matrix")]
     pub performance_deficit: Array2<f64>,
+    /// The physical feasibility deficits, one row per stored row.
     #[serde(with = "crate::wire::matrix")]
     pub physical_deficit: Array2<f64>,
+    /// [`RowLabels::score`](crate::RowLabels::score) of each stored row.
     #[serde(with = "crate::wire::vector")]
     pub score: Vec<f64>,
+    /// [`RowLabels::is_good_performance`](crate::RowLabels::is_good_performance) of each stored row.
     pub is_good_performance: Vec<bool>,
+    /// [`RowLabels::is_physically_feasible`](crate::RowLabels::is_physically_feasible) of each stored row.
     pub is_physically_feasible: Vec<bool>,
+    /// [`RowLabels::is_acceptable`](crate::RowLabels::is_acceptable) of each stored row.
     pub is_acceptable: Vec<bool>,
+    /// [`RowLabels::is_useful`](crate::RowLabels::is_useful) of each stored row.
     pub is_useful: Vec<bool>,
+    /// [`RowLabels::model_rejected`](crate::RowLabels::model_rejected) of each stored row.
     pub model_rejected: Vec<bool>,
-    /// Zero-based violated performance column. None means no ordinary violation or a rejected row.
+    /// [`RowLabels::violated_requirement`](crate::RowLabels::violated_requirement) of each stored row.
     pub violated_requirement: Vec<Option<usize>>,
 }
 
 impl StoredEvaluation {
     /// Return the labels, the score, the rejection flag, and the marker of stored row `row`.
-    /// Input: `row < self.observations.number_rows()`.
+    ///
+    /// # Panics
+    ///
+    /// When `row` is not below the number of stored rows.
     pub fn row_labels(&self, row: usize) -> RowLabels {
         RowLabels {
             score: self.score[row],
@@ -772,24 +819,22 @@ impl StoredRows {
     }
 }
 
-/// Classify stored observations once, then give each panel the indices of its eligible rows.
-/// Return zero evaluator and sampler work. Empty panels are valid. Cancellation returns no partial result.
-/// The seed controls only random violation markers, which stream 1 of its ChaCha8 generator draws
-/// (the marker stream of a model run); it never generates a design or a response.
-/// The row lists of the work plan are the panel rows, so each pair selects its rows once per request.
-/// The stored values are scanned once by `XRayConfig::validate`. The later steps read the
-/// validated observations directly.
+/// Compute the projections of a stored domain: label every stored row once, then give each panel the indices
+/// of its eligible rows ([`projection_row_indices`]).
 ///
-/// Behavior: the deficits and labels of every stored row are computed once, into one
-/// `StoredEvaluation` that every panel shares. A panel holds only its source row indices into it
-/// (see `StoredRows`), so no panel copies a stored row. Panels with the same eligible rows also
-/// share one index list. The rows of each panel read the same values as a separate copy would.
+/// The result reports zero evaluator and sampler work. Empty panels are valid. The seed controls only the
+/// Random marker criterion, which draws one value per marked row, in stored row order, from stream 1 of its
+/// ChaCha8 generator (the marker stream of a model run); it never generates a design or a response.
 ///
-/// Theory: the deficits, the labels, and the markers of a stored row do not depend on the pair,
-/// because the conversion and the labels read only the measures of the row and the configuration.
-/// So one evaluation of all rows serves every panel. The Random marker criterion draws one value
-/// per marked row, in stored row order, from the marker stream of the seed (stream 1, as in a
-/// model run).
+/// The deficits, labels, and markers of a stored row do not depend on the pair, because they read only the
+/// measures of the row and the configuration. So one [`StoredEvaluation`] of all rows serves every panel. A
+/// panel holds only its source row indices into it, so no panel copies a stored row, and panels with the same
+/// eligible rows share one index list.
+///
+/// # Errors
+///
+/// `InvalidInput` for a domain without stored observations or with invalid ones, [`XRayError::Cancelled`],
+/// and [`XRayError::DeadlineExceeded`]. A stopped job returns no partial result.
 pub fn compute_stored_projections(
     domain: &XRayDomain,
     seed: u64,
@@ -923,34 +968,49 @@ pub(crate) fn evaluate_stored_rows(
     })
 }
 
-/// A box chosen only from observed rows. Its interior does not certify unobserved designs.
+/// A box chosen only from observed rows, and the evidence of its trim.
+///
+/// A valid row is good and physically feasible, which excludes a rejected row. The box interior does not
+/// certify unobserved designs.
 #[derive(Debug, Clone, Serialize)]
 pub struct XRayStoredBoxResult {
+    /// The trimmed box, inside `initial_box`.
     pub candidate_box: DesignBox,
+    /// The extent of the valid rows inside the design space, before the trim.
     pub initial_box: DesignBox,
+    /// All stored rows.
     pub number_stored_rows: usize,
+    /// The valid rows inside the design space.
     pub total_valid_rows: usize,
+    /// The valid rows inside `candidate_box`.
     pub number_valid_rows: usize,
+    /// The rows inside `candidate_box` that are not valid.
     pub number_other_rows: usize,
+    /// The trimmer reports a complete search. A pass cap that stops the search makes it false.
     pub trimming_complete: bool,
+    /// The completed trimming passes. Zero when no invalid row lies in `initial_box`.
     pub trimming_passes: usize,
+    /// The volume of `candidate_box`.
     pub final_measure: f64,
+    /// The box measure that selected `candidate_box`: the built-in or the custom measure.
     pub selected_measure: f64,
+    /// The options that the trim used.
     pub options: BoxSsoOptions,
 }
 
 /// A stored trim with the configuration that produced it, as the worker returns it.
 #[derive(Debug, Clone)]
 pub struct StoredTrimResult {
+    /// The stamp of the inputs that produced the trim.
     pub producing_configuration: ConfigurationStamp,
+    /// The trimmed box and its evidence.
     pub result: XRayStoredBoxResult,
 }
 
 /// Custom strategies of a stored-observation trim. A missing entry selects the built-in strategy.
 ///
-/// The callbacks are the `BoxSsoCallbacks` hooks of the model workflow that a trim of stored rows uses. DesignOptPy
-/// holds the same three strategies in `BoxSsoOptions.measure`, `.trimming_orderer`, and `.trimmer`; DesignOptRs keeps
-/// the options serializable and passes the callbacks separately.
+/// The callbacks are the `BoxSsoCallbacks` hooks of the model workflow that a trim of stored rows uses. They
+/// stay outside [`BoxSsoOptions`], so the options stay serializable.
 #[derive(Default)]
 pub struct StoredTrimCallbacks<'a> {
     /// Box measure: a box and its valid-row fraction in `[0, 1]` give a finite nonnegative value.
@@ -964,14 +1024,17 @@ pub struct StoredTrimCallbacks<'a> {
     pub trimmer: Option<&'a mut dyn BoxTrimmer>,
 }
 
-/// Run `trim_stored_box` with the options of the configuration, and keep its producing configuration.
-/// `XRaySession::commit_stored_trim` installs the box only when this configuration still matches.
+/// Run [`trim_stored_box`] with the options of the configuration, and keep its producing configuration.
 ///
-/// `control` is the job clock. It is checked before the trim, between its stages (labels, the
-/// initial box, the row order), at the start of every trimming pass, and after the trim. A
-/// cancelled or expired job therefore stops at its next stage or pass and returns
-/// `XRayError::Cancelled` or `XRayError::DeadlineExceeded`. A trim that ends after the deadline
-/// returns `DeadlineExceeded`, not a box. One pass cannot be interrupted.
+/// [`XRaySession::commit_stored_trim`](crate::XRaySession::commit_stored_trim) installs the box only when this
+/// configuration still matches. `control` is the job clock. It is checked before the trim, between its stages
+/// (labels, the initial box, the row order), at the start of every trimming pass, and after the trim. One pass
+/// cannot be interrupted.
+///
+/// # Errors
+///
+/// The errors of [`trim_stored_box`], and [`XRayError::Cancelled`] or [`XRayError::DeadlineExceeded`] at the
+/// next check. A trim that ends after the deadline returns `DeadlineExceeded`, not a box.
 pub fn compute_stored_trim(
     domain: &XRayDomain,
     seed: u64,
@@ -980,14 +1043,16 @@ pub fn compute_stored_trim(
     compute_stored_trim_with(domain, seed, control, &mut StoredTrimCallbacks::default())
 }
 
-/// Run `compute_stored_trim` with custom strategies (see `StoredTrimCallbacks` and `trim_stored_box_with`).
+/// Run [`compute_stored_trim`] with custom strategies (see [`StoredTrimCallbacks`] and [`trim_stored_box_with`]).
 ///
-/// Inputs: the stored domain, the seed of a random row order, the job clock, and the callbacks. Output: the trim
-/// with its producing configuration. No model or sampler runs.
-/// The job clock is checked as in `compute_stored_trim`, between the stages and after the trim. Limit: with a custom
-/// measure or a custom trimmer, the trimming passes run without a check, so a cancellation or a passed deadline
-/// stops the trim only after its last pass. Only the built-in measure path stops at the start of a pass.
-/// Errors: those of `trim_stored_box_with`, `XRayError::Cancelled`, and `XRayError::DeadlineExceeded`.
+/// `seed` drives a random row order. No model or sampler runs. The job clock is checked as in
+/// [`compute_stored_trim`], between the stages and after the trim. With a custom measure or a custom trimmer,
+/// the trimming passes run without a check, so a cancellation or a passed deadline stops the trim only after
+/// its last pass. Only the built-in measure path stops at the start of a pass.
+///
+/// # Errors
+///
+/// The errors of [`trim_stored_box_with`], [`XRayError::Cancelled`], and [`XRayError::DeadlineExceeded`].
 pub fn compute_stored_trim_with(
     domain: &XRayDomain,
     seed: u64,
@@ -1003,13 +1068,18 @@ pub fn compute_stored_trim_with(
     })
 }
 
-/// Shrink the extent of valid observed rows with the existing native box trimmer.
-/// `options` selects the trimming settings. `None` uses `XRayConfig::effective_optimization_options`:
-/// the configured options when they exist, otherwise reduced passes with a 200-pass cap.
-/// Options affect trimming only, not sampling or growth.
-/// Valid means good performance and physical feasibility with no rejected response, regardless of the intermediate
-/// requirement space. Return contained geometry, actual row counts, and search-completeness evidence.
-/// No model or sampler runs.
+/// Shrink the extent of the valid stored rows with the box trimmer of `designopt_sso`.
+///
+/// The valid rows inside the design space give the initial box, and the trim removes the invalid rows inside
+/// it. Valid means good and physically feasible, whatever the requirement space; a rejected row is never valid.
+/// `options` selects the trimming settings; `None` uses
+/// [`XRayConfig::effective_optimization_options`]. The options affect trimming only, not sampling or growth.
+/// `seed` drives a random row order. No model or sampler runs.
+///
+/// # Errors
+///
+/// `InvalidInput` for an invalid configuration or options, a domain without stored observations, or no valid
+/// stored row inside the design space; and the errors of the trimmer.
 pub fn trim_stored_box(
     domain: &XRayDomain,
     options: Option<&BoxSsoOptions>,
@@ -1018,24 +1088,24 @@ pub fn trim_stored_box(
     trim_stored_box_with(domain, options, seed, &mut StoredTrimCallbacks::default())
 }
 
-/// Run `trim_stored_box` with a custom box measure, exclusion order, or trimmer. No model or sampler runs.
+/// Run [`trim_stored_box`] with a custom box measure, exclusion order, or trimmer. No model or sampler runs.
 ///
-/// Inputs: the stored domain, the options (`None`: `XRayConfig::effective_optimization_options`), the seed of a
-/// random row order, and the callbacks; a missing callback selects the built-in strategy, so empty callbacks give
-/// the result of `trim_stored_box`. Output: the box and the evidence of `trim_stored_box`.
-///
-/// Steps, as in DesignOptPy `trim_stored_box`: the valid rows inside the design space give the initial box, and the
-/// rows inside it are the trim rows. Without an invalid trim row, the box stays the initial box, and the selected
-/// measure is `measure(&initial_box, Some(1.0))` for a custom measure, or the built-in result. Otherwise the orders
-/// come from `trimming_order_with` with the custom ordering, and the trim from the custom trimmer (which receives the
+/// A missing callback selects the built-in strategy, so empty callbacks give the result of [`trim_stored_box`].
+/// The valid rows inside the design space give the initial box, and the rows inside it are the trim rows.
+/// Without an invalid trim row, the box stays the initial box, and the selected measure is
+/// `measure(&initial_box, Some(1.0))` for a custom measure, or the built-in result. Otherwise the orders come
+/// from `trimming_order_with` with the custom ordering, and the trim from the custom trimmer (which receives the
 /// custom or the built-in measure), from `trim_box_with_measure` for a custom measure, or from the built-in trim.
 ///
-/// Errors: `InvalidInput` before any trim work when a custom measure without a custom trimmer meets
-/// `options.trimming.workers` above one, because a custom measure runs on the calling thread. After a custom
-/// trimmer, in the order of DesignOptPy: `capped trimmer must report passes_completed within the pass cap`, then
-/// `stored trimmer candidate must be contained within the valid-row extent`, then
-/// `stored trimmer measure must be finite and nonnegative`; a custom measure value is checked with the last rule.
-/// The errors of `trim_stored_box` and of the callbacks propagate.
+/// # Errors
+///
+/// - `InvalidInput` before any trim work when a custom measure without a custom trimmer meets
+///   `options.trimming.workers` above one, because a custom measure runs on the calling thread.
+/// - After a custom trimmer, in this order: `capped trimmer must report passes_completed within the pass cap`,
+///   `stored trimmer candidate must be contained within the valid-row extent`, and
+///   `stored trimmer measure must be finite and nonnegative`. A custom measure value is checked with the last
+///   rule.
+/// - The errors of [`trim_stored_box`] and of the callbacks.
 pub fn trim_stored_box_with(
     domain: &XRayDomain,
     options: Option<&BoxSsoOptions>,
@@ -1144,7 +1214,7 @@ fn trim_stored_box_with_checks(
     let custom = callbacks.measure.is_some() || callbacks.trimmer.is_some();
     let builtin: &BoxMeasure<'_> = &builtin_measure;
     let measure: &BoxMeasure<'_> = callbacks.measure.unwrap_or(builtin);
-    // `None`: no invalid trim row, so a custom strategy has nothing to trim, as in DesignOptPy.
+    // `None`: no invalid trim row, so a custom strategy has nothing to trim.
     let trimmed = if custom && viable.iter().all(|valid| *valid) {
         None
     } else if let Some(trimmer) = callbacks.trimmer.as_mut() {

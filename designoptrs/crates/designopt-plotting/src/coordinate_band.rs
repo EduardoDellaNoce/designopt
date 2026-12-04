@@ -3,21 +3,21 @@
 
 //! Coordinate band of finished SVG documents: drawn coordinates stay near the canvas.
 //!
-//! Behavior: [`bound_coordinates`] reads a finished SVG document and returns it with every drawn
+//! [`bound_coordinates`] reads a finished SVG document and returns it with every drawn
 //! coordinate near the canvas. The canvas is the root view box `[0, W] x [0, H]`, and `S` is its
 //! larger side, `max(W, H)`. The outer band is the canvas widened by `2 S` on every side, and the
 //! inner band is the canvas widened by `S`. An element changes only when one of its coordinates lies
 //! outside the outer band, so a document without such a coordinate comes back byte for byte. A
 //! changed element keeps its visible part exactly:
 //! - A path is clipped to the inner band. Each subpath stays one subpath: the part outside the band
-//!   is replaced by a piece of the band edge (see Theory). A subpath completely outside the band is
-//!   removed, and so is an element without a remaining subpath. The new path data holds absolute
+//!   is replaced by a piece of the band edge (see the clipping paragraph below). A subpath
+//!   completely outside the band is removed, and so is an element without a remaining subpath. The new path data holds absolute
 //!   `M`, `L`, and `Z` commands with at most three decimals.
 //! - A line, polyline, or polygon becomes a clipped path. A rectangle is cut to the inner band; a
 //!   dashed one becomes a clipped path.
 //! - A circle, an ellipse, a rectangle, or a text that cannot reach the inner band is removed.
 //!
-//! Theory: a data value far outside the axis limits maps to a pixel coordinate far outside the
+//! A data value far outside the axis limits maps to a pixel coordinate far outside the
 //! canvas. A measure ratio of 1.93e10 on an axis from 0 to 10.85, for example, lies at y = -3.3e11 px.
 //! The clip path of the data area hides that part, so the picture is right, but a renderer that
 //! computes in 32-bit floats cannot draw it. Near 3.3e11, neighboring 32-bit floats lie 32768 px
@@ -83,7 +83,7 @@ const INNER_MARGIN: f64 = 1.0;
 /// Margin of the outer band in figure sizes: only an element with a coordinate beyond it changes.
 const OUTER_MARGIN: f64 = 2.0;
 
-/// Return `svg` with every drawn coordinate in the band around its canvas (see the module documentation).
+/// Return `svg` with every drawn coordinate in the band around its canvas (see the module docs).
 ///
 /// Input: a complete SVG document whose root `<svg>` element has a numeric `viewBox` or numeric `width` and
 /// `height`. Output: the same text when no coordinate lies outside the outer band, or when the root size cannot be

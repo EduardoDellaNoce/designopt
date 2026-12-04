@@ -1,17 +1,4 @@
-//! Inspect two-coordinate sections and preserve aligned labels, source rows, and numerical channels.
-//!
-//! Behavior: a pair samples its two shown variables over the design space and every other variable
-//! over the solution box, evaluates the model, and labels each row. Stored observations replace the
-//! model: a stored panel keeps only the indices of the eligible rows, and the deficits and labels of
-//! all stored rows exist once, in a shared `StoredEvaluation`. Model panel arrays are shared (`Arc`),
-//! so clones, transposed pairs, reused runs, and relabels copy pointers, not rows.
-//!
-//! Theory: a panel keeps the raw deficits and classifies from effective deficits. An inactive finite
-//! performance deficit becomes negative infinity in the effective deficits, so it never violates and
-//! is never marked. Positive infinity stays, because it signals model rejection, not a margin. Physical
-//! deficits are never masked. Keeping the raw margins separate from the decision lets a relabel apply a
-//! new activation without a model call. Finite samples describe the shown section only; they do not
-//! certify the continuous box.
+//! Projection runs: sample, evaluate, and label each pair, serially or over several threads.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -55,11 +42,14 @@ use std::{
 /// `row_labels`) read both kinds with the panel row index, so a reader of rows need not know the
 /// kind. `arrays` gives every row-aligned array of either kind; for a stored panel it is a copy.
 ///
-/// Primary deficits retain the raw normalized model output, or the converted stored measures.
-/// Only labels, scores, and markers use performance activation. Every physical deficit remains mandatory.
+/// The deficits are the raw model output, or the converted stored measures, before activation.
+/// The labels, scores, and markers use the *effective* deficits: an inactive finite performance deficit becomes
+/// negative infinity there, so it never violates and is never marked. Positive infinity stays, because it marks a
+/// rejected evaluation, not a margin. Physical deficits are never masked. Because the raw deficits stay, a relabel
+/// can apply a new activation without a model call.
 ///
 /// The serialized form of a model panel holds its arrays. The form of a stored panel holds only
-/// its source indices; its result writes the shared evaluation once (see `ProjectionResult`).
+/// its source indices; its result writes the shared evaluation once (see [`ProjectionResult`]).
 #[derive(Debug, Clone)]
 pub struct Projection {
     /// The variable index of the horizontal axis, then that of the vertical axis.
@@ -111,19 +101,25 @@ pub struct PanelArrays {
     /// The raw physical measures, when they are retained.
     #[serde(with = "crate::wire::shared_optional_matrix")]
     pub physical_measure: Option<Arc<Array2<f64>>>,
+    /// The score of each row (see [`RowLabels::score`]).
     #[serde(with = "crate::wire::shared_vector")]
     pub score: Arc<Vec<f64>>,
+    /// The good-performance label of each row (see [`RowLabels`]).
     #[serde(with = "crate::wire::shared")]
     pub is_good_performance: Arc<Vec<bool>>,
+    /// The physical feasibility label of each row.
     #[serde(with = "crate::wire::shared")]
     pub is_physically_feasible: Arc<Vec<bool>>,
+    /// The acceptable label of each row.
     #[serde(with = "crate::wire::shared")]
     pub is_acceptable: Arc<Vec<bool>>,
+    /// The useful label of each row.
     #[serde(with = "crate::wire::shared")]
     pub is_useful: Arc<Vec<bool>>,
+    /// The rejection flag of each row.
     #[serde(with = "crate::wire::shared")]
     pub model_rejected: Arc<Vec<bool>>,
-    /// Zero-based violated performance column. None means no ordinary violation or model rejection.
+    /// The marked requirement of each row (see [`RowLabels::violated_requirement`]).
     #[serde(with = "crate::wire::shared")]
     pub violated_requirement: Arc<Vec<Option<usize>>>,
 }
@@ -138,17 +134,26 @@ pub struct StoredRows {
     pub source: Arc<crate::StoredEvaluation>,
 }
 
-/// The labels of one panel row, as `Projection::row_labels` returns them.
+/// The labels of one panel row, as [`Projection::row_labels`] returns them.
+///
+/// The labels read the effective deficits (see [`Projection`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RowLabels {
+    /// The performance ranking score that box trimming uses. It can have either sign; `+inf` when a performance
+    /// deficit is `+inf`.
     pub score: f64,
+    /// Good: every effective performance deficit is nonpositive.
     pub is_good_performance: bool,
+    /// Physically feasible: every physical feasibility deficit is nonpositive.
     pub is_physically_feasible: bool,
+    /// Acceptable under [`XRayConfig::requirement_space`].
     pub is_acceptable: bool,
+    /// Useful under [`XRayConfig::requirement_space`].
     pub is_useful: bool,
-    /// Some raw deficit of the row is positive infinity.
+    /// Rejected evaluation: some raw deficit of the row is positive infinity.
     pub model_rejected: bool,
-    /// Zero-based violated performance column. None means no ordinary violation or model rejection.
+    /// The zero-based performance column that marks a bad row, chosen by [`XRayConfig::marker_criterion`].
+    /// `None` for a good row and for a rejected row.
     pub violated_requirement: Option<usize>,
 }
 
@@ -174,7 +179,7 @@ impl Projection {
         }
     }
 
-    /// Return the complete design of panel row `row`. Input: `row < self.len()`.
+    /// Return the complete design of panel row `row`. Panics when `row >= self.len()`.
     pub fn sample_row(&self, row: usize) -> ArrayView1<'_, f64> {
         match &self.rows {
             PanelRows::Sampled(arrays) => arrays.samples.row(row),
@@ -186,7 +191,8 @@ impl Projection {
         }
     }
 
-    /// Return coordinate `column` of panel row `row`. Input: `row < self.len()` and a valid column.
+    /// Return coordinate `column` of panel row `row`.
+    /// Panics when `row >= self.len()` or the column is out of range.
     pub fn coordinate(&self, row: usize, column: usize) -> f64 {
         match &self.rows {
             PanelRows::Sampled(arrays) => arrays.samples[(row, column)],
@@ -196,7 +202,7 @@ impl Projection {
         }
     }
 
-    /// Return the raw performance deficits of panel row `row`. Input: `row < self.len()`.
+    /// Return the raw performance deficits of panel row `row`. Panics when `row >= self.len()`.
     pub fn performance_deficit_row(&self, row: usize) -> ArrayView1<'_, f64> {
         match &self.rows {
             PanelRows::Sampled(arrays) => arrays.performance_deficit.row(row),
@@ -207,7 +213,7 @@ impl Projection {
         }
     }
 
-    /// Return the physical feasibility deficits of panel row `row`. Input: `row < self.len()`.
+    /// Return the physical feasibility deficits of panel row `row`. Panics when `row >= self.len()`.
     pub fn physical_deficit_row(&self, row: usize) -> ArrayView1<'_, f64> {
         match &self.rows {
             PanelRows::Sampled(arrays) => arrays.physical_deficit.row(row),
@@ -232,7 +238,7 @@ impl Projection {
     }
 
     /// Return the raw performance measures of panel row `row`, or `None` when they are not retained.
-    /// Input: `row < self.len()`.
+    /// Panics when `row >= self.len()`.
     pub fn performance_measure_row(&self, row: usize) -> Option<ArrayView1<'_, f64>> {
         match &self.rows {
             PanelRows::Sampled(arrays) => arrays
@@ -249,7 +255,7 @@ impl Projection {
     }
 
     /// Return the raw physical measures of panel row `row`, or `None` when they are not retained.
-    /// Input: `row < self.len()`.
+    /// Panics when `row >= self.len()`.
     pub fn physical_measure_row(&self, row: usize) -> Option<ArrayView1<'_, f64>> {
         match &self.rows {
             PanelRows::Sampled(arrays) => arrays
@@ -266,7 +272,7 @@ impl Projection {
     }
 
     /// Return the labels, the score, the rejection flag, and the marker of panel row `row`.
-    /// Input: `row < self.len()`.
+    /// Panics when `row >= self.len()`.
     pub fn row_labels(&self, row: usize) -> RowLabels {
         match &self.rows {
             PanelRows::Sampled(arrays) => RowLabels {
@@ -295,32 +301,41 @@ impl Projection {
     }
 }
 
-/// Complete projections with declared producing inputs, resolved work, native seed, timing, and exact call count.
+/// The complete result of a projection run: the projections, their producing inputs, the work, and the seed.
 ///
 /// The serialized form writes the shared evaluation of a stored result once, as the field
 /// `stored_evaluation`, and each stored panel as its source indices. The observations appear once,
 /// in `configuration`. A read attaches them and the evaluation to every stored panel again.
 #[derive(Debug, Clone)]
 pub struct ProjectionResult {
+    /// One projection per pair of [`XRayConfig::projection_pairs`], in plot order.
     pub projections: Vec<Projection>,
+    /// The stamp of the producing inputs. A commit requires that it still matches the domain.
     pub producing_configuration: ConfigurationStamp,
+    /// A copy of the producing configuration.
     pub configuration: XRayConfig,
+    /// The exact counts of the run.
     pub work_plan: XRayWorkPlan,
     /// The seed of the run. Stream 0 of its ChaCha8 generator draws the samples, and stream 1
-    /// draws the markers of `MarkerCriterion::Random` (see `random_algorithm`). So the samples do
-    /// not depend on the marker criterion. A stored selection draws no sample. A relabel keeps the
-    /// seed of its model run here and draws its markers from stream 1 of `RelabelRecord::seed`.
+    /// draws the markers of [`MarkerCriterion::Random`](crate::MarkerCriterion::Random) (see
+    /// `random_algorithm`). So the samples do not depend on the marker criterion. A stored selection
+    /// draws no sample. A relabel keeps the seed of its model run here and draws its markers from
+    /// stream 1 of [`RelabelRecord::seed`](crate::RelabelRecord::seed).
     pub seed: u64,
+    /// The name of the random generator, for example `ChaCha8Rng (rand_chacha 0.9)`.
     pub random_algorithm: String,
+    /// The evaluator calls of the run.
     pub evaluation_batches: usize,
+    /// The sampler work of the run.
     pub sampling: SamplingDiagnostics,
+    /// The elapsed seconds of the run.
     pub elapsed_seconds: f64,
-    /// None for a model run or a stored selection. Some for labels that `relabel_projections`
+    /// None for a model run or a stored selection. Some for labels that [`relabel_projections`](crate::relabel_projections)
     /// computed again from an earlier model run: the record names that run. A record without
     /// this field reads as None, and None is not written, so other records keep their form.
     pub relabel: Option<crate::RelabelRecord>,
     /// None when every pair drew its own samples or copied them from its transposed pair. Some
-    /// when `compute_projections_reusing` copied pairs from earlier model runs: the record names
+    /// when [`compute_projections_reusing`](crate::compute_projections_reusing) copied pairs from earlier model runs: the record names
     /// these pairs and the runs that drew them. None is not written, and a record without this
     /// field reads as None.
     pub reused: Option<ReuseRecord>,
@@ -403,7 +418,7 @@ impl ProjectionResult {
     }
 
     /// Return the evaluation of every stored row that the stored panels share, or `None` for a
-    /// model result. `validate_projections` checks that every stored panel shares this value.
+    /// model result. Every stored panel shares this value.
     pub fn stored_evaluation(&self) -> Option<&crate::StoredEvaluation> {
         self.projections
             .iter()
@@ -615,17 +630,27 @@ const MARKER_STREAM: u64 = 1;
 /// So a marker draw never advances the sample stream: for one seed, the samples do not depend on
 /// the marker criterion, and the markers do not depend on the order in which the pairs are
 /// evaluated or on the worker count. Unrelated sequences do not prove statistical independence
-/// from the samples. This is the separate marker stream of DesignOptPy `marker_generator`;
-/// native seeds do not reproduce its NumPy draws.
+/// from the samples.
 pub(crate) fn marker_stream(seed: u64) -> ChaCha8Rng {
     designopt_core::parallel::item_stream(seed, MARKER_STREAM)
 }
 
-/// Compute every configured pair using uniform sampling and bounded evaluator batches.
-/// Projected coordinates span the design space. All other coordinates remain inside the selected solution box.
-/// Return complete copied evidence only. Cancellation, deadline, or model errors return no partial result.
-/// Native ChaCha8 seeds replay native draws; they do not reproduce NumPy's generator sequence.
-/// Stored domains select existing observations instead and invoke neither supplied evaluator nor sampler.
+/// Compute the projection of every pair with the built-in sampler of the configuration.
+///
+/// For each pair of [`XRayConfig::projection_pairs`], the run draws the samples in the *sampling box* of the pair:
+/// the two shown coordinates span the design space, and every hidden coordinate stays inside the box. It evaluates
+/// the samples in batches of at most [`XRayConfig::batch_size`] rows and labels each row (see [`Projection`] and
+/// [`RowLabels`]). Stream 0 of the ChaCha8 generator of `seed` draws the samples, so a seed replays its draws.
+/// Finite samples describe the shown sections only; they do not certify the continuous box.
+///
+/// A stored domain selects its existing rows instead ([`compute_stored_projections`](crate::compute_stored_projections))
+/// and calls neither the evaluator nor a sampler.
+///
+/// # Errors
+///
+/// `InvalidInput` for a request that [`XRayConfig::plan_workload`] refuses or an invalid evaluator output; model
+/// errors; [`XRayError::Cancelled`] and [`XRayError::DeadlineExceeded`] from `control`; and
+/// [`XRayError::StaleResult`] when the domain inputs change during the run. No partial result is returned.
 pub fn compute_projections<E: XRayEvaluator + ?Sized>(
     domain: &XRayDomain,
     evaluator: &mut E,
@@ -644,16 +669,19 @@ pub fn compute_projections<E: XRayEvaluator + ?Sized>(
     )
 }
 
-/// Compute projections with an explicitly supplied native sampling policy and copied declared options.
-/// The mixed box uses outer bounds for displayed coordinates and selected solution bounds for every hidden coordinate.
-/// The pairs come from `XRayConfig::projection_pairs`. With `reuse_samples_of_equivalent_pairs`, a pair
+/// Compute projections as [`compute_projections`] does, with a supplied sampler.
+///
+/// With [`XRayConfig::reuse_samples_of_equivalent_pairs`], a pair
 /// whose two variables an earlier pair already holds in the swapped axis order shares the samples and
 /// evaluations of that pair and only swaps its axes; it calls neither the sampler nor the model.
 /// Both pairs have the same sampling box, so the shared draw is valid for both. The pair copies
 /// pointers to the shared arrays, not their rows.
-/// Validate the complete returned sample shape, finite coordinates, and membership before the first model call for each pair.
-/// Record actual sampler calls and optional reported predictor work. Unknown predictor work remains unavailable.
-/// Stored domains invoke neither collaborator and use their source-aware projection path.
+/// The run checks the shape, finiteness, and bounds of each sampler return before the first model call of the pair,
+/// and records the sampler calls and the reported predictor work in [`ProjectionResult::sampling`].
+///
+/// # Errors
+///
+/// As [`compute_projections`], and the sampler errors, and `InvalidInput` for an invalid sampler return.
 pub fn compute_projections_with_sampler<
     E: XRayEvaluator + ?Sized,
     S: ProjectionSampler + ?Sized,
@@ -804,68 +832,48 @@ pub(crate) fn serial_projections<E: XRayEvaluator + ?Sized, S: ProjectionSampler
     })
 }
 
-/// Compute projections as `compute_projections` does, with the model work of the drawn pairs
-/// spread over `workers` threads.
+/// Compute projections as [`compute_projections`] does, with the model work of the drawn pairs
+/// spread over at most `workers` threads.
 ///
-/// Inputs: `domain`; `evaluator`, the model instance of the first worker; `more_evaluators`, which
-/// makes one more independent model instance for each further worker; `seed`; `control`; and
-/// `workers`, the largest number of threads. Output: the result of `compute_projections` with
-/// `evaluator`, or the same first error. As in `compute_projections`, the samples come from
-/// `BuiltinProjectionSampler`. A custom sampler runs only in the serial loop of
-/// `compute_projections_with_sampler` (see "Serial cases" below).
+/// `evaluator` is the model instance of the first thread; `more_evaluators` makes one more
+/// independent instance for each further thread. The samples come from
+/// [`BuiltinProjectionSampler`]. With one worker, a stored domain, or a live evaluator or sampler
+/// input observer on `domain`, this function is [`compute_projections`] with `evaluator`, and
+/// `more_evaluators` is never called. Otherwise the run has three phases:
 ///
-/// Behavior: this function is `compute_projections` with `evaluator`, and `more_evaluators` is never
-/// called, in three cases: one worker, stored observations, and a live evaluator or sampler input
-/// observer on `domain`. In every other case, the run has three phases.
 /// 1. The calling thread makes one model instance per thread, at most one per drawn pair. Then it
 ///    draws and checks the samples of every drawn pair, in pair order, from stream 0 of the seed.
-/// 2. Worker threads evaluate the drawn pairs. Each item is one whole pair, evaluated batch by
-///    batch with one model instance. Before every batch, a worker checks cancellation, the
-///    deadline, and the inputs, as the serial loop does. After a pair fails, every pair with a
-///    higher index stops before it borrows a model instance and before its next batch. A pair with
-///    a lower index always continues.
+/// 2. Worker threads evaluate the drawn pairs, one whole pair per item, batch by batch, with the
+///    checks of the serial loop before each batch. After a pair fails, every pair with a higher
+///    index stops early; a pair with a lower index always continues.
 /// 3. The calling thread replays the pairs in pair order: it joins the batches, labels the pairs
-///    with the marker stream (`marker_stream`), copies the reused pairs, and reports the progress.
-///    Between two changes of the progress counts, it checks cancellation and the deadline wherever
-///    the serial loop checks them. It returns the first error of that order.
+///    with the marker stream (stream 1 of the seed), copies the reused pairs, reports the
+///    progress, and makes the cancellation and deadline checks of the serial loop.
 ///
-/// Theory: after its samples exist, a drawn pair depends on no other pair. Its model instance gives
-/// outputs that depend only on its input rows, so the pairs are independent work items. The
-/// samples come from stream 0 of the seed and the Random markers from stream 1, and no marker draw
-/// advances stream 0. So phase 1 takes the values of stream 0 in the order of the serial loop,
-/// and phase 3 takes the values of the marker stream in the order of the serial loop. With any
-/// marker criterion, the samples, labels, markers, records, and counts equal those of one worker.
+/// After its samples exist, a drawn pair depends on no other pair, and no marker draw advances the
+/// sample stream. So with independent instances the samples, labels, markers, records, and counts
+/// equal those of one worker, for both marker criteria. A model error or a panic stops the run at
+/// the pair and batch of the serial loop, with its error and counts: every pair below the first
+/// failed pair runs to its end, and a panic of model or sampler code is resumed on the calling
+/// thread at its serial place. Phase 3 reports progress and checks the control in the serial
+/// order, so a cancellation or a deadline that phase 3 sees stops it where the serial loop stops.
+/// A stop during phase 1 or 2, before any progress is reported, stops phase 3 at its first check.
+/// Work done for pairs after the stop is not counted, and its output is dropped.
 ///
-/// Stops: phase 3 changes the progress counts in the order of the serial loop, so on an error
-/// `control` holds the counts that the serial loop holds at that error. Every pair below the first
-/// failed pair runs to its end, because only pairs with a higher index stop early. So a model error
-/// or panic gives the error and the counts of one worker. Phase 3 also makes the control checks of
-/// the serial loop at the same points, before it records or counts the work that follows them.
-/// So a cancellation or a deadline that phase 3 sees stops it at the same pair and batch as one
-/// worker, with the same error and counts. A caller sees only the progress that phase 3 reports.
-/// For example, an observer of `JobControl::with_progress_observer` that cancels after the first
-/// completed pair stops both runs before the second pair, with the counts of that one pair. A stop
-/// in phases 1 or 2, before any progress is reported, stops phase 3 at its first check, as the
-/// serial loop stops before its first pair. The work that the workers did for the pairs after the
-/// stop, sampler calls included, is not counted, and its output is dropped. A panic of model or
-/// sampler code is held with its pair, and phase 3 continues it on the calling thread at the place
-/// of the serial loop.
-///
-/// Serial cases: a live input observer is caller code that the serial loop calls before every
-/// batch. On worker threads it would run at the same time as other calls and out of pair order, so
-/// it runs only in the serial loop. A custom sampler receives `control`. It can cancel the run or
-/// use up the deadline, and the moment of that stop then depends on the sampler, not on timing.
-/// Phase 1 draws all samples before the first model call, so that stop would come before the
-/// evaluation of the earlier pairs, which the serial loop evaluates first. This function therefore
-/// draws only with `BuiltinProjectionSampler`, which never cancels `control`.
+/// A custom sampler receives `control` and could stop the run during phase 1, before the earlier
+/// pairs are evaluated, so this function draws only with the built-in sampler. A live input
+/// observer is caller code that the serial loop calls before every batch, so it stays serial too.
 ///
 /// Requirements and limits: `evaluator` and every instance of `more_evaluators` must be
 /// independent: no shared hidden state, no dependence on earlier calls, and no call of
-/// `JobControl::cancel`. A model that cancels `control` stops the earlier pairs on other workers,
-/// so the run can stop at an earlier pair than the serial loop. With independent instances, the
-/// result does not depend on the worker count. A factory failure of `more_evaluators` stops the run
-/// before the first sample. The progress counts advance only in phase 3, so a live progress display
-/// stays still while the workers evaluate.
+/// [`JobControl::cancel`]. A model that cancels `control` can stop the run at an earlier pair than
+/// the serial loop. The progress counts advance only in phase 3, so a live progress display stays
+/// still while the workers evaluate.
+///
+/// # Errors
+///
+/// The first error of [`compute_projections`] in pair order, and the errors of `more_evaluators`,
+/// which stop the run before the first sample.
 pub fn compute_projections_in_parallel(
     domain: &XRayDomain,
     evaluator: &mut (dyn XRayEvaluator + Send),

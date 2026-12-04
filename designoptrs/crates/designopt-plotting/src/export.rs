@@ -1,32 +1,24 @@
-//! Saved figure formats and, with the Cargo feature `figure-export`, raster copies of SVG figures.
-//!
-//! Behavior: [`FigureFormat`] names the three formats of a saved figure with the shared DesignOptPy names `svg`,
-//! `png`, and `pdf`, and [`FigureFormat::is_available`] states which of them this build can write. Scalable Vector
-//! Graphics (SVG), the native format of every figure of this crate, is always available. With the feature
-//! `figure-export`, `FigureExporter::write_png` rasterizes a [`crate::SvgPlot`] on white and publishes a Portable Network
-//! Graphics (PNG) file. [`png_raster_size`] gives the raster size of a PNG copy, or the error of a copy beyond the
-//! raster limits, in every build, so a caller can check a figure size before it draws. [`png_fitting_scale`] gives
-//! the largest scale, up to a requested one, at which a copy holds those limits, so a caller can write a large figure
-//! at a lower resolution instead of failing. No build writes a Portable
-//! Document Format (PDF) file: the vector converter `svg2pdf` converts the parse tree of the `usvg` crate, and no
-//! released `svg2pdf` reads the `usvg` 0.50 tree of the `resvg` 0.50 renderer that this crate uses (the newest
-//! `svg2pdf`, 0.13, reads `usvg` 0.45). A second `usvg` and `resvg` stack would load a second font database and could
-//! lay out the text of a PNG and a PDF of one figure differently, so the crate keeps one stack, and `pdf` stays a
-//! known name that [`FigureFormat::is_available`] reports as unavailable.
-//!
-//! Theory: rasterization samples the vector figure on a pixel grid. `resvg` parses the SVG text into a `usvg` tree,
-//! lays out its text with the system fonts, and paints the tree with antialiasing into a `tiny-skia` pixmap at
-//! `scale` raster pixels per SVG pixel. A larger scale gives more pixels per line and letter, so thin lines and small
-//! text stay readable, at a quadratic cost in memory. An opaque white background makes the premultiplied pixels of
-//! the pixmap equal to plain RGBA values, so the PNG encoder stores the colors of the figure.
+//! Saved figure formats and, with the `figure-export` feature, PNG copies of SVG figures.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/// One file format of a saved figure, with the shared DesignOptPy name.
+/// One file format of a saved figure.
 ///
-/// DesignOptPy `FigureFormat` is the literal type `"png" | "pdf" | "svg"`. Here SVG is the default, because every
-/// figure of this crate is an SVG document; PNG and PDF are copies of it.
+/// Scalable Vector Graphics (SVG) is the default, because every figure of this crate is an SVG document. With the
+/// Cargo feature `figure-export`, `FigureExporter::write_png` writes a Portable Network Graphics (PNG) copy.
+/// [`png_raster_size`] and [`png_fitting_scale`] work in every build, so a caller can check or fit a figure size
+/// before it draws.
+///
+/// Rasterization samples the vector figure on a pixel grid. `resvg` parses the SVG text into a `usvg` tree, lays out
+/// its text with the system fonts, and paints the tree with antialiasing at `scale` raster pixels per SVG pixel. A
+/// larger scale keeps thin lines and small text readable, at a quadratic cost in memory. An opaque white background
+/// makes the premultiplied pixels equal to plain RGBA values, so the PNG stores the colors of the figure.
+///
+/// No build writes a Portable Document Format (PDF) copy. The vector converter `svg2pdf` converts the `usvg` parse
+/// tree, and no released `svg2pdf` reads the `usvg` 0.50 tree of the `resvg` 0.50 renderer of this crate (the newest
+/// `svg2pdf`, 0.13, reads `usvg` 0.45). A second `usvg` and `resvg` stack would load a second font database and could
+/// lay out the text of a PNG and a PDF of one figure differently, so the crate keeps one stack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FigureFormat {
     /// Scalable Vector Graphics, the native format of the figures. Always available.
@@ -34,7 +26,7 @@ pub enum FigureFormat {
     Svg,
     /// Portable Network Graphics, a raster copy of the SVG. Available with the Cargo feature `figure-export`.
     Png,
-    /// Portable Document Format, a vector copy of the SVG. Not available in any build (see the module documentation).
+    /// Portable Document Format, a vector copy of the SVG. Not available in any build (see [`FigureFormat`]).
     Pdf,
 }
 
@@ -51,7 +43,7 @@ impl FigureFormat {
         }
     }
 
-    /// Return the format that a name selects under the choice-name rule of `designopt_core::choice_names` or `None`.
+    /// Return the format that a name selects under the rule of [`designopt_core::choice_names`], or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["svg", "png", "pdf"]) {
             Some("svg") => Some(Self::Svg),
@@ -62,7 +54,7 @@ impl FigureFormat {
     }
 
     /// Return whether this build can write the format: SVG always, PNG with the Cargo feature `figure-export`, and
-    /// PDF never, because no PDF converter matches the SVG parser of the crate (see the module documentation).
+    /// PDF never (see [`FigureFormat`]).
     pub const fn is_available(self) -> bool {
         match self {
             Self::Svg => true,
@@ -87,18 +79,16 @@ fn check_png_scale(scale: f64) -> crate::Result<()> {
     }
 }
 
-/// Return the raster size of a PNG copy of an SVG figure, or the error of `FigureExporter::write_png` for a copy
-/// beyond the raster limits.
+/// Return the raster size `[ceil(width * scale), ceil(height * scale)]` of a PNG copy of an SVG figure.
 ///
-/// Use it to check a figure size before a long computation draws the figure. `FigureExporter::write_png` checks
-/// each figure here, so the two cannot disagree. The function is compiled in every build, because it needs no
-/// renderer.
+/// `size` is the SVG `[width, height]` in pixels; `scale` is raster pixels per SVG pixel, finite in `(0, 8]`. Use it
+/// to check a figure size before a long computation draws the figure. `FigureExporter::write_png` makes the same
+/// check, so the two cannot disagree. It works in every build, because it needs no renderer.
 ///
-/// Inputs: `size`, the SVG `[width, height]` in pixels; `scale`, raster pixels per SVG pixel, finite in `(0, 8]`.
-/// Output: `[ceil(width * scale), ceil(height * scale)]`, each side 1 to 16384 pixels and the area at most
-/// 16,777,216 pixels (64 MiB of 8-bit RGBA).
-/// Errors (`InvalidInput`): `png scale must be finite in (0, 8]`; `a PNG copy of {w}x{h} pixels exceeds the raster
-/// limits: each side at most 16384 and the area at most 16777216 pixels` for a zero side or a copy beyond the limits.
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for a `scale` outside `(0, 8]`, or for a raster with a zero side, a side
+/// above 16384 pixels, or an area above 16,777,216 pixels (64 MiB of 8-bit RGBA).
 pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
     check_png_scale(scale)?;
     let raster = size.map(|side| (f64::from(side) * scale).ceil() as u64);
@@ -117,28 +107,27 @@ pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
 
 /// Return the largest PNG scale, up to `scale`, at which a copy of an SVG figure of `size` holds the raster limits.
 ///
-/// Behavior: when [`png_raster_size`] accepts `scale`, the function returns `scale` unchanged, so a figure that
-/// fits keeps the requested resolution. Otherwise it returns the largest multiple of 0.01 below `scale` that
-/// [`png_raster_size`] accepts. For example, a 2560 x 1795 figure at scale 2 needs 5120 x 3590 = 18,380,800 pixels;
-/// the function returns 1.91, which gives a 4890 x 3429 copy of 16,767,810 pixels. The result can be below 1 for a
+/// `size` is the SVG `[width, height]` in pixels (for example [`crate::SvgPlot::size`]); `scale` is the requested
+/// raster pixels per SVG pixel, finite in `(0, 8]`. The result is `scale` itself when [`png_raster_size`] accepts
+/// it, so a figure that fits keeps the requested resolution. Otherwise it is the largest multiple of 0.01 below
+/// `scale` that [`png_raster_size`] accepts. For example, a 2560 x 1795 figure at scale 2 needs 5120 x 3590 =
+/// 18,380,800 pixels; the result 1.91 gives a 4890 x 3429 copy of 16,767,810 pixels. The result can be below 1 for a
 /// very large figure; the copy then has fewer raster pixels than the SVG has pixels.
 ///
-/// Theory: the raster sides `ceil(width * s)` and `ceil(height * s)` never decrease when the scale `s` grows, so a
-/// smaller scale fits whenever a larger one fits. The function tries the multiples of 0.01 from the requested scale
-/// down and returns the first one that fits, which is therefore the largest. The area limit bounds the result by
-/// `sqrt(16777216 / (width * height))` and the side limit by `16384 / max(width, height)`. The round-up of each side
-/// to whole pixels can push a scale just below these bounds over the limits, so the check of [`png_raster_size`]
-/// decides each candidate exactly. A multiple of
-/// 0.01 prints exactly with two decimals, so a message can state the scale of the copy. The search takes at most
-/// 800 checks, because `scale` is at most 8.
+/// # Errors
 ///
-/// Inputs: `size`, the SVG `[width, height]` in pixels (for example [`crate::SvgPlot::size`]); `scale`, the
-/// requested raster pixels per SVG pixel, finite in `(0, 8]`.
-/// Output: `scale` itself, or a multiple of 0.01 in `[0.01, scale)`; [`png_raster_size`] accepts the result.
-/// Errors (`InvalidInput`): `png scale must be finite in (0, 8]`; `a {w}x{h} figure has no PNG copy within the
-/// raster limits at a scale of at least 0.01` when no multiple of 0.01 fits: for a zero side, a side above
-/// 1,638,400 pixels, or an area above about 1.7 * 10^11 pixels. No figure of this crate is that large: a figure
-/// grid holds at most 64 panels of at most 8192 x 8192 pixels.
+/// [`crate::DesignOptError::InvalidInput`] for a `scale` outside `(0, 8]`, or when no multiple of 0.01 fits: for a
+/// zero side, a side above 1,638,400 pixels, or an area above about 1.7 * 10^11 pixels. No figure of this crate is
+/// that large: a figure grid holds at most 64 panels of at most 8192 x 8192 pixels.
+///
+/// # Notes
+///
+/// The raster sides `ceil(width * s)` and `ceil(height * s)` never decrease when `s` grows, so a smaller scale fits
+/// whenever a larger one fits. The search tries the multiples of 0.01 from `scale` down, at most 800 checks, and
+/// returns the first one that fits, which is therefore the largest. The closed-form bounds
+/// `sqrt(16777216 / (width * height))` and `16384 / max(width, height)` ignore the round-up of each side, so the
+/// check of [`png_raster_size`] decides each candidate exactly. A multiple of 0.01 prints exactly with two decimals,
+/// so a message can state the scale of the copy.
 pub fn png_fitting_scale(size: [u32; 2], scale: f64) -> crate::Result<f64> {
     check_png_scale(scale)?;
     if png_raster_size(size, scale).is_ok() {
@@ -211,25 +200,24 @@ mod raster {
             self.parser.fontdb.len()
         }
 
-        /// Rasterize `plot` on white at `scale` raster pixels per SVG pixel and publish it as a PNG file at `path`.
+        /// Rasterize `plot` on white at `scale` raster pixels per SVG pixel and write it as a PNG file at `path`.
         ///
-        /// Inputs: `plot`, a generated SVG document of this crate with numeric root `width` and `height`; `path`,
-        /// the target file, whose parent folder must exist; `scale`, finite in `(0, 8]`, for example 1.5 for
-        /// 150 raster pixels per 100 SVG pixels.
-        /// Output: a PNG file of `ceil(width * scale)` by `ceil(height * scale)` pixels (8-bit RGBA, opaque). The
-        /// file is written to a temporary sibling and published by rename, as [`SvgPlot::write`] does, so a failed
-        /// export keeps an existing file at `path`.
-        /// The function writes exactly the requested scale; [`crate::png_fitting_scale`] chooses a smaller scale for
-        /// a figure beyond the raster limits.
-        /// Errors: `InvalidInput("png scale must be finite in (0, 8]")`; the `InvalidInput` errors of
-        /// [`SvgPlot::size`] for a plot that is not a generated SVG document; `InvalidInput` for a plot that needs a
-        /// raster side above 16384 pixels or more than 16,777,216 pixels (the check of [`crate::png_raster_size`]);
-        /// `Io`, naming the path, when the SVG cannot be parsed or the PNG cannot be encoded, staged, or published;
-        /// and `Io("render PNG file {path}: the renderer panicked: {message}")` when `resvg` or `tiny-skia` panics.
-        /// The figures of this crate keep their drawn coordinates near the canvas, which removes the known cause
-        /// of such a panic (see [`crate::SvgPlot`]); the error covers a document from elsewhere and any other
-        /// defect of the renderer. The panic hook still prints the panic message to standard error, and no file
-        /// is written.
+        /// `scale` is finite in `(0, 8]`, for example 1.5 for 150 raster pixels per 100 SVG pixels; the function
+        /// writes exactly this scale, and [`crate::png_fitting_scale`] chooses a smaller one for a figure beyond the
+        /// raster limits. The file has `ceil(width * scale)` by `ceil(height * scale)` opaque 8-bit RGBA pixels. The
+        /// parent folder of `path` must exist. The file is written as [`SvgPlot::write`] writes, so a failed export
+        /// keeps an existing file at `path`.
+        ///
+        /// # Errors
+        ///
+        /// - [`DesignOptError::InvalidInput`] for a `scale` outside `(0, 8]`, for a plot that is not a generated
+        ///   SVG document ([`SvgPlot::size`]), and for a raster beyond the limits of [`crate::png_raster_size`].
+        /// - [`DesignOptError::Io`], naming the path, when the SVG cannot be parsed or the PNG cannot be encoded or
+        ///   written.
+        /// - [`DesignOptError::Io`] ("the renderer panicked") when `resvg` or `tiny-skia` panics. No file is
+        ///   written, and the panic hook still prints the message to standard error. The figures of this crate
+        ///   keep their drawn coordinates near the canvas, which removes the known cause of such a panic (see
+        ///   [`crate::SvgPlot`]); the error covers a document from elsewhere and other renderer defects.
         pub fn write_png(&self, plot: &SvgPlot, path: impl AsRef<Path>, scale: f64) -> Result<()> {
             let path = path.as_ref();
             super::check_png_scale(scale)?;

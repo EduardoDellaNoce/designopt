@@ -1,15 +1,4 @@
-//! Caller-selected finite-difference stencils fit each coordinate before any grouped model call.
-//!
-//! Behavior: a plan fits every stencil and lists every evaluation row first. By default one model
-//! call receives all rows. `evaluation_batch_size` cuts the rows in plan order into consecutive
-//! calls of at most that many rows. `max_evaluations` is a hard row budget, checked before the first
-//! call. `base_value` is a known model value at the single design sample; it replaces the base row
-//! when a fitted stencil uses offset zero.
-//!
-//! Theory: the derivative is a weighted sum of the responses of the listed rows. Which call
-//! evaluates a row does not change that sum for a model that treats its rows independently, and a
-//! known base value is the same response that the base row would return. So these controls change
-//! only the model work and its call pattern, not the derivative.
+//! Finite-difference derivatives with caller-selected stencils, planned before any model call.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,52 +13,63 @@ use crate::{
     finite_differences_coefficients_with_diagnostics,
 };
 
-/// Base-step selection before optional scaling by the coordinate magnitude.
+/// Base step, before the optional scaling by the coordinate magnitude.
+///
+/// An inferred step is `eps^(1/m)`, with `eps = f64::EPSILON`. For a stencil of `n` points, `m` is `n`, or
+/// `n + 1` when the moment of power `n` of the first-derivative weights cancels. This balances truncation and
+/// rounding errors.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StencilStepSize {
-    /// Infer a Jacobian step from stencil moments. Use 1e-4 for Hessians.
+    /// Infer the step for a Jacobian, and use `1e-4` for a Hessian.
     #[default]
     Default,
-    /// Infer either order's step from the first uncancelled first-derivative moment.
+    /// Infer the step for both derivative orders.
     Automatic,
-    /// Positive finite scalar or one positive finite base step per coordinate.
+    /// One positive finite step that broadcasts, or one per coordinate.
     Fixed(Array1<f64>),
 }
 
-/// Requested stencil, coordinate scales, independent domain bounds, evaluation controls, and trace retention.
+/// Options for [`differentiate_stencil`] and [`StencilDifferentiationPlan::new`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StencilDifferentiationOptions {
-    /// Distinct finite integer offsets. Defaults to [-1, 0, 1].
+    /// Distinct finite integer offsets of the requested stencil. Default: `[-1, 0, 1]`.
     pub relative_points: Array1<f64>,
-    /// Base-step selection. Hessians retain the default base step 1e-4.
+    /// Base step. Default: [`StencilStepSize::Default`].
     pub step_size: StencilStepSize,
-    /// Scale h by max(abs(x), typical_x). Defaults to true.
+    /// Multiply the base step by `max(abs(x), typical_x)`. Default: `true`.
+    /// Relative steps stay representable at large coordinates, but can increase the truncation error
+    /// when the curvature does not scale with the coordinate.
     pub use_relative_step_size: bool,
-    /// Positive finite scalar or coordinate-width scales. None means one in every coordinate.
+    /// Typical coordinate magnitudes: one positive finite value that broadcasts, or one per coordinate.
+    /// `None` means one in every coordinate. Default: `None`.
     pub typical_x: Option<Array1<f64>>,
-    /// Scalar or coordinate-width lower bounds. None means negative infinity. NaN is invalid.
+    /// Lower bounds: one value that broadcasts, or one per coordinate. Infinite values are valid; NaN is not.
+    /// `None` means negative infinity. Default: `None`.
     pub lower_bound: Option<Array1<f64>>,
-    /// Scalar or coordinate-width upper bounds. None means positive infinity. NaN is invalid.
+    /// Upper bounds: one value that broadcasts, or one per coordinate. Infinite values are valid; NaN is not.
+    /// `None` means positive infinity. Equal bounds fix a coordinate. Default: `None`.
     pub upper_bound: Option<Array1<f64>>,
-    /// Retain evaluation points and model responses. Defaults to true.
+    /// Keep the evaluated rows, the responses, and the call metadata in the result. Default: `true`.
     pub retain_evaluation_trace: bool,
-    /// Hard cap on the rows that one evaluation sends to the model, in all its calls together.
+    /// Cap on the rows that one evaluation sends to the model, in all its calls together. Default: `None`.
     ///
-    /// None (the default) means no cap. `Some(0)` is valid and admits only a plan without rows.
+    /// `None` means no cap. `Some(0)` is valid and admits only a plan without rows.
     /// The plan compares its rows with the cap before any model call, so an excess returns
-    /// `InvalidInput` and no row is evaluated. A base row that `base_value` replaces does not count.
+    /// [`DesignOptError::InvalidInput`] and no row is evaluated. A base row that `base_value` replaces does not count.
     pub max_evaluations: Option<usize>,
-    /// Largest number of rows in one model call. None (the default) sends all rows in one call.
+    /// Largest number of rows in one model call. `None` sends all rows in one call. Default: `None`.
     ///
     /// `Some(k)` with `k >= 1` cuts the rows in plan order into consecutive calls of at most `k`
     /// rows. Rows of different samples can share one call. `Some(0)` is invalid. For a model that
     /// treats its rows independently the derivative does not depend on `k`; a model whose batch
     /// arithmetic differs at rounding level gives other last bits. More calls cost more call overhead.
+    /// Neither this option nor `base_value` changes the derivative of such a model, because the
+    /// derivative is a weighted sum of the responses of the listed rows. They change only the model work.
     pub evaluation_batch_size: Option<usize>,
     /// Known finite model rows at the single design sample, one row per output group, in group order.
     ///
-    /// None (the default) evaluates the base row when a stencil needs it. The value requires exactly
+    /// `None` evaluates the base row when a stencil needs it. Default: `None`. The value requires exactly
     /// one design sample. It saves one row only when a fitted stencil has a nonzero weight at offset
     /// zero: the forward stencil `[0, 1]`, a one-sided stencil at a bound, or the default Hessian
     /// stencil `[-1, 0, 1]`, whose second-derivative weight at zero is -2. The central gradient
@@ -80,8 +80,7 @@ pub struct StencilDifferentiationOptions {
 }
 
 impl Default for StencilDifferentiationOptions {
-    /// Use relative centered differences, unbounded coordinates, and retained evaluation traces.
-    /// Evaluate all rows in one model call, with no row cap and no known base value.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             relative_points: array![-1.0, 0.0, 1.0],
@@ -98,10 +97,10 @@ impl Default for StencilDifferentiationOptions {
     }
 }
 
-/// Applied nodes and weights for one nonfixed sample coordinate.
+/// Applied nodes and weights of one free coordinate of one sample.
 #[derive(Debug, Clone, Serialize)]
 pub struct FittedCoordinateStencil {
-    /// Used fitted offsets. Offset zero comes first when its first or second weight is nonzero.
+    /// Applied fitted offsets. Offset zero comes first when its first or second weight is nonzero.
     pub relative_points: Array1<f64>,
     /// Finite physical nodes aligned with the offsets.
     pub nodes: Array1<f64>,
@@ -109,33 +108,33 @@ pub struct FittedCoordinateStencil {
     pub first_coefficients: Array1<f64>,
     /// Unit-step second-derivative weights, or None for a Jacobian plan.
     pub second_coefficients: Option<Array1<f64>>,
-    /// Positive finite fitted physical step. Bounds can reduce the requested step.
+    /// Fitted physical step, positive and finite. Bounds can reduce the requested step.
     pub step_size: f64,
     /// Global planned-row indices aligned with the nodes. Shared base rows occur only once.
     pub evaluation_rows: Vec<usize>,
-    /// Reciprocal two-norm condition estimate of this fitted stencil's raw moment matrix.
+    /// Reciprocal two-norm condition estimate of the raw moment matrix of this fitted stencil.
     pub reciprocal_condition: f64,
-    /// Whether this fitted stencil's reciprocal condition is below 1e-12.
+    /// Whether `reciprocal_condition` is below `1e-12`.
     pub ill_conditioned: bool,
 }
 
-/// Evaluation layout for one base sample, including coordinates with no permitted motion.
+/// Evaluation layout of one design sample, including its fixed coordinates.
 ///
 /// Row indices are planned-row indices. They count a base row that `base_value` replaced, so that
 /// row stays planned row 0 here even though `evaluation_points()` does not list it.
 #[derive(Debug, Clone, Serialize)]
 pub struct StencilSampleLayout {
-    /// First planned-row index of this sample's block.
+    /// First planned-row index of the block of this sample.
     pub offset: usize,
     /// Planned number of rows in this block, a replaced base row included. It can be zero.
     pub size: usize,
-    /// Global shared planned base-row index, or None when no applied weight needs the base.
+    /// Planned-row index of the base row, shared by all coordinates, or None when no applied weight needs it.
     pub base_row: Option<usize>,
     /// Fitted stencil of each coordinate. None means equal bounds and exact zero derivatives.
     pub coordinates: Vec<Option<FittedCoordinateStencil>>,
 }
 
-/// One output group's derivatives and optional model evaluation evidence.
+/// Derivatives of one output group, with the evaluation trace when it is retained.
 #[derive(Debug, Clone, Serialize)]
 pub struct StencilDerivativeResult {
     /// First derivatives, shaped samples by outputs by design coordinates.
@@ -147,18 +146,18 @@ pub struct StencilDerivativeResult {
     pub evaluation_points: Array2<f64>,
     /// Row-aligned responses, or shape (0, output_width) when retention is disabled.
     ///
-    /// Results of this plan (`evaluate`, `from_function_values`, `from_group_values`) hold finite
-    /// responses only, because the plan rejects nonfinite ones. A record that a solver builds from
-    /// its own sweep keeps the raw responses instead: the constrained solver records of
-    /// `designopt-point` keep negative infinity in the column of an inactive inequality.
+    /// Results of a [`StencilDifferentiationPlan`] hold finite responses only, because the plan rejects
+    /// nonfinite ones. A result that another component assembles from its own sweep can keep raw
+    /// nonfinite responses.
     pub function_values: Array2<f64>,
     /// Requested integer offsets before bound fitting or removal of exactly zero weights.
     pub relative_points: Array1<f64>,
-    /// Requested physical steps, shaped samples by coordinates. Fitted steps are in sample_layouts().
+    /// Requested physical steps, shaped samples by coordinates.
+    /// The fitted steps are in [`StencilDifferentiationPlan::sample_layouts`].
     pub step_sizes: Array2<f64>,
     /// Minimum reciprocal condition of applied fitted stencils. One means no stencil was applied.
     pub reciprocal_condition: f64,
-    /// True when any applied fitted stencil has reciprocal condition below 1e-12.
+    /// `true` when any applied fitted stencil has reciprocal condition below `1e-12`.
     pub ill_conditioned: bool,
     /// Rows sent to the model over all calls of the evaluation, a nonnegative count.
     ///
@@ -175,7 +174,7 @@ pub struct StencilDerivativeResult {
     pub batch_metadata: Vec<BTreeMap<String, String>>,
 }
 
-/// A mutable model returning independent, finite, sample-major response groups.
+/// A model that returns one or more response groups, one row per design row.
 pub trait StencilFunction {
     /// Return at least one finite response matrix with one row per supplied design.
     /// Different groups can have different widths, including zero columns.
@@ -184,8 +183,8 @@ pub trait StencilFunction {
     /// Return the response groups and the application metadata of one call.
     ///
     /// The groups follow `evaluate`. The plan keeps `metadata` once per call in
-    /// `StencilDerivativeResult::batch_metadata` when the trace is retained. The default calls
-    /// `evaluate` and supplies empty metadata, so every existing model and closure stays valid.
+    /// [`StencilDerivativeResult::batch_metadata`] when the trace is retained. The default calls
+    /// `evaluate` and returns empty metadata.
     /// Override it to attach evidence such as a model version or a timing of the call.
     fn evaluate_with_metadata(
         &mut self,
@@ -202,18 +201,18 @@ impl<F> StencilFunction for F
 where
     F: for<'a> FnMut(ArrayView2<'a, f64>) -> Result<Vec<Array2<f64>>>,
 {
-    /// Forward the complete matrix to the mutable callback and return its response groups.
+    /// Pass the complete matrix to the closure and return its response groups.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>> {
         self(samples)
     }
 }
 
-/// A mutable wrapper for adapting each model call of a stencil evaluation.
+/// A wrapper around each model call of a stencil evaluation.
 ///
 /// The plan calls the adapter once per call: once with all rows by default, or once per
 /// consecutive chunk of at most `evaluation_batch_size` rows.
 pub trait StencilEvaluationAdapter {
-    /// Return the same finite row-aligned groups as StencilFunction::evaluate.
+    /// Return the same groups as [`StencilFunction::evaluate`].
     fn evaluate(
         &mut self,
         model: &mut dyn StencilFunction,
@@ -223,8 +222,7 @@ pub trait StencilEvaluationAdapter {
     /// Return the response groups and the application metadata of one adapter call.
     ///
     /// The groups follow `evaluate`. The plan keeps `metadata` once per call when the trace is
-    /// retained. The default calls `evaluate` and supplies empty metadata, so every existing adapter
-    /// and closure stays valid.
+    /// retained. The default calls `evaluate` and returns empty metadata.
     fn evaluate_with_metadata(
         &mut self,
         model: &mut dyn StencilFunction,
@@ -241,7 +239,7 @@ impl<F> StencilEvaluationAdapter for F
 where
     F: for<'a> FnMut(&mut dyn StencilFunction, ArrayView2<'a, f64>) -> Result<Vec<Array2<f64>>>,
 {
-    /// Pass the model and validated point matrix to the mutable adapter.
+    /// Pass the model and the point matrix to the closure.
     fn evaluate(
         &mut self,
         model: &mut dyn StencilFunction,
@@ -260,7 +258,7 @@ struct MixedStencilRows {
     evaluation_rows: Vec<usize>,
 }
 
-/// A validated plan with one fitted stencil per sample coordinate.
+/// A validated plan with one fitted stencil per sample coordinate and the list of rows to evaluate.
 #[derive(Debug, Clone, Serialize)]
 pub struct StencilDifferentiationPlan {
     /// Rows to evaluate: the planned rows without planned row 0 when the known base value replaced it.
@@ -282,34 +280,35 @@ pub struct StencilDifferentiationPlan {
 }
 
 impl StencilDifferentiationPlan {
-    /// Plan all derivative rows before calling a model or adapter.
+    /// Fit every stencil and list every row to evaluate, before any model call.
     ///
-    /// Samples are finite and sample-major. Empty sample or coordinate axes remain valid.
-    /// Bounds are independent scalar or coordinate-width arrays. Infinite bounds are valid.
-    /// Ordered bounds must contain every sample. Equal bounds fix a coordinate.
+    /// `samples` holds one design per row. Empty sample or coordinate axes are valid.
+    /// Each stencil is fitted inside its bounds: it shifts toward the side with more room (ties choose
+    /// the upper side), then its step shrinks until all nodes fit. Nodes must stay finite and distinct,
+    /// and the offset `(node - x) / step` of each rounded node may differ from its fitted offset by at most
+    /// `1e-6 * abs(offset)` or 32 floating-point spacings of the largest offset, whichever is larger.
+    /// The applied weights must reproduce the polynomial moments within a relative residual of `1e-6`.
+    /// Fixed coordinates apply no stencil. Each sample lists an optional base row, then the axial rows,
+    /// then the mixed rows. Every nonzero first or second weight is kept; mixed products use only
+    /// nonzero first weights.
     ///
-    /// First fit each requested stencil inside its interval. Shift toward the side with more room;
-    /// ties choose the upper side. Then reduce its step until all nodes fit.
-    /// Validate finite distinct nodes before solving their weights. Relative offset distortion must
-    /// not exceed max(1e-6 * abs(offset), 32 floating-point spacings of the largest offset).
-    /// Applied weights must reproduce polynomial moments within their relative 1e-6 residual limit.
-    /// Fixed coordinates apply no stencil and need no weight solve.
+    /// With `base_value`, the base row of the single sample is planned row 0, and the known value
+    /// replaces it when a fitted stencil uses offset zero. [`Self::evaluation_points`] then omits it, and
+    /// [`Self::replaces_base_row`] returns `true`. For example, the forward gradient `[0, 1]` of
+    /// `f(x) = x0^2 + x1^2 + x2^2 + x0*x1` at `(1, 2, 3)` evaluates 3 rows instead of 4, and the default
+    /// Hessian evaluates 18 rows instead of 19. The central gradient lists no base row and saves nothing.
     ///
-    /// Store one optional base row, then axial rows, then mixed rows, for each sample.
-    /// Keep every nonzero first or second weight. Mixed products use only nonzero first weights.
-    /// Relative steps remain representable at large coordinates but can increase truncation error
-    /// when curvature does not scale with the coordinate. Explicit absolute steps remain available.
+    /// # Errors
     ///
-    /// Evaluation controls, all checked before any model call (`InvalidInput`):
-    /// `evaluation_batch_size` must be positive when supplied. `base_value` requires exactly one
-    /// sample, at least one row, and finite entries. When a fitted stencil of that sample uses offset
-    /// zero, the base row is planned row 0, and the known value replaces it: `evaluation_points()`
-    /// then omits it and `replaces_base_row()` reports true. For example, the forward gradient `[0, 1]`
-    /// of f(x) = x0^2 + x1^2 + x2^2 + x0*x1 at (1, 2, 3) evaluates 3 rows instead of 4, and the
-    /// default Hessian evaluates 18 rows instead of 19. The central gradient lists no base row and
-    /// saves nothing. Last, the rows to evaluate are compared with `max_evaluations`; an excess
-    /// returns `InvalidInput` with the message "finite-difference stencil needs {rows} evaluation
-    /// rows, more than max_evaluations={max}".
+    /// - [`DesignOptError::InvalidInput`] when `evaluation_batch_size` is `Some(0)`; when `base_value` is given
+    ///   without exactly one sample, without a row, or with a value that is not finite; when a sample is not
+    ///   finite; when the offsets are empty, not distinct, or not finite integers; when a bound, step, or
+    ///   typical magnitude has a wrong length or an invalid value; when the bounds are not ordered or do not
+    ///   contain every sample; when a row count overflows; or when the rows exceed `max_evaluations`. The last
+    ///   error has the message
+    ///   "finite-difference stencil needs {rows} evaluation rows, more than max_evaluations={max}".
+    /// - [`DesignOptError::Numerical`] when a step is not positive and finite, or when a stencil
+    ///   cannot be fitted within the node and moment tolerances.
     pub fn new(
         samples: ArrayView2<'_, f64>,
         order: DerivativeOrder,
@@ -574,47 +573,49 @@ impl StencilDifferentiationPlan {
         self.replaces_base
     }
 
-    /// Return requested physical steps, shaped samples by coordinates, before bounded fitting.
+    /// Return the requested physical steps, shaped samples by coordinates, before the fit to the bounds.
     pub fn step_sizes(&self) -> &Array2<f64> {
         &self.steps
     }
 
-    /// Return requested integer offsets before fitting and exact-zero weight removal.
+    /// Return the requested integer offsets, before fitting and before the removal of exactly zero weights.
     pub fn relative_points(&self) -> &Array1<f64> {
         &self.relative
     }
 
-    /// Return each sample's planned row offset, size, optional base row, and fitted coordinate records.
-    /// Coordinate records include their applied weights and global planned-row indices. Fixed coordinates are None.
-    /// Planned-row indices count a replaced base row, which stays planned row 0.
+    /// Return the layout of each sample: its planned rows and its fitted coordinate stencils.
+    /// Fixed coordinates are `None`. Planned-row indices count a replaced base row, which stays planned row 0.
     pub fn sample_layouts(&self) -> &[StencilSampleLayout] {
         &self.layouts
     }
 
-    /// Return the smallest applied raw moment-system reciprocal condition, or one when no stencil is applied.
+    /// Return the smallest reciprocal condition of an applied stencil, or one when no stencil is applied.
     pub fn reciprocal_condition(&self) -> f64 {
         self.reciprocal_condition
     }
 
-    /// Return whether any applied fitted stencil has reciprocal condition below 1e-12.
+    /// Return whether any applied fitted stencil has reciprocal condition below `1e-12`.
     pub fn is_ill_conditioned(&self) -> bool {
         self.ill_conditioned
     }
 
-    /// Assemble one response group's Jacobians and optional Hessians from stored finite model rows.
+    /// Assemble the derivatives of one response group from stored model rows.
     ///
-    /// Responses have one row per row of `evaluation_points()` and any output width, including zero.
-    /// Return sample-major derivatives with requested-stencil metadata and optional evaluation traces.
-    /// Fixed coordinates retain exact zero entries. Generated weights always subtract one stencil response.
-    /// Divide once per derivative order; no product such as h*h is formed.
-    /// Mixed derivatives divide by the smaller step first to avoid a silent intermediate underflow.
-    /// Nonfinite derivatives return a numerical error naming the sample, output, and coordinates.
+    /// `values` has one row per row of [`Self::evaluation_points`] and any width, including zero.
+    /// Fixed coordinates give exact zeros. The weighted sum subtracts one stencil response first, and
+    /// each derivative order divides once by its step; no product such as `h * h` is formed. Mixed
+    /// derivatives divide by the smaller step first, so an intermediate value cannot underflow silently.
+    /// With `base_value`, its only row is inserted as planned row 0 when the plan replaced that row.
+    /// The result reports `evaluations = values.nrows()` and an empty `batch_metadata`.
     ///
-    /// With a known `base_value`, this function uses its only row: the row must have one value per
-    /// response column (`InvalidInput` otherwise, also when the base row is not listed), and it is
-    /// inserted as planned row 0 when the plan replaced that row. Two or more base rows return
-    /// `InvalidInput`; use `from_group_values` or `evaluate` for them. The result reports
-    /// `evaluations = values.nrows()` and an empty `batch_metadata`.
+    /// # Errors
+    ///
+    /// - [`DesignOptError::Evaluation`] when the row count differs or a response is not finite.
+    /// - [`DesignOptError::InvalidInput`] when the plan has two or more base rows (use [`Self::from_group_values`]
+    ///   or [`Self::evaluate`]), or when the base row width differs from the response width, also when the
+    ///   base row is not listed.
+    /// - [`DesignOptError::Numerical`] when a derivative is not finite. The message names the sample,
+    ///   the output, and the coordinates.
     pub fn from_function_values(
         &self,
         values: ArrayView2<'_, f64>,
@@ -629,12 +630,14 @@ impl StencilDifferentiationPlan {
 
     /// Assemble the derivatives of output group `group` from stored finite model rows.
     ///
-    /// Inputs: the zero-based group index and its responses, one row per row of
-    /// `evaluation_points()`. The function uses the known row `base_value[group]` as
-    /// `from_function_values` uses the only row: it checks its width and inserts it as planned row 0
-    /// when the plan replaced that row. Without `base_value` the group index is unused and this
-    /// function equals `from_function_values`. Output and errors follow `from_function_values`;
-    /// a group index without a known row returns `InvalidInput`.
+    /// `group` is the zero-based output group, and `values` has one row per row of [`Self::evaluation_points`].
+    /// The known row `base_value[group]` is used as [`Self::from_function_values`] uses the only row.
+    /// Without `base_value`, `group` is unused and this function equals [`Self::from_function_values`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::from_function_values`], except the one for several base rows, and
+    /// [`DesignOptError::InvalidInput`] when `group` has no known base row.
     pub fn from_group_values(
         &self,
         group: usize,
@@ -786,22 +789,23 @@ impl StencilDifferentiationPlan {
         })
     }
 
-    /// Evaluate the validated plan and differentiate every finite row-aligned response group.
+    /// Evaluate the plan with `model` and return the derivatives of every response group.
     ///
-    /// Behavior: with `evaluation_batch_size == None` one call receives all rows of
-    /// `evaluation_points()`. Otherwise the rows go in plan order to consecutive calls of at most
-    /// that many rows. A zero-row plan still makes one zero-row call, which declares the output
-    /// widths. Each call goes to `adapter.evaluate_with_metadata` when an adapter is given, else to
-    /// `model.evaluate_with_metadata`. Each call returns owned matrices, so the plan concatenates
-    /// them per group, and a later call cannot change the rows of an earlier one.
-    ///
-    /// Output: one result per output group. All results share `evaluations` and, when the trace is
+    /// With `evaluation_batch_size == None`, one call receives all rows of [`Self::evaluation_points`].
+    /// Otherwise the rows go in plan order to consecutive calls of at most that many rows. A plan without
+    /// rows still makes one zero-row call, which declares the output widths. Each call goes to
+    /// `adapter.evaluate_with_metadata` when an adapter is given, else to `model.evaluate_with_metadata`.
+    /// The result has one entry per output group. All entries share `evaluations` and, when the trace is
     /// retained, `batch_metadata` with one map per call in call order.
     ///
-    /// Errors: an empty group vector, a group without one row per submitted row, or a change in the
-    /// number of groups or in a group width between calls returns `Evaluation`. With `base_value`,
-    /// a group count other than the number of known rows, or a known row whose width differs from its
-    /// group, returns `InvalidInput`. Nonfinite responses return `Evaluation`.
+    /// # Errors
+    ///
+    /// - [`DesignOptError::Evaluation`] when a call returns no group, a group without one row per submitted
+    ///   row, or a different group count or group width than the first call, or when a response is not finite.
+    /// - [`DesignOptError::InvalidInput`] when the group count differs from the number of `base_value` rows,
+    ///   or a known row width differs from its group.
+    /// - [`DesignOptError::Numerical`] when a derivative is not finite.
+    /// - Any error that the model or the adapter returns, unchanged.
     pub fn evaluate(
         &self,
         model: &mut dyn StencilFunction,
@@ -886,13 +890,18 @@ impl StencilDifferentiationPlan {
     }
 }
 
-/// Fit integer finite-difference stencils and evaluate them through a mutable model or adapter.
-/// This is the configurable path. `differentiate` is the simple path with the fixed three-point central stencil.
-/// Return one derivative result per finite sample-major output group. Empty axes preserve their declared dimensions.
-/// Options select relative or absolute steps, typical coordinate magnitudes, domain bounds, retained traces,
-/// a row budget, a row cap per call, and a known base value.
-/// Every node and applied weight is validated before the first model call. By default one call receives
-/// all rows; `evaluation_batch_size` cuts them into consecutive calls. Smoothness and resolution remain caller assumptions.
+/// Return the Jacobian or Hessian of every response group of `model` at each row of `samples`.
+///
+/// This is the configurable path; [`differentiate`](crate::differentiate) is the simple path with the
+/// three-point central stencil. The derivative is a weighted sum of the responses of the planned rows.
+/// Every node and weight is fitted and checked before the first model call
+/// ([`StencilDifferentiationPlan::new`]), and the plan is then evaluated ([`StencilDifferentiationPlan::evaluate`]).
+/// Empty axes keep their declared dimensions. The model must be smooth at the resolution of the steps;
+/// the plan cannot check this.
+///
+/// # Errors
+///
+/// The errors of [`StencilDifferentiationPlan::new`] and [`StencilDifferentiationPlan::evaluate`].
 pub fn differentiate_stencil(
     samples: ArrayView2<'_, f64>,
     model: &mut dyn StencilFunction,

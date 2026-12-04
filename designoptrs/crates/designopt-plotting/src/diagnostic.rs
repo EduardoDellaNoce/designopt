@@ -69,53 +69,58 @@ pub struct Band2d {
 pub enum ReferenceLine {
     /// Vertical line at a finite x coordinate.
     Vertical {
+        /// Finite x coordinate of the line.
         value: f64,
+        /// Text drawn directly at the line.
         label: String,
+        /// Red, green, and blue components.
         color: [u8; 3],
     },
     /// Horizontal line at a finite y coordinate.
     Horizontal {
+        /// Finite y coordinate of the line.
         value: f64,
+        /// Text drawn directly at the line.
         label: String,
+        /// Red, green, and blue components.
         color: [u8; 3],
     },
 }
 
-/// Draw labeled curves, scatter samples, envelopes, and reference lines on shared linear,
-/// logarithmic, or symmetric logarithmic axes.
-/// The legend sits above the axes and wraps into rows. Series `i` uses marker shape `i mod 4`
+/// Draw labeled curves, scatter samples, envelopes, and reference lines on shared axes.
+///
+/// The function takes plain records, not solver types, for metric comparisons and
+/// caller-supplied sections; [`crate::surrogate_sections_svg`] builds the sections of a model.
+/// Coordinates keep their supplied units and spacing. Missing records break curves and bands;
+/// automatic x bounds keep finite coordinates even when their y values are missing. The counts
+/// include series and band records once each; reference lines do not count.
+///
+/// The legend sits above the axes and wraps into rows; labels longer than 60 characters are
+/// abbreviated, with their complete text in SVG titles. Series `i` uses marker shape `i mod 4`
 /// (circle, square, diamond, triangle), all of equal area, so series also differ without color.
-/// Series with more than 40 records drop their markers and use thinner lines.
-/// Reference lines are dotted, drawn behind the data, and labeled directly at the line.
-/// Several dense curves get about eight staggered markers each, so they differ without color.
-/// In a curve with an increasing x order, a record with a finite x and a missing y is marked by an
-/// open triangle on the horizontal axis, a glyph that no series uses. `AsProvided` curves and
-/// scatters can use such records as breaks.
-/// The combined input record count must fit `max_points`; at most 64 labeled layers are accepted.
-/// Automatic x bounds retain finite coordinates even when their y values are missing.
-/// Missing records break curves and bands. Counts include series and band records once each.
-/// Reference lines do not count as samples. Coordinates retain supplied units and actual spacing.
-/// This route supports metric comparisons and caller-supplied sections without depending on solver
-/// types; [`crate::surrogate_sections_svg`] builds the sections of a model.
-/// Legend labels longer than 60 characters are abbreviated, with their complete text in SVG titles.
-/// A legend that leaves no room for the data returns an error: increase the figure height or use a grid.
+/// Series with more than 40 records drop their markers and use thinner lines; several dense curves
+/// get about eight staggered markers each. Reference lines are dotted, drawn behind the data, and
+/// labeled directly at the line. In a curve with an increasing x order, a record with a finite x
+/// and a missing y is marked by an open triangle on the horizontal axis, a glyph that no series
+/// uses; `AsProvided` curves and scatters can use such records as breaks.
 /// `options.equal_aspect == Some(true)` draws one screen scale on both axes, for geometry in one
 /// physical unit such as ellipses or boundaries; `None` and `Some(false)` keep independent scales.
 ///
-/// Axis scales: `options.x_scale` and `options.y_scale` select linear, logarithmic, or symmetric
-/// logarithmic axes. On a logarithmic axis, a series record or a band row whose value on that axis
-/// is zero or negative (for a band: its x, or one of its bounds) has no position: it breaks the
-/// curve or splits the envelope, gets no marker or gap mark, takes no part in the automatic
-/// range, counts in `skipped`, and is named in the count note ("omitted as nonpositive on a log
-/// axis"). A record counts once: as nonfinite when a value is not finite, else as nonpositive.
-/// A reference line at zero or below on a logarithmic axis is an input error. Each symmetric
-/// logarithmic axis gets the note "horizontal scale: linear up to t, logarithmic above" or the
-/// same for the vertical axis.
+/// `options.x_scale` and `options.y_scale` select the [`crate::AxisScale`]. On a logarithmic axis,
+/// a series record or a band row whose value on that axis is zero or negative (for a band: its x,
+/// or one of its bounds) has no position: it breaks the curve or splits the envelope, gets no
+/// marker or gap mark, takes no part in the automatic range, counts in `skipped`, and is named in
+/// the count note ("omitted as nonpositive on a log axis"). A record counts once: as nonfinite
+/// when a value is not finite, else as nonpositive. Each symmetric logarithmic axis gets the note
+/// "horizontal scale: linear up to t, logarithmic above" or the same for the vertical axis.
 ///
-/// Errors (`InvalidInput`): the errors of [`PlotOptions::validate`]; more than 64 layers or more
-/// records than `max_points`; invalid labels; coordinates that violate an ordering rule; band
-/// lower values above upper values; nonfinite reference coordinates; reference lines at zero or
-/// below on a logarithmic axis; and a legend that leaves no room for the data.
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, more than 64 labeled layers,
+/// more records in total than `options.max_points`, invalid labels, coordinates that violate an
+/// ordering rule, band lower values above upper values, nonfinite reference coordinates, a
+/// reference line at zero or below on a logarithmic axis, or a legend that leaves no room for the
+/// data (increase the figure height or use a grid).
 pub fn diagnostic_svg(
     series: &[Series2d],
     bands: &[Band2d],

@@ -313,7 +313,7 @@ fn physical_feasibility(object: &ObjectRef, _: &mut CallContext) -> BridgeResult
 fn metadata(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<Value> {
     object.with::<LearningEvaluation<Value>, _>(|v| Ok(v.metadata.to_value()))
 }
-/// Register real physical-evaluation objects, a qualified factory, and mapping-aware learning.
+/// Register the physical-evaluation objects, a qualified factory, and mapping-aware learning.
 pub(super) fn register(registry: &mut Registry) {
     registry.register_class(const { Class { name: "LearningEvaluation", doc: "Optional physical channels with typed metadata. Signed infinity is valid; NaN is invalid.", constructor: Some(Operation { name: "LearningEvaluation", family: "surrogate", doc: "Copy aligned optional channels without conflating unavailable and present-empty arrays.", params: &[optional("performance", ParamKind::Optional(&ParamKind::RealArray), "None"), optional("physical_feasibility", ParamKind::Optional(&ParamKind::RealArray), "None"), optional("metadata", ParamKind::Any, "None")], run: new }), methods: &[], getters: &[Getter { name: "performance", doc: "Copied available performance rows.", get: performance }, Getter { name: "physical_feasibility", doc: "Copied available physical rows.", get: physical_feasibility }, Getter { name: "metadata", doc: "Typed metadata or None.", get: metadata }] } }).expect("unique LearningEvaluation class");
     operation(

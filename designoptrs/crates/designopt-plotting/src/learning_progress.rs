@@ -1,20 +1,4 @@
-//! Learning-progress figures of top-down active learning: the predicted limit boundaries of each
-//! retained round, or the measured designs of a round without a model snapshot.
-//!
-//! Behavior: [`top_down_iteration_progress_svg`] draws one figure for each selected measure and
-//! each selected round of a learning history. A round that keeps the model state before its update
-//! (a model snapshot) shows where that model predicts the limits of the measure: limit contours and
-//! a hatched violation region in two dimensions, maps at slices of the third design variable, or
-//! limit isosurfaces in three dimensions. A round without a snapshot shows the measured designs
-//! only. The history is a set of plain views and prediction closures, so this crate needs no
-//! surrogate types; the caller converts its learning result.
-//!
-//! Theory: top-down learning refines a surrogate model near the limits of the measures. Each round
-//! uses the current model to select designs near the predicted limit boundaries, evaluates them,
-//! and updates the model with them. A figure shows the model before the update of its round and
-//! the designs that this model selected, so a sequence of figures shows how the predicted
-//! boundaries move as data arrive. A predicted boundary is a level set of the model prediction:
-//! the designs where the predicted measure equals a limit.
+//! Learning-progress figures of top-down active learning.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -68,7 +52,7 @@ const INNER_LEFT: f64 = 16.0;
 const RIGHT_MARGIN: f64 = 24.0;
 /// Largest number of nodes of one prediction grid: the node limit of [`FieldLimits`].
 const MAX_GRID_NODES: usize = 1_000_000;
-/// Opacity of the grey region where nothing is predicted (the DesignOptPy "not predicted" grey).
+/// Opacity of the grey region where nothing is predicted.
 const UNPREDICTED_OPACITY: f64 = 0.55;
 /// Dash pattern of the lower-limit contour and its legend key.
 const LOWER_DASH: &str = "6 4";
@@ -77,7 +61,7 @@ const DOTTED: &str = "1.5 3";
 /// Note of a figure whose query box has zero width in a plotted design variable.
 const NO_PREDICTION: &str =
     "no prediction: the training designs have zero width in a plotted design variable";
-/// Camera of the three-dimensional view: elevation and azimuth in degrees (the DesignOptPy view).
+/// Camera of the three-dimensional view: elevation and azimuth in degrees.
 const CAMERA_ANGLES: (f64, f64) = (24.0, -55.0);
 
 /// Region in which the progress figures query the model.
@@ -94,7 +78,7 @@ pub enum PlotDomain {
 }
 
 impl PlotDomain {
-    /// Return the shared name: `"training"` or `"design_space"` (the DesignOptPy spelling).
+    /// Return the canonical name: `"training"` or `"design_space"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Training => "training",
@@ -102,8 +86,10 @@ impl PlotDomain {
         }
     }
 
-    /// Return the domain that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for any
-    /// other text. No alias applies.
+    /// Return the domain that a name selects, or `None` for any other text.
+    ///
+    /// The name matches under the choice-name rule of [`designopt_core::choice_names`]. No alias
+    /// applies.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["training", "design_space"]) {
             Some("training") => Some(Self::Training),
@@ -172,9 +158,10 @@ pub struct ProgressPlotOptions {
     /// snapshot. Default `None`.
     pub iterations: Option<Vec<usize>>,
     /// Display names of the design variables, one per variable. `None` gives "x1", "x2", "x3".
-    /// DesignOptPy writes math text instead.
+    /// Default `None`.
     pub design_variable_names: Option<Vec<String>>,
     /// Display names of the measures, one per measure. `None` gives "f1", "f2", and so on.
+    /// Default `None`.
     pub measure_names: Option<Vec<String>>,
     /// One screen scale on the two map axes. `None` selects it when the longer side of the box in
     /// the first two design variables is at most three times the shorter side. Maps and slices
@@ -182,7 +169,7 @@ pub struct ProgressPlotOptions {
     pub equal_aspect: Option<bool>,
     /// Three design variables only: `Some(k)` draws `k` maps at the centers of `k` equal slabs of
     /// the third design variable instead of the isosurface view; 1 to 64. With two design
-    /// variables the value has no effect, as in DesignOptPy. Default `None`.
+    /// variables the value has no effect. Default `None`.
     pub slices: Option<usize>,
     /// Slice figures only: the largest number of slice panels per row; at least 1. Default 3.
     pub max_columns: usize,
@@ -208,10 +195,10 @@ pub struct ProgressPlotOptions {
 }
 
 impl Default for ProgressPlotOptions {
-    /// Return the DesignOptPy defaults: 80 map and 21 volume grid nodes per variable, the training
-    /// domain, every measure, the default round selection, the isosurface view, three slice columns,
-    /// at most 512 figures, and batches of 10000 rows; with 480 by 480 pixel map and volume
-    /// figures, 640-pixel slice figures, and a 100000-design limit.
+    /// Return 80 map and 21 volume grid nodes per variable, the training domain, every measure, the
+    /// default round selection, the isosurface view, three slice columns, at most 512 figures, and
+    /// batches of 10000 rows; with 480 by 480 pixel map and volume figures, 640-pixel slice
+    /// figures, and a 100000-design limit.
     fn default() -> Self {
         let [map_width, map_height] = figure_size(FigureShape::Square, FigureColumn::Full);
         Self {
@@ -239,14 +226,14 @@ impl ProgressPlotOptions {
     /// Validate the grid resolutions, the slice count, the column limit, the figure budget, the
     /// batch size, the figure size, the design limit, and the name texts.
     ///
-    /// Errors: `InvalidInput` for fewer than two grid nodes per variable
-    /// (`interpolation_points must be an integer of at least two`, and the same for
-    /// `isosurface_points`), a slice count outside 1 to 64 (`slices must lie between 1 and 64`), a
-    /// zero column limit (`max_columns must be positive`), a zero figure budget
-    /// (`maximum_figures must be positive`), a zero batch size
-    /// (`prediction_batch_size must be positive or None`), a figure narrower than 240 or lower than
-    /// 200 pixels (`width`, `height`, and `slice_width`), a zero design limit, or a name longer than 4096 bytes or with a character that
-    /// XML forbids. The checks that need the history run in [`top_down_iteration_progress_svg`].
+    /// The checks that need the history run in [`top_down_iteration_progress_svg`].
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput`, naming the field, for fewer than two grid nodes per variable, a slice count
+    /// outside 1 to 64, a zero column limit, a zero figure budget, a zero batch size, a figure
+    /// narrower than 240 or lower than 200 pixels (`width`, `height`, and `slice_width`), a zero
+    /// design limit, or a name longer than 4096 bytes or with a character that XML forbids.
     pub fn validate(&self) -> Result<()> {
         for (name, points) in [
             ("interpolation_points", self.interpolation_points),
@@ -387,6 +374,16 @@ struct FigureSpec<'v> {
 
 /// Draw the progress figures of top-down learning: one figure per selected measure and round.
 ///
+/// Top-down learning refines a surrogate model near the limits of the measures. Each round uses the
+/// current model to select designs near the predicted limit boundaries, evaluates them, and updates
+/// the model with them. A predicted boundary is a level set of the model prediction: the designs
+/// where the predicted measure equals a limit. A figure shows the model before the update of its
+/// round (the model snapshot) and the designs that this model selected, so a sequence of figures
+/// shows how the predicted boundaries move as data arrive. Observations locate the measured
+/// designs, but a predicted boundary needs the snapshot; a round without one shows the measured
+/// designs only. The history is a set of plain views and prediction closures, so this crate needs
+/// no surrogate types; the conversion below builds it from a learning result.
+///
 /// Inputs: `history` holds the design-space box, one lower and one upper limit per measure, the
 /// optional initial designs, and the retained rounds, each with its selected designs and an
 /// optional [`ProgressSnapshot`]. The closures of the snapshots are called through the mutable
@@ -440,13 +437,13 @@ struct FigureSpec<'v> {
 ///   `predicted <f> = <limit>; violated where <f> < <limit>` (or `>` for the upper limit). A finite
 ///   limit without an isosurface triangle adds `; lower limit not reached`, `; upper limit not
 ///   reached`, or `; lower limit and upper limit not reached` to the last title line. Scene depth
-///   sorting and translucency show markers behind a surface; DesignOptPy instead tints hidden
-///   markers and draws contour rings and box cuts, which this view leaves out.
+///   sorting and translucency show markers behind a surface.
 /// - A round without a snapshot gives an observation-only figure, which calls no model. Its observed
 ///   designs are the rows of `initial_designs` followed by the selected designs of every earlier
 ///   round of `history.rounds` (selected or not), drawn as grey circles (`observed design`) without
-///   crosses, because they carry no aligned measures. The map and every slice are grey
-///   (`not predicted (no model snapshot)`); the volume view shows the empty cube and the note
+///   crosses, because they carry no aligned measures. They include rejected designs (a signed
+///   infinite response), which the training designs of a model leave out. The map and every slice
+///   are grey (`not predicted (no model snapshot)`); the volume view shows the empty cube and the note
 ///   `no model snapshot: no predicted boundary`. The title is `Iteration <n>: <f>, model snapshot
 ///   unavailable` with `<k> observed designs from the initial data and earlier rounds; no predicted
 ///   boundary`. `plot_domain` has no effect there.
@@ -454,50 +451,47 @@ struct FigureSpec<'v> {
 ///   training coordinate) predicts nothing: no prediction call, the map grey, no contour or surface,
 ///   and a note that names the cause.
 ///
+/// A slice map shows the prediction at one value of the third variable, while each design keeps
+/// its own third coordinate, so a design can lie on the other predicted side.
+///
 /// Result signals: `plot.plotted` counts the drawn designs (training or observed designs plus
 /// selected designs; in a slice figure, those in the panels); `plot.skipped` is zero, because
 /// nonfinite designs are input errors. Every figure ends with the note
 /// `designs shown: N; omitted as nonfinite: 0`. `model_available` is false exactly for the
-/// observation-only figures; DesignOptPy warns once with `MissingModelSnapshotWarning` instead,
-/// because this library prints nothing.
+/// observation-only figures; the function prints no warning.
 ///
 /// Text: the figures draw the default text sizes of [`PlotOptions`] (12-pixel notes, 14-pixel tick
 /// labels and legend entries, 16-pixel axis labels, 18-pixel titles) with the
 /// [`crate::TextInterpreter::Tex`] markup; [`ProgressPlotOptions`] has no text-size fields.
 ///
-/// Errors (`InvalidInput`, all before the first prediction): invalid options (see
-/// [`ProgressPlotOptions::validate`]); a design space without two or three design variables
-/// (`top-down progress plots require two or three design variables`) or with a zero width; limit
-/// lists of different or zero length; a NaN limit
-/// (`limits must not be NaN; use an infinite value for an absent limit`); a name count other than
-/// the column count (`design variable names must match the number of columns`, and the same for
-/// measures); no round (`progress history holds no rounds`); a design array that is not finite with
-/// one column per design variable; a snapshot without training designs
-/// (`progress snapshots must hold at least one training design`); misaligned training measures;
-/// repeated iteration numbers (`progress rounds must have distinct iteration numbers`); a grid of
-/// more than one million nodes; an invalid measure selection (`measure_indices must select at least
-/// one column`, `measure_indices must lie below the column count <m>`); iteration numbers without a
-/// round (`iterations [<a>, <b>] match no iteration record`, the sorted missing numbers); more
-/// figures than the budget (`the selection requests <n> figures, more than maximum_figures (<m>);
-/// select fewer iterations or measure_indices, or raise maximum_figures`); and more drawn designs
-/// in one figure than `max_points`. `Evaluation` (`progress predictions must be finite, with one row
-/// per query design and one column per measure`) for a malformed prediction batch; an error of a
-/// closure returns unchanged. A figure too small for its title and legend returns an input error
-/// from the layout.
+/// # Errors
 ///
-/// Theory: observations locate the measured designs, but a predicted boundary needs the model state
-/// before the update; without a snapshot the figure cannot reconstruct it. The observed designs
-/// include rejected designs (a signed infinite response), which the training designs of a model
-/// leave out. A slice map shows the prediction at one value of the third variable, while each
-/// design keeps its own third coordinate, so a design can lie on the other predicted side.
-/// DesignOptPy draws the same figures with `plot_top_down_iteration_progress`.
+/// `InvalidInput`, all before the first prediction, for:
+/// - invalid options (see [`ProgressPlotOptions::validate`]);
+/// - a design space without two or three design variables, or with a zero width;
+/// - limit lists of different or zero length, or a NaN limit (use an infinite value for an absent
+///   limit);
+/// - a name count other than the column count, for design variables and for measures;
+/// - no round; a design array that is not finite with one column per design variable; a snapshot
+///   without training designs; misaligned training measures; repeated iteration numbers;
+/// - a grid of more than one million nodes;
+/// - an empty measure selection or a measure index not below the column count;
+/// - iteration numbers without a round (the message lists the sorted missing numbers);
+/// - more figures than `maximum_figures`;
+/// - more drawn designs in one figure than `max_points`;
+/// - a figure too small for its title and legend (from the layout).
 ///
-/// Conversion from a `designopt_surrogate` learning result of `train_learning_workflow` with
-/// `ScheduledTopDownStrategy` (`designopt-plotting` does not depend on it). A round's snapshot is a
-/// `LearningWorkflowSnapshot::Model(model)` whose `training_data()` is `Some`; `Parameters(_)`
-/// holds no model and gives `snapshot: None`. A round whose record holds no snapshot takes the
+/// `Evaluation` for a prediction batch that is not finite with one row per query design and one
+/// column per measure. An error of a closure returns unchanged.
+///
+/// # Examples
+///
+/// Convert a `designopt_surrogate` learning result of `train_learning_workflow` with
+/// `ScheduledTopDownStrategy` (`designopt-plotting` does not depend on it). The snapshot of a
+/// round is a `LearningWorkflowSnapshot::Model(model)` whose `training_data()` is `Some`;
+/// `Parameters(_)` holds no model and gives `snapshot: None`. A round whose record holds no snapshot takes the
 /// snapshot of `final_checkpoint` when the iterations agree. `history == None` (history retention
-/// off) gives no rounds. `initial_designs` is the caller's initialization array.
+/// off) gives no rounds. `initial_designs` is the initialization array of the caller.
 ///
 /// ```text
 /// let lower = strategy.limits.lower.to_vec();
@@ -555,7 +549,7 @@ struct FigureSpec<'v> {
 /// ```
 ///
 /// After a `Sample` initialization, `initial_designs` is the `training_data().samples` of the
-/// first round's snapshot, or `None` when that round keeps none.
+/// snapshot of the first round, or `None` when that round keeps none.
 pub fn top_down_iteration_progress_svg(
     history: &mut ProgressHistory<'_>,
     options: &ProgressPlotOptions,
@@ -965,8 +959,8 @@ fn grid_nodes(low: f64, high: f64, count: usize) -> Option<Vec<f64>> {
 /// Return the `count + 1` edges of `count` equal slabs of `[low, high]` and the slab centers.
 ///
 /// An inner edge within 0.1 % of the range from zero becomes zero, and a center within `1e-9` of
-/// the range from zero becomes zero, so a panel title reads `0` instead of a rounding residue, as
-/// in DesignOptPy. Numeric domain: finite `low < high`; the range is used through halved ends, so
+/// the range from zero becomes zero, so a panel title reads `0` instead of a rounding residue.
+/// Numeric domain: finite `low < high`; the range is used through halved ends, so
 /// it never overflows.
 fn slab_edges(low: f64, high: f64, count: usize) -> (Vec<f64>, Vec<f64>) {
     let half_range = 0.5 * high - 0.5 * low;

@@ -1,4 +1,4 @@
-//! Inclusive response classification and native probabilistic linear classification.
+//! Response classification by inclusive limits, and logistic regression classification.
 
 use crate::gaussian_process::{location_scale, transform};
 use crate::linalg::{dense, least_squares};
@@ -8,17 +8,23 @@ use designopt_core::{DesignOptError, Result};
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-/// The response channel and inclusive limits that produced retained classifier labels.
-/// NaN disables its bound. Scalar limit vectors broadcast to the other vector's width.
+/// The response channel and inclusive limits that produced a set of classifier labels.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ClassificationPredicate {
+    /// Response channel that the limits apply to.
     pub response: LearningResponseChoice,
+    /// Inclusive limits. A vector of length 1 applies to every output.
     pub limits: ResponseLimits,
 }
 
 impl ClassificationPredicate {
-    /// Normalize nonempty scalar/per-output limits for one named response channel.
-    /// Return an error for incompatible widths or reversed inclusive limits.
+    /// Create a predicate. A limit vector of length 1 is repeated to the length of the other vector.
+    /// A NaN bound means no bound on that side.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if both vectors are empty, if their lengths are not 1 or a common width,
+    /// or if an entry has `lower > upper`.
     pub fn new(
         response: LearningResponseChoice,
         lower: Array1<f64>,
@@ -41,7 +47,8 @@ impl ClassificationPredicate {
         Ok(Self { response, limits })
     }
 
-    /// Return true only for the same response channel and equal normalized limits after scalar broadcasting.
+    /// Return true for the same response channel and equal limits, after a length-1 vector is repeated.
+    /// Return false if either predicate has invalid limits.
     pub fn matches(&self, other: &Self) -> bool {
         let width = self.limits.lower.len().max(other.limits.lower.len());
         self.response == other.response
@@ -66,9 +73,15 @@ impl ClassificationPredicate {
     }
 }
 
-/// Label each response row true when every measure satisfies its inclusive limits.
-/// Reject NaN measures. Positive infinity always rejects a row, including rows without finite bounds.
-/// Negative infinity satisfies an upper-only requirement and violates a finite lower bound.
+/// Label each response row true when every measure lies inside its inclusive limits.
+///
+/// A limit vector of length 1 applies to every column. A measure of positive infinity always gives false, also
+/// without finite bounds. Negative infinity satisfies an upper-only requirement and violates a finite lower bound.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if `limits` is invalid, if its length is neither 1 nor the column count, or if
+/// a measure is NaN.
 pub fn classify_designs(
     measures: ArrayView2<'_, f64>,
     limits: &ResponseLimits,
@@ -93,28 +106,48 @@ pub fn classify_designs(
     }))
 }
 
-/// Boolean labels, positive-for-true decision scores, and optional true-class probabilities.
+/// Predicted labels of a classifier, one entry per query row.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ClassificationPrediction {
+    /// Predicted label: true for the true class (for example a good design).
     pub labels: Array1<bool>,
+    /// Finite decision score. A larger score favors the true class. Its scale depends on the classifier.
     pub decision: Array1<f64>,
+    /// Model probability of the true class, in `[0, 1]`. `None` if the classifier has no probability.
     pub probability_true: Option<Array1<f64>>,
 }
 
-/// A fitted classifier capability for finite sample-major designs.
+/// A fitted classifier for designs given one per row.
 pub trait ClassifierModel {
-    /// Return one classification, finite decision score, and optional probability per finite query row.
+    /// Return the label, decision score, and optional probability of each finite query row.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if the classifier is not fitted, or if a query is not finite or has the
+    /// wrong width. [`DesignOptError::Numerical`] if a score is not finite.
     fn classify(&self, samples: ArrayView2<'_, f64>) -> Result<ClassificationPrediction>;
 }
 
-/// Controls for native binary logistic regression. This model is distinct from support-vector classification.
+/// Options of [`LogisticClassifier`].
 #[derive(Debug, Clone)]
 pub struct LogisticOptions {
+    /// Ridge penalty `0.5 * ridge * |beta|^2` on the coefficients except the intercept, finite and nonnegative.
+    /// Default: `1.0`.
+    ///
+    /// A larger value gives smaller coefficients and probabilities closer to 0.5. Zero can diverge on
+    /// separable data.
     pub ridge: f64,
+    /// Largest number of Newton steps, at least 1. Default: `100`.
     pub maximum_iterations: usize,
+    /// The fit converges when the Euclidean norm of the gradient is at or below this finite positive value.
+    /// Default: `1e-8`.
     pub gradient_tolerance: f64,
+    /// Scale each design variable to zero mean and unit standard deviation before the fit, so the ridge
+    /// penalty treats all variables alike. Default: `true`.
     pub standardize: bool,
+    /// Give each class half of the total weight, so a rare class is not ignored. Default: `true`.
     pub balance_classes: bool,
+    /// Keep the objective history in [`ClassificationFitDiagnostics::objective_history`]. Default: `false`.
     pub retain_history: bool,
 }
 
@@ -131,14 +164,21 @@ impl Default for LogisticOptions {
     }
 }
 
-/// Evidence for logistic training. An iteration limit does not establish convergence.
+/// Diagnostics of a [`LogisticClassifier`] fit.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ClassificationFitDiagnostics {
+    /// True when the final gradient norm is at or below the gradient tolerance. False when the fit stopped at
+    /// the iteration limit; the fitted model is still usable.
     pub converged: bool,
+    /// Number of accepted Newton steps.
     pub iterations: usize,
+    /// Euclidean norm of the final gradient.
     pub gradient_norm: f64,
+    /// Objective before each Newton step and at the end. `None` unless
+    /// [`LogisticOptions::retain_history`] is set.
     pub objective_history: Option<Vec<f64>>,
-    /// A one-label fit represents its observed class everywhere. It does not estimate an unseen boundary.
+    /// `Some(label)` when every training row with positive weight has the same label. The model then predicts
+    /// that label everywhere. It does not estimate an unseen boundary.
     pub constant_class: Option<bool>,
 }
 
@@ -150,17 +190,28 @@ struct LogisticFit {
     constant: Option<bool>,
 }
 
-/// Native weighted logistic classifier trained by damped Newton steps on penalized cross-entropy.
-/// One-label data produce an explicitly reported constant classifier. No SVM semantics are claimed.
+/// Weighted binary logistic regression classifier.
+///
+/// The model predicts the log-odds of the true class as a linear function of the design variables,
+/// `z = beta_0 + beta^T x`, and the probability of the true class as `sigmoid(z) = 1 / (1 + exp(-z))`.
+/// The fit minimizes the weighted mean cross-entropy plus a ridge penalty. The objective is convex, so a
+/// damped Newton method (Newton steps with a backtracking Armijo line search) finds its unique minimum.
+/// The decision boundary is a hyperplane: the model cannot separate classes that a hyperplane cannot separate.
+/// The probabilities are model estimates, not accuracy guarantees.
+///
+/// Training data with one label give a constant classifier, which
+/// [`ClassificationFitDiagnostics::constant_class`] reports.
 #[derive(Debug, Clone, Default)]
 pub struct LogisticClassifier {
+    /// Fit options.
     pub options: LogisticOptions,
     fitted: Option<LogisticFit>,
+    /// Diagnostics of the last successful fit. `None` before the first fit.
     pub diagnostics: Option<ClassificationFitDiagnostics>,
 }
 
 impl LogisticClassifier {
-    /// Construct an unfitted logistic classifier with explicit training controls.
+    /// Create an unfitted classifier.
     pub fn new(options: LogisticOptions) -> Self {
         Self {
             options,
@@ -168,9 +219,17 @@ impl LogisticClassifier {
         }
     }
 
-    /// Fit finite designs with Boolean labels and optional nonnegative observation weights.
-    /// Remove nonfinite design rows and apply the same mask to labels and weights.
-    /// Commit only a finite fit. Nonconvergence remains visible through diagnostics.
+    /// Fit designs (one per row) with labels and optional nonnegative observation weights.
+    ///
+    /// The fit drops design rows with nonfinite values, and the labels and weights of those rows.
+    /// A failed fit leaves the classifier unchanged. A fit that stops at the iteration limit succeeds and reports
+    /// `converged: false`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `labels` or the weights do not match the row count, if a weight is
+    /// invalid, or if an option is out of its domain. [`DesignOptError::Numerical`] if the objective is not finite
+    /// or the line search cannot lower it.
     pub fn fit(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -342,7 +401,8 @@ impl LogisticClassifier {
 }
 
 impl ClassifierModel for LogisticClassifier {
-    /// Predict true when the fitted log-odds are nonnegative. Return model probabilities, not accuracy guarantees.
+    /// Predict true when the log-odds are nonnegative. The decision score is the log-odds.
+    /// A constant classifier returns a score of `+1` or `-1` and a probability of 1 or 0.
     fn classify(&self, samples: ArrayView2<'_, f64>) -> Result<ClassificationPrediction> {
         let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, fit.x_mean.len())?;
@@ -372,7 +432,7 @@ impl ClassifierModel for LogisticClassifier {
     }
 }
 
-/// Return a stable sigmoid probability for a finite log-odds value.
+/// Return the sigmoid of a finite log-odds value without overflow.
 fn sigmoid(value: f64) -> f64 {
     if value >= 0.0 {
         1.0 / (1.0 + (-value).exp())
@@ -382,12 +442,11 @@ fn sigmoid(value: f64) -> f64 {
     }
 }
 
-/// Return the penalized average cross-entropy of [`logistic_objective`] alone, for a line-search trial.
+/// Return only the objective of [`logistic_objective`], for a line-search trial.
 ///
-/// Inputs: finite standardized features with a leading constant column, labels of 0 or 1, normalized weights,
-/// coefficients, and the ridge penalty (the intercept is not penalized). Output: the objective, which can be
-/// nonfinite. It adds the same terms in the same order as [`logistic_objective`], so both give the same bits.
-/// It costs `n p` operations instead of the `n p^2` of the Hessian.
+/// Inputs: features with a leading constant column, labels of 0 or 1, normalized weights, coefficients, and the
+/// ridge penalty. The result can be nonfinite. It adds the same terms in the same order as
+/// [`logistic_objective`], so both give the same bits. It costs `n p` operations instead of `n p^2`.
 fn logistic_loss(
     features: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, f64>,
@@ -407,7 +466,7 @@ fn logistic_loss(
     objective
 }
 
-/// Return penalized average cross-entropy, gradient, and Hessian for finite standardized data.
+/// Return the penalized weighted cross-entropy, its gradient, and its Hessian. The intercept is not penalized.
 fn logistic_objective(
     features: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, f64>,

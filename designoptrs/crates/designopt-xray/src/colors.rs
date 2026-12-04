@@ -1,31 +1,4 @@
-//! Convert the color text of a workbook cell to red, green, and blue channels, with the color rules of DesignOptPy.
-//!
-//! Behavior: `color_from_text` removes the surrounding white space and tries these rules in order. The first rule
-//! that matches the text gives the color or the error.
-//!
-//! 1. Hexadecimal rule: an optional `#`, then a nonzero multiple of three hexadecimal digits in any letter case.
-//!    Each channel takes one third of the digits. Its value is `int(digits, 16) / (16^width - 1)`, where `width`
-//!    is the digit count of one channel. So `abc`, `bad`, `123456`, and `#123456789` are hexadecimal colors.
-//! 2. Cycle rule: `C` followed by one or more ASCII digits selects color `n mod 10` of the default Matplotlib
-//!    property cycle, the ten Tableau colors (`C0` is `#1f77b4`).
-//! 3. `none` in any ASCII letter case is an input error, because it would draw nothing.
-//! 4. Name rule: a name of the Matplotlib color table (1,163 names: CSS4 and base names, `tab:` names, and `xkcd:`
-//!    names). The lookup is exact first. A text of more than one character is then looked up in lowercase, so long
-//!    names ignore letter case. A one-character text must be one of the lowercase codes `b`, `c`, `g`, `k`, `m`,
-//!    `r`, `w`, or `y`.
-//! 5. `#` followed by four or eight hexadecimal digits (`#rgba`, `#rrggbbaa`): the red, green, and blue part.
-//!    The opacity digits are ignored.
-//! 6. Gray level: a decimal number text `v` in `[0, 1]` gives `(v, v, v)`.
-//! 7. Any other text is an input error.
-//!
-//! Theory: DesignOptPy sends the text first to its own hexadecimal decoder and then to Matplotlib `to_rgb`. The
-//! hexadecimal rule therefore runs before the cycle rule, and `C` is a hexadecimal digit. So a `C<n>` text whose
-//! length is a multiple of three, such as `C13`, is a hexadecimal color, and `C3` is a cycle color. The name table
-//! (`color_names`) holds the exact `f64` values of Matplotlib, so both readers give the same channels.
-//!
-//! Limits: DesignOptPy reads the active Matplotlib property cycle, so a changed Matplotlib style gives other `C<n>`
-//! colors there. This reader always uses the default cycle. The gray level uses `f64::from_str`, which rejects
-//! digit separators such as `0.2_5` and non-ASCII digits such as `١`. Python `float` accepts both.
+//! Convert the color text of a workbook cell to red, green, and blue channels.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,19 +6,46 @@
 use crate::color_names::{COLOR_NAMES, DEFAULT_CYCLE};
 use crate::{Result, XRayError};
 
-/// The error text for the color `none`, shared with DesignOptPy.
+/// The error text for the color `none`.
 pub(crate) const NONE_COLOR_MESSAGE: &str =
     "the color 'none' draws nothing; choose a visible color";
 
 /// Convert one color text to red, green, and blue channels in `[0, 1]`.
 ///
-/// Input: any text. Surrounding white space is removed first.
-/// Output: the channels of the first matching rule of the module documentation, as exact `f64` values of
-/// DesignOptPy: `byte / 255` for table names and `#` forms with two digits per channel, `digit / 15` for
-/// `#rgba`, and the correctly rounded quotient of the hexadecimal rule.
-/// Errors: `InvalidInput` with `NONE_COLOR_MESSAGE` for `none` in any ASCII letter case, and
-/// `InvalidInput` that lists the accepted forms for a text that no rule accepts, a gray level outside `[0, 1]`,
-/// NaN, or `#` with a digit count that no form uses, such as `#12345`.
+/// The function removes the surrounding white space and tries these rules in order.
+/// The first rule that matches gives the color or the error.
+///
+/// 1. Hexadecimal rule: an optional `#`, then a nonzero multiple of three hexadecimal digits in any letter case.
+///    Each channel takes one third of the digits. Its value is `int(digits, 16) / (16^width - 1)`, where `width`
+///    is the digit count of one channel. So `abc`, `bad`, `123456`, and `#123456789` are hexadecimal colors.
+/// 2. Cycle rule: `C` followed by one or more ASCII digits selects color `n mod 10` of the default Matplotlib
+///    property cycle, the ten Tableau colors (`C0` is `#1f77b4`).
+/// 3. `none` in any ASCII letter case is an input error, because it would draw nothing.
+/// 4. Name rule: a name of the Matplotlib color table (1,163 names: CSS4 and base names, `tab:` names, and `xkcd:`
+///    names). The lookup is exact first. A text of more than one character is then looked up in lowercase, so long
+///    names ignore letter case. A one-character text must be one of the lowercase codes `b`, `c`, `g`, `k`, `m`,
+///    `r`, `w`, or `y`.
+/// 5. `#` followed by four or eight hexadecimal digits (`#rgba`, `#rrggbbaa`): the red, green, and blue part.
+///    The opacity digits are ignored.
+/// 6. Gray level: a decimal number text `v` in `[0, 1]` gives `(v, v, v)`.
+/// 7. Any other text is an input error.
+///
+/// Output: exact `f64` channels: `byte / 255` for table names and `#` forms with two digits per channel,
+/// `digit / 15` for `#rgba`, and the correctly rounded quotient of the hexadecimal rule.
+///
+/// # Errors
+///
+/// - `InvalidInput` with `NONE_COLOR_MESSAGE` for `none` in any ASCII letter case.
+/// - `InvalidInput` that lists the accepted forms for a text that no rule accepts, a gray level outside `[0, 1]`,
+///   NaN, or `#` with a digit count that no form uses, such as `#12345`.
+///
+/// # Notes
+///
+/// The workbook color format sends the text to a hexadecimal decoder before the Matplotlib `to_rgb` rules.
+/// `C` is a hexadecimal digit, so a `C<n>` text whose length is a multiple of three, such as `C13`, is a
+/// hexadecimal color, and `C3` is a cycle color. The cycle rule always uses the default Matplotlib cycle, not an
+/// active Matplotlib style. The gray level uses `f64::from_str`, which rejects digit separators such as `0.2_5` and
+/// non-ASCII digits.
 pub(crate) fn color_from_text(text: &str) -> Result<[f64; 3]> {
     let text = text.trim();
     if let Some(color) = hexadecimal_color(text) {
@@ -95,7 +95,7 @@ pub(crate) fn color_from_text(text: &str) -> Result<[f64; 3]> {
     ))
 }
 
-/// Return the color of rule 1 of the module documentation, or `None` when the text has another form.
+/// Return the color of rule 1 of [`color_from_text`], or `None` when the text has another form.
 /// The text is an optional `#` and then a nonzero multiple of three ASCII hexadecimal digits.
 fn hexadecimal_color(text: &str) -> Option<[f64; 3]> {
     let digits = text.strip_prefix('#').unwrap_or(text).as_bytes();
@@ -112,9 +112,9 @@ fn hexadecimal_color(text: &str) -> Option<[f64; 3]> {
 /// Return `v / (16^w - 1)` rounded to the nearest `f64`, where `v` is the value of the `w` hexadecimal `digits`.
 ///
 /// Input: one or more ASCII hexadecimal digits. Output: a value in `[0, 1]`, equal to the correctly rounded
-/// quotient that Python computes with `int(digits, 16) / (16**w - 1)`, for every digit count.
+/// quotient `int(digits, 16) / (16**w - 1)` of Python, for every digit count.
 ///
-/// Theory: `v / (16^w - 1) = v 16^-w + v 16^-2w + ...`, so the base-16 expansion of the quotient repeats the digits
+/// Method: `v / (16^w - 1) = v 16^-w + v 16^-2w + ...`, so the base-16 expansion of the quotient repeats the digits
 /// of `v` without end: `0.vvv...`. Its binary expansion therefore repeats the bits of the digits. The function
 /// takes the 53 bits from the first one bit (fewer below the normal `f64` range) and rounds with the next bit.
 /// A tie cannot occur: for `v > 0`, every period holds a one bit, so the bits after the rounding bit are never all

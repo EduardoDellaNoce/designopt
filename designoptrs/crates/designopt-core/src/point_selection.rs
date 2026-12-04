@@ -1,5 +1,4 @@
-//! Greedy distance selection and path ordering retain fixed statistical geometry and deterministic ties.
-//! The `_with` variants take a caller-defined distance function instead of a named metric.
+//! Farthest-point selection and nearest-neighbor path ordering of point sets.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,33 +17,41 @@ use ndarray::{Array1, Array2, ArrayView2, Axis, Slice};
 use serde::Serialize;
 use std::time::Instant;
 
-/// Farthest-first query indices and the actual geometry and work used to select them.
+/// Result of [`select_max_distance`]: the selected query rows, their distances, and the work.
 #[derive(Debug, Clone, Serialize)]
 pub struct SelectMaxDistanceResult {
-    /// Distinct zero-based query indices in selection order. Ties select the lower original index.
+    /// Distinct zero-based query indices, in selection order. A tie selects the lower index.
     pub indices: Array1<usize>,
-    /// Nearest distance when each row was selected. The first is positive infinity only when no references exist.
+    /// Distance from each selected row to its nearest reference or earlier selected row, at the time of
+    /// selection. The first entry is positive infinity only when there are no references.
     pub nearest_distances: Array1<f64>,
-    /// Number of completed checked pair distances, including comparisons with earlier selected rows.
+    /// Number of pair distances computed, also those to earlier selected rows.
     pub distance_evaluations: usize,
-    /// Effective fixed metric, or None when the requested selection is empty and preparation is skipped.
-    /// Always None for [`select_max_distance_with`], because a distance function has no prepared parameters.
+    /// The prepared metric, or `None` for an empty selection, which prepares none.
+    /// Always `None` for [`select_max_distance_with`], because a distance function has no prepared parameters.
     pub effective_metric: Option<DistanceMetric>,
-    /// Pooled physical bounding box when coordinates were normalized.
+    /// Bounding box of all reference and query rows, when the coordinates were normalized to it.
     pub normalization: Option<DesignBox>,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Select query rows farthest from their nearest reference or earlier selected row.
+/// Select `count` query rows, each time the one farthest from its nearest reference or earlier selected row.
 ///
-/// Inputs are finite equally wide point matrices. References may have no rows.
-/// `count` defaults to all query rows and cannot exceed their number. Zero returns without preparing a metric.
-/// Optional pooled-box normalization precedes supplied or pooled metric preparation exactly once.
-/// Return distinct indices, their selection distances, fixed geometry, and actual comparison counts.
-/// With no references the first row is query zero; its initial infinite distance represents the absent reference set.
-/// Every computed metric distance must remain finite and nonnegative. Ties retain the lower query index.
-/// This greedy rule does not guarantee globally optimal separation. Normalization changes cosine and correlation domains.
+/// This greedy farthest-point rule spreads the selected rows over the space not yet covered by the references.
+/// It does not guarantee the globally best separation. Each step selects the row with the largest nearest
+/// distance; a tie keeps the lower index. Without references, the first selected row is query row 0. With
+/// [`PointDistanceOptions::normalize_dimensions`], the coordinates are first mapped to the bounding box of all
+/// rows. The metric is then prepared once from all rows.
+///
+/// Inputs: `reference` and `query`, finite matrices of equal width; `reference` can have zero rows. `count` is at
+/// most the query row count; `None` selects all query rows. Zero selects nothing and prepares no metric.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for nonfinite points, different widths, a `count` above the query row
+///   count, or invalid metric options.
+/// - [`DesignOptError::Numerical`] when a distance is not finite and nonnegative.
 pub fn select_max_distance(
     reference: ArrayView2<'_, f64>,
     query: ArrayView2<'_, f64>,
@@ -143,19 +150,21 @@ fn farthest_available_row(nearest: &Array1<f64>, available: &[bool]) -> usize {
     chosen.expect("count does not exceed available queries")
 }
 
-/// Select query rows farthest from their nearest reference or earlier selected row, with a distance function.
+/// Select query rows as [`select_max_distance`] does, with a caller-defined distance function.
 ///
-/// Inputs, validation, optional pooled-box normalization, the selection rule, and ties follow
-/// [`select_max_distance`]; `distance` replaces the prepared metric, so no statistic is estimated and
-/// `normalize_dimensions` is passed directly. The function receives the coordinates after normalization:
-/// blocks of query rows as `first` against all reference rows as `second`, in blocks of at most one million
-/// pairs (one query row per block when the references exceed that), then all query rows as `first` against the
-/// chosen row as `second` after each selection except the last. A `count` of zero calls no function.
-/// Output: [`SelectMaxDistanceResult`] with `effective_metric` None and `distance_evaluations` the sum of the
-/// requested block sizes, `n_query * n_reference + (count - 1) * n_query`.
-/// Errors: those of [`select_max_distance`] for the inputs; `InvalidInput` for a returned block of another
-/// shape; `Numerical` for a NaN, infinite, or negative distance; and the errors of `distance`, unchanged.
-/// This greedy rule does not guarantee globally optimal separation.
+/// `distance` replaces the prepared metric, so no statistic is estimated; `normalize_dimensions` is
+/// [`PointDistanceOptions::normalize_dimensions`]. The function receives the coordinates after normalization:
+/// first blocks of query rows as `first` against all reference rows as `second`, at most one million pairs per
+/// block (one query row per block when the references exceed that); then, after each selection except the last,
+/// all query rows as `first` against the chosen row as `second`. A `count` of zero calls no function.
+/// `distance_evaluations` is `n_query * n_reference + (count - 1) * n_query`.
+///
+/// # Errors
+///
+/// - The input errors of [`select_max_distance`].
+/// - [`DesignOptError::InvalidInput`] for a returned block of another shape.
+/// - [`DesignOptError::Numerical`] for a NaN, infinite, or negative distance.
+/// - Errors of `distance` propagate unchanged.
 pub fn select_max_distance_with(
     reference: ArrayView2<'_, f64>,
     query: ArrayView2<'_, f64>,
@@ -229,38 +238,44 @@ pub fn select_max_distance_with(
     })
 }
 
-/// Best tested nearest-neighbor path, its segment distances, and actual search work.
+/// Result of [`sort_min_distance`]: the best tested path, its segment distances, and the work.
 #[derive(Debug, Clone, Serialize)]
 pub struct DistancePathResult {
-    /// Zero-based row indices in the retained path.
+    /// Zero-based row indices in path order.
     pub order: Array1<usize>,
-    /// Distance from the preceding row, with zero at the start.
+    /// Distance from the preceding row of the path; zero for the first row.
     pub path_distance: Array1<f64>,
-    /// Number of nontrivial starting-row traversals tested. Empty and singleton inputs need none.
+    /// Number of start rows tested. Zero for fewer than two rows.
     pub starts_tested: usize,
-    /// Number of checked distances in the retained pairwise matrix, including its diagonal.
+    /// Number of distances in the pairwise matrix, `n * n`, the diagonal included.
     pub distance_evaluations: usize,
-    /// Effective prepared metric, absent for empty or singleton inputs.
-    /// Always None for [`sort_min_distance_with`], because a distance function has no prepared parameters.
+    /// The prepared metric, or `None` for fewer than two rows.
+    /// Always `None` for [`sort_min_distance_with`], because a distance function has no prepared parameters.
     pub effective_metric: Option<DistanceMetric>,
-    /// Pooled physical bounding box when normalization was used.
+    /// Bounding box of the rows, when the coordinates were normalized to it.
     pub normalization: Option<DesignBox>,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Order finite sample rows along the best tested greedy nearest-neighbor path.
+/// Order rows along a greedy nearest-neighbor path with a short longest segment.
 ///
-/// `initial_starts` defaults to every row and is clipped to `[1, row_count]` for nontrivial inputs.
-/// Each tested leading row starts a complete path. Each step visits the nearest unused row; equal distances choose lower indices.
-/// Keep the path with the smallest longest segment. Equal longest segments retain the earlier starting row.
-/// Return the path, finite nonnegative segment distances, metric evidence, and actual tested-start and pair counts.
-/// Empty and singleton inputs return directly without metric preparation or comparisons.
-/// Coordinate normalization and pooled statistics are fixed before constructing the full quadratic-memory pairwise matrix.
-/// Fewer starts reduce work and may worsen path quality. This heuristic does not solve a globally optimal path problem.
-/// Stable pairwise arithmetic preserves original edge comparisons and rounding-sensitive ties.
-/// Every start is tested, but a start stops early once one of its segments reaches the best longest segment,
-/// because that path can no longer be strictly better. Each step scans only the unvisited rows.
+/// Each tested start row begins a complete path; each step moves to the nearest unvisited row, and a tie
+/// chooses the lower index. The function keeps the path whose longest segment is shortest; a tie keeps the
+/// earlier start. A start stops early once one of its segments reaches the best longest segment, because that
+/// path can no longer win. This heuristic does not find a globally optimal path. The coordinates are optionally
+/// normalized ([`PointDistanceOptions::normalize_dimensions`]) and the metric is prepared once, then the full
+/// pairwise matrix is computed: its memory grows quadratically with the row count.
+///
+/// `initial_starts` is the number of leading rows tried as starts, clipped to `[1, n]`. Default (`None`): every
+/// row. Tradeoff: fewer starts cost less, but the path can be worse. Fewer than two rows return at once, without
+/// a metric or a distance.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for nonfinite points, invalid metric options, or a matrix too large to
+///   address.
+/// - [`DesignOptError::Numerical`] when a distance is not finite and nonnegative.
 pub fn sort_min_distance(
     query: ArrayView2<'_, f64>,
     initial_starts: Option<usize>,
@@ -297,19 +312,20 @@ pub fn sort_min_distance(
     })
 }
 
-/// Order finite sample rows along the best tested greedy nearest-neighbor path, with a distance function.
+/// Order rows as [`sort_min_distance`] does, with a caller-defined distance function.
 ///
-/// Inputs, validation, optional pooled-box normalization, start clipping, the path rule, and ties follow
-/// [`sort_min_distance`]; `distance` replaces the prepared metric, so no statistic is estimated and
-/// `normalize_dimensions` is passed directly. The function receives all rows twice, in one `(n, n)` call
-/// `distance(points, points)` in the coordinates after normalization. Each step reads row `current` of that
-/// matrix, so the segment from row `a` to row `b` is entry `(a, b)`; the matrix is used as returned, without
-/// symmetrization, so an asymmetric function gives the same path as DesignOptPy. Empty and singleton inputs
-/// call no function.
-/// Output: [`DistancePathResult`] with `effective_metric` None and `distance_evaluations` `n * n`.
-/// Errors: those of [`sort_min_distance`] for the inputs; `InvalidInput` for a returned matrix of another
-/// shape; `Numerical` for a NaN, infinite, or negative distance; and the errors of `distance`, unchanged.
-/// The full matrix uses memory quadratic in the row count. This heuristic does not find a globally optimal path.
+/// `distance` replaces the prepared metric, so no statistic is estimated; `normalize_dimensions` is
+/// [`PointDistanceOptions::normalize_dimensions`]. The function receives all rows twice, in one `(n, n)` call
+/// `distance(points, points)` in the coordinates after normalization. The segment from row `a` to row `b` is entry
+/// `(a, b)`. The matrix is used as returned, without symmetrization, so an asymmetric function is valid. Fewer
+/// than two rows call no function.
+///
+/// # Errors
+///
+/// - The input errors of [`sort_min_distance`].
+/// - [`DesignOptError::InvalidInput`] for a returned matrix of another shape.
+/// - [`DesignOptError::Numerical`] for a NaN, infinite, or negative distance.
+/// - Errors of `distance` propagate unchanged.
 pub fn sort_min_distance_with(
     query: ArrayView2<'_, f64>,
     initial_starts: Option<usize>,
@@ -354,11 +370,9 @@ pub fn sort_min_distance_with(
 
 /// Return the order and the segment distances of the best greedy nearest-neighbor path of the leading starts.
 ///
-/// Inputs: a standard-layout `(n, n)` matrix of finite nonnegative distances with `n >= 2`, where entry
-/// `(a, b)` is the segment from row `a` to row `b`, and `starts` in `[1, n]`. Each tested start builds a path that
-/// moves to the nearest unvisited row; equal distances choose the lower row index. The path with the strictly
-/// smallest longest segment wins, so equal longest segments keep the earlier start. Output: the zero-based row
-/// order and the segment distances, with zero at the start.
+/// `distances` is a standard-layout `(n, n)` matrix of finite nonnegative distances with `n >= 2`; entry
+/// `(a, b)` is the segment from row `a` to row `b`. `starts` lies in `[1, n]`. The rules are those of
+/// [`sort_min_distance`].
 fn best_greedy_path(distances: &Array2<f64>, starts: usize) -> (Vec<usize>, Vec<f64>) {
     let count = distances.nrows();
     let mut best_maximum = f64::INFINITY;

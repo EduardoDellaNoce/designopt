@@ -1,14 +1,4 @@
-//! Record objective and constraint callback calls in separate loggers.
-//!
-//! Behavior: a logger wraps one callback. Each call first counts the call and its design rows,
-//! then invokes the callback, then keeps the inputs and outputs of a successful call. A failed
-//! call stays counted and adds no history entry. `history_limit` keeps the newest calls; the
-//! counters keep every call. A logger forwards the row-batch choice of its callback, so a logged
-//! run makes the same callback calls as an unlogged run.
-//!
-//! Theory: the counts describe attempted model work, as the accounting boundary of a solver counts
-//! it. The solvers reserve budget rows before they call, so a budget-denied batch never reaches a
-//! logger. This record of calls is an evaluation response recorder; it is not a `log` crate record.
+//! Record objective and constraint callback calls in separate loggers ([`ObjectiveLogger`]).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -197,7 +187,7 @@ impl ConstraintLog {
 
     /// Merge the logs of two sequential phases in call order under one retained-call cap.
     ///
-    /// The rules of `ObjectiveLog::merged` apply.
+    /// The rules of [`ObjectiveLog::merged`] apply.
     pub(crate) fn merged(
         first: Option<Self>,
         second: Option<Self>,
@@ -287,9 +277,15 @@ fn stack_records(
 
 /// Record the calls of one objective callback without changing its inputs, outputs, or layout.
 ///
-/// A single-design `evaluate` call is logged as a one-row input matrix; an `evaluate_rows` call
-/// as its whole matrix. The logger forwards `accepts_row_batches`, so solvers send it the same
-/// batches as the wrapped objective.
+/// Each call first counts the call and its design rows, then invokes the callback, then keeps the
+/// inputs and outputs of a successful call. A failed call stays counted and adds no history entry.
+/// A single-design `evaluate` call is logged as a one-row input matrix; an `evaluate_rows` call as
+/// its whole matrix. The logger forwards `accepts_row_batches`, so a logged run makes the same
+/// callback calls as an unlogged run.
+///
+/// The counts describe attempted model work, as the accounting boundary of a solver counts it.
+/// The solvers reserve budget rows before they call, so a budget-denied batch never reaches a
+/// logger. This record of calls is an evaluation response recorder, not a `log` crate record.
 pub struct ObjectiveLogger<'a> {
     /// Wrapped objective.
     objective: &'a mut dyn Objective,
@@ -298,7 +294,7 @@ pub struct ObjectiveLogger<'a> {
 }
 
 impl<'a> ObjectiveLogger<'a> {
-    /// Wrap `objective` and keep at most `history_limit` calls.
+    /// Wrap `objective` and keep at most the newest `history_limit` calls.
     ///
     /// `None` keeps every call; `Some(0)` keeps none. The counters keep every call in both cases.
     pub fn new(objective: &'a mut dyn Objective, history_limit: Option<usize>) -> Self {
@@ -353,7 +349,7 @@ impl Objective for ObjectiveLogger<'_> {
 
 /// Record the calls of one constraint callback without changing its inputs, outputs, or layout.
 ///
-/// The logging rules of `ObjectiveLogger` apply. The logger records the raw callback output; the
+/// The logging rules of [`ObjectiveLogger`] apply. The logger records the raw callback output; the
 /// constraint source that wraps the logger still validates every record.
 pub struct ConstraintLogger<'a> {
     /// Wrapped residual callback.
@@ -363,7 +359,7 @@ pub struct ConstraintLogger<'a> {
 }
 
 impl<'a> ConstraintLogger<'a> {
-    /// Wrap `constraints` and keep at most `history_limit` calls.
+    /// Wrap `constraints` and keep at most the newest `history_limit` calls.
     ///
     /// `None` keeps every call; `Some(0)` keeps none. The counters keep every call in both cases.
     pub fn new(constraints: &'a mut dyn ConstraintCallback, history_limit: Option<usize>) -> Self {

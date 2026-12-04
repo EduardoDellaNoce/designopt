@@ -1,4 +1,4 @@
-//! Native weighted regression trees and bootstrap forests with independent trees per output.
+//! Weighted regression trees and bootstrap forests, fitted independently for each output.
 
 use crate::protocol::{unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
@@ -8,17 +8,27 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::{Rng, SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
 
-/// Regression-tree split and leaf controls.
+/// Split and leaf settings of [`RegressionTreeSurrogate`] and of each tree of [`EnsembleTreeSurrogate`].
+///
+/// Row counts include only rows with a positive weight.
 #[derive(Debug, Clone)]
 pub struct RegressionTreeOptions {
+    /// Largest node depth; the root has depth 0, so `Some(0)` gives a constant model. Default: `None`, no limit.
     pub maximum_depth: Option<usize>,
+    /// Fewest rows that a node needs before it can split, at least 2. Default: `2`.
     pub minimum_samples_split: usize,
+    /// Fewest rows in each child of a split, at least 1. Default: `1`.
     pub minimum_samples_leaf: usize,
-    /// Optional number of randomly proposed coordinates per node. `None` uses every coordinate.
+    /// Number of randomly proposed coordinates per node, from 1 to the design width.
+    /// Default: `None`, every coordinate at every node.
     pub maximum_features: Option<usize>,
-    /// Required decrease in globally normalized weighted mean squared error.
-    /// A split whose decrease equals zero is accepted when this value is zero, as in scikit-learn.
+    /// Required decrease of the weighted squared error of a split, divided by the total weight of the root,
+    /// finite and nonnegative. Default: `0`.
+    /// With zero, a split that leaves the error unchanged is accepted, as in scikit-learn. This lets a tree
+    /// separate patterns such as XOR, where no single split lowers the error.
     pub minimum_impurity_decrease: f64,
+    /// Seed of the feature proposals of [`RegressionTreeSurrogate`]. Default: `0`.
+    /// A forest ignores it and draws from [`EnsembleTreeOptions::seed`].
     pub seed: u64,
 }
 
@@ -61,10 +71,23 @@ impl RegressionTree {
     }
 }
 
-/// Native piecewise-constant squared-error regression, independently fitted for each output.
-/// Every split searches retained feature thresholds and minimizes weighted within-child squared residuals.
+/// Piecewise-constant regression tree with a weighted squared-error criterion, one tree per output.
+///
+/// The model predicts means only; its prediction has no uncertainty.
+///
+/// # Theory
+///
+/// A regression tree splits the design space with coordinate thresholds `x_j <= t` into boxes (leaves), and
+/// predicts the weighted mean response of the training rows in the leaf of a query. The tree grows greedily from
+/// the root: each node takes the split that most decreases the weighted sum of squared residuals around the child
+/// means. Candidate thresholds are the midpoints between neighboring distinct values of a coordinate.
+/// A node stays a leaf when it has too few rows, reaches the largest depth, has no split with the required
+/// decrease, or is pure (its weighted mean squared error is at most machine epsilon).
+/// Greedy splits are not globally optimal, and an unlimited tree interpolates noise. The tree cannot extrapolate:
+/// every prediction lies within the range of the training responses.
 #[derive(Debug, Clone, Default)]
 pub struct RegressionTreeSurrogate {
+    /// Settings of the next fit.
     pub options: RegressionTreeOptions,
     data: Option<TrainingData>,
     trees: Vec<RegressionTree>,
@@ -73,7 +96,7 @@ pub struct RegressionTreeSurrogate {
 }
 
 impl RegressionTreeSurrogate {
-    /// Construct an unfitted weighted regression tree with explicit split controls.
+    /// Return an unfitted tree with these settings.
     pub fn new(options: RegressionTreeOptions) -> Self {
         Self {
             options,
@@ -98,12 +121,20 @@ impl PredictionModel for RegressionTreeSurrogate {
 }
 
 impl TrainableModel for RegressionTreeSurrogate {
-    /// Fit independent unweighted trees to finite paired observations.
+    /// Fit one unweighted tree per output to the finite paired rows. Errors: as for `fit_weighted`.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Fit coordinate-threshold splits minimizing weighted squared error. Zero-weight rows cannot form a leaf.
+    /// Fit one tree per output with weighted squared error. Zero-weight rows do not enter any node.
+    ///
+    /// Rows with a nonfinite value are left out. A failed fit leaves the model unchanged.
+    ///
+    /// # Errors
+    ///
+    /// - `InvalidInput` for a zero design width, an option outside its domain (see [`RegressionTreeOptions`]),
+    ///   or invalid rows or weights.
+    /// - `Numerical` when the weighted moments of a node overflow.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -141,12 +172,18 @@ impl SurrogateModel for RegressionTreeSurrogate {
     }
 }
 
-/// Bootstrap forest settings. Each response output receives its own independently fitted ensemble.
+/// Settings of [`EnsembleTreeSurrogate`].
 #[derive(Debug, Clone)]
 pub struct EnsembleTreeOptions {
+    /// Trees per output, positive. Default: `100`.
     pub trees: usize,
+    /// Fit each tree to a bootstrap sample. Default: `true`.
+    /// With `false`, every tree sees the same rows, so the trees differ only by their feature proposals.
     pub bootstrap: bool,
+    /// Split and leaf settings of every tree. Default: [`RegressionTreeOptions::default`].
+    /// Its `seed` is ignored; the forest draws from `seed`.
     pub tree: RegressionTreeOptions,
+    /// Seed of the bootstrap draws and the feature proposals. Default: `0`.
     pub seed: u64,
     /// Random streams of the trees. Default: [`ForestStreams::Shared`], one stream for the whole forest.
     pub streams: ForestStreams,
@@ -192,17 +229,25 @@ impl Default for EnsembleTreeOptions {
     }
 }
 
-/// Native bootstrap averaging of weighted squared-error regression trees.
-/// Tree-to-tree spread is not reported as probabilistic response uncertainty.
+/// Bootstrap forest of weighted squared-error regression trees, one forest per output.
+///
+/// # Theory
+///
+/// Bootstrap aggregation (bagging) fits each tree to a bootstrap sample: as many rows as there are rows with
+/// positive weight, drawn uniformly with replacement. A row drawn `m` times enters the tree with `m` times its
+/// weight. The forest predicts the mean of its trees. Averaging trees fitted to different samples reduces the
+/// variance of a single deep tree; feature subsampling (`tree.maximum_features`) decorrelates the trees further.
+/// The spread between trees is not a calibrated uncertainty, so the prediction reports none.
 #[derive(Debug, Clone, Default)]
 pub struct EnsembleTreeSurrogate {
+    /// Settings of the next fit.
     pub options: EnsembleTreeOptions,
     data: Option<TrainingData>,
     forests: Vec<Vec<RegressionTree>>,
 }
 
 impl EnsembleTreeSurrogate {
-    /// Construct an unfitted native forest with explicit tree count and bootstrap policy.
+    /// Return an unfitted forest with these settings.
     pub fn new(options: EnsembleTreeOptions) -> Self {
         Self {
             options,
@@ -212,7 +257,7 @@ impl EnsembleTreeSurrogate {
 }
 
 impl PredictionModel for EnsembleTreeSurrogate {
-    /// Average independent tree predictions for each output. Return no posterior uncertainty.
+    /// Average the tree predictions of each output. The prediction has no uncertainty.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let data = self.data.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, data.samples.ncols())?;
@@ -230,17 +275,22 @@ impl PredictionModel for EnsembleTreeSurrogate {
 }
 
 impl TrainableModel for EnsembleTreeSurrogate {
-    /// Fit unweighted bootstrap ensembles to finite paired data.
+    /// Fit one unweighted forest per output to the finite paired rows. Errors: as for `fit_weighted`.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Fit each bootstrap tree using resampled row multiplicities times supplied observation weights.
-    /// Native random choices are reproducible for the configured seed; they do not reproduce scikit-learn's generator.
+    /// Fit one forest per output; each tree weights a row by its observation weight times its bootstrap count.
     ///
-    /// The trees of one output share no state after their random draws, so `options.workers` threads can build
-    /// them. The trees keep their order, and the first error in tree order is returned. See
-    /// `EnsembleTreeOptions::workers` for the stream rules that keep the forest independent of the worker count.
+    /// The same seed gives the same forest. The trees of one output build on
+    /// [`EnsembleTreeOptions::workers`] threads; the result and the first error in tree order do not depend
+    /// on the worker count. Rows with a nonfinite value are left out. A failed fit leaves the model unchanged.
+    ///
+    /// # Errors
+    ///
+    /// - `InvalidInput` for a zero tree count, an invalid tree setting (see [`RegressionTreeOptions`]), invalid
+    ///   rows or weights, or feature subsampling with [`ForestStreams::Shared`] on more than one worker.
+    /// - `Numerical` when the weighted moments of a node overflow.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -459,8 +509,7 @@ fn best_feature_split(
             continue;
         }
         let decrease = parent_error - prefix[k - 1] - suffix[k];
-        // As in scikit-learn, a split with zero decrease is allowed when the required decrease is zero.
-        // It lets a tree separate patterns such as XOR, where no single split lowers the error.
+        // A split with zero decrease passes a zero requirement (see `minimum_impurity_decrease`).
         if decrease / total_weight + f64::EPSILON < options.minimum_impurity_decrease {
             continue;
         }

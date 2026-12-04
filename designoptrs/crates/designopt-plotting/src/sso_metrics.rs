@@ -2,34 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Single-run view suite of stochastic solution space optimization (SSO) histories.
-//!
-//! Behavior: [`sso_metric_views`] draws the recorded per-iteration history of one box or component
-//! run as named views, in this order, and leaves out a view whose evidence is not recorded:
-//! `TotalMeasure` (always), `IntervalSizeNormalized` (box) or `ComponentMeasures` (component) when
-//! an item series is recorded, `IntervalBounds` (box, with `box_bounds`), `GrowthRate`,
-//! `NumberLabelSamplePoints`, `TotalMeasureRelativeChange`, `NormalizedMeasureSample` (always),
-//! `PaddingRatio` (component, with `padding_ratio`), `TimeElapsed` (some stage series or the
-//! iteration time recorded), `CumulativeTimeElapsed` (the stage times stack, or `cumulative_time`
-//! has a finite value), and `TotalTimeElapsed` (the stage times stack). A run without iterations
-//! gives no view. Every view over the iterations shades the consolidation phase. Dashed lines with
-//! open markers mean "before trimming"; solid lines with filled markers mean "after trimming";
-//! green and red mean good and bad samples; item colors tell variables, components, and stages
-//! apart.
-//!
-//! Size: a view with one or two rows of panels is a golden landscape figure of
-//! [`crate::style::figure_size`] (640 x 396 pixels at full width, 453 x 280 in a single column).
-//! The title, legend, and notes take their room inside that frame, and the data areas get the
-//! rest; when the text would leave a row less than 60 pixels, or less than the height of its
-//! stack of line-end names, the figure grows instead, and the rows keep their proportions.
-//! `IntervalBounds` with three or more variables keeps 84 pixels per variable row, and
-//! `TotalTimeElapsed` keeps 30 pixels per stage bar (both at full width), so their height follows
-//! their rows.
-//!
-//! Theory: sampled purity is the acceptable fraction of the sampled designs, an estimate with a
-//! binomial sampling error; a high purity does not prove that the whole region is acceptable.
-//! Normalized measures compare the candidate region with the design space. Stage timers measure
-//! parts of an iteration and can overlap or miss work, so the timing views report the time that
-//! no stage covers ("not attributed to a stage") instead of hiding it.
 
 use crate::FigureText;
 use crate::frame::{GlyphPaint, text_width};
@@ -50,24 +22,25 @@ use crate::{
 /// Options of [`sso_metric_views`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SsoMetricOptions {
-    /// Target purity to draw in `GrowthRate`, finite in `(0, 1]`; `None` draws the run's own target
-    /// when the history records one (see [`GrowthTarget`]). Default `None`.
+    /// Target purity to draw in `GrowthRate`, finite in `(0, 1]`. Default: `None`, which draws the
+    /// target of the run when the history records one. The value must agree with the recorded
+    /// [`GrowthTarget`]: see [`sso_metric_views`].
     pub target_accepted_fraction: Option<f64>,
-    /// Known positive reference measure, drawn as a dotted line in `TotalMeasure`; `None` draws
-    /// none. Default `None`.
+    /// Known reference measure, finite and positive, drawn as a dotted line in `TotalMeasure`.
+    /// Default: `None`, which draws no line.
     pub reference_measure: Option<f64>,
-    /// Name of the reference measure in the legend, followed by a comma and its value. Default
+    /// Name of the reference measure in the legend, followed by a comma and its value. Default:
     /// `"reference"`.
     pub reference_label: String,
-    /// Width class of the figures. Default [`FigureColumn::Full`].
+    /// Width class of the figures. Default: [`FigureColumn::Full`].
     pub column: FigureColumn,
-    /// Largest number of records one view may draw; nothing is subsampled. Default 100 000, the
-    /// [`crate::PlotOptions`] default.
+    /// Largest number of records that one view may draw, positive; nothing is subsampled.
+    /// Default: `100_000`, the [`crate::PlotOptions`] default.
     pub max_points: usize,
 }
 
 impl Default for SsoMetricOptions {
-    /// No target or reference, the label `"reference"`, full width, and 100 000 records per view.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             target_accepted_fraction: None,
@@ -98,40 +71,64 @@ const PHASE_ALPHA: f64 = 0.25;
 /// Marker radius of the lines, in pixels.
 const MARKER: f64 = 3.3;
 /// Natural data-area height of a single-axes view at full width, in pixels. A view with one or
-/// two rows is then fitted to the golden landscape frame (see the module documentation), so this
+/// two rows is then fitted to the golden landscape frame (see [`sso_metric_views`]), so this
 /// height sets only the first layout pass and the views with three or more rows.
 const AXES_HEIGHT: f64 = 320.0;
 
 /// Draw the single-run views of an SSO run history.
 ///
-/// Inputs: `history`, a run history with aligned series (see [`SsoRunHistory`]); `options`, the
-/// target purity, the reference measure and its label, the width class, and the record limit.
+/// Stage timers measure parts of an iteration and can overlap or miss work, so the timing views
+/// report the time that no stage covers ("not attributed to a stage") instead of hiding it. The
+/// views use the default text sizes of [`crate::PlotOptions`] with the
+/// [`crate::TextInterpreter::Tex`] markup.
 ///
-/// Output: the views in the order of the module documentation, as [`NamedPlot`] values named
-/// after the view; a view whose rule is not met is left out, and a history without iterations
-/// gives an empty vector. Each plot counts the finite drawn records in `plotted` and the omitted
-/// nonfinite records in `skipped`. An infinite measure, purity, or normalized measure counts as
-/// unavailable, as NaN does; unavailable values break lines and never become zero. Stage times
-/// keep NaN as "the stage did not run" (zero seconds in a stack), while an infinite stage time
-/// makes the stacking incomplete, so the timing views fall back to one line per stage.
+/// # Views
 ///
-/// Target rule on `history.growth_target`: `Unrecorded` draws `options.target_accepted_fraction`
-/// as given; `NotAdapted` draws none and rejects a given value; `Purity(t)` draws `t` and accepts
-/// a given value only when `|value - t| <= 1e-12 |t|`.
+/// The result holds these views in order, as [`NamedPlot`] values, and leaves out a view whose
+/// evidence is not recorded: `TotalMeasure` (always); `IntervalSizeNormalized` (box) or
+/// `ComponentMeasures` (component) when an item series is recorded; `IntervalBounds` (box, with
+/// `box_bounds`); `GrowthRate`; `NumberLabelSamplePoints`; `TotalMeasureRelativeChange`;
+/// `NormalizedMeasureSample` (always); `PaddingRatio` (component, with `padding_ratio`);
+/// `TimeElapsed` (some stage series or the iteration time recorded); `CumulativeTimeElapsed` (the
+/// stage times stack, or `cumulative_time` has a finite value); and `TotalTimeElapsed` (the stage
+/// times stack). A history without iterations gives no view.
 ///
-/// Errors (`InvalidInput`): the alignment and kind rules of the history (messages such as
-/// `every per-iteration series must have one value per iteration`); `target_accepted_fraction must
-/// lie in (0, 1]`; `target_accepted_fraction is given, but the run does not adapt its growth rate
-/// (adaptive_growth=false), so it has no target`; `target_accepted_fraction {value} differs from
-/// the target of the run, {t}; omit it to draw the run's target`; `reference_measure must be
-/// finite and positive`; the label check of `reference_label`; `max_points must be positive`;
-/// `view records exceed max_points` for a view with more records than `max_points`; and `figure is
-/// too small for its text sizes: increase the width or reduce the text sizes` for labels so wide
-/// that a data area would leave the figure.
+/// Every view over the iterations shades the consolidation phase. Dashed lines with open markers
+/// mean "before trimming", and solid lines with filled markers mean "after trimming". Green and
+/// red mean good and bad samples; item colors tell variables, components, and stages apart.
+/// Unavailable values (NaN, or an infinite measure, purity, or normalized measure) break lines
+/// and never become zero. A NaN stage time means that the stage did not run (zero seconds in a
+/// stack); an infinite stage time makes the stack incomplete, so the timing views then draw one
+/// line per stage. Each plot counts its drawn finite records in `plotted` and its omitted
+/// nonfinite records in `skipped`.
 ///
-/// Text: the views draw the default text sizes of [`crate::PlotOptions`] (12-pixel notes and
-/// direct labels, 14-pixel tick labels, legend entries, and panel titles, 15-pixel axis labels)
-/// with the [`crate::TextInterpreter::Tex`] markup; [`SsoMetricOptions`] has no text-size fields.
+/// # Size
+///
+/// A view with one or two rows of panels is a golden landscape figure of
+/// [`crate::style::figure_size`]. The title, legend, and notes take their room inside that frame.
+/// When the text would leave a row less than 60 pixels, or less than the height of its stack of
+/// line-end names, the figure grows instead, and the rows keep their proportions. `IntervalBounds`
+/// with three or more variables keeps 84 pixels per variable row, and `TotalTimeElapsed` keeps 30
+/// pixels per stage bar (both at full width), so their height follows their rows.
+///
+/// # Target purity
+///
+/// The `GrowthRate` target depends on `history.growth_target`: `Unrecorded` draws
+/// `options.target_accepted_fraction` as given; `NotAdapted` draws none and rejects a given value;
+/// `Purity(t)` draws `t` and accepts a given value only when `|value - t| <= 1e-12 |t|`.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when:
+/// - a series of `history` does not have one value per iteration (see [`SsoRunHistory`]), a stage
+///   is outside the stage table of `history.kind` or appears twice, a field of the other run kind
+///   is set, or a recorded purity target is outside `(0, 1]`;
+/// - `options.max_points` is zero;
+/// - `target_accepted_fraction` is outside `(0, 1]`, or the target rule rejects it;
+/// - `reference_measure` is not finite and positive;
+/// - `reference_label` is too long or holds characters that XML forbids;
+/// - the records of a view exceed `options.max_points`;
+/// - labels are so wide that a data area would leave the figure.
 pub fn sso_metric_views(
     history: &SsoRunHistory,
     options: &SsoMetricOptions,
@@ -289,7 +286,8 @@ pub(crate) fn finite_or_nan(values: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Return the median of finite values, or `None` for no value (`numpy.median`).
+/// Return the median of finite values (the mean of the two middle values for an even count), or
+/// `None` for no value.
 fn median(mut values: Vec<f64>) -> Option<f64> {
     if values.is_empty() {
         return None;
@@ -551,8 +549,7 @@ fn count_into(figure: &mut FigureSpec, values: &[f64]) {
 }
 
 /// Return the polygons of the band between `low` and `high` where `high >= low`, with the
-/// crossing points interpolated, split at unavailable values (the `fill_between` rule with
-/// `where=high >= low, interpolate=True`).
+/// crossing points interpolated, split at unavailable values.
 pub(crate) fn band_where_above(x: &[f64], low: &[f64], high: &[f64]) -> Vec<Vec<[f64; 2]>> {
     let mut polygons = Vec::new();
     let mut lower: Vec<[f64; 2]> = Vec::new();

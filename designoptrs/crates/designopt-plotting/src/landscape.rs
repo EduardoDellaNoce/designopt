@@ -1,27 +1,4 @@
-//! Objective landscapes: a scalar evaluated on a grid of two design coordinates, with a cap on the
-//! grid points, row batches, reuse of a prepared grid, and masking of unavailable values.
-//!
-//! Behavior: [`objective_landscape`] evaluates a caller closure on the slice of a fixed design that
-//! varies two coordinates over a grid of `resolution` nodes each, and returns a [`LandscapeGrid`].
-//! [`check_landscape_budget`] rejects a view whose grids need more points than
-//! `LandscapeOptions::max_evaluations` before the first callback. A prepared grid serves several
-//! figures without a second evaluation: [`LandscapeGrid::contours`] gives the background of the
-//! progress views, and [`LandscapeGrid::data`] lends the grid to
-//! [`crate::point_optimization_results_svg`].
-//!
-//! Masking: `+inf` marks an unavailable value, for example a design that the model rejects. The
-//! contours leave out every grid cell with an unavailable corner and record it in
-//! `ContourData::omitted_cells`, and the figures hatch those cells in grey. NaN and `-inf` are
-//! errors: NaN is malformed data, and `-inf` has no meaning as an objective value of a design. A
-//! landscape without a finite value is an error, because it has nothing to draw.
-//!
-//! Theory: a landscape is the plotted scalar on a two-dimensional slice of the design space. The
-//! other coordinates stay at the fixed design, so the slice is not the landscape that a later
-//! design sees in its own neighborhood. Each grid point is one design row, so a grid of `r` nodes
-//! per coordinate costs `r²` evaluations outside the counts of the solver run. The cap rejects
-//! runaway work, such as a mistyped resolution, before any call. A batch limit bounds the rows of
-//! one call, for example for a simulation that takes few designs at a time; it changes no value.
-//! DesignOptPy has the same rules (`objective_landscape`, `LandscapeGrid`).
+//! Objective landscapes: a scalar evaluated on a grid of two design coordinates.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -34,23 +11,22 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 /// Grid resolution, cap, and batch size of a computed landscape.
 #[derive(Clone, Debug)]
 pub struct LandscapeOptions {
-    /// Grid nodes per coordinate, at least 2. Default 100. DesignOptPy calls it
-    /// `contour_resolution` in the plot functions and `resolution` in `objective_landscape`.
+    /// Grid nodes per coordinate, at least 2. A grid costs `resolution²` evaluations, so a finer
+    /// grid shows more detail at a quadratic cost. Default: `100`.
     pub resolution: usize,
     /// Largest number of grid points of one view, summed over its grids (`pairs × resolution²`),
-    /// checked before the first callback; `None` removes the cap. Default `Some(1_000_000)`, the
-    /// default node limit of [`FieldLimits`]. DesignOptPy: `max_landscape_evaluations` of the plot
-    /// functions, `max_evaluations` of `objective_landscape`.
+    /// checked before the first callback; `None` removes the cap. Default: `Some(1_000_000)`, the
+    /// default node limit of [`FieldLimits`].
     pub max_evaluations: Option<usize>,
-    /// Largest number of design rows per callback call, positive; `None` (default) evaluates each
-    /// grid in one call. Rows are evaluated in consecutive blocks in row order, so the values do not
-    /// depend on the batch size. DesignOptPy: `landscape_batch_size`, `batch_size`.
+    /// Largest number of design rows per callback call, positive; `None` evaluates each grid in one
+    /// call. Use it for a simulation that takes few designs at a time. Rows are evaluated in
+    /// consecutive blocks in row order, so the values do not depend on the batch size.
+    /// Default: `None`.
     pub batch_size: Option<usize>,
 }
 
 impl Default for LandscapeOptions {
-    /// Return the DesignOptPy defaults: 100 nodes per coordinate, a cap of 1,000,000 grid points,
-    /// and one call per grid.
+    /// Return 100 nodes per coordinate, a cap of 1,000,000 grid points, and one call per grid.
     fn default() -> Self {
         Self {
             resolution: 100,
@@ -64,7 +40,11 @@ impl LandscapeOptions {
     /// Validate the batch size: `None` or a positive count.
     ///
     /// The resolution is checked when a grid is computed ([`check_landscape_budget`] with at least
-    /// one grid), as in DesignOptPy. Errors: "batch_size must be a positive integer or None".
+    /// one grid).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for `batch_size == Some(0)`.
     pub fn validate(&self) -> Result<()> {
         if self.batch_size == Some(0) {
             return Err(invalid("batch_size must be a positive integer or None"));
@@ -76,12 +56,15 @@ impl LandscapeOptions {
 /// Prepared scalar landscape on a grid of two design coordinates.
 ///
 /// `values[[row, column]]` is the value at `(x[column], y[row])`: the columns follow coordinate
-/// `first` (across) and the rows coordinate `second` (up). `+inf` marks an unavailable value; NaN
-/// and `-inf` are not allowed, and at least one value is finite. The nodes are finite and
-/// nondecreasing: clipping a node to a bound can repeat it. The fields are public, so the methods
-/// that draw or lend the grid check it again. DesignOptPy has the same record (`LandscapeGrid`,
-/// with the same field names); its `values=None` form, coordinates only, has no Rust use, because
-/// the Rust views take constraint grids directly.
+/// `first` (across) and the rows coordinate `second` (up). The nodes are finite and nondecreasing:
+/// clipping a node to a bound can repeat it. The fields are public, so the methods that draw or
+/// lend the grid check it again.
+///
+/// Masking: `+inf` marks an unavailable value, for example a design that the model rejects. The
+/// contours leave out every grid cell with an unavailable corner and record it in
+/// `ContourData::omitted_cells`, and the figures hatch those cells in grey. NaN and `-inf` are not
+/// allowed: NaN is malformed data, and `-inf` has no meaning as an objective value. At least one
+/// value must be finite, because a landscape without one has nothing to draw.
 #[derive(Clone, Debug)]
 pub struct LandscapeGrid {
     /// Zero-based design coordinate along `x` (the grid columns).
@@ -102,11 +85,11 @@ impl LandscapeGrid {
     /// Inputs: the two coordinates, the nodes of each, and the values (rules of [`LandscapeGrid`]).
     /// Output: the grid, unchanged.
     ///
-    /// Errors (`InvalidInput`), in this order: "landscape first and second must be distinct";
-    /// "landscape coordinates must be finite and nondecreasing with at least two nodes each";
-    /// "landscape values must have shape (y.len(), x.len())"; "objective landscape values must not
-    /// be NaN or negative infinity; positive infinity marks an unavailable value"; and "objective
-    /// landscape has no finite value".
+    /// # Errors
+    ///
+    /// `InvalidInput`, checked in this order, when `first == second`; when a node list has fewer
+    /// than two nodes, a nonfinite node, or a decreasing step; when `values` does not have the
+    /// shape `(y.len(), x.len())`; when a value is NaN or `-inf`; and when no value is finite.
     pub fn from_values(
         first: usize,
         second: usize,
@@ -154,34 +137,33 @@ impl LandscapeGrid {
         self.values.iter().filter(|&&v| v == f64::INFINITY).count()
     }
 
-    /// Return contour levels at value quantiles of the finite values (DesignOptPy `_contour_levels`).
+    /// Return contour levels at value quantiles of the finite values.
     ///
-    /// Input: the requested level count. Output: `count` evenly spaced interior quantiles
-    /// `k / (count + 1)`, `k = 1..=count`, of the finite values (the NumPy default linear
-    /// interpolation), each rounded to three significant digits (Python `float(f"{v:.3g}")`, ties
-    /// to even), sorted, unique, and strictly inside the finite range, when at least two remain.
-    /// `None` for `count = 0`, a constant field, or fewer than two remaining levels: DesignOptPy
-    /// then lets its plotting library choose the levels, so a key that follows this result names
-    /// quantiles only when they set the levels. Unavailable values take no part.
+    /// Quantile levels give each band between two levels about the same area of the slice, so the
+    /// shape of the field stays visible where it is flat as well as where it is steep.
     ///
-    /// Theory: quantile levels give each band between two levels about the same area of the slice,
-    /// so the shape of the field stays visible where it is flat as well as where it is steep.
+    /// Input: the requested level count. Output: the quantiles `k / (count + 1)`, `k = 1..=count`,
+    /// of the finite values (linear interpolation, the NumPy default), each rounded to three
+    /// significant digits (exact decimal ties to even), sorted, unique, and strictly inside the
+    /// finite range, when at least two remain. `None` for `count = 0`, a constant field, or fewer
+    /// than two remaining levels; the caller then chooses other levels, so a figure key should name
+    /// quantiles only for `Some`. Unavailable values take no part.
     pub fn quantile_levels(&self, count: usize) -> Option<Vec<f64>> {
         crate::point_results::quantile_levels(self.values.iter().copied(), count)
     }
 
     /// Return the contours of the finite part of the landscape at `levels`.
     ///
-    /// Inputs: finite, distinct levels (at most 64) and the work limits of [`contours_2d`]. Output:
-    /// the segments of [`contours_2d`] in the coordinates `x` (across) and `y` (up). Every cell with
-    /// an unavailable corner is omitted and recorded in `omitted_cells`, which the progress views
-    /// hatch as "objective unavailable". Repeated nodes are merged first: clipping a node to a bound
-    /// repeats it, and the repeated rows or columns hold the same designs, so the first of them
-    /// stays. An axis with fewer than two distinct nodes (a fixed coordinate) has no area and gives
-    /// empty data.
+    /// This is the background of the progress views. Inputs: finite, distinct levels (at most 64)
+    /// and the work limits of [`contours_2d`]. Output: the segments of [`contours_2d`] in the
+    /// coordinates `x` (across) and `y` (up). Every cell with an unavailable corner is omitted and
+    /// recorded in `omitted_cells`. Repeated nodes are merged first: the repeated rows or columns
+    /// hold the same designs, so the first of them stays. An axis with fewer than two distinct
+    /// nodes (a fixed coordinate) has no area and gives empty data.
     ///
-    /// Errors: the rules of [`LandscapeGrid::from_values`] (the fields are public) and the errors of
-    /// [`contours_2d`].
+    /// # Errors
+    ///
+    /// The errors of [`LandscapeGrid::from_values`] (the fields are public) and of [`contours_2d`].
     pub fn contours(&self, levels: &[f64], limits: &FieldLimits) -> Result<ContourData> {
         self.check()?;
         let distinct = |nodes: &[f64]| -> Vec<usize> {
@@ -206,15 +188,14 @@ impl LandscapeGrid {
     /// Lend the grid to the point-result dashboard [`crate::point_optimization_results_svg`]
     /// without a copy: `x`, `y`, and `values` as the landscape objective, and no residual matrix.
     ///
-    /// The caller pushes residual matrices of the same grid into `inequality` and `equality` when
-    /// the dashboard draws constraints. The dashboard draws coordinate 0 across and coordinate 1 up,
-    /// so pass a grid with `(first, second) == (0, 1)`, as DesignOptPy requires ("landscape_grid
-    /// must describe coordinates (0, 1) of this plot"); build it with
-    /// `objective_landscape(.., 0, 1, ..)`. This method cannot know the later use, so it cannot
-    /// reject another orientation. The dashboard requires strictly increasing nodes: a grid whose
-    /// nodes repeat after clipping to a bound (a fixed coordinate, or a constant history next to a
-    /// bound without design-space limits) fails its node check; [`LandscapeGrid::contours`] merges
-    /// such nodes instead. The dashboard masks `+inf` values as unavailable.
+    /// A prepared grid serves several figures without a second evaluation. Push residual matrices
+    /// of the same grid into `inequality` and `equality` when the dashboard draws constraints. The
+    /// dashboard draws coordinate 0 across and coordinate 1 up, so pass a grid with
+    /// `(first, second) == (0, 1)`; build it with `objective_landscape(.., 0, 1, ..)`. This method
+    /// cannot know the later use, so it cannot reject another orientation. The dashboard requires
+    /// strictly increasing nodes: a grid whose nodes repeat after clipping to a bound (a fixed
+    /// coordinate, or a constant history next to a bound without design-space limits) fails its
+    /// node check; [`LandscapeGrid::contours`] merges such nodes instead.
     pub fn data(&self) -> LandscapeData<'_> {
         LandscapeData {
             x: &self.x,
@@ -229,9 +210,7 @@ impl LandscapeGrid {
 /// Check the value rules of an objective landscape: no NaN, no `-inf`, and at least one finite
 /// value; `+inf` marks an unavailable value.
 ///
-/// Errors (`InvalidInput`): "objective landscape values must not be NaN or negative infinity;
-/// positive infinity marks an unavailable value" (checked first), and "objective landscape has no
-/// finite value".
+/// Errors (`InvalidInput`): a NaN or `-inf` value (checked first), and no finite value.
 pub(crate) fn check_landscape_values(values: impl Iterator<Item = f64>) -> Result<()> {
     let mut finite = false;
     for value in values {
@@ -250,20 +229,20 @@ pub(crate) fn check_landscape_values(values: impl Iterator<Item = f64>) -> Resul
 
 /// Check the grid points of a view against its cap before the first callback, and return them.
 ///
+/// The cap rejects runaway work before any call. Call this function once per view, before any
+/// objective or constraint grid is evaluated, so a mistyped resolution such as 10000 fails before
+/// any work. [`objective_landscape`] calls it with one grid.
+///
 /// Inputs: `pair_count`, the number of distinct grids that the view evaluates (one per shown
-/// coordinate pair; DesignOptPy counts one for a constrained design panel with a contour or with
-/// constraints and for a two-variable population view), and the options. Output: the needed grid
-/// points `pair_count × resolution²`; 0 for `pair_count = 0`, without a resolution check.
+/// coordinate pair), and the options. Output: the needed grid points `pair_count × resolution²`;
+/// 0 for `pair_count = 0`, without a resolution check.
 ///
-/// Call it once per view, before any objective or constraint grid is evaluated, so a typing
-/// mistake such as a resolution of 10000 fails before any work. [`objective_landscape`] calls it
-/// with one grid.
+/// # Errors
 ///
-/// Errors (`InvalidInput`), in this order: "batch_size must be a positive integer or None"; for at
-/// least one grid, "resolution must be at least two"; a point count that exceeds `usize`; and
-/// "objective landscape needs {needed} grid points, more than max_evaluations ({limit}); lower
-/// resolution or raise the limit" (one grid) or "...; lower resolution, show fewer pairs, or raise
-/// the limit" (several grids).
+/// `InvalidInput`, checked in this order, for the errors of [`LandscapeOptions::validate`]; for at
+/// least one grid, a resolution below two; a point count that exceeds `usize`; and more points than
+/// `options.max_evaluations`. The last message advises a lower resolution, fewer pairs (for several
+/// grids), or a higher limit.
 pub fn check_landscape_budget(pair_count: usize, options: &LandscapeOptions) -> Result<usize> {
     options.validate()?;
     if pair_count == 0 {
@@ -298,7 +277,7 @@ pub fn check_landscape_budget(pair_count: usize, options: &LandscapeOptions) -> 
 
 /// Return the consecutive row ranges `[0, b)`, `[b, 2b)`, ... of one grid of `rows` rows for a
 /// batch size `b` (the last range can be shorter); `None`, or a batch size of at least `rows`,
-/// gives one range (DesignOptPy `_landscape_batches`).
+/// gives one range.
 fn landscape_batches(rows: usize, batch_size: Option<usize>) -> Vec<std::ops::Range<usize>> {
     let size = batch_size.filter(|&size| size > 0).unwrap_or(rows).max(1);
     (0..rows)
@@ -330,17 +309,24 @@ fn linspace(start: f64, stop: f64, count: usize) -> Vec<f64> {
 
 /// Evaluate a scalar on the slice of `fixed_design` that varies coordinates `first` and `second`.
 ///
+/// A landscape is the plotted scalar on a two-dimensional slice of the design space. The other
+/// coordinates stay at the fixed design, so the slice is not the landscape that a later design
+/// sees in its own neighborhood. Each grid point is one design row, so a grid costs `resolution²`
+/// evaluations, outside the counts and the budget of the solver run. [`check_landscape_budget`]
+/// rejects a grid above the cap before the first call. A batch limit bounds the rows of one call;
+/// it changes no value. The result serves several figures: see [`LandscapeGrid::contours`] and
+/// [`LandscapeGrid::data`].
+///
 /// Inputs:
 /// - `fixed_design`: a finite design; every coordinate other than `first` and `second` keeps its
-///   value (DesignOptPy uses the initial design of the result).
+///   value, for example the initial design of the run.
 /// - `first`, `second`: distinct zero-based coordinates below the dimension, along `x` and `y`.
 ///   The dashboard needs `(0, 1)`.
-/// - `x_limits`, `y_limits`: finite limits `(low, high)` with `low < high`, the output domain of
-///   [`crate::design_limits`], and a finite span `high - low` (at most about `1.8e308`). Pass
+/// - `x_limits`, `y_limits`: finite limits `(low, high)` with `low < high` and a finite span
+///   `high - low` (at most about `1.8e308`), such as the output of [`crate::design_limits`]. Pass
 ///   `design_limits(lower[first], upper[first], path column, use_design_space_limits)` and the
-///   same for `second` to reproduce the DesignOptPy grid. Limits such as `(-1e308, 1e308)` are
-///   finite, but their span overflows, so the node formula has no finite value; DesignOptPy then
-///   gets a NaN node, which its `LandscapeGrid` rejects.
+///   same for `second` to frame the path of a run. Limits such as `(-1e308, 1e308)` are finite,
+///   but their span overflows, so the node formula has no finite value.
 /// - `lower`, `upper`: the bounds, one per coordinate, `lower <= upper`, no NaN.
 /// - `options`: resolution, cap, and batch size.
 /// - `objective`: a closure that returns one value per row of its design matrix (one design per
@@ -348,18 +334,21 @@ fn linspace(start: f64, stop: f64, count: usize) -> Vec<f64> {
 ///
 /// Output: a [`LandscapeGrid`] with the nodes `clip(linspace(limits, resolution), lower, upper)`
 /// of each coordinate (clipping can repeat a node) and the raw values, `+inf` kept. Row
-/// `r × resolution + c` of the evaluated designs is `(x[c], y[r])`, the NumPy row order. Rows go
-/// to the closure in consecutive batches of at most `options.batch_size` rows, in row order.
+/// `r × resolution + c` of the evaluated designs is `(x[c], y[r])`. Rows go to the closure in
+/// consecutive batches of at most `options.batch_size` rows, in row order.
 ///
-/// Errors (`InvalidInput`), in this order, all before the first call: "first and second must be
-/// distinct zero-based coordinates below the problem dimension"; bounds or a design of another
-/// length, bounds with NaN or `lower > upper`, or a nonfinite design coordinate; limits that are
-/// not finite and increasing; "the span of x_limits or y_limits exceeds the floating-point range";
-/// the errors of [`check_landscape_budget`] with one grid; and a design matrix that exceeds the
-/// memory of the platform. After the calls: "objective landscape callback returned {k} values for
-/// {n} rows", and the value rules of [`LandscapeGrid::from_values`].
+/// # Errors
 ///
-/// Cost: `resolution²` evaluations, outside the counts and the budget of the solver run.
+/// `InvalidInput`, checked in this order, all before the first call:
+/// - `first` and `second` equal, or not below the dimension;
+/// - bounds of another length, bounds with NaN or `lower > upper`, or a nonfinite design
+///   coordinate;
+/// - limits that are not finite and increasing, or whose span overflows;
+/// - the errors of [`check_landscape_budget`] with one grid;
+/// - a design matrix that exceeds the memory of the platform.
+///
+/// After the calls: a callback that returns another number of values than rows, and the value
+/// rules of [`LandscapeGrid::from_values`].
 #[allow(
     clippy::too_many_arguments,
     reason = "The fixed design, two coordinates, two limit pairs, the bounds, the options, and the closure are distinct inputs of the DesignOptPy design."

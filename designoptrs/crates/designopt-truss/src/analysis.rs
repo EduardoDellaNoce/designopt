@@ -17,25 +17,29 @@ use faer::{Mat, Par, Side};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use serde::Serialize;
 
-/// Distinguish malformed input, numerical range failure, and rejected structures.
+/// Error of a truss analysis or evaluation: malformed input, numerical failure, or a rejected structure.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum TrussError {
-    /// An input shape or mechanical domain is invalid.
+    /// An input shape or domain is invalid. It aborts a batch.
     #[error("invalid truss input: {0}")]
     InvalidInput(String),
-    /// Arithmetic or a backend resource failed; this is not a physical rejection.
+    /// Arithmetic left the floating-point range, or a backend resource failed. This is not a physical
+    /// rejection, and it aborts a batch.
     #[error("truss numerical failure: {0}")]
     Numerical(String),
-    /// Geometry, rigidity, or equilibrium has no accepted mechanical response.
+    /// The structure has no accepted mechanical response: an unresolved bar length, a mechanism, a
+    /// stiffness that rounding decides, or failed equilibrium. A batch evaluator turns it into a
+    /// rejected row of its [`TrussMappingResult`](crate::TrussMappingResult). A geometry that every
+    /// row shares, such as a mechanism of the base truss, fails the whole call instead.
     #[error("truss design rejected: {0}")]
     DesignRejected(String),
 }
 
-/// A truss value or a typed failure. Only `DesignRejected` permits batch row rejection.
+/// A truss value or a [`TrussError`].
 pub type TrussAnalysisResult<T> = std::result::Result<T, TrussError>;
 
 impl From<TrussError> for designopt_core::DesignOptError {
-    /// Convert native failures to the shared error contract without hiding numerical failures.
+    /// Keep `InvalidInput` and `Numerical`, and map `DesignRejected` to `Evaluation`.
     fn from(value: TrussError) -> Self {
         match value {
             TrussError::InvalidInput(message) => Self::InvalidInput(message),
@@ -48,21 +52,21 @@ impl From<TrussError> for designopt_core::DesignOptError {
 /// A positive finite scalar or one positive finite value per element.
 #[derive(Debug, Clone)]
 pub enum ElementValues {
-    /// Repeat this value for every element. Validate it even for an empty element set.
+    /// Repeat this value for every element. The value is validated even for zero elements.
     Scalar(f64),
     /// Use one value per element in connectivity order.
     PerElement(Array1<f64>),
 }
 
 impl From<f64> for ElementValues {
-    /// Store a scalar for later validation and broadcasting to the element count.
+    /// Wrap a scalar as [`ElementValues::Scalar`].
     fn from(value: f64) -> Self {
         Self::Scalar(value)
     }
 }
 
 impl From<Array1<f64>> for ElementValues {
-    /// Store an element vector for later shape and positive-domain validation.
+    /// Wrap an element vector as [`ElementValues::PerElement`].
     fn from(value: Array1<f64>) -> Self {
         Self::PerElement(value)
     }
@@ -95,12 +99,12 @@ impl ElementValues {
     }
 }
 
-/// Validated geometry, properties, nodal loads, and prescribed displacements.
+/// Validated geometry, properties, nodal loads, and prescribed displacements of one truss.
 ///
-/// Arrays have shape `(nodes, dimension)`. Connectivity has shape `(elements, 2)`.
+/// Nodal arrays have shape `(nodes, dimension)`. Connectivity has shape `(elements, 2)`.
 /// Coordinates and forces are finite. Areas and moduli are positive and finite.
-/// A finite displacement prescribes a coordinate, including a nonzero settlement. NaN leaves that coordinate free.
-/// An infinite support entry is invalid. The model assumes pin joints, axial elasticity, and small displacements.
+/// A finite support entry prescribes that displacement, including a nonzero settlement. NaN leaves that
+/// coordinate free. The model owns its arrays; the accessors return them without a copy.
 #[derive(Debug, Clone)]
 pub struct TrussModel {
     node_positions: Array2<f64>,
@@ -112,11 +116,17 @@ pub struct TrussModel {
 }
 
 impl TrussModel {
-    /// Validate a truss in any positive spatial dimension and return its owned data.
+    /// Validate a truss in any positive spatial dimension and take ownership of its arrays.
     ///
-    /// Use zero-based endpoint indices. Self-connected elements are invalid.
-    /// Scalar areas and moduli repeat per element. Numeric NaN supports mark free coordinates.
-    /// Geometry failures such as coincident endpoints are checked during preparation.
+    /// Connectivity holds zero-based endpoint indices. Scalar areas and moduli repeat per element.
+    /// Geometry failures such as coincident endpoints are checked later, by [`prepare_truss_geometry`].
+    ///
+    /// # Errors
+    ///
+    /// [`TrussError::InvalidInput`] for empty or nonfinite coordinates; a connectivity that does not
+    /// have two columns, or that holds an out-of-range or self-connected pair; forces or supports of
+    /// another shape; a nonfinite force or an infinite support; or an area or modulus that is not
+    /// positive and finite or has the wrong length.
     pub fn new(
         node_positions: Array2<f64>,
         connectivity: Array2<usize>,
@@ -160,7 +170,7 @@ impl TrussModel {
         &self.young_moduli
     }
 
-    /// Return finite applied nodal forces with the coordinate array's shape.
+    /// Return finite applied nodal forces with the shape of the coordinates.
     pub fn node_forces(&self) -> &Array2<f64> {
         &self.node_forces
     }
@@ -170,10 +180,13 @@ impl TrussModel {
         &self.prescribed_displacements
     }
 
-    /// Replace areas, moduli, and forces while retaining geometry and prescribed supports.
+    /// Return a copy with new areas, moduli, and forces, and the same geometry and supports.
     ///
-    /// Positive finite properties and finite forces are validated again.
-    /// The returned model can reuse the original `TrussGeometry`; stiffness is rebuilt per solve.
+    /// The returned model can reuse a [`TrussGeometry`] prepared for this model.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`TrussModel::new`] for the new values.
     pub fn with_properties_and_loads(
         &self,
         cross_section_areas: impl Into<ElementValues>,
@@ -192,34 +205,33 @@ impl TrussModel {
 }
 
 /// Convert a Boolean support mask to numeric supports with the same shape.
+///
 /// `true` prescribes zero displacement. `false` marks a free coordinate with NaN.
 pub fn prescribed_displacements_from_mask(mask: ArrayView2<'_, bool>) -> Array2<f64> {
     mask.mapv(|fixed| if fixed { 0.0 } else { f64::NAN })
 }
 
-/// Material-independent evidence from column-scaled sparse QR factorization.
+/// Material-independent rigidity evidence from the sparse QR factorization of the compatibility matrix.
 ///
-/// The compatibility matrix maps displacement to first-order bar extension.
-/// An accepted matrix has no unresolved free motion with zero extension.
-/// QR writes this matrix as an orthogonal factor Q times an upper triangular factor R.
-/// Small R diagonals indicate dependent displacement columns.
+/// The [crate documentation](crate) explains the rank test. An accepted structure has no free
+/// motion with zero bar extension.
 #[derive(Debug, Clone, Serialize)]
 pub struct RigidityEvidence {
     /// Number of free displacement coordinates checked.
     pub free_coordinates: usize,
-    /// Smallest absolute QR diagonal after compatibility-column normalization.
-    /// No value is needed when every coordinate is prescribed.
+    /// Smallest absolute diagonal of `R` after column normalization. `None` when every coordinate is
+    /// prescribed.
     pub minimum_scaled_qr_diagonal: Option<f64>,
-    /// Largest `epsilon * max(component bars, component free coordinates)` threshold.
+    /// Largest rank tolerance `epsilon * max(component bars, component free coordinates)`.
     pub largest_rank_tolerance: f64,
     /// Stored nonzeros in the free-coordinate compatibility matrix.
     pub compatibility_nonzeros: usize,
 }
 
-/// Prepared lengths, unit projections, and optional cached support rigidity and stiffness pattern.
+/// Prepared bar lengths and directions, with an optional rigidity certificate and stiffness pattern.
 ///
-/// This record owns immutable source geometry. Areas, moduli, and loads remain per-design data.
-/// Every analysis rebuilds the numerical stiffness values and their numerical Cholesky factor.
+/// The record owns its source coordinates and connectivity. Areas, moduli, and loads stay per-design
+/// data: every analysis rebuilds the stiffness values and their Cholesky factor.
 #[derive(Debug, Clone)]
 pub struct TrussGeometry {
     node_positions: Array2<f64>,
@@ -251,13 +263,20 @@ struct StiffnessPattern {
 }
 
 impl TrussGeometry {
-    /// Prepare finite coordinates and endpoint pairs, optionally checking a flattened support mask.
+    /// Prepare finite coordinates and endpoint pairs, optionally with a support mask.
     ///
-    /// Reject element lengths unresolved at endpoint precision and supported structural mechanisms.
-    /// A supplied mask has one Boolean per coordinate in node-row order.
-    /// For a supplied mask, also cache the free stiffness pattern and its symbolic Cholesky analysis.
-    /// Analyses with the same mask then repeat only the numerical assembly and factorization.
-    /// The Euclidean norm uses `hypot` to avoid premature square overflow.
+    /// `fixed_dofs` has one Boolean per coordinate in node-row order; `true` marks a prescribed
+    /// coordinate. With a mask, the function also checks rigidity and caches the free stiffness pattern
+    /// and its symbolic Cholesky analysis. Analyses with the same mask then repeat only the numerical
+    /// assembly and factorization. Lengths use `hypot`, so large coordinates do not overflow a square.
+    ///
+    /// # Errors
+    ///
+    /// - [`TrussError::InvalidInput`] for invalid coordinates or connectivity (as in
+    ///   [`TrussModel::new`]) or a mask of another length.
+    /// - [`TrussError::Numerical`] for a coordinate difference or length outside the finite range.
+    /// - [`TrussError::DesignRejected`] for a length unresolved at endpoint precision or, with a mask,
+    ///   a mechanism.
     pub fn new(
         node_positions: Array2<f64>,
         connectivity: Array2<usize>,
@@ -346,26 +365,32 @@ impl TrussGeometry {
         &self.directions
     }
 
-    /// Return source coordinates used to validate geometry reuse.
+    /// Return the source coordinates; an analysis requires the model coordinates to equal them.
     pub fn node_positions(&self) -> &Array2<f64> {
         &self.node_positions
     }
 
-    /// Return source endpoint pairs used to validate geometry reuse.
+    /// Return the source endpoint pairs; an analysis requires the model connectivity to equal them.
     pub fn connectivity(&self) -> &Array2<usize> {
         &self.connectivity
     }
 
-    /// Return a cached support-rigidity certificate, or `None` when supports were not supplied.
+    /// Return the rigidity certificate, or `None` when no support mask was supplied.
     pub fn rigidity_evidence(&self) -> Option<&RigidityEvidence> {
         self.rigidity.as_ref()
     }
 }
 
-/// Prepare a validated model's geometry and material-independent support-rigidity certificate.
-/// Reuse the returned geometry for exactly matching coordinates and connectivity; a mismatch is an input error.
-/// The rigidity certificate and the cached stiffness pattern apply only to models with the same fixed/free
-/// support pattern; other models get a new rigidity check. Areas, moduli, loads, and support values stay per model.
+/// Prepare the geometry and the rigidity certificate of a model, for reuse over many analyses.
+///
+/// Pass the result to [`analyze_truss`] for models with exactly equal coordinates and connectivity;
+/// a mismatch is an input error. The certificate and the cached stiffness pattern apply only to models
+/// with the same fixed and free coordinates; another support mask gets a new rigidity check. Areas,
+/// moduli, loads, and support values stay per model.
+///
+/// # Errors
+///
+/// The errors of [`TrussGeometry::new`] with the support mask of the model.
 pub fn prepare_truss_geometry(model: &TrussModel) -> TrussAnalysisResult<TrussGeometry> {
     TrussGeometry::new(
         model.node_positions.clone(),
@@ -381,21 +406,22 @@ pub fn prepare_truss_geometry(model: &TrussModel) -> TrussAnalysisResult<TrussGe
 
 /// Method that computes the one-norm condition numbers of one analysis.
 ///
-/// Behavior: the condition number `norm(K) * norm(inverse(K))` needs the one-norm of the inverse
-/// stiffness. `Exact` forms every inverse column, so it needs one factor solve per free coordinate.
-/// `HagerHighamEstimate` estimates the inverse norm from at most 10 factor solves per condition
-/// number, whatever the number of free coordinates. The analysis computes two condition numbers:
-/// the scaled one for the rank test and the unscaled one for `conditioning_estimate`.
+/// The condition number `norm(K) * norm(inverse(K))` needs the one-norm of the inverse stiffness.
+/// The analysis computes two: the scaled one for the rank test and the unscaled one for
+/// [`TrussResult::conditioning_estimate`]. `Exact` forms every inverse column, so it needs one factor
+/// solve per free coordinate. `HagerHighamEstimate` needs at most 10 factor solves per condition
+/// number, whatever the number of free coordinates.
 ///
-/// Theory: an estimate is the one-norm of `inverse(K) x` for a few vectors `x` of unit one-norm, so
-/// it is a lower bound of the exact inverse norm, up to rounding. The estimate is often exact. When it
-/// is low, the rank rejection at `1/f64::EPSILON` and the warning at `1e12` can accept or not warn
-/// where the exact method rejects or warns. Use the estimate for large batches where the solves of the
-/// exact method dominate the run time, and the exact method where a status near a threshold matters.
+/// An estimate is the one-norm of `inverse(K) x` for a few vectors `x` of unit one-norm, so it is a
+/// lower bound of the exact inverse norm, up to rounding. It is often exact. When it is low, the rank
+/// rejection of [`analyze_truss_with_options`] can accept, and [`TrussResult::conditioning_warning`]
+/// can stay false, where the exact method rejects or warns. Tradeoff: use the estimate for large
+/// batches where the exact solves dominate the run time, and the exact method where a status near a
+/// threshold matters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConditionMethod {
-    /// Form every inverse column: exact up to rounding. Default.
+    /// Form every inverse column: exact up to rounding. The default.
     #[default]
     Exact,
     /// Hager's one-norm estimator with Higham's refinements, as in LAPACK `xLACN2`: a lower bound.
@@ -414,7 +440,12 @@ impl ConditionMethod {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 2] = [Self::Exact, Self::HagerHighamEstimate];
 
-    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
+    /// Read a stable name (see [`Self::name`]) under the choice-name rule of
+    /// [`designopt_core::choice_names`].
+    ///
+    /// # Errors
+    ///
+    /// [`TrussError::InvalidInput`] for any other text.
     pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
         Self::ALL
             .into_iter()
@@ -428,38 +459,39 @@ impl ConditionMethod {
 }
 designopt_core::assert_choice_names!(ConditionMethod, name);
 
-/// Controls optional analysis evidence. Sparse solving and equilibrium checks always remain active.
+/// Options of [`analyze_truss_with_options`]. The rigidity, rank, and equilibrium checks always run.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TrussAnalysisOptions {
-    /// Retain timing, sparse storage counts, individual residuals, and rigidity evidence.
+    /// Keep [`TrussDiagnostics`] in [`TrussResult::diagnostics`]. Default: `false`.
     pub keep_diagnostics: bool,
-    /// Method of the condition numbers. Default `ConditionMethod::Exact`.
-    /// The estimate saves solves but is a lower bound, so it can change the rank rejection and the warning.
+    /// Method of the condition numbers. Default: [`ConditionMethod::Exact`].
+    /// Tradeoff: the estimate saves solves, but it is a lower bound, so it can change the rank
+    /// rejection and the warning.
     pub condition_method: ConditionMethod,
 }
 
-/// Optional evidence from one native sparse analysis.
+/// Optional evidence of one sparse analysis.
 #[derive(Debug, Clone, Serialize)]
 pub struct TrussDiagnostics {
     /// Elapsed analysis time, including preparation when no geometry was supplied.
     pub elapsed_seconds: f64,
     /// Number of explicitly stored entries in the free-coordinate stiffness matrix.
     pub stiffness_nonzeros: usize,
-    /// Scaled stiffness-equation componentwise backward error.
+    /// Componentwise backward error of the scaled stiffness equations.
     pub stiffness_backward_error: f64,
-    /// Componentwise backward error from recovered axial-force equilibrium.
+    /// Componentwise backward error of the nodal equilibrium of the recovered axial forces.
     pub recovered_force_backward_error: f64,
-    /// Material-independent support-rigidity evidence, reused only for matching supports.
+    /// Rigidity evidence of the support mask of the model.
     pub rigidity: RigidityEvidence,
-    /// Whether this solve reused a support-rigidity certificate from caller-supplied geometry.
+    /// True when the solve reused the rigidity certificate of a caller-supplied [`TrussGeometry`].
     pub rigidity_reused: bool,
 }
 
-/// Finite mechanical response with tension-positive axial forces, strains, and stresses.
+/// Finite mechanical response of one truss, with tension-positive axial forces, strains, and stresses.
 ///
 /// Reactions equal internal minus applied force at prescribed coordinates and zero elsewhere.
-/// Constitutive strain satisfies `stress = modulus * strain` and `stress = force / area`.
-/// `truss_strain` separately computes geometric length-change strain.
+/// The constitutive strain satisfies `stress = modulus * strain` and `stress = force / area`.
+/// [`truss_strain`] computes the geometric strain from the length change instead.
 #[derive(Debug, Clone, Serialize)]
 pub struct TrussResult {
     /// Nodal displacements, shape `(nodes, dimension)`.
@@ -468,30 +500,34 @@ pub struct TrussResult {
     pub reactions: Array2<f64>,
     /// Axial element forces. Positive means tension; negative means compression.
     pub axial_force: Array1<f64>,
-    /// Linear constitutive element strain.
+    /// Linear constitutive element strain, dimensionless.
     pub strain: Array1<f64>,
     /// Tensile-positive element stress in force-per-area units.
     pub stress: Array1<f64>,
-    /// Unscaled stiffness one-norm condition number; one for no free coordinates.
-    /// It is exact up to rounding with `ConditionMethod::Exact` and a lower bound with the estimate.
-    /// It is infinite when the unscaled inverse overflows. The design is then accepted
-    /// if the scaled stiffness passes its rank test, and `conditioning_warning` is true.
+    /// One-norm condition number of the unscaled free stiffness, at least one; one without free
+    /// coordinates. It is exact up to rounding with [`ConditionMethod::Exact`] and a lower bound with
+    /// the estimate. It is infinite when the unscaled inverse overflows; the design is still accepted
+    /// if the scaled stiffness passes its rank test, and `conditioning_warning` is then true.
     pub conditioning_estimate: f64,
-    /// True when the condition estimate exceeds `1e12`; accepted equilibrium can remain sensitive.
+    /// True when `conditioning_estimate` exceeds `1e12`. The response is accepted, but it is sensitive
+    /// to its inputs.
     pub conditioning_warning: bool,
     /// Method that computed `conditioning_estimate` and the scaled condition of the rank test.
     pub condition_method: ConditionMethod,
-    /// Maximum of stiffness and recovered-force componentwise backward errors, at most `1e-8`.
+    /// Larger of the two componentwise backward errors of [`TrussDiagnostics`], at most `1e-8`.
     pub equilibrium_backward_error: f64,
-    /// Optional timing and numerical evidence.
+    /// Timing and numerical evidence with [`TrussAnalysisOptions::keep_diagnostics`]; otherwise `None`.
     pub diagnostics: Option<TrussDiagnostics>,
 }
 
-/// Solve one validated pin-jointed truss using native sparse Cholesky and default evidence settings.
+/// Solve one truss with the default [`TrussAnalysisOptions`].
 ///
-/// `geometry` optionally reuses exactly matching coordinates, connectivity, and matching support checks.
-/// Each call rebuilds stiffness from current areas and moduli and applies current loads and supports.
-/// Return finite nodal and element responses or a typed geometry, rigidity, or numerical failure.
+/// `geometry` is an optional [`prepare_truss_geometry`] result to reuse. Each call rebuilds the
+/// stiffness from the current areas and moduli and applies the current loads and supports.
+///
+/// # Errors
+///
+/// The errors of [`analyze_truss_with_options`].
 pub fn analyze_truss(
     model: &TrussModel,
     geometry: Option<&TrussGeometry>,
@@ -499,18 +535,22 @@ pub fn analyze_truss(
     analyze_truss_with_options(model, geometry, &TrussAnalysisOptions::default())
 }
 
-/// Solve supported linear equilibrium and optionally retain detailed evidence.
+/// Solve the linear equilibrium of one truss and optionally keep diagnostics.
 ///
-/// Each bar contributes `k = E*A/L` and `k c^T c`, with projection `c = [-d, d]`.
-/// Partition prescribed and free coordinates to solve `K_ff u_f = f_f - K_fp u_p`.
-/// Diagonal scaling balances the free equations. Sparse Cholesky factors the positive-definite system.
-/// `options.condition_method` selects the one-norm conditions before and after scaling: every inverse
-/// column gives them exactly, up to rounding (the default), or a Hager-Higham estimate gives lower bounds.
-/// A scaled condition above `1/f64::EPSILON` rejects a response that rounding can decide.
-/// One iterative-refinement correction reduces the residual using the same factors.
-/// Both stiffness equations and recovered bar forces must satisfy a componentwise error of `1e-8`.
-/// A supplied geometry with the model's support mask also supplies its cached stiffness pattern.
-/// No dense fallback, diagonal regularization, Python, or external numerical solver is used.
+/// Each bar contributes the stiffness `k c^T c`, with `k = E*A/L` and the projection `c = [-d, d]` of
+/// its unit direction `d`. The solve partitions the prescribed and free coordinates and solves
+/// `K_ff u_f = f_f - K_fp u_p`; the [crate documentation](crate) lists the steps. `geometry` is an
+/// optional [`prepare_truss_geometry`] result. With the support mask of the model, it also supplies
+/// its rigidity certificate and stiffness pattern.
+///
+/// # Errors
+///
+/// - [`TrussError::InvalidInput`] when `geometry` has other coordinates or connectivity than `model`.
+/// - [`TrussError::DesignRejected`] for a length unresolved at endpoint precision, a mechanism, a free
+///   stiffness that is not numerically positive definite, a scaled condition above `1/f64::EPSILON`,
+///   or a componentwise backward error above `1e-8` of the stiffness equations or the recovered forces.
+/// - [`TrussError::Numerical`] for a coordinate difference, bar stiffness, scaled value, or response
+///   outside the finite range, or a sparse backend failure.
 pub fn analyze_truss_with_options(
     model: &TrussModel,
     geometry: Option<&TrussGeometry>,
@@ -589,8 +629,8 @@ impl SupportLoads {
 /// `areas` and `moduli` hold one positive finite value per element in connectivity order.
 /// `supports` has the shape of the geometry coordinates. A validated `TrussModel` guarantees both.
 /// `geometry_supplied` states whether the caller reused prepared geometry. `started` starts the timing.
-/// The steps, result signals, and evidence are those of `analyze_truss_with_options`.
-/// Batch models call this function directly. They skip the per-design model copy and its repeated checks.
+/// The steps, result signals, and evidence are those of `analyze_truss_with_options`. A batch that
+/// calls this function directly skips the per-design model copy and its repeated checks.
 pub(crate) fn solve_prepared(
     prepared: &TrussGeometry,
     supports: &SupportLoads,
@@ -812,11 +852,18 @@ pub(crate) fn solve_prepared(
     })
 }
 
-/// Compute geometric engineering strain `(deformed_length - original_length) / original_length`.
+/// Compute the geometric engineering strain `(deformed_length - original_length) / original_length`.
 ///
-/// Coordinates and displacements must be finite and equally shaped. Endpoint pairs are zero-based.
-/// Return one finite strain per nonzero-length element. Positive strain denotes extension.
-/// This geometric measure includes transverse displacement effects omitted by the linear constitutive strain.
+/// Coordinates and displacements are finite with shape `(nodes, dimension)`. Endpoint pairs are
+/// zero-based. The output has one finite strain per element; positive strain is extension. Unlike the
+/// linear constitutive strain of [`TrussResult::strain`], this measure includes the effect of
+/// transverse displacement.
+///
+/// # Errors
+///
+/// - [`TrussError::InvalidInput`] for invalid coordinates or connectivity (as in [`TrussModel::new`]),
+///   displacements of another shape or with a nonfinite value, or a zero original length.
+/// - [`TrussError::Numerical`] for a strain outside the finite range.
 pub fn truss_strain(
     node_positions: ArrayView2<'_, f64>,
     node_displacements: ArrayView2<'_, f64>,
@@ -859,8 +906,15 @@ pub fn truss_strain(
     Ok(result)
 }
 
-/// Divide finite tensile-positive axial forces by positive finite undeformed areas.
-/// Scalar areas repeat per element. Return finite engineering stress, or a typed input/range failure.
+/// Divide finite tension-positive axial forces by positive finite undeformed areas.
+///
+/// A scalar area repeats per element. The output is the finite engineering stress per element.
+///
+/// # Errors
+///
+/// - [`TrussError::InvalidInput`] for a nonfinite force, or an area that is not positive and finite or
+///   has the wrong length.
+/// - [`TrussError::Numerical`] for a stress outside the finite range.
 pub fn truss_stress(
     axial_force: ArrayView1<'_, f64>,
     cross_section_areas: impl Into<ElementValues>,
@@ -1114,8 +1168,8 @@ fn visit_free_stiffness_entries(
 /// Build the cached free stiffness pattern and its symbolic Cholesky analysis for one support mask.
 ///
 /// `fixed` has one Boolean per coordinate and passed the rigidity check of `geometry`.
-/// Return `None` when no coordinate is free or when the sparse backend fails.
-/// Each analysis then builds its own pattern and reports a backend failure at the same step as before.
+/// Return `None` when no coordinate is free or when the sparse backend fails. Each analysis then
+/// builds its own pattern and reports a backend failure at the same step as without a cache.
 fn stiffness_pattern(geometry: &TrussGeometry, fixed: &Array1<bool>) -> Option<StiffnessPattern> {
     let (free, inverse) = free_coordinates(fixed);
     if free.is_empty() {

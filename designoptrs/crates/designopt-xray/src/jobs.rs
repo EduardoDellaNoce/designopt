@@ -1,4 +1,4 @@
-//! Run one copied calculation at a time, with cooperative cancellation and elapsed-time checks.
+//! Background jobs: one calculation at a time, with cooperative cancellation and deadline.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,23 +20,30 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Actual input rows from successful evaluator calls, completed pairs, and completed solver iterations.
-/// These counters never predict progress inside model code or an unfinished solver stage.
+/// The completed work of a job. The counts never estimate work inside a running model call or solver stage.
 #[derive(Debug, Clone, Default)]
 pub struct JobProgress {
+    /// Rows of evaluator calls that returned, also rows discarded after a later cancellation.
     pub evaluated_rows: usize,
+    /// Completed projection pairs.
     pub completed_pairs: usize,
+    /// Completed optimization iterations.
     pub completed_iterations: usize,
+    /// Seconds since the control was created.
     pub elapsed_seconds: f64,
+    /// The sampler calls that returned, also calls whose output was later discarded.
     pub sampling: SamplingDiagnostics,
 }
 
 /// A caller function that receives a copy of the progress counts after each change of them.
-/// `JobControl::with_progress_observer` attaches one.
+/// [`JobControl::with_progress_observer`] attaches one.
 pub type ProgressObserver = Arc<dyn Fn(&JobProgress) + Send + Sync>;
 
-/// Shared cancellation and progress state with a cooperative elapsed-time limit and an optional
-/// progress observer. Checks cannot interrupt an evaluator call or native code already running in that call.
+/// The shared cancellation flag, progress counts, elapsed-time limit, and progress observer of one calculation.
+///
+/// Cancellation and the deadline are cooperative: a calculation calls [`check`](Self::check) between batches,
+/// pairs, and stages, and stops with no partial result. No check interrupts an evaluator call that is running.
+/// Clones share the flag and the counts.
 #[derive(Clone)]
 pub struct JobControl {
     cancel: Arc<AtomicBool>,
@@ -48,7 +55,12 @@ pub struct JobControl {
 }
 
 impl JobControl {
-    /// Start a control clock from a finite positive number of seconds; return an error for invalid durations.
+    /// Start the clock with an elapsed-time limit of `maximum_seconds`, positive and finite.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for zero, a negative or nonfinite value, or a value that does not fit a
+    /// [`Duration`].
     pub fn new(maximum_seconds: f64) -> Result<Self> {
         let limit = Duration::try_from_secs_f64(maximum_seconds).map_err(|_| {
             XRayError::InvalidInput(
@@ -70,8 +82,7 @@ impl JobControl {
     }
     /// Return this control with a progress observer.
     ///
-    /// Input: `observer`, a caller function. Output: the same control, which calls `observer` with a
-    /// copy of the progress counts and the elapsed seconds after each change of the counts: a
+    /// The control calls `observer` with a copy of the progress counts and the elapsed seconds after each change of the counts: a
     /// returned sampler call, returned evaluator rows, a completed pair, or a completed iteration.
     /// The call runs on the thread that changes the counts, before that thread checks the control
     /// again. So an observer that cancels a clone of this control stops the calculation at its next
@@ -83,15 +94,20 @@ impl JobControl {
         self.observer = Some(observer);
         self
     }
-    /// Request cancellation. The worker observes this request at the next cooperative check.
+    /// Request cancellation. The calculation stops at its next [`check`](Self::check).
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release);
     }
-    /// Report an explicit cancellation request independently of elapsed time.
+    /// Return whether cancellation was requested. The deadline does not change this answer.
     pub fn cancellation_requested(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
     }
-    /// Return a typed cancellation or deadline failure, prioritizing explicit cancellation.
+    /// Return `Ok` while the calculation can continue.
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::Cancelled`] after [`cancel`](Self::cancel), otherwise [`XRayError::DeadlineExceeded`] when the
+    /// elapsed time reaches the limit.
     pub fn check(&self) -> Result<()> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(XRayError::Cancelled);
@@ -101,7 +117,11 @@ impl JobControl {
         }
         Ok(())
     }
-    /// Copy actual completed counts and current elapsed seconds. Poisoning reports a worker error.
+    /// Return a copy of the completed counts with the current elapsed seconds.
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::Worker`] when a panic poisoned the progress lock.
     pub fn progress(&self) -> Result<JobProgress> {
         let mut progress = self
             .progress
@@ -154,31 +174,37 @@ impl JobControl {
     }
 }
 
-/// Select a complete projection refresh, box solution space optimization, or a relabel.
+/// The calculation of a job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
+    /// Compute every projection: [`compute_projections`](crate::compute_projections), or the selection of stored
+    /// rows.
     Projections,
+    /// Box solution space optimization, or the trim of stored rows ([`trim_stored_box`](crate::trim_stored_box)).
     Optimization,
-    /// A relabel of retained model projections (see `relabel_projections`). No sampler or model
-    /// runs. `XRayWorker::start_relabel` starts it; `XRayWorker::start` rejects it.
+    /// A relabel of retained model projections ([`relabel_projections`](crate::relabel_projections)). No sampler
+    /// or model runs. [`XRayWorker::start_relabel`] starts it; [`XRayWorker::start`] rejects it.
     Relabel,
 }
 
-/// A complete worker result. The live session must still verify its producing configuration.
-/// An optimization job on stored observations returns `StoredTrim`, because no model or sampler runs.
+/// The complete result of a job. A commit to the session still checks its producing inputs.
 #[derive(Debug)]
 pub enum JobResult {
+    /// The result of a projection or relabel job.
     Projections(Box<ProjectionResult>),
+    /// The result of an optimization job on a model.
     Optimization(Box<OptimizationResult>),
+    /// The result of an optimization job on stored observations, where no model or sampler runs.
     StoredTrim(Box<StoredTrimResult>),
 }
 
-/// A finished job's original result and independently available final work evidence.
-/// Progress is captured in the worker after calculation, before the worker returns.
-/// Cancellation and calculation errors do not discard completed counts.
+/// The result of a finished job and its final progress.
+///
+/// The worker captures the progress after the calculation, before it returns. A cancellation or an error keeps
+/// the completed counts.
 #[derive(Debug)]
 pub struct JobCompletion {
-    /// The same success or failure that `XRayWorker::poll` returns.
+    /// The same success or failure that [`XRayWorker::poll`] returns.
     pub result: Result<JobResult>,
     /// Final counts and elapsed seconds, or an independent progress failure.
     /// A poisoned progress lock or an uncaught shutdown panic makes this evidence unavailable.
@@ -205,7 +231,12 @@ struct ActiveJob {
     checked_records: bool,
 }
 
-/// Own at most one worker. No result can change the live session without an explicit commit.
+/// A background worker that runs at most one job at a time.
+///
+/// A job computes on a snapshot of the domain with its own model instance, so the live session stays editable
+/// while it runs. A result reaches the session only through an explicit commit, which checks that its producing
+/// inputs still match. The deadline of a job is [`XRayConfig::limits`](crate::XRayConfig::limits). Cancellation
+/// and the deadline are cooperative (see [`JobControl`]); a model call that never returns keeps the worker busy.
 #[derive(Default)]
 pub struct XRayWorker {
     active: Option<ActiveJob>,
@@ -217,49 +248,62 @@ impl XRayWorker {
     /// Choose the number of threads that a model projection job uses for its pairs.
     ///
     /// Input: `workers`, the largest number of threads. Default: `WorkerCount::ONE`, the serial loop
-    /// of `compute_projections_with_sampler` on the job thread. With more workers, a later model
-    /// projection job with a built-in sampler runs `compute_projections_in_parallel`, which makes one
+    /// of [`compute_projections_with_sampler`](crate::compute_projections_with_sampler) on the job thread. With
+    /// more workers, a later model projection job with a built-in sampler runs
+    /// [`compute_projections_in_parallel`](crate::compute_projections_in_parallel), which makes one
     /// more model instance per further thread with the registry factory of the model. Its result
     /// equals the serial result, for both marker criteria, when the factory makes independent
     /// instances; see that function for the conditions. That function stays serial for a domain
-    /// with a live evaluator or sampler input observer. A job with a custom sampler always runs the serial loop, because the sampler receives the
-    /// job control and can cancel the job or use up its deadline between two pairs. Optimization,
-    /// relabel, reusing (see `start_reusing`), and stored-data jobs stay serial. A running job
+    /// with a live evaluator or sampler input observer. A job with a custom sampler always runs the
+    /// serial loop, because the sampler receives the job control and can cancel the job or use up
+    /// its deadline between two pairs. Optimization, relabel, reusing
+    /// ([`start_reusing`](Self::start_reusing)), and stored-data jobs stay serial. A running job
     /// keeps the count that it started with.
     pub fn set_workers(&mut self, workers: WorkerCount) {
         self.workers = workers;
     }
-    /// Return the number of threads of a model projection job (see `set_workers`).
+    /// Return the number of threads of a model projection job (see [`set_workers`](Self::set_workers)).
     pub fn workers(&self) -> WorkerCount {
         self.workers
     }
-    /// Return whether a job still owns this worker, including cancelled model calls that have not returned.
+    /// Return whether a job still owns this worker, also a cancelled job whose model call has not returned.
     pub fn is_busy(&self) -> bool {
         self.active.is_some()
     }
-    /// Return the active operation, or None after a complete result has been read.
+    /// Return the kind of the active job, or `None` when idle.
     pub fn kind(&self) -> Option<JobKind> {
         self.active.as_ref().map(|x| x.kind)
     }
-    /// Return actual progress for an active calculation, or None when idle.
+    /// Return the progress of the active job, or `None` when idle.
+    ///
+    /// # Errors
+    ///
+    /// As [`JobControl::progress`].
     pub fn progress(&self) -> Result<Option<JobProgress>> {
         self.active
             .as_ref()
             .map(|x| x.control.progress())
             .transpose()
     }
-    /// Request cancellation without blocking the caller or claiming that the model call has stopped.
+    /// Request cancellation of the active job. The call does not wait, and a running model call continues.
     pub fn cancel(&self) {
         if let Some(job) = &self.active {
             job.control.cancel();
         }
     }
-    /// Start one job against a copied domain using a fresh registered Rust model instance.
-    /// A model projection job with a built-in sampler uses the thread count of `set_workers`, with one more instance per further thread.
-    /// Reject concurrent starts. Factory construction runs in the worker and its panic becomes a typed failure.
-    /// A model projection job is admitted here with `XRayConfig::plan_workload`. A stored projection
-    /// job is planned by the worker: after `validate`, its plan has no other error, and the worker
-    /// reports any error with the same text. So the window thread does no pass over the stored rows.
+    /// Start a projection or optimization job on a snapshot of `domain` with a new model instance from
+    /// `registry`.
+    ///
+    /// The worker thread builds the model; a panic there becomes an error of the job. A model projection job with
+    /// a built-in sampler uses the thread count of [`set_workers`](Self::set_workers). A stored projection job is
+    /// planned by the worker, so the calling thread does no pass over the stored rows; its errors have the same
+    /// text.
+    ///
+    /// # Errors
+    ///
+    /// [`XRayError::Worker`] while a job owns the worker; `InvalidInput` for [`JobKind::Relabel`], an invalid
+    /// configuration, or a model projection request that [`XRayConfig::plan_workload`](crate::XRayConfig::plan_workload)
+    /// refuses; and the errors of the input snapshot.
     pub fn start(
         &mut self,
         kind: JobKind,
@@ -276,14 +320,20 @@ impl XRayWorker {
     }
 
     /// Start a model projection job that copies the pairs of `previous` whose sampling box did
-    /// not change, and draws and evaluates the other pairs (see `compute_projections_reusing`).
+    /// not change, and draws and evaluates the other pairs (see
+    /// [`compute_projections_reusing`](crate::compute_projections_reusing)).
     ///
     /// Inputs: the domain, the registry, the retained model projections of this domain, and the
     /// seed of the new draws. Starting this job declares that the model responses do not depend on
-    /// the box bounds. The calling thread checks the edit with `reusable_pairs` first, so an
-    /// inadmissible edit fails here with its error, and no job starts. The job runs serially, for
-    /// every worker count of `set_workers`. The worker runs `check_projection_record` on the
-    /// result, as `start_relabel` does. `previous` is a cheap copy: its arrays are shared.
+    /// the box bounds. The calling thread checks the edit with
+    /// [`reusable_pairs`](crate::reusable_pairs) first, so an inadmissible edit fails here, and no job starts. The
+    /// job runs serially, for every worker count. The worker also runs the record checks of
+    /// [`XRaySession::commit_projections`](crate::XRaySession::commit_projections) on the result.
+    /// `previous` is a cheap copy: its arrays are shared.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`reusable_pairs`](crate::reusable_pairs) and of [`start`](Self::start).
     pub fn start_reusing(
         &mut self,
         domain: &XRayDomain,
@@ -302,12 +352,17 @@ impl XRayWorker {
         )
     }
 
-    /// Start a relabel of `previous` for the current inputs of a copied domain (see
-    /// `relabel_projections`). The job calls neither the sampler nor the model.
+    /// Start a relabel of `previous` for the current inputs of a snapshot of `domain` (see
+    /// [`relabel_projections`](crate::relabel_projections)). The job calls neither the sampler nor the model.
     ///
-    /// The worker also runs `check_projection_record` on the result, as `start_with_checked_records`
-    /// does, and returns a failed check as its error. An inadmissible edit fails in the worker with
-    /// the error of `relabel_scope`. `previous` is a cheap copy: its arrays are shared.
+    /// The worker also runs the record checks of
+    /// [`XRaySession::commit_projections`](crate::XRaySession::commit_projections) on the result, and returns a
+    /// failed check as its error. An inadmissible edit fails in the worker with the error of
+    /// [`relabel_scope`](crate::relabel_scope). `previous` is a cheap copy: its arrays are shared.
+    ///
+    /// # Errors
+    ///
+    /// The start errors of [`start`](Self::start).
     pub fn start_relabel(
         &mut self,
         domain: &XRayDomain,
@@ -490,17 +545,21 @@ impl XRayWorker {
         let checked_records = self.active.as_ref()?.checked_records;
         self.poll().map(|result| (result, checked_records))
     }
-    /// Read a completed result without waiting. Explicit cancellation discards queued results too.
-    /// Completion-time checks enforce deadlines independently of when the caller reads the message.
-    /// None means idle or unfinished. An evaluator that never returns can keep the worker active indefinitely.
+    /// Return the result of a finished job without waiting, or `None` when idle or unfinished.
+    ///
+    /// A cancellation request turns any finished result into [`XRayError::Cancelled`]. The deadline is checked
+    /// when the job completes, not when the caller reads the result. A model call that never returns keeps the
+    /// worker busy without end.
     pub fn poll(&mut self) -> Option<Result<JobResult>> {
         self.poll_completion().map(|completion| completion.result)
     }
-    /// Read a finished job's result and final progress without waiting for running model code.
-    /// None means idle or unfinished. A completion releases ownership only after joining the finished worker.
-    /// The result preserves `poll` cancellation, panic, and disconnect semantics.
-    /// Progress remains independent of job errors. Its elapsed time excludes the caller's polling delay.
-    /// An uncaught shutdown panic returns a progress error because no final snapshot can be recovered.
+    /// Return the result and the final progress of a finished job without waiting, or `None` when idle or
+    /// unfinished.
+    ///
+    /// The result is that of [`poll`](Self::poll). The progress is independent of the result, and its elapsed
+    /// time excludes the polling delay of the caller. A panic of the model or the calculation gives a
+    /// [`XRayError::Worker`] result and keeps the progress; a panic after the calculation gives
+    /// [`XRayError::Worker`] for both. The worker is free after this call returns `Some`.
     pub fn poll_completion(&mut self) -> Option<JobCompletion> {
         let active = self.active.as_ref()?;
         if !active.handle.is_finished() {
@@ -532,7 +591,7 @@ impl XRayWorker {
 }
 
 impl Drop for XRayWorker {
-    /// Request cancellation on close without blocking the GUI. Rust cannot kill an in-process model thread.
+    /// Request cancellation without waiting. A running model call continues to its end.
     fn drop(&mut self) {
         self.cancel();
     }

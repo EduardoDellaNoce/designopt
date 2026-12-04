@@ -1,14 +1,4 @@
-//! Linear and total-degree polynomial regression with weighted minimum-norm fitting.
-//!
-//! Generalized fitting minimizes `r^T W r` with the supplied matrix as a direct residual weight, not an inverse
-//! covariance. Only the symmetric part `(W + W^T) / 2` matters, because an antisymmetric part adds zero to the
-//! quadratic form. After scaling `W` by its largest magnitude, eigenvalues below `-n eps max|lambda|` mark a
-//! truly negative weight direction and fail; smaller negative values are roundoff and are clipped to zero.
-//! Minimum-norm singular value decomposition handles deficient rank.
-//!
-//! A polynomial fit or prediction block checks the term count, then the estimated feature bytes
-//! `8 ((2 rows + 3 dimensions + 2)(terms - 1) + rows)`, before it enumerates or allocates features. The estimate
-//! excludes the solver workspace, coefficients, and predictions, so it is not a process memory limit.
+//! Linear and total-degree polynomial least squares: [`LinearSurrogate`] and [`PolynomialSurrogate`].
 
 use crate::linalg::{PREDICTION_BLOCK_ROWS, array, dense, least_squares, predict_in_blocks};
 use crate::protocol::{unfitted, validate_query};
@@ -18,27 +8,38 @@ use nalgebra::{DMatrix, SymmetricEigen};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
 use std::time::Instant;
 
-/// Numerical evidence from a successful least-squares fit.
+/// Diagnostics of a [`LinearSurrogate`] or [`PolynomialSurrogate`] fit.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RegressionFitDiagnostics {
+    /// Rows with finite values.
     pub accepted_rows: usize,
+    /// Rows dropped because they held a nonfinite value.
     pub discarded_rows: usize,
+    /// Number of basis terms (coefficients per output), the intercept or constant included.
     pub basis_terms: usize,
+    /// Numerical rank of the least-squares system. Below `basis_terms`, the coefficients are the minimum-norm
+    /// solution.
     pub rank: usize,
+    /// Wall-clock time of the fit, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Settings for linear least squares. A zero ridge penalty preserves ordinary minimum-norm fitting.
+/// Options of [`LinearSurrogate`].
 #[derive(Debug, Clone)]
 pub struct LinearOptions {
+    /// Fit an intercept. Default: `true`.
     pub include_intercept: bool,
-    /// Nonnegative squared-coefficient penalty. The intercept is not penalized.
+    /// Ridge penalty `ridge * ||beta||^2` on the coefficients, finite and nonnegative. The intercept is not
+    /// penalized. Default: `0.0`, ordinary least squares.
     pub ridge: f64,
-    /// Relative singular-value cutoff. `None` uses machine precision times matrix size.
+    /// Relative singular-value cutoff `t`, finite and positive: singular values at or below `t` times the
+    /// largest one do not count toward the rank. Default: `None`, which uses machine epsilon times the larger
+    /// dimension of the system.
     pub relative_tolerance: Option<f64>,
 }
 
 impl Default for LinearOptions {
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             include_intercept: true,
@@ -48,19 +49,24 @@ impl Default for LinearOptions {
     }
 }
 
-/// Multi-output linear response model `y = intercept + x * coefficients`.
-/// Fitting uses singular value decomposition. Rank-deficient systems return minimum-norm coefficients.
+/// Linear least-squares surrogate `y = intercept + x beta`, one coefficient column per output.
+///
+/// The fit minimizes the weighted squared residual sum plus the ridge penalty by a singular value decomposition
+/// (SVD). A rank-deficient system, for example with more variables than rows, gives the minimum-norm
+/// coefficients. The model predicts a mean only.
 #[derive(Debug, Clone, Default)]
 pub struct LinearSurrogate {
+    /// Options of the next fit.
     pub options: LinearOptions,
     data: Option<TrainingData>,
     coefficients: Option<Array2<f64>>,
     fitted_intercept: bool,
+    /// Diagnostics of the last successful fit. `None` before the first fit.
     pub diagnostics: Option<RegressionFitDiagnostics>,
 }
 
 impl LinearSurrogate {
-    /// Construct an unfitted model with explicit linear settings. Validate settings at fitting.
+    /// Create an unfitted model. The fit validates the options.
     pub fn new(options: LinearOptions) -> Self {
         Self {
             options,
@@ -68,17 +74,28 @@ impl LinearSurrogate {
         }
     }
 
-    /// Return fitted coefficient rows, with the intercept first when enabled, or `None` before fitting.
+    /// Return the fitted coefficients, one row per term (the intercept first, when fitted) and one column per
+    /// output, or `None` before the first fit.
     pub fn coefficients(&self) -> Option<&Array2<f64>> {
         self.coefficients.as_ref()
     }
 
-    /// Fit generalized least squares with a symmetric positive-semidefinite observation weight matrix.
-    /// The matrix has one row and column per raw training row. Filter both axes with accepted rows.
-    /// Apply `r^T W r` directly to each response residual vector; do not invert the supplied matrix `W`.
-    /// This quadratic residual form permits correlated observations. Reject negative eigenvalues beyond roundoff.
-    /// Normalize W by its largest magnitude, accept Frobenius roundoff asymmetry, then use its symmetric part.
-    /// Minimize the absolute matrix-weighted squared residual sum plus ridge. Numerical weight normalization also rescales ridge.
+    /// Fit by generalized least squares: minimize `r^T W r + ridge ||beta||^2` for the residual vector `r` of each
+    /// output.
+    ///
+    /// `weight_matrix` is `W` itself, a direct residual weight, not an inverse covariance. It has one row and
+    /// column per row passed in; the fit keeps the rows and columns of the accepted rows. Off-diagonal entries
+    /// weight correlated observations. The fit scales `W` by its largest magnitude (and the ridge by the same
+    /// factor), accepts an asymmetry up to `1e-12` relative in the Frobenius norm, and uses the symmetric part
+    /// `(W + W^T) / 2`, because an antisymmetric part adds zero to `r^T W r`. An eigenvalue below
+    /// `-n eps max|lambda|` is a negative weight direction and an error; a smaller negative eigenvalue is roundoff
+    /// and counts as zero. A failed fit leaves the model unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for invalid options or data, if `weight_matrix` is not finite and square of
+    /// the row count, or if its accepted part is zero, asymmetric, or not positive semidefinite.
+    /// [`DesignOptError::Numerical`] if the rescaled ridge or the solution is not finite.
     pub fn fit_generalized(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -156,7 +173,7 @@ impl LinearSurrogate {
         Ok(())
     }
 
-    /// Commit a fully calculated fit. This keeps the previous model usable when any calculation fails.
+    /// Store a completed fit. Every step that can fail runs before, so a failed fit leaves the model unchanged.
     fn commit(
         &mut self,
         data: TrainingData,
@@ -178,7 +195,12 @@ impl LinearSurrogate {
 }
 
 impl PredictionModel for LinearSurrogate {
-    /// Evaluate the last fitted linear basis for finite queries. Uncertainty is unavailable.
+    /// Predict the mean at finite query rows. The standard deviation is `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before the first fit or for an invalid query.
+    /// [`DesignOptError::Numerical`] if a prediction is not finite.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let data = self.data.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, data.samples.ncols())?;
@@ -192,14 +214,22 @@ impl PredictionModel for LinearSurrogate {
 }
 
 impl TrainableModel for LinearSurrogate {
-    /// Fit ordinary linear least squares to finite paired rows.
+    /// Fit without weights. See [`TrainableModel::fit_weighted`].
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Minimize the weighted squared residual sum, plus optional ridge regularization.
-    /// Normalize weights by their largest value before taking square roots to improve numerical scale.
-    /// Rescale ridge by the same factor, preserving the absolute weighted objective.
+    /// Minimize `sum_i w_i r_i^2 + ridge ||beta||^2` for each output, with the weights as given.
+    ///
+    /// Rows with a nonfinite value are dropped. The solve divides the weights by their largest value and the
+    /// ridge by the same factor, so the minimizer is that of the absolute weights. A failed fit leaves the model
+    /// unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `ridge` is negative or not finite, `relative_tolerance` is not finite and
+    /// positive, or the data or weights are invalid. [`DesignOptError::Numerical`] if the rescaled ridge or the
+    /// solution is not finite.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -226,9 +256,7 @@ impl TrainableModel for LinearSurrogate {
         true
     }
 
-    /// Fit finite paired rows with the existing generalized least-squares solver.
-    /// The finite symmetric positive-semidefinite matrix addresses both axes of raw observations.
-    /// Return the fit result without changing the direct quadratic-weight or ridge semantics.
+    /// Call [`LinearSurrogate::fit_generalized`].
     fn fit_generalized(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -249,22 +277,33 @@ impl SurrogateModel for LinearSurrogate {
     }
 }
 
-/// Settings for total-degree polynomial fitting.
+/// Options of [`PolynomialSurrogate`].
 #[derive(Debug, Clone)]
 pub struct PolynomialOptions {
+    /// Largest total degree of a monomial, at most `i32::MAX`. Default: `2`.
     pub degree: usize,
-    /// Maximum number of enumerated monomials. Check the combinatorial count before allocation.
+    /// Largest number of monomials, at least 1. Default: `100_000`.
+    ///
+    /// The basis has `binomial(variables + degree, degree)` terms. The fit checks this count before it enumerates
+    /// the monomials, so a large degree fails at once instead of filling memory.
     pub maximum_terms: usize,
-    /// Maximum estimated model-owned feature bytes per fit or prediction block. Default: 512 MiB.
-    /// A prediction evaluates at most `PREDICTION_BLOCK_ROWS` (16 384) rows per block, so the budget bounds
-    /// the memory of a prediction for any row count. A fit uses all its rows in one block.
+    /// Largest estimated memory of the feature arrays of one fit or one prediction block, in bytes. Default:
+    /// `536_870_912` (512 MiB).
+    ///
+    /// The estimate is `8 ((2 rows + 3 variables + 2)(terms - 1) + rows)` bytes, checked before any feature
+    /// allocation. It leaves out the solver workspace, the coefficients, and the predictions, so it is not a
+    /// process memory limit. A prediction evaluates at most 16 384 rows per block, so the budget bounds the memory
+    /// of a prediction for any row count. A fit uses all its rows in one block.
     pub maximum_feature_bytes: usize,
-    /// Nonnegative squared-coefficient penalty, excluding the constant term.
+    /// Ridge penalty on the coefficients, finite and nonnegative, as in [`LinearOptions::ridge`]. The constant term
+    /// is not penalized. Default: `0.0`.
     pub ridge: f64,
+    /// Relative singular-value cutoff, as in [`LinearOptions::relative_tolerance`]. Default: `None`.
     pub relative_tolerance: Option<f64>,
 }
 
 impl Default for PolynomialOptions {
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             degree: 2,
@@ -276,19 +315,25 @@ impl Default for PolynomialOptions {
     }
 }
 
-/// Total-degree polynomial least squares with explicit monomial powers.
-/// A monomial multiplies coordinates raised to nonnegative integer powers.
+/// Polynomial least-squares surrogate with every monomial of total degree at most `degree`.
+///
+/// A monomial multiplies the design variables raised to nonnegative integer powers, for example `x_1^2 x_3`. The
+/// fit is a linear least-squares fit in the monomials, as in [`LinearSurrogate`], with the constant monomial
+/// unpenalized. The basis grows as `binomial(variables + degree, degree)`, so a high degree needs many rows. The
+/// model predicts a mean only.
 #[derive(Debug, Clone, Default)]
 pub struct PolynomialSurrogate {
+    /// Options of the next fit.
     pub options: PolynomialOptions,
     data: Option<TrainingData>,
     exponents: Option<Array2<u32>>,
     coefficients: Option<Array2<f64>>,
+    /// Diagnostics of the last successful fit. `None` before the first fit.
     pub diagnostics: Option<RegressionFitDiagnostics>,
 }
 
 impl PolynomialSurrogate {
-    /// Construct an unfitted polynomial with explicit degree and basis budget.
+    /// Create an unfitted model. The fit validates the options.
     pub fn new(options: PolynomialOptions) -> Self {
         Self {
             options,
@@ -296,23 +341,29 @@ impl PolynomialSurrogate {
         }
     }
 
-    /// Return the fitted monomial powers in graded order, or `None` before fitting.
+    /// Return the fitted monomial powers, one row per monomial and one column per variable, by increasing total
+    /// degree, or `None` before the first fit.
     pub fn exponents(&self) -> Option<&Array2<u32>> {
         self.exponents.as_ref()
     }
 
-    /// Return fitted coefficients, one row per monomial and one column per output.
+    /// Return the fitted coefficients, one row per monomial (in the order of `exponents`) and one column per output,
+    /// or `None` before the first fit.
     pub fn coefficients(&self) -> Option<&Array2<f64>> {
         self.coefficients.as_ref()
     }
 }
 
 impl PredictionModel for PolynomialSurrogate {
-    /// Evaluate the last fitted polynomial for finite queries. Reject feature or prediction overflow with an owned scaling error.
+    /// Predict the mean at finite query rows. The standard deviation is `None`.
     ///
-    /// Large query batches are evaluated in row blocks of `PREDICTION_BLOCK_ROWS`. The feature byte budget
-    /// applies to each block before its allocation, so the budget bounds the memory of one call for any row count.
-    /// Every row keeps its value, because a monomial row and its product use only that query row.
+    /// Large query batches run in row blocks, and `maximum_feature_bytes` applies to each block. A row gets the same
+    /// value alone or in a batch.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before the first fit, for an invalid query, or when a block exceeds
+    /// `maximum_feature_bytes`. [`DesignOptError::Numerical`] if a feature or a prediction is not finite.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let data = self.data.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, data.samples.ncols())?;
@@ -337,14 +388,20 @@ impl PredictionModel for PolynomialSurrogate {
 }
 
 impl TrainableModel for PolynomialSurrogate {
-    /// Fit unweighted polynomial minimum-norm least squares to finite paired rows.
+    /// Fit without weights. See [`TrainableModel::fit_weighted`].
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
 
-    /// Fit polynomial coefficients with nonnegative sample weights and optional ridge regularization.
-    /// Check the term and feature byte budgets before exponent enumeration or feature allocation.
-    /// Minimize the absolute weighted squared residual sum plus ridge, excluding the constant from its penalty.
+    /// Minimize `sum_i w_i r_i^2 + ridge ||beta||^2` over the monomial coefficients, with the weights as given.
+    ///
+    /// Rows with a nonfinite value are dropped. A failed fit leaves the model unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for invalid options, data, or weights, or when the basis exceeds
+    /// `maximum_terms` or the features exceed `maximum_feature_bytes`. [`DesignOptError::Numerical`] if a feature,
+    /// the rescaled ridge, or the solution is not finite.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -407,9 +464,16 @@ impl SurrogateModel for PolynomialSurrogate {
     }
 }
 
-/// Return monomial powers with total degree at most `degree`, grouped by increasing total degree.
-/// Inputs require positive dimension and term budget, and degree at most `i32::MAX`.
-/// The basis has `binomial(dimensions + degree, degree)` terms. Reject oversized bases before enumeration.
+/// Return every monomial power vector of total degree at most `degree`, by increasing total degree.
+///
+/// The output has one row per monomial and `dimensions` columns. Within one degree, the rows are in decreasing
+/// lexicographic order of the powers, for example `[2, 0]`, `[1, 1]`, `[0, 2]`. The basis has
+/// `binomial(dimensions + degree, degree)` rows.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`], before enumeration, if `dimensions` or `maximum_terms` is zero, `degree`
+/// exceeds `i32::MAX`, or the basis has more than `maximum_terms` rows.
 pub fn polynomial_exponents(
     dimensions: usize,
     degree: usize,
@@ -465,7 +529,7 @@ fn polynomial_term_count(dimensions: usize, degree: usize, maximum_terms: usize)
     Ok(terms as usize)
 }
 
-/// Check the target's conservative feature-array estimate before allocating exponents or features.
+/// Check the conservative feature-array estimate before allocating exponents or features.
 /// The estimate is `8 * ((2*rows + 3*dimensions + 2)*(terms - 1) + rows)` bytes.
 /// Checked integer arithmetic rejects an unrepresentable estimate instead of wrapping the memory guard.
 fn require_feature_byte_budget(
@@ -512,8 +576,14 @@ fn enumerate_compositions(
     }
 }
 
-/// Evaluate finite query rows at nonnegative monomial powers. Return `(queries, terms)` features.
-/// Reject mismatched widths, exponents above `i32::MAX`, and arithmetic overflow.
+/// Evaluate the monomials `exponents` (one power row per monomial) at finite query rows.
+///
+/// The output has one row per query and one column per monomial.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if a query is not finite, the widths differ, or a power exceeds `i32::MAX`.
+/// [`DesignOptError::Numerical`] if a feature is not finite.
 ///
 /// Each feature is the product, in coordinate order and from 1, of `x_j^p_j` over the coordinates with a nonzero
 /// power. A zero power gives the factor `x^0 = 1`, and a product times 1 is unchanged, so leaving those factors out

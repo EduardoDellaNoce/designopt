@@ -34,7 +34,9 @@ pub struct HullFacet {
 }
 
 /// A real convex hull with simplicial boundary facets in any positive dimension.
-/// Rank-deficient evidence is unavailable; it never becomes a bounding-box substitute.
+///
+/// The hull is fitted to the rows labeled inside. Rank-deficient evidence (rows that cannot span a
+/// full-dimensional hull) is unavailable; it never becomes a bounding-box substitute.
 ///
 /// # Algorithm
 ///
@@ -54,27 +56,57 @@ pub struct HullFacet {
 /// coordinates with strongly different units can reject evidence that normalized coordinates accept.
 /// The facets are built in the coordinates of the evidence box. A hull is invariant under this scaling, so the
 /// construction tolerance (`128 * eps * d^1.5`) is relative to the evidence, and small evidence in a large
-/// domain stays available. High dimension can require many facets; `GeometryWorkPolicy::maximum_facets` caps them.
+/// domain stays available. High dimension can require many facets; [`GeometryWorkPolicy::maximum_facets`] caps them.
 ///
-/// Behavior: `ConvexHullRegion::from_box` stores a pending box without enumerating its corners. It
-/// supports fixed-coordinate seeds and box-only growth. The first real refit adds the positive-width
-/// seed corners, after a fixed check of at most 100000 corners. A degenerate facet (a zero-volume cone
-/// in evidence-box coordinates) makes the fit unavailable. A physical volume that underflows or
-/// overflows makes only the measure unavailable (`ArithmeticUnavailable`): the facets use evidence-box
-/// and unit coordinates, so membership stays available.
+/// # Membership
 ///
-/// Theory: a fitted hull classifies with one supporting plane per facet, summed in a fixed coordinate
-/// order so that a row gets the same rounded projection in every call. Each plane is offset outward
-/// until it keeps the fitted inside evidence. With no explicit tolerance, the allowance is inferred
-/// from floating-point rounding: the reference point of a facet is its first vertex, and the scale is
-/// the coordinate range of the hull points. `facet_deficits` returns these adjusted per-facet values.
-/// Deficit signs define membership; `RegionScoringOptions` weights and rules change ranking only.
+/// A fitted hull classifies with one supporting plane per facet, summed in a fixed coordinate order so
+/// that a row gets the same rounded projection in every call. Each plane is offset outward until it
+/// keeps the fitted inside evidence. With no explicit tolerance, the allowance is inferred from
+/// floating-point rounding: the reference point of a facet is its first vertex, and the scale is the
+/// coordinate range of the hull points. [`facet_deficits`](Self::facet_deficits) returns these adjusted
+/// per-facet values. Deficit signs define membership; [`RegionScoringOptions`](crate::RegionScoringOptions)
+/// weights and rules change ranking only.
+///
+/// A degenerate facet (a zero-volume cone in evidence-box coordinates) makes the fit unavailable. A
+/// physical volume that underflows or overflows makes only the measure unavailable
+/// (`ArithmeticUnavailable`): the facets use evidence-box and unit coordinates, so membership stays available.
+///
+/// # Seeds and updates
+///
+/// [`from_box`](Self::from_box) stores a pending box without enumerating its corners. It supports
+/// fixed-coordinate seeds and box-only growth. The first real refit adds the positive-width seed corners.
 ///
 /// A trial update is rank-deficient when the inside rows of one of its fits cannot span a
 /// full-dimensional hull: at most `dimension` rows, or rows that fail the rank test.
 /// `Region::trimming_trial_is_rank_deficient` tests the kept rows of the preliminary fit first, then
-/// the merged rows. The trial shortcuts of `HullRegionOptions::fast_trial_membership` never give a
+/// the merged rows. The trial shortcuts of [`HullRegionOptions::fast_trial_membership`] never give a
 /// membership to a rank-deficient trial; the option documents their assumptions.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_core::DesignBox;
+/// use designopt_regions::{
+///     CandidateRegion, ConvexHullRegion, GeometryWorkPolicy, MeasureOptions, RegionResult, estimate_measure,
+/// };
+/// use ndarray::array;
+///
+/// # fn main() -> RegionResult<()> {
+/// let domain = DesignBox::new(array![0.0, 0.0], array![2.0, 2.0])?;
+/// // The rows labeled inside span a triangle. The last row is outside.
+/// let samples = array![[0.0, 0.0], [2.0, 0.0], [0.0, 2.0], [1.5, 1.5]];
+/// let inside = array![true, true, true, false];
+/// let policy = GeometryWorkPolicy::default();
+/// let hull = ConvexHullRegion::fit(domain, samples.view(), inside.view(), &policy)?;
+/// let labels = hull.classify(array![[0.5, 0.5], [1.5, 1.5]].view())?.is_inside;
+/// assert_eq!(labels, array![true, false]);
+/// let area = estimate_measure(&hull, &MeasureOptions::default(), &policy)?;
+/// // The hull volume is exact, so the estimate needs no sampling.
+/// assert!((area.value.unwrap() - 2.0).abs() < 1e-12);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, Serialize)]
 pub struct ConvexHullRegion {
     bounds: DesignBox,
@@ -98,17 +130,20 @@ pub struct ConvexHullRegion {
 }
 
 impl ConvexHullRegion {
-    /// Fit the full-dimensional hull of finite rows labeled inside.
+    /// Fit the full-dimensional hull of the finite rows labeled inside, with default options.
     ///
-    /// Inputs have one row per sample and one column per domain coordinate.
-    /// Require at least `dimension + 1` affine-independent inside rows within the domain.
-    /// The rank test uses physical coordinates. Use `fit_with_options` to select domain-normalized coordinates.
-    /// Fewer rows or a failed rank test return `Degenerate`: such rank-deficient evidence has zero measure.
-    /// Return retained evidence, boundary facets, and ambient volume.
-    /// Near-degenerate facets and inconsistent boundaries return unavailable geometry.
-    /// A physical volume that underflows or overflows leaves the fit and its membership available.
-    /// Only its measure is then unavailable: `exact_measure` returns `ArithmeticUnavailable`.
-    /// The policy limits live facets before each complete insertion; it does not approximate the hull.
+    /// `samples` has one row per sample and one column per domain coordinate, and `inside` one label
+    /// per row. The fit needs at least `dimension + 1` affine-independent inside rows within the domain.
+    /// The rank test uses physical coordinates; [`fit_with_options`](Self::fit_with_options) can select
+    /// domain-normalized coordinates. The region keeps all rows as evidence.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid domain, rows, or labels. `Degenerate` for fewer inside rows or a
+    /// failed rank test: such evidence has zero measure. `WorkLimit` when the live facets exceed
+    /// [`GeometryWorkPolicy::maximum_facets`], checked before each insertion. `HullConsistency` or
+    /// `ArithmeticUnavailable` for near-degenerate facets and inconsistent boundaries. A physical volume
+    /// that underflows or overflows is not an error here; only the measure is then unavailable.
     pub fn fit(
         bounds: DesignBox,
         samples: ArrayView2<'_, f64>,
@@ -277,7 +312,13 @@ impl ConvexHullRegion {
     }
 
     /// Store a pending box seed without enumerating corners or fitting facets.
-    /// The first real refit preserves positive-width seed corners, subject to a fixed 100000-corner cap.
+    ///
+    /// The first real refit adds the positive-width seed corners; more than 100000 corners make that
+    /// refit return `WorkLimit`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid domain or policy, or a `candidate` that is not inside `bounds`.
     pub fn from_box(
         bounds: DesignBox,
         candidate: DesignBox,

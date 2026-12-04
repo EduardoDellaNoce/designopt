@@ -1,4 +1,4 @@
-//! Copy region-helper inputs and retain native distance, ray, and growth evidence.
+//! Region helpers: distance metrics, boundary samples, distance-based selection, and region limit line search.
 
 use super::distance::{PyPreparedDistance, metric_from_python, metric_to_python};
 use super::dynamic_regions::finish;
@@ -18,12 +18,12 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
-/// Parse a supplied canonical metric or an explicitly pooled statistical metric.
+/// Parse a metric record: a supplied metric, or a pooled statistical metric.
 ///
-/// Input: a metric record with an optional `source` (`"supplied"`, the default, or `"pooled"`). A supplied
-/// record holds `metric` and its parameters; a pooled record holds only `metric` (`"seuclidean"` or
-/// `"mahalanobis"`). Output: the native metric source. Errors: `ValueError` for another source, another pooled
-/// metric, or a pooled record with supplied parameters.
+/// The optional `source` is "supplied" (default) or "pooled". A supplied record holds `metric` and its
+/// parameters; a pooled record holds only `metric` ("seuclidean" or "mahalanobis"), whose statistics are
+/// estimated from the data. Raises `ValueError` for another source, another pooled metric, or a pooled record
+/// with parameters.
 pub(super) fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetricSource> {
     let source = value
         .get_item("source")?
@@ -77,12 +77,12 @@ pub(super) fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetri
     }
 }
 
-/// Python block distance function: one Python call per distance block of a selector.
+/// A Python distance function, called once per distance block of a selector.
 ///
-/// The callable receives `first` and `second`, owned float64 copies of two finite point blocks of equal width
-/// in the coordinates of the operation, and returns the `(n_first, n_second)` matrix of finite nonnegative
-/// distances. The native selector checks the shape and the values. The first Python exception is kept in
-/// `errors` and raised after the native call returns.
+/// `metric(first, second)` receives copies of two finite point blocks of equal width, in the coordinates of
+/// the operation, and returns the (n_first, n_second) matrix of finite nonnegative distances. The native
+/// selector checks the shape and the values. The first Python exception is kept in `errors` and raised after
+/// the native call returns.
 struct PythonDistanceFunction<'a, 'py> {
     callback: Bound<'py, PyAny>,
     errors: &'a RefCell<Option<PyErr>>,
@@ -110,10 +110,9 @@ impl designopt_core::DistanceFunction for PythonDistanceFunction<'_, '_> {
     }
 }
 
-/// Return the Python distance function of a region-distance record, or None for a metric record.
+/// Return the callable `metric` of a distance record, or None for a metric record.
 ///
-/// Input: the optional record `{metric}`. Output: the callable when `metric` is callable, else None; the
-/// caller then parses the record with `distance_options`. Errors: `ValueError` for an unknown key.
+/// A metric record is then parsed with `distance_options`. An unknown key raises `ValueError`.
 fn metric_function<'py>(value: Option<&Bound<'py, PyDict>>) -> PyResult<Option<Bound<'py, PyAny>>> {
     let mut function = None;
     if let Some(value) = value {
@@ -143,7 +142,7 @@ fn finish_distance<T>(
     result.map_err(native_error)
 }
 
-/// Parse fixed metric preparation for one operation. Unknown and retired policy keys return input errors.
+/// Parse the distance options of one operation; an unknown key raises `ValueError`.
 fn distance_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionDistanceOptions> {
     let mut options = RegionDistanceOptions::default();
     if let Some(value) = value {
@@ -161,9 +160,10 @@ fn distance_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionDistanc
     Ok(options)
 }
 
-/// Validate metric metadata and option keys without reading statistical array values.
-/// Known supplied metrics may omit their statistic here because a single class never uses geometry.
-/// Unknown or retired keys, unsupported names, and contradictory pooled declarations remain input errors.
+/// Check the keys and names of a boundary metric record without reading its statistical arrays.
+///
+/// A supplied metric can omit its statistic here, because a single-class input never computes distances.
+/// Unknown keys, unknown names, and pooled records with parameters raise `ValueError`.
 fn boundary_metric_schema(value: &Bound<'_, PyDict>) -> PyResult<()> {
     for (key, _) in value {
         match key.extract::<String>()?.as_str() {
@@ -224,8 +224,9 @@ fn boundary_metric_schema(value: &Bound<'_, PyDict>) -> PyResult<()> {
     }
 }
 
-/// Validate boundary distance schema before native input preflight without converting variance or inverse covariance.
-/// Statistical values are converted only when both classes require distance geometry.
+/// Check the boundary distance options before the native input checks, without converting statistical arrays.
+///
+/// The variance and inverse covariance arrays are converted only when both classes are present.
 fn boundary_distance_schema(value: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
     if let Some(value) = value {
         for (key, item) in value {
@@ -242,11 +243,11 @@ fn boundary_distance_schema(value: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
     Ok(())
 }
 
-/// Parse normalization separately from the fixed supplied or pooled metric, or a Python distance function.
+/// Parse the options `{normalize_dimensions, distance}` of a point selector.
 ///
-/// Input: the optional record `{normalize_dimensions, distance}`. Output: the native options and the Python
-/// distance function of `distance.metric`, if that is callable; the options then keep the default metric,
-/// which the `_with` selectors do not read. Errors: `ValueError` for unknown keys and invalid metric records.
+/// Returns the native options and the Python distance function of `distance.metric` when it is callable; the
+/// options then keep the default metric, which the selectors with a function do not read. Unknown keys and
+/// invalid metric records raise `ValueError`.
 fn point_options<'py>(
     value: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<(PointDistanceOptions, Option<Bound<'py, PyAny>>)> {
@@ -274,12 +275,12 @@ fn point_options<'py>(
     Ok((options, function))
 }
 
-/// Copy a native serializable record directly, retaining nonfinite values and typed empty arrays.
+/// Copy a native record to a dict; nonfinite values and empty arrays keep their form.
 fn record<'py, T: serde::Serialize>(py: Python<'py>, value: &T) -> PyResult<Bound<'py, PyDict>> {
     Ok(to_python(py, value)?.into_bound(py).cast_into::<PyDict>()?)
 }
 
-/// Replace serialized geometry with the existing immutable box and canonical metric wrappers.
+/// Replace the serialized geometry of a result with a `DesignBox` and metric objects.
 fn point_geometry(
     py: Python<'_>,
     output: &Bound<'_, PyDict>,
@@ -301,7 +302,7 @@ fn point_geometry(
     Ok(())
 }
 
-/// Copy every boundary-selection count and each effective metric without estimating work from history.
+/// Copy a boundary selection record with its counts and the metrics that it used.
 fn boundary_record<'py>(
     py: Python<'py>,
     result: &BoundarySelectionResult,
@@ -315,7 +316,7 @@ fn boundary_record<'py>(
     Ok(output)
 }
 
-/// Prepare one native metric from finite sample rows; supplied parameters are never estimated again.
+/// Prepare a distance metric from finite sample rows; supplied parameters are kept, not estimated again.
 #[pyfunction(name="prepare_distance_metric",signature=(population,*,options=None))]
 fn py_prepare_distance(
     population: RealArray2,
@@ -330,10 +331,13 @@ fn py_prepare_distance(
     })
 }
 
-/// Select nearest opposite-label rows using one fixed metric and a positive optional matrix-entry cap.
-/// Validate native inputs before converting statistical arrays. Single-class results contain no metric or distance work.
-/// A callable `distance["metric"]` is a distance function `(first, second) -> (n_first, n_second)` distances:
-/// each block passes the negative rows as `first` and the positive rows as `second`; `effective_metrics` is empty.
+/// Select, for each label, the rows nearest to a row of the opposite label.
+///
+/// `labels` is Boolean, one per row. `distance` holds the metric record; a callable `distance["metric"]` is a
+/// distance function `(first, second) -> (n_first, n_second)` distances, which receives the negative rows as
+/// `first` and the positive rows as `second`, and leaves `effective_metrics` empty.
+/// `maximum_pairwise_distances` (default 1000000; positive or None) caps the entries of one distance block.
+/// A single-class input computes no distance.
 #[pyfunction(
     name = "closest_points_with_different_labels",
     signature=(samples,labels,*,distance=None,maximum_pairwise_distances=Some(1_000_000)),
@@ -382,10 +386,11 @@ fn py_closest<'py>(
     boundary_record(py, &result)
 }
 
-/// Combine native nearest-opposite-label masks after schema checks and native input preflight.
-/// Single-class inputs skip all statistical array conversion. An empty metric list performs no block-limit-dependent work.
-/// A callable entry of `metrics` is a distance function; its selection joins the union after every metric
-/// record, and `effective_metrics` lists the metric records only.
+/// Return the union of the nearest-opposite-label selections of several metrics.
+///
+/// `options["metrics"]` lists metric records and distance functions; the selections of the functions join
+/// the union after every metric record, and `effective_metrics` lists the metric records only. A
+/// single-class input converts no statistical array.
 #[pyfunction(name="boundary_samples",signature=(samples,labels,*,options=None))]
 fn py_boundary<'py>(
     py: Python<'py>,
@@ -473,9 +478,11 @@ fn py_boundary<'py>(
     boundary_record(py, &finish_distance(result, errors)?)
 }
 
-/// Select distinct farthest-first query indices, with native distances, normalization, and comparison counts.
-/// A callable `options["distance"]["metric"]` is a distance function: it receives query blocks as `first` and
-/// the reference rows, then the chosen row, as `second`, after normalization; `effective_metric` is None.
+/// Select `count` distinct query rows, farthest first from the reference rows and the rows already chosen.
+///
+/// Returns the indices, the distances, and the comparison counts. A callable `options["distance"]["metric"]`
+/// is a distance function: it receives query blocks as `first`, and the reference rows and then each chosen
+/// row as `second`, after normalization; `effective_metric` is then None.
 #[pyfunction(name="select_max_distance",signature=(reference,query,count=None,*,options=None))]
 fn py_select<'py>(
     py: Python<'py>,
@@ -518,9 +525,11 @@ fn py_select<'py>(
     Ok(output)
 }
 
-/// Test native nearest-neighbor paths; signed initial starts are clipped to at least one before native extraction.
-/// A callable `options["distance"]["metric"]` is a distance function: it receives all rows twice in one call,
-/// after normalization, and segment `a -> b` is entry `(a, b)`; `effective_metric` is None.
+/// Order the query rows along a short path by nearest-neighbor steps, from several start rows.
+///
+/// `initial_starts` is the number of start rows to test; a value below one counts as one. A callable
+/// `options["distance"]["metric"]` is a distance function: it receives all rows twice in one call, after
+/// normalization, and the segment a -> b is entry (a, b); `effective_metric` is then None.
 #[pyfunction(name="sort_min_distance",signature=(query,initial_starts=None,*,options=None))]
 fn py_sort<'py>(
     py: Python<'py>,
@@ -557,12 +566,11 @@ fn py_sort<'py>(
     Ok(output)
 }
 
-/// Parse initial probing, refinement, tolerance, and retained evidence without changing native defaults.
+/// Parse the options of `region_limit_line_search`; an omitted key keeps the native default.
 ///
-/// Input: an optional options dictionary. Output: `RegionLineSearchOptions`.
-/// `batched_first_search` (default False) evaluates the initial probes of all rays in one criterion
-/// call. For a deterministic row-independent criterion, the endpoints do not change; the call count
-/// falls, and the evaluated row count can rise.
+/// `batched_first_search` (default False) evaluates the initial probes of all rays in one criterion call.
+/// For a deterministic criterion that treats each row on its own, the endpoints do not change; the call
+/// count falls, and the evaluated row count can rise.
 fn line_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionLineSearchOptions> {
     let mut options = RegionLineSearchOptions::default();
     if let Some(value) = value {
@@ -598,7 +606,11 @@ fn line_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionLineSearchO
     Ok(options)
 }
 
-/// Probe bounded rays through an optional Boolean callback or frozen region; retain actual observed states and work.
+/// Search along rays from `initial` rows in `directions` for the limit of a region inside `bounds`.
+///
+/// `criterion` is a callable that returns one Boolean label per row, a `CandidateRegion`, or None; None
+/// computes only the steps to the box boundary, without a call. Returns the limit points, the observed
+/// states, and the work counts.
 #[pyfunction(name="region_limit_line_search",signature=(initial,directions,bounds,*,criterion=None,options=None))]
 fn py_line<'py>(
     py: Python<'py>,
@@ -650,7 +662,7 @@ fn py_line<'py>(
     record(py, &result.map_err(native_error)?)
 }
 
-/// Register complete native region helpers; each result keeps algorithm work independent of retained history.
+/// Register the region helper bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_prepare_distance, module)?)?;
     module.add_function(wrap_pyfunction!(py_closest, module)?)?;

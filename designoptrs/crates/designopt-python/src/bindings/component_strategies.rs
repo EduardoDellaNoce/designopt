@@ -1,7 +1,4 @@
-//! Owned request/reply adapters for native lazy component rankings and whole trimming strategies.
-//!
-//! No diagnostic or control handle crosses a callback boundary. A generator requests each lazy
-//! observation explicitly. Native code owns geometry, validation, and selection.
+//! Python rankers and whole trimmers of component trimming, driven by request and reply messages.
 
 use super::components::{
     PyComponentLayout, region_values, regions_to_python, trim_to_python, trimming_options,
@@ -22,14 +19,14 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 
-/// Require one protocol field. Missing evidence never becomes an invented count or completion flag.
+/// Return one required field of a reply; a missing field raises `ValueError` instead of taking a default value.
 fn required<'py>(value: &Bound<'py, PyDict>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     value
         .get_item(name)?
         .ok_or_else(|| PyValueError::new_err(format!("component strategy result requires {name}")))
 }
 
-/// Reject unknown dictionary keys before extracting their independent checked values.
+/// Raise `ValueError` for a key outside `names`.
 fn fields(value: &Bound<'_, PyDict>, names: &[&str]) -> PyResult<()> {
     for (key, _) in value {
         let name: String = key.extract()?;
@@ -42,7 +39,7 @@ fn fields(value: &Bound<'_, PyDict>, names: &[&str]) -> PyResult<()> {
     Ok(())
 }
 
-/// Preserve the first Python exception and return a native callback failure, never a geometry stop.
+/// Keep the first Python exception and return a native callback failure, not a geometry stop.
 fn step<T>(value: PyResult<T>, errors: &RefCell<Option<PyErr>>) -> Result<T> {
     match value {
         Ok(value) => Ok(value),
@@ -50,7 +47,7 @@ fn step<T>(value: PyResult<T>, errors: &RefCell<Option<PyErr>>) -> Result<T> {
     }
 }
 
-/// Parse optional observed provider counters. Omitted fields retain their native None values.
+/// Parse the optional provider counters; an omitted field stays None.
 fn provider_work(value: &Bound<'_, PyAny>) -> PyResult<Option<DynamicWorkEvidence>> {
     if value.is_none() {
         return Ok(None);
@@ -73,7 +70,7 @@ fn provider_work(value: &Bound<'_, PyAny>) -> PyResult<Option<DynamicWorkEvidenc
     Ok(Some(work))
 }
 
-/// Parse separate whole-trimmer work claims. Native code checks applicable caps and completion evidence.
+/// Parse the `work` reported by a whole trimmer; the native code checks it against the caps.
 fn external_work(value: &Bound<'_, PyAny>) -> PyResult<ComponentExternalWork> {
     let mut work = ComponentExternalWork::default();
     for (key, value) in value.cast::<PyDict>()? {
@@ -92,7 +89,8 @@ fn external_work(value: &Bound<'_, PyAny>) -> PyResult<ComponentExternalWork> {
     Ok(work)
 }
 
-/// Parse only proposed immutable geometry and optional external facts; authoritative membership is native.
+/// Parse the proposal of a whole trimmer: `candidate_regions` and an optional `work`. The native code decides
+/// membership.
 fn trimmer_output(value: &Bound<'_, PyAny>) -> PyResult<ComponentTrimmerOutput> {
     let value = value.cast::<PyDict>()?;
     fields(value, &["candidate_regions", "work"])?;
@@ -106,7 +104,7 @@ fn trimmer_output(value: &Bound<'_, PyAny>) -> PyResult<ComponentTrimmerOutput> 
     })
 }
 
-/// Copy a built-in delegation result with owning region wrappers and the actual optional external facts.
+/// Copy the result of a `run_builtin` request: `candidate_regions` and `work`.
 fn output_to_python<'py>(
     py: Python<'py>,
     value: &ComponentTrimmerOutput,
@@ -120,7 +118,8 @@ fn output_to_python<'py>(
     Ok(output)
 }
 
-/// Copy prepared evidence, frozen source wrappers, layout, and orders. No borrowed evaluator or control is exposed.
+/// Copy the request of a whole trimmer: `regions`, `layout`, `samples`, `acceptable`, `useful`, `scores`,
+/// `protected`, and `orders`.
 fn request_to_python<'py>(
     py: Python<'py>,
     request: &ComponentTrimmerRequest<'_>,
@@ -148,7 +147,7 @@ fn request_to_python<'py>(
     Ok(output)
 }
 
-/// Own one immutable native cut without retaining its diagnostic, controls, or lazy measurement closure.
+/// One candidate cut of a component region, as a ranker receives it.
 #[pyclass(
     name = "ComponentStrategyCut",
     frozen,
@@ -161,7 +160,7 @@ struct PyComponentStrategyCut {
 
 #[pymethods]
 impl PyComponentStrategyCut {
-    /// Identify the native cut variant without invoking geometry or provider callbacks.
+    /// Return the name of the cut variant.
     #[getter]
     fn kind(&self) -> &'static str {
         match &self.inner {
@@ -171,15 +170,14 @@ impl PyComponentStrategyCut {
         }
     }
 
-    /// Return a copied tagged description with owned arrays and data-only Dynamic metadata.
-    /// The description supplies no executable callback, borrowed handle, or portable restoration promise.
+    /// Return a copy of the cut as a tagged dict of data. The dict cannot restore the cut.
     #[getter]
     fn description(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         to_python(py, &self.inner)
     }
 }
 
-/// Copy a cut's count evidence and own its frozen cut without reading any lazy measure.
+/// Copy the sample counts of a cut and wrap the cut, without computing a measure.
 fn cut_to_python<'py>(
     py: Python<'py>,
     value: &ComponentCutDiagnostic<'_>,
@@ -210,7 +208,7 @@ fn cut_to_python<'py>(
     Ok(output)
 }
 
-/// Own complete-pass geometry, accepted cuts, counts, and Boolean labels without requesting a lazy measure.
+/// Copy one complete trimming pass: geometry, accepted cuts, counts, and labels, without computing a measure.
 fn pass_to_python<'py>(
     py: Python<'py>,
     value: &ComponentPassDiagnostic<'_>,
@@ -241,13 +239,16 @@ fn pass_to_python<'py>(
     Ok(output)
 }
 
-/// Copy a numerical rank vector. Native code checks that it is nonempty and finite before selection.
+/// Copy a rank vector; the native code checks that it is nonempty and finite.
 fn rank_vector(value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     Ok(value.extract::<RealArray1>()?.0.to_vec())
 }
 
-/// Drive explicit lazy measure requests and copy their replies within the current native diagnostic frame.
-/// A missing geometric observation stays distinct from a Python exception or native callback failure.
+/// Call `ranker(diagnostic)` and return its rank vector.
+///
+/// The ranker returns the vector directly, or is a generator that yields measure names and receives
+/// `{value, status}` replies before it returns the vector. A measure that the geometry cannot give has
+/// `value` None and a `status`; that differs from a Python exception.
 fn rank(
     callback: &Bound<'_, PyAny>,
     diagnostic: Bound<'_, PyDict>,
@@ -296,8 +297,7 @@ fn rank(
     driven
 }
 
-/// Canonical names of the lazy component measure requests, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The measure names that a ranker can request, matched under the rule of `designopt_core::choice_names`.
 const MEASURE_REQUEST_NAMES: &[&str] = &[
     "viable-volume",
     "component-measure",
@@ -305,7 +305,7 @@ const MEASURE_REQUEST_NAMES: &[&str] = &[
     "weighted-measure",
 ];
 
-/// Run a cut or component ranker with only its explicitly requested cached native measures.
+/// Run a cut or component ranker; each measure is computed only when requested, and then cached.
 pub(super) fn cut_rank(
     callback: &Bound<'_, PyAny>,
     diagnostic: &mut ComponentCutDiagnostic<'_>,
@@ -333,7 +333,7 @@ pub(super) fn cut_rank(
     })
 }
 
-/// Run a pass ranker with cached viable volume or the concrete pass's cached total measure.
+/// Run a pass ranker; it can request the viable volume or the total measure of the pass.
 pub(super) fn pass_rank(
     callback: &Bound<'_, PyAny>,
     diagnostic: &mut ComponentPassDiagnostic<'_>,
@@ -355,16 +355,17 @@ pub(super) fn pass_rank(
     })
 }
 
-/// Whole-trimmer callbacks receive owned data and can request built-in execution without retaining controls.
+/// A Python whole trimmer: it receives a copy of the request and can yield `"run_builtin"` to run the
+/// built-in trimmer.
 pub(super) struct PythonWholeTrimmer<'py, 'errors> {
     pub(super) callback: Bound<'py, PyAny>,
     pub(super) errors: &'errors RefCell<Option<PyErr>>,
-    /// Retain only frozen output holders for observational error recovery during mandatory native validation.
+    /// The regions that the trimmer returned, kept to report a region error after native validation.
     pub(super) returned_regions: &'errors RefCell<Vec<Region>>,
 }
 
 impl ComponentWholeTrimmer for PythonWholeTrimmer<'_, '_> {
-    /// Qualify proposals through native code after optional synchronous built-in delegation under the same ledger.
+    /// Call the trimmer, serve its `run_builtin` requests, and return its proposal for native validation.
     fn trim(
         &mut self,
         request: &ComponentTrimmerRequest<'_>,
@@ -425,9 +426,19 @@ impl ComponentWholeTrimmer for PythonWholeTrimmer<'_, '_> {
     }
 }
 
-/// Trim finite prepared full-design evidence using independent lazy rankers or a whole algorithm.
-/// Original Boolean labels stay authoritative. Native validation retains protected rows and proves whole-set containment.
-/// Return optional qualified trimming/current measures and separate actual native versus optional external work.
+/// Trim component regions with Python rankers or a Python whole trimmer.
+///
+/// The evidence parameters and `options` are those of `trim_components`; `protected` marks rows that every
+/// region must keep. `cut_ranker(diagnostic)`, `component_ranker(diagnostic)`, and `pass_ranker(diagnostic)`
+/// return one rank per candidate, or are generators that request measures ("viable-volume",
+/// "component-measure", "total-measure", or "weighted-measure"; a pass ranker only the first and third) and
+/// receive `{value, status}` replies. `trimmer(request, {"options": ...}, seed)` returns
+/// `{candidate_regions, work}` directly, or is a generator that can yield `"run_builtin"` and receive the
+/// result of the built-in trimmer. The native code checks every proposal: protected rows
+/// stay inside, and the labels decide membership.
+///
+/// Returns the trimming result with the optional measures and, separately, the native work and the work
+/// that the trimmer reported.
 #[pyfunction(name = "trim_components_with_strategies", signature = (regions, layout, samples, acceptable, useful, scores, *, protected=None, options=None, seed=0, ordering=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -532,7 +543,7 @@ fn py_trim_components_with_strategies<'py>(
         return Err(error);
     }
     let result = finish_native(result, &regions)?;
-    // Keep native admissions, reservations, optional completion, and opaque provider work separate and unchanged.
+    // Native admissions, reservations, optional completion, and provider work stay separate.
     let output = to_python(py, &result)?
         .into_bound(py)
         .cast_into::<PyDict>()?;
@@ -547,7 +558,7 @@ fn py_trim_components_with_strategies<'py>(
     Ok(output)
 }
 
-/// Register the complete standalone strategy workflow. Native promotion and central registration remain coordinated.
+/// Register the component strategy bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyComponentStrategyCut>()?;
     module.add_function(wrap_pyfunction!(

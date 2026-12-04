@@ -94,7 +94,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .value())
 }
 
-/// Register coordinate polling and its real native defaults.
+/// Register coordinate polling and its native defaults.
 pub(super) fn register(registry: &mut Registry) {
     add(
         registry,

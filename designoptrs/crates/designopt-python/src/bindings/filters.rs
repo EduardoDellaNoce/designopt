@@ -1,4 +1,4 @@
-//! Bind native sampled-signal filtering and checked chunk-continuation records.
+//! First-order filters, derivative estimation, and Spencer smoothing of sampled signals.
 
 use super::{RealArray1, native_error, scalars::checked_extract};
 use designopt_core::{FilterKind, FilterOptions, FilterState, FilterTimeConstantPolicy};
@@ -7,7 +7,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-/// Parse the two native first-order filter operations without changing native defaults.
+/// Parse the filter kind: "low-pass" or "derivative".
 fn filter_kind(value: &str) -> PyResult<FilterKind> {
     match designopt_core::choice!(value, ["low-pass", "derivative"]) {
         Some("low-pass") => Ok(FilterKind::LowPass),
@@ -16,10 +16,10 @@ fn filter_kind(value: &str) -> PyResult<FilterKind> {
     }
 }
 
-/// Checked continuation evidence for a first-order sampled-signal filter.
+/// The saved state of a first-order filter, to continue filtering with the next chunk of samples.
 ///
-/// Values and time are finite. The effective time constant is positive and finite.
-/// A continuation call separately validates that new times advance this record.
+/// The values and the time are finite; the effective time constant is positive and finite. A continuation
+/// call checks that the new times come after `time`.
 #[pyclass(name = "FilterState", frozen, module = "designoptrs")]
 struct PyFilterState {
     inner: FilterState,
@@ -27,7 +27,7 @@ struct PyFilterState {
 
 #[pymethods]
 impl PyFilterState {
-    /// Construct finite saved filter evidence; kind selects low-pass or derivative updates.
+    /// Create a state from finite values; `kind` is "low-pass" (default) or "derivative".
     #[new]
     #[pyo3(signature = (value, signal_value, time, time_constant, *, kind="low-pass"))]
     fn new(
@@ -75,13 +75,13 @@ impl PyFilterState {
         self.inner.time
     }
 
-    /// Return the effective time constant used by the native recurrence.
+    /// Return the effective time constant of the filter recurrence.
     #[getter]
     fn time_constant(&self) -> f64 {
         self.inner.time_constant
     }
 
-    /// Return the operation that produced this continuation record.
+    /// Return the filter kind that produced this state.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner.kind {
@@ -91,7 +91,7 @@ impl PyFilterState {
     }
 }
 
-/// Read explicit filter overrides; omitted fields retain the native configuration.
+/// Read the filter options; an omitted key keeps the default, and an unknown key raises `ValueError`.
 fn filter_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<FilterOptions> {
     let mut result = FilterOptions::default();
     if let Some(options) = options {
@@ -135,10 +135,13 @@ fn filter_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<FilterOptions
     Ok(result)
 }
 
-/// Filter finite signal samples at strictly increasing times and return values plus saved state.
+/// Filter finite signal samples at strictly increasing times; return `{values, state}`.
 ///
-/// Fresh filtering needs two samples. Continuation permits one or more later samples.
-/// Native trapezoidal updates use the saved effective time constant across chunks.
+/// `kind` is "low-pass" (default) or "derivative". `options` keys and defaults: `time_constant` (0.01),
+/// `time_constant_policy` ("clamp" or "error"; default "clamp"), `initial_value` (None),
+/// `startup_polynomial_degree` (3), and `continuation_state` (a `FilterState` or None). A fresh call needs
+/// two samples; a continuation accepts one or more later samples and keeps the saved effective time constant.
+/// The updates use the trapezoidal rule.
 #[pyfunction(name = "filter_first_order", signature = (signal, times, *, kind="low-pass", options=None))]
 fn py_filter<'py>(
     py: Python<'py>,
@@ -165,10 +168,10 @@ fn py_filter<'py>(
     Ok(dictionary)
 }
 
-/// Smooth finite equal-length signal/time vectors and preserve their initial observation.
+/// Smooth a finite signal with a first-order low-pass filter; the first output equals the first sample.
 ///
-/// Times strictly increase and contain at least two samples. Native filtering clamps
-/// the positive time constant to the largest interval to prevent alternating transients.
+/// `signal` and `times` have equal length, at least two samples, and strictly increasing times. The positive
+/// `time_constant` is clamped to the largest time interval, which prevents alternating transients.
 #[pyfunction(name = "low_pass_filter_first_order", signature = (signal, times, time_constant=0.01))]
 fn py_low_pass<'py>(
     py: Python<'py>,
@@ -185,10 +188,11 @@ fn py_low_pass<'py>(
     .into_pyarray(py))
 }
 
-/// Estimate a filtered derivative at finite strictly increasing sample times.
+/// Estimate the derivative of a finite signal with a first-order low-pass filter.
 ///
-/// Return one value per signal sample. The positive polynomial startup degree is
-/// limited natively by available samples. An affine signal keeps its constant slope.
+/// Returns one value per sample; the times strictly increase. The startup uses a polynomial fit of positive
+/// degree `startup_polynomial_degree`, limited by the available samples. An affine signal gives its constant
+/// slope.
 #[pyfunction(name = "derivative_with_low_pass_filter", signature = (signal, times, time_constant=0.01, *, startup_polynomial_degree=3))]
 fn py_derivative<'py>(
     py: Python<'py>,
@@ -207,8 +211,9 @@ fn py_derivative<'py>(
     .into_pyarray(py))
 }
 
-/// Smooth at least nine finite samples with Spencer interior and polynomial edge filters.
-/// Return one value per sample and retain the first and last three observations.
+/// Smooth at least nine finite samples with the Spencer filter inside and polynomial filters at the edges.
+///
+/// Returns one value per sample; the first and last three values equal the samples.
 #[pyfunction(name = "spencer_smoothing")]
 fn py_spencer<'py>(py: Python<'py>, signal: RealArray1) -> PyResult<Bound<'py, PyArray1<f64>>> {
     Ok(designopt_core::spencer_smoothing(signal.as_array())
@@ -216,7 +221,7 @@ fn py_spencer<'py>(py: Python<'py>, signal: RealArray1) -> PyResult<Bound<'py, P
         .into_pyarray(py))
 }
 
-/// Register complete native filter functions and immutable continuation evidence.
+/// Register the filter bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyFilterState>()?;
     module.add_function(wrap_pyfunction!(py_filter, module)?)?;

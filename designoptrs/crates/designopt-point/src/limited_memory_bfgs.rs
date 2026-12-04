@@ -26,14 +26,17 @@ use crate::{
 
 /// Differentiate the complete objective scalar at one design vector.
 ///
-/// Return one finite derivative per coordinate. Fixed-coordinate entries are allowed.
-/// Their outward motion is removed by projection. No thread-safety bound is imposed.
+/// Return one finite derivative per coordinate. Fixed-coordinate entries are allowed; the solver
+/// removes their outward motion by projection. Every closure
+/// `FnMut(ArrayView1<f64>) -> Result<Array1<f64>>` is a `Gradient`.
 pub trait Gradient {
     /// Return the full scalar gradient at the finite bounded input `point`.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>>;
 
     /// Return a gradient while optionally probing the actual scalar differentiated by the solver.
-    /// Probes use its hard objective budget. The default preserves point-only analytic callbacks.
+    ///
+    /// Probes of `objective` use the hard objective budget of the solver. The default
+    /// implementation ignores `objective` and calls [`Gradient::evaluate`].
     fn evaluate_with_objective(
         &mut self,
         _objective: &mut dyn Objective,
@@ -45,9 +48,9 @@ pub trait Gradient {
 
 /// Adapt a mutable `(scalar, point) -> gradient` callback to every native local gradient argument.
 ///
-/// The solver supplies its actual scalar with counted finite probes. Return one finite derivative
-/// per coordinate. The callback owns its differentiation policy and probe domain.
-/// This adapter requires scalar context; direct point-only `evaluate` returns `InvalidInput`.
+/// The solver supplies its actual scalar with counted finite probes. The callback returns one
+/// finite derivative per coordinate and owns its differentiation policy and probe domain. The
+/// point-only [`Gradient::evaluate`] cannot supply the scalar and returns `InvalidInput`.
 pub struct ObjectiveGradient<F> {
     callback: F,
 }
@@ -63,7 +66,7 @@ impl<F> Gradient for ObjectiveGradient<F>
 where
     F: FnMut(&mut dyn Objective, ArrayView1<'_, f64>) -> Result<Array1<f64>>,
 {
-    /// Reject missing scalar context instead of evaluating a fabricated objective.
+    /// Return `InvalidInput`, because this adapter needs the solver scalar.
     fn evaluate(&mut self, _point: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
         Err(DesignOptError::InvalidInput(
             "ObjectiveGradient requires evaluate_with_objective or a solver gradient context"
@@ -92,84 +95,89 @@ where
 }
 
 /// Configure projected limited-memory BFGS over nonempty interval bounds and finite designs.
-///
-/// The defaults match the Python projected method. The objective budget is optional.
-/// Reducing memory saves work but can change the path and final solution quality.
 #[derive(Clone, Debug)]
 pub struct LimitedMemoryBfgsOptions {
-    /// Maximum stored displacement/gradient-change pairs; must be positive.
+    /// Positive maximum of stored displacement/gradient-change pairs. Default: `10`.
+    ///
+    /// A smaller memory saves work and storage but can change the path and the final solution
+    /// quality.
     pub memory_size: usize,
     /// Maximum completed optimization steps. Zero evaluates only the starting scalar.
+    /// Default: `200`.
     pub max_iterations: usize,
-    /// Hard objective-call limit, including numerical probes. None means no call cap.
+    /// Hard objective-row limit, including numerical probes. Default: `None` (no cap).
     pub max_evaluations: Option<usize>,
-    /// Nonnegative projected-gradient tolerance, relative to max(1, initial projected norm).
+    /// Finite nonnegative projected-gradient tolerance, relative to
+    /// `max(1, initial projected norm)`. Default: `1e-6`.
     pub gradient_tolerance: f64,
     /// Positive step of bounded numerical derivatives: relative, or absolute when
-    /// `use_relative_step_size` is false.
+    /// `use_relative_step_size` is false. Default: [`DEFAULT_GRADIENT_STEP`].
     pub gradient_step: CoordinateControl,
-    /// Positive scalar/vector coordinate magnitude of relative steps, used near zero.
+    /// Positive coordinate magnitude of relative steps, used near zero; one scalar or one value
+    /// per coordinate. Default: `1.0`.
     pub typical_x: CoordinateControl,
-    /// Difference formula of the numerical gradient. `Central` is the default.
+    /// Difference formula of the numerical gradient. Default: [`FirstDerivativeStencil::Central`].
     ///
     /// `Forward` halves the gradient rows, so an iteration costs about n+2 rows instead of 2n+2.
-    /// Its truncation error is O(h). Set `gradient_step` to `DEFAULT_FORWARD_GRADIENT_STEP` with it.
+    /// Its truncation error is O(h). Set `gradient_step` to
+    /// [`DEFAULT_FORWARD_GRADIENT_STEP`](crate::DEFAULT_FORWARD_GRADIENT_STEP) with it.
     /// The less accurate gradient can change the path, the counts, and the status.
     pub gradient_stencil: FirstDerivativeStencil,
-    /// General stencil offsets of the numerical gradient, or None (the default) for `gradient_stencil`.
+    /// General stencil offsets of the numerical gradient. Default: `None` (use `gradient_stencil`).
     ///
     /// At least two distinct finite integers; they require `FirstDerivativeStencil::Central`. The
     /// core plan fits them inside the bounds and replaces the base row with the known objective.
     /// Tradeoff: more rows per gradient, and the default step suits the three-point stencil.
     pub gradient_relative_points: Option<Array1<f64>>,
-    /// Scale `gradient_step` by `max(|x_i|, typical_x_i)` (true, the default), or use it as an absolute step.
+    /// Scale `gradient_step` by `max(|x_i|, typical_x_i)` (true), or use it as an absolute step
+    /// (false). Default: `true`.
     ///
     /// Tradeoff: an absolute step can round away at large coordinates; the representability
     /// check then returns a numerical error.
     pub use_relative_step_size: bool,
     /// Largest number of rows in one counted objective batch of a gradient sweep.
     ///
-    /// None (the default) reserves one complete sweep. `Some(k)` reserves and evaluates each
+    /// `None` (default) reserves one complete sweep. `Some(k)` reserves and evaluates each
     /// consecutive chunk of at most `k` rows separately. `Some(0)` is invalid.
     pub evaluation_batch_size: Option<usize>,
-    /// Keep the finite-difference record of each numerical gradient in `gradient_record`. Default: false.
+    /// Keep the finite-difference record of each numerical gradient in `gradient_record`.
+    /// Default: `false`.
     ///
     /// Tradeoff: a record holds about `2 n` rows of `n` coordinates per iteration; counts,
     /// iterates, and statuses do not change.
     pub retain_derivative_records: bool,
-    /// Relative curvature guard in `[0, 1)`.
+    /// Relative curvature guard in `[0, 1)`: a pair is kept only when `s^T y` exceeds this
+    /// fraction of `|s| |y|`. Default: `1e-10`.
     pub curvature_tolerance: f64,
-    /// Armijo fraction in `(0, 1)` for sufficient predicted decrease.
+    /// Armijo fraction in `(0, 1)` for sufficient predicted decrease. Default: `1e-4`.
     pub sufficient_decrease_fraction: f64,
-    /// Backtracking multiplier in `(0, 1)`.
+    /// Backtracking multiplier in `(0, 1)`. Default: `0.5`.
     pub step_contraction_factor: f64,
-    /// Positive trial limit for each search, including a possible restarted search.
+    /// Positive trial limit for each search, including a possible restarted search. Default: `40`.
     pub max_line_search_iterations: usize,
-    /// Start a search with an empty memory at `min(1, 1/||d||)` instead of 1. False is the default.
+    /// Start a search with an empty memory at `min(1, 1/||d||)` instead of 1. Default: `false`.
     ///
     /// With an empty memory, d is the projected negative gradient, so a unit step moves by
     /// `||g||`. A large gradient then needs about `log2(||g||)` halving trials. The scaled first
     /// trial moves by at most one unit. Directions from a nonempty memory are already scaled for a
     /// unit step and keep it. The first trial changes, so the path and the counts can change.
     pub adaptive_initial_step: bool,
-    /// Retain diagnostic records. Progress callbacks remain independent.
+    /// Retain diagnostic records in the result. Progress callbacks observe records either way.
+    /// Default: `true`.
     pub retain_history: bool,
-    /// Copy the curvature pairs into each observed record. True is the default.
+    /// Copy the curvature pairs into each observed record. Default: `true`.
     ///
     /// Each copy holds up to `memory_size` pairs of two n-vectors. For large n this copy can
     /// exceed the memory of the method itself. False keeps `memory` empty in every record.
     pub retain_memory: bool,
-    /// Positive retention spacing. First and latest records are also selected.
+    /// Positive retention spacing. First and latest records are also selected. Default: `1`.
     pub history_stride: usize,
-    /// Positive optional cap keeping the most recent selected records.
+    /// Positive cap keeping the most recent selected records. Default: `None` (no cap).
     pub history_limit: Option<usize>,
 }
 
 impl Default for LimitedMemoryBfgsOptions {
-    /// Return Python-method defaults, unlimited objective calls, and retained history.
-    /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
-    /// Values: memory 10, 200 iterations, gradient tolerance 1e-6, gradient step `EPSILON.cbrt()`, `typical_x` 1,
-    /// curvature tolerance 1e-10, Armijo fraction 1e-4, contraction 0.5, and 40 trials per search.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             memory_size: 10,
@@ -199,7 +207,9 @@ impl Default for LimitedMemoryBfgsOptions {
 impl LimitedMemoryBfgsOptions {
     /// Validate finite numerical controls and positive memory, search, and history limits.
     ///
-    /// Return `InvalidInput` before model work when any control is outside its domain.
+    /// # Errors
+    ///
+    /// `InvalidInput` for a value outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         for (name, value) in [
             ("memory_size", self.memory_size),
@@ -258,28 +268,54 @@ impl LimitedMemoryBfgsOptions {
 
 /// Minimize a finite scalar with projected limited-memory BFGS.
 ///
-/// # Inputs and outputs
-///
-/// Supply one finite starting vector inside `bounds`, validated options, and a mutable objective.
-/// Supply `gradient` to use an analytic derivative; otherwise use bounded three-point differences.
-/// The optional progress callback observes every attempted search and returns true to stop.
-/// Return the retained design, scalar, termination evidence, counts, time, and optional history.
-/// Invalid configuration, invalid callback values, and callback errors return `Err`.
-/// Objective-budget exhaustion returns an ordinary non-successful result without exceeding the cap.
+/// `initial_point` is a finite design inside `bounds`. `gradient` supplies an analytic
+/// derivative; without it, the solver uses bounded three-point differences. `progress` observes
+/// every attempted search and returns true to stop. The result holds the retained design, scalar,
+/// termination evidence, counts, time, and optional history. Objective-budget exhaustion returns
+/// an ordinary non-successful result without exceeding the cap.
 ///
 /// # Algorithm and limits
 ///
-/// Two loops apply an inverse-Hessian estimate from recent displacement/gradient-change pairs.
-/// Project outward motion to zero at active bounds, within eight relative machine epsilons.
-/// Armijo backtracking includes equality against a fraction of the proposed scalar decrease.
-/// A failed memory search permits one projected-negative-gradient restart.
-/// Keep a pair only when its positive relative curvature passes the configured guard.
-/// Stop successfully only when the projected-gradient infinity norm meets the tolerance.
-/// The result's feasibility flag refers only to the supplied box.
-/// This local method does not certify a global minimum and is not L-BFGS-B.
-/// It has no generalized Cauchy-point or bound-constrained subspace minimization.
-/// Numerical differences require three representable probes per nonfixed coordinate.
-/// Ordinary engineering magnitudes and a locally smooth, deterministic scalar are assumed.
+/// Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores only the most recent
+/// displacement/gradient-change pairs `(s, y)` instead of a dense inverse Hessian. A two-loop
+/// recursion applies the inverse-Hessian estimate of these pairs to the gradient in `O(m n)` work
+/// for `m` pairs. The solver keeps a pair only when its curvature passes the relative guard, so the
+/// estimate stays positive definite.
+///
+/// The projection sets outward motion to zero at active bounds, within eight relative machine
+/// epsilons. Armijo backtracking accepts equality against a fraction of the predicted decrease. A
+/// failed memory search permits one projected-negative-gradient restart. The run succeeds only when
+/// the projected-gradient infinity norm meets the tolerance. The feasibility flag of the result
+/// refers only to the supplied box.
+///
+/// This local method does not certify a global minimum and is not L-BFGS-B: it has no
+/// generalized Cauchy point and no bound-constrained subspace minimization. Numerical differences
+/// require three representable probes per free coordinate. The method assumes a locally smooth,
+/// deterministic scalar of ordinary magnitude.
+///
+/// # Errors
+///
+/// `InvalidInput` when `options` fails [`LimitedMemoryBfgsOptions::validate`] or `initial_point`
+/// is empty, not finite, or outside `bounds`. `Evaluation` for an invalid callback value. Errors
+/// of the callbacks pass through.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_point::{LimitedMemoryBfgsOptions, PointBounds, limited_memory_bfgs};
+/// use ndarray::{ArrayView1, array};
+///
+/// let mut objective = |x: ArrayView1<'_, f64>| -> designopt_core::Result<f64> {
+///     Ok((x[0] - 1.0).powi(2) + 10.0 * (x[1] + 0.5).powi(2))
+/// };
+/// let bounds = PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?;
+/// let options = LimitedMemoryBfgsOptions::default();
+/// let start = array![0.0, 0.0];
+/// let result = limited_memory_bfgs(&mut objective, start.view(), &bounds, &options, None, None)?;
+/// assert!(result.success);
+/// assert!((result.point[0] - 1.0).abs() < 1e-3 && (result.point[1] + 0.5).abs() < 1e-3);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn limited_memory_bfgs(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -303,28 +339,29 @@ pub fn limited_memory_bfgs(
 ///
 /// # Inputs and outputs
 ///
-/// Inputs follow `limited_memory_bfgs`, plus `constraints` (residuals and tolerances) and
+/// Inputs follow [`limited_memory_bfgs`], plus `constraints` (residuals and tolerances) and
 /// `evaluation`, the scalarization and constraint-merit policy of the minimized merit, applied to the
 /// residuals of `constraints`. The default policy has no terms, so the merit equals the objective;
 /// the residuals are still evaluated and qualify the returned design. A supplied `gradient` must be
-/// the merit gradient. The result follows `limited_memory_bfgs`: `objective_value`, the records, and
-/// `initial_objective_value` report the merit; `feasible`, `success`, `status`, and
-/// `constraint_violation` come from the final qualification; `counts` reports the physical objective
-/// and constraint rows and batches.
-///
-/// Errors (`InvalidInput`, before any model call): an invalid policy, invalid tolerances or no
-/// residual, and the input errors of `limited_memory_bfgs`. A `+inf` merit at a finite-difference
-/// probe is an `Evaluation` error.
+/// the merit gradient. The result follows [`limited_memory_bfgs`]: `objective_value`, the records,
+/// and `initial_objective_value` report the merit; `feasible`, `success`, `status`, and
+/// `constraint_violation` come from the final qualification; `counts` reports the physical
+/// objective and constraint rows and batches.
 ///
 /// # Algorithm and limits
 ///
-/// The algorithm is that of `limited_memory_bfgs` on the merit. `options.max_evaluations` caps
+/// The algorithm is that of [`limited_memory_bfgs`] on the merit. `options.max_evaluations` caps
 /// objective plus constraint rows. A `+inf` Armijo trial merit is a rejected trial at any finite
 /// merit magnitude; its record holds `+inf`. The final qualification follows
-/// `gradient_method_with_constraints`: a fresh constraint query without a cap, the agreeing observed
-/// residuals of the returned design under a cap. A merit minimum outside the constraints reports
-/// `Infeasible`, without success.
-/// DesignOptPy passes the policy as `LimitedMemoryBFGSOptions.evaluation`.
+/// [`gradient_method_with_constraints`](crate::gradient_methods::gradient_method_with_constraints):
+/// a fresh constraint query without a cap, the agreeing observed residuals of the returned design
+/// under a cap. A merit minimum outside the constraints reports `Infeasible`, without success.
+///
+/// # Errors
+///
+/// `InvalidInput`, before any model call, for an invalid policy, invalid tolerances or no
+/// residual, and the input errors of [`limited_memory_bfgs`]. `Evaluation` for a `+inf` merit at a
+/// finite-difference probe.
 #[allow(clippy::too_many_arguments)]
 pub fn limited_memory_bfgs_with_constraints(
     objective: &mut dyn Objective,

@@ -152,7 +152,6 @@ impl FromValue for ProgramResult {
 }
 
 impl ToValue for PivotRule {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         match self {
             Self::Dantzig => "dantzig".value(),
@@ -161,7 +160,6 @@ impl ToValue for PivotRule {
     }
 }
 impl FromValue for PivotRule {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         match designopt_core::choice!(value.as_text()?, ["dantzig", "bland"]) {
             Some("dantzig") => Ok(Self::Dantzig),
@@ -173,13 +171,11 @@ impl FromValue for PivotRule {
     }
 }
 impl ToValue for LinearProgram {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Object(ObjectCell::new("LinearProgram", self.clone()))
     }
 }
 impl FromValue for LinearProgram {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         value
             .as_object()?
@@ -187,13 +183,11 @@ impl FromValue for LinearProgram {
     }
 }
 impl ToValue for QuadraticProgram {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Object(ObjectCell::new("QuadraticProgram", self.clone()))
     }
 }
 impl FromValue for QuadraticProgram {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
         value
             .as_object()?
@@ -371,7 +365,7 @@ fn branin(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     Ok(branin_with_parameters(points.view(), &settings)?.value())
 }
 
-/// Register owned coefficient objects and real native solver and benchmark operations.
+/// Register owned coefficient objects and native solver and benchmark operations.
 pub(super) fn register(registry: &mut Registry) {
     registry
         .register_class(Class {

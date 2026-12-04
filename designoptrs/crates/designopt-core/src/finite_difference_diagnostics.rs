@@ -1,4 +1,4 @@
-//! Finite-difference conditioning describes sensitivity of the stencil's polynomial moment equations.
+//! Conditioning diagnostic of finite-difference coefficients.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,29 +9,34 @@ use serde::Serialize;
 
 use crate::{DesignOptError, Result, finite_differences_coefficients};
 
-/// Finite-difference coefficients and a singular-value estimate of moment-system conditioning.
+/// Finite-difference coefficients with a conditioning estimate of their moment system.
 #[derive(Debug, Clone, Serialize)]
 pub struct FiniteDifferenceCoefficientResult {
-    /// Polynomial derivative weights in the caller's original offset order.
+    /// Derivative weights, in the order of the input offsets.
     pub coefficients: Array1<f64>,
-    /// Smallest divided by largest singular value of the raw polynomial moment matrix, from zero through one.
+    /// Smallest divided by largest singular value of the moment matrix, in `[0, 1]`. Zero means singular.
     pub reciprocal_condition: f64,
-    /// True when the reciprocal condition estimate is below the caller-selected threshold.
+    /// True when `reciprocal_condition` is below the `conditioning_threshold` of the call.
     pub ill_conditioned: bool,
 }
 
-/// Construct polynomial finite-difference weights and diagnose their raw moment-system conditioning.
+/// Compute finite-difference weights and estimate the conditioning of their moment system.
 ///
-/// Inputs follow `finite_differences_coefficients`: distinct finite real offsets and an order below the positive node count.
-/// `conditioning_threshold` must lie in `[0,1]`; Python's default is `1e-12`.
-/// Return coefficients even when the estimate is below that threshold. The Boolean signal supports caller-owned warnings.
-/// The native library does not print or change global warning state.
+/// The weights solve the polynomial moment equations: entry `(degree, node)` of the moment matrix is
+/// `offset[node].powi(degree)`. A singular value decomposition gives the reciprocal two-norm condition number
+/// of that matrix. A small value means that a small change of the equations can strongly change the weights.
+/// It does not prove that a particular derivative is inaccurate. The matrix is not scaled, so the offset units
+/// change the estimate.
 ///
-/// Entry `(degree,node)` of the moment matrix is `offset[node].powi(degree)`.
-/// Singular value decomposition estimates its two-norm reciprocal condition, as in Python's coefficient diagnostic.
-/// A small value means that perturbing these equations can strongly change their solved coefficients.
-/// It does not prove that a particular derivative is inaccurate. Offset units can strongly affect the raw condition estimate.
-/// Nonfinite matrix powers or a bounded nonconvergent decomposition return numerical errors.
+/// Inputs: `offsets` and `order` as in [`finite_differences_coefficients`], and `conditioning_threshold` in
+/// `[0, 1]`. The function returns the weights also when the estimate is below the threshold. It prints nothing;
+/// the caller decides how to warn about [`FiniteDifferenceCoefficientResult::ill_conditioned`].
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for a threshold outside `[0, 1]`, invalid offsets or order, or a moment
+///   matrix too large to address.
+/// - [`DesignOptError::Numerical`] when a matrix power is not finite or the decomposition does not converge.
 pub fn finite_differences_coefficients_with_diagnostics(
     offsets: ArrayView1<'_, f64>,
     order: usize,

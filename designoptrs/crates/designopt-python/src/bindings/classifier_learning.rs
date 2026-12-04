@@ -1,4 +1,5 @@
-//! Bind native classifier lifecycle learning without presenting signed margins as physical responses or error probabilities.
+//! Classifier learning workflow: labels from response limits, `WorkflowClassifier`, and
+//! `ClassificationPredicate`.
 
 use super::acquisition::PyResponseLimits;
 use super::bayesian_learning::{require_callable, sample, sample_box, workflow_callbacks};
@@ -37,7 +38,7 @@ use std::{cell::RefCell, rc::Rc};
 type Model = ClassifierWorkflowModel<NativeClassifier>;
 type Iteration = LearningWorkflowIteration<Model, ArrayD<f64>, ClassifierBoundaryDiagnostics>;
 
-/// Immutable response-channel and normalized-limit rule for retained classifier labels.
+/// The rule that turns evaluations into classifier labels: a response channel and its inclusive limits.
 #[pyclass(name = "ClassificationPredicate", frozen, module = "designoptrs")]
 pub(super) struct PyClassificationPredicate {
     pub(super) inner: ClassificationPredicate,
@@ -45,7 +46,7 @@ pub(super) struct PyClassificationPredicate {
 
 #[pymethods]
 impl PyClassificationPredicate {
-    /// Record one named response channel and its inclusive response limits.
+    /// Create the rule from `response` ("performance" or "physical-feasibility") and `ResponseLimits`.
     #[new]
     fn new(response: &str, limits: &PyResponseLimits) -> PyResult<Self> {
         Ok(Self {
@@ -58,7 +59,7 @@ impl PyClassificationPredicate {
         })
     }
 
-    /// Return whether both predicates define the same labels after scalar broadcasting.
+    /// Return whether both predicates give the same labels, after scalar limits are broadcast.
     fn matches(&self, other: &Self) -> bool {
         self.inner.matches(&other.inner)
     }
@@ -72,7 +73,7 @@ impl PyClassificationPredicate {
         }
     }
 
-    /// Return an independent normalized limit value.
+    /// Return a copy of the normalized limits.
     #[getter]
     fn limits(&self) -> PyResponseLimits {
         PyResponseLimits {
@@ -81,12 +82,12 @@ impl PyClassificationPredicate {
     }
 }
 
-/// Copy the native classifier and its known finite label data without introducing generic thread-safety or clone requirements.
+/// Copy the classifier with its label data.
 fn copied_model(model: &Model) -> Result<Model> {
     model.snapshot_with(&mut |classifier| Ok(classifier.clone()))
 }
 
-/// Own a native classifier together with its exact finite zero/one orchestration targets.
+/// A classifier for `train_classifier_workflow`, with its Boolean labels stored as 0/1 targets.
 #[pyclass(name = "WorkflowClassifier", unsendable, module = "designoptrs")]
 struct PyWorkflowClassifier {
     inner: Model,
@@ -94,7 +95,7 @@ struct PyWorkflowClassifier {
 
 #[pymethods]
 impl PyWorkflowClassifier {
-    /// Copy a classifier configuration for later workflow fitting; no retained historical labels are inferred.
+    /// Wrap a copy of an unfitted `Classifier` configuration.
     #[new]
     fn new(classifier: &PyClassifier) -> Self {
         Self {
@@ -102,8 +103,10 @@ impl PyWorkflowClassifier {
         }
     }
 
-    /// Resume a fitted classifier with supplied finite designs and actual Boolean historical labels, without fitting it again.
-    /// Historical designs may lie outside future proposal bounds. The caller owns consistency with the fitted classifier.
+    /// Wrap a fitted classifier with its finite training designs and Boolean labels, without fitting again.
+    ///
+    /// The designs can lie outside later proposal bounds. The binding does not check that the labels match
+    /// the fit.
     #[staticmethod]
     fn from_fitted(
         classifier: &PyClassifier,
@@ -122,7 +125,7 @@ impl PyWorkflowClassifier {
         })
     }
 
-    /// Fit exact zero/one targets in a one-column real array, using native conversion to actual Boolean classifier labels.
+    /// Fit 0/1 targets in a one-column array; the targets become Boolean labels.
     #[pyo3(signature=(samples, measures, *, weights=None))]
     fn fit(
         &mut self,
@@ -139,7 +142,7 @@ impl PyWorkflowClassifier {
             .map_err(native_error)
     }
 
-    /// Append finite exact zero/one labels through the native surrogate update path and refit the actual classifier.
+    /// Append rows with 0/1 targets and fit the classifier again on all rows.
     #[pyo3(signature=(samples, measures, *, combined_weights=None))]
     fn update(
         &mut self,
@@ -158,7 +161,7 @@ impl PyWorkflowClassifier {
         .map_err(native_error)
     }
 
-    /// Return signed native classifier decisions as a one-column Prediction with no predictive standard deviation.
+    /// Return the signed decisions as a one-column `Prediction` without standard deviation.
     fn predict(&self, samples: RealArray2) -> PyResult<PyPrediction> {
         Ok(PyPrediction {
             inner: self
@@ -168,7 +171,7 @@ impl PyWorkflowClassifier {
         })
     }
 
-    /// Classify finite rows with actual labels, signed decisions, and optional native probabilities.
+    /// Classify finite rows, as `Classifier.classify` does.
     fn classify<'py>(&self, py: Python<'py>, samples: RealArray2) -> PyResult<Bound<'py, PyDict>> {
         let prediction = self
             .inner
@@ -186,7 +189,7 @@ impl PyWorkflowClassifier {
         Ok(result)
     }
 
-    /// Return a copied concrete classifier with its family-specific fit diagnostics.
+    /// Return a copy of the wrapped `Classifier`, with its fit diagnostics.
     #[getter]
     fn classifier(&self) -> PyClassifier {
         PyClassifier {
@@ -194,13 +197,13 @@ impl PyWorkflowClassifier {
         }
     }
 
-    /// Return copied actual Boolean labels, or None before successful fitting.
+    /// Return a copy of the Boolean training labels, or None before a successful fit.
     #[getter]
     fn labels<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray1<bool>>> {
         self.inner.labels().map(|value| value.into_pyarray(py))
     }
 
-    /// Return copied retained-label provenance, or None before a workflow supplies it.
+    /// Return the `ClassificationPredicate` that made the labels, or None before a workflow supplies it.
     #[getter]
     fn predicate(&self) -> Option<PyClassificationPredicate> {
         self.inner
@@ -210,7 +213,7 @@ impl PyWorkflowClassifier {
             })
     }
 
-    /// Return copied accepted designs, exact zero/one targets, optional weights, and native filtering evidence.
+    /// Return a copy of the training data with 0/1 targets, as `CallbackSurrogate.training_data` does.
     #[getter]
     fn training_data<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         self.inner
@@ -233,14 +236,14 @@ impl PyWorkflowClassifier {
     }
 }
 
-/// Extract the explicit native classifier or its retained-label workflow adapter without guessing historical labels.
+/// The model argument of `train_classifier_workflow`: a `Classifier` or a `WorkflowClassifier`.
 struct ClassifierTemplate {
     inner: Model,
 }
 
 impl<'a, 'py> FromPyObject<'a, 'py> for ClassifierTemplate {
     type Error = PyErr;
-    /// Copy an explicit native classifier template or its complete retained-label workflow state.
+    /// Copy a `Classifier` configuration or a `WorkflowClassifier` with its labels.
     fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         if let Ok(model) = value.extract::<PyRef<'_, PyWorkflowClassifier>>() {
             return Ok(Self {
@@ -258,7 +261,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for ClassifierTemplate {
     }
 }
 
-/// Copy actual pool/prediction work and optional signed-margin arrays; margins are not calibrated error probabilities.
+/// Copy the pool and prediction counts and the optional signed margins of one round.
+///
+/// The margins are not calibrated error probabilities.
 fn boundary_result<'py>(
     py: Python<'py>,
     record: &ClassifierBoundaryDiagnostics,
@@ -302,7 +307,7 @@ fn boundary_result<'py>(
     Ok(result)
 }
 
-/// Copy one classifier round, including exact label targets and independent pre-update snapshots.
+/// Copy one classifier round, with its label targets and pre-update snapshots.
 fn iteration_result<'py>(py: Python<'py>, record: &Iteration) -> PyResult<Bound<'py, PyDict>> {
     let result = PyDict::new(py);
     result.set_item("iteration", record.iteration)?;
@@ -376,7 +381,7 @@ fn iteration_result<'py>(py: Python<'py>, record: &Iteration) -> PyResult<Bound<
     Ok(result)
 }
 
-/// Move the final native classifier and copy optional scientific history without inventing complete physical channels.
+/// Copy the workflow result with the final `WorkflowClassifier`; an unavailable physical channel stays None.
 fn learning_result<'py>(
     py: Python<'py>,
     record: LearningWorkflowResult<Model, ArrayD<f64>, ClassifierBoundaryDiagnostics>,
@@ -436,7 +441,7 @@ fn learning_result<'py>(
     Ok(result)
 }
 
-/// Parse every native boundary-pool control through strict scalar helpers; omitted settings keep the thorough source defaults.
+/// Parse the `strategy_options` of `train_classifier_workflow`; an unknown key raises `ValueError`.
 fn boundary_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ClassifierBoundaryOptions> {
     let mut options = ClassifierBoundaryOptions::default();
     if let Some(dictionary) = dictionary {
@@ -456,9 +461,19 @@ fn boundary_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Classifi
     Ok(options)
 }
 
-/// Learn native classifier labels from complete physical evaluations and retain all shared lifecycle evidence.
-/// Inclusive limits classify signed-infinite physical channels. Only exact finite zero/one labels enter native fitting.
-/// The default 1000-row pool retries once at tenfold size only when the first pool contains no novel row.
+/// Learn a classifier of the response limits in rounds near its decision boundary.
+///
+/// `evaluate(designs)` returns a `LearningEvaluation`. The `response` channel ("performance" or
+/// "physical-feasibility") of each evaluation, compared with the inclusive `limits`, gives the label; signed
+/// infinity is a valid response. `model` is a `Classifier` or a `WorkflowClassifier`. `initialization`,
+/// `initial_designs`, `initial_region`, `options`, `callbacks`, and `seed` are those of
+/// `train_learning_workflow`; "observations" uses `initial_evaluation` (a `LearningEvaluation`) instead of
+/// `initial_measures`, and `callbacks` has no `training_weight_function`.
+///
+/// `strategy_options`: `candidate_count` (default 1000) and `retain_candidates` (default True). When the
+/// pool holds no novel design, one retry draws ten times as many candidates. `sampler(region, count)`
+/// replaces the pool sampler, and `trace(record)` receives each round. The decisions are signed margins,
+/// not calibrated error probabilities.
 #[pyfunction]
 #[pyo3(signature=(model, evaluate, bounds, limits, *, response="performance", initialization="sample", initial_designs=None, initial_evaluation=None, initial_region=None, options=None, strategy_options=None, callbacks=None, sampler=None, trace=None, seed=0))]
 #[allow(
@@ -724,7 +739,7 @@ fn train_classifier_workflow<'py>(
     })
 }
 
-/// Register the complete retained-label classifier adapter and rich native classifier learning lifecycle.
+/// Register the classifier learning bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyWorkflowClassifier>()?;
     module.add_class::<PyClassificationPredicate>()?;

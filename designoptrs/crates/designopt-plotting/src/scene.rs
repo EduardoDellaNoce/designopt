@@ -1,9 +1,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Native orthographic three-dimensional numerical scenes.
-//!
-//! Orthographic projection uses parallel viewing rays. Depth sorting is a display approximation.
+//! Orthographic three-dimensional scenes and their camera turns.
 
 use crate::diagnostic::{label_check, rgb};
 use crate::field::IsosurfaceData;
@@ -15,18 +13,20 @@ use std::fmt::Write;
 /// Camera orientation and axis scaling for a three-dimensional scene.
 #[derive(Clone, Debug)]
 pub struct Camera3d {
-    /// Rotation around the vertical z axis, in finite degrees.
+    /// Viewing angle around the vertical z axis in degrees, finite. Default: `35`.
     pub azimuth: f64,
-    /// Viewing elevation in finite degrees, within [-90,90].
+    /// Viewing angle above the horizontal plane in degrees, finite and within `[-90, 90]`.
+    /// Default: `25`.
     pub elevation: f64,
-    /// Normalize each axis range independently. False preserves relative physical lengths.
+    /// Scale each axis range to one length (`true`), or keep the relative physical lengths
+    /// (`false`). Default: `false`.
     pub normalize_axes: bool,
-    /// Labels for the original three coordinate axes.
+    /// Names of the three original coordinate axes. Default: `"x"`, `"y"`, and `"z"`.
     pub axis_labels: [String; 3],
 }
 
 impl Default for Camera3d {
-    /// View from azimuth 35 degrees and elevation 25 degrees, preserving relative physical lengths.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             azimuth: 35.0,
@@ -40,25 +40,24 @@ impl Default for Camera3d {
 /// One three-dimensional colored marker.
 #[derive(Clone, Debug)]
 pub struct Point3d {
-    /// Finite position, or a missing record counted by the renderer.
+    /// Position; a nonfinite coordinate omits the marker and counts it as skipped.
     pub position: [f64; 3],
     /// Marker color.
     pub color: [u8; 3],
-    /// Radius in pixels, finite within (0,32].
+    /// Radius in pixels, within `(0, 32]`.
     pub radius: f64,
 }
 
 /// One three-dimensional segment, including engineering members and trajectory steps.
 #[derive(Clone, Debug)]
 pub struct Line3d {
-    /// Segment endpoints. Nonfinite endpoints omit the segment.
+    /// Segment endpoints. A nonfinite endpoint omits the segment and counts it as skipped.
     pub points: [[f64; 3]; 2],
     /// Stroke color.
     pub color: [u8; 3],
-    /// Stroke width in pixels, finite within (0,32].
+    /// Stroke width in pixels, within `(0, 32]`.
     pub width: f64,
-    /// Solid for data; dashed for reference geometry, such as an undeformed shape, drawn below all
-    /// data; dotted for data without a value, such as a member without a response.
+    /// Stroke pattern, which also sets the drawing order.
     pub pattern: LinePattern,
 }
 
@@ -69,9 +68,11 @@ pub enum LinePattern {
     #[default]
     Solid,
     /// Long dashes, for reference geometry such as an undeformed shape or a queried envelope.
+    /// Dashed segments are drawn below all data; those behind the center of the data box are drawn
+    /// at 40 % opacity.
     Dashed,
     /// Dots, for data without a value, such as a member without a response. Dotted segments sort
-    /// with the data, so other members do not hide them.
+    /// and draw like solid segments, so other members do not hide them.
     Dotted,
 }
 
@@ -86,8 +87,6 @@ impl LinePattern {
     }
 
     /// Return the interface name of the pattern: `"solid"`, `"dashed"`, or `"dotted"`.
-    ///
-    /// Input: the pattern. Output: its exact name, which DesignOptPy and the bindings share.
     /// [`LinePattern::from_name`] reads the name back.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -97,10 +96,10 @@ impl LinePattern {
         }
     }
 
-    /// Return the pattern that a name selects under the choice-name rule of `designopt_core::choice_names`.
+    /// Return the pattern that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
     ///
-    /// Input: `"solid"`, `"dashed"`, or `"dotted"`. Output: the pattern, or `None` for any other
-    /// text. No alias such as `"--"` applies.
+    /// The names are `"solid"`, `"dashed"`, and `"dotted"`. No alias such as `"--"` applies.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["solid", "dashed", "dotted"]) {
             Some("solid") => Some(Self::Solid),
@@ -114,17 +113,17 @@ impl LinePattern {
 /// One triangle with a constant face color.
 #[derive(Clone, Debug)]
 pub struct Triangle3d {
-    /// Triangle vertices. Nonfinite vertices omit the triangle.
+    /// Triangle vertices. A nonfinite vertex omits the triangle and counts it as skipped.
     pub points: [[f64; 3]; 3],
     /// Fill and outline color.
     pub color: [u8; 3],
-    /// Fill opacity within `[0,1]`.
+    /// Fill opacity within `[0, 1]`.
     pub opacity: f64,
-    /// True when the triangle is a face of a closed surface with outward winding: the normal
+    /// `true` marks a face of a closed surface with outward winding: the normal
     /// `(points[1] - points[0]) × (points[2] - points[0])` points out of the enclosed volume. Set it
     /// only for such faces, as [`crate::candidate_slice_scene`] does from
     /// [`crate::CandidateSliceData::closed_surface`]. A translucent marked face that turns away
-    /// from the viewer is then not written (back-face culling, see [`scene3d_svg`]). False draws
+    /// from the viewer is then not written (back-face culling, see [`scene3d_svg`]). `false` draws
     /// both sides: open surfaces, sheets, and faces of unknown winding.
     pub closed_surface: bool,
 }
@@ -132,24 +131,26 @@ pub struct Triangle3d {
 /// A text label anchored in the original three-dimensional coordinate system.
 #[derive(Clone, Debug)]
 pub struct Label3d {
-    /// Finite position, or a missing label counted by the renderer.
+    /// Position; a nonfinite coordinate omits the label and counts it as skipped.
     pub position: [f64; 3],
-    /// Escaped, bounded XML text.
+    /// Plain text, escaped when drawn. It must not be too long or hold characters that XML
+    /// forbids.
     pub text: String,
 }
 
 /// Inspectable scene geometry. The scene contains no model callbacks or window handles.
 #[derive(Clone, Debug, Default)]
 pub struct Scene3d {
-    /// Independent category markers.
+    /// Independent markers.
     pub points: Vec<Point3d>,
-    /// Independent segments. Omit steps around missing records when constructing a trajectory.
+    /// Independent segments. For a trajectory, omit the steps around missing records.
     pub lines: Vec<Line3d>,
-    /// Filled triangles, such as a hull or sampled isosurface.
+    /// Filled triangles, such as a hull or a sampled isosurface.
     pub triangles: Vec<Triangle3d>,
-    /// Optional engineering labels.
+    /// Text labels, such as member numbers.
     pub labels: Vec<Label3d>,
-    /// Optional legend entries, drawn above the scene. `isosurface_scene` names its levels here.
+    /// Legend entries drawn above the scene, at most 64. [`isosurface_scene`] names its levels
+    /// here.
     pub legend: Vec<SceneLegendEntry>,
     /// Optional finite, ordered range `[low, high]` of each coordinate that the box axes cover,
     /// such as the design-space ranges of the drawn variables. The box then spans these ranges
@@ -180,9 +181,8 @@ pub enum SceneSymbol {
 /// One legend entry of a scene: a label, its color, and the symbol of its primitives.
 #[derive(Clone, Debug)]
 pub struct SceneLegendEntry {
-    /// Plain text, escaped when drawn. An empty label draws no legend entry, so the legend has no
-    /// key without text; the primitives of its color stay drawn. A scene whose entries all have
-    /// empty labels draws no legend (the legend rule of DesignOptPy `legend_valid`).
+    /// Plain text, escaped when drawn. An empty label draws no legend entry, but the primitives of
+    /// its color stay drawn. A scene whose entries all have empty labels draws no legend.
     pub label: String,
     /// Red, green, and blue components.
     pub color: [u8; 3],
@@ -190,17 +190,23 @@ pub struct SceneLegendEntry {
     pub symbol: SceneSymbol,
 }
 
-/// Convert sampled level triangles to an inspectable scene, with one color per distinct level.
+/// Convert sampled level triangles to a scene, with one color and one translucent surface per
+/// distinct level.
+///
 /// Levels are ordered quantities, so their colors follow a light-to-medium blue ramp from the
-/// lowest to the highest level; the ramp stops short of navy, because stacked translucent
-/// surfaces darken toward grey. The scene legend names each level, and with several levels each
+/// lowest to the highest level. The ramp stops short of navy, because stacked translucent
+/// surfaces darken toward grey. The scene legend names each level. With several levels, each
 /// surface also carries a direct label ("level 0.6") at its highest vertex, so nested surfaces
-/// can be told apart where translucency mixes their colors. Shells whose bounding boxes nest are
-/// also named by place, "level 0.25 (inner)" and "level 0.6 (outer)", and take the ramp from
-/// inner (dark) to outer (light): an inner shell is seen through the outer ones, so its apparent
-/// tone then agrees with its darker key. Accept at most one million triangles
-/// and 64 distinct levels.
-/// Geometry remains unchanged. Source missing-cell evidence stays in `IsosurfaceData`.
+/// stay apart where translucency mixes their colors. Shells whose bounding boxes nest are named by
+/// place, such as "level 0.25 (inner)", and take the ramp from inner (dark) to outer (light): an
+/// inner shell is seen through the outer ones, so its apparent tone then agrees with its darker
+/// key. The geometry is copied unchanged; the missing-cell counts stay in `data`.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when `opacity` is
+/// outside `[0, 1]`, when there are more than one million triangles or 64 distinct levels, or when
+/// a level or a vertex coordinate is not finite.
 pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> {
     if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) || data.triangles.len() > 1_000_000 {
         return Err(invalid(
@@ -310,99 +316,64 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
     Ok(scene)
 }
 
-/// Draw bounded three-dimensional primitives with a parallel-ray camera and depth-sorted SVG elements.
-/// `max_points` bounds the combined primitive count, including labels. Missing primitives are counted once.
-/// The bounding box of the data is drawn as thin grey edges under the data; with
-/// [`Scene3d::axis_limits`], the box also covers those ranges (limits that are not finite and
-/// ordered are an input error). Each axis with a
-/// nonzero extent carries nice tick values and its name from `camera.axis_labels` on one box
-/// edge (the lowest edge for an axis that runs mostly horizontally on the screen, the leftmost
-/// edge otherwise), so the reader can read coordinates. A note below the title states the camera.
-/// Triangles are shaded by their angle to the viewing direction, so curved surfaces read as 3D.
-/// Points in [`crate::style::BAD_COLOR`] are drawn as crosses. Labels sit on white chips and are
-/// drawn last; a label that would overlap an earlier one is left out, and a note at the lower
-/// right counts these. `scene.legend` entries appear above the scene, at most 64; an entry with
-/// an empty label is not drawn, and a surface key takes the mean opacity of the triangles in its
-/// color. Text sizes come from `options`: labels and notes take `text_font_size`, box tick
+/// Draw a three-dimensional scene with an orthographic camera.
+///
+/// An orthographic projection maps points along parallel viewing rays onto the screen plane, so it
+/// has no perspective and one screen scale in both directions. The renderer paints the primitives
+/// far to near (painter sorting): a triangle sorts by its mean depth, a segment by its midpoint,
+/// and a marker at a segment end just after the nearest segment it joins, so a node lies on its
+/// members. Painter sorting is a display approximation: intersecting triangles can occlude
+/// imperfectly, and the figure proves no hidden-surface order or numerical feasibility.
+///
+/// The figure is always `options.width` by `options.height` pixels, and the projected scene is
+/// centered in the room that the title, notes, and legend leave. Thin grey edges draw the bounding
+/// box of the data, extended to [`Scene3d::axis_limits`] when given. Each axis with a nonzero
+/// extent carries tick values and its name from `camera.axis_labels` on one box edge: the lowest
+/// edge for an axis that runs mostly horizontally on the screen, else the leftmost edge. So a long
+/// name can sit on either side, depending on the azimuth. An axis name moves outward until it
+/// clears the tick labels and the other names. When the box text does not fit in the figure, the
+/// view is laid out again, up to three times: names break on two lines, a vertical axis name turns
+/// to read upward, and the box shrinks. The box never grows. Explicit `options.x_limits` or
+/// `options.y_limits` keep the first layout. A note below the title states the camera.
+///
+/// Triangles are shaded by their angle to the viewing direction (Lambert shading with the light at
+/// the viewer), so curved surfaces read as 3D. Points in [`BAD_COLOR`] are drawn as crosses.
+/// Labels sit on white chips and are drawn last; a label that would overlap an earlier one is left
+/// out, and a note at the lower right counts these. A surface key of `scene.legend` takes the mean
+/// opacity of the triangles in its color. Labels and notes take `options.text_font_size`, tick
 /// numbers `axes_font_size`, axis names `label_font_size`, and the title `title_font_size`;
-/// `options.interpreter` governs the markup of the axis names. The plot title is
-/// [`Scene3d::title`] or `options.title`; a figure has one title line, so setting both is an
-/// input error.
+/// `options.interpreter` sets the markup of the axis names. The plot title is [`Scene3d::title`] or
+/// `options.title`.
 ///
-/// Figure size: the figure is always `options.width` by `options.height` pixels, also in every
-/// frame of a camera turn. The projection has one screen scale in both directions. A projected
-/// scene that is wide for the room of the data area (the figure without the title, note, legend,
-/// and count-note bands) fills its width and is centered between the bands, with equal empty
-/// bands above and below it; a tall one fills its height and is centered, with empty bands left
-/// and right.
+/// # Translucent surfaces and back-face culling
 ///
-/// Box text: each line of a tick label or an axis name has a text box, the width from the text
-/// width estimate of the crate and the height of one font size (three quarters above the
-/// baseline), turned with a turned name. An axis name whose box would cross a tick label of any
-/// axis or an axis name placed before moves outward, away from the box, until it keeps 4 pixels
-/// clear of them (see `draw_box_axes`); a name that crosses nothing keeps its place.
+/// The translucent triangles of one color and opacity form one surface, written as one SVG group
+/// that carries the opacity. Inside the group the faces are opaque and drawn far to near, so only
+/// the nearest face shows at each pixel. A viewing ray that meets a closed surface enters it
+/// through a front face before it can reach a back face, so a back face never shows. A translucent
+/// face with [`Triangle3d::closed_surface`] whose outward normal points away from the viewer is
+/// therefore not written. This about halves the size of a closed surface. Its written faces take
+/// a wider seam stroke, which grows the silhouette by 0.2 pixel. Faces of open surfaces and opaque
+/// faces are always written.
 ///
-/// Room for the box text: the first layout reserves room from the text heights, below and beside
-/// the box a tick label, an axis name, and 28 pixels of gaps (58 pixels at the default sizes), and
-/// above it one axis name (16 pixels). The box text fits when it keeps 8 pixels inside the left
-/// and right figure edges, stays inside the data area on the side of a color key, lies between
-/// the top and the bottom of the figure, and no axis name crosses a tick label or another name.
-/// Beside the box the text is horizontal, so it needs its width, which the first layout can
-/// miss. When the text does not fit, the view is laid out again, in the first of four stages
-/// whose text fits: (1) one-line names and a box of at least 80 pixels of width; (2) each name
-/// that contains a space on two lines, broken at the space that keeps the wider line narrowest;
-/// (3) also the name of an axis that runs mostly vertically on the screen turned to read upward
-/// along its edge, as the label of a vertical 2D axis, so it is one label size wide; (4) the
-/// names of stage 3 with a box below 80 pixels, down to the width at which an axis would lose its
-/// ticks and name (an edge under 40 pixels). In each stage, the box shrinks to the width that the
-/// widest data area keeps after the text on both sides, and to the height that the tallest data
-/// area keeps after the text below and above it: the rooms below and above the box hold the
-/// measured text, at least 58 (77 with two-line names) and 16 pixels at the default sizes. When
-/// no stage fits, stage 4 stays and the text passes its limits. The new layout is drawn at exactly
-/// the scale chosen from the measured text, never at a larger scale than the first layout, so the
-/// box never grows, and an edge too short for ticks and a name does not get them back; its text
-/// is measured and checked again, up to three new layouts. A new layout keeps the data area of
-/// the first layout: its data area keeps the height of the first data area, and the box with the
-/// rooms for its text is centered in it. Only when the text needs more height than the first data
-/// area (wide content gives a first data area lower than its room) does the data area grow, at
-/// most to its room. With names such as `Mass of all four propellers [g]` and the default
-/// text sizes, the 480 x 480, 420 x 460, 420 x 360, and 640 x 396 figures fit at the tested
-/// camera angles, with and without a color key. A view whose text fits keeps the first layout.
-/// Explicit `options.x_limits` or `options.y_limits` keep the first layout too. Which edge
-/// carries a name depends on the camera azimuth, so a long name can sit on either side. Edges
-/// whose screen places differ by less than 1e-6 pixel tie, and the one nearest the viewer wins,
-/// so the choice does not depend on rounding and the floor axes of a side view keep their names
-/// on opposite sides (see `draw_box_axes`).
-/// Painter sorting uses the mean depth of a triangle and the midpoint of a segment; a marker at a
-/// segment end sorts just after the nearest segment it joins, so a node lies on its members. Dashed
-/// segments are references: they come first, and those behind the center of the data box are
-/// drawn at 40 % opacity. Dotted segments are data (for example a member without a response) and
-/// sort and draw like solid segments.
-/// Intersecting triangles can have imperfect occlusion.
-/// No perspective, hidden-surface proof, or inferred numerical feasibility is claimed.
+/// # Counts
 ///
-/// Translucent surfaces: the translucent triangles of one color and opacity form one surface. It
-/// is written as one group that carries the opacity, the shared stroke, and `fill` and `stroke`
-/// set to `currentColor`; each face writes only its shaded `color` and its vertices, rounded to
-/// 0.1 pixel and written as one move and two relative steps. Inside the group the faces are
-/// opaque and drawn far to near, with a stroke in the face color (0.4 pixel) that closes the
-/// anti-aliasing seams between neighbors. Opaque triangles are written one by one with the same
-/// path form and their full style.
+/// `plotted` counts every finite primitive, written or culled; [`SvgPlot::hidden_back_faces`]
+/// counts the culled faces. Each nonfinite primitive is counted once as skipped. The count note
+/// names the kinds, such as "shown: 64 points, 163 segments, 119880 surface triangles (48218
+/// hidden back faces not drawn); omitted as nonfinite: 0"; without culled faces the parenthesis is
+/// left out.
 ///
-/// Back-face culling: a translucent face with [`Triangle3d::closed_surface`] whose outward normal
-/// points away from the viewer (a back face) is not written, and the written faces of a closed
-/// surface take a 0.8-pixel seam stroke. Theory: a viewing ray that meets a closed surface enters it through a front face
-/// before it can reach a back face, and inside the group only the nearest face shows at each
-/// pixel, so a back face never shows. The back faces also filled the anti-aliasing seams of the
-/// front faces; the wider stroke closes them again and grows the silhouette by 0.2 pixel. About
-/// half of the faces of a closed surface are back faces, so culling about halves the size of its
-/// group.
-/// Faces of open surfaces and opaque faces are always written.
+/// # Errors
 ///
-/// Counts: `plotted` counts every finite primitive, written or culled, and
-/// [`SvgPlot::hidden_back_faces`] counts the culled faces. The count note names the kinds, such as
-/// "shown: 64 points, 163 segments, 119880 surface triangles (48218 hidden back faces not drawn);
-/// omitted as nonfinite: 0"; without culled faces the parenthesis is left out.
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when:
+/// - both `scene.title` and `options.title` are set, or `options` fail [`PlotOptions::validate`];
+/// - a camera angle is not finite, or the elevation is outside `[-90, 90]`;
+/// - an axis name, label text, or legend label is too long or holds characters that XML forbids;
+/// - the points, segments, triangles, and labels together exceed `options.max_points`;
+/// - a marker radius or line width is outside `(0, 32]`, or a triangle opacity is outside `[0, 1]`;
+/// - `scene.legend` has more than 64 entries;
+/// - `scene.axis_limits` are not finite and ordered.
 pub fn scene3d_svg(scene: &Scene3d, camera: &Camera3d, options: &PlotOptions) -> Result<SvgPlot> {
     render_scene(scene, camera, options, SceneRenderExtras::default())
 }
@@ -412,37 +383,34 @@ pub fn scene3d_svg(scene: &Scene3d, camera: &Camera3d, options: &PlotOptions) ->
 /// Azimuth is the viewing angle around the vertical axis; elevation is the viewing angle above
 /// the horizontal plane. Both are in degrees, as in [`Camera3d`].
 ///
-/// Frame schedule: the turn has `n = round(duration × frames_per_second)` frames, rounded half to
-/// even (the rule of Python `round`, so 2.5 gives 2 frames and 3.5 gives 4). Frame `k`, zero-based,
-/// views the scene from azimuth `start + 360 × k / n` at the constant elevation. The last frame
-/// stops one step before the start view, so a looping animation does not show the start view
-/// twice. DesignOptPy `save_gif_video_3d_azimuth_rotation` uses the same inputs, defaults, and
-/// schedule.
-///
-/// Start view: `camera_position` sets both angles. Without it, `initial_azimuth` and `elevation`
-/// replace the angles of the camera that [`azimuth_rotation_frame`] receives; `None` keeps them.
+/// The turn has `n = round(duration × frames_per_second)` frames, rounded half to even (2.5 gives
+/// 2 frames and 3.5 gives 4). Frame `k`, zero-based, views the scene from azimuth
+/// `start + 360 × k / n` at the constant elevation. The last frame stops one step before the start
+/// view, so a looping animation does not show the start view twice. `camera_position` sets both
+/// start angles. Without it, `initial_azimuth` and `elevation` replace the angles of the camera
+/// that [`azimuth_rotation_frame`] receives, and `None` keeps them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AzimuthRotationOptions {
-    /// Azimuth of the first frame in degrees, finite. `None`: the azimuth of the supplied camera.
+    /// Azimuth of the first frame in degrees, finite. Default: `None`, which keeps the azimuth of
+    /// the supplied camera.
     pub initial_azimuth: Option<f64>,
-    /// Constant elevation in degrees, finite and within [-90, 90]. `None`: the elevation of the
-    /// supplied camera.
+    /// Constant elevation in degrees, finite and within `[-90, 90]`. Default: `None`, which keeps
+    /// the elevation of the supplied camera.
     pub elevation: Option<f64>,
     /// Viewing direction `[x, y, z]` from the center of the scene: finite, not all zero. It sets
     /// the azimuth `atan2(y, x)` and the elevation `atan2(z, hypot(x, y))`, in degrees. The view
-    /// is orthographic, so only the direction counts, not the distance. It cannot be combined with
-    /// `initial_azimuth` or `elevation`, which would then have no effect.
+    /// is orthographic, so only the direction counts, not the distance. It excludes
+    /// `initial_azimuth` and `elevation`. Default: `None`.
     pub camera_position: Option<[f64; 3]>,
-    /// Animation length in seconds, finite and positive. Default 5.
+    /// Animation length in seconds, finite and positive. Default: `5`.
     pub duration: f64,
-    /// Frame rate in frames per second, finite and positive. Default 30.
-    /// Frames = round(duration × frames_per_second), ties to even.
+    /// Frame rate in frames per second, finite and positive. Default: `30`.
     pub frames_per_second: f64,
 }
 
 impl Default for AzimuthRotationOptions {
-    /// A 5-second turn at 30 frames per second (150 frames) that starts at the supplied camera,
-    /// the DesignOptPy defaults.
+    /// Return a 5-second turn at 30 frames per second (150 frames) that starts at the supplied
+    /// camera.
     fn default() -> Self {
         Self {
             initial_azimuth: None,
@@ -457,20 +425,26 @@ impl Default for AzimuthRotationOptions {
 impl AzimuthRotationOptions {
     /// Check every field, their combination, and the frame count.
     ///
-    /// Errors (`InvalidInput`), in this order: a duration or frame rate that is not finite and
-    /// positive; a product `duration × frames_per_second` that is not finite; a rounded frame
-    /// count below one or not below 2^53 (the range of exact integers in `f64`); a nonfinite
-    /// `initial_azimuth`; an `elevation` that is not finite or outside [-90, 90]; a
-    /// `camera_position` with a nonfinite coordinate or all coordinates zero; and a
-    /// `camera_position` together with `initial_azimuth` or `elevation`.
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput), in this order, when:
+    /// - `duration` or `frames_per_second` is not finite and positive, or their product is not
+    ///   finite;
+    /// - the rounded frame count is below one, or not below 2^53 (the range of exact integers in
+    ///   `f64`), or above the index range of the platform;
+    /// - `initial_azimuth` is not finite, or `elevation` is not finite or lies outside `[-90, 90]`;
+    /// - `camera_position` has a nonfinite coordinate or is all zero, or is set together with
+    ///   `initial_azimuth` or `elevation`.
     pub fn validate(&self) -> Result<()> {
         self.frame_count().map(|_| ())
     }
 
     /// Return the number of frames of the turn, `round(duration × frames_per_second)` with ties
-    /// to even, after the checks of [`AzimuthRotationOptions::validate`].
+    /// to even: a count in `[1, 2^53)`.
     ///
-    /// Output: a count in `[1, 2^53)`. Errors: the input errors of `validate`.
+    /// # Errors
+    ///
+    /// The errors of [`AzimuthRotationOptions::validate`].
     pub fn frame_count(&self) -> Result<usize> {
         if !(self.duration.is_finite() && self.duration > 0.0) {
             return Err(invalid("duration must be finite and positive"));
@@ -542,41 +516,31 @@ pub struct AzimuthRotationFrame {
 /// Render frame `frame` of one full azimuth turn of a scene, with the scale and size that every
 /// frame of the turn shares.
 ///
-/// Inputs: the `scene`; the supplied `camera`, whose angles start the turn unless `rotation`
-/// replaces them and whose `normalize_axes` and `axis_labels` every frame keeps; the turn
-/// `rotation` (see [`AzimuthRotationOptions`] for the schedule); the figure `options`; and the
-/// zero-based `frame`, below `rotation.frame_count()`.
-/// Output: the frame index, its camera, and its SVG view, drawn as [`scene3d_svg`] draws one view.
-/// The camera azimuth is `start + 360 × frame / n`, wrapped into [0, 360) so the camera note reads
-/// "azimuth 0°" instead of "azimuth 360°"; a turn by 360 degrees gives the same view.
+/// The frame is drawn as [`scene3d_svg`] draws one view. `camera` starts the turn unless
+/// `rotation` replaces its angles, and every frame keeps its `normalize_axes` and `axis_labels`.
+/// The frame camera has the azimuth of the schedule of [`AzimuthRotationOptions`], wrapped into
+/// `[0, 360)`. A whole turn is a loop over `0..rotation.frame_count()?`, or a frame writer that
+/// calls `|k| Ok(azimuth_rotation_frame(&scene, &camera, &rotation, &options, k)?.plot)` once per
+/// frame. The function keeps nothing between calls, so memory does not depend on the frame count,
+/// and the borrowed scene and camera stay unchanged.
 ///
-/// Constant scale and size: every frame of the turn uses one fixed projected window instead of
-/// the fitted extent of its own view. The window is the range `[-R, R]` on both screen axes, with
-/// the first room for the box tick labels that `scene3d_svg` adds. A frame does not lay the view
-/// out again for text beside the box, as the scale would then change from frame to frame, so a
-/// long axis name beside the box can pass the figure edge. `R` is the radius of the sphere
-/// through the corners of the data bounding box (its circumscribed sphere), in the coordinates
-/// that the renderer projects. The camera note wraps as if its azimuth had its widest text. So
-/// every frame of one turn has the same root width and height, as a GIF or a frame slider needs.
-/// Explicit `options.x_limits` and `options.y_limits` replace the window in every frame. An empty
-/// scene gives frames with the empty-scene axes of the renderer.
+/// Every frame uses one fixed projected window, `[-R, R]` on both screen axes, where `R` is the
+/// radius of the sphere through the corners of the data box. An orthographic projection never
+/// lengthens a distance, and the renderer centers the data box at the origin, so this window holds
+/// the whole scene in every view direction. The camera note wraps as if its azimuth had its widest
+/// text. So every frame of one turn has the same width and height, as a GIF or a frame slider
+/// needs. A frame is not laid out again for the box text, because the scale would then change
+/// between frames, so a long axis name beside the box can pass the figure edge. Explicit
+/// `options.x_limits` and `options.y_limits` replace the window in every frame. An empty scene
+/// gives frames with the empty-scene axes of [`scene3d_svg`].
 ///
-/// A whole turn is a loop over `0..rotation.frame_count()?`, or a frame writer that calls
-/// `|k| Ok(azimuth_rotation_frame(&scene, &camera, &rotation, &options, k)?.plot)` once per frame.
-/// The function keeps nothing between calls: memory does not depend on the frame count, and the
-/// borrowed scene and camera stay unchanged.
+/// # Errors
 ///
-/// Errors (`InvalidInput`), all before rendering, in this order: the errors of
-/// [`AzimuthRotationOptions::validate`]; the errors of [`PlotOptions::validate`]; a start azimuth
-/// that is not finite or a start elevation outside [-90, 90] taken from `camera`
-/// ("elevation must be finite and within [-90, 90]"); and `frame` at or beyond the frame count
-/// ("frame {frame} is outside the {n} frames of this rotation"). The scene errors of
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput), before rendering, in
+/// this order: the errors of [`AzimuthRotationOptions::validate`] and of
+/// [`PlotOptions::validate`]; a start azimuth from `camera` that is not finite, or a start
+/// elevation outside `[-90, 90]`; and `frame` not below the frame count. The errors of
 /// [`scene3d_svg`] follow.
-///
-/// Theory: an orthographic projection maps 3D points along parallel viewing rays onto the screen
-/// plane, so it never lengthens a distance. The renderer centers the data box at the origin, so
-/// every point of the box lies within `R` of the center in every view direction, and the window
-/// `[-R, R]` holds the whole scene in every frame of the turn.
 pub fn azimuth_rotation_frame(
     scene: &Scene3d,
     camera: &Camera3d,
@@ -606,9 +570,9 @@ pub fn azimuth_rotation_frame(
             "frame {frame} is outside the {count} frames of this rotation"
         )));
     }
-    // `360 * frame` is exact, then one correctly rounded division, as in DesignOptPy, so the
-    // angles agree to the last bit before wrapping. `rem_euclid` can return exactly 360 for a
-    // tiny negative sum; that is the start view, 0.
+    // `360 * frame` is exact, then one correctly rounded division, so the angles agree to the
+    // last bit with the schedule `start + 360 k / n` before wrapping. `rem_euclid` can return
+    // exactly 360 for a tiny negative sum; that is the start view, 0.
     let turned = (start + 360.0 * frame as f64 / count as f64).rem_euclid(360.0);
     let frame_camera = Camera3d {
         azimuth: if turned == 360.0 { 0.0 } else { turned },
@@ -633,40 +597,37 @@ pub fn azimuth_rotation_frame(
 
 /// Write one full azimuth turn of a scene as a looping GIF file, in batches of frames.
 ///
-/// Needs the Cargo feature `gif-export`. The function renders the frames of
-/// [`azimuth_rotation_frame`] through [`crate::animation::write_gif`]: `gif.workers` threads
-/// (default: every available thread) build, rasterize, and quantize the frames of one batch to at
-/// most 256 colors, and the calling thread writes them in frame order before the next batch
-/// starts. The file is byte-identical for every thread count; `WorkerCount::ONE` renders and
-/// writes one frame at a time.
+/// Needs the Cargo feature `gif-export`. The frames of [`azimuth_rotation_frame`] go through
+/// [`crate::animation::write_gif`]: `gif.workers` threads (default: every available thread)
+/// build, rasterize, and quantize the frames of one batch to at most 256 colors, and the calling
+/// thread writes them in frame order. The file is byte-identical for every thread count, and
+/// `WorkerCount::ONE` renders and writes one frame at a time. Memory holds at most a batch of 4
+/// quantized frames per thread (one byte per pixel) and one frame in work per thread, so it does
+/// not grow with the frame count. A long turn still takes a long time and makes a large file.
 ///
-/// Inputs: `scene`, `camera`, `rotation`, and `options` as for [`azimuth_rotation_frame`]; `gif`,
-/// the GIF options, or `None` for [`crate::animation::GifOptions::default`]; and `path`, the file
-/// to write, whose parent folder must exist. The function writes exactly to `path`: it does not
-/// change the suffix, as [`SvgPlot::write`] does not.
-/// Output: the [`crate::animation::GifSummary`] of the published file, with
+/// `gif` gives the GIF options, or `None` for [`crate::animation::GifOptions::default`]. The
+/// function writes exactly to `path`, whose parent folder must exist, and does not change the
+/// suffix. It returns the [`crate::animation::GifSummary`] of the published file, with
 /// `rotation.frame_count()` frames.
 ///
-/// Timing: the playback rate is `rotation.frames_per_second`. Every frame has the delay
-/// `gif.frame_delay_milliseconds`, or else `round(1000 / frames_per_second)` milliseconds with ties
-/// to even, stored as `floor(delay / 10)` hundredths of a second: 30 frames per second give 3
-/// hundredths and 60 give 1. This is the DesignOptPy rule, where `gif_options["duration"]`
-/// replaces the rate-based delay. Loop: `gif.loop_count` 0 (default) repeats forever, as
-/// DesignOptPy `gif_options["loop"]` 0 does; `n > 0` repeats `n` times after the first play.
+/// Every frame has the delay `gif.frame_delay_milliseconds`, or else
+/// `round(1000 / frames_per_second)` milliseconds with ties to even, stored as `floor(delay / 10)`
+/// hundredths of a second: 30 frames per second give 3 hundredths and 60 give 1, so the playback
+/// rate follows `rotation.frames_per_second`.
+/// `gif.loop_count` 0 (the default) repeats forever, and `n > 0` repeats `n` times after the first
+/// play.
 ///
-/// Memory: the writer holds at most one batch of 4 quantized frames per thread (one byte per
-/// pixel) and one frame in work per thread, and each frame call keeps nothing, so memory does not
-/// grow with the frame count and the frame count has no limit. With one thread, it holds one
-/// raster frame. A long turn takes a long time and makes a large file.
+/// # Errors
 ///
-/// Errors (`InvalidInput`), before any file work, in this order: the errors of
-/// [`AzimuthRotationOptions::validate`]; the errors of [`PlotOptions::validate`]; the errors of
-/// [`crate::animation::GifOptions::validate`]; a resolved delay above 655350 milliseconds, the
-/// 16-bit GIF field ("GIF delay must be positive, finite, and at most 655350 milliseconds", the
-/// DesignOptPy message), which a rate below about 0.0015 frames per second gives; and a missing
-/// parent folder. Then the frame errors of [`azimuth_rotation_frame`] and the raster, size, and
-/// file errors of the GIF writer. A failed export keeps the previous file at `path` and removes
-/// its temporary file.
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput), before any file work, in
+/// this order: the errors of [`AzimuthRotationOptions::validate`], [`PlotOptions::validate`], and
+/// [`crate::animation::GifOptions::validate`]; a resolved delay above 655350 milliseconds (the
+/// 16-bit GIF field, reached below about 0.0015 frames per second); and a missing parent folder.
+/// Then the errors of [`azimuth_rotation_frame`] and the raster, size, and file errors of the GIF
+/// writer follow. A failed export keeps the previous file at `path` and removes its temporary
+/// file.
+///
+/// # Examples
 ///
 /// ```no_run
 /// use designopt_plotting::animation::GifOptions;
@@ -2342,8 +2303,9 @@ fn two_line_name(label: &str, factor: &str, sizes: FigureText) -> Option<(String
 /// anti-aliasing seams between neighboring faces.
 const SEAM_WIDTH: f64 = 0.4;
 
-/// Seam stroke of a face of a closed surface whose back faces are culled, in pixels. The back
-/// faces no longer fill the seams, so the stroke reaches 0.4 pixel past each edge instead of 0.2.
+/// Seam stroke of a face of a closed surface whose back faces are culled, in pixels. Without the
+/// back faces behind them, the seams stay open, so the stroke reaches 0.4 pixel past each edge
+/// instead of 0.2.
 /// Of the tested widths 0.6, 0.8, 1.0, and 1.2 pixels, 0.8 changed the fewest pixels against the
 /// drawing with back faces.
 const CULLED_SEAM_WIDTH: f64 = 0.8;

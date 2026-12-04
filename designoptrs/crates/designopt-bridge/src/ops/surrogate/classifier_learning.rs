@@ -234,7 +234,7 @@ fn train_classifier_workflow(args: &Args, context: &mut CallContext) -> BridgeRe
     super::mapping_learning::mapping_result(result, latch, &boundary_result)
 }
 
-/// Register real retained-label objects, the from_fitted factory, and complete classifier lifecycle execution.
+/// Register the retained-label objects, the from_fitted factory, and complete classifier lifecycle execution.
 pub(super) fn register(registry: &mut Registry) {
     registry
         .register_class(

@@ -2,17 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Plain run histories of stochastic solution space optimization (SSO), the input of the SSO views.
-//!
-//! Behavior: [`SsoRunHistory`] holds the per-iteration series of one box or component run with the
-//! field names of the DesignOptPy run metrics (`BoxRunMetrics`, `ComponentRunMetrics`). The plot
-//! functions take it as plain data and never call a solver; `designopt_examples::sso_figures`
-//! converts `designopt-sso` results into it. [`validate_history`] checks the alignment of every
-//! series before any drawing.
-//!
-//! Theory: a run history is a record of what a run measured. Sample purity is the acceptable
-//! fraction of the sampled designs, an estimate; it does not prove that the whole region is
-//! acceptable. A normalized measure divides a measure by the design-space measure, so runs on
-//! different design spaces compare. The record certifies nothing beyond the recorded values.
 
 use crate::{DesignOptError, Result, SvgPlot, invalid};
 use ndarray::Array2;
@@ -20,7 +9,8 @@ use ndarray::Array2;
 /// One named figure: the save name without extension and the SVG plot.
 ///
 /// The name can contain `/` for a subfolder (`Component0/Iteration1`). The plot functions write
-/// no file; a lesson saves each view with `out.write_svg(&format!("{}.svg", view.name), &view.plot)`.
+/// no file; save each view with [`SvgPlot::write`] at a path such as `{folder}/{name}.svg`.
+/// Create the subfolder first: [`SvgPlot::write`] needs an existing parent directory.
 #[derive(Clone, Debug)]
 pub struct NamedPlot {
     /// Save name without extension, such as `TotalMeasure`.
@@ -49,7 +39,8 @@ impl SsoRunKind {
         }
     }
 
-    /// Return the kind that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
+    /// Return the kind that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["box", "component"]) {
             Some("box") => Some(Self::Box),
@@ -78,7 +69,8 @@ impl SsoPhase {
         }
     }
 
-    /// Return the phase that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
+    /// Return the phase that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["exploration", "consolidation"]) {
             Some("exploration") => Some(Self::Exploration),
@@ -91,7 +83,8 @@ impl SsoPhase {
 /// The target purity of a run's growth-rate adaptation, when known.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum GrowthTarget {
-    /// The history comes from precomputed metrics without options; a caller value is drawn as given.
+    /// The history comes from precomputed metrics without options; a target value of the caller
+    /// is drawn as given.
     #[default]
     Unrecorded,
     /// The run kept its growth rate (`adaptive_growth == false`), so it has no target.
@@ -111,7 +104,7 @@ impl GrowthTarget {
     }
 }
 
-/// One timed stage of an SSO iteration, with the DesignOptPy stage keys.
+/// One timed stage of an SSO iteration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SsoStage {
     /// Adapt the growth rate.
@@ -160,7 +153,8 @@ impl SsoStage {
         Self::Convergence,
     ];
 
-    /// Return the stage key, the suffix of the DesignOptPy field `time_elapsed_<key>`.
+    /// Return the stage key, such as `"trimming_order"`, the suffix of the recorded field
+    /// `time_elapsed_<key>`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AdaptGrowthRate => "adapt_growth_rate",
@@ -179,8 +173,8 @@ impl SsoStage {
         }
     }
 
-    /// Return the stage that a key selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another
-    /// name.
+    /// Return the stage that a key selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -281,10 +275,18 @@ pub struct SsoBoxBounds {
 /// Plain per-iteration history of one SSO run, the input of [`crate::sso_metric_views`] and
 /// [`crate::sso_comparison_views`].
 ///
-/// Field names equal the DesignOptPy `BoxRunMetrics` and `ComponentRunMetrics` field names. `n`,
-/// the number of iterations, is `measure_before_trim.len()`; every per-iteration series has `n`
-/// values. NaN marks an unavailable value; an infinite measure, purity, or normalized measure is
-/// unavailable as well. `Default` is an empty box history (`n = 0`).
+/// A run history records what a run measured, and it certifies nothing beyond the recorded
+/// values. Sample purity is the acceptable fraction of the sampled designs, an estimate with a
+/// binomial sampling error; a high purity does not prove that the whole region is acceptable. A
+/// normalized measure divides a measure by the design-space measure, so runs on different design
+/// spaces compare. The plot functions take the history as plain data and never call a solver;
+/// `designopt_examples::sso_figures` converts `designopt-sso` results into it.
+///
+/// `n`, the number of iterations, is `measure_before_trim.len()`; every per-iteration series has
+/// `n` values. NaN marks an unavailable value; an infinite measure, purity, or normalized measure
+/// is unavailable as well. `Default` is an empty box history (`n = 0`). The views check the
+/// alignment of every series, the stage table of the run kind, and the kind-specific fields before
+/// any drawing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SsoRunHistory {
     /// Box or component run; selects wording and the kind-specific views.
@@ -335,7 +337,8 @@ pub struct SsoRunHistory {
     pub normalized_component_measure_after_trim: Option<Array2<f64>>,
     /// Component only: padding share per iteration, in `[0, 1]`.
     pub padding_ratio: Option<Vec<f64>>,
-    /// Recorded stage durations (`time_elapsed_<stage>` in DesignOptPy); empty when none.
+    /// Recorded stage durations, at most one series per stage of the stage table of `kind`;
+    /// empty when none.
     pub stage_times: Vec<StageTimeSeries>,
     /// Whole-iteration time per iteration in seconds; `None` when not recorded.
     pub time_elapsed_iteration: Option<Vec<f64>>,
@@ -354,16 +357,11 @@ impl SsoRunHistory {
 
 /// Validate the alignment and kind rules of a run history before drawing.
 ///
-/// Input: a history. Output: `Ok(())` when every per-iteration series, every recorded optional
-/// series, every matrix row count, every stage series, and the bound rows have `n` values; every
-/// stage belongs to the stage table of the run kind and appears once; box-only fields appear on
-/// box histories and component-only fields on component histories; and a purity target is finite
-/// in `(0, 1]`.
-///
-/// Errors (`InvalidInput`): `every per-iteration series must have one value per iteration`;
-/// `stage {key} applies only to component histories` (or `... box histories` for a stage that
-/// only component runs time; every box stage is also a component stage); `stage keys must be
-/// unique`; `{field} applies only to {box|component} histories`; `growth_target must lie in (0, 1]`.
+/// The history passes when every per-iteration series, every recorded optional series, every
+/// matrix row count, every stage series, and the bound rows have `n` values; every stage belongs
+/// to the stage table of the run kind and appears once; box-only fields appear on box histories
+/// and component-only fields on component histories; and a purity target is finite in `(0, 1]`.
+/// Errors: an input error that names the first broken rule.
 pub(crate) fn validate_history(history: &SsoRunHistory) -> Result<()> {
     let n = history.iterations();
     let aligned = history.phase.len() == n

@@ -1,7 +1,27 @@
-//! Audited foreign-function interface (FFI). Only this module reads C pointers.
+//! Foreign-function interface (FFI): the `extern "C"` exports of `include/designopt.h`.
 //!
-//! Each export uses a panic boundary, including queries and release functions.
-//! All pointer callers must satisfy `include/designopt.h` storage contracts.
+//! This is the only module that reads or writes host pointers. The header states what a caller
+//! must guarantee. This documentation explains the mechanisms that keep the library side.
+//!
+//! - Handles. A C handle, such as `dopt_value *`, is an opaque token: a nonzero identity that is
+//!   cast to a pointer. The library never dereferences it and never reissues it. The payload
+//!   stays in a store local to the thread that created it (its owner thread). A global table
+//!   holds only metadata: the owner thread, the domain (value, error, object, or scope), the
+//!   reference count, and a leak flag. Each export checks the domain and the owner thread before
+//!   it touches a payload.
+//! - Owned and borrowed handles. An owned handle is released by the caller. A borrowed handle
+//!   (a list or record entry, a callback argument, a scope) is released by the library when its
+//!   parent is mutated or freed, or when its call frame ends. Borrowed handles cannot be consumed
+//!   or freed.
+//! - Panic boundary. Each export, including queries and release functions, catches Rust panics
+//!   and reports [`PANIC`]. The library leaks the panic payload instead of dropping it, because
+//!   its destructor could panic again across the C boundary.
+//! - Copy-on-write. Value handles share one tree through a reference count, so a clone or the
+//!   input copy of a native call costs O(1). A mutation first copies a tree that another handle
+//!   or call still shares, so no handle sees the mutation of another handle.
+//! - Callback frames. A host callback runs synchronously on its owner thread. Its arguments and
+//!   scope are borrowed tokens that expire when the callback returns, so no native pointer
+//!   leaves the frame.
 mod adapter;
 mod callbacks;
 mod checked;
@@ -27,29 +47,29 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use values::StoredValue;
 
-/// Opaque C value identity. This nonaddress token is never dereferenced.
+/// Opaque value handle, `dopt_value` in C.
 #[repr(C)]
 pub struct DoptValue {
     _private: [u8; 0],
 }
-/// Opaque owner-thread error token.
+/// Opaque error handle, `dopt_error` in C.
 #[repr(C)]
 pub struct DoptError {
     _private: [u8; 0],
 }
-/// Opaque atomically retained owner-thread object token.
+/// Opaque handle of a native object, `dopt_object` in C. It counts its references atomically.
 #[repr(C)]
 pub struct DoptObject {
     _private: [u8; 0],
 }
-/// Opaque callback-frame token. It expires when the host invocation returns.
+/// Opaque callback scope, `dopt_scope` in C. It expires when the host `invoke` function returns.
 #[repr(C)]
 pub struct DoptScope {
     _private: [u8; 0],
 }
 
-/// Sanitize typed evidence and publish a failure after all native borrows end.
-/// Preserve the original kind/message when malformed evidence needs replacement.
+/// Publish a failure to the optional error output after all native borrows end.
+/// Malformed evidence is replaced; the status and message stay.
 ///
 /// # Safety
 /// Non-NULL `error` must identify writable storage for one error pointer.
@@ -196,7 +216,21 @@ fn copy_value(value: *const DoptValue) -> Result<Rc<Value>> {
     handles::with::<StoredValue, _>(value as usize, Kind::Value, |stored| Ok(stored.shared()))
 }
 
-/// Build finite registry metadata JSON, without running an operation.
+/// Return the registry description of [`dopt_describe`] as one JSON document.
+///
+/// No operation runs. The `designopt-describe` program prints this document.
+///
+/// # Errors
+///
+/// Returns the failure message when the description fails validation, holds a nonfinite real,
+/// an array, or a handle, or when a Rust panic is caught.
+///
+/// # Examples
+///
+/// ```
+/// let json = designopt_c::ffi::metadata_json().unwrap();
+/// assert!(json.starts_with('{'));
+/// ```
 pub fn metadata_json() -> std::result::Result<String, String> {
     catch_unwind(AssertUnwindSafe(adapter::metadata_json))
         .map_err(|payload| Fault::panic(payload).message)?
@@ -240,7 +274,8 @@ macro_rules! export {
     };
 }
 
-/// Return ABI version 1.0; zero indicates a caught panic.
+/// Return the ABI version as `(major << 16) | minor`, so `0x0001_0000` for version 1.0.
+/// Zero means that a panic was caught.
 #[unsafe(no_mangle)]
 pub extern "C" fn dopt_abi_version() -> u32 {
     match catch_unwind(|| 1_u32 << 16) {
@@ -254,14 +289,15 @@ pub extern "C" fn dopt_abi_version() -> u32 {
 }
 
 export! {
-    /// Return descriptive registry metadata as an owned Value tree.
+    /// Write the registry description of all operations and classes to `out` as an owned value.
+    /// No operation runs.
     fn dopt_describe(out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
         new_value(out, adapter::describe()?)
     }
 }
 
-/// Return a stored error status, or a failure to read the error handle.
+/// Return the status stored in an error, or the failure status when `e` is not a readable error.
 ///
 /// # Safety
 /// `e` must be a live library error token. It is borrowed, never consumed.
@@ -279,7 +315,7 @@ pub unsafe extern "C" fn dopt_error_kind(e: *const DoptError) -> Status {
 }
 
 export! {
-    /// Borrow length-delimited UTF-8 from a live error until error-free.
+    /// Borrow the UTF-8 message of an error, without a NUL terminator, until [`dopt_error_free`].
     fn dopt_error_message(e: *const DoptError, utf8: *mut *const c_char, len: *mut usize) error = ptr::null_mut(); {
         pointers::put(utf8, ptr::null())?;
         pointers::put(len, 0)?;
@@ -291,7 +327,8 @@ export! {
 }
 
 export! {
-    /// Revalidate evidence before returning an owned tree, or owned None when unavailable.
+    /// Write an owned copy of the typed error evidence to `out`, or an owned None without evidence.
+    /// The evidence is checked again before the copy.
     fn dopt_error_details(e: *const DoptError, out: *mut *mut DoptValue, error: *mut *mut DoptError)
         error = error; outputs = [out]; {
         let details = handles::with::<Fault, _>(e as usize, Kind::Error, |fault| {
@@ -302,7 +339,7 @@ export! {
     }
 }
 
-/// Release an owned error, or intentionally leak it on a wrong-thread call.
+/// Release an owned error. NULL is a no-op. A call on another thread leaks the error.
 ///
 /// # Safety
 /// `e` must be NULL or a live owned error. It must not have been freed already.
@@ -322,7 +359,7 @@ pub unsafe extern "C" fn dopt_error_free(e: *mut DoptError) {
 export! { /// Construct None, which is distinct from every numeric value.
     fn dopt_value_new_none(out: *mut *mut DoptValue) error = ptr::null_mut(); { new_value(out, Value::None) }
 }
-export! { /// Construct a Boolean; reject bytes outside 0 and 1.
+export! { /// Construct a Boolean. A byte other than 0 or 1 is [`INVALID_INPUT`].
     fn dopt_value_new_bool(v: u8, out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
         if v > 1 { return Err(Fault::input("Boolean byte must be 0 or 1")); }
@@ -335,24 +372,24 @@ export! { /// Construct an exact signed 64-bit integer.
 export! { /// Construct an exact unsigned 64-bit integer.
     fn dopt_value_new_uint(v: u64, out: *mut *mut DoptValue) error = ptr::null_mut(); { new_value(out, Value::UInt(v)) }
 }
-export! { /// Construct a real, preserving NaN and positive/negative infinity.
+export! { /// Construct a real. NaN and both infinities are kept.
     fn dopt_value_new_real(v: f64, out: *mut *mut DoptValue) error = ptr::null_mut(); { new_value(out, Value::Real(v)) }
 }
-export! { /// Copy validated UTF-8 bytes, including embedded NUL bytes.
+export! { /// Copy `len` bytes of UTF-8 text, embedded NUL bytes included. Invalid UTF-8 is [`INVALID_INPUT`].
     fn dopt_value_new_text(utf8: *const c_char, len: usize, out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
         new_value(out, Value::Text(pointers::text(utf8, len)?))
     }
 }
 
-export! { /// Copy checked real-array elements in logical row-major order.
+export! { /// Copy a strided real array into a new value in row-major order.
     fn dopt_value_new_real_array(data: *const f64, data_len: usize, ndim: usize, shape: *const usize, strides: *const isize, out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
         let (shape, data) = values::read_array(data, data_len, ndim, shape, strides)?;
         new_value(out, adapter::real_array(shape, data)?)
     }
 }
-export! { /// Copy checked Boolean-array elements; reject addressed bytes above 1.
+export! { /// Copy a strided Boolean array. An addressed byte other than 0 or 1 is [`INVALID_INPUT`].
     fn dopt_value_new_bool_array(data: *const u8, data_len: usize, ndim: usize, shape: *const usize, strides: *const isize, out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
         let (shape, data) = values::read_array(data, data_len, ndim, shape, strides)?;
@@ -360,7 +397,7 @@ export! { /// Copy checked Boolean-array elements; reject addressed bytes above 
         new_value(out, adapter::bool_array(shape, data)?)
     }
 }
-export! { /// Copy checked unsigned-index-array elements without narrowing.
+export! { /// Copy a strided array of unsigned 64-bit indices in row-major order.
     fn dopt_value_new_index_array(data: *const u64, data_len: usize, ndim: usize, shape: *const usize, strides: *const isize, out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
         let (shape, data) = values::read_array(data, data_len, ndim, shape, strides)?;
@@ -370,7 +407,10 @@ export! { /// Copy checked unsigned-index-array elements without narrowing.
 export! { /// Construct an empty ordered list.
     fn dopt_value_new_list(out: *mut *mut DoptValue) error = ptr::null_mut(); { new_value(out, Value::List(Vec::new())) }
 }
-export! { /// Consume an owned item, including type/ownership-valid insertion failures.
+export! { /// Append an owned item to an owned list.
+    ///
+    /// The call consumes a valid owned item, also when it fails later. If `item` equals `list`, the
+    /// call returns [`ABI_MISUSE`] and consumes nothing.
     fn dopt_value_list_push(list: *mut DoptValue, item: *mut DoptValue, error: *mut *mut DoptError) error = error; {
         if list == item { return Err(Fault::misuse("destination and item must not alias")); }
         let item = handles::take::<StoredValue>(item as usize, Kind::Value)?;
@@ -388,7 +428,9 @@ export! { /// Consume an owned item, including type/ownership-valid insertion fa
 export! { /// Construct an empty insertion-ordered record.
     fn dopt_value_new_record(out: *mut *mut DoptValue) error = ptr::null_mut(); { new_value(out, adapter::empty_record()) }
 }
-export! { /// Consume an owned item and insert a unique UTF-8 key into a record.
+export! { /// Append an owned item under a new UTF-8 key to an owned record.
+    ///
+    /// A duplicate key is [`INVALID_INPUT`]. The item is consumed as in [`dopt_value_list_push`].
     fn dopt_value_record_insert(record: *mut DoptValue, key: *const c_char, key_len: usize, item: *mut DoptValue, error: *mut *mut DoptError) error = error; {
         if record == item { return Err(Fault::misuse("destination and item must not alias")); }
         // A readable key may be borrowed from a cached descendant of item.
@@ -402,20 +444,22 @@ export! { /// Consume an owned item and insert a unique UTF-8 key into a record.
             |record| adapter::record_insert(record.value_mut(), key, &mut item))
     }
 }
-export! { /// Copy an object reference into a new owned Value; borrow the input object.
+export! { /// Wrap a new reference to `object` in an owned value. The caller keeps its own reference.
     fn dopt_value_new_object(object: *mut DoptObject, out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
         new_value(out, adapter::object_value(adapter::copy_object(object as usize)?))
     }
 }
-export! { /// Register a callback; transfer host user_data only after successful publication.
+export! { /// Wrap a host callback descriptor in an owned value.
+    ///
+    /// The library takes ownership of `user_data` only when the call returns [`OK`].
     fn dopt_value_new_callback(callback: *const DoptCallback, out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
         callbacks::register(callback, out)
     }
 }
 
-/// Return a kind number, or the negative failure status for an invalid handle.
+/// Return the kind number of a value (`DOPT_NONE` to `DOPT_CALLBACK`), or the negated failure status.
 ///
 /// # Safety
 /// `v` must be a live library value. It is borrowed and must not be freed concurrently.
@@ -437,7 +481,7 @@ pub unsafe extern "C" fn dopt_value_kind(v: *const DoptValue) -> i32 {
 macro_rules! scalar_accessor {
     ($name:ident, $ty:ty, $variant:ident, $convert:expr, $label:literal) => {
         export! {
-            #[doc = concat!("Read an exact ", $label, " value into caller storage; reject other kinds.")]
+            #[doc = concat!("Write a ", $label, " value to `out`. Another kind is [`TYPE_ERROR`]; no coercion occurs.")]
             fn $name(v: *const DoptValue, out: *mut $ty) error = ptr::null_mut(); {
                 pointers::span(out, 1)?;
                 let value = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match v.value() {
@@ -454,7 +498,9 @@ scalar_accessor!(dopt_value_as_int, i64, Int, |v: i64| v, "Int");
 scalar_accessor!(dopt_value_as_uint, u64, UInt, |v: u64| v, "UInt");
 scalar_accessor!(dopt_value_as_real, f64, Real, |v: f64| v, "Real");
 
-export! { /// Borrow text storage until parent mutation/free; do not append a terminator.
+export! { /// Borrow the UTF-8 bytes of a text value, without a NUL terminator.
+    ///
+    /// The view lasts until the value or its parent is mutated or freed.
     fn dopt_value_as_text(v: *const DoptValue, utf8: *mut *const c_char, len: *mut usize) error = ptr::null_mut(); {
         pointers::put(utf8, ptr::null())?;
         pointers::put(len, 0)?;
@@ -466,7 +512,10 @@ export! { /// Borrow text storage until parent mutation/free; do not append a te
         pointers::put(len, size)
     }
 }
-export! { /// Borrow typed row-major array data and shape until parent mutation/free.
+export! { /// Borrow the shape and the row-major data of an array value.
+    ///
+    /// A Boolean array gives one byte, 0 or 1, per element. The views last until the value or its
+    /// parent is mutated or freed.
     fn dopt_value_array(v: *const DoptValue, ndim: *mut usize, shape: *mut *const usize, row_major_data: *mut *const c_void) error = ptr::null_mut(); {
         pointers::put(ndim, 0)?;
         pointers::put(shape, ptr::null())?;
@@ -477,7 +526,7 @@ export! { /// Borrow typed row-major array data and shape until parent mutation/
         pointers::put(row_major_data, data)
     }
 }
-export! { /// Return list length without converting another Value kind.
+export! { /// Write the length of a list value. Another kind is [`TYPE_ERROR`].
     fn dopt_value_list_len(v: *const DoptValue, len: *mut usize) error = ptr::null_mut(); {
         pointers::put(len, 0)?;
         let size = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match v.value() {
@@ -486,7 +535,9 @@ export! { /// Return list length without converting another Value kind.
         pointers::put(len, size)
     }
 }
-export! { /// Borrow a checked zero-based list entry until parent mutation/free.
+export! { /// Borrow the list entry at a zero-based index until the list is mutated or freed.
+    ///
+    /// An index out of range is [`INVALID_INPUT`]. Repeated calls with one index give the same token.
     fn dopt_value_list_get(v: *const DoptValue, index: usize, item: *mut *const DoptValue) error = ptr::null_mut(); {
         pointers::put(item, ptr::null())?;
         // A cached child token for this index is reused. Only a cache miss copies the entry.
@@ -497,14 +548,16 @@ export! { /// Borrow a checked zero-based list entry until parent mutation/free.
         pointers::put(item, child as *const DoptValue)
     }
 }
-export! { /// Return the number of unique insertion-ordered record entries.
+export! { /// Write the number of entries of a record value.
     fn dopt_value_record_len(v: *const DoptValue, len: *mut usize) error = ptr::null_mut(); {
         pointers::put(len, 0)?;
         let size = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| adapter::record_len(v.value()))?;
         pointers::put(len, size)
     }
 }
-export! { /// Borrow one zero-based record key and entry until parent mutation/free.
+export! { /// Borrow the key and the entry at a zero-based index of a record, in insertion order.
+    ///
+    /// The views last until the record is mutated or freed.
     fn dopt_value_record_entry(v: *const DoptValue, index: usize, key: *mut *const c_char, key_len: *mut usize, item: *mut *const DoptValue) error = ptr::null_mut(); {
         pointers::put(key, ptr::null())?;
         pointers::put(key_len, 0)?;
@@ -521,7 +574,7 @@ export! { /// Borrow one zero-based record key and entry until parent mutation/f
         pointers::put(item, child as *const DoptValue)
     }
 }
-export! { /// Borrow a unique UTF-8 record key; reject a missing key explicitly.
+export! { /// Borrow the record entry under a UTF-8 key. A missing key is [`INVALID_INPUT`].
     fn dopt_value_record_get(v: *const DoptValue, key: *const c_char, key_len: usize, item: *mut *const DoptValue) error = ptr::null_mut(); {
         pointers::put(item, ptr::null())?;
         let key = pointers::text(key, key_len)?;
@@ -533,7 +586,7 @@ export! { /// Borrow a unique UTF-8 record key; reject a missing key explicitly.
         pointers::put(item, child as *const DoptValue)
     }
 }
-export! { /// Extract a new owned object reference without consuming the Value.
+export! { /// Write a new owned reference to the object of an object value. The value stays unchanged.
     fn dopt_value_as_object(v: *const DoptValue, retained_out: *mut *mut DoptObject) error = ptr::null_mut(); {
         clear(retained_out)?;
         let object = handles::with::<StoredValue, _>(v as usize, Kind::Value,
@@ -541,14 +594,15 @@ export! { /// Extract a new owned object reference without consuming the Value.
         Pending::new(Kind::Object, adapter::StoredObject::new(object))?.publish(retained_out)
     }
 }
-export! { /// Copy a borrowed Value into a separately owned handle. Both handles share the tree until one mutates.
+export! { /// Write an owned copy of an owned or borrowed value to `out`. The copy costs O(1) (copy-on-write).
     fn dopt_value_clone(v: *const DoptValue, out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
         let stored = handles::with::<StoredValue, _>(v as usize, Kind::Value, |stored| Ok(stored.clone()))?;
         publish_value(out, stored)
     }
 }
-export! { /// Release an owned Value; reject borrowed tokens and leak wrong-thread tokens.
+export! { /// Release an owned value. NULL is a no-op, a borrowed value is [`ABI_MISUSE`], and a call on
+    /// another thread leaks the value.
     fn dopt_value_free(v: *mut DoptValue) error = ptr::null_mut(); {
         if !v.is_null() {
             let value = handles::take::<StoredValue>(v as usize, Kind::Value)?;
@@ -557,10 +611,10 @@ export! { /// Release an owned Value; reject borrowed tokens and leak wrong-thre
         Ok(())
     }
 }
-export! { /// Add an atomic owned reference to an owner-thread object handle.
+export! { /// Add one owned reference to an object handle.
     fn dopt_object_retain(o: *mut DoptObject) error = ptr::null_mut(); { handles::retain(o as usize) }
 }
-export! { /// Release one object reference, dropping native state after the last reference.
+export! { /// Release one object reference. The last reference drops the native object. NULL is a no-op.
     fn dopt_object_release(o: *mut DoptObject) error = ptr::null_mut(); {
         if !o.is_null() && handles::release_reference(o as usize)? {
             let object = handles::take::<adapter::StoredObject>(o as usize, Kind::Object)?;
@@ -569,7 +623,7 @@ export! { /// Release one object reference, dropping native state after the last
         Ok(())
     }
 }
-export! { /// Borrow the object's class name until the last retained reference is released.
+export! { /// Borrow the UTF-8 class name of an object until its last reference is released.
     fn dopt_object_class(o: *const DoptObject, utf8: *mut *const c_char, len: *mut usize) error = ptr::null_mut(); {
         pointers::put(utf8, ptr::null())?;
         pointers::put(len, 0)?;
@@ -580,7 +634,7 @@ export! { /// Borrow the object's class name until the last retained reference i
     }
 }
 
-/// Publish result and warnings atomically with respect to validation failures.
+/// Allocate both tokens before publishing either, so an allocation failure publishes neither.
 ///
 /// # Safety
 /// Both outputs must identify distinct writable pointer storage.
@@ -599,7 +653,9 @@ unsafe fn publish_call(
     }
 }
 
-export! { /// Run a named safe-bridge operation; preserve native termination result fields.
+export! { /// Run the registered operation `op` and write its owned result and warnings.
+    ///
+    /// [`OK`] means that the call completed. The result holds the native status fields.
     fn dopt_call(op: *const c_char, op_len: usize, args: *const DoptValue, result: *mut *mut DoptValue, warnings: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [result, warnings]; {
         clear(result)?;
         clear(warnings)?;
@@ -609,7 +665,7 @@ export! { /// Run a named safe-bridge operation; preserve native termination res
         publish_call(value, warning_values, result, warnings)
     }
 }
-export! { /// Construct a registered native class through the safe bridge.
+export! { /// Construct an object of the registered class `cls` and write it and the warnings.
     fn dopt_new(cls: *const c_char, cls_len: usize, args: *const DoptValue, out: *mut *mut DoptObject, warnings: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out, warnings]; {
         clear(out)?;
         clear(warnings)?;
@@ -622,7 +678,9 @@ export! { /// Construct a registered native class through the safe bridge.
         warning_values.publish(warnings)
     }
 }
-export! { /// Call a native object method; reentrant native locks report Busy.
+export! { /// Call a method or getter of a native object and write its owned result and warnings.
+    ///
+    /// A reentrant call on an object that is already in use returns [`BUSY`].
     fn dopt_call_method(o: *mut DoptObject, method: *const c_char, len: usize, args: *const DoptValue, result: *mut *mut DoptValue, warnings: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [result, warnings]; {
         clear(result)?;
         clear(warnings)?;
@@ -633,7 +691,7 @@ export! { /// Call a native object method; reentrant native locks report Busy.
         publish_call(value, warning_values, result, warnings)
     }
 }
-export! { /// Run a counted native probe within a live host callback frame.
+export! { /// Request a counted native probe service from inside a host callback.
     fn dopt_scope_request(s: *mut DoptScope, service: *const c_char, len: usize, args: *const DoptValue, result: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [result]; {
         clear(result)?;
         let name = pointers::text(service, len)?;
@@ -641,13 +699,13 @@ export! { /// Run a counted native probe within a live host callback frame.
         new_value(result, callbacks::scope_request(s as usize, &name, &args)?)
     }
 }
-export! { /// Save a UTF-8 failure message in the current callback frame.
+export! { /// Set the failure message of the current host callback.
     fn dopt_scope_set_message(s: *mut DoptScope, utf8: *const c_char, len: usize) error = ptr::null_mut(); {
         let text = pointers::text(utf8, len)?;
         callbacks::set_message(s as usize, text)
     }
 }
-export! { /// Snapshot process leak/panic counters and current handle-domain counts.
+export! { /// Write a record of the process counters and the live handle counts to `out`.
     fn dopt_diagnostics(out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
         let counts = handles::live_counts();

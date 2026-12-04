@@ -67,13 +67,11 @@ impl FromValue for ProgramBounds {
 macro_rules! owned_coefficients {
     ($ty:ty, $class:literal) => {
         impl ToValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn value(&self) -> Value {
                 Value::Object(ObjectCell::new($class, self.clone()))
             }
         }
         impl FromValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
             fn read(value: &Value) -> BridgeResult<Self> {
                 value
                     .as_object()?
@@ -87,7 +85,6 @@ owned_coefficients!(QuadraticCoefficients, "QuadraticCoefficients");
 owned_coefficients!(FunctionEvaluation, "FunctionEvaluation");
 
 impl<T: ToValue> ToValue for CoefficientRecovery<T> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Record(vec![
             ("models".into(), self.models.value()),
@@ -96,7 +93,6 @@ impl<T: ToValue> ToValue for CoefficientRecovery<T> {
     }
 }
 impl<P: ToValue> ToValue for ProgramRecovery<P> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Record(vec![
             ("program".into(), self.program.value()),
@@ -111,7 +107,6 @@ impl<P: ToValue> ToValue for ProgramRecovery<P> {
     }
 }
 impl<P: ToValue> ToValue for CallbackProgramResult<P> {
-    /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
         Value::Record(vec![
             ("objective_counts".into(), self.objective_counts.value()),

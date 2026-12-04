@@ -10,8 +10,7 @@ use crate::{DesignOptError, Result};
 
 /// Direction of a position conversion between a full list and its masked subset.
 ///
-/// The shared option values are `"subset-to-full"` and `"full-to-subset"`. No default exists: a caller states
-/// the direction.
+/// The names are `"subset-to-full"` and `"full-to-subset"`. No default exists: a caller states the direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum IndexBaseDirection {
@@ -22,7 +21,7 @@ pub enum IndexBaseDirection {
 }
 
 impl IndexBaseDirection {
-    /// Return the shared option value of this direction: `"subset-to-full"` or `"full-to-subset"`.
+    /// Return the name of this direction: `"subset-to-full"` or `"full-to-subset"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::SubsetToFull => "subset-to-full",
@@ -30,7 +29,7 @@ impl IndexBaseDirection {
         }
     }
 
-    /// Return the direction that a name selects under the choice-name rule of `designopt_core::choice_names`, or None.
+    /// Return the direction that a name selects under the rule of [`choice_names`](crate::choice_names), or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
         match crate::choice!(name, ["subset-to-full", "full-to-subset"]) {
             Some("subset-to-full") => Some(Self::SubsetToFull),
@@ -44,7 +43,7 @@ impl IndexBaseDirection {
 #[derive(Debug, Clone, Copy)]
 pub enum IndexQuery<'a> {
     /// Zero-based source positions in `[0, n_source)`, in any order and with repetitions. Each entry is
-    /// converted on its own, so the shape, the order, and the repetitions stay. Each column is one query.
+    /// converted on its own, so the shape, the order, and the repetitions stay.
     Positions(ArrayView2<'a, usize>),
     /// A Boolean mask over the source list, with `n_source` rows. Each column is one query and selects the
     /// source positions of its true entries, in increasing order.
@@ -73,20 +72,41 @@ pub struct IndexBaseConversion {
 /// Output: [`IndexBaseConversion`] with the destination positions (None where unavailable) and the destination
 /// mask `(n_destination, p)`. A one-dimensional query is a single column `(m, 1)`.
 ///
-/// Steps: build the destination table of the source list (the list of true positions for subset-to-full; the
-/// running count of true entries minus one, None at the false entries, for full-to-subset). A position query
-/// takes the table entry of every position. A Boolean query takes, for each column, the table entries of its
-/// true rows in increasing order and pads shorter columns with None at the end. The mask marks every available
-/// converted position.
+/// The function builds a destination table of the source list: the list of true positions for subset-to-full,
+/// or the running count of true entries minus one (None at the false entries) for full-to-subset. A position
+/// query takes the table entry of every position. A Boolean query takes, for each column, the table entries of
+/// its true rows in increasing order and pads shorter columns with None at the end. On the selected entries the
+/// two tables are inverse maps, so a round trip returns the original positions.
 ///
-/// Example: for the mask `[true, false, true, false, true]`, subset-to-full maps `[0, 1, 2]` to `[0, 2, 4]`, and
-/// full-to-subset maps `[0, 1, 2, 3, 4]` to `[0, None, 1, None, 2]`.
+/// # Errors
 ///
-/// Theory: on the selected entries the two tables are inverse maps, so a round trip returns the original
-/// positions. Each converted position is one table entry, so the conversion is exact.
-///
-/// Errors: `InvalidInput` for an empty mask, for a position at or above `n_source`, and for a Boolean query
+/// [`DesignOptError::InvalidInput`] for an empty mask, a position at or above `n_source`, or a Boolean query
 /// without `n_source` rows.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_core::{IndexBaseDirection, IndexQuery, convert_index_base};
+/// use designopt_core::ndarray::array;
+///
+/// let is_in_subset = array![true, false, true, false, true];
+/// let subset = array![[0_usize], [1], [2]];
+/// let full = convert_index_base(
+///     is_in_subset.view(),
+///     IndexQuery::Positions(subset.view()),
+///     IndexBaseDirection::SubsetToFull,
+/// )?;
+/// assert_eq!(full.positions, array![[Some(0)], [Some(2)], [Some(4)]]);
+///
+/// let all = array![[0_usize], [1], [2], [3], [4]];
+/// let back = convert_index_base(
+///     is_in_subset.view(),
+///     IndexQuery::Positions(all.view()),
+///     IndexBaseDirection::FullToSubset,
+/// )?;
+/// assert_eq!(back.positions, array![[Some(0)], [None], [Some(1)], [None], [Some(2)]]);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn convert_index_base(
     is_in_subset: ArrayView1<'_, bool>,
     query: IndexQuery<'_>,

@@ -3,27 +3,35 @@
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, concatenate};
 
-/// The source of a predictive variance.
+/// What a predicted standard deviation describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UncertaintyKind {
-    /// Variation of the underlying modeled response function.
+    /// Uncertainty of the modeled response function itself (latent uncertainty).
     Latent,
-    /// Latent variation plus independent modeled observation noise.
+    /// Latent uncertainty plus the modeled independent observation noise: the spread of a new observation.
     Response,
 }
 
-/// Finite sample-major means and optional, aligned nonnegative standard deviations.
+/// Predicted means and optional standard deviations, one row per query design and one column per output.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Prediction {
+    /// Finite predicted means.
     pub mean: Array2<f64>,
+    /// Finite, nonnegative standard deviations with the shape of `mean`. `None` means that the model does not
+    /// know its uncertainty; zero means a known, exact prediction.
     pub standard_deviation: Option<Array2<f64>>,
+    /// What the standard deviations describe. `None` when the model does not state it; then
+    /// `standard_deviation` can still be present.
     pub uncertainty_kind: Option<UncertaintyKind>,
 }
 
 impl Prediction {
-    /// Validate means and optional deviations. Return an error for nonfinite or misaligned values.
-    /// A supplied uncertainty kind requires supplied standard deviations.
+    /// Create a checked prediction.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Prediction::validate`].
     pub fn new(
         mean: Array2<f64>,
         standard_deviation: Option<Array2<f64>>,
@@ -38,10 +46,12 @@ impl Prediction {
         Ok(prediction)
     }
 
-    /// Check the rules of `new` on this prediction without copying its arrays.
-    /// The public fields can change after construction, so a consumer checks them again before use.
-    /// Rules: every mean is finite; deviations, when present, have the mean shape and are finite and nonnegative;
-    /// an uncertainty kind requires deviations. Return the error of `new` for the first broken rule.
+    /// Check the field rules without a copy. The fields are public, so a consumer checks them again before use.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::Numerical`] if a mean is not finite, or if the deviations are not finite, negative, or
+    /// of another shape. [`DesignOptError::InvalidInput`] if `uncertainty_kind` is set without deviations.
     pub fn validate(&self) -> Result<()> {
         if !self.mean.iter().all(|v| v.is_finite()) {
             return Err(DesignOptError::Numerical(
@@ -63,8 +73,12 @@ impl Prediction {
         Ok(())
     }
 
-    /// Return selected output columns in the supplied order, including repeated or zero columns.
-    /// Every index must be below the prediction width.
+    /// Return the output columns `indices`, in that order. An index can repeat; an empty slice gives zero columns.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if an index is not below the output count. The errors of
+    /// [`Prediction::validate`].
     pub fn select(&self, indices: &[usize]) -> Result<Self> {
         if indices.iter().any(|&i| i >= self.mean.ncols()) {
             return Err(DesignOptError::InvalidInput(
@@ -81,26 +95,34 @@ impl Prediction {
     }
 }
 
-/// A model that predicts finite response means for finite sample-major query designs.
+/// A model that predicts responses at query designs.
+///
+/// Queries are finite designs, one per row, with the fitted width. An empty query batch is valid. A model can
+/// state two uncertainties ([`UncertaintyKind`]): `predict` uses the convention of the model, and
+/// `predict_latent` the latent one when the model has it. The `*_selected` methods predict chosen output columns,
+/// and the `*_mean*` methods skip the standard deviations. Their defaults call `predict` or `predict_latent` and
+/// drop what the caller does not need; a model can override them to skip that work. An override must return the
+/// same means, but it raises no deviation error and calls no deviation-only callback.
 pub trait PredictionModel {
-    /// Return one response row per query, or an input, unfitted-model, or numerical error.
+    /// Predict every output at the query rows.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before the first fit or for an invalid query.
+    /// [`DesignOptError::Numerical`] if a prediction is not finite. A model can add its own errors.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction>;
 
-    /// Return latent uncertainty when available. Other models retain their ordinary prediction convention.
+    /// Predict with the latent uncertainty when the model has it. The default calls `predict`.
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         self.predict(samples)
     }
 
-    /// Return only the finite means of `predict`, for callers that read no uncertainty.
-    /// Input: finite query rows of the fitted width. Output: one row per query and one column per output.
-    /// The default calls `predict` and drops the deviations.
-    /// A model can override it and skip the deviation work. The returned means must keep the same values.
-    /// Such an override does not raise deviation errors and does not call deviation-only callbacks.
+    /// Return the means of `predict`, one row per query and one column per output.
     fn predict_mean(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         Ok(self.predict(samples)?.mean)
     }
 
-    /// Predict selected zero-based outputs. An empty index slice returns zero output columns.
+    /// Predict the zero-based output columns `indices`, as [`Prediction::select`] orders them.
     fn predict_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -109,10 +131,8 @@ pub trait PredictionModel {
         self.predict(samples)?.select(indices)
     }
 
-    /// Predict selected zero-based outputs in the convention of `predict_latent`.
-    /// Inputs are finite query rows and output indices below the prediction width, repeats allowed.
-    /// The output has one column per index. An empty index slice returns zero output columns.
-    /// The default predicts every output and keeps the selected columns.
+    /// Predict the output columns `indices` in the convention of `predict_latent`.
+    ///
     /// A model with independent outputs can override it and compute only the selected outputs.
     fn predict_latent_selected(
         &self,
@@ -122,10 +142,7 @@ pub trait PredictionModel {
         self.predict_latent(samples)?.select(indices)
     }
 
-    /// Return only the finite means of `predict_selected`, one column per index, for callers that read no uncertainty.
-    /// Inputs are finite query rows and output indices below the prediction width, repeats allowed.
-    /// The default calls `predict_selected` and drops the deviations.
-    /// A model can override it and skip the deviation work. The returned means must keep the same values.
+    /// Return the means of `predict_selected`, one column per index.
     fn predict_mean_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -134,9 +151,7 @@ pub trait PredictionModel {
         Ok(self.predict_selected(samples, indices)?.mean)
     }
 
-    /// Return only the finite means of `predict_latent_selected`, one column per index.
-    /// Inputs and the override rule are those of `predict_mean_selected`.
-    /// The default calls `predict_latent_selected` and drops the deviations.
+    /// Return the means of `predict_latent_selected`, one column per index.
     fn predict_latent_mean_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -146,22 +161,35 @@ pub trait PredictionModel {
     }
 
     /// Return true when the latent means equal the ordinary means bit for bit, for every query and output.
-    /// Then `predict_latent_selected(x, i).mean` equals `predict_mean_selected(x, i)`, and a caller may reuse one for the other.
-    /// The default is false: a model may give its latent prediction another mean, so a caller must predict both.
-    /// Override it only when the equality holds for every fit of the model.
+    ///
+    /// Then `predict_latent_selected(x, i).mean` equals `predict_mean_selected(x, i)`, and a caller can reuse one
+    /// for the other. The default is false, so a caller predicts both. Override it only when the equality holds for
+    /// every fit of the model.
     fn latent_mean_equals_mean(&self) -> bool {
         false
     }
 }
 
-/// A prediction model that can replace its fit using paired observations.
+/// A prediction model that can fit paired designs and responses.
+///
+/// A fit replaces the previous fit. It drops the rows with a nonfinite design or response value, and a failed fit
+/// leaves the model unchanged.
 pub trait TrainableModel: PredictionModel {
-    /// Fit paired matrices. Discard rows containing nonfinite designs or responses.
-    /// Return an error when no finite row remains. Commit model state only after a successful fit.
+    /// Fit designs and responses with the same row count, one observation per row.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if the row counts differ, a matrix has no column, or no finite row
+    /// remains. A model can add its own errors, for example [`DesignOptError::Numerical`] for a failed solve.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()>;
 
-    /// Fit with nonnegative observation weights. The default rejects supplied weights explicitly.
-    /// Implementations that support weights override this method; no weight is silently ignored.
+    /// Fit with optional finite, nonnegative observation weights, one per row.
+    ///
+    /// The default calls `fit` for `None`. A model that uses weights overrides it, so no weight is ignored.
+    ///
+    /// # Errors
+    ///
+    /// The default returns [`DesignOptError::InvalidInput`] for `Some` weights. The errors of `fit`.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -176,23 +204,23 @@ pub trait TrainableModel: PredictionModel {
         self.fit(samples, measures)
     }
 
-    /// Return true when `fit_weighted` with `Some(weights)` fits with those weights, false when it rejects them.
+    /// Return true when `fit_weighted` applies supplied weights, false when it rejects them. The default is false.
     ///
-    /// Output: the weight capability of the model type, without a fit. The default is false, as the default
-    /// `fit_weighted` rejects supplied weights. A model whose `fit_weighted` applies the weights returns true.
-    /// The answer does not check particular weight values; `fit_weighted` still validates them.
-    /// `TrainingWeightFitter` reads it before any physical evaluation, so an unweighted model costs no evaluation.
+    /// The answer describes the model type and checks no weight value. [`TrainingWeightFitter`](crate::TrainingWeightFitter)
+    /// reads it before any expensive evaluation.
     fn supports_sample_weights(&self) -> bool {
         false
     }
 
-    /// Fit paired observations using a quadratic residual weight matrix `W`.
-    /// The finite square matrix has one row and column per raw training row.
-    /// Supporting models filter both matrix axes with accepted finite paired rows.
-    /// Their retained matrix must be symmetric, positive semidefinite, and nonzero.
-    /// Use `r^T W r` directly for each response residual vector `r`; do not invert `W`.
-    /// Return success only after committing the fit. Errors preserve the previous fit.
-    /// The default returns `InvalidInput` without fitting because matrix weights are unsupported.
+    /// Fit with a residual weight matrix `W`: minimize `r^T W r` for the residual vector `r` of each output.
+    ///
+    /// `W` is a finite square matrix with one row and column per row passed in. A supporting model keeps the
+    /// rows and columns of the accepted rows; that matrix must be symmetric, positive semidefinite, and nonzero.
+    /// An implementation uses `W` directly and does not invert it.
+    ///
+    /// # Errors
+    ///
+    /// The default returns [`DesignOptError::InvalidInput`]: the model does not support matrix weights.
     fn fit_generalized(
         &mut self,
         _samples: ArrayView2<'_, f64>,
@@ -204,26 +232,29 @@ pub trait TrainableModel: PredictionModel {
         ))
     }
 
-    /// Return the fitted predictor count for adjusted R-squared, or `None` when unavailable.
+    /// Return the fitted predictor count `k` of the adjusted `R^2` ([`RegressionMetrics`](crate::RegressionMetrics)),
+    /// or `None` when the model has no such count. The default is `None`.
     fn n_predictors(&self) -> Option<usize> {
         None
     }
 }
 
-/// A trainable model with retained data and append-and-refit updates.
+/// A trainable model that keeps its training data and can append observations (an update).
 pub trait SurrogateModel: TrainableModel {
-    /// Return accepted finite designs and responses, or `None` before the first successful fit.
+    /// Borrow the accepted training rows of the last successful fit, or `None` before the first fit.
     fn training_data(&self) -> Option<&TrainingData>;
 
-    /// Append observations and refit. Return an error when no new finite row remains.
-    /// Unweighted updates refit the combined data without weights. Use `update_weighted` to retain explicit weights.
+    /// Append new observations, with the widths of the retained data, and refit without weights.
     ///
-    /// Inputs: new designs and responses, one observation per row, with the widths of the retained data.
-    /// The default fits `[retained rows; new rows as passed]`, and the fit drops the nonfinite new rows.
-    /// So `TrainingData::accepted_rows` and `discarded_rows` of the update use the coordinates of that combined matrix:
-    /// the retained rows `0..n_retained` are always accepted, followed by `n_retained + j` for each accepted new row `j`.
-    /// An unfitted model has no retained rows, so its record uses the coordinates of the rows passed to `update`.
-    /// Errors: mismatched widths, or no finite new row, before any refit. A failed fit keeps the previous state.
+    /// The default fits `[retained rows; new rows as passed]`, and the fit drops the nonfinite new rows. So
+    /// [`TrainingData::accepted_rows`] uses the rows of that combined matrix: the retained rows `0..n_retained`,
+    /// then `n_retained + j` for each accepted new row `j`. An unfitted model has no retained rows. A model can
+    /// override the method with its own update rule. A failed update leaves the model unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`], before any refit, if the widths differ or no new row is finite.
+    /// The errors of `fit`.
     fn update(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -233,8 +264,12 @@ pub trait SurrogateModel: TrainableModel {
         self.fit(x.view(), y.view())
     }
 
-    /// Append observations and fit with weights for every combined row, in retained-then-new order.
-    /// Weights correspond to raw new rows before filtering, and all retained old rows.
+    /// Append new observations and refit with one weight per combined row: the retained rows first, then every new
+    /// row as passed, before the nonfinite rows are dropped.
+    ///
+    /// # Errors
+    ///
+    /// The errors of `update` and of `fit_weighted`.
     fn update_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -245,11 +280,13 @@ pub trait SurrogateModel: TrainableModel {
         self.fit_weighted(x.view(), y.view(), Some(combined_weights))
     }
 
-    /// Prepare this fresh model to continue the refit schedule of `previous`, a fitted model of the same configuration.
-    /// A learning loop calls it before each replacement fit (`LearningFitPolicy::FreshFit`). The default does nothing.
-    /// A model with a search interval, such as `RegressionFactoryOptions::search_interval`, can then refit the
-    /// hyperparameters that `previous` selected in its next fit, instead of a new search. Its options decide when.
-    /// The method needs a sized model: a boxed trait object keeps the default and always searches.
+    /// Prepare this new model to continue the refit schedule of `previous`, a fitted model of the same options.
+    ///
+    /// A learning loop calls it before each replacement fit ([`LearningFitPolicy::FreshFit`](crate::LearningFitPolicy::FreshFit)).
+    /// A model with a search interval, such as
+    /// [`RegressionFactoryOptions::search_interval`](crate::RegressionFactoryOptions::search_interval), can then refit
+    /// the hyperparameters that `previous` selected instead of a new search. The default does nothing. A boxed trait
+    /// object keeps the default, so it always searches.
     fn carry_selection_from(&mut self, _previous: &Self)
     where
         Self: Sized,
@@ -258,7 +295,7 @@ pub trait SurrogateModel: TrainableModel {
 }
 
 impl<T: PredictionModel + ?Sized> PredictionModel for Box<T> {
-    /// Forward a sample-major query to the boxed prediction model.
+    /// Call the boxed model.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         (**self).predict(samples)
     }
@@ -362,24 +399,26 @@ impl<T: SurrogateModel + ?Sized> SurrogateModel for Box<T> {
     }
 }
 
-/// Accepted finite observations and their optional, aligned observation weights.
+/// The accepted training rows of a fit: the rows whose design and response values are all finite.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TrainingData {
+    /// Accepted designs, one per row.
     pub samples: Array2<f64>,
+    /// Responses of the accepted designs, one row per design.
     pub measures: Array2<f64>,
+    /// Observation weight of each accepted row, or `None` for an unweighted fit.
     pub sample_weights: Option<Array1<f64>>,
-    /// Ascending original row indices that survived finite-row filtering, in the coordinates of the rows passed to the fit.
-    /// After `SurrogateModel::update` of a fitted model, the coordinates are those of `[retained rows; new rows as passed]`.
+    /// Increasing indices of the accepted rows among the rows passed to the fit. After
+    /// [`SurrogateModel::update`] of a fitted model, the indices refer to `[retained rows; new rows as passed]`.
     pub accepted_rows: Vec<usize>,
-    /// Count of rows that finite-row filtering dropped, in the same coordinates as `accepted_rows`.
-    /// The dropped indices are the complement of `accepted_rows` in `0..accepted_rows.len() + discarded_rows`.
+    /// Number of dropped rows. The dropped indices are the rest of `0..accepted_rows.len() + discarded_rows`.
     pub discarded_rows: usize,
 }
 
 impl TrainingData {
-    /// Retain finite paired rows and original weights for methods that normalize relative observation weights.
-    /// Weights are finite and nonnegative with positive mass; their unscaled sum need not be representable.
-    /// This leaves the absolute-weight validation of existing model families unchanged.
+    /// Keep the finite paired rows and the given weights, for a model that uses only relative weights.
+    /// The weights are finite and nonnegative with a positive sum. Unlike [`TrainingData::from_arrays`], the sum
+    /// can overflow.
     pub(crate) fn from_relative_weights(
         samples: ArrayView2<'_, f64>,
         measures: ArrayView2<'_, f64>,
@@ -395,8 +434,13 @@ impl TrainingData {
         Ok(data)
     }
 
-    /// Copy finite paired rows from nonempty-width arrays. Filter weights with exactly the same row mask.
-    /// Weights must be finite and nonnegative before filtering, with positive mass after filtering.
+    /// Copy the finite rows of `samples` and `measures`, and the weights of those rows.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if the row counts differ, a matrix has no column, no finite row exists, or
+    /// the weights do not have one finite, nonnegative entry per row with a positive, finite sum, before and after
+    /// the rows are dropped.
     pub fn from_arrays(
         samples: ArrayView2<'_, f64>,
         measures: ArrayView2<'_, f64>,

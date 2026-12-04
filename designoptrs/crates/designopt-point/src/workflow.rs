@@ -1,7 +1,7 @@
 //! Select scalar solvers, add workflow policies, and optimize quantities of bottom-up mappings.
 //!
-//! Behavior: [`solve`] gives every native scalar solver of this crate one entry point and one
-//! result envelope, [`SolveResult`]. A [`PointProblem`] holds the objective, optional constraints,
+//! [`solve`] gives every native scalar solver of this crate one entry point and one result
+//! envelope, [`SolveResult`]. A [`PointProblem`] holds the objective, optional constraints,
 //! bounds, start rows, integer coordinates, and the total evaluation budget. [`SolverSelection`]
 //! picks a [`PointSolver`] variant or a caller's [`CustomSolver`]. [`WorkflowOptions`] adds
 //! optional policies around the solver: evaluation logs, best-feasible selection, a refinement
@@ -9,11 +9,43 @@
 //! mapped workflows ([`optimize_quantities_of_interest`] and its relatives) build such a problem
 //! from a bottom-up mapping and solve it through the same entry point.
 //!
-//! Theory: one evaluation ledger covers every phase and every policy check, so the budget limits
-//! the whole solve. A solver's stopping test certifies only the design where it stopped, so a
-//! policy that returns another design re-qualifies it and never reports convergence for it. The
-//! names of the solvers and options are those of DesignOptPy `solve`. Success does not certify a
-//! global optimum.
+//! # Budget
+//!
+//! One evaluation ledger covers every phase and every policy check, so the budget limits the
+//! whole solve. Each native phase gets the smaller of its own row cap and the remaining rows, and
+//! its rows are charged to the ledger. A policy check reserves its constraint rows on the ledger
+//! before the call. A denied reservation runs no callback. A denied final check leaves the
+//! verdict unavailable; the denials that are errors are listed on [`solve`].
+//!
+//! # Qualification of returned designs
+//!
+//! A solver's stopping test certifies only the design where it stopped. A policy that returns
+//! another design, a best-feasible candidate, therefore judges that design again and never
+//! reports convergence for it. A verdict that the native solver did not give itself (the design
+//! of a custom solver, of a two-phase solve, or of a tightened phase) is also judged again. The
+//! native solvers keep their own result records and feasibility verdicts. The envelope copies the
+//! shared fields of those records and keeps the native record in [`SolveResult::details`], so one
+//! interface serves every solver without a loss of evidence.
+//!
+//! A *verified observation* is one design row and its residual record, kept when the latest
+//! objective call and the latest constraint call had equal design rows. A result without its own
+//! residual witness, such as a two-phase result, is judged under a finite budget by the verified
+//! observations of its design when they all agree; otherwise one counted constraint query
+//! decides. The rule matches designs by their coordinates only. Equal coordinates with different
+//! verdicts come only from a noisy or stateful model. Success does not certify a global optimum.
+//!
+//! # Mapped workflows
+//!
+//! A *bottom-up mapping* returns performance and physical-feasibility measures (or deficits) of
+//! full design rows. Caller mappers turn these measures into objective columns and constraint
+//! residuals. The mapped workflows build a free-coordinate problem from them, solve it, and
+//! qualify the returned design against its raw response. A mapping can reject a design with a
+//! `+inf` measure. The *rejection column*, one extra inequality, carries that signal to the solver
+//! independently of the mapper choice, so a solver that ranks constraints sees every rejected
+//! design as infeasible. [`QuantityMappers`] states the adapter rules. A response cache avoids
+//! repeated mapping calls; it assumes a deterministic mapping.
+//!
+//! # Examples
 //!
 //! ```rust
 //! use designopt_core::Result;

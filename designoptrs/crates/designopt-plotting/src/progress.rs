@@ -1,28 +1,23 @@
 //! Optimization progress views: gradient steps, line-search trials, constrained progress,
 //! objective progress, and population progress of a point optimization.
 //!
-//! Behavior: each view takes a plain data record that borrows the arrays of one run, and draws one
-//! SVG figure of several panels. `frame: None` draws the static view; `frame: Some(k)` draws
+//! Each view takes a plain data record that borrows the arrays of one run, and draws one SVG
+//! figure of several panels. `frame: None` draws the static view; `frame: Some(k)` draws
 //! animation frame `k`, which reveals the records up to step `k` only. Every frame of one data
-//! record and its static view have one SVG width and height, because the panels sit in cells of
-//! the fixed size `PlotOptions::width` by `PlotOptions::height` below a title band that every
-//! figure reserves. [`crate::animation::write_frame_sequence`] writes the frames of a view, and the
-//! run-folder index plays them with a slider.
+//! record and its static view have one SVG width and height: the panels sit in cells of
+//! `PlotOptions::width` by `PlotOptions::height` below a title band that every figure reserves.
+//! [`crate::animation::write_frame_sequence`] writes the frames of a view, and the run-folder index
+//! plays them with a slider.
 //!
-//! Each data group of a panel carries a `class` attribute in kebab case that names its legend role,
+//! Each data group of a panel carries a kebab-case `class` attribute that names its legend role,
 //! such as `feasible-design` or `gradient-arrow`, so readers and tests find the marks without
 //! colors. Legend symbols carry no role class. Every panel ends with the count note of the crate.
 //!
-//! Axis scales: each view chooses the scale of each panel itself, with the DesignOptPy rules, from
-//! the whole record, so the static view and every frame keep one scale and one size. Objective
-//! panels take a logarithmic axis for a wide positive history or a logarithmic renderer, and the
-//! violation panel a symmetric logarithmic axis for a wide range of violations; every other panel
-//! keeps linear axes. A caller scale in `PlotOptions` that is not linear is an input error.
-//!
-//! Theory: the views port the content of the DesignOptPy progress plots (panels, series, color
-//! roles, marker cues, legend texts, titles, notes, axis scales, and frame semantics), not their
-//! Matplotlib layout. The axis ticks follow the scales of this crate; they need not equal the
-//! Matplotlib tick choice.
+//! Each view chooses the axis scale of each panel from the whole record, so the static view and
+//! every frame keep one scale and one size. Objective panels take a logarithmic axis for a wide
+//! positive history or a logarithmic renderer. The violation panel takes a symmetric logarithmic
+//! axis for a wide range of violations. Every other panel keeps linear axes. A caller scale in
+//! `PlotOptions` that is not linear is an input error.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -59,19 +54,16 @@ use crate::style::{BACKGROUND, FONT_FAMILY, PHASE_COLOR, TEXT, hex};
 use crate::{Canvas, FigureText, PlotOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
 
-/// Display margin around the design bounds of a pair panel, as a fraction of each span
-/// (DesignOptPy `DESIGN_MARGIN`).
+/// Display margin around the design bounds of a pair panel, as a fraction of each span.
 pub(crate) const DESIGN_MARGIN: f64 = 0.03;
 
-/// Largest ratio of two design spans that still gets one screen scale in a pair panel
-/// (DesignOptPy `EQUAL_SCALE_SPAN_RATIO`).
+/// Largest ratio of two design spans that still gets one screen scale in a pair panel.
 pub(crate) const EQUAL_SCALE_SPAN_RATIO: f64 = 4.0;
 
-/// Number of recorded designs above which a path shows landmark designs only
-/// (DesignOptPy `DENSE_POINTS`).
+/// Number of recorded designs above which a path shows landmark designs only.
 pub(crate) const DENSE_POINTS: usize = 40;
 
-/// Number of landmark designs of a dense path (DesignOptPy `LANDMARK_COUNT`).
+/// Number of landmark designs of a dense path.
 pub(crate) const LANDMARK_COUNT: usize = 10;
 
 /// Return finite display limits of one design coordinate from its bounds and its recorded values.
@@ -88,14 +80,18 @@ pub(crate) const LANDMARK_COUNT: usize = 10;
 ///
 /// Equal limits widen by `0.05 * max(1, |a|)` on each side, so a fixed coordinate or a constant
 /// history still gets a visible range. These limits affect the figure only; they add no
-/// constraint. DesignOptPy has the same rule (`_design_limits`).
+/// constraint.
 ///
-/// Errors: an input error when `lower > upper` or a bound is NaN, when the history is needed and
-/// has no finite value, or when the history lies outside a finite bound so that the limits do not
-/// increase (for example a finite lower bound above every history value with an infinite upper
-/// bound). Solver designs lie inside their bounds, so that case means inconsistent input. The
-/// limits also give an input error when they leave the floating-point range: equal values near
-/// `f64::MAX` widen past it, and a history range wider than `f64::MAX` pads past it.
+/// # Errors
+///
+/// `InvalidInput` when:
+/// - `lower > upper` or a bound is NaN;
+/// - the history is needed and has no finite value;
+/// - the history lies outside a finite bound so that the limits do not increase, for example a
+///   finite lower bound above every history value with an infinite upper bound (solver designs lie
+///   inside their bounds, so this means inconsistent input);
+/// - the limits leave the floating-point range: equal values near `f64::MAX` widen past it, and a
+///   history range wider than `f64::MAX` pads past it.
 pub fn design_limits(
     lower: f64,
     upper: f64,
@@ -172,8 +168,7 @@ pub(crate) fn coordinate_limits(
     Ok(limits)
 }
 
-/// Return unequal limits unchanged, and widen equal limits by `0.05 * max(1, |a|)` on each side
-/// (DesignOptPy `_finite_limits`).
+/// Return unequal limits unchanged, and widen equal limits by `0.05 * max(1, |a|)` on each side.
 pub(crate) fn finite_limits(lower: f64, upper: f64) -> (f64, f64) {
     if lower != upper {
         return (lower, upper);
@@ -199,7 +194,7 @@ pub(crate) struct PairLimits {
 /// Return the pair-panel limits of coordinates `pair` on the design space: the design limits of
 /// each coordinate (always with `use_design_space_limits`), widened by 3 % of each span, a bounds
 /// outline when all four bounds are finite, and one screen scale when the spans differ by at most a
-/// factor of 4 (DesignOptPy `_set_design_axis_limits`).
+/// factor of 4.
 ///
 /// Inputs: the bounds and the recorded values of both coordinates (`histories[0]` across,
 /// `histories[1]` up). Errors: those of [`coordinate_limits`].
@@ -275,7 +270,7 @@ pub(crate) fn entry(text: &str, handle: Handle) -> LegendEntry {
 }
 
 /// Return a legend text of an animation frame for a result that appears only at the end of the
-/// run, such as the final design: `"{text} (at end)"` (DesignOptPy `_mark_end_of_run_entries`).
+/// run, such as the final design: `"{text} (at end)"`.
 pub(crate) fn at_end(text: &str) -> String {
     format!("{text} (at end)")
 }
@@ -344,8 +339,7 @@ pub(crate) fn arrow_svg(
 pub(crate) const ARROW_HEAD: (f64, f64) = (10.0, 7.0);
 
 /// Return the segments of a three-dimensional arrow from `start` along `delta`: the shaft and two
-/// head strokes at 15 % of the arrow length (DesignOptPy `arrow_length_ratio=0.15`). A zero or
-/// nonfinite arrow gives no segment.
+/// head strokes at 15 % of the arrow length. A zero or nonfinite arrow gives no segment.
 pub(crate) fn arrow_lines_3d(
     start: [f64; 3],
     delta: [f64; 3],
@@ -410,8 +404,7 @@ pub(crate) fn box_edges_3d(low: [f64; 3], high: [f64; 3]) -> Vec<crate::Line3d> 
     lines
 }
 
-/// Draw an open ring around a screen point: the current design of an animation frame
-/// (DesignOptPy `_current_ring`).
+/// Draw an open ring around a screen point: the current design of an animation frame.
 pub(crate) fn ring_svg(svg: &mut String, x: f64, y: f64) {
     write!(
         svg,
@@ -446,7 +439,7 @@ pub(crate) fn check_contour(data: &ContourData) -> Result<()> {
 }
 
 /// Return the legend entry of the grey hatch over unavailable objective values: "objective
-/// unavailable" (the DesignOptPy label). A view adds it once, to the legend that names its
+/// unavailable". A view adds it once, to the legend that names its
 /// background, when a drawn background has an omitted cell. The panel that draws that legend
 /// defines the hatch pattern ([`draw_contour_background`] or [`draw_unavailable_pattern`]).
 pub(crate) fn unavailable_entry() -> LegendEntry {

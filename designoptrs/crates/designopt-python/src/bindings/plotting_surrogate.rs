@@ -1,10 +1,5 @@
-//! Bind the surrogate-model figures: one-variable model sections, top-down learning progress,
-//! held-out cross-validation predictions, and classifier training data.
-//!
-//! The section and progress figures query the model through a Python callable, so the native
-//! crate needs no surrogate types. The first exception of a callable is kept and raised unchanged
-//! after the native call; a reply of the wrong kind or shape raises a clear error through the same
-//! channel. The cross-validation and classifier figures draw supplied results only.
+//! Bind the surrogate-model figures: model sections, top-down learning progress, cross-validation
+//! predictions, and classifier training data.
 
 use super::plotting::{PySvgPlot, check_keys, plot_options, required};
 use super::plotting_population::optional;
@@ -21,15 +16,15 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
 use std::cell::RefCell;
 
-/// Native text of a malformed section prediction (an `Evaluation` error, `RuntimeError`).
+/// Message of a malformed section prediction (`RuntimeError`).
 const SECTION_SHAPE: &str =
     "section predictions must be finite, with one row per query design and one column per measure";
-/// Native text of a malformed progress prediction (an `Evaluation` error, `RuntimeError`).
+/// Message of a malformed progress prediction (`RuntimeError`).
 const PROGRESS_SHAPE: &str =
     "progress predictions must be finite, with one row per query design and one column per measure";
 
 /// Copy one prediction matrix of a callable reply; an array that is not two-dimensional raises
-/// `RuntimeError(message)`, the native text of a malformed prediction.
+/// `RuntimeError(message)`.
 fn reply_matrix(value: &Bound<'_, PyAny>, message: &str) -> PyResult<Array2<f64>> {
     value
         .extract::<RealArrayDyn>()?
@@ -38,14 +33,8 @@ fn reply_matrix(value: &Bound<'_, PyAny>, message: &str) -> PyResult<Array2<f64>
         .map_err(|_| PyRuntimeError::new_err(message.to_string()))
 }
 
-/// Read the reply of a section `predict` call.
-///
-/// Input: a `Prediction` object (its `uncertainty_kind` `"response"` maps to
-/// `includes_observation_noise=True`, `"latent"` to False, and None to None), or a mapping with
-/// `mean`, optional `standard_deviation` (None when the model reports no uncertainty), and optional
-/// `includes_observation_noise` (True, False, or None). Errors: `TypeError` for another kind or an
-/// array kind that is not real, `ValueError` for an unknown mapping key, and `RuntimeError` for an
-/// array that is not two-dimensional. The native figure checks the shapes and values.
+/// Read the reply of a section `predict` call; `surrogate_sections_svg` documents the accepted
+/// replies.
 fn section_prediction(value: &Bound<'_, PyAny>) -> PyResult<SectionPrediction> {
     if let Ok(prediction) = value.cast::<PyPrediction>() {
         let inner = &prediction.get().inner;
@@ -77,8 +66,7 @@ fn section_prediction(value: &Bound<'_, PyAny>) -> PyResult<SectionPrediction> {
     })
 }
 
-/// Parse the `options` mapping of `surrogate_sections_svg` into `SectionPlotOptions`; omitted keys
-/// keep the native defaults. Unknown keys raise `ValueError("unknown section plot option: {name}")`.
+/// Parse the `options` mapping of `surrogate_sections_svg`; omitted keys keep the native defaults.
 fn section_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<SectionPlotOptions> {
     let mut result = SectionPlotOptions::default();
     for (key, value) in options.into_iter().flatten() {
@@ -102,17 +90,35 @@ fn section_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<SectionPlotO
     Ok(result)
 }
 
-/// Draw one-variable sections of a model through the column mean of its training designs: one
-/// panel per selected measure (rows) and design variable (columns).
+/// Draw one-variable sections of a model through the column mean of its training designs.
 ///
-/// Inputs: finite `training_designs` and `training_measures` with equal row counts, the callable
-/// `predict` (it takes a query matrix with the columns of `training_designs` and returns a
-/// `Prediction` or a mapping; see `SectionPrediction`), and `options` (`SectionPlotOptions` keys).
-/// `predict` runs exactly once per selected variable with `interpolation_points` rows, so
-/// `predict=surrogate.predict` works directly. Output: `plotted` counts the training points over
-/// all panels; `skipped` is 0. Errors: `ValueError` before the first call for invalid options and
-/// arrays; `TypeError` when `predict` is not callable or returns another kind; `RuntimeError` for a
-/// malformed prediction. The first exception of `predict` is raised unchanged.
+/// The figure has one panel per selected measure (rows) and design variable (columns). The model is
+/// queried through the Python callable `predict`, so any model works.
+///
+/// Parameters:
+/// - `training_designs`, `training_measures` (2D arrays of float): finite, with equal row counts.
+/// - `predict` (callable): takes a query matrix with the columns of `training_designs`. It runs
+///   exactly once per selected variable, with `interpolation_points` rows, so
+///   `predict=surrogate.predict` works directly. It returns one of:
+///   - a `Prediction`; its `uncertainty_kind` "response" means the deviations include observation
+///     noise, "latent" means they do not, and None means unknown;
+///   - a mapping with `mean`, the optional `standard_deviation` (None when the model reports no
+///     uncertainty), and the optional `includes_observation_noise` (True, False, or None).
+/// - `options` (dict or None): the fields of the native `SectionPlotOptions` (designopt-plotting),
+///   which documents their meanings and defaults: `interpolation_points`, `design_variable_names`,
+///   `measure_names`, `show_uncertainty`, `variable_indices`, `measure_indices`, `panel_width`,
+///   `panel_height`, and `max_points`.
+///
+/// Returns: an `SvgPlot`. `plotted` counts the training points over all panels; `skipped` is 0.
+///
+/// Raises:
+/// - `ValueError`: invalid options or arrays, before the first call; an unknown option ("unknown
+///   section plot option: <name>"); or an unknown key in a reply mapping.
+/// - `TypeError`: `predict` is not callable, or it returns another kind or a non-real array.
+/// - `RuntimeError`: a malformed prediction (not two-dimensional, not finite, or not one row per
+///   query design and one column per measure).
+///
+/// The first exception of `predict` is raised unchanged.
 #[pyfunction(name = "surrogate_sections_svg", signature = (training_designs, training_measures, predict, *, options=None))]
 fn py_surrogate_sections_svg(
     py: Python<'_>,
@@ -149,10 +155,8 @@ fn py_surrogate_sections_svg(
     })
 }
 
-/// Parse the `options` mapping of `top_down_iteration_progress_svg` into `ProgressPlotOptions`;
-/// omitted keys keep the native defaults. `plot_domain` takes `"training"` or `"design_space"`
-/// (`PlotDomain::from_name`). Unknown keys raise
-/// `ValueError("unknown progress plot option: {name}")`.
+/// Parse the `options` mapping of `top_down_iteration_progress_svg`; omitted keys keep the native
+/// defaults.
 fn progress_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<ProgressPlotOptions> {
     let mut result = ProgressPlotOptions::default();
     for (key, value) in options.into_iter().flatten() {
@@ -202,10 +206,7 @@ struct RoundArrays<'py> {
     snapshot: Option<SnapshotArrays<'py>>,
 }
 
-/// Copy one round mapping: `iteration` (one-based), `selected_designs` (shape `(0, d)` for a round
-/// without a novel design), and optional `snapshot` (None or absent when the record keeps no model
-/// state) with `training_designs`, optional `training_measures`, and the callable `predict`.
-/// Unknown keys raise `ValueError`; a `predict` that is not callable raises `TypeError`.
+/// Copy one round mapping of `top_down_iteration_progress_svg`.
 fn round_arrays<'py>(round: &Bound<'py, PyDict>) -> PyResult<RoundArrays<'py>> {
     check_keys(round, &["iteration", "selected_designs", "snapshot"])?;
     let snapshot = match optional(round, "snapshot")? {
@@ -252,16 +253,37 @@ fn progress_figure<'py>(py: Python<'py>, figure: ProgressFigure) -> PyResult<Bou
 
 /// Draw the top-down learning progress: one figure per selected measure and selected round.
 ///
-/// Inputs: `history`, a mapping with `design_space` (a `DesignBox` of two or three variables),
-/// `lower_limits` and `upper_limits` (one per measure; `-inf` or `+inf` marks an absent limit),
-/// optional `initial_designs` (None or absent), and `rounds` (see `round_arrays`); and `options`
-/// (`ProgressPlotOptions` keys). A round with a snapshot shows where its pre-update model predicts
-/// the limits; its `predict` takes consecutive grid rows (at most `prediction_batch_size` per call)
-/// and returns the mean prediction, shape `(rows, measures)`. A round without a snapshot shows the
-/// measured designs only. Output: a list of `{iteration, measure_index, model_available, plot}`.
-/// Errors: `ValueError` before any prediction for invalid options and inputs; `TypeError` for a
-/// `predict` that is not callable; `RuntimeError` for a malformed prediction. The first exception
-/// of a callable is raised unchanged.
+/// A round with a snapshot shows where its pre-update model predicts the limits. A round without a
+/// snapshot shows the measured designs only.
+///
+/// Parameters:
+/// - `history` (dict): the learning history, with keys:
+///   - `design_space`: a `DesignBox` of two or three variables.
+///   - `lower_limits`, `upper_limits`: one value per measure; `-inf` or `+inf` marks an absent
+///     limit.
+///   - `initial_designs` (optional; None or absent when not recorded).
+///   - `rounds`: a list of mappings with `iteration` (one-based), `selected_designs` (shape `(0,
+///     d)` for a round without a novel design), and the optional `snapshot`. A snapshot is None or
+///     absent when the round keeps no model state; otherwise it is a mapping with
+///     `training_designs`, the optional `training_measures`, and the callable `predict`. `predict`
+///     takes consecutive grid rows, at most `prediction_batch_size` per call, and returns the mean
+///     prediction with shape `(rows, measures)`.
+/// - `options` (dict or None): the fields of the native `ProgressPlotOptions` (designopt-plotting),
+///   which documents their meanings and defaults: `interpolation_points`, `isosurface_points`,
+///   `plot_domain` ("training" or "design_space"), `measure_indices`, `iterations`,
+///   `design_variable_names`, `measure_names`, `equal_aspect`, `slices`, `max_columns`,
+///   `maximum_figures`, `prediction_batch_size`, `width`, `height`, `slice_width`, and
+///   `max_points`.
+///
+/// Returns: a list of `{iteration, measure_index, model_available, plot}` mappings.
+///
+/// Raises:
+/// - `ValueError`: invalid options or inputs, before any prediction, or an unknown key ("unknown
+///   progress plot option: <name>").
+/// - `TypeError`: a `predict` that is not callable.
+/// - `RuntimeError`: a malformed prediction.
+///
+/// The first exception of a callable is raised unchanged.
 #[pyfunction(name = "top_down_iteration_progress_svg", signature = (history, *, options=None))]
 fn py_top_down_iteration_progress_svg<'py>(
     py: Python<'py>,
@@ -350,10 +372,7 @@ fn py_top_down_iteration_progress_svg<'py>(
     Ok(figures)
 }
 
-/// Parse the `options` mapping of `cross_validation_svg` into `CrossValidationPlotOptions`;
-/// omitted keys keep the native defaults. `panels` takes `"pooled"` or `"per-fold"`
-/// (`CrossValidationPanels::from_name`). Unknown keys raise
-/// `ValueError("unknown cross-validation plot option: {name}")`.
+/// Parse the `options` mapping of `cross_validation_svg`; omitted keys keep the native defaults.
 fn cross_validation_options(
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<CrossValidationPlotOptions> {
@@ -383,9 +402,7 @@ fn cross_validation_options(
     Ok(result)
 }
 
-/// Copy the two displayed metrics of one regression metrics mapping: `r_squared` and `rmse`, one
-/// value per measure. Other keys are not read, so a `RegressionMetrics` record of `cross_validate`
-/// passes unchanged. A value that is not a mapping raises `TypeError`.
+/// Copy `r_squared` and `rmse` of one metrics mapping; other keys are not read.
 fn metric_arrays(value: &Bound<'_, PyAny>) -> PyResult<(Array1<f64>, Array1<f64>)> {
     let record = value.cast::<PyDict>().map_err(|_| {
         PyTypeError::new_err("regression metrics must be mappings with r_squared and rmse")
@@ -404,16 +421,29 @@ fn metrics_view((r_squared, rmse): &(Array1<f64>, Array1<f64>)) -> RegressionMet
     }
 }
 
-/// Compare held-out predictions with observations: one panel per measure, or one panel per
-/// measure and fold.
+/// Compare held-out predictions with observations: one panel per measure, or per measure and fold.
 ///
-/// Inputs: `true_measures` and `predictions` of one shape (one row per held-out design),
-/// `fold_index` (the zero-based fold of each row), `metrics` (the pooled metrics), `fold_metrics`
-/// (one metrics mapping or None per fold), and `options` (`CrossValidationPlotOptions` keys). The
-/// fields of a `cross_validate` result pass unchanged. The metrics are displayed as supplied, never
-/// recomputed. Output: `plotted` counts the drawn markers and `skipped` the omitted markers (a row
-/// or residual that is not finite). Errors (`ValueError`): the native shape, count, and layout
-/// checks.
+/// The fields of a `cross_validate` result pass unchanged. The metrics are drawn as supplied and
+/// never recomputed.
+///
+/// Parameters:
+/// - `true_measures`, `predictions` (2D arrays of float): one shape, one row per held-out design.
+/// - `fold_index` (array of int): the zero-based fold of each row.
+/// - `metrics` (mapping): the pooled metrics. Only `r_squared` and `rmse` (one value per measure)
+///   are read, so a `RegressionMetrics` record passes unchanged.
+/// - `fold_metrics` (sequence): one metrics mapping or None per fold.
+/// - `options` (dict or None): the fields of the native `CrossValidationPlotOptions`
+///   (designopt-plotting), which documents their meanings and defaults: `panels` ("pooled" or
+///   "per-fold"), `measure_names`, `show_reference_line`, `show_metrics`, `show_residuals`,
+///   `max_columns`, `panel_width`, `panel_height`, and `max_points`.
+///
+/// Returns: an `SvgPlot`. `plotted` counts the drawn markers, and `skipped` counts the omitted
+/// markers (a row or residual that is not finite).
+///
+/// Raises:
+/// - `ValueError`: a shape, count, or layout error, or an unknown key ("unknown cross-validation
+///   plot option: <name>").
+/// - `TypeError`: a metrics value that is not a mapping.
 #[pyfunction(name = "cross_validation_svg", signature = (true_measures, predictions, fold_index, metrics, fold_metrics, *, options=None))]
 fn py_cross_validation_svg(
     true_measures: RealArray2,
@@ -457,14 +487,8 @@ enum LabelArrays {
     Text(Vec<String>, Option<String>),
 }
 
-/// Copy classifier labels and the positive class, with the DesignOptPy kind rules.
-///
-/// Inputs: `labels` of any shape (flattened in row-major order) and `positive_class` (None, or a
-/// value of the kind of the labels; a NumPy scalar counts as its Python value). Kinds: a Boolean
-/// array is Boolean, an integer, unsigned, or float array is numeric (copied as float64), and a
-/// `str` array or an object array of `str` values is text. Errors (`TypeError`): labels of another
-/// kind (`labels must be Boolean, numeric, or text`) and a positive class of another kind
-/// (`positive_class must have the type of the labels`; a `bool` is not numeric).
+/// Copy classifier labels and the positive class; `classifier_training_svg` documents the kind
+/// rules.
 fn label_arrays(
     labels: &Bound<'_, PyAny>,
     positive_class: Option<&Bound<'_, PyAny>>,
@@ -557,17 +581,29 @@ fn with_class_labels<T>(
     .map_err(native_error)
 }
 
-/// Draw two-column classifier training designs: the accepted group (the rows whose label equals
-/// the positive class) as green circles, the other rows as red crosses, and optional
-/// support-vector rings.
+/// Draw two-column classifier training designs.
 ///
-/// Inputs: finite `samples` with two columns, one label per row (Boolean, numeric, or text; see
-/// `label_arrays`), `positive_class` (None selects True, the largest number, or the last text in
-/// code-point order), optional finite `support_vectors` with two columns, and `options`
-/// (`PlotOptions`; linear axes only). Output: `plotted` counts the training rows; `skipped` is 0.
-/// Errors: `TypeError` for a label or class kind mismatch; `ValueError` for the native checks, such
-/// as a label count other than the row count, a NaN label, and a positive class that equals no
-/// label.
+/// The accepted group (the rows whose label equals the positive class) is drawn as green circles,
+/// the other rows as red crosses, and the support vectors as rings.
+///
+/// Parameters:
+/// - `samples` (2D array of float): finite, with two columns.
+/// - `labels` (array): one label per row, flattened in row-major order. A Boolean array is Boolean;
+///   an integer, unsigned, or float array is numeric (copied as float64); a `str` array or an
+///   object array of `str` values is text.
+/// - `positive_class` (None or a label value): a value of the kind of the labels; a NumPy scalar
+///   counts as its Python value, and a `bool` is not numeric. None selects True, the largest
+///   number, or the last text in code-point order.
+/// - `support_vectors` (2D array of float or None): finite, with two columns.
+/// - `options` (dict or None): the shared plot options; linear axes only.
+///
+/// Returns: an `SvgPlot`. `plotted` counts the training rows; `skipped` is 0.
+///
+/// Raises:
+/// - `TypeError`: labels of another kind ("labels must be Boolean, numeric, or text"), or a
+///   positive class of another kind ("positive_class must have the type of the labels").
+/// - `ValueError`: a label count other than the row count, a NaN label, or a positive class that
+///   equals no label.
 #[pyfunction(name = "classifier_training_svg", signature = (samples, labels, *, positive_class=None, support_vectors=None, options=None))]
 fn py_classifier_training_svg(
     samples: RealArray2,
@@ -586,12 +622,13 @@ fn py_classifier_training_svg(
     })
 }
 
-/// Convert three-column classifier training designs into a scene: support-vector points first
-/// (grey, larger), then the accepted rows (green) and the rejected rows (red, drawn as crosses),
-/// with one legend entry per group. Render it with `Scene3d.svg`.
+/// Convert three-column classifier training designs into a 3D scene.
 ///
-/// Inputs: as `classifier_training_svg` with three columns and without `options`. Errors: as
-/// `classifier_training_svg`.
+/// The scene draws the support vectors first (grey, larger), then the accepted rows (green) and the
+/// rejected rows (red crosses), with one legend entry per group. Render it with `Scene3d.svg`.
+///
+/// Parameters and errors are as for `classifier_training_svg`, with three columns and without
+/// `options`.
 #[pyfunction(name = "classifier_training_scene", signature = (samples, labels, *, positive_class=None, support_vectors=None))]
 fn py_classifier_training_scene(
     samples: RealArray2,

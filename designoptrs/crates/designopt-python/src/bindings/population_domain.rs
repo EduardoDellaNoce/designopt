@@ -1,4 +1,5 @@
-//! Preserve physical constraints, integer domains, and callback work in native population methods.
+//! Bind the population methods with physical constraints, integer variables, and Python operator
+//! callbacks.
 
 use super::constrained::PyConstraintResiduals;
 use super::{
@@ -17,12 +18,11 @@ use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Read physical-domain policies, leaving native defaults unchanged when fields are omitted.
+/// Read the `feasibility` mapping of `optimize_population_domain`; omitted keys keep the native
+/// defaults.
 ///
-/// `constraint_selection` takes `feasible-first` or `scalar-merit`; `evaluation` takes the merit record of
-/// `constrained::evaluation_options`, whose penalty callables keep a Python exception in `errors`;
-/// `retain_evaluations` keeps one `ObjectiveEvaluation` record per evaluated design. The native entry point
-/// validates the combination (for example a merit term under `feasible-first`) before any draw or callback.
+/// The penalty callables of `evaluation` keep their first Python exception in `errors`. The native
+/// entry point checks the combination of keys before any draw or callback.
 pub(super) fn feasibility_options(
     dictionary: Option<&Bound<'_, PyDict>>,
     errors: &Rc<RefCell<Option<PyErr>>>,
@@ -108,10 +108,8 @@ pub(super) fn feasibility_options(
     Ok(options)
 }
 
-/// Read the direct-sampling control `outside_points` (`reject`, the default, or `sweep`).
-///
-/// Input: None or a dictionary with that key. Output: the native `DirectSamplingOptions`.
-/// Unknown keys and values raise ValueError.
+/// Read the `direct` mapping of `optimize_population_domain`: `outside_points` ("reject", the
+/// default, or "sweep").
 pub(super) fn direct_options(
     direct: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<DirectSamplingOptions> {
@@ -144,7 +142,7 @@ pub(super) fn direct_options(
     Ok(extension)
 }
 
-/// Copy one fully evaluated scalar candidate and its original physical residual evidence.
+/// Copy one evaluated scalar candidate with its physical residual record.
 fn candidate_to_python<'py>(
     py: Python<'py>,
     candidate: &FeasiblePopulationCandidate,
@@ -171,7 +169,7 @@ fn candidate_to_python<'py>(
     Ok(item)
 }
 
-/// Copy all fully evaluated scalar candidate records into independent Python dictionaries.
+/// Copy every evaluated scalar candidate into a new dictionary.
 fn candidates_to_python<'py>(
     py: Python<'py>,
     candidates: &[FeasiblePopulationCandidate],
@@ -183,7 +181,7 @@ fn candidates_to_python<'py>(
     Ok(items)
 }
 
-/// Copy a native convergence state, including unavailable previous evidence as None.
+/// Copy a convergence state; an unavailable previous value stays None.
 fn convergence_to_python<'py>(
     py: Python<'py>,
     state: &PopulationConvergenceState<'_>,
@@ -216,7 +214,7 @@ fn convergence_to_python<'py>(
     Ok(item)
 }
 
-/// Copy generation evidence independently of whether native history retention is enabled.
+/// Copy a generation record, whether or not the history is retained.
 fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &FeasiblePopulationIteration,
@@ -294,7 +292,7 @@ fn iteration_to_python<'py>(
     Ok(item)
 }
 
-/// Copy physical-domain metadata without treating absent constraints as zero measured violation.
+/// Copy the physical-domain fields; absent constraints stay None and never count as zero violation.
 fn domain_to_python<'py>(
     py: Python<'py>,
     item: &Bound<'py, PyDict>,
@@ -331,7 +329,7 @@ fn domain_to_python<'py>(
     Ok(())
 }
 
-/// Copy every native scalar-domain result signal and optional observed population.
+/// Copy every scalar-domain result field and the optional observed population.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &FeasiblePopulationResult,
@@ -463,8 +461,7 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
-/// Canonical names of the domain population methods, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Accepted names of the `method` of `optimize_population_domain`.
 const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
     "covariance-matrix-adaptation",
     "genetic-algorithm",
@@ -473,23 +470,67 @@ const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
     "particle-swarm",
 ];
 
-/// Run a native population method with explicit physical constraints and integer-domain policies.
+/// Run a population method with physical constraints and integer variables.
 ///
-/// Method selects differential-evolution, particle-swarm, genetic-algorithm,
-/// covariance-matrix-adaptation, or sampling. Initial contains owned
-/// rows; CMA instead requires initial_mean. Constraints returns ConstraintResiduals
-/// and requires matching tolerance vectors. Integer indices are zero-based.
-/// Native code projects proposals before objective and residual callbacks.
-/// Sampling receives owned lower/upper vectors, missing row count, and a drawn
-/// native u64 seed. Convergence receives copied native generation evidence.
-/// Genetic operator overrides receive owned arrays and explicit drawn seeds.
-/// Return physical incumbents, independent callback counts, domain metadata,
-/// native status, and optional history. Objective spread alone cannot make an
-/// infeasible design successful. Explicit sweep sampling records outside-domain
-/// evidence independently of residual feasibility.
-/// With vectorized=True the objective and constraints receive one 2-D array of design rows per
-/// call; the objective returns one value (or objective row) per design and the constraints return
-/// a sequence with one ConstraintResiduals per row. Complete batches then form one call per channel.
+/// The method projects each proposal onto the integer variables before the objective and the
+/// residual callbacks. A converged objective spread alone cannot make an infeasible design
+/// successful.
+///
+/// Parameters:
+/// - `method` (str): "differential-evolution", "particle-swarm", "genetic-algorithm",
+///   "covariance-matrix-adaptation", or "sampling" (direct sampling).
+/// - `objective` (callable): takes a copied 1D point and returns a float. With `vectorized=True`,
+///   it takes a 2D array with one design per row and returns one value per row; each complete batch
+///   then forms one call per channel.
+/// - `bounds` (`DesignBox`): the domain.
+/// - `initial` (2D array of float or None): starting rows. Not for "covariance-matrix-adaptation".
+/// - `initial_mean` (1D array of float or None): required for "covariance-matrix-adaptation", and
+///   only there.
+/// - `constraints` (callable or None): returns `ConstraintResiduals` (with `vectorized=True`, a
+///   sequence of them, one per row).
+/// - `nonfinite_policy`, `inequality_tolerances`, `equality_tolerances`: as for
+///   `optimize_constrained`. The tolerances need `constraints`.
+/// - `integer_variables` (sequence of int or None): zero-based indices of the integer variables.
+/// - `seed` (int): the seed of an independent ChaCha8 stream. The draws do not reproduce NumPy.
+///   Default 0.
+/// - `options` (dict or None): the method options: as for `optimize_population` (differential
+///   evolution, particle swarm, genetic algorithm), `covariance_matrix_adaptation`, or
+///   `brute_force_sampling` (direct sampling).
+/// - `feasibility` (dict or None): the fields of the native `PopulationFeasibilityOptions`
+///   (designopt-point), which documents their meanings and defaults: `max_constraint_evaluations`,
+///   `integer_projection` ("ties-to-even" or "ties-away-from-zero"), `infeasible_spread`
+///   ("continue-search" or "stop-with-evidence"), `infeasible_objective` ("evaluate" or "skip"),
+///   `reuse_equal_designs`, `constraint_selection` ("feasible-first" or "scalar-merit"),
+///   `evaluation` (the merit mapping of `optimize_constrained`), and `retain_evaluations` (keep one
+///   `ObjectiveEvaluation` record per evaluated design).
+/// - `sampling` (callable or None): `sampling(lower, upper, count, seed)` returns `count` new rows;
+///   `seed` is an int drawn from the run stream.
+/// - `convergence` (callable or None): `convergence(state, **convergence_options)` receives a
+///   copied generation state and returns True to stop.
+/// - `convergence_options` (dict or None): with `convergence`, keyword arguments for it. Without
+///   it, `{"tolerance": float}` of the default rule; not for "sampling" or
+///   "covariance-matrix-adaptation" (which use `point_tolerance` and `objective_tolerance`).
+/// - `velocity_sampling`, `velocity_sampling_options`: particle swarm only; as for
+///   `optimize_population`.
+/// - `operators` (dict or None): genetic algorithm only. Optional callables that replace the
+///   built-in operators; each `seed` is an int drawn from the run stream:
+///   - `fitness(values) -> list of float`, where `values` holds a float or None per row;
+///   - `selection(fitness, count, seed) -> list of (int, int)` parent index pairs;
+///   - `crossover(one, two, fitness_one, fitness_two, seed) -> (child_one, child_two)`;
+///   - `mutation(points, lower, upper, seed) -> points`.
+/// - `direct` (dict or None): "sampling" only. `{"outside_points": "reject" | "sweep"}`; "reject"
+///   is the default. "sweep" records the outside-domain rows independently of residual feasibility.
+/// - `progress` (callable or None): receives a copied generation record; True stops the run.
+/// - `vectorized` (bool): see `objective`; the constraints then also receive 2D arrays. Default
+///   False.
+///
+/// Returns: a dictionary with the physical incumbent, independent callback counts, the domain
+/// fields, the status, and the optional history.
+///
+/// Raises:
+/// - `ValueError`: an unknown method or option key, or a control that the method does not accept.
+///
+/// The first exception of a Python callable is raised unchanged.
 #[pyfunction(signature = (method, objective, bounds, *, initial=None, initial_mean=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, sampling=None, convergence=None, convergence_options=None, velocity_sampling=None, velocity_sampling_options=None, operators=None, direct=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -913,7 +954,7 @@ fn optimize_population_domain<'py>(
     result_to_python(py, &result.map_err(native_error)?, method, seed)
 }
 
-/// Copy one original vector observation and its independent physical-domain evidence.
+/// Copy one vector observation and its physical-domain record.
 fn pareto_candidate_to_python<'py>(
     py: Python<'py>,
     candidate: &FeasibleParetoCandidate,
@@ -941,7 +982,7 @@ fn pareto_candidate_to_python<'py>(
     Ok(item)
 }
 
-/// Copy vector candidate rows without scalarization or merged physical evidence.
+/// Copy vector candidate rows without scalarization.
 fn pareto_candidates_to_python<'py>(
     py: Python<'py>,
     values: &[FeasibleParetoCandidate],
@@ -953,7 +994,7 @@ fn pareto_candidates_to_python<'py>(
     Ok(items)
 }
 
-/// Copy an observed Pareto archive transition and optional survivor selection evidence.
+/// Copy a Pareto archive transition and the optional survivor selection record.
 fn pareto_iteration_to_python<'py>(
     py: Python<'py>,
     record: &FeasibleParetoIteration,
@@ -995,19 +1036,34 @@ fn pareto_iteration_to_python<'py>(
     Ok(item)
 }
 
-/// Approximate and independently verify a constrained/integer Pareto archive with native selection.
+/// Approximate a Pareto front with physical constraints and integer variables, then verify the
+/// archive.
 ///
-/// Objective returns a fixed vector with at least two minimized objectives from
-/// each owned point. Residuals and tolerances follow optimize_population_domain.
-/// Native code projects integer proposals before callbacks. Sampling receives
-/// owned lower/upper vectors, count, and a drawn native seed. Violation ties
-/// affect infeasible ranking only. Return observed and verified archives,
-/// verification rejections/completeness, separate counts, domain policies, and
-/// optional history. Final-budget denial retains observed archive rows with unavailable qualification.
-/// Archive stall does not certify front completeness or global optimality.
-/// With vectorized=True the objective and constraints receive one 2-D array of design rows per
-/// call; the objective returns one value (or objective row) per design and the constraints return
-/// a sequence with one ConstraintResiduals per row. Complete batches then form one call per channel.
+/// Every objective is minimized. The method projects each proposal onto the integer variables
+/// before the callbacks. An archive stall does not certify that the front is complete or globally
+/// optimal. When the final budget denies verification, the observed archive rows stay, with
+/// qualification unavailable.
+///
+/// Parameters:
+/// - `objective` (callable): takes a copied 1D point and returns a fixed-length vector of at least
+///   two floats. With `vectorized=True`, it takes a 2D array with one design per row and returns
+///   one objective row per design.
+/// - `bounds`, `initial`, `constraints`, `nonfinite_policy`, `inequality_tolerances`,
+///   `equality_tolerances`, `integer_variables`, `seed`, `feasibility`, `sampling`, `progress`,
+///   `vectorized`: as for `optimize_population_domain`.
+/// - `options` (dict or None): as for `pareto_search`.
+/// - `violation_ties` (dict or None): how infeasible rows share a violation rank. `{"kind":
+///   "relative", "relative": 1e-5, "absolute": 1e-8}` (the defaults) ties adjacent sorted
+///   violations within `absolute + relative * abs(previous)`; `{"kind": "exact"}` ties only equal
+///   violations. The ties change only the ranking of infeasible rows.
+///
+/// Returns: a dictionary with the observed and the verified archives, the verification rejections
+/// and completeness, separate counts, the domain policies, and the optional history.
+///
+/// Raises:
+/// - `ValueError`: invalid inputs, an unknown option key, or tolerances without `constraints`.
+///
+/// The first exception of a Python callable is raised unchanged.
 #[pyfunction(signature = (objective, bounds, *, initial=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, violation_ties=None, sampling=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -1178,9 +1234,8 @@ fn pareto_search_domain<'py>(
     pareto_result_to_python(py, &result.map_err(native_error)?, seed)
 }
 
-/// Copy every native Pareto-domain result signal, the archives, and the optional populations and history.
+/// Copy every Pareto-domain result field, the archives, and the optional populations and history.
 ///
-/// Inputs: the native record and the seed of its run. Output: the `FeasibleParetoResult` dictionary.
 /// Success does not certify a complete Pareto front.
 pub(super) fn pareto_result_to_python<'py>(
     py: Python<'py>,
@@ -1296,7 +1351,7 @@ pub(super) fn pareto_result_to_python<'py>(
     Ok(item)
 }
 
-/// Register complete physical-domain scalar and Pareto population workflows.
+/// Register `optimize_population_domain` and `pareto_search_domain`.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(optimize_population_domain, module)?)?;
     module.add_function(wrap_pyfunction!(pareto_search_domain, module)?)?;

@@ -1,4 +1,4 @@
-//! Typed callable and surrogate adapters preserve absent measures, source precedence, and caller-owned metadata.
+//! Typed mapping adapters: [`MappingResult`], [`CallableMapping`], and [`SurrogateMapping`].
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -7,8 +7,17 @@ use crate::{BottomUpMapping, DesignOptError, MappingResponse, Result};
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use serde::Serialize;
 
-/// Validated optional physical measure groups and typed metadata for a declared sample count.
-/// An absent group differs from an available matrix with zero columns. Signed infinity retains physical response signals.
+/// Optional performance and physical feasibility measure groups, with typed metadata, for a declared sample count.
+///
+/// Each group is a sample-major matrix: one row per design, one column per measure.
+/// A group can be absent (`None`). An absent group differs from an available group with zero columns:
+/// absent means that no source supplied the group, and zero columns means that the source has no measures.
+/// The metadata has any type `M` that the caller chooses. This record never inspects or clones it.
+///
+/// [`BottomUpMapping`] consumers need a [`MappingResponse`], which has no absent group.
+/// [`into_response`](Self::into_response) is the bridge: it converts each absent group to zero columns.
+/// [`CallableMapping`] and [`SurrogateMapping`] call it in their `BottomUpMapping::map` implementations
+/// and keep the moved metadata for their `last_output` and `take_output` methods.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MappingResult<M = ()> {
     n_samples: usize,
@@ -18,9 +27,16 @@ pub struct MappingResult<M = ()> {
 }
 
 impl<M> MappingResult<M> {
-    /// Validate optional sample-major real groups without NaN and retain typed metadata without inspecting or cloning it.
-    /// Each available group must have `n_samples` rows; zero columns and zero sample rows are valid.
-    /// A declared count remains available when both groups are absent. It must fit ndarray's signed axis domain.
+    /// Check the groups against `n_samples` and store them with the metadata.
+    ///
+    /// Each available group must have `n_samples` rows. Zero columns and zero rows are valid.
+    /// Values can be any real number or signed infinity, but not NaN.
+    /// The count `n_samples` is kept when both groups are absent.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when `n_samples` exceeds `isize::MAX` (the ndarray axis limit),
+    /// or when an available group has a different row count or contains NaN.
     pub fn new(
         n_samples: usize,
         performance: Option<Array2<f64>>,
@@ -47,29 +63,36 @@ impl<M> MappingResult<M> {
         })
     }
 
-    /// Return the declared sample count, including when no measure group is available.
+    /// Return the declared sample count, also when both groups are absent.
     pub fn n_samples(&self) -> usize {
         self.n_samples
     }
 
-    /// Return the optional performance matrix without copying values or turning absence into an empty group.
+    /// Return the performance group by reference, or `None` when it is absent.
     pub fn performance(&self) -> Option<&Array2<f64>> {
         self.performance.as_ref()
     }
 
-    /// Return the optional physical feasibility matrix, including available zero-column groups.
+    /// Return the physical feasibility group by reference, or `None` when it is absent.
     pub fn physical_feasibility(&self) -> Option<&Array2<f64>> {
         self.physical_feasibility.as_ref()
     }
 
-    /// Return caller-owned typed metadata by reference, without requiring a Python object or a clone operation.
+    /// Return the metadata by reference, or `None` when the source supplied none.
     pub fn metadata(&self) -> Option<&M> {
         self.metadata.as_ref()
     }
 
-    /// Consume this record and explicitly bridge unavailable groups to zero-column matrices for `BottomUpMapping`.
-    /// Return the existing checked response plus moved metadata. This bridge intentionally loses unavailable-versus-empty group distinctions.
-    /// The original typed response interface retains those distinctions. No metadata needs `Clone`, `Send`, `Sync`, or a static lifetime.
+    /// Convert this record to a [`MappingResponse`] and the moved metadata.
+    ///
+    /// Each absent group becomes a matrix with `n_samples` rows and zero columns.
+    /// The response therefore loses the difference between absent and empty groups.
+    /// Use this record directly when that difference matters.
+    /// The metadata moves out, so `M` needs no `Clone`, `Send`, `Sync`, or `'static` bound.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`MappingResponse::new`]. The checks in [`new`](Self::new) already exclude them.
     pub fn into_response(self) -> Result<(MappingResponse, Option<M>)> {
         Ok((
             MappingResponse::new(
@@ -83,32 +106,36 @@ impl<M> MappingResult<M> {
     }
 }
 
-/// Real measure values and optional typed auxiliary output from a separate feasibility callback.
-/// The adapter validates row pairing and the numerical domain when it uses this output.
+/// Output of a separate physical feasibility function: measure values and optional typed metadata.
+///
+/// [`CallableMapping::response`] checks the values when it uses this output.
 #[derive(Debug, Clone, Serialize)]
 pub struct MeasureOutput<M = ()> {
-    /// Sample-major physical measures. NaN is invalid; signed infinity is permitted for callable feasibility models.
+    /// Sample-major physical feasibility measures, one row per input design.
+    /// NaN is invalid. Signed infinity is valid.
     pub values: Array2<f64>,
-    /// Caller-selected auxiliary data, moved into the retained callable metadata.
+    /// Caller-selected metadata. It moves into [`CallableMappingMetadata`].
     pub metadata: Option<M>,
 }
 
-/// Auxiliary outputs from the system and separately executed physical feasibility functions.
+/// Metadata of one call that used the separate physical feasibility function.
 #[derive(Debug, Clone, Serialize)]
 pub struct CallableMappingMetadata<S, F> {
-    /// Original typed system metadata, or unavailable when the system supplies none.
+    /// Metadata of the system function, or `None` when it supplied none.
     pub system_function_metadata: Option<S>,
-    /// Separate feasibility callback metadata, or unavailable when it supplies none.
+    /// Metadata of the separate physical feasibility function, or `None` when it supplied none.
     pub physical_feasibility_function_metadata: Option<F>,
 }
 
-/// Preserve system metadata directly unless a separate feasibility callback creates a combined output record.
+/// Metadata of one [`CallableMapping`] call. The variant tells which source supplied physical feasibility.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CallableMappingResponseMetadata<S, F> {
-    /// System-provided feasibility or a default leaves the original system metadata untouched.
+    /// The system function or the default row supplied physical feasibility, or no source did.
+    /// The value is the unchanged system metadata.
     System(S),
-    /// A separately executed feasibility function retains both outputs, even when each is unavailable.
+    /// The separate physical feasibility function supplied physical feasibility.
+    /// The record holds the metadata of both functions, also when one or both are `None`.
     Combined(CallableMappingMetadata<S, F>),
 }
 
@@ -118,16 +145,49 @@ pub enum CallableMappingResponseMetadata<S, F> {
 // References stored inside the callback must remain valid for 'callback.
 // The lifetime annotation does not extend their validity.
 // CallableMapping owns its stored callback through Box; dyn hides the callback's concrete type.
-// The new implementation below selects 'static for the unused optional callback slot.
+// The impl block with CallableMapping::new selects 'static for the empty callback slot.
 // S has no 'static bound and can still borrow caller state.
 // FM = () gives feasibility metadata an empty-tuple default, called the unit type.
 
-/// Mutable feasibility callback receiving finite sample-major designs and returning values plus optional typed metadata.
+/// Separate physical feasibility function: finite sample-major designs in, [`MeasureOutput`] out.
 pub type FeasibilityFunction<'callback, M> =
     dyn for<'sample> FnMut(ArrayView2<'sample, f64>) -> Result<MeasureOutput<M>> + 'callback;
 
-/// Compose a typed mutable system callback with optional separate feasibility logic and a repeated default row.
-/// Parameters live in typed callback captures. The adapter requires no dynamic argument expansion or Python object storage.
+/// A [`BottomUpMapping`] built from a system function, with optional physical feasibility sources.
+///
+/// The system function maps finite designs to a [`MappingResult`]. It computes the performance
+/// measures and can also compute the physical feasibility measures. Some models compute physical
+/// feasibility in a separate step, or not at all. This adapter takes physical feasibility from the first
+/// available source, in this order of precedence:
+///
+/// 1. the physical feasibility group of the system function, also when it has zero columns;
+/// 2. the separate physical feasibility function ([`with_feasibility_function`](Self::with_feasibility_function));
+/// 3. the default row, repeated for each design ([`with_default_feasibility`](Self::with_default_feasibility)).
+///
+/// When no source applies, the group stays absent. A source with lower precedence is not used.
+/// The functions are `FnMut` closures. Model parameters go in the closure captures, which can borrow
+/// caller state. Measure values can contain signed infinity, but not NaN.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_core::ndarray::{ArrayView2, array};
+/// use designopt_core::{CallableMapping, CallableMappingResponseMetadata, MappingResult, MeasureOutput};
+///
+/// // The system computes performance only, so the separate function supplies physical feasibility.
+/// let system = |x: ArrayView2<'_, f64>| {
+///     MappingResult::new(x.nrows(), Some(x.mapv(|v| v * v)), None, Some("system run"))
+/// };
+/// let feasibility = |x: ArrayView2<'_, f64>| {
+///     Ok(MeasureOutput { values: x.mapv(|v| v - 1.0), metadata: None::<()> })
+/// };
+/// let mut mapping = CallableMapping::new(system).with_feasibility_function(feasibility);
+/// let result = mapping.response(array![[0.5], [2.0]].view())?;
+/// assert_eq!(result.performance(), Some(&array![[0.25], [4.0]]));
+/// assert_eq!(result.physical_feasibility(), Some(&array![[-0.5], [1.0]]));
+/// assert!(matches!(result.metadata(), Some(CallableMappingResponseMetadata::Combined(_))));
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub struct CallableMapping<'callback, S, SM, FM = ()> {
     system_function: S,
     feasibility_function: Option<Box<FeasibilityFunction<'callback, FM>>>,
@@ -139,8 +199,9 @@ impl<S, SM> CallableMapping<'static, S, SM, ()>
 where
     S: for<'sample> FnMut(ArrayView2<'sample, f64>) -> Result<MappingResult<SM>>,
 {
-    /// Construct a callable mapping from a mutable typed system function, without a separate feasibility source.
-    /// The system may borrow caller state. The unused optional callback slot imposes no static-lifetime bound on that system.
+    /// Create a mapping from a system function, with no separate function and no default row.
+    ///
+    /// The system function can borrow caller state; it needs no `'static` bound.
     pub fn new(system_function: S) -> Self {
         Self {
             system_function,
@@ -155,15 +216,19 @@ impl<'callback, S, SM, FM> CallableMapping<'callback, S, SM, FM>
 where
     S: for<'sample> FnMut(ArrayView2<'sample, f64>) -> Result<MappingResult<SM>>,
 {
-    /// Store an optional repeated feasibility row. None and an empty row mean no default.
-    /// Used defaults must contain no NaN; signed infinity is valid. Validate only when no system or separate feasibility group overrides it.
+    /// Set the default physical feasibility row, which is repeated for each design.
+    ///
+    /// `None` (the initial value) and an empty row mean no default.
+    /// [`response`](Self::response) checks the row only when it uses it: NaN is invalid, signed infinity is valid.
     pub fn with_default_feasibility(mut self, default: Option<Array1<f64>>) -> Self {
         self.default_feasibility = default;
         self
     }
 
-    /// Select a mutable typed feasibility function, preserving the system and default and discarding earlier retained bridge metadata.
-    /// Its callback can borrow caller state independently of the system. System-provided feasibility takes precedence, even with zero columns.
+    /// Set the separate physical feasibility function, with metadata type `M`.
+    ///
+    /// The system function and the default row stay. The `last_output` metadata is cleared.
+    /// The function can borrow caller state, independently of the system function.
     pub fn with_feasibility_function<'next, F, M>(
         self,
         function: F,
@@ -179,11 +244,18 @@ where
         }
     }
 
-    /// Evaluate finite design rows and retain source precedence and unavailable-versus-empty measure distinctions.
-    /// Available system feasibility bypasses both the separate function and default. Otherwise use the function before the default.
-    /// A used callable measure may contain signed infinity, but never NaN; every group must match the requested rows.
-    /// Separate feasibility calls wrap both typed outputs. Defaults preserve original system metadata without a combined wrapper.
-    /// Callback errors propagate unchanged. This explicit response returns metadata to the caller and does not overwrite bridge `last_output`.
+    /// Evaluate the designs `samples` (one finite design per row) and keep absent groups absent.
+    ///
+    /// Physical feasibility comes from the source with the highest precedence (see [`CallableMapping`]).
+    /// The metadata variant names that source. This call does not change `last_output`.
+    ///
+    /// # Errors
+    ///
+    /// - [`DesignOptError::InvalidInput`] when `samples` contains a non-finite value, or when the used
+    ///   default row contains NaN or its repeated matrix exceeds addressable memory.
+    /// - [`DesignOptError::Evaluation`] when the system result has a different sample count than `samples`,
+    ///   or when the separate function returns a different row count or NaN.
+    /// - Any error of the system function or the separate function, unchanged.
     pub fn response(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -228,12 +300,12 @@ where
         )
     }
 
-    /// Return metadata from the last successful `BottomUpMapping::map` bridge call. Explicit `response` calls return their own metadata.
+    /// Return the metadata of the last successful [`BottomUpMapping::map`] call, or `None`.
     pub fn last_output(&self) -> Option<&CallableMappingResponseMetadata<SM, FM>> {
         self.last_output.as_ref()
     }
 
-    /// Move metadata out of the last successful bridge call without requiring metadata to implement Clone.
+    /// Move out the metadata of the last successful [`BottomUpMapping::map`] call. The metadata needs no `Clone`.
     pub fn take_output(&mut self) -> Option<CallableMappingResponseMetadata<SM, FM>> {
         self.last_output.take()
     }
@@ -243,8 +315,8 @@ impl<S, SM, FM> BottomUpMapping for CallableMapping<'_, S, SM, FM>
 where
     S: for<'sample> FnMut(ArrayView2<'sample, f64>) -> Result<MappingResult<SM>>,
 {
-    /// Bridge a typed response to existing numeric mapping consumers and retain its moved metadata locally.
-    /// Unavailable groups become available zero-column matrices only at this explicit bridge boundary.
+    /// Call [`response`](CallableMapping::response), convert it with [`MappingResult::into_response`],
+    /// and keep the metadata for [`last_output`](CallableMapping::last_output).
     fn map(&mut self, samples: ArrayView2<'_, f64>) -> Result<MappingResponse> {
         let (response, metadata) = self.response(samples)?.into_response()?;
         self.last_output = metadata;
@@ -252,20 +324,22 @@ where
     }
 }
 
-/// A finite predicted mean matrix and the original typed model output retained as auxiliary evidence.
-/// Model callbacks explicitly select their mean data, avoiding reflection on a dynamic object's `mean` attribute.
+/// One surrogate model prediction: the predicted mean values and the full model output.
+///
+/// The predictor chooses which part of its output is the mean. `output` keeps the full output,
+/// for example a record with variances, as metadata. [`SurrogateMapping::response`] checks `values` when it uses them.
 #[derive(Debug, Clone, Serialize)]
 pub struct MappingPrediction<M> {
-    /// Predicted sample-major mean values. The surrogate adapter requires finite values and one row per input design.
+    /// Predicted sample-major mean values, one row per queried design. Values must be finite.
     pub values: Array2<f64>,
-    /// Original typed model output or caller-selected diagnostic record, moved without requiring Clone.
+    /// Full model output or a caller-selected diagnostic record. It moves; it needs no `Clone`.
     pub output: M,
 }
 
 impl MappingPrediction<Array2<f64>> {
-    /// Retain a bare numeric prediction array as its own model output, matching the source's bare-array evidence.
-    /// Copy the matrix once because the typed result owns both its mean values and retained output independently.
-    /// Row and finite-domain validation occurs when the surrogate mapping uses the prediction.
+    /// Use a bare prediction matrix both as the mean values and as the model output.
+    ///
+    /// This copies the matrix once, because the two fields own their data.
     pub fn from_values(values: Array2<f64>) -> Self {
         Self {
             output: values.clone(),
@@ -274,28 +348,62 @@ impl MappingPrediction<Array2<f64>> {
     }
 }
 
-/// Mutable predictor callback returning a mean matrix and typed original model evidence.
+/// Surrogate model predictor: finite sample-major designs in, [`MappingPrediction`] out.
 pub type MappingPredictor<'callback, M> =
     dyn for<'sample> FnMut(ArrayView2<'sample, f64>) -> Result<MappingPrediction<M>> + 'callback;
 
-/// Original model outputs and per-design masks for predictions skipped outside each trusted range.
+/// Metadata of one [`SurrogateMapping`] call: model outputs and skip masks.
 #[derive(Debug, Clone, Serialize)]
 pub struct SurrogateMappingMetadata<P, F> {
-    /// Original admitted-row model output, or None when the model was absent or its range skipped every design.
+    /// Output of the performance model for the admitted designs.
+    /// `None` when there is no model or when its trusted range skipped every design.
     pub performance_prediction_metadata: Option<P>,
-    /// Original admitted-row feasibility output, or None when the model was absent or its range skipped every design.
+    /// Output of the physical feasibility model for the admitted designs.
+    /// `None` when there is no model or when its trusted range skipped every design.
     pub physical_feasibility_prediction_metadata: Option<F>,
-    /// One Boolean per design: true when the performance range skipped it. None when the model is absent.
+    /// Skip mask of the performance model: one entry per design, `true` when its trusted range skipped
+    /// the design. All `false` without a range. `None` when there is no model.
     pub performance_prediction_skipped: Option<Array1<bool>>,
-    /// One Boolean per design: true when the feasibility range skipped it. None when the model is absent.
+    /// Skip mask of the physical feasibility model, with the same meaning.
     pub physical_feasibility_prediction_skipped: Option<Array1<bool>>,
 }
 
-/// Optional typed mutable predictors with independent defaults and retained prediction evidence.
+/// A [`BottomUpMapping`] built from surrogate models of the performance and physical feasibility groups.
 ///
-/// Each group (performance and physical feasibility) can take a trusted design range and a measure index
-/// (prediction column selection). Both apply to the model predictions of their group only, so both need
-/// the model of their group: `validate` and `response` reject a range or an index without it.
+/// A surrogate model is a cheap approximation of an expensive system model, for example a regression model
+/// fitted on simulation data. Each group has an optional model (a [`MappingPredictor`]) and an optional
+/// default row. A model, when present, always supplies its group; the default row is then not used.
+/// Without a model, the default row is repeated for each design. Without both, the group stays absent.
+/// Predictions and used default rows must be finite.
+///
+/// A trusted range is a box of designs where a model is believed to be accurate, usually the region of
+/// its training data. Designs outside the box are skipped: the model never receives them, and their rows
+/// hold `+inf` in every column. The skip masks in [`SurrogateMappingMetadata`] record them.
+/// A trusted range is a support heuristic, not a physical feasibility certificate.
+///
+/// A measure index selects and orders the prediction columns of one model, after the check of the full prediction.
+///
+/// A trusted range and a measure index act on model predictions only. Each needs the model of its group;
+/// [`validate`](Self::validate) states the rule.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_core::ndarray::{ArrayView2, array};
+/// use designopt_core::{MappingPrediction, SurrogateMapping};
+///
+/// // A model fitted on x in [0, 1] predicts y = 2 x. The design x = 3 is outside that range.
+/// let model = |x: ArrayView2<'_, f64>| Ok(MappingPrediction::from_values(x.mapv(|v| 2.0 * v)));
+/// let mut mapping = SurrogateMapping::new()
+///     .with_performance_model(model)
+///     .with_performance_trusted_range(Some(array![[0.0], [1.0]]))?;
+/// let result = mapping.response(array![[0.5], [3.0]].view())?;
+/// assert_eq!(result.performance(), Some(&array![[1.0], [f64::INFINITY]]));
+/// assert!(result.physical_feasibility().is_none());
+/// let metadata = result.metadata().unwrap();
+/// assert_eq!(metadata.performance_prediction_skipped, Some(array![false, true]));
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub struct SurrogateMapping<'callback, P = (), F = ()> {
     performance_model: Option<Box<MappingPredictor<'callback, P>>>,
     feasibility_model: Option<Box<MappingPredictor<'callback, F>>>,
@@ -309,7 +417,9 @@ pub struct SurrogateMapping<'callback, P = (), F = ()> {
 }
 
 impl SurrogateMapping<'static, (), ()> {
-    /// Construct an adapter with neither predictor nor default. Both response groups remain unavailable.
+    /// Create a mapping with no model, no default row, no trusted range, and no measure index.
+    ///
+    /// Without further configuration, both groups stay absent.
     pub fn new() -> Self {
         Self {
             performance_model: None,
@@ -326,15 +436,16 @@ impl SurrogateMapping<'static, (), ()> {
 }
 
 impl Default for SurrogateMapping<'static, (), ()> {
-    /// Start with unavailable performance and feasibility groups, without installing a model or a zero-valued substitute.
+    /// Same as [`SurrogateMapping::new`].
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
-    /// Select a mutable typed performance model and clear earlier bridge metadata. The feasibility model and defaults remain configured.
-    /// The callback may borrow caller state. Its returned values must be finite and row-aligned when evaluated.
+    /// Set the performance model, with output type `O`, and clear the `last_output` metadata.
+    ///
+    /// All other settings stay. The model can borrow caller state.
     pub fn with_performance_model<'next, M, O>(self, model: M) -> SurrogateMapping<'next, O, F>
     where
         'callback: 'next,
@@ -353,9 +464,9 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
         }
     }
 
-    /// Select a mutable typed feasibility model and clear earlier bridge metadata. The performance model and defaults remain configured.
-    /// Independent callback captures replace source dynamic parameter passing without opaque Python storage.
-    /// The configured trusted ranges and measure indices remain configured.
+    /// Set the physical feasibility model, with output type `O`, and clear the `last_output` metadata.
+    ///
+    /// All other settings stay. The model can borrow caller state, independently of the performance model.
     pub fn with_feasibility_model<'next, M, O>(self, model: M) -> SurrogateMapping<'next, P, O>
     where
         'callback: 'next,
@@ -374,25 +485,33 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
         }
     }
 
-    /// Configure an optional finite performance default row. None or an empty row leaves the group unavailable.
-    /// Validate the default only when its predictor is absent and the response needs it.
+    /// Set the default performance row, which is repeated for each design when there is no performance model.
+    ///
+    /// `None` (the initial value) and an empty row mean no default; the group then stays absent.
+    /// [`response`](Self::response) checks the row only when it uses it: the values must be finite.
     pub fn with_default_performance(mut self, default: Option<Array1<f64>>) -> Self {
         self.default_performance = default;
         self
     }
 
-    /// Configure an optional finite feasibility default row, used only when the corresponding predictor is absent.
-    /// An absent or empty row means unavailable, rather than an available zero-column response matrix.
+    /// Set the default physical feasibility row, with the rules of
+    /// [`with_default_performance`](Self::with_default_performance).
     pub fn with_default_feasibility(mut self, default: Option<Array1<f64>>) -> Self {
         self.default_feasibility = default;
         self
     }
 
-    /// Set the performance model's optional inclusive trusted design range and clear earlier bridge metadata.
-    /// The owned range has shape (2, dimensions), with lower then upper bounds. NaN is invalid.
-    /// Infinite and reversed bounds are valid. Reversed bounds admit no design. None predicts every design.
-    /// The range needs the performance model, because a default row has no prediction to restrict:
-    /// `validate` and `response` reject a range without the model. The model can be set before or after it.
+    /// Set the trusted range of the performance model and clear the `last_output` metadata.
+    ///
+    /// `range` has shape `(2, dimensions)`: the lower bounds in row 0, the upper bounds in row 1.
+    /// The bounds are inclusive. Infinite bounds are valid. A reversed bound pair admits no design.
+    /// `None` (the initial value) admits every design.
+    /// [`response`](Self::response) checks that `dimensions` equals the design width.
+    /// The range needs the performance model ([`validate`](Self::validate)), set before or after the range.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when `range` does not have two rows or contains NaN.
     pub fn with_performance_trusted_range(mut self, range: Option<Array2<f64>>) -> Result<Self> {
         self.performance_trusted_range =
             validate_trusted_range(range, "performance_trusted_range")?;
@@ -400,10 +519,12 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
         Ok(self)
     }
 
-    /// Set the feasibility model's optional inclusive trusted design range and clear earlier bridge metadata.
-    /// The owned range has two bound rows without NaN. Infinite or reversed bounds are valid.
-    /// None predicts every design. A model's range width is checked against the design width when used.
-    /// The range needs the feasibility model: `validate` and `response` reject a range without it.
+    /// Set the trusted range of the physical feasibility model, with the rules of
+    /// [`with_performance_trusted_range`](Self::with_performance_trusted_range).
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when `range` does not have two rows or contains NaN.
     pub fn with_feasibility_trusted_range(mut self, range: Option<Array2<f64>>) -> Result<Self> {
         self.feasibility_trusted_range =
             validate_trusted_range(range, "feasibility_trusted_range")?;
@@ -411,16 +532,18 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
         Ok(self)
     }
 
-    /// Select zero-based performance prediction columns, in the given order, and clear earlier bridge metadata.
+    /// Set the measure index of the performance model and clear the `last_output` metadata.
     ///
-    /// Input: `None` (default) keeps every column; `Some(index)` keeps the columns `index`, and a repeated
-    /// index repeats its column. The response validates the whole prediction first and then selects; a
-    /// design outside the trusted range gets `+inf` in every selected column. An index at or above the
-    /// prediction width is an input error at the response, also when every design is skipped and the
-    /// zero-row prediction declares the width. The index needs the performance model, because a default
-    /// row already describes the selected response: `validate` and `response` reject an index without it.
-    /// Errors (`InvalidInput`): `"performance_measure_index must be None or a nonempty index vector"` for
-    /// an empty vector, because `None` already means every column.
+    /// `None` (the initial value) keeps every prediction column. `Some(index)` keeps the zero-based
+    /// columns `index`, in that order; a repeated entry repeats its column.
+    /// [`response`](Self::response) checks that each entry is below the prediction width,
+    /// also when the trusted range skips every design and only the zero-row query gives the width.
+    /// The index needs the performance model ([`validate`](Self::validate)).
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] with `"performance_measure_index must be None or a nonempty index vector"`
+    /// for an empty vector, because `None` already means every column.
     pub fn with_performance_measure_index(mut self, index: Option<Vec<usize>>) -> Result<Self> {
         self.performance_measure_index =
             validate_measure_index(index, "performance_measure_index")?;
@@ -428,10 +551,13 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
         Ok(self)
     }
 
-    /// Select zero-based feasibility prediction columns, in the given order, and clear earlier bridge metadata.
+    /// Set the measure index of the physical feasibility model, with the rules of
+    /// [`with_performance_measure_index`](Self::with_performance_measure_index).
     ///
-    /// The rules of `with_performance_measure_index` apply to the feasibility model and its field name:
-    /// `"feasibility_measure_index must be None or a nonempty index vector"` for an empty vector.
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] with `"feasibility_measure_index must be None or a nonempty index vector"`
+    /// for an empty vector.
     pub fn with_feasibility_measure_index(mut self, index: Option<Vec<usize>>) -> Result<Self> {
         self.feasibility_measure_index =
             validate_measure_index(index, "feasibility_measure_index")?;
@@ -439,15 +565,19 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
         Ok(self)
     }
 
-    /// Require the model of each group that has a trusted range or a measure index.
+    /// Check that each group with a trusted range or a measure index also has a model.
     ///
-    /// A range or an index applies to model predictions only, so without the model of its group it would
-    /// change nothing; it is an input error. The format checks ran in the builders. The requirements are
-    /// checked in this order (`InvalidInput`): `"performance_trusted_range requires a performance model"`,
-    /// `"feasibility_trusted_range requires a feasibility model"`, `"performance_measure_index requires a
-    /// performance model"`, and `"feasibility_measure_index requires a feasibility model"`. `response`
-    /// calls this check first, before any model call, because the builders can attach a model after the
-    /// range or the index.
+    /// A range or an index acts on model predictions only, so without the model it would change nothing.
+    /// The builders cannot check this rule, because a model can be set after the range or the index.
+    /// [`response`](Self::response) calls this check first, before any model call.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for the first failed requirement, in this order:
+    /// `"performance_trusted_range requires a performance model"`,
+    /// `"feasibility_trusted_range requires a feasibility model"`,
+    /// `"performance_measure_index requires a performance model"`, and
+    /// `"feasibility_measure_index requires a feasibility model"`.
     pub fn validate(&self) -> Result<()> {
         let requirements = [
             (
@@ -479,16 +609,21 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
         Ok(())
     }
 
-    /// Evaluate admitted designs with each predictor, or repeat defaults across finite sample-major rows.
-    /// Actual predictions and used defaults must be finite. Skipped prediction rows receive positive infinity.
-    /// A present predictor always overrides its default. Missing predictors with absent or empty defaults leave unavailable groups.
-    /// Return optional mean groups and an always-present typed output record, including when both models are absent.
-    /// Callback failures propagate unchanged. Explicit responses return their metadata directly without replacing bridge metadata.
-    /// Each trusted range screens designs before prediction, so unsupported rows never reach the model.
-    /// An all-skipped group still queries zero rows once to declare output width, then discards that model output.
-    /// The result retains per-model skip masks. A trusted range is a support heuristic, not a feasibility certificate.
-    /// A measure index keeps the selected prediction columns after the prediction is validated.
-    /// The model requirements of `validate` are checked first, before the samples and any model call.
+    /// Evaluate the designs `samples` (one finite design per row) with the models and default rows.
+    ///
+    /// Each model receives only the designs admitted by its trusted range, in their original order,
+    /// and is called once per response. When the range admits no design, the model receives a zero-row
+    /// query; its prediction gives the group width, and its output is discarded.
+    /// The metadata is always present, also when both models are absent. This call does not change `last_output`.
+    ///
+    /// # Errors
+    ///
+    /// - The errors of [`validate`](Self::validate), checked first.
+    /// - [`DesignOptError::InvalidInput`] when `samples` contains a non-finite value, when a trusted range
+    ///   width differs from the design width, when a measure index entry is at or above the prediction width,
+    ///   when a used default row contains a non-finite value, or when a group exceeds addressable memory.
+    /// - [`DesignOptError::Evaluation`] when a prediction has a different row count than its query or a non-finite value.
+    /// - Any error of a model, unchanged.
     pub fn response(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -526,19 +661,20 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
         )
     }
 
-    /// Return typed model evidence from the last successful numeric mapping bridge call.
+    /// Return the metadata of the last successful [`BottomUpMapping::map`] call, or `None`.
     pub fn last_output(&self) -> Option<&SurrogateMappingMetadata<P, F>> {
         self.last_output.as_ref()
     }
 
-    /// Move the last successful bridge metadata out without requiring either model output type to implement Clone.
+    /// Move out the metadata of the last successful [`BottomUpMapping::map`] call. The model outputs need no `Clone`.
     pub fn take_output(&mut self) -> Option<SurrogateMappingMetadata<P, F>> {
         self.last_output.take()
     }
 }
 
 impl<P, F> BottomUpMapping for SurrogateMapping<'_, P, F> {
-    /// Bridge mean groups to existing consumers, retaining moved typed metadata and converting only unavailable groups to zero columns.
+    /// Call [`response`](SurrogateMapping::response), convert it with [`MappingResult::into_response`],
+    /// and keep the metadata for [`last_output`](SurrogateMapping::last_output).
     fn map(&mut self, samples: ArrayView2<'_, f64>) -> Result<MappingResponse> {
         let (response, metadata) = self.response(samples)?.into_response()?;
         self.last_output = metadata;

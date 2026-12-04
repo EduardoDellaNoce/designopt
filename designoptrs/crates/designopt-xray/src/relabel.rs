@@ -13,7 +13,7 @@ use designopt_sso::RequirementSpace;
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Instant};
 
-/// The configuration edits that `relabel_projections` may apply to retained model samples.
+/// The configuration edits that [`relabel_projections`] may apply to retained model samples.
 ///
 /// A relabel keeps the samples and the raw evaluator output of an earlier model run and computes
 /// the labels again for the current configuration. It calls neither the sampler nor the model.
@@ -24,15 +24,17 @@ use std::{sync::Arc, time::Instant};
 pub enum RelabelScope {
     /// Performance activation, the requirement space, the marker criterion, and the optimization
     /// options may differ. The retained raw deficits stay valid, because the engine applies
-    /// activation after the model call (see `Projection`).
+    /// activation after the model call (see [`Projection`]).
     Labels,
     /// As `Labels`, and the lower and upper limits of every quantity may also differ. The
     /// deficits of a group whose limits changed are converted again from the retained raw
-    /// measures, with the limit conversion of `MeasuresEvaluator`.
+    /// measures, with the limit conversion of [`MeasuresEvaluator`](crate::MeasuresEvaluator).
     ///
     /// Use this scope only for an evaluator whose raw measures do not depend on the limits and
     /// whose deficits equal that conversion of its raw measures. `MeasuresEvaluator` meets both
     /// conditions. A closure that reads the limits from the configuration can violate them.
+    /// [`EvaluatorRegistry::declare_limit_independent_measures`](crate::EvaluatorRegistry::declare_limit_independent_measures)
+    /// records this property for a registered model.
     LabelsAndLimits,
 }
 
@@ -48,7 +50,7 @@ pub struct RelabelRecord {
     /// The seed of the relabel. Only the `Random` marker criterion draws from it.
     pub seed: u64,
     /// The result-affecting configuration of the model run that drew the samples,
-    /// as `XRayConfig::numerical_configuration`.
+    /// as [`XRayConfig::numerical_configuration`].
     #[serde(with = "crate::wire::shared_text")]
     pub model_numerical_configuration: Arc<str>,
     /// The elapsed seconds of that model run. `elapsed_seconds` of the result is the relabel time.
@@ -63,10 +65,14 @@ pub struct RelabelRecord {
 /// optimization options changed. `LabelsAndLimits` when quantity limits changed as well, the
 /// scope is allowed, and every projection retains its raw measures.
 ///
-/// An error names the reason that no relabel applies: stored observations, another domain,
-/// copied pairs of a reusing run (see `compute_projections_reusing`), changed declared evaluator
-/// or sampler inputs, a changed batch size, missing raw measures, or a change of any other
-/// result-affecting input, such as a bound, a pair, or a parameter.
+/// # Errors
+///
+/// `InvalidInput` that names the reason that no relabel applies: stored observations, another
+/// domain, copied pairs of a reusing run (see
+/// [`compute_projections_reusing`](crate::compute_projections_reusing)), changed declared
+/// evaluator or sampler inputs, a changed batch size, missing raw measures, or a change of any
+/// other result-affecting input, such as a bound, a pair, or a parameter. The errors of the input
+/// observers.
 pub fn relabel_scope(
     domain: &XRayDomain,
     previous: &ProjectionResult,
@@ -134,20 +140,24 @@ pub fn relabel_scope(
 /// Compute retained model projections again for the current inputs, without a sampler or model call.
 ///
 /// Input: projections of this domain that the current inputs admit within `scope` (see
-/// `relabel_scope`), the seed of the Random marker criterion, and the job control.
+/// [`relabel_scope`]), the seed of the Random marker criterion, and the job control.
 /// Output: a complete result whose projections share the samples, raw measures, numeric channels,
 /// and batch metadata with `previous`, and hold new labels, scores, and markers. A group whose
-/// limits changed holds deficits converted again from its raw measures. `relabel` records the
-/// model run. Cancellation, a deadline, an inadmissible edit, or an input change during the
-/// relabel returns an error and no partial result.
+/// limits changed holds deficits converted again from its raw measures.
+/// [`ProjectionResult::relabel`] records the model run.
 ///
-/// Theory: the engine keeps the raw deficits before activation, and it computes the labels and
-/// markers from them with the steps of `compute_projections`. With the same raw deficits and the
-/// Worst marker criterion, the relabeled labels equal those of a model run that draws the same
+/// The engine keeps the raw deficits before activation, and it computes the labels and
+/// markers from them with the steps of [`compute_projections`](crate::compute_projections). With
+/// the same raw deficits and the Worst marker criterion, the relabeled labels equal those of a model run that draws the same
 /// samples. The Random criterion draws its markers from the marker stream of `seed` (stream 1 of
 /// its ChaCha8 generator), in panel order, as a model run does. So a relabel with the seed of the
 /// model run and unchanged effective deficits gives the markers of that run when the run copied no
 /// pair. The relabel costs one pass over the retained rows and no model row.
+///
+/// # Errors
+///
+/// The errors of [`relabel_scope`], [`XRayError::Cancelled`], [`XRayError::DeadlineExceeded`], and
+/// [`XRayError::StaleResult`] when the inputs change during the relabel. No partial result is returned.
 pub fn relabel_projections(
     domain: &XRayDomain,
     previous: &ProjectionResult,

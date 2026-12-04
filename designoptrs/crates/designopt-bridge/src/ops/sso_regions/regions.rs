@@ -902,7 +902,7 @@ fn convex_hull_evidence(
         )),
     })
 }
-/// Publish real native factories, geometry methods, and sampling operations without a default region constructor.
+/// Publish the native factories, geometry methods, and sampling operations without a default region constructor.
 pub(super) fn register(registry: &mut Registry) {
     use ParamKind::*;
     for operation in const {

@@ -1,16 +1,34 @@
-//! Native point optimization with explicit numerical result evidence.
+//! Point optimization: methods that search for one best design, with explicit numerical evidence.
 //!
-//! Smooth methods accept finite intervals and outward infinite bounds through `PointBounds`.
-//! Evaluated designs remain finite. Objectives can hold mutable state.
-//! Projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) avoids a dense inverse Hessian.
-//! Adaptive coordinate pattern search uses finite boxes for nonsmooth objectives.
-//! The [`Objective`] trait states the callback contract. Each solver states its numerical limits.
+//! A point solver minimizes a scalar objective inside design bounds ([`PointBounds`]). The bounds
+//! can be infinite on the outward side, but every design sent to the objective is finite. The
+//! [`Objective`] trait states the callback contract; an objective can hold mutable state. Every
+//! solver result reports its stop status, its callback counts, and the evidence of its stopping
+//! decision. Most solvers use [`OptimizationStatus`]; the population methods of [`population`]
+//! have their own stop enums. Each solver states its numerical limits.
+//!
+//! The methods, by topic:
+//!
+//! - Smooth objectives: [`limited_memory_bfgs`] (projected limited-memory
+//!   Broyden-Fletcher-Goldfarb-Shanno, which avoids a dense inverse Hessian), [`gradient_methods`],
+//!   [`trust_region`], [`least_squares`], and the step rules of [`line_search`].
+//! - Nonsmooth or noisy objectives: [`pattern_search`] (adaptive coordinate polls on a finite
+//!   box), [`nelder_mead`], and the population methods of [`population`].
+//! - Constraints: [`constrained`] for nonlinear constraints, and [`programming`] for linear and
+//!   convex quadratic programs.
+//! - Expensive objectives: [`bayesian`].
+//! - Several objectives: [`scalarization`] and [`hypervolume`].
+//! - Solver selection and mapped problems: [`workflow`].
+//! - Support: [`accounting`] (one row budget for all callbacks), [`differentiation`], [`merit`],
+//!   [`coefficients`], [`benchmarks`], and [`trajectory`].
+//!
+//! The example `bounded_quadratic` shows a complete bounded solve with progress output. Run it
+//! from the `designoptrs` folder with `cargo run -p designopt-point --example bounded_quadratic`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 pub mod accounting;
-// Gaussian-process Bayesian optimization of expensive objectives with actual constraint evidence.
 pub mod bayesian;
 pub mod constrained;
 pub use accounting::{
@@ -29,11 +47,10 @@ pub mod gradient_methods;
 pub mod hypervolume;
 mod limited_memory_bfgs;
 pub mod line_search;
-pub mod merit; // Merit policies and the objective evaluator.
+pub mod merit;
 pub mod nelder_mead;
 mod pattern_search;
 mod results;
-// Plain trajectories and retained gradients for result figures.
 pub mod trajectory;
 pub mod trust_region;
 
@@ -43,7 +60,7 @@ pub mod least_squares;
 pub mod population;
 pub mod programming;
 pub mod scalarization;
-pub mod workflow; // Solver selection, workflow policies, and mapped workflows.
+pub mod workflow;
 
 pub use evaluation::{Objective, RowBatchObjective};
 pub use limited_memory_bfgs::{

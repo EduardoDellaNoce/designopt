@@ -1,4 +1,4 @@
-//! Structured grids keep coordinates, model values, and optional metadata paired by sample row.
+//! Model evaluation on a structured grid of one to three free coordinates.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::{DesignBox, DesignOptError, Result};
 
-/// Finite scalar grid outputs with an optional secondary group and caller-owned metadata.
+/// The model output of one grid evaluation: a primary value, an optional secondary value, and optional metadata.
 #[derive(Debug, Clone, Serialize)]
 pub struct GridResponse<M = ()> {
     primary: Array2<f64>,
@@ -19,8 +19,13 @@ pub struct GridResponse<M = ()> {
 }
 
 impl<M> GridResponse<M> {
-    /// Construct one primary column and an optional zero-column or one-column secondary group.
-    /// Both groups must be finite and row-aligned. Metadata is retained without interpretation.
+    /// Combine one finite primary column, an optional finite secondary group, and optional metadata.
+    ///
+    /// The secondary group has the primary row count and zero or one column. The metadata is kept as given.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::Evaluation`] for another shape or a nonfinite value.
     pub fn new(
         primary: Array2<f64>,
         secondary: Option<Array2<f64>>,
@@ -47,45 +52,56 @@ impl<M> GridResponse<M> {
 }
 
 impl GridResponse {
-    /// Construct a scalar-only grid response from one finite output column per sample.
+    /// Wrap one finite primary column without a secondary group or metadata.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`GridResponse::new`].
     pub fn scalar(primary: Array2<f64>) -> Result<Self> {
         Self::new(primary, None, None)
     }
 }
 
-/// Evaluated full designs and structured scalar grids with optional secondary values and metadata.
+/// Result of [`compute_design_space_grid_value`]: the evaluated rows and the same values arranged as grids.
 #[derive(Debug, Clone, Serialize)]
 pub struct DesignSpaceGridData<M = ()> {
-    /// Full finite design rows passed to the model.
+    /// Full design rows passed to the model, one per grid node.
     pub points_evaluated: Array2<f64>,
-    /// Primary scalar output column, paired with evaluated rows.
+    /// Primary output, one row per evaluated row.
     pub function_values: Array2<f64>,
-    /// Optional secondary scalar or empty output group.
+    /// Secondary output with zero or one column, when the model returned one.
     pub secondary_function_values: Option<Array2<f64>>,
     /// Caller metadata returned by the model.
     pub function_metadata: Option<M>,
-    /// Structured grid with free physical coordinates followed by the scalar primary value on its final axis.
+    /// Shape `grid_shape` plus one last axis: the free coordinates in `free_variables` order, then the primary value.
     pub primary_grid: ArrayD<f64>,
-    /// Optional structured grid with free coordinates and the secondary value, when present.
+    /// Like `primary_grid`, with the secondary value (if it has a column) in place of the primary value.
     pub secondary_grid: Option<ArrayD<f64>>,
-    /// Original design coordinate indices that vary over the grid.
+    /// Ascending indices of the design coordinates that vary over the grid.
     pub free_variables: Vec<usize>,
-    /// Grid axes, before appending coordinate and value channels. Two-dimensional and three-dimensional grids use xy indexing.
+    /// Node counts of the grid axes, without the last axis. With two or three free coordinates, axis 0 follows the
+    /// second free coordinate and axis 1 the first (xy indexing).
     pub grid_shape: Vec<usize>,
     /// Grid generation and model evaluation time in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Evaluate a mutable scalar model on a structured box grid with one to three free coordinates.
+/// Evaluate a scalar model on a structured grid over `design_space`, with one to three free coordinates.
 ///
-/// Counts must be positive, with one shared count or one count per free coordinate.
-/// Optional fixed-variable entries use NaN for a free coordinate and finite in-box values for fixed coordinates.
-/// Omitted fixed variables make every coordinate free. Validate all settings before model evaluation.
-/// Two or more nodes include bounds. A single node uses the midpoint.
+/// `number_points` holds one positive node count for all free coordinates or one per free coordinate. Two or more
+/// nodes include both bounds; one node is the midpoint. `fixed_variables`, when given, has the design width:
+/// NaN marks a free coordinate, and a finite value inside the bounds fixes that coordinate. `None` frees every
+/// coordinate. The function checks all inputs, then calls the model once with all grid rows.
 ///
-/// Call the model once with all finite sample rows. Return row-aligned raw values, structured grids, and optional typed metadata.
-/// For two or three free dimensions, the first grid axis varies the second free coordinate and the second axis varies the first.
-/// This xy indexing follows Python meshgrid. Final grid channels retain natural free-coordinate order, then the scalar output.
+/// With two or three free coordinates, the grid uses xy indexing, as NumPy `meshgrid` does: axis 0 varies the
+/// second free coordinate and axis 1 the first. A plot of `grid[.., .., value]` then has the first free coordinate
+/// on its horizontal axis.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for a fixed value that is infinite or outside the bounds, a wrong width,
+///   zero or more than three free coordinates, invalid counts, or a grid too large to address.
+/// - [`DesignOptError::Evaluation`] when the model returns another row count. Model errors propagate.
 pub fn compute_design_space_grid_value<F, M>(
     function: &mut F,
     design_space: &DesignBox,
@@ -195,7 +211,7 @@ where
     })
 }
 
-/// Append zero or one scalar channel to physical free-coordinate rows, preserving the selected structured grid axes.
+/// Arrange the free coordinates and zero or one value column of each row into the grid shape.
 fn full_grid(
     points: ArrayView2<'_, f64>,
     free: &[usize],

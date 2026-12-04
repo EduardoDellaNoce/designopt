@@ -2,22 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Styled two-coordinate projection of sampled designs with their requirement labels.
-//!
-//! Behavior: [`projection_svg`] draws the rows of one projection pair as independent layers, in
-//! this order: physically infeasible rows (open rings), one layer per violated performance
-//! requirement (a cross, then an open triangle, square, diamond, and downward triangle, repeated),
-//! model-rejected rows (plus signs), and valid rows (green dots). A row can carry several marks.
-//! Dashed guides extend the solution-box bounds across the plot, and the solution box is drawn on
-//! top. [`ProjectionStyle`] sets every marker, color, label, line, text size, and switch. Every
-//! size of the style is in typographic points (1/72 inch), as in Matplotlib; the figure draws 100
-//! pixels per inch, so one point is 100/72 pixels.
-//!
-//! Theory: the layers are separate diagnostics, not the acceptance set of a requirement space.
-//! Physical feasibility and performance are labeled independently, so a physically infeasible row
-//! that also violates a requirement shows both marks. A rejected row has an unavailable model
-//! response (a positive-infinity deficit); rejection is not a finite requirement violation, so it
-//! draws no requirement mark. Markers shrink above 400 rows (density factor
-//! `d = max(0.3, min(1, 400 / n))`), so a dense projection stays readable.
 
 use crate::frame::GlyphPaint;
 use crate::sso_frame::{AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke};
@@ -35,36 +19,32 @@ pub struct MarkerOptions {
     /// Marker shape.
     pub shape: Option<MarkerShape>,
     /// `Some(false)` draws an open shape (white inside), `Some(true)` a filled one. A stroke shape
-    /// (plus, cross) has no face area, and Matplotlib draws its strokes in the face color only:
-    /// with `Some(false)` (the Matplotlib `facecolors="none"`) it draws nothing, in the plot and in
-    /// the legend key, whatever the other fields hold. Otherwise it draws its strokes in the layer
+    /// (plus, cross) has no face area: with `Some(false)` it draws nothing, in the plot and in the
+    /// legend key, whatever the other fields hold; otherwise it draws its strokes in the layer
     /// color. The legend text and the row counts stay.
     pub filled: Option<bool>,
-    /// Outline of a fillable shape. `Some(false)` draws no outline, for any `edge_width`, as the
-    /// Matplotlib `edgecolors="none"`; an open shape then draws nothing. `Some(true)` draws an
-    /// outline in the layer color, of `edge_width` or the layer default width, also around a
-    /// filled shape, as Matplotlib draws an edge in the face color. `None` keeps the layer rule: an
+    /// Outline of a fillable shape. `Some(false)` draws no outline for any `edge_width`, so an open
+    /// shape then draws nothing. `Some(true)` draws an outline in the layer color, of `edge_width`
+    /// or the layer default width, also around a filled shape. `None` keeps the layer rule: an
     /// open shape has an outline, and a filled shape has one only with `edge_width`. Stroke shapes
-    /// ignore it, because their strokes are the mark.
+    /// ignore this field, because their strokes are the mark.
     pub outline: Option<bool>,
     /// Area factor relative to the layer area (the default area or `area`), finite and positive.
     pub size: Option<f64>,
-    /// Marker area in square points, the Matplotlib scatter size `s`, finite and positive. It
-    /// replaces the density-scaled default area of the layer, so it does not shrink above 400
-    /// rows. A mark of area `s` has the area of a circle of diameter `sqrt(s)` points.
+    /// Marker area in square points (the Matplotlib scatter size `s`), finite and positive. A mark
+    /// of area `s` has the area of a circle of diameter `sqrt(s)` points. It replaces the
+    /// density-scaled default area of the layer, so it does not shrink above 400 rows.
     pub area: Option<f64>,
-    /// Outline width in points, the Matplotlib scatter `linewidths`, finite and nonnegative. It
-    /// replaces the layer width without the 0.6 pixel minimum of the default outline, and it is
-    /// the stroke width of a plus or cross. A filled shape then draws an outline of this width in
-    /// its own color, as Matplotlib draws the edge color `"face"`, unless `outline` is
-    /// `Some(false)`; zero draws no outline. An open shape or a stroke shape (plus, cross) of zero
-    /// width draws nothing, in the plot and in the legend key, as Matplotlib draws a mark without
-    /// face color and line width. The legend text and the row counts stay.
+    /// Outline width in points, finite and nonnegative. It replaces the layer width without the
+    /// 0.6-pixel minimum of the default outline, and it is the stroke width of a plus or cross. A
+    /// filled shape then draws an outline of this width in its own color, unless `outline` is
+    /// `Some(false)`. Zero draws no outline, so an open shape or a stroke shape of zero width draws
+    /// nothing, in the plot and in the legend key. The legend text and the row counts stay.
     pub edge_width: Option<f64>,
-    /// Opacity of the marks and of their legend key, the Matplotlib `alpha`, in `[0, 1]`.
+    /// Opacity of the marks and of their legend key, in `[0, 1]`.
     pub opacity: Option<f64>,
     /// Legend label of the layer. `None` keeps the default label of the layer; `Some("")` draws
-    /// the marks without a legend entry (the legend rule of DesignOptPy `legend_valid`).
+    /// the marks without a legend entry.
     pub label: Option<String>,
 }
 
@@ -73,21 +53,20 @@ pub struct MarkerOptions {
 pub struct LineOptions {
     /// Line color.
     pub color: Option<[u8; 3]>,
-    /// Line width in points, the Matplotlib `linewidth`, finite and positive. The figure draws
-    /// `width * 100/72` pixels.
+    /// Line width in points, finite and positive.
     pub width: Option<f64>,
-    /// Dash and gap lengths in multiples of the width; `Some(vec![])` is solid.
+    /// Dash and gap lengths in multiples of the width, finite and nonnegative with a positive sum;
+    /// `Some(vec![])` is solid.
     pub dash: Option<Vec<f64>>,
-    /// Opacity of the lines and of their legend key, the Matplotlib `alpha`, in `[0, 1]`.
+    /// Opacity of the lines and of their legend key, in `[0, 1]`.
     pub opacity: Option<f64>,
 }
 
 /// Text overrides of the axis labels; `None` keeps the default of the figure text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextOptions {
-    /// Font size in points, the Matplotlib `fontsize`, finite and positive. The figure draws
-    /// `font_size * 100/72` pixels. `None` keeps the axis-label size of the frame, 15/16 of
-    /// [`PlotOptions::label_font_size`] (15 pixels by default).
+    /// Font size in points, finite and positive. `None` keeps the axis-label size of the frame,
+    /// 15/16 of [`PlotOptions::label_font_size`] (15 pixels by default).
     pub font_size: Option<f64>,
     /// Text color. `None` keeps the figure text color.
     pub color: Option<[u8; 3]>,
@@ -96,55 +75,58 @@ pub struct TextOptions {
 /// Text overrides of the legend entries; `None` keeps the default of the figure text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegendOptions {
-    /// Font size of the entry texts in points, the Matplotlib legend `fontsize`, finite and
-    /// positive. The figure draws `font_size * 100/72` pixels in place of
+    /// Font size of the entry texts in points, finite and positive. It replaces
     /// [`PlotOptions::legend_font_size`], and a legend row is 1.5 times that size high. The entry
     /// handles keep their size. `None` keeps `PlotOptions::legend_font_size` (14 pixels by
     /// default).
     pub font_size: Option<f64>,
 }
 
-/// Appearance of a projection figure. The field names equal the DesignOptPy `plot_projection`
-/// keywords, except `legend_options`, which is the X-Ray display option of the legend.
+/// Appearance of a projection figure of [`projection_svg`].
+///
+/// Every size is in typographic points (1/72 inch). The figure draws 100 pixels per inch, so one
+/// point is 100/72 pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectionStyle {
-    /// Horizontal and vertical axis labels; `None` uses `PlotOptions::x_label` and `y_label`.
+    /// Horizontal and vertical axis labels. Default: `None`, which uses `PlotOptions::x_label` and
+    /// `y_label`.
     pub axes_labels: Option<[String; 2]>,
-    /// Color of each violated requirement (zero-based index); a later requirement takes the
-    /// last color. At least one color. Default `[BAD_COLOR]`.
+    /// Color of each violated requirement by zero-based index; a later requirement takes the last
+    /// color. At least one color. Default: `[BAD_COLOR]`.
     pub requirement_colors: Vec<[u8; 3]>,
-    /// Legend label of each violated requirement; a missing label reads "violates requirement
+    /// Legend label of each violated requirement. A missing label reads "violates requirement
     /// {k}" with a one-based `k`, and an empty label draws the marks without a legend entry.
-    /// Default empty.
+    /// Default: empty.
     pub requirement_labels: Vec<String>,
-    /// Color of model-rejected rows. Default `NEUTRAL_COLOR`.
+    /// Color of model-rejected rows. Default: `NEUTRAL_COLOR`.
     pub rejected_color: [u8; 3],
-    /// Draw dashed guides at the solution-box bounds. Default true.
+    /// Draw dashed guides at the solution-box bounds. Default: `true`.
     pub plot_intervals: bool,
-    /// Draw the solution box. Default true.
+    /// Draw the solution box. Default: `true`.
     pub plot_solution_box: bool,
-    /// Overrides of the valid layer (green dots).
+    /// Overrides of the valid layer (green dots). Default: no override.
     pub valid_options: MarkerOptions,
     /// Overrides of every requirement layer and of the rejected layer: a color replaces every
     /// requirement color and the rejected color; a shape replaces the requirement shapes and the
-    /// plus sign.
+    /// plus sign. Default: no override.
     pub bad_options: MarkerOptions,
-    /// Overrides of the physically infeasible layer (open rings).
+    /// Overrides of the physically infeasible layer (open rings). Default: no override.
     pub infeasible_options: MarkerOptions,
-    /// Overrides of the interval guides: dashed `#888888`, width 1.2 points.
+    /// Overrides of the interval guides. Default: no override, which draws dashed `#888888` lines
+    /// of width 1.2 points.
     pub interval_options: LineOptions,
-    /// Style of the solution box. All `None` draws `darker_color(BLUE, 0.7)` at width 1.8 points
-    /// on a white under-stroke of width 3.6 points; any field set replaces that whole style (blue,
-    /// width 2 points, solid, without the under-stroke, for the fields left `None`).
+    /// Style of the solution box. Default: all `None`, which draws `darker_color(BLUE, 0.7)` at
+    /// width 1.8 points on a white under-stroke of width 3.6 points. Any field set replaces that
+    /// whole style: blue, width 2 points, solid, and no under-stroke for the fields left `None`.
     pub box_options: LineOptions,
-    /// Size and color of the two axis labels, the DesignOptPy `axis_label_options`.
+    /// Size and color of the two axis labels. Default: the axis-label text of the frame.
     pub axis_label_options: TextOptions,
-    /// Size of the legend entries.
+    /// Size of the legend entries. Default: the legend text of `PlotOptions`.
     pub legend_options: LegendOptions,
 }
 
 impl Default for ProjectionStyle {
-    /// The DesignOptPy `plot_projection` defaults.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             axes_labels: None,
@@ -226,37 +208,39 @@ fn radius_of(area: f64) -> f64 {
 
 /// Draw one projection pair as layered markers with interval guides and the solution box.
 ///
-/// Inputs: `data`, the projected rows with their labels and the design-space and solution-box
-/// bounds; `style`, the appearance (see [`ProjectionStyle`]); `options`, the title, the axis labels
-/// when `style.axes_labels` is `None`, the size, explicit axis limits (default: the design-space
-/// bounds), and the row limit `max_points`.
+/// The rows form independent layers, drawn in this order: physically infeasible rows (open
+/// rings), one layer per violated performance requirement (a cross, then an open triangle,
+/// square, diamond, and downward triangle, repeated), model-rejected rows (plus signs), and valid
+/// rows (green dots). Dashed guides extend the solution-box bounds across the plot, and the
+/// solution box is drawn on top. The layers are separate diagnostics, not the acceptance set of a
+/// requirement space. Physical feasibility and performance are labeled independently, so a
+/// physically infeasible row that also violates a requirement shows both marks. A rejected row has
+/// an unavailable model response (a positive-infinity deficit), which is not a finite requirement
+/// violation, so it draws no requirement mark. Default markers shrink above 400 rows (density
+/// factor `max(0.3, min(1, 400 / n))`), so a dense projection stays readable.
 ///
-/// Output: the SVG with a legend above the axes that names each drawn layer with its count of
-/// rows ("valid design (12)"), then "box intervals" and "solution box" when drawn; a layer with an
-/// empty label gets no legend entry, and without entries no legend is drawn. The text sizes and
-/// the interpreter of `options` apply (see [`PlotOptions`]). `plotted`
-/// counts the rows with finite coordinates once, also when a row carries several marks;
-/// `skipped` counts the rows with a nonfinite coordinate. A plus or cross layer whose caller face
-/// is `none` (`filled: Some(false)`) draws no mark and an empty legend key; its text and count
-/// stay. Line widths, marker sizes, and text sizes of the style are points, drawn at 100/72
-/// pixels per point. The default guides are 1.2 points (1.67 pixels) wide, and the default box is
-/// 1.8 points (2.5 pixels) on a white 3.6-point under-stroke. The text options replace the
-/// axis-label size and the legend size of `options`; unset, the axis labels keep 15/16 of
-/// `options.label_font_size` and the legend entries `options.legend_font_size` (15 and 14
-/// pixels by default).
+/// `options` gives the title, the axis labels when `style.axes_labels` is `None`, the size, the
+/// text sizes and the text interpreter, the axis limits (default: the design-space bounds), and
+/// the row limit `max_points`. The legend above the axes names each drawn layer with its row
+/// count, such as "valid design (12)", then "box intervals" and "solution box" when drawn. Without
+/// entries, no legend is drawn. `plotted` counts each row with finite coordinates once, also when
+/// it carries several marks; `skipped` counts the rows with a nonfinite coordinate.
 ///
-/// Errors (`InvalidInput`): per-row slices whose lengths differ from `points.nrows()`, points
-/// without two columns, nonfinite or reversed design or box bounds, more rows than `max_points`,
-/// `requirement_colors must contain at least one color`, a label that fails the label check, a
-/// marker size or area that is not finite and positive, a marker edge width that is not finite and
-/// nonnegative, an opacity outside `[0, 1]`, a line width that is not finite and positive, dash
-/// entries that are not finite and nonnegative with a positive sum, and a text size that is not
-/// finite and positive (`font sizes must be finite and positive`); the
-/// `PlotOptions::validate` errors; an `options.x_scale` or `options.y_scale` that is not
-/// linear ("this plot draws linear axes only: set x_scale and y_scale to linear"); and text sizes
-/// whose margins leave no data area inside the figure width or make the figure taller than
-/// 4294967295 pixels ("figure is too small for its text sizes: increase the width or reduce the
-/// text sizes").
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when:
+/// - `points` does not have two columns, or a label slice does not have one entry per row;
+/// - the rows exceed `options.max_points`;
+/// - a design or box bound is not finite, or a lower bound exceeds its upper bound;
+/// - `style.requirement_colors` is empty;
+/// - a label is too long or holds characters that XML forbids;
+/// - a marker size or area, a line width, or a text size is not finite and positive;
+/// - a marker edge width is not finite and nonnegative, or an opacity is outside `[0, 1]`;
+/// - dash entries are not finite and nonnegative with a positive sum;
+/// - `options` fail [`PlotOptions::validate`], or `options.x_scale` or `options.y_scale` is not
+///   linear;
+/// - the text sizes leave no data area inside the figure width, or make the figure taller than
+///   4294967295 pixels.
 pub fn projection_svg(
     data: &ProjectionData<'_>,
     style: &ProjectionStyle,

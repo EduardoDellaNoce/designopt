@@ -1,5 +1,4 @@
-//! Grow, sample, evaluate, label, and trim finite boxes with optional diagnostic retention.
-//! Sampled purity is evidence about evaluated designs. It is not a proof over a continuous box.
+//! Run box solution space optimization: grow, sample, evaluate, label, and trim a box.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,9 +18,13 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::time::Instant;
 
-/// Score performance deficits and combine both deficit groups under the selected requirement space.
-/// Return aligned score, good-performance, physical-feasibility, acceptable and useful arrays.
-/// Every nonpositive deficit satisfies its requirement. Infinity retains its explicit rejection meaning.
+/// Label the rows of an evaluation and score their performance deficits with the default policy.
+///
+/// This is [`label_evaluation_with_policy`] with `DeficitScoringPolicy::default()` and unit weights.
+///
+/// # Errors
+///
+/// The errors of [`label_evaluation_with_callbacks`].
 pub fn label_evaluation(
     evaluation: &DesignEvaluation,
     space: RequirementSpace,
@@ -29,9 +32,14 @@ pub fn label_evaluation(
     label_evaluation_with_policy(evaluation, space, &DeficitScoringPolicy::default(), None)
 }
 
-/// Label an evaluation and score its performance deficits with a ranking policy and optional positive weights.
-/// Return deficit-derived Boolean labels and performance scores. Ranking never overrides satisfaction.
-/// The physical deficits give only the physical-feasibility labels, so no physical policy or weight applies.
+/// Label the rows of an evaluation and score their performance deficits with a ranking policy.
+///
+/// This is [`label_evaluation_with_callbacks`] without callbacks. `performance_weights` holds finite
+/// positive weights: one scalar, or one per performance requirement. `None` uses unit weights.
+///
+/// # Errors
+///
+/// The errors of [`label_evaluation_with_callbacks`].
 pub fn label_evaluation_with_policy(
     evaluation: &DesignEvaluation,
     space: RequirementSpace,
@@ -48,20 +56,21 @@ pub fn label_evaluation_with_policy(
     )
 }
 
-/// Label both deficit groups and rank the performance rows with optional mutable good and bad callbacks.
+/// Label the rows of an evaluation, and rank its performance rows with optional good and bad callbacks.
 ///
-/// Inputs: the evaluation, the requirement space, the performance policy, optional finite positive
-/// performance weights (scalar or requirement width), and the optional performance callbacks. A callback
-/// receives prepared rows and the expanded positive weights, and returns one finite score per row.
-/// Output: the performance scores and the good-performance, physical-feasibility, acceptable, and useful labels.
-/// Scores may have either sign. Deficit signs alone determine all satisfaction and requirement-space labels.
-/// Explicit rejection rows bypass callbacks. Their scores remain positive infinity.
+/// A row is good when every performance deficit is nonpositive, and physically feasible when every physical
+/// feasibility deficit is nonpositive ([`designopt_core::label_deficits`]). `space` combines the two labels
+/// into the acceptable and useful labels ([`RequirementSpace`]). The scores rank the performance rows for
+/// trimming and leanness only, and can have either sign. A callback receives the prepared rows and the
+/// expanded weights, and returns one finite score per row. A row with a `+inf` deficit bypasses the
+/// callbacks and scores `+inf`. No physical score exists, because no label or output would read it.
 ///
-/// A physical score would rank physical rows, but no label and no output reads it. The physical
-/// labels therefore come from `designopt_core::label_deficits`: after the NaN check, a row is
-/// physically feasible when every physical deficit is nonpositive. For the same reason, box and
-/// component runs take `PerformanceScorers` and no physical policy or weights. Compensation scoring
-/// ranks physical rows, so `LabelScorers` keeps its physical callbacks there.
+/// # Errors
+///
+/// - `InvalidInput` for a NaN deficit, or for weights that are not finite and positive or have another
+///   width than one or the requirement count.
+/// - The scoring errors of [`designopt_core::score_deficits`], and callback errors and invalid callback
+///   scores.
 pub fn label_evaluation_with_callbacks(
     evaluation: &DesignEvaluation,
     space: RequirementSpace,
@@ -120,7 +129,7 @@ fn leanness_order(
 ///
 /// Inputs: purity `p` in `[0, 1)`, target `t` in `(0, 1]`, a positive design dimension `n`, the acceptable
 /// fraction `f` of the added volume (normally in `[0, 1]`), the built-in policy, and the minimum growth
-/// exponent `m` (finite and positive, normally at most `n`; see `BoxSsoOptions::minimum_growth_exponent`).
+/// exponent `m` (finite and positive, normally at most `n`; see [`BoxSsoOptions::minimum_growth_exponent`]).
 /// Output: a finite nonnegative multiplier of the growth rate. The workflows clip it afterwards.
 ///
 /// The volume policies set the effective exponent `e = n - (n - m) * f`, which lies between `m` and `n`
@@ -128,12 +137,14 @@ fn leanness_order(
 /// to rejected volume, divided by the target ratio, translated into a rate change by the `e`-th root.
 /// `VolumeConservative` returns `((1 - t) / (1 - p)) ** (1 / e)`, the rejected-fraction ratio only.
 /// `Linear` returns `p / t` and ignores `n`, `f`, and `m`. The exponent interpolation is a heuristic model of
-/// how the boundary responds to growth, not a geometric identity. Volume policies require finite
-/// added-volume evidence; no unavailable-measure fallback is used.
+/// how the boundary responds to growth, not a geometric identity. The function has no fallback for an
+/// unavailable added volume: `f` must be finite.
 ///
-/// Errors: an input error for inputs outside these domains, also for a nonfinite or nonpositive `m` with
-/// any policy (`minimum_growth_exponent must be finite and positive`). A numerical error when the
-/// multiplier is not finite or is negative.
+/// # Errors
+///
+/// - `InvalidInput` for inputs outside these domains, also for a nonfinite or nonpositive `m` with any
+///   policy.
+/// - `Numerical` when the multiplier is not finite or is negative.
 pub fn growth_rate_multiplier(
     purity: f64,
     target: f64,
@@ -218,12 +229,11 @@ fn adapt_growth(
     Ok((rate * factor).clamp(options.minimum_growth_rate, options.maximum_growth_rate))
 }
 
-/// Approximate a large acceptable box from one finite initial box inside a finite domain.
-/// The caller owns the random generator. A mutable evaluator receives one design per matrix row.
-/// Return candidate geometry, truthful termination, actual row counts and optional diagnostic history.
-/// Exploration grows before sampling. Consolidation repeats sampling/trimming without growth.
-/// The generator type must own its state (`'static`), so the run can record a `ChaCha8Rng` start state in
-/// `initial_rng_state`.
+/// Find a large box of acceptable designs around a finite initial box inside a finite domain.
+///
+/// The evaluator receives one design per matrix row. `rng` is the run generator; its type must own its
+/// state (`'static`), so the run can record a `ChaCha8Rng` start state in `initial_rng_state`. This is
+/// [`optimize_box_with`] without callbacks.
 ///
 /// # Algorithm
 ///
@@ -237,15 +247,15 @@ fn adapt_growth(
 ///
 /// Sampled purity is the acceptable fraction of the evaluated rows. It is evidence about evaluated designs,
 /// not a proof that every unsampled design in the box is acceptable. An iteration or evaluation limit does
-/// not imply convergence.
+/// not imply convergence. [`BoxOptimizationResult`] holds the result and the stop reasons.
 ///
 /// # Progress records
 ///
 /// The run writes records through the `log` facade with the target `designopt_sso::workflow`. `PHASE` is
 /// `exploration` or `consolidation`, `N` is the one-based iteration of the phase, and numbers use
-/// `designopt_core::format_general` with six digits, the `%.6g` of DesignOptPy, so both implementations write
-/// the same text. The records change no decision, count, result, or seeded draw, and they do not depend on
-/// `retain_history`. The application selects them through its `log` backend; there is no per-run option.
+/// [`designopt_core::format_general`] with six significant digits (the `%.6g` format). The records change
+/// no decision, count, result, or seeded draw, and they do not depend on `retain_history`. The application
+/// selects them through its `log` backend; there is no per-run option.
 /// - `Debug`, after labeling: `box SSO PHASE iteration N counts: samples=S good=G physically_feasible=F acceptable=A useful=U joint=J`.
 /// - `Warn`, on a rollback: `box SSO PHASE iteration N kept the prior box because the sample was unsuitable for
 ///   trimming`, with `; the growth rate is reduced to RATE` when the rate fell.
@@ -253,6 +263,10 @@ fn adapt_growth(
 ///   measure that the run keeps after the iteration.
 /// - `Warn`, once at the end of a `NoValidSample` run without any acceptable row: `box SSO found no acceptable
 ///   sampled design in any iteration; check that the initial design satisfies the requirements`.
+///
+/// # Errors
+///
+/// The errors of [`optimize_box_with`].
 pub fn optimize_box<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
@@ -270,10 +284,16 @@ pub fn optimize_box<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     )
 }
 
-/// Run the native box workflow with a reproducible ChaCha8 seed and recorded algorithm provenance.
-/// Equal seeds replay the native workflow for identical options, callbacks and dependency versions.
-/// Native seed values do not reproduce NumPy's random samples.
-/// `initial_rng_state` holds `ChaCha8Rng::seed_from_u64(seed)`.
+/// Run [`optimize_box`] with a `ChaCha8Rng` generator seeded from `seed`, and record the provenance.
+///
+/// Equal seeds repeat the run for equal inputs, options, a deterministic evaluator, and equal dependency
+/// versions.
+/// `random_provenance` holds the seed and the algorithm, and `initial_rng_state` holds
+/// `ChaCha8Rng::seed_from_u64(seed)`.
+///
+/// # Errors
+///
+/// The errors of [`optimize_box_with`].
 pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
     evaluator: &mut E,
     initial: &DesignBox,
@@ -290,18 +310,27 @@ pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
     Ok(result)
 }
 
-/// Run box SSO with a checked custom measure and an optional live progress callback.
-/// Inputs follow optimize_box. A callback returning true requests Stopped after that completed iteration.
-/// Custom measures receive geometry and an optional useful fraction. `None` marks a lean box without sample rows.
-/// They must return a finite nonnegative value.
-/// Progress observes every completed iteration independently of history retention.
-/// `options.trimming.workers` above one runs the anchored trimming passes of Full mode on threads, with the
-/// same results. It needs the built-in measure or a custom trimmer: a custom measure runs on the calling
-/// thread, so that combination is an input error before any evaluation.
-/// After these checks and before its first draw, the run copies a `ChaCha8Rng` generator into
-/// `initial_rng_state`. Another generator type gives `None`. The generator type must own its state (`'static`).
-/// Then it records `options.effective_options()` in `effective_options` and calls `evaluator.snapshot()` once
-/// for `evaluator_snapshot`, before the first batch. An error of the snapshot propagates.
+/// Run box solution space optimization with optional callbacks.
+///
+/// The steps are those of [`optimize_box`]. `callbacks` can replace the measure, the sampler, the trimmer,
+/// the growth policy, the orders, and the geometry change ([`BoxSsoCallbacks`]). A custom measure receives
+/// a box and an optional useful fraction, where `None` marks a lean box without sample rows. The progress
+/// callback sees every completed iteration, also without history retention; `true` stops the run with
+/// [`SsoTerminationReason::Stopped`] after that iteration. `options.trimming.workers` above one runs the
+/// anchored trimming passes of [`TrimmingPasses::Full`] on threads, with the same results.
+///
+/// After the checks and before the first draw, the run copies a `ChaCha8Rng` generator into
+/// `initial_rng_state`; another generator type gives `None`. It then records `options.effective_options()`
+/// in `effective_options`, and calls `evaluator.snapshot()` once for `evaluator_snapshot`.
+///
+/// # Errors
+///
+/// - `InvalidInput`, before any evaluation, for invalid options ([`BoxSsoOptions::validate`]), for an
+///   initial box of another dimension or outside the domain, and for more than one trimming worker with a
+///   custom measure and without a custom trimmer (a custom measure runs on the calling thread).
+/// - `InvalidInput` when a callback returns invalid output, such as sampler rows outside the box.
+/// - Evaluator, snapshot, and callback errors propagate. `Numerical` for an invalid measure or an
+///   overflowing count.
 pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
@@ -1002,8 +1031,7 @@ fn update_box_growth(
 }
 
 /// Return the suffix of a rollback record: empty, or `; the growth rate is reduced to RATE` when the growth
-/// policy reduced the rate after the rollback. RATE has six significant digits (`%.6g`), as in DesignOptPy.
-/// The component loop writes the same suffix.
+/// policy reduced the rate after the rollback. RATE has six significant digits (`%.6g`).
 pub(crate) fn rollback_rate_text(reduced_rate: Option<f64>) -> String {
     reduced_rate.map_or_else(String::new, |rate| {
         format!(

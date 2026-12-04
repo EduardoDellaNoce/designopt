@@ -1,24 +1,5 @@
-//! Truss structure figure: initial, optimized, and sampled trusses with a support wall, load
-//! arrows, support triangles, and a legend, from supplied geometry and displacements, optionally
-//! with solution-space layers at the movable nodes.
-//!
-//! Behavior: [`truss_structure_svg`] fills the movable node coordinates of each design into the
-//! base geometry, draws every truss with its magnified deformed copy, and adds the illustrative
-//! support wall, the support triangles, and the load arrows at one reference geometry. Two-column
-//! nodes give a figure on Cartesian axes with one screen scale; three-column nodes give a 3D scene.
-//! [`truss_structure_with_regions_svg`] draws the same figure with [`TrussRegionLayer`] values
-//! below the trusses: per movable node, a box or a precomputed region slice in the coordinates of
-//! that node. [`truss_structure_scene`] returns the 3D scene of such a figure, for views from other
-//! cameras, such as the frames of an azimuth turn.
-//!
-//! Theory: a movable-node design fills the NaN coordinates of the base geometry in row-major order
-//! (node rows first, then coordinate columns), the rule of `designopt_truss::movable_node_positions`
-//! and DesignOptPy `movable_node_positions`. A deformed copy shows `geometry + s * displacement`
-//! with the deformation scale `s` of its truss; this display magnification makes small
-//! displacements visible and does not change the solved response. One common scale gives the
-//! largest load arrow a fixed length, so the arrows keep the ratios of the loads. The figure solves
-//! nothing: displacements are inputs. DesignOptPy `plot_truss_structure` draws the same figure on
-//! Matplotlib axes.
+//! Truss structure figure with wall, loads, supports, and solution space layers; the theory is on
+//! [`truss_structure_svg`].
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -93,27 +74,26 @@ const REGION_BOX_WIDTH: f64 = 2.8;
 /// the anti-aliasing seams between neighboring triangles; it is not an edge in another color.
 const REGION_SEAM_WIDTH: f64 = 0.3;
 
-/// One solution-space layer of a truss structure figure, drawn in the coordinates of the movable
+/// One solution space layer of a truss structure figure, drawn in the coordinates of the movable
 /// nodes.
 ///
 /// A component solution space is a Cartesian product of one region per movable node, and a box
-/// solution space is a product of intervals, so the part of a layer that belongs to node `j` lies
+/// solution space is a product of intervals. So the part of a layer that belongs to node `j` lies
 /// in the coordinates of node `j` and is drawn at that node. A layer is plain data: its slices are
-/// precomputed (for example with `candidate_slice`), so drawing it queries no model and no region.
+/// precomputed (for example with [`candidate_slice`](crate::candidate_slice)), so drawing it
+/// queries no model and no region.
 ///
-/// Style (one rule for every layer; only the color differs): 2D slices are filled triangles in
-/// the layer color inside one SVG group with the layer opacity, without edges in another color;
-/// 3D slices are scene triangles of the layer color and opacity, without edge lines along the
-/// mesh, because an edge on every small triangle of a marching-tetrahedra surface makes it look
-/// opaque and hides the truss. Only boxes have outlines: a closed 2.8-pixel outline in 2D, twelve
-/// solid 2.8-pixel edges in 3D.
+/// Every layer has the same style; only the color differs. Slices are filled in the layer color
+/// and opacity, without edge lines: an edge on every small triangle of a marching-tetrahedra
+/// surface makes it look opaque and hides the truss. Only boxes have outlines: a closed 2.8-pixel
+/// outline in 2D, and twelve solid 2.8-pixel edges in 3D.
 #[derive(Clone, Debug)]
 pub struct TrussRegionLayer {
-    /// Plain legend text, escaped when drawn, at most 4096 bytes of valid XML text; empty adds no
-    /// legend entry.
+    /// Plain legend text, escaped when drawn: at most 4096 bytes, without characters that XML
+    /// forbids. Empty text adds no legend entry.
     pub label: String,
-    /// Stroke and fill color: an item or neutral color, never `GOOD_COLOR` or `BAD_COLOR`, which
-    /// mean good and bad designs.
+    /// Stroke and fill color: an item or a neutral color. `GOOD_COLOR` and `BAD_COLOR` are an
+    /// input error, because they mean good and bad designs.
     pub color: [u8; 3],
     /// Fill opacity of the region slices, finite in `[0, 1]`. Box outlines are opaque.
     pub opacity: f64,
@@ -128,51 +108,52 @@ pub struct TrussRegionLayer {
 
 /// Borrowed truss structure, loads, supports, and designs of a structure figure.
 ///
-/// The field names are the DesignOptPy names of `TrussApplicationDefinition` and of the keywords of
-/// `plot_truss_structure`. Build it with [`TrussStructureData::new`] and the struct update syntax.
+/// Build it with [`TrussStructureData::new`] and the struct update syntax (see the example of
+/// [`truss_structure_svg`]).
 #[derive(Clone, Copy, Debug)]
 pub struct TrussStructureData<'a> {
     /// Base node rows with two or three columns, at least one row. NaN marks a movable coordinate
     /// that a design fills; every other entry is finite.
     pub node_positions: ArrayView2<'a, f64>,
-    /// Zero-based distinct endpoint indices of each member, at least one member.
+    /// Zero-based node indices of the two ends of each member: distinct and in range. At least
+    /// one member.
     pub connectivity: &'a [[usize; 2]],
-    /// Optional finite applied loads, one row per node and one column per coordinate. Nodes with
-    /// a nonzero row get a load arrow when `TrussStructureOptions::show_loads` is set.
+    /// Applied loads, finite, one row per node and one column per coordinate. A node with a
+    /// nonzero row gets a load arrow when [`TrussStructureOptions::show_loads`] is set.
     pub node_forces: Option<ArrayView2<'a, f64>>,
-    /// Optional prescribed displacements with the shape of `node_positions`: a finite entry marks a
-    /// prescribed (supported) coordinate, NaN a free one. Infinity is an input error. A node with
-    /// any prescribed coordinate is supported: pinned when all are prescribed, else a roller.
+    /// Prescribed displacements, with the shape of `node_positions`: a finite entry marks a
+    /// prescribed (supported) coordinate, and NaN marks a free one. Infinity is an input error. A
+    /// node with any prescribed coordinate is supported: pinned when all its coordinates are
+    /// prescribed, else a roller.
     pub prescribed_displacements: Option<ArrayView2<'a, f64>>,
-    /// Optional positive finite cross-section areas, one per member. They set the line widths of
+    /// Cross-section areas, one positive finite value per member. They set the line widths of
     /// every truss. `None` draws equal widths.
     pub cross_section_areas: Option<&'a [f64]>,
-    /// Optional design of the initial truss: one finite value per NaN coordinate of
-    /// `node_positions`, in row-major order. Without it, a base without NaN is the initial truss.
+    /// Design of the initial truss: one finite value per NaN coordinate of `node_positions`, in
+    /// row-major order. Without it, a base without NaN is the initial truss.
     pub initial_design: Option<&'a [f64]>,
-    /// Optional finite displacements of the drawn initial truss, with the shape of
-    /// `node_positions`. They are an input error when no initial truss is drawn.
+    /// Displacements of the initial truss: finite, with the shape of `node_positions`. They are an
+    /// input error when no initial truss is drawn.
     pub initial_displacements: Option<ArrayView2<'a, f64>>,
-    /// Optional design of the optimized truss, as `initial_design`. The optimized truss is drawn
-    /// only with this design.
+    /// Design of the optimized truss, as `initial_design`. The optimized truss is drawn only with
+    /// this design.
     pub optimized_design: Option<&'a [f64]>,
-    /// Optional finite displacements of the optimized truss, as `initial_displacements`.
+    /// Displacements of the optimized truss, as `initial_displacements`.
     pub optimized_displacements: Option<ArrayView2<'a, f64>>,
-    /// Optional designs of the sampled trusses: one design per row, one column per NaN coordinate.
+    /// Designs of the sampled trusses: one finite design per row, one column per NaN coordinate.
     /// Zero rows draw no sampled truss.
     pub sample_designs: Option<ArrayView2<'a, f64>>,
-    /// Optional finite displacements of the sampled trusses, shape `(n_samples, n_nodes,
+    /// Displacements of the sampled trusses: finite, with shape `(n_samples, n_nodes,
     /// n_dimensions)`. A flattened row `[ux1, uy1, ux2, ...]` is one sample of shape
     /// `(n_nodes, n_dimensions)`. They are an input error without drawn sampled trusses.
     pub sample_displacements: Option<ArrayView3<'a, f64>>,
 }
 
 impl<'a> TrussStructureData<'a> {
-    /// Return the base structure with every optional field `None`, so callers write
-    /// `TrussStructureData { optimized_design: Some(&design), ..TrussStructureData::new(nodes.view(), &members) }`.
+    /// Return the base structure with every optional field `None`.
     ///
     /// Inputs: the base node rows (NaN at the movable coordinates) and the zero-based member
-    /// endpoints. Output: the borrowed data; [`truss_structure_svg`] validates it.
+    /// ends. The figure functions validate the data, not this constructor.
     pub fn new(node_positions: ArrayView2<'a, f64>, connectivity: &'a [[usize; 2]]) -> Self {
         Self {
             node_positions,
@@ -192,50 +173,50 @@ impl<'a> TrussStructureData<'a> {
 
 /// Drawing choices of one truss (initial, optimized, or sampled) of the structure figure.
 ///
-/// The fields have the names and the meaning of the DesignOptPy `TrussDeformationOptions` keys.
-/// `Default` holds the defaults of the structure figure (deformation scale 25, largest width
-/// 4.2 pixels), not the defaults of [`crate::TrussPlotOptions`].
+/// The defaults suit the structure figure and differ from those of [`crate::TrussPlotOptions`].
 ///
-/// Layers: without displacements, a truss is one displayed layer (`BLUE`, area-scaled widths,
-/// solid). With displacements, the undeformed layer becomes the reference (`PHASE_COLOR`, half the
-/// area-scaled widths, dashed for at most 60 members and solid for more), and the deformed layer
-/// is the displayed result (`BLUE`, area-scaled widths, solid). For each [`TrussLineStyle`] field,
-/// the layer option (`undeformed_options` or `deformed_options`) wins over `truss_options`, which
-/// wins over the layer default, as in [`crate::truss_diagnostic_svg`].
+/// Without displacements, a truss is one displayed layer (`BLUE`, area-scaled widths, solid).
+/// With displacements, the undeformed layer becomes the reference (`PHASE_COLOR`, half the
+/// area-scaled widths, dashed for at most 60 members and solid for more, because short dashes of
+/// many bars break up into speckle). The deformed layer is then the displayed truss (`BLUE`,
+/// area-scaled widths, solid). [`TrussLineStyle`] states how the layer, shared, and default values
+/// combine.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrussDeformationOptions {
-    /// Finite displacement magnification. Default 25: truss displacements are often a small
-    /// fraction of the bar lengths, and 25 makes them visible without hiding the undeformed shape.
-    /// Used only with displacements.
+    /// Finite display magnification `s` of the displacements: the deformed layer shows
+    /// `geometry + s * displacement`. Used only with displacements. Default: `25.0`, because
+    /// truss displacements are often a small fraction of the bar lengths, and 25 makes them
+    /// visible without hiding the undeformed shape.
     pub deformation_scale: f64,
-    /// Width in pixels of the smallest area, within `(0, maximum_linewidth]`. `None` (default)
-    /// maps area zero to width zero and the largest area to `maximum_linewidth`. Used only with
-    /// unequal `cross_section_areas`: equal areas use `maximum_linewidth`.
+    /// Width, in pixels, of the smallest area, in (0, `maximum_linewidth`]. The widths then grow
+    /// linearly with the area up to `maximum_linewidth`. `None` maps area zero to width zero and
+    /// the largest area to `maximum_linewidth`, without a display floor. Used only with unequal
+    /// `cross_section_areas`; equal areas use `maximum_linewidth`. Default: `None`.
     pub minimum_linewidth: Option<f64>,
-    /// Width in pixels of the largest area, within `(0, 32]`. Default 4.2 (3 points at the
-    /// 1.4-pixel-per-point scale of the default figure).
+    /// Width, in pixels, of the largest area, finite, in (0, 32]. Default: `4.2` (3 points at
+    /// 1.4 pixels per point).
     pub maximum_linewidth: f64,
     /// Line style shared by both layers. Default: every field `None`.
     pub truss_options: TrussLineStyle,
     /// Line style of the undeformed layer, over `truss_options`. Default: every field `None`.
     pub undeformed_options: TrussLineStyle,
-    /// Line style of the deformed layer, over `truss_options`. Default: every field `None`. Used
-    /// and checked only with displacements.
+    /// Line style of the deformed layer, over `truss_options`. Used and checked only with
+    /// displacements. Default: every field `None`.
     pub deformed_options: TrussLineStyle,
     /// Write the one-based member numbers at the midpoints of the displayed geometry (the deformed
-    /// geometry with displacements). Default false.
+    /// geometry with displacements). Default: `false`.
     pub show_bar_numbers: bool,
-    /// Text style of the member numbers of this truss, in 2D and in 3D. Default:
-    /// `TrussTextStyle::default()`. Used and checked only with `show_bar_numbers`.
+    /// Text style of the member numbers of this truss, in 2D and in 3D. Used and checked only with
+    /// `show_bar_numbers`. Default: [`TrussTextStyle::default()`].
     pub bar_number_options: TrussTextStyle,
     /// Draw node markers in the layer color: radius 2.8 pixels on the displayed layer and 2.0
-    /// pixels on the reference. Default true. Markers are drawn only for at most 60 members.
+    /// pixels on the reference. A truss with more than 60 members gets no markers. Default:
+    /// `true`.
     pub node_markers: bool,
 }
 
 impl Default for TrussDeformationOptions {
-    /// Use the structure-figure defaults: deformation scale 25, widths from zero area up to
-    /// 4.2 pixels, the default layer and member-number styles, no member numbers, node markers.
+    /// Use the defaults stated on each field.
     fn default() -> Self {
         Self {
             deformation_scale: 25.0,
@@ -252,61 +233,58 @@ impl Default for TrussDeformationOptions {
 }
 
 /// Layers, switches, and camera of the structure figure.
-///
-/// The fields have the names and defaults of the DesignOptPy `plot_truss_structure` keywords.
 #[derive(Clone, Debug)]
 pub struct TrussStructureOptions {
-    /// Options of the initial truss. Default: `TrussDeformationOptions::default()` with
-    /// `truss_options.color = Some(PHASE_COLOR)`, so the initial truss is a light grey reference.
-    /// Used only when the initial truss is drawn.
+    /// Options of the initial truss. Used only when the initial truss is drawn. Default:
+    /// [`TrussDeformationOptions::default()`] with `truss_options.color = Some(PHASE_COLOR)`, so
+    /// the initial truss is a light grey reference.
     pub initial_options: TrussDeformationOptions,
-    /// Options of the optimized truss. Default: `TrussDeformationOptions::default()`. Used only
-    /// when the optimized truss is drawn.
+    /// Options of the optimized truss. Used only when the optimized truss is drawn. Default:
+    /// [`TrussDeformationOptions::default()`].
     pub optimized_options: TrussDeformationOptions,
-    /// Options of every sampled truss. Default: `TrussDeformationOptions::default()`. Used only
-    /// when sampled trusses are drawn.
+    /// Options of every sampled truss. Used only when sampled trusses are drawn. Default:
+    /// [`TrussDeformationOptions::default()`].
     pub sample_options: TrussDeformationOptions,
-    /// Empty (default) or one color per sampled truss. Sample `i` takes `sample_colors[i]`; with
-    /// an empty list, every sample takes `sample_options.truss_options.color` when it is set, else
-    /// the cycle cyan, yellow, purple (`ITEM_COLORS[1 + i % 3]`). The cycle leaves out blue, the
-    /// color of the optimized truss, and contains no red or green, which mean bad and good
-    /// designs. The sample color takes the place of `sample_options.truss_options.color` for that
-    /// sample only; `sample_options.undeformed_options.color` and `deformed_options.color` still
-    /// win over it in their layer.
+    /// Empty, or one color per sampled truss. Sample `i` takes `sample_colors[i]`. With an empty
+    /// list, every sample takes `sample_options.truss_options.color` when it is set, else the cycle
+    /// cyan, yellow, purple (`ITEM_COLORS[1 + i % 3]`). The cycle leaves out blue, the color of
+    /// the optimized truss, and holds no red or green, which mean bad and good designs. The sample
+    /// color replaces `sample_options.truss_options.color` for that sample only;
+    /// `sample_options.undeformed_options.color` and `deformed_options.color` still win over it in
+    /// their layer. Default: empty.
     pub sample_colors: Vec<[u8; 3]>,
-    /// Draw the illustrative support wall in the plane x = `wall_position`. Default true.
+    /// Draw the illustrative support wall in the plane x = `wall_position`. Default: `true`.
     pub show_wall: bool,
-    /// Finite x coordinate of the wall plane. Default 0. Checked always; used only with
-    /// `show_wall`.
+    /// Finite x coordinate of the wall plane. Checked always; used only with `show_wall`.
+    /// Default: `0.0`.
     pub wall_position: f64,
     /// Finite nonnegative wall margin beyond the covered nodes, as a share of their coordinate
-    /// range. `None` (default) uses 0.1 in 2D and 0.5 in 3D. Checked always; used only with
-    /// `show_wall`.
+    /// range. `None` uses 0.1 in 2D and 0.5 in 3D, where the wider wall reads as a plane. Checked
+    /// always; used only with `show_wall`. Default: `None`.
     pub wall_margin_fraction: Option<f64>,
-    /// Draw the nonzero loads of `TrussStructureData::node_forces` as arrows. Default true.
+    /// Draw the nonzero loads of [`TrussStructureData::node_forces`] as arrows. Default: `true`.
     pub show_loads: bool,
-    /// Positive finite length, in coordinate units, of the arrow of the largest load. `None`
-    /// (default) uses 0.08 (2D) or 0.16 (3D) times the largest coordinate span of the reference
-    /// geometry. Checked always; used only with `show_loads`.
+    /// Positive finite length, in coordinate units, of the arrow of the largest load. `None` uses
+    /// 0.08 (2D) or 0.16 (3D) times the largest coordinate span of the reference geometry; the 3D
+    /// arrow is longer because a node marker can cover a short arrowhead. Checked always; used
+    /// only with `show_loads`. Default: `None`.
     pub load_length: Option<f64>,
-    /// Draw a support triangle at every supported node. Default false.
+    /// Draw a support triangle at every supported node. Default: `false`.
     pub show_supports: bool,
-    /// Keep the axes: in 2D the axis lines, ticks, grid, and labels; in 3D the bounding-box tick
-    /// axes. Default false.
+    /// Keep the axes: in 2D, the axis lines, ticks, grid, and labels; in 3D, the bounding-box tick
+    /// axes. Default: `false`.
     pub show_axes: bool,
-    /// Draw a legend of the drawn groups above the data area. Default false.
+    /// Draw a legend of the drawn groups above the data area. Default: `false`.
     pub show_legend: bool,
-    /// Camera of a three-column truss. `None` (default) uses `Camera3d::default()`. A camera
-    /// with two-column nodes is an input error: a plane truss is drawn on 2D axes, because the
-    /// wall, support, and load rules of a plane truss in a 3D view are not defined. This differs
-    /// from [`crate::TrussPlotOptions::camera`], which accepts plane trusses.
+    /// Camera of a three-column truss. `None` uses `Camera3d::default()`. A camera with
+    /// two-column nodes is an input error: a plane truss is drawn on 2D axes, because the wall,
+    /// support, and load rules of a plane truss in a 3D view are not defined. This differs from
+    /// [`crate::TrussPlotOptions::camera`], which accepts plane trusses. Default: `None`.
     pub camera: Option<Camera3d>,
 }
 
 impl Default for TrussStructureOptions {
-    /// Use the structure-figure defaults: a light grey initial truss, default optimized and sampled
-    /// trusses, the sample color cycle, the wall at x = 0, load arrows, no supports, hidden axes,
-    /// no legend, and the default camera.
+    /// Use the defaults stated on each field.
     fn default() -> Self {
         let mut initial_options = TrussDeformationOptions::default();
         initial_options.truss_options.color = Some(PHASE_COLOR);
@@ -328,108 +306,138 @@ impl Default for TrussStructureOptions {
     }
 }
 
-/// Draw the structure figure: initial, optimized, and sampled trusses with wall, loads, supports,
-/// and legend.
+/// Draw the structure figure: initial, optimized, and sampled trusses with support wall, loads,
+/// supports, and legend.
 ///
-/// The figure shows a truss with movable nodes as a reader of a design study needs it: the initial
-/// structure, the optimized structure, how a load deforms them (magnified), where the structure is
-/// supported, where the load acts, and how much sampled designs vary. It is the port of DesignOptPy
-/// `plot_truss_structure`; `plot_truss_samples` is this figure with only `sample_designs`,
-/// `show_wall: false`, and `show_loads: false`, and `plot_truss_wall` is its wall.
+/// The figure shows a design study of a truss with movable nodes: the initial and the optimized
+/// structure, how the loads deform them, where the structure is supported, where the loads act,
+/// and how much sampled designs vary. It solves nothing: displacements are inputs. It equals
+/// [`truss_structure_with_regions_svg`] without region layers.
 ///
-/// Inputs: `data`, the base structure, loads, supports, areas, designs, and displacements; `style`,
-/// the layers, switches, and camera; `options`, the shared figure options. Output: one SVG figure.
+/// # Theory
 ///
-/// Trusses: sampled trusses, one per row of `sample_designs`; the initial truss, drawn with
-/// `initial_design` or, without it, when the base has no NaN (then the base is the initial truss);
-/// the optimized truss, drawn only with `optimized_design`. Each design fills the NaN coordinates
-/// of the base in row-major order. Each truss gets its reference and deformed layers when its
-/// displacements are given (see [`TrussDeformationOptions`]). Line widths follow the areas: equal
-/// areas use `maximum_linewidth`; otherwise widths map linearly from area zero at width zero (or
-/// from the smallest area at `minimum_linewidth`) to the largest area at `maximum_linewidth`,
-/// without a display floor. In 2D every stroke color is drawn through the light-color rule of the
-/// native lines (a light color has its channels scaled by 0.8); node marker fills keep the color.
+/// A *movable-node design* holds the coordinates that the base geometry marks with NaN. It fills
+/// them in row-major order (node rows first, then coordinate columns), the order of
+/// `designopt_truss::movable_node_positions`. A deformed copy shows `geometry + s * displacement`
+/// with the deformation scale `s` of its truss. This display magnification makes small
+/// displacements visible and does not change the solved response. One common scale gives the
+/// largest load a fixed arrow length, so the arrows keep the ratios of the loads. The support wall
+/// illustrates where the structure is fixed; it is not a support model.
 ///
-/// Reference geometry: the wall, the supports, and the loads sit at the optimized geometry, else
-/// the initial geometry, else the first sampled geometry, each undeformed.
+/// # Trusses
 ///
-/// Wall (`show_wall`): an illustration of where the structure is fixed, not a support model. For
-/// each axis parallel to the wall (y in 2D; y and z in 3D), the covered nodes (the supported nodes,
-/// or all nodes when none is supported) span `[lo, hi]` with range `r = hi - lo`; a zero range uses
-/// the largest coordinate span of the reference geometry, or 1 when that is zero too. The wall
-/// spans `[lo - f r, hi + f r]` with the margin fraction `f`; `f = 0` adds exactly zero. 2D: an
-/// 11-pixel `NEUTRAL_COLOR` line with butt caps, below every truss. 3D: a rectangle of two
-/// `PHASE_COLOR` triangles at opacity 0.4 with four 1.4-pixel `NEUTRAL_COLOR` edges.
+/// - Sampled trusses: one per row of `sample_designs`.
+/// - Initial truss: drawn with `initial_design`, or without it when the base has no NaN (the base
+///   is then the initial truss).
+/// - Optimized truss: drawn only with `optimized_design`.
 ///
-/// Supports (`show_supports`): a triangle with its apex at the node, 7.7 pixels high and 9.2 pixels
-/// wide, with a 1.4-pixel `NEUTRAL_COLOR` outline; filled for a pinned node (every coordinate
-/// prescribed) and white for a roller node (some coordinates prescribed). In 3D the triangles are
-/// depth-sorted with the node markers.
+/// A truss with displacements gets a reference layer and a deformed layer (see
+/// [`TrussDeformationOptions`]). The widths follow the areas linearly, without a display floor
+/// (see [`TrussDeformationOptions::minimum_linewidth`]). In 2D, a light stroke color
+/// ([`crate::style::is_light_color`]) is drawn with its channels scaled by 0.8; node-marker fills
+/// keep the color.
 ///
-/// Loads (`show_loads`): the loads are divided by their largest absolute component and normed
-/// with `hypot`, so huge values cannot overflow and a tiny load keeps its arrow. The largest load
-/// gets the length `load_length`; the other arrows are proportional, so they keep the load ratios.
-/// A pushing arrow runs from `node - v` to the node. When its shaft would lie within 15 degrees of
-/// a bar of the node (bars of zero length are left out), the arrow pulls instead and runs from the
-/// node to `node + v`, so the bar does not hide it. Both forms show the same force direction. The
-/// arrows are `NEUTRAL_COLOR`, because a load is an input of the analysis. 2D: a 1.7-pixel shaft
-/// and a filled head 7 pixels long and 6 pixels wide; the arrow stops 3 pixels from the node
-/// center. 3D (the Matplotlib `quiver` geometry): the drawn vector is `d = 0.9 v`, a push arrow runs
-/// from `node - v` to `node - 0.1 v`, a pull arrow from `node + 0.1 v` to `node + v`, and the head
-/// is two segments from the tip to `tip - 0.25 (d cos 15° ± (k × d) sin 15°)` with the unit axis
-/// `k = (d_y, -d_x, 0) / hypot(d_x, d_y)`, or `(0, 1, 0)` for a vertical arrow; all 1.7 pixels.
+/// The wall, the supports, and the loads sit at one *reference geometry*: the undeformed optimized
+/// truss, else the initial truss, else the first sampled truss.
 ///
-/// Figure: 2D (two columns) uses Cartesian axes with one screen scale for every
-/// `options.equal_aspect`, as the other truss figures do. The automatic ranges include every drawn
-/// coordinate (both layers of each truss, the wall ends, the arrow ends) plus 3 % of the largest
-/// coordinate span on each side; explicit `options.x_limits` and `y_limits` replace them. The paint
-/// order is: wall; the reference layers of the samples, the initial truss, and the optimized truss;
-/// supports; loads; the result layers (with their node markers) of the samples, the initial
-/// truss, and the optimized truss; member numbers. So supports and arrows never hide a result
-/// bar, and the light reference lines do not cross the arrowheads. 3D (three columns) is a scene
-/// with `style.camera`; the scene renderer draws the dashed references first and depth-sorts the
-/// rest. Each truss writes its member numbers with its own `bar_number_options`, in 2D and in 3D.
-/// `show_axes: false` hides the axes in 2D and the box axes in 3D.
+/// # Wall, supports, and loads
 ///
-/// Legend (`show_legend`), only drawn groups, in this order: "initial truss", "initial truss,
-/// deformed, displacement × s", "optimized truss", "optimized truss, deformed, displacement × s",
-/// "sampled trusses (n)", "sampled trusses, deformed, displacement × s", "support wall", "pinned
-/// support", "roller support", "applied load". `s` is the deformation scale of that truss, written
-/// with the number rule of the native figures, and `n` the sample count. The keys copy the
-/// effective color, the width of the first member, and the dash of each layer.
+/// - Wall (`show_wall`): for each axis parallel to the wall (y in 2D; y and z in 3D), the covered
+///   nodes (the supported nodes, or all nodes when none is supported) span `[lo, hi]` with the
+///   range `r = hi - lo`. A zero range uses the largest coordinate span of the reference geometry,
+///   or 1 when that is zero too. The wall spans `[lo - f r, hi + f r]` with the margin fraction
+///   `f`; `f = 0` adds exactly zero. 2D: an 11-pixel `NEUTRAL_COLOR` line below every truss. 3D:
+///   a `PHASE_COLOR` rectangle at opacity 0.4 with `NEUTRAL_COLOR` edges.
+/// - Supports (`show_supports`): a triangle with its apex at the node, filled for a pinned node
+///   and white for a roller node. In 3D, the triangles are depth-sorted with the node markers.
+/// - Loads (`show_loads`): the largest load gets the arrow length `load_length`, and the other
+///   arrows are proportional. The loads are divided by their largest absolute component before
+///   the norm, so huge loads cannot overflow and a tiny load keeps its arrow. A pushing arrow ends
+///   at its node. When its shaft would lie within 15 degrees of a bar of the node (bars of zero
+///   length are left out), the arrow pulls instead and starts at the node, so the bar does not
+///   hide it. Both forms show the same force direction. The arrows are `NEUTRAL_COLOR`, because a
+///   load is an input of the analysis. A 2D arrow stops 3 pixels from the node center; a 3D arrow
+///   stops 10 % of its length short of the node, so the node marker does not cover its head.
 ///
-/// Counts: `plotted` counts the member segments of the displayed layers of all drawn trusses
-/// (references, wall, arrows, supports, markers, and labels excluded); `skipped` is 0. The count
-/// note reads "trusses shown: k; members per truss: m".
+/// # Figure
 ///
-/// Errors (`InvalidInput`), all before drawing: invalid `options`; a scale that is not linear
-/// ("this plot draws linear axes only: set x_scale and y_scale to linear"); node rows without two
-/// or three columns, without a row, or with an infinite entry; a camera with two-column nodes
-/// ("camera needs three-column node_positions; two-column trusses use 2D axes"); no member or a
-/// member with equal or out-of-range endpoints; loads that are not finite or do not match;
-/// prescribed displacements that do not match or are infinite; areas that are not positive and
-/// finite with one value per member; a design without one finite value per movable coordinate
-/// ("initial_design must supply one finite value per movable node coordinate", and the same for
-/// `optimized_design` and `sample_designs`); displacements of a truss that is not drawn
-/// ("initial_displacements need a drawn initial truss"), of another shape, or not finite;
-/// `sample_colors` that is neither empty nor one color per sample; for a drawn truss, a
-/// nonfinite `deformation_scale`, `maximum_linewidth` outside (0,32], `minimum_linewidth` outside
-/// (0, `maximum_linewidth`], a used style width outside (0,32] ("truss line width must lie in
-/// (0,32]"; `deformed_options` is used only with displacements), or with `show_bar_numbers` a
-/// member-number font size outside (0,64] ("truss label font size must lie in (0,64]");
-/// nothing to draw ("nothing to draw: supply initial_design, optimized_design, or sample_designs,
-/// or a base geometry without movable coordinates"); a nonfinite `wall_position`; a negative or
-/// nonfinite `wall_margin_fraction`; a `load_length` that is not positive and finite; more drawn
-/// primitives than `options.max_points` ("truss structure exceeds max_points"); deformed
-/// coordinates outside the floating-point range ("deformation_scale and node_displacements exceed
-/// the display range"); with `show_wall`, a wall extent outside the floating-point range ("the
-/// wall extent exceeds the floating-point range"); with `show_loads` and a nonzero load, a default
-/// arrow length that is not positive and finite because all nodes coincide ("load_length must be
-/// positive and finite; a single node needs one").
+/// Two-column nodes give Cartesian axes with one screen scale for every `options.equal_aspect`.
+/// The automatic ranges include every drawn coordinate (both layers of each truss, the wall ends,
+/// the arrow ends) plus 3 % of the largest coordinate span on each side; `options.x_limits` and
+/// `y_limits` replace them. The paint order is: wall; the reference layers of the samples, the
+/// initial truss, and the optimized truss; supports; loads; the displayed layers with their node
+/// markers, in the same truss order; member numbers. So supports and arrows never hide a displayed
+/// bar, and the light reference lines do not cross the arrowheads. Three-column nodes give a 3D
+/// scene with `style.camera`, drawn as by [`scene3d_svg`](crate::scene3d_svg). Each truss writes
+/// its member numbers with its own `bar_number_options`. `show_axes: false` hides the axes in 2D
+/// and the box axes in 3D.
 ///
-/// Limits: the wall is an illustration, and the figure runs no structural analysis.
+/// # Legend and counts
 ///
-/// The function is [`truss_structure_with_regions_svg`] without region layers.
+/// The legend (`show_legend`) lists only the drawn groups, in this order: "initial truss",
+/// "initial truss, deformed, displacement × s", "optimized truss", "optimized truss, deformed,
+/// displacement × s", "sampled trusses (n)", "sampled trusses, deformed, displacement × s",
+/// "support wall", "pinned support", "roller support", "applied load". Here `s` is the deformation
+/// scale of that truss, and `n` is the sample count. The keys copy the effective color, the width
+/// of the first member, and the pattern of each layer.
+///
+/// In the returned [`SvgPlot`], `plotted` counts the member segments of the displayed layers of
+/// all drawn trusses, and `skipped` is 0. References, wall, arrows, supports, markers, and labels
+/// are not counted. The count note reads "trusses shown: k; members per truss: m".
+///
+/// # Errors
+///
+/// Returns `InvalidInput`, and no figure, for:
+/// - invalid `options`, or an axis scale that is not linear;
+/// - `data` outside the domains of [`TrussStructureData`]: node rows without two or three
+///   columns, without a row, or with an infinite entry; no member, or a member with equal or
+///   out-of-range ends; loads, prescribed displacements, or areas of another shape or outside
+///   their domains; a design without one finite value per movable coordinate; displacements of a
+///   truss that is not drawn, of another shape, or with nonfinite values;
+/// - a camera with two-column nodes;
+/// - `sample_colors` that is neither empty nor one color per sample;
+/// - for a drawn truss, a [`TrussDeformationOptions`] value outside its domain, including a used
+///   [`TrussLineStyle`] width outside (0, 32] and, with `show_bar_numbers`, a member-number font
+///   size outside (0, 64];
+/// - nothing to draw: no design, and a base with movable coordinates;
+/// - a nonfinite `wall_position`, a negative or nonfinite `wall_margin_fraction`, or a
+///   `load_length` that is not positive and finite;
+/// - more drawn primitives than `options.max_points`;
+/// - deformed coordinates, or (with `show_wall`) a wall extent, outside the floating-point range;
+/// - with `show_loads` and a nonzero load, a default arrow length of zero because all nodes
+///   coincide (set `load_length`).
+///
+/// # Examples
+///
+/// ```
+/// use designopt_plotting::{
+///     PlotOptions, TrussStructureData, TrussStructureOptions, truss_structure_svg,
+/// };
+/// use ndarray::array;
+///
+/// // Nodes 0 and 1 are fixed at the wall x = 0; node 2 is movable (NaN coordinates).
+/// let base = array![[0.0, 0.0], [0.0, 1.0], [f64::NAN, f64::NAN]];
+/// let members = [[0, 2], [1, 2]];
+/// let loads = array![[0.0, 0.0], [0.0, 0.0], [0.0, -1.0]];
+/// let fixed = array![[0.0, 0.0], [0.0, 0.0], [f64::NAN, f64::NAN]];
+/// let initial: &[f64] = &[1.0, 0.5];
+/// let optimized: &[f64] = &[1.2, 0.2];
+/// let data = TrussStructureData {
+///     node_forces: Some(loads.view()),
+///     prescribed_displacements: Some(fixed.view()),
+///     initial_design: Some(initial),
+///     optimized_design: Some(optimized),
+///     ..TrussStructureData::new(base.view(), &members)
+/// };
+/// let style = TrussStructureOptions {
+///     show_supports: true,
+///     show_legend: true,
+///     ..TrussStructureOptions::default()
+/// };
+/// let plot = truss_structure_svg(&data, &style, &PlotOptions::default())?;
+/// assert_eq!(plot.plotted, 4); // two trusses of two members each
+/// # Ok::<(), designopt_plotting::DesignOptError>(())
+/// ```
 pub fn truss_structure_svg(
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
@@ -438,49 +446,50 @@ pub fn truss_structure_svg(
     truss_structure_with_regions_svg(data, style, &[], options)
 }
 
-/// Draw the structure figure of [`truss_structure_svg`] with solution-space layers at the
-/// movable nodes.
+/// Draw the structure figure of [`truss_structure_svg`] with solution space layers at the movable
+/// nodes.
 ///
-/// Inputs: `data`, `style`, and `options` as for [`truss_structure_svg`]; `layers`, the region
-/// layers in drawing order (see [`TrussRegionLayer`]). Output: one SVG figure. With an empty
-/// `layers`, the output equals that of [`truss_structure_svg`].
+/// `layers` holds the region layers in drawing order (see [`TrussRegionLayer`]). With an empty
+/// `layers`, the output equals that of [`truss_structure_svg`]. The movable nodes are the node rows
+/// of `data.node_positions` with NaN coordinates, in row order. Box `j` and slice `j` of a layer
+/// belong to movable node `j` and lie in the coordinates of that node. The slices are sampled
+/// displays of a region; they certify no design between the grid nodes of the slice.
 ///
-/// Layers: the movable nodes are the node rows of `data.node_positions` with NaN coordinates, in
-/// row order; box `j` and slice `j` of a layer belong to movable node `j` and lie in the
-/// coordinates of that node. The slices are precomputed: no model or region query happens here.
+/// # Drawing
 ///
-/// 2D draw order: the wall; then, per layer, the region slices (each slice is one path of its
-/// triangles, filled opaque in the layer color with a 0.3-pixel stroke of the same color inside
-/// one `<g opacity="...">` group, so shared triangle edges leave no seams) and the boxes (closed
-/// 2.8-pixel outlines in the layer color, through the light-color rule of the strokes); then the
-/// trusses, supports, and loads in the order of [`truss_structure_svg`]. So the layers lie below
-/// every bar and arrow. The automatic ranges also include every box corner and slice triangle.
+/// In 2D, the wall comes first. Then each layer draws its slices and its box outlines. Then the
+/// trusses, supports, and loads follow in the order of [`truss_structure_svg`], so the layers lie
+/// below every bar and arrow. Each slice is one path of its triangles, filled opaque inside one
+/// group with the layer opacity, with a 0.3-pixel stroke of the same color, so shared triangle
+/// edges leave no seams. A box outline is drawn with the light-color rule of the strokes. The
+/// automatic ranges also include every box corner and slice triangle.
 ///
-/// 3D: the scene of [`truss_structure_svg`] plus, per layer, one [`Triangle3d`] per slice face
-/// (layer color and opacity) and twelve solid 2.8-pixel [`Line3d`] edges per box; the renderer
-/// depth-sorts them with the trusses. A slice adds no edge line, so the mesh of a
-/// marching-tetrahedra surface does not hide the truss.
+/// In 3D, the scene of [`truss_structure_svg`] gets one [`Triangle3d`] per slice face (layer color
+/// and opacity) and twelve [`Line3d`] edges per box. The renderer depth-sorts them with the
+/// trusses.
 ///
-/// Legend (`style.show_legend`): the entries of [`truss_structure_svg`], then one entry per layer
-/// with a nonempty label, in layer order: a patch in the layer color and opacity for a layer with
-/// slices (in 3D the scene surface key), a 2.8-pixel line for a layer with boxes only.
+/// # Legend and counts
 ///
-/// Counts: `plotted` adds one per slice triangle (2D) or slice face (3D) and one per box outline to
-/// the displayed members of [`truss_structure_svg`]. With at least one layer, the count note ends
-/// with `"; region layers: k"`, where `k` is the number of layers.
+/// With `style.show_legend`, the legend holds the entries of [`truss_structure_svg`], then one
+/// entry per layer with a nonempty label, in layer order: a patch in the layer color and opacity
+/// for a layer with slices (in 3D, the scene surface key), and a 2.8-pixel line for a layer with
+/// boxes only. `plotted` adds one per slice triangle (2D) or slice face (3D) and one per box to the
+/// count of [`truss_structure_svg`]. With at least one layer, the count note ends with
+/// `"; region layers: k"`, where `k` is the number of layers.
 ///
-/// Errors (`InvalidInput`), all before drawing: every error of [`truss_structure_svg`], where the
-/// primitive limit `options.max_points` also counts the slice triangles (2D) or faces (3D) and the
-/// box outlines (2D) or the twelve box edges (3D); then, with at least one layer, a movable node
-/// row with fixed and NaN coordinates ("region layers need complete movable coordinate rows"); a
-/// label longer than 4096 bytes or with characters that XML forbids; `GOOD_COLOR` or `BAD_COLOR`
-/// ("region layers use item or neutral colors"); an opacity outside `[0, 1]` or not finite;
-/// `boxes` or `slices` neither empty nor one per movable node; a box without one finite value per
-/// figure coordinate in both bounds or with `lower > upper`; a slice whose `dimensions` are not
-/// `[0, .., d - 1]`, or with nonfinite geometry or a face index outside its vertices.
+/// # Errors
 ///
-/// Limits: the slices are sampled displays of a region; they certify no design between the grid
-/// nodes of the slice.
+/// Returns `InvalidInput`, and no figure, for every error of [`truss_structure_svg`]. There, the
+/// primitive limit `options.max_points` also counts the slice triangles (2D) or faces (3D), and
+/// the box outlines (2D) or the twelve box edges (3D). With at least one layer, it also returns
+/// `InvalidInput` for:
+/// - a movable node row with both fixed and NaN coordinates;
+/// - a layer outside the domains of [`TrussRegionLayer`]: a label longer than 4096 bytes or with
+///   a character that XML forbids; `GOOD_COLOR` or `BAD_COLOR`; an opacity that is not finite or
+///   lies outside [0, 1]; `boxes` or `slices` neither empty nor one per movable node; a box
+///   without one finite value per figure coordinate in both bounds, or with `lower > upper`; a
+///   slice whose `dimensions` are not `[0, .., d - 1]`, or with nonfinite geometry or a face index
+///   outside its vertices.
 pub fn truss_structure_with_regions_svg(
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
@@ -505,31 +514,34 @@ pub fn truss_structure_with_regions_svg(
 }
 
 /// Return the 3D scene of a three-column structure figure with its region layers, for views from
-/// other cameras, such as the frames of `azimuth_rotation_frame`.
+/// other cameras, such as the frames of [`azimuth_rotation_frame`](crate::azimuth_rotation_frame).
 ///
-/// Inputs: `data` and `style` as for [`truss_structure_svg`], with three-column node rows;
-/// `layers` as for [`truss_structure_with_regions_svg`]. Output: a [`Scene3d`] with the member
-/// segments and node markers of every drawn truss layer (dashed references included), the member
-/// numbers of trusses with `show_bar_numbers`, the wall triangles and edges, the load-arrow
-/// segments, and the layer triangles and box edges, exactly as the 3D view of
-/// [`truss_structure_with_regions_svg`] holds them. With `style.show_legend`, `Scene3d::legend`
-/// names the drawn groups: the truss entries of [`truss_structure_svg`] (a solid layer as
-/// [`SceneSymbol::Line`], a dashed reference layer as [`SceneSymbol::DashedLine`], a dotted one as
-/// [`SceneSymbol::DottedLine`]), the wall as [`SceneSymbol::Surface`], the loads as
-/// [`SceneSymbol::Line`], then one entry per labeled layer ([`SceneSymbol::Surface`] with slices,
-/// [`SceneSymbol::Line`] with boxes only).
+/// `data` and `style` are as for [`truss_structure_svg`], with three-column node rows; `layers` is
+/// as for [`truss_structure_with_regions_svg`]. The [`Scene3d`] holds exactly the primitives of the
+/// 3D view of [`truss_structure_with_regions_svg`]: the member segments and node markers of every
+/// drawn truss layer (dashed references included), the member numbers of trusses with
+/// `show_bar_numbers`, the wall triangles and edges, the load-arrow segments, and the layer
+/// triangles and box edges. With `style.show_legend`, [`Scene3d::legend`] names the drawn groups:
+/// the truss entries of [`truss_structure_svg`] (a solid layer as [`SceneSymbol::Line`], a dashed
+/// reference as [`SceneSymbol::DashedLine`], a dotted layer as [`SceneSymbol::DottedLine`]), the
+/// wall as [`SceneSymbol::Surface`], the loads as [`SceneSymbol::Line`], then one entry per labeled
+/// layer ([`SceneSymbol::Surface`] with slices, [`SceneSymbol::Line`] with boxes only).
 ///
-/// Errors (`InvalidInput`): the input errors of [`truss_structure_with_regions_svg`] except the
-/// primitive limit, which the scene renderer checks against its own options; two-column node rows
-/// ("truss_structure_scene needs three-column node_positions; two-column trusses use 2D axes");
-/// `style.show_supports` ("truss_structure_scene draws no supports; use
-/// truss_structure_with_regions_svg"), because the support triangles are drawn in screen space
-/// by the figure, not as scene primitives.
+/// The public scene renderers ([`scene3d_svg`](crate::scene3d_svg) and
+/// [`azimuth_rotation_frame`](crate::azimuth_rotation_frame)) draw this scene differently from the
+/// figure. They draw the bounding-box tick axes, which `show_axes: false` hides in the figure.
+/// They draw every member number with the shared label style instead of `bar_number_options`.
+/// Their legend keys have the fixed widths and patterns of [`SceneSymbol`], not the widths of the
+/// trusses.
 ///
-/// Limits: the public scene renderers (`scene3d_svg`, `azimuth_rotation_frame`) draw the
-/// bounding-box tick axes, which `show_axes: false` hides in the figure; they draw every member
-/// number with the shared label style instead of `bar_number_options`; and the scene legend keys
-/// have the fixed widths and dash patterns of [`SceneSymbol`], not the widths of the trusses.
+/// # Errors
+///
+/// Returns `InvalidInput` for:
+/// - every input error of [`truss_structure_with_regions_svg`] except the primitive limit, which
+///   the scene renderer checks against its own options;
+/// - two-column node rows;
+/// - `style.show_supports`, because the figure draws the support triangles in screen space, not
+///   as scene primitives.
 pub fn truss_structure_scene(
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
@@ -1179,7 +1191,7 @@ impl<'s> StructurePlan<'s> {
 /// width of `truss_options`, `undeformed_options`, or (only with displacements)
 /// `deformed_options` outside (0,32], or (only with `show_bar_numbers`) a member-number font
 /// size outside (0,64]. The last two messages are those of [`crate::truss_diagnostic_svg`].
-/// Unused style fields are not checked, as in DesignOptPy, so they add no input error.
+/// Unused style fields are not checked, so they add no input error.
 fn validate_deformation_options(options: &TrussDeformationOptions, displaced: bool) -> Result<()> {
     if !options.deformation_scale.is_finite() {
         return Err(invalid("deformation_scale must be finite"));
@@ -1905,7 +1917,7 @@ fn draw_spatial(
 /// `node + 0.1 v` to `node + v`. Each head segment runs from the tip to
 /// `tip - 0.25 (d cos 15° ± (k × d) sin 15°)`, with the unit axis `k = (d_y, -d_x, 0) /
 /// hypot(d_x, d_y)`, or `(0, 1, 0)` when `d_x = d_y = 0`. This is the rotation of `d` by ±15
-/// degrees around `k`, the arrowhead of the Matplotlib 3D `quiver` that DesignOptPy draws.
+/// degrees around `k`, the arrowhead geometry of the Matplotlib 3D `quiver`.
 fn arrow_segments_3d(start: [f64; 3], vector: [f64; 3], pull: bool) -> [[[f64; 3]; 2]; 3] {
     let gap = vector.map(|v| LOAD_TIP_GAP_3D * v);
     let tail: [f64; 3] = std::array::from_fn(|j| if pull { start[j] + gap[j] } else { start[j] });
@@ -1944,7 +1956,7 @@ struct LoadArrows {
 }
 
 /// Return the geometry of the load arrows: which nodes, where each arrow starts and ends, and
-/// whether it pulls. A port of DesignOptPy `_load_arrows` of `designoptpy.truss.plotting`.
+/// whether it pulls.
 ///
 /// Inputs: finite node coordinates (two or three columns), finite loads of the same shape, the
 /// zero-based members, the optional positive finite length of the largest arrow, and whether the
@@ -2026,8 +2038,7 @@ fn load_arrows(
     })
 }
 
-/// Return which pushing load arrows would lie along a bar of their node. A port of DesignOptPy
-/// `_arrows_along_bars`.
+/// Return which pushing load arrows would lie along a bar of their node.
 ///
 /// Inputs: node coordinates, the members, the loaded nodes, and their arrow vectors (parallel to
 /// the loads). Output: one flag per loaded node, true where the shaft of the pushing arrow, which
@@ -2095,8 +2106,7 @@ fn largest_span(positions: ArrayView2<'_, f64>) -> f64 {
         .fold(f64::NEG_INFINITY, f64::max)
 }
 
-/// Return the extent of the support wall along each axis parallel to the wall plane. A port of
-/// DesignOptPy `_wall_extent`.
+/// Return the extent of the support wall along each axis parallel to the wall plane.
 ///
 /// Inputs: finite node coordinates (at least one node, two or three columns), the optional mask of
 /// the nodes the wall must cover (`None`, or a mask without `true`, covers all nodes), and the
@@ -2169,7 +2179,7 @@ fn fill_designs(base: ArrayView2<'_, f64>, designs: ArrayView2<'_, f64>) -> Arra
     positions
 }
 
-/// Map the member areas linearly to display line widths, the DesignOptPy `_line_widths` rule.
+/// Map the member areas linearly to display line widths.
 ///
 /// Inputs: optional positive areas (one per member; `None` gives equal areas), the member count,
 /// the optional width of the smallest area, and the width of the largest area, both in pixels.

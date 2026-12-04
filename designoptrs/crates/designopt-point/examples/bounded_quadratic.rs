@@ -1,5 +1,20 @@
-//! Solve a bounded quadratic with a stateful native objective and analytic gradient.
-//! Run this example interactively to inspect progress and termination evidence.
+//! Minimize a bounded quadratic with projected limited-memory BFGS and an analytic gradient.
+//!
+//! The objective is `(x0 - 3)^2 + 3 (x1 + 0.5)^2` on the box `[-2, 1] x [-1, 2]`. Its
+//! unconstrained minimum `(3, -0.5)` lies outside the box in `x0`, so the solution is
+//! `(1, -0.5)`: `x0` stops at its upper bound and `x1` stays free. The example shows how a
+//! projected method converges at a bound, where the gradient is not zero but the projected
+//! gradient is. The objective closure counts its own calls, so it also shows that an objective
+//! can hold mutable state.
+//!
+//! Run it from the `designoptrs` folder with
+//! `cargo run -p designopt-point --example bounded_quadratic`.
+//!
+//! Each `step` line is one iteration: the objective value `f`, the number of stored curvature
+//! pairs, and the objective calls so far. The last lines show the status and the `success` and
+//! `feasibility` verdicts, the final point and objective, the projected gradient norm (near zero
+//! at the solution), and the work and time. To experiment, move the box so that it holds
+//! `(3, -0.5)`, or return `true` from the progress callback to stop early.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,10 +25,7 @@ use designopt_point::{
 };
 use ndarray::{ArrayView1, array};
 
-/// Minimize a two-variable quadratic and print its bounded stationary result.
-///
-/// The first unconstrained coordinate optimum lies outside the finite design box.
-/// Projection permits convergence at the upper face while the second coordinate remains free.
+/// Run the bounded solve and print its progress and result.
 fn main() -> Result<()> {
     let bounds = PointBounds::new(array![-2.0, -1.0], array![1.0, 2.0])?;
     let mut calls = 0;

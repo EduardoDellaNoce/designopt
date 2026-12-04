@@ -1,4 +1,4 @@
-//! Incremental planar Delaunay construction with exact-sign fallbacks and checked finite vertices.
+//! Planar finite Voronoi vertices from an incremental Delaunay triangulation.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,7 +19,7 @@ fn numerical(detail: impl Into<String>) -> Failure {
     (LloydTermination::NumericalGeometry, detail.into())
 }
 
-/// Reserve one actual orientation or empty-circle topology predicate before executing it.
+/// Charge one orientation or empty-circle predicate to the work meter before it runs.
 fn topology(meter: &mut Meter) -> GeometryResult<()> {
     if meter.charge(Operation::Triangulation) {
         Ok(())
@@ -278,7 +278,7 @@ impl Mesh {
         Ok(Location::Outside)
     }
 
-    /// Insert a distinct site by splitting its containing face/edge or extending the visible hull.
+    /// Insert a distinct site by splitting its containing face or edge, or by extending the visible hull.
     fn insert(
         &mut self,
         point: usize,
@@ -390,7 +390,7 @@ impl Mesh {
     }
 }
 
-/// Construct actual planar finite vertices and all-site cell incidence under the common work cap.
+/// Construct the planar finite Voronoi vertices and the cell incidence of every site under the shared work cap.
 pub(super) fn finite_vertices(
     sites: ArrayView2<'_, f64>,
     options: &LloydOptions,

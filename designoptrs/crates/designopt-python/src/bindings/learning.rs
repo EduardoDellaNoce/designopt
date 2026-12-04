@@ -1,4 +1,4 @@
-//! Native response and classifier learning loops with copied evaluators and explicit scientific budgets.
+//! Active learning of a response surrogate or a Boolean classifier.
 
 use super::acquisition::{PyResponseLimits, optimizer_options, selection_result};
 use super::callback_surrogate::{BindingModel, ModelTemplate, model_to_python};
@@ -22,7 +22,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::{cell::RefCell, rc::Rc};
 
-/// Apply one native learning-run option and indicate whether this shared key was recognized.
+/// Apply one shared learning-run option of `train_active`, and return true when the key is one of them.
 pub(super) fn run_option(
     options: &mut LearningRunOptions,
     name: &str,
@@ -43,7 +43,7 @@ pub(super) fn run_option(
     Ok(true)
 }
 
-/// Copy effective run controls independently of physical work counts and the run's internal evaluation ledger.
+/// Copy the run options that the learning run used.
 pub(super) fn run_options_result<'py>(
     py: Python<'py>,
     options: &LearningRunOptions,
@@ -65,7 +65,7 @@ pub(super) fn run_options_result<'py>(
     Ok(result)
 }
 
-/// Name the native scientific termination without treating budget exhaustion as convergence.
+/// Return the stop reason name: "iterations-completed", "evaluation-budget", or "no-novel-designs".
 pub(super) fn stop_reason(value: LearningStopReason) -> &'static str {
     match value {
         LearningStopReason::IterationsCompleted => "iterations-completed",
@@ -74,7 +74,9 @@ pub(super) fn stop_reason(value: LearningStopReason) -> &'static str {
     }
 }
 
-/// Convert a copied Python evaluator result to a native response matrix and preserve the first original exception.
+/// Call the Python evaluator with a copy of the design rows and return its response matrix.
+///
+/// The first Python exception is kept, so that it propagates unchanged.
 pub(super) fn evaluate(
     callback: &Py<PyAny>,
     errors: &RefCell<Option<PyErr>>,
@@ -91,7 +93,9 @@ pub(super) fn evaluate(
     })
 }
 
-/// Parse one predicted response interval, including explicit fallback permission.
+/// Parse a predicted region; an unknown key raises `ValueError`.
+///
+/// The defaults are `output` 0, `lower` -inf, `upper` +inf, `inside` True, and `allow_region_fallback` False.
 pub(super) fn predicted_region(dictionary: &Bound<'_, PyDict>) -> PyResult<PredictedRegion> {
     let mut result = PredictedRegion {
         output: 0,
@@ -118,7 +122,7 @@ pub(super) fn predicted_region(dictionary: &Bound<'_, PyDict>) -> PyResult<Predi
     Ok(result)
 }
 
-/// Copy native learning observations, evaluation ledger, optional histories, and independent work counts.
+/// Copy a response learning result: observations, evaluation records, optional histories, and work counts.
 fn response_result<'py>(
     py: Python<'py>,
     record: ActiveLearningResult<BindingModel>,
@@ -184,8 +188,7 @@ fn response_result<'py>(
     Ok(result)
 }
 
-/// Canonical names of `strategy`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Canonical names of `strategy`, matched under the rule of `designopt_core::choice_names`.
 const STRATEGY_NAMES: &[&str] = &[
     "uncertainty",
     "distance",
@@ -195,9 +198,27 @@ const STRATEGY_NAMES: &[&str] = &[
     "custom",
 ];
 
-/// Run native sequential response learning from uniform, supplied, or already evaluated initial designs.
-/// Strategies use uncertainty, distance, response limits, top-down pools, Bayesian uncertainty, or a Python acquisition callback.
-/// Evaluators receive owned matrices. Initial observations consume no new evaluations. Budget and empty-fit outcomes retain native signals.
+/// Train a surrogate `model` by active learning: fit, propose new designs, evaluate them, and repeat.
+///
+/// `evaluate(designs)` receives a copy of a 2-D array of design rows and returns their response matrix. The
+/// initial designs are uniform samples, `initial_designs`, or `initial_designs` with `initial_measures`;
+/// supplied observations use no new evaluations.
+///
+/// Parameters:
+/// - `strategy`: "uncertainty" (default), "distance", "limit", "top-down", "bayesian-uncertainty", or
+///   "custom". "limit" and "top-down" need `limits`; "custom" needs `acquisition(prediction, designs)`,
+///   which returns one score per candidate row.
+/// - `options`: the shared run keys `iterations` 30, `initial_evaluations` 10, `batch_size` 1 (not for
+///   "bayesian-uncertainty"), `max_evaluations` None, `allow_repeated_evaluations` False, `retain_history`
+///   True, and `retain_training_snapshots` False; and the strategy keys `candidate_count` 1000 and
+///   `retain_candidates` False (not "bayesian-uncertainty"), `exploration_factor` 0.0 ("limit",
+///   "top-down"), `region` None ("uncertainty", "distance", "top-down"), `limit_count` 1 ("top-down"),
+///   and `starts_per_output` 10, `optimizer`, and `use_nonconverged_candidates` True
+///   ("bayesian-uncertainty").
+/// - `seed`: the seed of the random stream (default 0).
+///
+/// Raises `ValueError` for an unknown key, a key that does not apply to the strategy, `initial_measures`
+/// without `initial_designs`, and `limits` or `acquisition` with the wrong strategy.
 #[pyfunction]
 #[pyo3(signature=(model, evaluate, bounds, *, initial_designs=None, initial_measures=None, strategy="uncertainty", limits=None, options=None, seed=0, acquisition=None))]
 #[allow(
@@ -232,7 +253,7 @@ fn train_active<'py>(
     let mut run = LearningRunOptions::default();
     let mut candidate_count = 1000;
     let mut retain_candidates = false;
-    // Zero exploration ranks pure boundary proximity, as Python `train_active` and the acquisition function do.
+    // Zero exploration ranks candidates by boundary proximity only.
     let mut exploration_factor = 0.0;
     let mut region = None;
     let mut limit_count = 1;
@@ -427,7 +448,7 @@ fn train_active<'py>(
     response_result(py, record, errors)
 }
 
-/// Copy classifier learning responses, Boolean labels, native boundary evidence, and independent counters.
+/// Copy a classifier learning result: responses, Boolean labels, boundary records, and work counts.
 fn classifier_result<'py>(
     py: Python<'py>,
     record: ClassifierActiveLearningResult<NativeClassifier>,
@@ -519,8 +540,12 @@ fn classifier_result<'py>(
     Ok(result)
 }
 
-/// Learn a native Boolean classifier from physical responses and inclusive response limits.
-/// Boundary margins rank candidates. They are not error probabilities. Resumed observations consume no new evaluations.
+/// Train a Boolean `classifier` by active learning; a design is labeled good when its responses meet `limits`.
+///
+/// The limits are inclusive. The classifier boundary margin ranks the candidates; it is not an error
+/// probability. `evaluate` and the initial designs are as for `train_active`. `options` takes the shared
+/// run keys of `train_active` and `candidate_count` 1000 and `retain_candidates` False. Raises `ValueError`
+/// for an unknown key and for `initial_measures` without `initial_designs`.
 #[pyfunction]
 #[pyo3(signature=(classifier, evaluate, bounds, limits, *, initial_designs=None, initial_measures=None, options=None, seed=0))]
 #[allow(
@@ -586,7 +611,7 @@ fn train_classifier_active<'py>(
     classifier_result(py, result.map_err(native_error)?)
 }
 
-/// Register complete native response and classifier active-learning workflows.
+/// Register the active learning bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(train_active, module)?)?;
     module.add_function(wrap_pyfunction!(train_classifier_active, module)?)?;

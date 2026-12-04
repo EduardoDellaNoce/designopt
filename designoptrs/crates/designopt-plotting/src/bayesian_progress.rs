@@ -1,35 +1,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Progress frames of a one-variable Bayesian optimization (the surrogate prediction above, the
-//! acquisition of the previous model below) and the scalar history of a Bayesian run.
-//!
-//! Behavior: [`bayesian_frame_svg`] draws one frame from a [`BayesianFrame`] that the caller
-//! fills from a retained run: the design grid, the surrogate mean and standard deviation on it,
-//! the objective curve, the earlier and the new designs, and the acquisition values. The upper
-//! panel shades the band `mean ± 1.96 standard deviations` and draws the objective (dark dashed),
-//! the mean (blue), the earlier designs (dark circles), and the new designs (yellow diamonds). The
-//! lower panel, on the same design axis, draws the acquisition (purple), a dotted line at each new
-//! design, and notes for the initial frame and for an acquisition that is zero to rounding. The
-//! layout is the DesignOptPy `plot_bayesian_progress_1d` frame. [`bayesian_history_svg`] draws a
-//! [`BayesianHistory`] of any dimension without a model: the best objective after each retained
-//! iteration as a step line above, and the largest acquisition value of each iteration below
-//! (DesignOptPy `plot_bayesian_history`). `designopt_examples::bayesian_progress` fills both
-//! records from `designopt_point::bayesian` results.
-//!
-//! Theory: the previous model chose the new design, so the acquisition panel shows the
-//! acquisition of the previous model, while the upper panel shows the model updated with the new
-//! observation. The band is the central 95 % interval of a Gaussian prediction; it shows the
-//! predictive spread of the model, not a calibrated probability. Far below the objective scale,
-//! an expected improvement is rounding noise of the tail of the normal distribution; drawn to its
-//! own scale it would look like structure. A value at most `1e-12` times the scale of the zero
-//! test (the objective range) is therefore shown as numerically zero, with a note, instead of as
-//! a curve.
-//!
-//! Under modeled feasibility the stored score of an iteration is not the plain acquisition: it is
-//! the acquisition weighted by the modeled probability of feasibility (PF), or PF alone before a
-//! feasible observation exists. [`BayesianScoreKind`] names the score of a panel and of a history
-//! record, and both views then name the plotted score by its kind (the DesignOptPy label rule).
+//! Progress frames and the scalar history of a Bayesian optimization run.
 
 use crate::frame::{
     Canvas, Decor, Handle, LegendEntry, Shape, marker_svg, marker_with_edge, require_linear_scales,
@@ -45,8 +17,7 @@ use std::fmt::Write;
 
 /// Number of standard deviations on each side of the mean of the 95 % band.
 const BAND_FACTOR: f64 = 1.96;
-/// An acquisition at most this fraction of the zero-test scale counts as zero (DesignOptPy
-/// `NUMERICALLY_ZERO_EI`).
+/// An acquisition at most this fraction of the zero-test scale counts as zero.
 const NUMERICALLY_ZERO: f64 = 1e-12;
 /// Legend text of the band.
 const BAND_LABEL: &str = "95 % interval, mean ± 1.96 σ";
@@ -63,12 +34,15 @@ const MODELED_SECOND_LINE: &str = "of the previous models; dotted line: selected
 
 /// Name the score that a frame panel or a history record holds.
 ///
-/// The values are those of `designopt_point::bayesian::BayesianAcquisitionKind`; the plotting crate
-/// depends on `designopt-core` only, so it keeps its own enum, and the converter of
-/// `designopt-examples` maps one to the other one to one.
+/// Under modeled feasibility, the stored score of an iteration is not the plain acquisition: it is
+/// the acquisition weighted by the modeled probability of feasibility (PF), or PF alone before a
+/// feasible observation exists. The views then name the plotted score by its kind. The variants
+/// mirror `designopt_point::bayesian::BayesianAcquisitionKind` one to one; this crate does not
+/// depend on `designopt-point`, so it keeps its own enum.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum BayesianScoreKind {
-    /// The plain acquisition (`"acquisition"`). Every P23 text applies. This is the default.
+    /// The plain acquisition (`"acquisition"`); the views use the plain acquisition texts.
+    /// Default.
     #[default]
     Acquisition,
     /// The acquisition times the probability of feasibility (`"feasibility_weighted"`).
@@ -94,7 +68,8 @@ impl BayesianScoreKind {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name.
+    /// Parse a name under the rule of [`designopt_core::choice_names`], or return `None` for
+    /// another name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -140,16 +115,16 @@ impl BayesianScoreKind {
 designopt_core::assert_choice_names!(BayesianScoreKind);
 
 /// Legend switch of the Bayesian progress frames. Size, title, and item budget come from
-/// `PlotOptions`.
+/// [`PlotOptions`].
 #[derive(Debug, Clone)]
 pub struct BayesianFigureOptions {
-    /// True lists the entries of the prediction panel above it: band, objective, mean, earlier
-    /// designs, and new designs.
+    /// True lists the entries of the upper panel above it (frame), or the line entries above the
+    /// upper panel (history). Default: `true`.
     pub include_legend: bool,
 }
 
 impl Default for BayesianFigureOptions {
-    /// Return the DesignOptPy default: with legend.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             include_legend: true,
@@ -191,9 +166,9 @@ pub struct BayesianAcquisitionPanel {
     /// the acquisition (the objective scale still applies, because `EI * PF <= EI`); for `Feasibility`
     /// the converter sets the scale 1 with the scale label `scale`.
     pub zero_test: Option<AcquisitionZeroTest>,
-    /// Score of the panel values. `Acquisition` keeps every P23 text. The other kinds name the
-    /// score with the feasibility texts (see [`bayesian_frame_svg`]); `name` and `abbreviation` stay
-    /// the acquisition of the run. The initial frame (no values) keeps the P23 texts.
+    /// Score of the panel values. The kinds other than `Acquisition` name the score with the
+    /// feasibility texts of [`bayesian_frame_svg`]; `name` and `abbreviation` stay the acquisition
+    /// of the run. The initial frame (no values) keeps the plain acquisition texts.
     pub acquisition_kind: BayesianScoreKind,
 }
 
@@ -342,55 +317,77 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
     }
 }
 
-/// Draw one Bayesian progress frame as an SVG figure.
+/// Draw one frame of a one-variable Bayesian optimization: the surrogate prediction above, the
+/// acquisition of the previous model below.
 ///
-/// Inputs: the frame, the legend switch, and `plot`. `plot.width` by `plot.height` is the
-/// prediction panel; the acquisition panel below it has the same width and `1.6 / 3` of the
-/// height (at least 160 pixels), the height ratio of DesignOptPy. Between them, a band of two
-/// text lines holds the acquisition panel title in every frame, so the initial frame and the
-/// iteration frames of one `plot` have one size. Both panels share one left edge
-/// (18 % of the width, at least 90 pixels) and the design limits `[design[0], design[last]]`.
-/// The vertical range of the prediction panel covers the band, the mean, and the drawn
-/// objective-curve points and designs; an omitted point does not change it.
-/// `plot.title`, when not empty, replaces `frame.title`. `plot.max_points` bounds the grid points
-/// plus the objective-curve points plus the designs. `plot.x_label`, `plot.y_label`,
-/// `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and `plot.equal_aspect` are not used:
-/// the frame names and limits its own axes. The text sizes and the interpreter of `plot` apply:
-/// the acquisition title lines and notes are 13/12 of `plot.text_font_size` (13 pixels by
-/// default), and the vertical labels take `plot.label_font_size`.
+/// The caller fills the [`BayesianFrame`] from a retained run;
+/// `designopt_examples::bayesian_progress` converts `designopt_point::bayesian` results. The upper
+/// panel shades the band `mean ± 1.96 standard deviations` and draws the objective (dark dashed),
+/// the mean (blue), the earlier designs (dark circles), and the new designs (yellow diamonds). The
+/// lower panel, on the same design axis, draws the acquisition as a purple filled curve on
+/// `[0, upper_limit()]` and a dotted line at each new design.
 ///
-/// Output: the figure. The legend (with `include_legend`) lists the prediction panel only, in the
-/// DesignOptPy order: `95 % interval, mean ± 1.96 σ`, the objective label, `mean_label`,
-/// `earlier_label`, and `new design` (left out without new designs). An empty objective label,
-/// `mean_label`, or `earlier_label` gives no legend entry; the curve or designs stay drawn. The
-/// vertical labels are
-/// `objective` and the acquisition name with its last space as a line break (`expected` /
-/// `improvement`); the horizontal label is `x1`. The acquisition panel title is `acquisition` in
-/// the initial frame, otherwise `acquisition: <name> (<abbreviation>) of the previous model` (or
-/// `acquisition: supplied function of the previous model`) and `dotted line: selected design`.
-/// The initial frame notes `<name> is not evaluated during initialization` without vertical tick
-/// labels. A frame whose panel holds another `acquisition_kind` than `Acquisition` names its score
-/// instead (the DesignOptPy label rule): `FeasibilityWeighted` gives the vertical label `A × PF`
-/// (`A` the abbreviation, or `acquisition`), the title `acquisition: <name> (<A>) × probability of
-/// feasibility (PF)` (or `acquisition: supplied function × probability of feasibility (PF)`) and
-/// `of the previous models; dotted line: selected design`, and the zero-note name `A × PF`;
-/// `Feasibility` gives `probability of` / `feasibility`, `acquisition: probability of feasibility
-/// (PF); no feasible observation yet` with the same second line, and `probability of feasibility`.
-/// The initial frame keeps the P23 texts. A numerically zero acquisition notes `<name> numerically zero on the whole grid` /
-/// `(largest <v>, <scale_label> <s>);` / `the search still returns its candidate with the largest
-/// value` on the axis range `[0, 1]` without vertical tick labels (numbers with three significant
-/// digits). Otherwise a purple filled curve on `[0, upper_limit()]`. `plotted` counts the finite
-/// grid points, objective-curve points, and designs; `skipped` the nonfinite objective-curve
-/// points and designs.
+/// `plot.width` by `plot.height` is the prediction panel; the acquisition panel below it has the
+/// same width and `1.6 / 3` of the height (at least 160 pixels). Between them, a band of two text
+/// lines holds the acquisition panel title in every frame, so the initial frame and the iteration
+/// frames of one `plot` have one size. Both panels share one left edge (18 % of the width, at
+/// least 90 pixels) and the design limits `[design[0], design[last]]`. The vertical range of the
+/// prediction panel covers the band, the mean, and the drawn objective-curve points and designs;
+/// an omitted point does not change it. `plot.title`, when not empty, replaces `frame.title`.
+/// `plot.max_points` bounds the grid points plus the objective-curve points plus the designs.
+/// `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and
+/// `plot.equal_aspect` are not used: the frame names and limits its own axes. The text sizes and
+/// the interpreter of `plot` apply: the acquisition title lines and notes are 13/12 of
+/// `plot.text_font_size` (13 pixels by default), and the vertical labels take
+/// `plot.label_font_size`.
 ///
-/// Errors: `InvalidInput` for invalid `plot` options; a `plot.x_scale` or `plot.y_scale` that is
-/// not linear ("this plot draws linear axes only: set x_scale and y_scale to linear"), because
-/// both panels draw linear axes; a grid that is not at least two finite,
-/// strictly increasing values; means, deviations, or acquisition values not aligned with the grid,
-/// nonfinite, or negative (deviations and acquisition values); a band edge
-/// `mean ± 1.96 standard_deviation` that overflows to an infinity; a zero-test scale that is not
-/// finite and positive; labels longer than 4096 bytes or with invalid XML characters; more points than
-/// `plot.max_points`; and a figure too small for its title, legend, and axes.
+/// The legend (with `include_legend`) lists the prediction panel only: `95 % interval, mean ±
+/// 1.96 σ`, the objective label, `mean_label`, `earlier_label`, and `new design` (left out
+/// without new designs). An empty objective label, `mean_label`, or `earlier_label` gives no
+/// legend entry; the curve or designs stay drawn. The vertical labels are `objective` and the
+/// acquisition name with its last space as a line break (`expected` / `improvement`); the
+/// horizontal label is `x1`. The acquisition panel title is `acquisition` in the initial frame,
+/// otherwise `acquisition: <name> (<abbreviation>) of the previous model` (or `acquisition:
+/// supplied function of the previous model`) and `dotted line: selected design`. The initial frame
+/// notes `<name> is not evaluated during initialization` without vertical tick labels.
+///
+/// A panel with another [`BayesianScoreKind`] than `Acquisition` names its score instead.
+/// `FeasibilityWeighted` gives the vertical label `A × PF` (`A` the abbreviation, or
+/// `acquisition`), the title `acquisition: <name> (<A>) × probability of feasibility (PF)` (or
+/// `acquisition: supplied function × probability of feasibility (PF)`) and `of the previous
+/// models; dotted line: selected design`, and the zero-note name `A × PF`. `Feasibility` gives
+/// `probability of` / `feasibility`, `acquisition: probability of feasibility (PF); no feasible
+/// observation yet` with the same second line, and `probability of feasibility`. A numerically
+/// zero acquisition ([`BayesianAcquisitionPanel::is_numerically_zero`]) notes `<name>
+/// numerically zero on the whole grid` / `(largest <v>, <scale_label> <s>);` / `the search still
+/// returns its candidate with the largest value` on the axis range `[0, 1]` without vertical tick
+/// labels (numbers with three significant digits).
+///
+/// `plotted` counts the finite grid points, objective-curve points, and designs; `skipped` the
+/// nonfinite objective-curve points and designs.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for:
+/// - invalid `plot` options, or a `plot.x_scale` or `plot.y_scale` that is not linear, because
+///   both panels draw linear axes;
+/// - a grid that is not at least two finite, strictly increasing values;
+/// - means, deviations, or acquisition values not aligned with the grid, nonfinite, or negative
+///   (deviations and acquisition values);
+/// - a band edge `mean ± 1.96 standard_deviation` that overflows to an infinity;
+/// - a zero-test scale that is not finite and positive;
+/// - labels longer than 4096 bytes or with invalid XML characters;
+/// - more points than `plot.max_points`, or a figure too small for its title, legend, and axes.
+///
+/// # Notes
+///
+/// The previous model chose the new design, so the lower panel shows the acquisition of the
+/// previous model, while the upper panel shows the model updated with the new observation. The
+/// band is the central 95 % interval of a Gaussian prediction; it shows the predictive spread of
+/// the model, not a calibrated probability. Far below the objective scale, an expected
+/// improvement is rounding noise of the tail of the normal distribution; drawn to its own scale it
+/// would look like structure. A value at most `1e-12` times the zero-test scale is therefore shown
+/// as numerically zero, with a note, instead of as a curve.
 pub fn bayesian_frame_svg(
     frame: &BayesianFrame,
     options: &BayesianFigureOptions,
@@ -1062,9 +1059,9 @@ impl BayesianHistory {
     /// (`point[0]`) differ by exactly one. A point with a nonfinite coordinate belongs to no
     /// segment. A segment of one point is drawn as a marker without a line.
     ///
-    /// Theory: the solver can retain a sparse history (`history_stride`, `history_limit`). A line
-    /// across a gap of the iteration numbers would claim values for iterations that the result
-    /// does not hold, so a gap breaks the line, as DesignOptPy inserts a NaN point there.
+    /// The solver can retain a sparse history (`history_stride`, `history_limit`). A line across a
+    /// gap of the iteration numbers would claim values for iterations that the result does not
+    /// hold, so a gap breaks the line.
     pub fn segments(points: &[[f64; 2]]) -> Vec<Vec<usize>> {
         let finite = |point: &[f64; 2]| point.iter().all(|v| v.is_finite());
         let mut segments: Vec<Vec<usize>> = Vec::new();
@@ -1082,10 +1079,8 @@ impl BayesianHistory {
         segments
     }
 
-    /// Return whether the best-objective panel uses a logarithmic axis: the DesignOptPy rule of
-    /// `_log_if_wide` ([`AxisScale::log_if_wide`]) on the values of
-    /// [`BayesianHistory::objective_points`]. True when at least two values are finite, all
-    /// finite values are positive, and the largest is more than 100 times the smallest.
+    /// Return whether the best-objective panel uses a logarithmic axis: the rule of
+    /// [`AxisScale::log_if_wide`] on the values of [`BayesianHistory::objective_points`].
     pub fn objective_axis_is_logarithmic(&self) -> bool {
         AxisScale::log_if_wide(self.objective_points().iter().map(|point| point[1]))
             == AxisScale::Log
@@ -1100,18 +1095,18 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 /// Draw the scalar history of a Bayesian run as an SVG figure: the best objective above, the
 /// largest acquisition value of each iteration below, on one iteration axis.
 ///
-/// Inputs: the history, the legend switch, and `plot`. Each panel is `plot.width` by
-/// `plot.height` (about 640 by 260 pixels give the proportions of DesignOptPy); the lower panel
-/// title takes one text line between them. `plot.title`, when not empty, replaces the title
-/// `Bayesian optimization history, <k> of <n_iterations> iterations retained`, where `k` is the
-/// record count. `plot.max_points` bounds the points of both panels. `plot.x_label`,
+/// The history needs no model and no objective call, so it works for any design dimension. Each
+/// panel is `plot.width` by `plot.height`; about 640 by 260 pixels give the intended proportions.
+/// The lower panel title takes one text line between them. `plot.title`, when not empty, replaces
+/// the title `Bayesian optimization history, <k> of <n_iterations> iterations retained`, where `k`
+/// is the record count. `plot.max_points` bounds the points of both panels. `plot.x_label`,
 /// `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and `plot.equal_aspect`
 /// are not used: the view names, limits, and scales its own axes. The text sizes and the
 /// interpreter of `plot` apply: the lower panel title and the note are 13/12 of
 /// `plot.text_font_size` (13 pixels by default), and the vertical labels take
 /// `plot.label_font_size`.
 ///
-/// Output: the figure. The upper panel draws [`BayesianHistory::objective_points`] as a blue
+/// The upper panel draws [`BayesianHistory::objective_points`] as a blue
 /// step line (each value holds until the next record) with circle markers, y label `best
 /// objective`, on a logarithmic axis exactly when
 /// [`BayesianHistory::objective_axis_is_logarithmic`] is true, else on a linear axis. The lower
@@ -1135,22 +1130,21 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 /// `<marks>: S` joined by `; ` and then `; PF: probability of feasibility`, where `S` is
 /// `acquisition`, `acquisition × PF`, or `PF alone`. The legend lists `best objective` and one entry
 /// per present kind (`largest acquisition value`, `largest acquisition × PF`, `largest PF (no feasible
-/// observation yet)`). Theory: the stored score of a modeled-feasibility iteration is the
-/// acquisition weighted by the modeled probability of feasibility, or the probability alone before a
-/// feasible observation exists, so it is not the plain acquisition.
+/// observation yet)`).
 ///
-/// Theory: the best objective is the incumbent of the run after each iteration, the best
-/// observation with feasible designs first, so the step line holds it until the next retained
-/// record. The largest acquisition value is the largest score of the round's candidates under
-/// the run's acquisition, computed with the model before the round's evaluations; it shows how
-/// much the model still expects to gain. A wide positive history uses a logarithmic axis,
-/// because a linear axis would press the late values onto zero. The view needs no model and no
-/// objective call. The port follows DesignOptPy `plot_bayesian_history`.
+/// # Errors
 ///
-/// Errors (`InvalidInput`): invalid `plot` options; a `plot.x_scale` or `plot.y_scale` that is not
-/// linear ("this plot draws linear axes only: set x_scale and y_scale to linear"), because the
-/// view chooses its panel scales itself; more points than `plot.max_points`; and a figure too
-/// small for its title, legend, and axes.
+/// [`crate::DesignOptError::InvalidInput`] for invalid `plot` options, a `plot.x_scale` or
+/// `plot.y_scale` that is not linear (the view chooses its panel scales itself), more points than
+/// `plot.max_points`, or a figure too small for its title, legend, and axes.
+///
+/// # Notes
+///
+/// The best objective is the incumbent of the run after each iteration, the best observation with
+/// feasible designs first, so the step line holds it until the next retained record. The largest
+/// acquisition value is the largest score of the round's candidates under the run's acquisition,
+/// computed with the model before the round's evaluations; it shows how much the model still
+/// expects to gain.
 pub fn bayesian_history_svg(
     history: &BayesianHistory,
     options: &BayesianFigureOptions,

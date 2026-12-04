@@ -1,4 +1,4 @@
-//! Expose native alternative sample designs and budgeted region sampling.
+//! Bind Latin hypercube, full factorial, and rejection sampling of a box.
 
 use super::{PyDesignBox, callback_failure, native_error};
 use designopt_core::{
@@ -13,11 +13,18 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 
-/// Draw count randomized Latin hypercube rows from a finite box.
+/// Draw `count` randomized Latin hypercube rows from a finite box.
 ///
-/// Each free coordinate uses every equal-width interval once, with independent
-/// permutations and uniform within-interval jitter. Fixed coordinates stay fixed.
-/// Seed owns an independent ChaCha8 stream. No maximin refinement is performed.
+/// Each free coordinate uses every equal-width interval once, with independent permutations and a
+/// uniform position inside each interval. Fixed coordinates stay fixed. No maximin refinement runs.
+///
+/// Parameters:
+/// - `bounds` (`DesignBox`): the box.
+/// - `count` (int): the number of rows.
+/// - `seed` (int): the seed of an independent ChaCha8 stream. The draws do not reproduce NumPy.
+///   Default 0.
+///
+/// Returns: a 2D array with `count` rows.
 #[pyfunction(name = "sample_latin_hypercube", signature = (bounds, count, *, seed=0))]
 fn py_latin_hypercube<'py>(
     py: Python<'py>,
@@ -33,9 +40,9 @@ fn py_latin_hypercube<'py>(
 
 /// Return every combination of equally spaced coordinate levels in a finite box.
 ///
-/// The first coordinate changes fastest. One level uses midpoints. Condensed
-/// levels exclude endpoints; otherwise multiple levels include endpoints.
-/// Fixed coordinates can repeat rows. Row count grows as levels**dimension.
+/// The first coordinate changes fastest. One level uses the midpoint. With `condensed=True`, the
+/// levels exclude the endpoints; otherwise several levels include them. A fixed coordinate can
+/// repeat rows. The row count is `levels ** dimension`.
 #[pyfunction(name = "sample_full_factorial", signature = (bounds, levels, *, condensed=false))]
 fn py_full_factorial<'py>(
     py: Python<'py>,
@@ -48,14 +55,29 @@ fn py_full_factorial<'py>(
         .into_pyarray(py))
 }
 
-/// Draw uniform proposals and retain rows accepted by a Boolean region criterion.
+/// Draw uniform proposals in a box and keep the rows that a Boolean criterion accepts.
 ///
-/// The criterion receives an owned proposal matrix and returns a Boolean NumPy
-/// vector with one entry per row. Return samples, proposal and batch counts,
-/// elapsed seconds, and optional proposal history. Exhausting max_iterations
-/// batches or the optional max_proposals raises RuntimeError and returns no partial sample. Zero
-/// target calls no criterion. Original callback exceptions propagate unchanged. Uniformity on
-/// the region assumes deterministic membership and positive region volume.
+/// The rows are uniform on the accepted region when membership is deterministic and the region has
+/// a positive volume.
+///
+/// Parameters:
+/// - `bounds` (`DesignBox`): the proposal box.
+/// - `count` (int): the number of rows to keep. With 0, the criterion is never called.
+/// - `criterion` (callable): takes a copied proposal matrix and returns a 1D NumPy bool array with
+///   one entry per row.
+/// - `seed` (int): as for `sample_latin_hypercube`.
+/// - `max_iterations` (int): the maximum number of proposal batches. Default 1000.
+/// - `max_proposals` (int or None): the maximum number of proposed rows; None sets no cap.
+/// - `retain_history` (bool): keep the proposals and labels of each batch. Default False.
+///
+/// Returns: `{samples, proposals, batches, elapsed_seconds, history}`; `history` is None unless
+/// retained.
+///
+/// Raises:
+/// - `RuntimeError`: a budget runs out before `count` rows are accepted. No partial sample is
+///   returned.
+///
+/// The first exception of `criterion` is raised unchanged.
 #[pyfunction(name = "sample_rejection", signature = (bounds, count, criterion, *, seed=0, max_iterations=1000, max_proposals=None, retain_history=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -122,7 +144,7 @@ fn py_rejection<'py>(
     Ok(dictionary)
 }
 
-/// Register native Latin hypercube, factorial, and rejection sampling functions.
+/// Register the Latin hypercube, full factorial, and rejection sampling functions.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_latin_hypercube, module)?)?;
     module.add_function(wrap_pyfunction!(py_full_factorial, module)?)?;

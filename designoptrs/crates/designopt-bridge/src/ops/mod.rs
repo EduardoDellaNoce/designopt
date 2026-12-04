@@ -1,6 +1,8 @@
-//! Fixed family routes. Each owner supplies only its own family directory.
+//! The handlers of the operation families.
 //!
-//! Missing family files are an integration prerequisite, not unsupported operation stubs.
+//! The families are foundation, core, point, solution space optimization (SSO) and regions,
+//! surrogates, and truss. Their modules are private. [`Registry::standard`] registers every
+//! family, and [`Registry::describe`] lists the operations and classes.
 
 pub(crate) mod core;
 pub(crate) mod evidence;
@@ -13,7 +15,7 @@ pub(crate) mod truss;
 
 use crate::Registry;
 
-/// Register actual native handlers in a fixed order. Duplicate names fail during registration.
+/// Register the handlers of every family in a fixed order. A repeated name fails during registration.
 pub(crate) fn register(registry: &mut Registry) {
     foundation::register(registry);
     core::register(registry);

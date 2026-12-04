@@ -1,10 +1,5 @@
-//! Bind the point-optimization result views: the result dashboard, the per-variable summaries,
-//! the scalarized-objective views, and the Pareto archive view.
-//!
-//! Each function copies the supplied run arrays and draws them; no function runs a solver or
-//! evaluates a model. The keyword `style` holds the drawing choices of the native options record
-//! (`PointResultPlotOptions` and the others), and `options` holds the shared figure options of
-//! `plot_options`. The history renderer `line_type` takes the six native `HistoryRenderer` names.
+//! Point-optimization result views: the dashboard, variable summaries, scalarized objectives, and Pareto
+//! archive.
 
 use super::plotting::{PySvgPlot, check_keys, plot_options, required};
 use super::scalars::checked_extract;
@@ -14,8 +9,10 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-/// Return the history renderer of a `line_type` name: "line", "stairs", "stem", "semilogx",
-/// "semilogy", or "loglog" (`HistoryRenderer::from_name`, names matched under the choice-name rule of `designopt_core::choice_names`).
+/// Return the history renderer of a `line_type` name.
+///
+/// The names are "line", "stairs", "stem", "semilogx", "semilogy", and "loglog", matched under the rule of
+/// `designopt_core::choice_names`.
 pub(super) fn renderer_name(name: &str) -> PyResult<HistoryRenderer> {
     HistoryRenderer::from_name(name).ok_or_else(|| {
         PyValueError::new_err("line_type must be line, stairs, stem, semilogx, semilogy, or loglog")
@@ -27,11 +24,10 @@ fn history_renderer(value: &Bound<'_, PyAny>) -> PyResult<HistoryRenderer> {
     renderer_name(&checked_extract::<String>(value)?)
 }
 
-/// Read an optional names list where the native record uses an empty list for the default names.
+/// Read an optional names list where the options record uses an empty list for the default names.
 ///
-/// Input: None or a sequence of strings. Output: an empty list for None (the native default
-/// names), or the given names. An explicit empty sequence raises `ValueError(message)`, because
-/// DesignOptPy rejects it as a name count that does not match the data.
+/// None gives an empty list (the default names); a sequence of strings gives those names. An explicit empty
+/// sequence raises `ValueError(message)`, because its name count does not match the data.
 pub(super) fn default_or_names(value: &Bound<'_, PyAny>, message: &str) -> PyResult<Vec<String>> {
     if value.is_none() {
         return Ok(Vec::new());
@@ -43,9 +39,10 @@ pub(super) fn default_or_names(value: &Bound<'_, PyAny>, message: &str) -> PyRes
     Ok(names)
 }
 
-/// Parse the dashboard contour levels: an integer count (`ContourLevels::Count`, 1 to 64 levels
-/// at value quantiles) or a sequence of finite, strictly increasing level values
-/// (`ContourLevels::Values`). The native view checks both ranges.
+/// Parse the dashboard contour levels.
+///
+/// The value is an integer count (1 to 64 levels at value quantiles) or a sequence of finite, strictly
+/// increasing level values. The view checks both ranges.
 fn contour_levels(value: &Bound<'_, PyAny>) -> PyResult<ContourLevels> {
     if value.try_iter().is_ok() {
         Ok(ContourLevels::Values(checked_extract(value)?))
@@ -55,7 +52,8 @@ fn contour_levels(value: &Bound<'_, PyAny>) -> PyResult<ContourLevels> {
 }
 
 /// Parse the `style` mapping of `point_optimization_results_svg` into `PointResultPlotOptions`.
-/// Omitted keys keep the native defaults; unknown keys raise `ValueError`.
+///
+/// Omitted keys keep the defaults; unknown keys raise `ValueError`.
 fn point_result_style(style: Option<&Bound<'_, PyDict>>) -> PyResult<PointResultPlotOptions> {
     let mut result = PointResultPlotOptions::default();
     let Some(style) = style else {
@@ -105,8 +103,9 @@ fn point_result_style(style: Option<&Bound<'_, PyDict>>) -> PyResult<PointResult
     Ok(result)
 }
 
-/// Copied landscape arrays of the dashboard: the grid nodes, the optional objective grid, and the
-/// residual grids. The borrowed native `LandscapeData` view is built from it for one call.
+/// Copied landscape arrays of the dashboard: the grid nodes, the optional objective grid, and the residuals.
+///
+/// The borrowed `LandscapeData` view is built from it for one call.
 struct LandscapeArrays {
     x: Vec<f64>,
     y: Vec<f64>,
@@ -115,9 +114,7 @@ struct LandscapeArrays {
     equality: Vec<RealArray2>,
 }
 
-/// Read the `landscape` mapping: `x` and `y` (grid nodes of design coordinates 0 and 1), optional
-/// `objective` (shape `[len(y), len(x)]`; `+inf` marks an unavailable value), and optional
-/// `inequality` and `equality` lists of residual grids of the same shape.
+/// Read the `landscape` mapping with the keys that `point_optimization_results_svg` lists.
 fn landscape_arrays(record: &Bound<'_, PyDict>) -> PyResult<LandscapeArrays> {
     check_keys(record, &["x", "y", "objective", "inequality", "equality"])?;
     let grids = |key: &str| -> PyResult<Vec<RealArray2>> {
@@ -139,8 +136,7 @@ fn landscape_arrays(record: &Bound<'_, PyDict>) -> PyResult<LandscapeArrays> {
     })
 }
 
-/// Read the `gradient` mapping: `origin` and `gradient` (two finite values each) and an optional
-/// legend `label` (default empty, no legend entry).
+/// Read the `gradient` mapping with the keys that `point_optimization_results_svg` lists.
 fn gradient_arrow(record: &Bound<'_, PyDict>) -> PyResult<GradientArrow> {
     check_keys(record, &["origin", "gradient", "label"])?;
     Ok(GradientArrow {
@@ -154,9 +150,11 @@ fn gradient_arrow(record: &Bound<'_, PyDict>) -> PyResult<GradientArrow> {
     })
 }
 
-/// Return one dashboard panel as `{"kind": name, "columns": [...]}`: the `ResultPanel::as_str`
-/// name and the zero-based design columns of the panel (one for "individual" and
-/// "individual-error", the `[x_index, y_index]` pair for "pairwise", none otherwise).
+/// Return one dashboard panel as `{"kind": name, "columns": [...]}`.
+///
+/// `kind` is the `ResultPanel::as_str` name. `columns` holds the zero-based design columns of the panel:
+/// one for "individual" and "individual-error", the `[x_index, y_index]` pair for "pairwise", and none
+/// otherwise.
 fn panel_record<'py>(py: Python<'py>, panel: ResultPanel) -> PyResult<Bound<'py, PyDict>> {
     let columns: Vec<usize> = match panel {
         ResultPanel::Individual(column) | ResultPanel::IndividualError(column) => vec![column],
@@ -176,14 +174,29 @@ fn panel_record<'py>(py: Python<'py>, panel: ResultPanel) -> PyResult<Bound<'py,
 
 /// Draw the result dashboard of one point-optimization run from its retained history.
 ///
-/// Inputs: `iterations` (finite, strictly increasing; row 0 is the initial design), `designs`
-/// (finite, one row per iteration), `objective_values` (one per row; a nonfinite value is missing,
-/// skipped, and counted), and the bounds (`-inf`/`+inf` allowed). Optional `feasible` gives one
-/// verdict per row (True, False, or None for unknown). Optional `landscape` and `gradient`
-/// mappings add the contour and surface panels and the schematic arrow of a two-variable result.
-/// `style` holds the `PointResultPlotOptions` keys; `options` sets the size, the item limit, and
-/// the title of each panel. Output: `{"figure": SvgPlot, "panels": [...]}` with the drawn panels
-/// in drawing order.
+/// The functions of this group copy the supplied run arrays and draw them; they run no solver and
+/// evaluate no model. `style` holds the drawing choices, and `options` holds the shared figure
+/// options. A `line_type` style value is "line", "stairs", "stem", "semilogx", "semilogy", or
+/// "loglog".
+///
+/// Inputs: `iterations` (finite, strictly increasing; row 0 is the initial design), `designs` (finite, one
+/// row per iteration), `objective_values` (one per row; a nonfinite value is missing, skipped, and counted),
+/// and the bounds (`-inf`/`+inf` allowed). Optional `feasible` gives one verdict per row (True, False, or
+/// None for unknown). The optional `landscape` mapping adds the contour and surface panels of a
+/// two-variable result: `x` and `y` (grid nodes of design coordinates 0 and 1), optional `objective` (shape
+/// `[len(y), len(x)]`; `+inf` marks an unavailable value), and optional `inequality` and `equality` lists of
+/// residual grids of the same shape. The optional `gradient` mapping adds a schematic arrow: `origin` and
+/// `gradient` (two finite values each) and an optional legend `label` (default empty, no legend entry).
+///
+/// `style` keys: `design_variable_names`, `scalar_name`, `show_contour`, `show_surface`,
+/// `show_surface_scatter`, `show_constraints`, `contour_levels` (an integer count from 1 to 64 at value
+/// quantiles, or strictly increasing finite levels), `use_design_space_as_axis_limits`, `line_type`,
+/// `subplot_structure`, `gradient_arrow_scale`, `make_individual_design_variable_plots`,
+/// `make_normalized_design_variable_plots`, `pairwise_projections`, `selected_pairs`, and
+/// `maximum_history_ticks`. `options` sets the size, the item limit, and the title of each panel.
+///
+/// Returns `{"figure": SvgPlot, "panels": [...]}` with the drawn panels in drawing order. Each panel is
+/// `{"kind": name, "columns": [...]}` with its zero-based design columns.
 #[pyfunction(name="point_optimization_results_svg",signature=(iterations,designs,objective_values,lower_bounds,upper_bounds,*,feasible=None,landscape=None,gradient=None,style=None,options=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -248,8 +261,9 @@ fn py_point_optimization_results<'py>(
     Ok(output)
 }
 
-/// Draw the Pareto archive of a multiobjective run: the front on the objective panel and the
-/// archive designs on the design panel.
+/// Draw the Pareto archive of a multiobjective run.
+///
+/// The objective panel shows the front, and the design panel shows the archive designs.
 ///
 /// Inputs: `pareto_designs` (finite, one row per archive member), `pareto_objectives` (finite,
 /// aligned rows, at least two columns), the bounds, and optional `final_population_objectives`
@@ -309,8 +323,10 @@ fn py_pareto_archive(
     })
 }
 
-/// Draw the scalarized-objective views of one run: one history per raw objective and the
-/// pairwise objective projections colored by the recorded scalar.
+/// Draw the scalarized-objective views of one run.
+///
+/// The views are one history per raw objective and the pairwise objective projections colored by the
+/// recorded scalar.
 ///
 /// Inputs: `iterations` (finite, strictly increasing), `base_objectives` (one row per iteration,
 /// 2 to 7 columns; finite with magnitude at most 1e307, or `+inf` for an unavailable value), and
@@ -357,8 +373,10 @@ fn py_scalarized_objectives(
     })
 }
 
-/// Draw one three-panel summary figure per design variable: its values, its normalized values,
-/// and the final-minus-current difference against the iteration number.
+/// Draw one three-panel summary figure per design variable.
+///
+/// The panels show the values, the normalized values, and the final-minus-current difference against the
+/// iteration number.
 ///
 /// Inputs: `iterations` (finite, strictly increasing), `designs` (finite, one row per
 /// iteration), and the bounds (`-inf`/`+inf` allowed). `style` holds the

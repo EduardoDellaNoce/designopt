@@ -84,7 +84,7 @@ macro_rules! svm_getter {
 svm_getter!(support_vectors);
 svm_getter!(center);
 svm_getter!(scale);
-/// Register the real native classifier constructor and implemented members.
+/// Register the native classifier constructor and its members.
 pub(super) fn register(registry: &mut Registry) {
     registry.register_class(const { Class { name: "Classifier", doc: "Native SVM or logistic classifier. SVM probabilities remain unavailable.", constructor: Some(Operation { name: "Classifier", family: "surrogate", doc: "Construct an unfitted classifier without changing native search budgets.", params: &[optional("kind", ParamKind::Text, "svm"), keyword("options", ParamKind::Optional(&ParamKind::Record), "None")], run: new }), methods: &[
         Method { name: "fit", doc: "Fit sample-major designs to actual Boolean labels and optional observation weights.", params: &[required("samples", ParamKind::RealArray), required("labels", ParamKind::BoolArray), keyword("weights", ParamKind::Optional(&ParamKind::RealArray), "None")], run: fit },

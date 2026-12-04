@@ -1,7 +1,4 @@
-//! Sequential response learning with evaluation ledgers, scientific budgets, and optional traces.
-//!
-//! A ledger records every evaluated design independently of finite training-row filtering.
-//! Exact coordinate equality defines a repeated design. Nearby designs remain distinct.
+//! Active learning of response surrogates: [`train_active`] and its strategies.
 
 use crate::acquisition::{checked_acquisition, finite_scores};
 use crate::protocol::validate_query;
@@ -15,19 +12,21 @@ use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate};
 use rand::RngCore;
 use std::time::Instant;
 
-/// Stable termination signals for sequential response learning.
+/// Why a learning run stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LearningStopReason {
+    /// The run completed every requested round.
     IterationsCompleted,
+    /// The evaluated rows reached `max_evaluations` before a round started.
     EvaluationBudget,
+    /// A round found no new design to evaluate, and the strategy does not continue after an empty round.
     NoNovelDesigns,
 }
 
 impl LearningStopReason {
-    /// Return the stop reason name of records and interfaces:
+    /// Return the name of the reason, which is also its serialized name:
     /// `"iterations-completed"`, `"evaluation-budget"`, or `"no-novel-designs"`.
-    /// The names equal the serialized names and the DesignOptPy `LearningStopReason` values.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::IterationsCompleted => "iterations-completed",
@@ -37,23 +36,30 @@ impl LearningStopReason {
     }
 }
 
-/// Scientific work limits and retained diagnostics for all native learning routes.
+/// Budgets and retained diagnostics of a learning run.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LearningRunOptions {
+    /// Largest number of proposal rounds after the initial fit. Default: `30`.
     pub iterations: usize,
+    /// Number of uniform initial designs, at least 1, for the runs that draw them. Default: `10`.
     pub initial_evaluations: usize,
-    /// Row cap of one round for pool strategies. A strategy that evaluates all proposals does not read it.
+    /// Largest number of new rows per round, at least 1. Default: `1`.
+    /// A strategy that evaluates all proposals ([`CandidateStrategy::evaluates_all_proposals`]) does not read it.
     pub batch_size: usize,
+    /// Largest total number of new evaluations, initialization included. Default: `None`, no limit.
     pub max_evaluations: Option<usize>,
+    /// Allow a design that was already evaluated to be evaluated again. Default: `false`.
+    /// A repeated design has exactly equal coordinates; nearby designs stay distinct.
     pub allow_repeated_evaluations: bool,
+    /// Keep one record per round in the result history. Default: `true`.
     pub retain_history: bool,
-    /// Retain the model's finite training data before each update. This does not clone model internals.
+    /// Keep the finite training data of the model before each update in the round record. Default: `false`.
+    /// The model itself is not copied.
     pub retain_training_snapshots: bool,
 }
 
 impl Default for LearningRunOptions {
-    /// Return 30 proposal rounds, 10 initial evaluations, batches of 1 row, no evaluation cap, no repeated
-    /// designs (exact coordinate equality), retained history, and no training snapshots.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             iterations: 30,
@@ -67,69 +73,104 @@ impl Default for LearningRunOptions {
     }
 }
 
-/// One completed proposal round, including an empty selection when the candidate pool was exhausted.
+/// Record of one proposal round. A round without a new design has an empty selection.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LearningIteration {
+    /// One-based round number.
     pub iteration: usize,
+    /// Designs that the round evaluated, with the strategy evidence.
     pub selection: CandidateSelection,
+    /// Responses of the selected designs.
     pub evaluated_measures: Array2<f64>,
+    /// Total evaluated rows of the run after this round.
     pub evaluated_rows: usize,
+    /// Total model fits and updates of the run after this round.
     pub model_fits: usize,
+    /// Training designs before the update. `None` unless `retain_training_snapshots` is set.
     pub training_samples_before_update: Option<Array2<f64>>,
+    /// Training responses before the update. `None` unless `retain_training_snapshots` is set.
     pub training_measures_before_update: Option<Array2<f64>>,
+    /// Wall-clock time from the start of the run to the end of this round, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// A fitted model, all observed responses, and independent work/termination evidence.
-/// Every successful initialized call returns a fitted model. Invalid required fits return errors.
+/// Result of a learning run: the final model, all observations, and the work done.
 pub struct ActiveLearningResult<M> {
+    /// Final model. `Some` for every returned result.
     pub model: Option<M>,
+    /// All designs, one per row: initial designs first, then each round in order. With append updates
+    /// ([`CandidateStrategy::uses_append_updates`]), the training designs of the model, without nonfinite rows.
     pub design_samples: Array2<f64>,
+    /// Responses of `design_samples`. Infinite responses stay here, but the model cannot fit them. With append
+    /// updates, the training responses of the model, without nonfinite rows.
     pub measures: Array2<f64>,
+    /// Every design that the run evaluated or received, used for the novelty test.
     pub evaluation_ledger: Array2<f64>,
+    /// One record per proposal round. `None` unless `retain_history` is set.
     pub history: Option<Vec<LearningIteration>>,
+    /// New evaluations, initialization included. Resumed observations do not count.
     pub evaluated_rows: usize,
+    /// Model fits and updates, the initial fit included.
     pub model_fits: usize,
+    /// Rounds that evaluated designs and updated the model.
     pub completed_rounds: usize,
+    /// Rounds that passed the budget check and asked the strategy for designs.
     pub proposal_rounds: usize,
+    /// Why the run stopped.
     pub stop_reason: LearningStopReason,
+    /// Options in force for the run.
     pub effective_options: LearningRunOptions,
+    /// Wall-clock time of the run, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// A strategy request with the current model, domain, evaluation ledger, and remaining batch allowance.
+/// What a [`CandidateStrategy`] receives in each round.
 pub struct CandidateRequest<'a> {
+    /// Current model.
     pub model: &'a dyn SurrogateModel,
+    /// Design box. Proposed designs must lie inside it.
     pub bounds: &'a DesignBox,
+    /// Every design evaluated so far, one per row.
     pub evaluation_ledger: ArrayView2<'a, f64>,
+    /// Whether designs in the ledger can be proposed again.
     pub allow_repeated_evaluations: bool,
+    /// Largest number of designs to propose.
     pub requested_count: usize,
 }
 
-/// A replaceable native candidate strategy. Return bounded finite rows and truthful optional selection evidence.
+/// Rule that proposes the designs of one learning round.
+///
+/// A strategy returns finite designs inside the box, and evidence that it really computed. The default methods
+/// describe a pool strategy: it stops after an empty round, refits from all data, and respects `batch_size`.
 pub trait CandidateStrategy {
-    /// Continue sampling after an empty proposal only when later rounds can use different top-down routes.
+    /// Continue after a round without a new design. Default: `false`.
     fn continues_after_empty_round(&self) -> bool {
         false
     }
 
-    /// Keep empty requested-round records for multi-proposal Bayesian and top-down workflows.
+    /// Keep the record of a round without a new design. Default: `false`.
     fn retains_empty_rounds(&self) -> bool {
         false
     }
 
-    /// Append accepted new rows to the current model instead of refitting the complete raw history.
+    /// Update the current model with the new rows ([`SurrogateModel::update`]) instead of fitting a new model on
+    /// all rows. Default: `false`.
     fn uses_append_updates(&self) -> bool {
         false
     }
 
-    /// Evaluate every novel proposal of a round within the evaluation budget, and ignore `batch_size`.
-    /// A strategy that proposes one design per output returns this value, because no row cap applies to it.
+    /// Evaluate every new proposal of a round within the evaluation budget, and ignore `batch_size`.
+    /// Default: `false`. A strategy that proposes one design per output returns `true`.
     fn evaluates_all_proposals(&self) -> bool {
         false
     }
 
-    /// Propose up to `requested_count` rows. Exclude ledger entries before ranking when repeats are disabled.
+    /// Propose up to `requested_count` designs. Exclude ledger entries before ranking when repeats are not
+    /// allowed.
+    ///
+    /// # Errors
+    ///
+    /// Any error stops the run and is returned unchanged.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -137,11 +178,14 @@ pub trait CandidateStrategy {
     ) -> Result<CandidateSelection>;
 }
 
-/// Random candidate-pool ranking with a caller-supplied acquisition callback.
-/// The callback receives the current model and finite candidate rows, and returns one finite score per row.
+/// Strategy that ranks a uniform candidate pool by a custom acquisition and proposes the best candidates.
 pub struct RandomAcquisitionStrategy<F> {
+    /// Number of uniform candidates per round, at least 1.
     pub candidate_count: usize,
+    /// Keep the new candidates and their scores in the selection.
     pub retain_candidates: bool,
+    /// Acquisition: receives the current model and the new candidates, and returns one finite score per
+    /// candidate. A larger score is better.
     pub acquisition: F,
 }
 
@@ -149,7 +193,8 @@ impl<F> CandidateStrategy for RandomAcquisitionStrategy<F>
 where
     F: FnMut(&dyn SurrogateModel, ArrayView2<'_, f64>) -> Result<Array1<f64>>,
 {
-    /// Draw a uniform box pool, filter repeated designs, and retain the largest acquisition values.
+    /// Draw a uniform pool, drop the evaluated designs, and propose the candidates with the largest scores.
+    /// A tie keeps the candidate order.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -183,17 +228,24 @@ where
     }
 }
 
-/// Limit-boundary ranking for a random candidate pool.
+/// Strategy that proposes the candidates of a uniform pool nearest to a response limit (limit sampling).
+///
+/// The score is [`gaussian_straddle_acquisition`] of the latent prediction, so the model must predict a
+/// standard deviation.
 #[derive(Debug, Clone)]
 pub struct LimitCandidateStrategy {
+    /// Response limits.
     pub limits: ResponseLimits,
+    /// Weight of the standard deviation in the score, in `[0, inf]`.
     pub exploration_factor: f64,
+    /// Number of uniform candidates per round, at least 1.
     pub candidate_count: usize,
+    /// Keep the new candidates and their scores in the selection.
     pub retain_candidates: bool,
 }
 
 impl CandidateStrategy for LimitCandidateStrategy {
-    /// Prefer the largest Gaussian boundary-margin score using latent uncertainty when available.
+    /// Propose the candidates with the largest straddle scores.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -214,34 +266,46 @@ impl CandidateStrategy for LimitCandidateStrategy {
     }
 }
 
-/// Exploration uses predictive uncertainty or distance from finite training observations.
+/// Score of an exploration candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExplorationMode {
+    /// The largest latent standard deviation over the outputs. The model must predict one.
     Uncertainty,
+    /// The distance to the nearest training design, with each variable divided by its box side length.
     Distance,
 }
 
-/// A requested predicted response region for exploration.
+/// Interval of one predicted response that restricts exploration candidates.
 #[derive(Debug, Clone)]
 pub struct PredictedRegion {
+    /// Output column of the response.
     pub output: usize,
+    /// Inclusive lower limit, not NaN.
     pub lower: f64,
+    /// Inclusive upper limit, not NaN, at least `lower`.
     pub upper: f64,
+    /// Keep candidates with a predicted mean inside the interval (`true`) or outside it (`false`).
     pub inside: bool,
-    /// Permit an explicitly reported outside-region selection when no regional candidate exists.
+    /// When no candidate meets the interval, propose from all candidates and report it in
+    /// [`CandidateSelection::used_region_fallback`]. Otherwise propose nothing.
     pub allow_region_fallback: bool,
 }
 
-/// Explore a uniform candidate pool, optionally restricted by one predicted response interval.
+/// Strategy that proposes the candidates of a uniform pool with the largest exploration score.
 #[derive(Debug, Clone)]
 pub struct ExplorationCandidateStrategy {
+    /// Score. Default: [`ExplorationMode::Uncertainty`].
     pub mode: ExplorationMode,
+    /// Optional interval of a predicted response that candidates must meet. Default: `None`.
     pub region: Option<PredictedRegion>,
+    /// Number of uniform candidates per round, at least 1. Default: `1000`.
     pub candidate_count: usize,
+    /// Keep the candidates and their scores in the selection. Default: `false`.
     pub retain_candidates: bool,
 }
 
 impl Default for ExplorationCandidateStrategy {
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             mode: ExplorationMode::Uncertainty,
@@ -253,9 +317,8 @@ impl Default for ExplorationCandidateStrategy {
 }
 
 impl CandidateStrategy for ExplorationCandidateStrategy {
-    /// Rank novel candidates by largest latent deviation or nearest-observation distance.
-    /// Apply the region before truncating the ranked pool.
-    /// Distance mode without a region reads no prediction, so it does not predict the pool.
+    /// Propose the new candidates with the largest scores. The region filter applies before the truncation.
+    /// Distance mode without a region does not predict the pool.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -358,11 +421,15 @@ impl CandidateStrategy for ExplorationCandidateStrategy {
     }
 }
 
-/// Top-down learning combines limit-boundary proposals with response-region exploration.
+/// Strategy that proposes limit-sampling candidates first, then fills the batch with exploration candidates.
+///
+/// It keeps empty rounds, continues after them, and updates the model with the new rows.
 pub struct TopDownCandidateStrategy {
+    /// Limit-sampling stage.
     pub limit: LimitCandidateStrategy,
+    /// Exploration stage. It never proposes a design of the limit stage.
     pub exploration: ExplorationCandidateStrategy,
-    /// Number of boundary proposals before exploration fills the rest of the requested batch.
+    /// Largest number of limit-sampling proposals per round. Exploration fills the rest of the requested batch.
     pub limit_count: usize,
 }
 
@@ -376,7 +443,7 @@ impl CandidateStrategy for TopDownCandidateStrategy {
     fn uses_append_updates(&self) -> bool {
         true
     }
-    /// Run the two defining selection rules in sequence. Exclude first-stage proposals from exploration.
+    /// Run the limit stage, then the exploration stage on the remaining count.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -423,22 +490,26 @@ impl CandidateStrategy for TopDownCandidateStrategy {
     }
 }
 
-/// Optimize latent uncertainty separately for each response output using multiple uniform starts.
+/// Strategy that proposes, for each output, the new design with the largest latent standard deviation.
 ///
-/// Each round proposes the novel refined maximum of each output, in output order.
-/// The runner evaluates every proposal within the evaluation budget, so `batch_size` has no effect.
-/// The proposals are not ranked across outputs. The outputs can have different units and scales,
-/// so a raw deviation of one output is not comparable to a raw deviation of another output.
-/// DesignOptPy `train_bayesian_uncertainty` and `train_bayesian_workflow` use the same rule.
+/// For each output, it searches the latent standard deviation with [`optimize_acquisition`] from uniform
+/// starts. Each round proposes the best new refined design of each output, in output order. The run evaluates
+/// every proposal within the budget, so `batch_size` has no effect. The proposals are not ranked across outputs,
+/// because outputs can have different units. The strategy keeps empty rounds and updates the model with the
+/// new rows. [`BayesianWorkflowStrategy`](crate::BayesianWorkflowStrategy) is the configurable form.
 #[derive(Debug, Clone)]
 pub struct BayesianUncertaintyStrategy {
+    /// Number of uniform starts per output, at least 1. Default: `10`.
     pub starts_per_output: usize,
+    /// Search options. Default: [`AcquisitionOptimizerOptions::default`].
     pub optimizer: AcquisitionOptimizerOptions,
-    /// Permit bounded iteration-limited candidates while retaining their nonconvergence evidence.
+    /// Use the designs of a search that did not converge. `false` makes such a search an error.
+    /// Default: `true`.
     pub use_nonconverged_candidates: bool,
 }
 
 impl Default for BayesianUncertaintyStrategy {
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             starts_per_output: 10,
@@ -458,8 +529,9 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
     fn evaluates_all_proposals(&self) -> bool {
         true
     }
-    /// Search each output's uncertainty and return the novel maximum of each output, in output order.
-    /// An output without a novel refinement, or whose maximum another output already proposed, adds no row.
+    /// Return the best new refined design of each output, in output order. An output without a new refined
+    /// design, or whose design another output already proposed, adds no row. A tie keeps the first start.
+    /// The merged search result holds the records of every output in output-major order.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -507,7 +579,7 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
                 request.evaluation_ledger,
                 request.allow_repeated_evaluations,
             )?;
-            // The first largest value wins a tie, as `np.argmax` does in DesignOptPy.
+            // The first largest value wins a tie.
             let best = novel.iter().copied().reduce(|best, row| {
                 if search.acquisition[row]
                     .total_cmp(&search.acquisition[best])
@@ -565,13 +637,18 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
     }
 }
 
-/// Learn from already evaluated initial observations using a replaceable candidate strategy.
-/// Initial observations count as resumed data, not new evaluations. They are always added to the ledger.
-/// Historical observations may lie outside narrowed proposal bounds. Their finite coordinate width must still match.
-/// `factory` returns a fresh model for every fit. `evaluate` returns paired sample-major response rows.
-/// Optional `trace_sink` receives completed rounds even when history retention is disabled.
-/// Progress records: the run writes the records of [`train_active`] (target `designopt_surrogate::learning`).
-/// Its initial record reports `new evaluations 0` and evaluation 0, because the observations are not evaluated again.
+/// Run [`train_active`] from already evaluated observations instead of initial designs.
+///
+/// The observations cost no evaluation and all enter the evaluation ledger. They can lie outside `bounds`, but
+/// they must have its width. `trace_sink` receives each completed round, also when `retain_history` is off.
+/// The progress records are those of [`train_active`]; the initial record reports `new evaluations 0` and
+/// evaluation 0.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for invalid options, for a nonfinite initial design, or when the response
+/// rows do not match the designs. [`DesignOptError::Evaluation`] if an initial response is NaN. The other errors
+/// of [`train_active`].
 #[allow(clippy::too_many_arguments)] // Keep data, evaluator, strategy, budgets, random stream, and observer explicit.
 pub fn train_from_observations<M, F, E, S, R>(
     mut factory: F,
@@ -616,11 +693,26 @@ where
     )
 }
 
-/// Evaluate supplied initial designs, then run sequential acquisition and refitting.
-/// Remove repeated initial coordinates before evaluation. The evaluation budget includes this initialization.
-/// Initialization requires a positive evaluation allowance and at least one distinct design.
+/// Train a surrogate by active learning: evaluate the initial designs, then repeat proposal, evaluation, and fit.
 ///
-/// Progress records: the run writes live records through the `log` facade, with the target
+/// Active learning spends expensive evaluations where they improve the surrogate most. Each round asks
+/// `strategy` for new designs, evaluates them with `evaluate`, and fits a new model from `factory` on all rows
+/// (or updates the model, when [`CandidateStrategy::uses_append_updates`] is true). An evaluation ledger records
+/// every evaluated design; a design is new when no ledger row has exactly equal coordinates, so nearby designs
+/// stay distinct. Repeated initial designs are evaluated once. The evaluation budget includes the
+/// initialization. `evaluate` returns one response row per design, without NaN; a row with infinity cannot train
+/// a model, and it stays in the result unless the strategy uses append updates.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] for invalid options, for an initial design that is not finite or outside
+/// `bounds`, for `max_evaluations = Some(0)`, or when no distinct initial design exists.
+/// [`DesignOptError::Evaluation`] if `evaluate` returns the wrong shape or NaN. Errors of `evaluate`, of each fit,
+/// and of the strategy are returned unchanged.
+///
+/// # Progress records
+///
+/// The run writes live records through the `log` facade, with the target
 /// `designopt_surrogate::learning`. `K` is the one-based iteration, `N` a count, and `T` a stage time:
 /// - `Info` `Initial model fitted: new evaluations N; evaluation T s, fitting T s` after the initial fit.
 /// - `Info` `Starting iteration K...` when a round starts, after the budget check.
@@ -633,12 +725,11 @@ where
 /// - `Info` `Completed N rounds; REASON` once at the end. `N` is `completed_rounds`, the productive rounds, and
 ///   `REASON` is [`LearningStopReason::as_str`].
 ///
-/// Each `T` is a wall-clock time in seconds ([`Instant`]) with three significant digits in the general format
-/// of [`format_general`], the `%.3g` of DesignOptPy. The proposal stage covers the strategy, the novelty filter,
-/// and the budget truncation, but not the training-row copies. The evaluation stage covers the evaluator call and
-/// its output check. The fitting stage covers the model creation and fit, or the append update. A skipped
-/// stage reports 0. The crate installs no logger, so the application selects the records with its backend.
-/// The records change no result, count, or random draw. DesignOptPy writes the same texts.
+/// Each `T` is a wall-clock time in seconds ([`Instant`]) with three significant digits ([`format_general`]).
+/// The proposal stage covers the strategy, the novelty filter, and the budget truncation. The evaluation stage
+/// covers the evaluator call and its output check. The fitting stage covers the model creation and fit, or the
+/// append update. The training-row copies lie in no stage. A skipped stage reports 0. The crate installs no logger, so the application selects the
+/// records with its backend. The records change no result, count, or random draw.
 pub fn train_active<M, F, E, S, R>(
     mut factory: F,
     mut evaluate: E,
@@ -702,10 +793,10 @@ where
     Ok(result)
 }
 
-/// Sample one distinct initial uniform batch, then perform Bayesian uncertainty learning.
-/// A partial distinct initial batch is sufficient. A fixed domain evaluates its single distinct design once.
-/// The native local search differs from SciPy's optimizer. Its explicit options and evidence describe that choice.
-/// Progress records: the run writes the records of [`train_with_initial_sampling`] (target `designopt_surrogate::learning`).
+/// Run [`train_with_initial_sampling`] with a [`BayesianUncertaintyStrategy`].
+///
+/// A box with zero side lengths has one distinct design, which is evaluated once. The errors and the progress
+/// records are those of [`train_with_initial_sampling`].
 pub fn train_bayesian_uncertainty<M, F, E, R>(
     factory: F,
     evaluate: E,
@@ -723,11 +814,12 @@ where
     train_with_initial_sampling(factory, evaluate, bounds, strategy, options, rng)
 }
 
-/// Sample initial uniform observations, then combine boundary and exploration proposals.
-/// Progress records: the run writes the records of [`train_with_initial_sampling`] (target `designopt_surrogate::learning`).
-/// This basic route fits and updates without observation weights and has no fitter slot. For training weights that
-/// are recomputed at every fit, run [`crate::train_learning_workflow`] with a `ScheduledTopDownStrategy` and a
-/// [`crate::TrainingWeightFitter`] in the fitter slot.
+/// Run [`train_with_initial_sampling`] with a [`TopDownCandidateStrategy`].
+///
+/// This run fits without observation weights. For training weights that are recomputed at every fit, run
+/// [`crate::train_learning_workflow`] with a [`crate::ScheduledTopDownStrategy`] and a
+/// [`crate::TrainingWeightFitter`]. The errors and the progress records are those of
+/// [`train_with_initial_sampling`].
 pub fn train_top_down<M, F, E, R>(
     factory: F,
     evaluate: E,
@@ -745,12 +837,15 @@ where
     train_with_initial_sampling(factory, evaluate, bounds, strategy, options, rng)
 }
 
-/// Draw one uniform batch, keep distinct rows unless repeats are enabled, then run the candidate strategy.
-/// Initialization respects the physical evaluation budget before any expensive evaluation.
-/// Inputs use finite bounded design rows and sample-major evaluator responses. Return the fitted model and independent work evidence.
-/// A partial distinct batch is sufficient. Top-down and Bayesian routes use the same single initialization draw.
-/// Progress records: the run writes `Info` `Performing initial sampling...` (target `designopt_surrogate::learning`)
-/// before it draws the initial batch, then the records of [`train_active`].
+/// Run [`train_active`] from `initial_evaluations` uniform designs in `bounds`, capped by the budget.
+///
+/// The run draws one batch and keeps its distinct rows (all rows if repeats are allowed); fewer distinct rows
+/// are enough. It writes `Info` `Performing initial sampling...` before the draw, then the progress records of
+/// [`train_active`].
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if `initial_evaluations = 0`. The errors of [`train_active`].
 pub fn train_with_initial_sampling<M, F, E, S, R>(
     factory: F,
     evaluate: E,
@@ -1014,8 +1109,15 @@ where
     })
 }
 
-/// Return row indices absent from the ledger and earlier accepted rows of this batch.
-/// Exact numeric coordinate equality treats positive and negative zero as the same design.
+/// Return the indices of the rows of `samples` that are new: absent from `ledger` and from the earlier rows of
+/// `samples`. With `allow_repeated = true`, return every index.
+///
+/// Two designs are equal when every coordinate is numerically equal, so `-0.0` equals `0.0`. The indices are
+/// increasing.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`] if `samples` has no column, the widths differ, or a value is not finite.
 pub fn novel_rows(
     samples: ArrayView2<'_, f64>,
     ledger: ArrayView2<'_, f64>,
@@ -1131,7 +1233,8 @@ pub(crate) fn append_rows(a: ArrayView2<'_, f64>, b: ArrayView2<'_, f64>) -> Res
     concatenate(Axis(0), &[a, b]).map_err(|e| DesignOptError::InvalidInput(e.to_string()))
 }
 
-/// Append only previously unseen coordinates to an in-run evaluation ledger, including deliberate repeated observations.
+/// Append to the evaluation ledger the rows that it does not hold yet, in row order.
+/// An allowed repeated evaluation adds no ledger row, so each ledger row is distinct.
 pub(crate) fn append_ledger(
     ledger: ArrayView2<'_, f64>,
     rows: ArrayView2<'_, f64>,

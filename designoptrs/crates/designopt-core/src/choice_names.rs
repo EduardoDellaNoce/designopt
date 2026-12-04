@@ -1,6 +1,6 @@
 //! Choice names: one matching rule for the user-supplied names of a fixed set of choices.
 //!
-//! Behavior: a choice option takes one name from a fixed set of valid names, for example a solver,
+//! A choice option takes one name from a fixed set of valid names, for example a solver,
 //! a sampler, a distance metric, a plot style, or a file format. Every DesignOptRs parser of such a
 //! name, the `from_name` functions and the binding argument parsers included, applies one rule, the
 //! choice-name rule:
@@ -14,10 +14,9 @@
 //! For example, `"Two_Point"` and `"TWO-POINT"` both match the valid name `"two-point"`, while
 //! `" two-point"` and `"twopoint"` match nothing. The parsed value is always the canonical choice,
 //! the valid name as the library spells it. Records, logs, result files, `Display` text, and error
-//! messages show the canonical name, never the spelling of the caller. DesignOptPy applies the same
-//! rule (`designoptpy.core.choices`).
+//! messages show the canonical name, never the spelling of the caller.
 //!
-//! Theory: the normalization maps each text to a comparison key, here called the choice key. Two
+//! The normalization maps each text to a comparison key, here called the choice key. Two
 //! texts are equivalent when their keys are equal, so each valid name stands for one class of
 //! equivalent spellings, and the valid name is the canonical representative of its class. Matching
 //! is unambiguous only when no two valid names of one set have the same key. This condition is the
@@ -105,8 +104,7 @@ pub fn canonical_choice<'a>(given: &str, valid: &[&'a str]) -> Option<&'a str> {
 
 /// Return the valid names as error-message text: each name in single quotes, separated by commas.
 ///
-/// Input: the valid names in their canonical spelling. Output: for example `'two-point', 'three-point'`,
-/// the form that DesignOptPy error messages use.
+/// For example, `["two-point", "three-point"]` gives `'two-point', 'three-point'`.
 pub fn choice_list(valid: &[&str]) -> String {
     valid
         .iter()
@@ -117,10 +115,9 @@ pub fn choice_list(valid: &[&str]) -> String {
 
 /// Return the error text for a user-supplied name that names no valid choice.
 ///
-/// Inputs: the name of the option, the user-supplied text, and the valid names in their canonical
-/// spelling. Output: for example `kernel must be one of 'linear', 'cubic'; got 'Linaer'`, the form
-/// of the DesignOptPy error messages. The text lists every canonical name, so the caller can
-/// correct the input without the documentation.
+/// For example, `unknown_choice("kernel", "Linaer", &["linear", "cubic"])` gives
+/// `kernel must be one of 'linear', 'cubic'; got 'Linaer'`. The text lists every canonical name, so the caller
+/// can correct the input without the documentation.
 pub fn unknown_choice(option: &str, given: &str, valid: &[&str]) -> String {
     format!(
         "{option} must be one of {}; got '{given}'",
@@ -130,11 +127,14 @@ pub fn unknown_choice(option: &str, given: &str, valid: &[&str]) -> String {
 
 /// Read one choice of an enumeration from a serde input under the choice-name rule.
 ///
-/// Inputs: a serde deserializer that holds a text, every choice of the enumeration (its `ALL`
-/// list), and the function that returns the canonical name of a choice (its `as_str`). Output: the
-/// choice whose canonical name the text names under the rule, so `"MATRIX"` reads as the choice
-/// named `matrix`. Errors: the deserializer error when the input is not a text, and an
-/// invalid-value error that lists the canonical names when the text names no choice.
+/// `all` is every choice of the enumeration (its `ALL` list), and `name` returns the canonical name
+/// of a choice (its `as_str`). The result is the choice whose canonical name the text names, so
+/// `"MATRIX"` reads as the choice named `matrix`.
+///
+/// # Errors
+///
+/// The deserializer error when the input is not a text, and an invalid-value error that lists the
+/// canonical names when the text names no choice.
 ///
 /// [`choice_deserialize!`](crate::choice_deserialize) implements `serde::Deserialize` with this
 /// function. Serialization does not use it, so a written file keeps the canonical names.
@@ -197,11 +197,12 @@ const fn collision(first: &str, second: &str) -> ! {
 
 /// Check that no two valid names of one choice set have the same choice key.
 ///
-/// Input: the valid names of one set. Output: none; the function returns normally for a set without
-/// collisions. Errors: it panics with a message that names both names when two names have one key,
-/// also when one name occurs twice. In a `const` item the panic fails the build, so the check runs
-/// when the program is compiled; [`assert_choice_names!`](crate::assert_choice_names) and
-/// [`choice!`](crate::choice) use it that way.
+/// In a `const` item the panic fails the build, so the check runs when the program is compiled;
+/// [`assert_choice_names!`](crate::assert_choice_names) and [`choice!`](crate::choice) use it that way.
+///
+/// # Panics
+///
+/// With a message that names both names when two names have one key, also when one name occurs twice.
 pub const fn check_choice_names(names: &[&str]) {
     let mut first = 0;
     while first < names.len() {

@@ -1,22 +1,14 @@
-//! Native boundary-band selection of the training designs near a requirement limit.
-//!
-//! Behavior: `select_boundary_band` receives the requirement deficits of evaluated training designs, one row per
-//! design. It selects every design whose absolute deficit is at most `band` and widens the selection to the
-//! `minimum_count` designs nearest to a limit when fewer lie in the band. It returns the selection record.
-//!
-//! Theory: a refit on the selected designs is a weighted least-squares fit with weight one inside the band and
-//! zero outside it (a local fit). It spends the shape of the model on the region that decides the labels. Every
-//! rule and every check stays in `designopt_surrogate::select_boundary_band`.
+//! Boundary-band selection of the training designs near a requirement limit.
 
 use super::*;
 use crate::ops::evidence::to_value;
 
 /// Read the deficits: a real matrix with one row per design, or a real vector as one requirement column.
 ///
-/// Output: the copied deficits, one row per design. A rank-one input of length `n` becomes an `(n, 1)` matrix,
-/// as in DesignOptPy. Values are not checked here; the native function checks the columns and finiteness.
+/// Output: the copied deficits, one row per design. A rank-one input of length `n` becomes an `(n, 1)` matrix.
+/// Values are not checked here; the native function checks the columns and finiteness.
 /// Errors: `InvalidInput("deficits must be a real array of shape (n_samples,) or (n_samples, n_requirements)")`
-/// for another rank (the DesignOptPy text), and the kind error of a value that is not a real array.
+/// for another rank, and the kind error of a value that is not a real array.
 fn deficit_rows(value: &Value) -> BridgeResult<Array2<f64>> {
     let (shape, data) = value.as_real_array()?;
     let shape = match *shape {
@@ -33,6 +25,11 @@ fn deficit_rows(value: &Value) -> BridgeResult<Array2<f64>> {
 
 /// Select the training designs near a requirement limit and return the native selection record.
 ///
+/// The selection holds every design whose absolute deficit is at most `band`. When fewer designs
+/// lie in the band, it widens to the `minimum_count` designs nearest to a limit. A refit on the
+/// selection is a weighted least-squares fit with weight one inside the band and zero outside it
+/// (a local fit), so the model spends its shape on the region that decides the labels.
+///
 /// Inputs: `deficits`, finite real deficits with one row per design: a matrix with at least one requirement
 /// column, or a vector as one column; `band` (default 0.1), the finite positive largest absolute deficit inside
 /// the band; `minimum_count` (default 20), the positive smallest number of selected designs. Output: the record
@@ -40,8 +37,7 @@ fn deficit_rows(value: &Value) -> BridgeResult<Array2<f64>> {
 /// `largest_deficit` is None without a selected design. Errors: the native `InvalidInput` texts and the rank
 /// error of `deficit_rows`. The registry checks the declared kind of every argument (a real array, a real, and an
 /// unsigned integer) before this function runs, so a kind error of any argument comes first. The values of the
-/// controls are then checked before the deficits, as in DesignOptPy and in the native function, so a call with
-/// arguments of the declared kinds reports the same first error in every interface.
+/// controls are then checked before the deficits, as in the native function.
 fn select_boundary_band(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     let defaults = BoundaryBandOptions::default();
     let options = BoundaryBandOptions {

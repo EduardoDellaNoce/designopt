@@ -1,18 +1,4 @@
 //! Minimize bounded finite scalars by evaluating adaptive coordinate polls.
-//!
-//! Behavior: each poll evaluates the incumbent plus and minus the mesh size along each free
-//! coordinate (relative to the box width), clipped to the box, without duplicates or unchanged
-//! points. First-improvement polling accepts the first qualifying point; complete polling evaluates
-//! every point and takes the best. An accepted poll expands the mesh. Only a complete unsuccessful
-//! poll contracts it. `pattern_search_with_constraints` compares candidates feasibility first:
-//!
-//! 1. a feasible observation beats an infeasible one, whatever the objectives;
-//! 2. two feasible observations compare objective decrease against `objective_tolerance`;
-//! 3. two infeasible observations compare the summed residual excess beyond the tolerances;
-//! 4. close violations (absolute `1e-8` plus relative `1e-5`) let the objective break the tie.
-//!
-//! [`pattern_search`] states the convergence theory. Feasibility-first ranking needs no penalty weight,
-//! so objective and residual units never mix. Failure to find a feasible design does not prove infeasibility.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -40,32 +26,36 @@ pub use constraints::{
 
 /// Configure box-constrained coordinate polling without objective derivatives.
 ///
-/// Mesh sizes are relative to box widths. A complete poll checks all bounded directions.
-/// The default first-improvement policy costs less but can follow a different optimization path.
+/// Mesh sizes are relative to box widths.
 #[derive(Clone, Debug)]
 pub struct PatternSearchOptions {
-    /// Maximum attempted coordinate polls, including a budget-interrupted poll.
+    /// Maximum attempted coordinate polls, including a budget-interrupted poll. Default: `100`.
     pub max_iterations: usize,
-    /// Optional total objective and nonlinear-constraint row cap. Zero prevents initial model work.
+    /// Total objective and nonlinear-constraint row cap; `None` means no cap. Zero prevents initial
+    /// model work. Default: `Some(10_000)`.
     pub max_evaluations: Option<usize>,
-    /// Positive finite initial mesh relative to each coordinate's box width.
+    /// Positive finite initial mesh relative to each coordinate's box width. Default: `0.1`.
     pub initial_mesh_size: f64,
-    /// Finite factor greater than one applied after improvement.
+    /// Finite factor greater than one applied after improvement. Default: `2.0`.
     pub mesh_expansion: f64,
-    /// Finite factor in `(0, 1)` applied after a complete unsuccessful poll.
+    /// Finite factor in `(0, 1)` applied after a complete unsuccessful poll. Default: `0.5`.
     pub mesh_contraction: f64,
-    /// Positive finite relative mesh tolerance for geometric convergence.
+    /// Positive finite relative mesh tolerance for geometric convergence. Default: `1e-6`.
     pub mesh_tolerance: f64,
-    /// Required finite nonnegative objective decrease beyond the current scalar.
+    /// Required finite nonnegative objective decrease beyond the current scalar. Default: `0.0`.
     pub objective_tolerance: f64,
-    /// Evaluate every poll direction and select the best qualifying point.
+    /// Evaluate every poll direction and select the best qualifying point. Default: `false`
+    /// (first improvement).
+    ///
     /// An objective that accepts row batches then receives the candidates of one poll in one call.
+    /// Tradeoff: first-improvement polling costs fewer rows per poll but can follow a different
+    /// optimization path.
     pub complete_poll: bool,
-    /// Shuffle each poll. False uses lexicographic coordinate-point order.
+    /// Shuffle each poll; false uses lexicographic coordinate-point order. Default: `false`.
     pub randomize_poll: bool,
-    /// Reproducible ChaCha8 seed, used only when poll order is randomized.
+    /// Reproducible ChaCha8 seed, used only when poll order is randomized. Default: `0`.
     pub random_seed: u64,
-    /// Reuse the stored value of a candidate whose coordinates repeat exactly. False is the default.
+    /// Reuse the stored value of a candidate whose coordinates repeat exactly. Default: `false`.
     ///
     /// A coordinate near a bound clips to the same candidate in every poll while the incumbent
     /// stays and the mesh is larger than the distance to the bound. Revisited mesh points can
@@ -73,18 +63,16 @@ pub struct PatternSearchOptions {
     /// design and reuses it. The callback counts and the budget stops change. A nondeterministic
     /// objective is not sampled again at a repeated design. The store holds one design per value.
     pub reuse_poll_values: bool,
-    /// Keep diagnostic records independently of progress callbacks.
+    /// Keep diagnostic records independently of progress callbacks. Default: `true`.
     pub retain_history: bool,
-    /// Positive history spacing. First and latest records are also selected.
+    /// Positive history spacing. First and latest records are also selected. Default: `1`.
     pub history_stride: usize,
-    /// Positive optional cap retaining the most recent selected records.
+    /// Positive cap retaining the most recent selected records. Default: `None` (no cap).
     pub history_limit: Option<usize>,
 }
 
 impl Default for PatternSearchOptions {
-    /// Return Python-method mesh and budget defaults, with reproducible optional randomization:
-    /// 100 polls, at most 10,000 rows, initial mesh 0.1, expansion 2, contraction 0.5, mesh tolerance 1e-6,
-    /// objective tolerance 0, first-improvement polling in lexicographic order, seed 0, and retained history.
+    /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -108,7 +96,9 @@ impl Default for PatternSearchOptions {
 impl PatternSearchOptions {
     /// Validate finite mesh controls, objective tolerance, and positive retention controls.
     ///
-    /// Return `InvalidInput` before model work for a control outside its documented domain.
+    /// # Errors
+    ///
+    /// `InvalidInput` for a value outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
         for (name, value) in [
             ("initial_mesh_size", self.initial_mesh_size),
@@ -231,30 +221,52 @@ pub struct PatternSearchResult {
 
 /// Minimize a bounded finite scalar through adaptive positive and negative coordinate polling.
 ///
-/// # Inputs and outputs
-///
-/// Supply one finite bounded starting vector, a mutable scalar objective, and validated options.
-/// Box widths must be finite and representable; fixed coordinates are valid.
-/// An optional mutable progress callback observes each attempted poll and can request a stop.
-/// Return the best retained design, scalar, box feasibility, termination, counts, time, and history.
-/// Invalid input and callback failures return `Err`. Budget exhaustion is an ordinary result.
-/// No objective call exceeds `max_evaluations`, including an interrupted complete poll.
+/// `initial_point` is a finite design inside `bounds`. Box widths must be finite and
+/// representable; fixed coordinates are valid. `progress` observes each attempted poll and can
+/// request a stop. The result holds the best retained design, scalar, box feasibility,
+/// termination, counts, time, and history. Budget exhaustion is an ordinary result, and no
+/// objective call exceeds `max_evaluations`, including an interrupted complete poll.
 ///
 /// # Algorithm and limits
 ///
-/// Scale coordinate displacement by `mesh_size * box_width`, clip to bounds, and omit duplicates.
-/// First-improvement polling stops at the first qualifying decrease in the selected order.
-/// Complete polling compares every qualifying candidate and selects the best scalar.
-/// Both policies compare objective tolerance against the incumbent only once.
-/// Expand the mesh after acceptance. Contract it only after a complete unsuccessful poll.
-/// Stop geometrically after that contraction reaches `mesh_tolerance`.
-/// An incomplete unsuccessful poll cannot justify geometric convergence.
-/// A nonfixed box with no representable coordinate motion returns `NoRepresentableProgress`.
-/// No derivative, gradient-stationarity certificate, or global-optimum certificate is produced.
+/// Each poll evaluates the incumbent (the best retained design) plus and minus `mesh_size *
+/// box_width` along each free coordinate, clipped to the box, without duplicates or unchanged
+/// points. First-improvement polling stops at the first qualifying decrease in the selected
+/// order. Complete polling compares every qualifying candidate and selects the best scalar. Both
+/// policies compare the objective tolerance against the incumbent only once. The mesh expands
+/// after an accepted poll and contracts only after a complete unsuccessful poll. The search stops
+/// geometrically when that contraction reaches `mesh_tolerance`. A nonfixed box with no
+/// representable coordinate motion returns `NoRepresentableProgress`.
 ///
-/// Theory: for a smooth objective, a complete unsuccessful poll on a small mesh bounds the projected
-/// gradient by a multiple of the mesh size. `Converged` therefore requires that contraction.
-/// Geometric convergence does not certify stationarity of a nonsmooth objective.
+/// For a smooth objective, a complete unsuccessful poll on a small mesh bounds the projected
+/// gradient by a multiple of the mesh size. `Converged` therefore requires that contraction; an
+/// incomplete unsuccessful poll cannot justify it. Geometric convergence does not certify
+/// stationarity of a nonsmooth objective, and no global-optimum certificate is produced.
+///
+/// # Errors
+///
+/// `InvalidInput` when `options` fails [`PatternSearchOptions::validate`], or when
+/// `initial_point` is not finite, lies outside `bounds`, or a box width is not finite. Errors of
+/// the callbacks pass through.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_core::DesignBox;
+/// use designopt_point::{PatternSearchOptions, pattern_search};
+/// use ndarray::{ArrayView1, array};
+///
+/// // A nonsmooth objective: coordinate polling needs no derivatives.
+/// let mut objective = |x: ArrayView1<'_, f64>| -> designopt_core::Result<f64> {
+///     Ok((x[0] - 0.5).abs() + (x[1] + 0.25).abs())
+/// };
+/// let bounds = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
+/// let options = PatternSearchOptions::default();
+/// let result = pattern_search(&mut objective, array![0.0, 0.0].view(), &bounds, &options, None)?;
+/// assert!(result.success);
+/// assert!((result.point[0] - 0.5).abs() < 1e-5 && (result.point[1] + 0.25).abs() < 1e-5);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn pattern_search(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -530,7 +542,7 @@ fn poll_moves(
 /// Admit as many of these candidates as the remaining allowance of the boundary holds, so a poll
 /// under a budget evaluates the same leading candidates as the row-by-row poll. Return one value per
 /// admitted candidate, in poll order. Return no values when the boundary denies the batch.
-/// The poll loop evaluates any later candidate row by row, which records a budget denial as before.
+/// The poll loop evaluates any later candidate row by row, which records a budget denial.
 fn complete_poll_values(
     calls: &mut CountedObjective<'_>,
     current: &Array1<f64>,

@@ -1,15 +1,15 @@
-//! Expose native box-measure policies and finite solver residuals without changing raw engineering evidence.
+//! Box measure policies and the conversion of deficits to finite solver residuals.
 
 use super::scalars::checked_extract;
 use super::{PyDesignBox, RealArray2, RealArrayDyn, native_error, scalar_or_vector};
 use numpy::{IntoPyArray, PyArray2};
 use pyo3::prelude::*;
 
-/// Return native weighted volume times a finite useful fraction in `[0,1]`.
+/// Return the weighted volume of `bounds` times `useful_fraction`, a finite value in `[0, 1]`.
 ///
-/// Positive weights are exponents on interval lengths. One weight broadcasts.
-/// A fixed coordinate gives zero after input validation. Unsupported nonzero
-/// overflow or underflow raises RuntimeError rather than reporting a false measure.
+/// The positive `weights` are exponents on the interval lengths; one weight applies to every coordinate.
+/// A fixed coordinate gives zero. A final overflow gives +inf, and a final underflow gives zero. A weighted
+/// side-length exponent outside the float range raises `ValueError`.
 #[pyfunction(name="box_measure_volume",signature=(bounds,useful_fraction=1.0,*,weights=None))]
 fn py_volume(
     bounds: &PyDesignBox,
@@ -22,11 +22,11 @@ fn py_volume(
         .map_err(native_error)
 }
 
-/// Return the native minimum of interval length divided by its positive weight.
+/// Return the minimum over the coordinates of the interval length divided by its positive weight.
 ///
-/// One weight broadcasts. This policy intentionally ignores useful_fraction,
-/// including NaN and infinity. Fixed coordinates give a true zero minimum.
-/// The native implementation checks representable positive quotients.
+/// One weight applies to every coordinate. This policy ignores `useful_fraction`, including NaN and
+/// infinity. A fixed coordinate gives zero. A positive minimum that overflows or rounds to zero raises
+/// `RuntimeError`.
 #[pyfunction(name="box_measure_minimum_length",signature=(bounds,useful_fraction=1.0,*,weights=None))]
 fn py_minimum(
     bounds: &PyDesignBox,
@@ -43,12 +43,11 @@ fn py_minimum(
     .map_err(native_error)
 }
 
-/// Copy native finite solver residuals from signed deficits without changing the raw input.
+/// Return finite solver residuals from signed deficits; the input is not changed.
 ///
-/// Replace negative and positive infinity with -1 and +1 before optional positive
-/// column weights. NaN and invalid scalar weights fail even for zero-column groups.
-/// These finite values lose the raw rejection marker. Solver adapters must retain
-/// an independent unweighted rejection inequality and qualify final raw evaluations.
+/// The function replaces -inf and +inf with -1 and +1, then applies the optional positive column `weights`.
+/// NaN and invalid weights raise `ValueError`, also for zero columns. The finite values lose the +inf
+/// rejection marker, so a solver must keep a separate rejection check and qualify the final raw evaluations.
 #[pyfunction(name="finite_solver_residuals",signature=(deficits,weights=None))]
 fn py_residuals<'py>(
     py: Python<'py>,
@@ -64,7 +63,7 @@ fn py_residuals<'py>(
     .into_pyarray(py))
 }
 
-/// Register the complete checked measure policies and explicit finite solver-data conversion.
+/// Register the box measure and solver residual bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_volume, module)?)?;
     module.add_function(wrap_pyfunction!(py_minimum, module)?)?;

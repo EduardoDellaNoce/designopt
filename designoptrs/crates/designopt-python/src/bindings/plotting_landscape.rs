@@ -1,10 +1,4 @@
-//! Bind objective landscapes: a scalar evaluated on a grid of two design coordinates, with a cap
-//! on the grid points checked before the first callback, row batches, and masking of unavailable
-//! values (`+inf`).
-//!
-//! A prepared `LandscapeGrid` serves several figures without a second evaluation: its `contours`
-//! give the backgrounds of the progress views, and its `x`, `y`, and `values` give the landscape
-//! objective of `point_optimization_results_svg`.
+//! Objective landscapes: a scalar evaluated on a grid of two design coordinates.
 
 use super::plotting::{PyContourData, field_limits};
 use super::scalars::checked_extract;
@@ -19,6 +13,10 @@ use std::cell::RefCell;
 
 /// Prepared scalar landscape on a grid of two design coordinates.
 ///
+/// One grid serves several figures without a second evaluation: its `contours` give the
+/// backgrounds of the progress views, and its `x`, `y`, and `values` give the landscape objective
+/// of `point_optimization_results_svg`.
+///
 /// `values[row, column]` is the value at `(x[column], y[row])`: the columns follow coordinate
 /// `first` and the rows coordinate `second`. `+inf` marks an unavailable value; NaN and `-inf` are
 /// rejected, and at least one value is finite. The nodes are finite and nondecreasing (clipping a
@@ -30,7 +28,7 @@ pub(super) struct PyLandscapeGrid {
 
 #[pymethods]
 impl PyLandscapeGrid {
-    /// Validate and keep a caller grid (native `LandscapeGrid::from_values`).
+    /// Create a grid from supplied nodes and values.
     ///
     /// Inputs: distinct zero-based coordinates `first` and `second`, at least two finite
     /// nondecreasing nodes in `x` and in `y`, and `values` of shape `[len(y), len(x)]`. Errors
@@ -80,18 +78,20 @@ impl PyLandscapeGrid {
     fn unavailable_points(&self) -> usize {
         self.inner.unavailable_points()
     }
-    /// Return `count` contour levels at interior value quantiles of the finite values, each
-    /// rounded to three significant digits, sorted, and unique; None for `count=0`, a constant
-    /// field, or fewer than two remaining levels.
+    /// Return `count` contour levels at interior value quantiles of the finite values.
+    ///
+    /// Each level is rounded to three significant digits; the levels are sorted and unique. The result is
+    /// None for `count=0`, a constant field, or fewer than two remaining levels.
     fn quantile_levels(
         &self,
         #[pyo3(from_py_with = checked_extract)] count: usize,
     ) -> Option<Vec<f64>> {
         self.inner.quantile_levels(count)
     }
-    /// Return the contours of the finite part of the landscape at finite, distinct `levels`
-    /// (at most 64). Every cell with an unavailable corner is omitted and counted. `limits` takes
-    /// the `contours_2d` field limits.
+    /// Return the contours of the finite part of the landscape at finite, distinct `levels` (at most 64).
+    ///
+    /// Every cell with an unavailable corner is omitted and counted. `limits` takes the `contours_2d` field
+    /// limits.
     #[pyo3(signature = (levels, *, limits=None))]
     fn contours(
         &self,
@@ -107,7 +107,7 @@ impl PyLandscapeGrid {
     }
 }
 
-/// Build the native landscape options; the native `validate` checks the values.
+/// Build the landscape options; their `validate` checks the values.
 fn landscape_options(
     resolution: usize,
     max_evaluations: Option<usize>,
@@ -120,8 +120,9 @@ fn landscape_options(
     }
 }
 
-/// Return the grid points `pair_count * resolution**2` of a view after the cap check, before any
-/// evaluation.
+/// Return the grid point count `pair_count * resolution**2` of a view after the cap check.
+///
+/// The check runs before any evaluation.
 ///
 /// Inputs: the number of grids of the view and the landscape options. Output: the needed grid
 /// points (0 for `pair_count=0`). Errors (`ValueError`): a zero `batch_size`, a resolution below

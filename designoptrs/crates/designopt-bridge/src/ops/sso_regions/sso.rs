@@ -594,7 +594,7 @@ fn trim(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
 fn defaults(_args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     options_value(&BoxSsoOptions::default())
 }
-/// Register real native box workflows and every documented callback option.
+/// Register the native box workflows and every documented callback option.
 pub(super) fn register(registry: &mut Registry) {
     use ParamKind::*;
     for operation in const {

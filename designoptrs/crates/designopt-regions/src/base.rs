@@ -86,45 +86,46 @@ impl From<DesignOptError> for RegionError {
 /// A region value or a typed validation/geometry failure.
 pub type RegionResult<T> = std::result::Result<T, RegionError>;
 
-/// Explicit geometry limits. Reaching a limit produces an unavailable result.
+/// Work limits and the solver tolerance of exact geometry calculations.
 ///
-/// These limits never substitute a cheaper hull or a shorter candidate search.
-/// `None` disables a limit. Defaults permit 100,000 live hull facets and geometry cells.
-/// The policy also holds the solver tolerance of the convex comparisons, so it derives `PartialEq` but not `Eq`.
+/// A calculation that reaches a limit returns [`GeometryStatus::WorkLimit`]. A limit never selects a
+/// cheaper hull or a shorter candidate search. `None` disables a limit.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GeometryWorkPolicy {
-    /// Decimal places of normalized comparison descriptions, from zero through fifteen. Default twelve.
+    /// Decimal places of normalized comparison descriptions, in `0..=15`. Default: `12`.
     pub precision_digits: u32,
-    /// Maximum planar boundary combinations. None disables this cap. Default one million.
-    /// With `PlanarVertexMethod::Incremental` it caps the work units of that method instead.
+    /// Maximum planar boundary combinations, positive or `None`. Default: `Some(1_000_000)`.
+    /// With [`PlanarVertexMethod::Incremental`](crate::PlanarVertexMethod::Incremental) it caps the
+    /// work units of that method instead.
     pub maximum_combinations: Option<usize>,
     /// Method that builds the exact vertices of a planar region in a convex comparison.
-    /// Default `Enumeration`, which solves every boundary row choice. `Incremental` is the opt-in
-    /// double description method; its work follows the vertex count, and it can complete where the
+    /// Default: `Enumeration`, which solves every boundary row choice. `Incremental` is the opt-in
+    /// double description method. Its work follows the vertex count, so it can complete where the
     /// enumeration reports `WorkLimit` or `ArithmeticUnavailable`.
     pub planar_vertex_method: crate::PlanarVertexMethod,
-    /// Maximum live hull facets, including facets created by one insertion. Default 100,000.
-    /// DesignOptPy has no such limit. This cap exists because allocation is the real hazard:
-    /// the facet count of a hull can grow as `rows^(dimension / 2)`, and the cap reports `WorkLimit` before memory ends.
+    /// Maximum live hull facets, including facets created by one insertion. Default: `Some(100_000)`.
+    /// The facet count of a hull can grow as `rows^(dimension / 2)`, so this cap reports `WorkLimit`
+    /// before the memory ends.
     pub maximum_facets: Option<usize>,
     /// Maximum coordinate cells or half-space intersections in an exact calculation.
+    /// Default: `Some(100_000)`.
     pub maximum_cells: Option<usize>,
-    /// Maximum convex-distance linear programs per complete comparison. None disables this count cap.
+    /// Maximum convex-distance linear programs per complete comparison. Default: `None` (no cap).
     pub maximum_linear_programs: Option<usize>,
-    /// Maximum simplex pivots per convex-distance solve, and per program of the linear-programming
-    /// membership test (`is_in_convex_hull_linear_programming`). A zero cap permits no pivot work.
-    /// None uses a limit that grows with the size of the program. A convex distance that reaches the cap
+    /// Maximum simplex pivots per convex-distance solve, and per program of
+    /// [`is_in_convex_hull_linear_programming`](crate::is_in_convex_hull_linear_programming).
+    /// Default: `None`, which allows `max(1000, 10 * (rows + variables))` pivots for a program with
+    /// `rows` constraints and `variables` variables. A zero cap permits no pivot work. A convex distance that reaches the cap
     /// reports `WorkLimit`. A membership program that reaches it gives that query the inconclusive score NaN.
     pub maximum_linear_program_iterations: Option<usize>,
-    /// Solver tolerance of the convex comparisons, a real in `[1e-10, 1e-3]` in normalized domain units. Default 1e-9.
+    /// Solver tolerance of the convex comparisons, in `[1e-10, 1e-3]` normalized domain units. Default: `1e-9`.
     ///
     /// It sets the feasibility and optimality tolerances of every convex-distance linear program of
     /// `geometry_change`, `geometry_change_evidence`, and `geometry_is_subset`, and the evidence field
     /// `GeometryComparisonEvidence::numerical_tolerance`. It is also the containment allowance of
     /// `geometry_is_subset` for convex geometry: a proposed vertex is contained when its infinity-norm distance to the
     /// container is at most this value. The allowance follows the tolerance because it exists to absorb solver error:
-    /// a solve at tolerance `t` can report a boundary vertex at a distance of order `t`. The default keeps every
-    /// earlier result.
+    /// a solve at tolerance `t` can report a boundary vertex at a distance of order `t`.
     ///
     /// It does not change the metric, box-to-box comparisons (rounded endpoints without a tolerance), corner
     /// comparisons, or the planar redundancy proofs, which use `redundancy_margin`. It does not change
@@ -134,16 +135,13 @@ pub struct GeometryWorkPolicy {
     /// For a tolerance near `1e-10`, the accepted conversion error is therefore comparable to the containment
     /// allowance itself.
     ///
-    /// Domain: the lower end is the smallest feasibility tolerance that the reference solver of DesignOptPy accepts.
-    /// Above `1e-3` a containment claim would admit vertices a thousandth of a domain width outside the container.
-    /// Another value, also NaN or an infinity, is `InvalidInput("linear_program_tolerance must lie in [1e-10, 1e-3]")`.
-    /// DesignOptPy has the same field.
+    /// Above `1e-3`, a containment claim would admit vertices a thousandth of a domain width outside the
+    /// container. [`GeometryWorkPolicy::validate`] rejects a value outside the domain, also NaN or an infinity.
     pub linear_program_tolerance: f64,
 }
 
 impl Default for GeometryWorkPolicy {
-    /// Return explicit geometry caps without reducing the default candidate search,
-    /// the enumeration of planar boundary row choices, and the solver tolerance 1e-9.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             precision_digits: 12,
@@ -159,7 +157,12 @@ impl Default for GeometryWorkPolicy {
 }
 
 impl GeometryWorkPolicy {
-    /// Validate decimal precision, required positive planar work limits, and the solver tolerance before geometry work.
+    /// Check the policy before geometry work.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `precision_digits` exceeds 15, `maximum_combinations` is `Some(0)`, or
+    /// `linear_program_tolerance` is outside `[1e-10, 1e-3]` (NaN included).
     pub fn validate(&self) -> RegionResult<()> {
         if self.precision_digits > 15 || self.maximum_combinations == Some(0) {
             return Err(RegionError::InvalidInput("precision_digits must be in 0..=15 and maximum_combinations must be positive or None".into()));
@@ -173,9 +176,9 @@ impl GeometryWorkPolicy {
     }
 }
 
-/// Return the pivot limit of one internal linear program with `rows` constraints and `variables` variables.
+/// Return the default pivot limit of one internal linear program
+/// (`GeometryWorkPolicy::maximum_linear_program_iterations`).
 ///
-/// The limit is `10 * (rows + variables)`, so a large program can use more pivots than a small one.
 /// The floor of 1000 pivots exists because the native comparison programs use Bland's rule.
 /// Bland's rule prevents cycling, but it can need more pivots than a dual simplex method.
 pub(crate) fn linear_program_iteration_limit(rows: usize, variables: usize) -> usize {
@@ -184,29 +187,30 @@ pub(crate) fn linear_program_iteration_limit(rows: usize, variables: usize) -> u
 
 /// Return the factor `K = max(10, dimension + 2)` of the automatic rounding allowance of a projection.
 ///
-/// Behavior: plane, facet, and witness membership tests add `K * eps * L` (or `K` units in the last
-/// place of a local scale) to their keep side, where `L` is the sum of the absolute projection terms.
-/// The factor is 10 up to eight coordinates and `dimension + 2` above, so labels with at most eight
-/// coordinates are the same as with the earlier fixed factor 10.
+/// Plane, facet, and witness membership tests add `K * eps * L` (or `K` units in the last place of a
+/// local scale) to their keep side, where `L` is the sum of the absolute projection terms.
 ///
-/// Theory: a `d`-term projection `sum((a - x) * c)` rounds each term at most `d + 1` times (one
+/// A `d`-term projection `sum((a - x) * c)` rounds each term at most `d + 1` times (one
 /// subtraction, one product, and at most `d - 1` additions). Its forward error is at most
 /// `gamma_(d+1) * L`, with `gamma_n = n*u/(1 - n*u)` and the unit roundoff `u = eps/2`.
 /// `K * eps = 2*K*u` exceeds `gamma_(d+1)` for every `d` below `2^50`, so a query exactly on a plane,
-/// or exactly on its retained side, always gets a nonpositive deficit. A fixed factor 10 bounds
-/// this error only up to about 19 coordinates.
+/// or exactly on its retained side, always gets a nonpositive deficit. A constant factor 10 would
+/// bound this error only up to about 19 coordinates.
 pub(crate) fn projection_rounding_factor(dimension: usize) -> f64 {
     dimension.saturating_add(2).max(10) as f64
 }
 
 /// Ranking policy for facet or cut deficits. Labels always come from the unweighted deficit signs.
+///
+/// A deficit is the signed violation of one facet or cut: nonpositive on the kept side.
+/// The derived `Default` disables aggregate scoring.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RegionScoringOptions {
-    /// Enable aggregate scoring instead of maximum deficit.
+    /// Score with the aggregate rule of `policy` (the variant score) instead of the maximum deficit. Default: `false`.
     pub enabled: bool,
-    /// Positive finite scalar or per-facet ranking weights. None uses unit weights.
+    /// Positive finite scalar or per-facet ranking weights. Default: `None` (unit weights).
     pub weights: Option<Array1<f64>>,
-    /// Independent built-in good and bad score rules.
+    /// Independent built-in good and bad score rules. Default: the `DeficitScoringPolicy` default.
     pub policy: designopt_core::DeficitScoringPolicy,
 }
 
@@ -230,7 +234,14 @@ impl MeasureCountCache {
 }
 
 impl RegionScoringOptions {
-    /// Score a finite deficit matrix while retaining its authoritative membership labels.
+    /// Return the labels and the ranking scores of a finite deficit matrix (one row per query).
+    ///
+    /// A row is inside when every deficit is nonpositive. Without aggregate scoring, the score is
+    /// the largest deficit of the row.
+    ///
+    /// # Errors
+    ///
+    /// The scoring errors of `designopt_core::score_deficits_with_policy`, such as invalid weights.
     pub fn score(
         &self,
         deficits: ArrayView2<'_, f64>,
@@ -268,8 +279,13 @@ pub struct RegionDefinition {
 }
 
 impl RegionDefinition {
-    /// Copy finite sample rows and equally sized labels. Mark all coordinate extrema as shape rows.
-    /// Require at least one coordinate. Zero evidence rows are valid.
+    /// Take finite sample rows and one label per row. Mark all coordinate extrema as shape rows.
+    ///
+    /// Zero evidence rows are valid.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for zero coordinates, a nonfinite value, or a label count that differs from the row count.
     pub fn new(samples: Array2<f64>, is_inside: Array1<bool>) -> RegionResult<Self> {
         validate_points(samples.view(), samples.ncols())?;
         if is_inside.len() != samples.nrows() {
@@ -339,8 +355,12 @@ impl RegionDefinition {
         &self.is_shape
     }
 
-    /// Replace the shape mask with explicit aligned geometric boundary evidence.
+    /// Replace the shape mask with explicit boundary evidence, one flag per row.
     /// This changes retained diagnostics only. It does not change labels or region membership.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when the mask length differs from the row count.
     pub fn with_shape_mask(mut self, shape: Array1<bool>) -> RegionResult<Self> {
         if shape.len() != self.samples.nrows() {
             return Err(RegionError::InvalidInput(
@@ -391,16 +411,28 @@ pub struct RegionClassification {
 }
 
 /// Query, measure, and growth contract shared by native candidate regions.
+///
+/// A region keeps three boxes with different roles:
+///
+/// - [`membership_box`](Self::membership_box) certifies that every member lies inside it.
+///   It can also hold outside points. Disjoint membership boxes prove an empty intersection.
+/// - [`sampling_box`](Self::sampling_box) only bounds sampling proposals. A sampler still tests
+///   membership for each proposal. Region options can make it tighter or wider than the membership
+///   box, and a custom region's proposal box need not contain every member.
+/// - [`plot_envelope`](Self::plot_envelope) only sets the plot extent.
 pub trait CandidateRegion {
     /// Return this immutable geometry's optional native inside-count cache.
     fn measure_count_cache(&self) -> Option<&MeasureCountCache> {
         None
     }
-    /// Return the evidence-derived proposal count used by an omitted measure sample request.
+    /// Return the proposal count of a measure estimate without an explicit sample count.
+    ///
+    /// The default is 10000. Planar and corner regions override it with their `measure_samples`
+    /// option or `measure_estimation_factor` rows per evidence row.
     fn default_measure_samples(&self) -> usize {
         10_000
     }
-    /// Return the display envelope. It does not replace certified membership bounds.
+    /// Return the plot extent. It is not a membership bound.
     fn plot_envelope(&self) -> &DesignBox {
         self.sampling_box()
     }
@@ -410,10 +442,9 @@ pub trait CandidateRegion {
     }
     /// Return the positive-width outer design domain in local coordinate order.
     fn bounds(&self) -> &DesignBox;
-    /// Return a containing proposal box. Sampling still requires the geometric membership test.
+    /// Return the proposal box of samplers.
     fn sampling_box(&self) -> &DesignBox;
-    /// Return certified outer membership bounds. Every inside point lies in this box.
-    /// This box can contain outside points; disjoint boxes prove an empty intersection.
+    /// Return the certified membership box, or `None` when the region has no certificate.
     fn membership_box(&self) -> Option<&DesignBox> {
         None
     }
@@ -425,8 +456,8 @@ pub trait CandidateRegion {
     ///
     /// `Some(rows)` states that membership is the membership box intersected with these half-spaces,
     /// up to their allowances. A box returns no rows; a planar region returns one row per cut.
-    /// Hulls, corner removals, and custom geometry return `None`. A linear program can then decide
-    /// an intersection of such regions (see the family common-design search).
+    /// Hulls, corner removals, and custom geometry return `None`. With `Some`, a linear program can
+    /// decide whether an intersection of such regions is empty.
     fn membership_half_spaces(&self) -> Option<Vec<MembershipHalfSpace>> {
         None
     }
@@ -445,26 +476,32 @@ pub trait CandidateRegion {
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification>;
     /// Return only the inside labels of finite sample rows of local dimension.
     ///
-    /// Behavior: the labels are those of `classify`. The errors are the input errors of `classify` and the
-    /// arithmetic errors of the label computation only. The default calls `classify` and drops the scores.
-    /// The native box, hull, planar, and corner regions override it with a score-free path: a box test
-    /// by coordinate comparisons, and then, for each row still inside, the cut or facet tests in their
-    /// order up to the first one that removes the row (an early stop).
+    /// The labels equal those of `classify`. The default calls `classify` and drops the scores. The
+    /// native box, hull, planar, and corner regions override it with a score-free path: a box test by
+    /// coordinate comparisons, then, for each row still inside, the cut or facet tests in order up to
+    /// the first one that removes the row. A label needs only the deficit signs, and one positive
+    /// deficit decides it, so this path skips arithmetic that cannot change a label.
     ///
-    /// Theory: a label needs only the sign of each cut or facet deficit, and one positive deficit decides
-    /// it. The scores need every deficit and a box score with two divisions per coordinate. The score-free
-    /// path therefore skips arithmetic that cannot change a label. Errors that only the skipped arithmetic
-    /// raises do not occur on this path: a box projection overflow, an outside box score underflow, and the
-    /// arithmetic failure of a cut or facet after the first removing one. A region with variant scoring
-    /// keeps the errors of `classify`, because its overrides call `classify` then.
+    /// # Errors
+    ///
+    /// The input errors of `classify`, and the arithmetic errors of the label computation. Errors of
+    /// the skipped arithmetic do not occur: a box projection overflow, an outside box score underflow,
+    /// and the failure of a cut or facet after the first removing one. A region with variant scoring
+    /// ([`RegionScoringOptions::enabled`]) calls `classify` and keeps its errors.
     fn inside_labels(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<bool>> {
         Ok(self.classify(samples)?.is_inside)
     }
-    /// Return exact ambient measure when implemented, or `None` when estimation is required.
-    /// Reject unrepresentable computed measures instead of returning a false zero.
+    /// Return the exact measure (volume in physical units), or `None` when estimation is required.
+    ///
+    /// # Errors
+    ///
+    /// Unavailable geometry for an unrepresentable measure or a work limit. A measure never becomes a false zero.
     fn exact_measure(&self, policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>>;
-    /// Grow by a finite nonnegative fraction of domain widths, keeping the original domain.
-    /// Return unavailable geometry when a required complete refit exceeds the policy.
+    /// Grow by `rate`, a finite nonnegative fraction of the domain widths, inside the same domain.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid rate. Unavailable geometry when a required complete refit exceeds the policy.
     fn expanded(&self, rate: f64, policy: &GeometryWorkPolicy) -> RegionResult<Self>
     where
         Self: Sized;
@@ -689,7 +726,6 @@ pub(crate) fn checked_volume(bounds: &DesignBox) -> RegionResult<f64> {
 /// The score of one coordinate is its larger face violation divided by the width of `bounds`.
 /// A fixed coordinate has no width, so its score is the absolute physical distance to the fixed value.
 /// The row score is the largest coordinate score: negative in the strict interior, zero on a face, and positive outside.
-/// DesignOptPy scores box membership with the same rule.
 pub(crate) fn classify_box(
     bounds: &DesignBox,
     points: ArrayView2<'_, f64>,
@@ -726,11 +762,8 @@ pub(crate) fn classify_box(
 
 /// Return the inclusive box labels of `classify_box` without its scores.
 ///
-/// Inputs: the box and query rows. Output: one label per row, true when every coordinate lies between the
-/// box faces, faces included. The rows go through the same validation as in `classify_box`, so invalid
-/// rows return the same `InvalidInput` error. The labels come from the same `DesignBox::contains` call.
-/// No face score is formed, so the score errors of `classify_box` (projection overflow, outside-score
-/// underflow) cannot occur here.
+/// The validation and the `InvalidInput` errors equal those of `classify_box`. No face score is
+/// formed, so its score errors (projection overflow, outside-score underflow) cannot occur here.
 pub(crate) fn box_labels(
     bounds: &DesignBox,
     points: ArrayView2<'_, f64>,

@@ -1,15 +1,28 @@
 //! Run typed comparison cases with common random numbers and summarize measured results.
 //!
-//! Each case receives a fresh clone of one caller-supplied random-generator state.
-//! Matched starts control initial sampling variation. Different algorithms can consume later draws differently.
+//! A batch compares option sets on one problem. Each case receives a fresh clone of one
+//! caller-supplied random-generator state. This technique is called common random numbers: matched
+//! starts remove the initial sampling variation from a case-minus-reference difference. Different
+//! algorithms can consume later draws differently, so the match covers only the shared start.
+//! [`paired_difference_statistics`] keeps the pairing that this variance reduction needs.
 //! Missing retained evidence stays unavailable. It is never replaced by a fabricated zero.
 //!
-//! The streaming runners (`iter_batch`, `iter_batch_box`, `iter_batch_components`) run the cases one after
-//! another on the calling thread. The collecting runners (`run_batch_parallel`, `run_batch_box_parallel`,
-//! `run_batch_components_parallel`) can run the cases on several threads. The cases are independent:
-//! each one starts from its own generator clone and its own evaluator, and no case reads the output of another.
-//! So the thread schedule changes no value, label, status, or counter.
-//! Host callbacks run on their owner thread only, so the Python and bridge batch functions use the streams.
+//! Cases come from typed options or from a batch table. [`read_batch_cases`] reads literal cells
+//! without evaluating them, and [`prepare_box_batch_cases`] or [`prepare_component_batch_cases`]
+//! apply each row over fixed options. [`BatchConfiguration`] holds the column contract.
+//!
+//! The streaming runners ([`iter_batch`], [`iter_batch_box`], [`iter_batch_components`]) run the
+//! cases one after another on the calling thread. The collecting runners ([`run_batch_parallel`],
+//! [`run_batch_box_parallel`], [`run_batch_components_parallel`]) can run the cases on several
+//! threads. The cases are independent: each one starts from its own generator clone and its own
+//! evaluator, and no case reads the output of another. So the thread schedule changes no value,
+//! label, status, or counter. An evaluator that keeps state between cases breaks this independence.
+//! Use the streams for evaluators whose callbacks must run on their owner thread.
+//!
+//! [`postprocess_box`] and [`postprocess_components`] reduce a run to scalar totals and optional
+//! iteration metrics. [`batch_box_metric_series`], [`batch_component_metric_series`], and
+//! [`sensitivity_selections`] turn these metrics into figure-free comparison data, which
+//! `designopt_plotting::batch` draws. [`BatchCaseLimits`] shrink every case for a quick trial run.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,6 +62,7 @@ mod comparison;
 pub use comparison::*;
 
 /// One named comparison case with fully typed options.
+///
 /// A reference identifier links the case to another case in the same batch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchCase<O> {
@@ -62,7 +76,12 @@ pub struct BatchCase<O> {
 
 impl<O> BatchCase<O> {
     /// Construct a case with a nonblank identifier and typed effective options.
-    /// Batch construction later checks uniqueness and reference targets across all cases.
+    ///
+    /// [`validate_batch_cases`] later checks uniqueness and reference targets across all cases.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `id` or a given `reference_id` is blank or whitespace only.
     pub fn new(id: impl Into<String>, reference_id: Option<String>, options: O) -> Result<Self> {
         let id = id.into();
         if id.trim().is_empty()
@@ -82,8 +101,10 @@ impl<O> BatchCase<O> {
     }
 }
 
-/// One literal batch option. Blank values inherit the fixed option instead of replacing it.
-/// Arrays retain row structure. Text remains data and is never evaluated as executable code.
+/// One literal batch option.
+///
+/// Blank values inherit the fixed option instead of replacing it. Arrays retain row structure.
+/// Text remains data and is never evaluated as executable code.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum BatchOptionValue {
     /// Blank cell or whitespace-only text.
@@ -104,10 +125,11 @@ pub enum BatchOptionValue {
 ///
 /// # Columns
 ///
-/// This section is the column contract of box and component batch tables. `read_batch_cases` reads the
-/// literal cells. `prepare_box_batch_cases` and `prepare_component_batch_cases` apply each row over fixed
-/// options. Each column name other than `id` and `reference_id` is an option name of DesignOptPy,
-/// compared exactly: case-sensitive, untrimmed, with no spelling variants. Every name is checked before any value, also in an all-blank column. A column that the workflow does
+/// This section is the column contract of box and component batch tables. [`read_batch_cases`] reads the
+/// literal cells. [`prepare_box_batch_cases`] and [`prepare_component_batch_cases`] apply each row over fixed
+/// options. Each column name other than `id` and `reference_id` is one of the option names below,
+/// compared exactly: case-sensitive, untrimmed, with no spelling variants.
+/// Every name is checked before any value, also in an all-blank column. A column that the workflow does
 /// not implement fails, and so does a column of the other workflow. Column order has no effect.
 ///
 /// Both workflows accept `requirement_space`, `apply_leanness`, `number_samples`, `exploration_samples`,
@@ -134,15 +156,16 @@ pub enum BatchOptionValue {
 /// - `[]` sets an optional field to `None` and fails on a field without `None`. `growth_adaptation` `[]` selects `volume`.
 /// - `Inf` means no limit only on the three evaluation caps, `maximum_trimming_passes`, `maximum_sampler_evaluations`,
 ///   and the key `maximum_refill_batch_size`. Any other `Inf`, and every `-Inf` or `NaN`, fails.
-/// - Enumerated text compares exactly. `requirement_space` is `Omega0` to `Omega3`. `apply_leanness` is `always`,
+/// - Enumerated text follows the choice-name rule of `designopt_core::choice_names`: ASCII letter case is
+///   ignored and `_` reads as `-`. `requirement_space` is `Omega0` to `Omega3`. `apply_leanness` is `always`,
 ///   `end-only`, or `never`. `trimming_passes` is `single`, `reduced`, or `full`. `trimming_order` is `score-ascending`,
 ///   `score-descending`, `score-ascending-then-descending`, or `random`. `leanness_order` takes one order, so the
 ///   combined order fails. `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `shape_type*` is
 ///   `advanced` or `simple`.
 /// - `number_samples` is a whole number of at least 1, or a schedule vector with one row or one column (`[2 4]`,
-///   `[2;4]`, `{2,4}`) whose last entry repeats. `[]` fails. `prepare_box_options` and
-///   `prepare_component_batch_cases` state how a vector fills the phase schedules.
-/// - Name-value cells have the form of `name_value_configuration`.
+///   `[2;4]`, `{2,4}`) whose last entry repeats. `[]` fails. [`prepare_box_options`] and
+///   [`prepare_component_batch_cases`] state how a vector fills the phase schedules.
+/// - Name-value cells have the form of [`name_value_configuration`].
 ///   `growth_adaptation_options` takes only `minimum_growth_exponent` (finite, positive) and fails with `linear`.
 ///   `candidate_sampler_options` takes only `maximum_batches` (whole, at least 1, default 1000; `Inf` and `[]` fail,
 ///   because a rejection sampler without a batch cap need not end on an empty region) and
@@ -160,33 +183,35 @@ pub enum BatchOptionValue {
 ///   holds no type, so turning it on without a type column gives the phase default.
 /// - Columns that hold functions, their `<function>_options` cells, and `logging_level` fail. Text never names
 ///   executable code, and a native run writes progress records through the `log` facade.
-///   `prepare_batch_cases` with a caller-owned `apply` callback resolves such values for other option types.
+///   [`prepare_batch_cases`] with a caller-owned `apply` callback resolves such values for other option types.
 pub type BatchConfiguration = BTreeMap<String, BatchOptionValue>;
 
-/// Native table resource bounds, the text delimiter, and workbook selection. Limits include the header row.
+/// Table resource bounds, the text delimiter, and workbook selection of a batch table.
+///
+/// Row limits include the header row.
 #[derive(Debug, Clone)]
 pub struct BatchTableOptions {
     /// Delimited-text byte, row, column, and decoded field bounds. Its `delimiter` and `rectangular` fields are
-    /// not used: the delimiter comes from `delimiter`, and rows are always rectangular. `validate` rejects a
-    /// `csv.delimiter` other than the default comma, so that a delimiter set there is never ignored silently.
+    /// not used: the delimiter comes from `delimiter`, and rows are always rectangular. [`Self::validate`] rejects
+    /// a `csv.delimiter` other than the default comma, so that a delimiter set there is never ignored silently.
+    /// Default: `CsvOptions::default()`.
     pub csv: CsvOptions,
     /// Delimiter of a delimited-text table: one ASCII byte other than a double quote, a carriage return, a line
-    /// feed, or NUL. `None` (the default) selects by suffix: comma for `.csv`, tab for `.tsv`, and detection from
-    /// the header line for `.txt` and `.dat` (see `read_batch_cases`). `Some` replaces the suffix rule for every
-    /// delimited-text suffix. A workbook path with `Some` is an input error, and `write_batch_cases` rejects
-    /// `Some`. DesignOptPy has the same option as the `delimiter` keyword of `read_batch_cases`.
+    /// feed, or NUL. Default: `None`, which selects by suffix (see [`read_batch_cases`]). `Some` replaces the
+    /// suffix rule for every delimited-text suffix. A workbook path with `Some` is an input error, and
+    /// [`write_batch_cases`] rejects `Some`.
     pub delimiter: Option<u8>,
-    /// XLSX and ODS archive, expanded worksheet, cell, and text bounds.
+    /// XLSX and ODS archive, expanded worksheet, cell, and text bounds. Default: `WorkbookLimits::default()`.
     pub workbook: WorkbookLimits,
-    /// Select an exact workbook sheet name. `None` uses the first sheet in workbook (XLSX) or document (ODS) order.
+    /// Exact workbook sheet name. Default: `None`, which uses the first sheet in workbook (XLSX) or document
+    /// (ODS) order.
     pub sheet: Option<String>,
-    /// Shared native literal byte, nesting-depth, and scalar-element limits.
+    /// Literal byte, nesting-depth, and scalar-element limits of one cell. Default: `LiteralLimits::default()`.
     pub literals: LiteralLimits,
 }
 
 impl Default for BatchTableOptions {
-    /// Use native IO table limits, the suffix delimiter rule, the first sheet, 32 literal levels, and 100000 scalar
-    /// elements per cell.
+    /// Return the defaults that each field documents.
     fn default() -> Self {
         Self {
             csv: CsvOptions::default(),
@@ -199,11 +224,13 @@ impl Default for BatchTableOptions {
 }
 
 impl BatchTableOptions {
-    /// Validate native table and literal bounds and the delimiter before reading or formatting any cells.
+    /// Validate the table and literal bounds and the delimiter before reading or formatting any cells.
     ///
-    /// Errors: the bound errors of `CsvOptions`, `WorkbookLimits`, and `LiteralLimits`;
-    /// `delimiter must be one ASCII character other than a double quote, a line break, or NUL` for an invalid
-    /// `delimiter` (the message of DesignOptPy); and an error for a `csv.delimiter` other than the comma.
+    /// # Errors
+    ///
+    /// - The bound errors of `CsvOptions`, `WorkbookLimits`, and `LiteralLimits`.
+    /// - `InvalidInput` for a `delimiter` that is not ASCII or is a double quote, a line break, or NUL.
+    /// - `InvalidInput` for a `csv.delimiter` other than the comma.
     pub fn validate(&self) -> Result<()> {
         self.csv.validate()?;
         if self
@@ -234,16 +261,11 @@ const DELIMITER_CANDIDATES: [u8; 4] = *b"\t;,|";
 
 /// Return the delimiter of a `.txt` or `.dat` batch table from its header line.
 ///
-/// Input: the bounded file bytes. A leading UTF-8 byte order mark is skipped. The header line is the bytes before
-/// the first carriage return or line feed. Output: the candidate (tab, semicolon, comma, or vertical bar) that
-/// occurs most often outside double-quoted text; a tie selects the earlier candidate in that order. A double quote
-/// toggles the quoted state, so a doubled quote inside quoted text changes nothing.
-/// Errors: `InvalidInput` with the detection message of DesignOptPy when no candidate occurs.
-///
-/// Theory: the header holds names only, so a comma or a semicolon inside a matrix literal of a data row cannot
-/// affect the choice. Every valid table has the two headers `id` and `reference_id`, so its header holds at least
-/// one delimiter. DesignOptPy counts decoded characters; the counts are equal, because every candidate and the
-/// double quote are ASCII and no byte of a multi-byte UTF-8 sequence is ASCII.
+/// The rule is stated on [`read_batch_cases`]. A double quote toggles the quoted state, so a doubled quote
+/// inside quoted text changes nothing. Every valid table has the two headers `id` and `reference_id`, so its
+/// header holds at least one delimiter. Byte counts equal character counts here, because every candidate and
+/// the double quote are ASCII and no byte of a multi-byte UTF-8 sequence is ASCII.
+/// Errors: `InvalidInput` when no candidate occurs.
 fn detect_delimiter(bytes: &[u8]) -> Result<u8> {
     let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let header = text
@@ -281,9 +303,15 @@ fn detect_delimiter(bytes: &[u8]) -> Result<u8> {
 }
 
 /// Parse one bounded spreadsheet literal without executing an expression.
-/// Accept Booleans, real scalars, quoted text, `[1 2; 3 4]` numeric matrices, and `{...}` cell arrays.
-/// Commas separate vector or cell elements. Plain unrecognized text remains literal text. Blank means inheritance.
-/// Text bytes, nesting depth, and total scalar elements obey `options`.
+///
+/// The literal is a Boolean, a real scalar, quoted text, a `[1 2; 3 4]` numeric matrix, or a `{...}` cell
+/// array. Commas separate vector or cell elements. Plain unrecognized text remains literal text. Blank or
+/// whitespace-only text gives [`BatchOptionValue::Blank`], which means inheritance.
+///
+/// # Errors
+///
+/// The errors of [`BatchTableOptions::validate`], and `InvalidInput` for a malformed matrix or cell literal
+/// or for text that exceeds the byte, nesting-depth, or scalar-element limits of `options.literals`.
 pub fn parse_batch_option(text: &str, options: &BatchTableOptions) -> Result<BatchOptionValue> {
     options.validate()?;
     if text.trim().is_empty() {
@@ -307,8 +335,10 @@ fn batch_literal_value(value: SpreadsheetValue) -> BatchOptionValue {
     }
 }
 
-/// Read literal batch configurations from a native delimited-text or workbook table.
+/// Read literal batch configurations from a delimited-text or workbook table.
 ///
+/// The output holds one case per data row, in source-row order. The cells stay literal:
+/// [`prepare_box_batch_cases`] or [`prepare_component_batch_cases`] turn them into options.
 /// The file suffix, compared without ASCII letter case, selects the reader:
 ///
 /// | Suffix | Reader | Delimiter when `options.delimiter` is `None` |
@@ -321,25 +351,29 @@ fn batch_literal_value(value: SpreadsheetValue) -> BatchOptionValue {
 ///
 /// `.xltx` and `.xltm` are Excel templates in the archive format of `.xlsx` and `.xlsm`. Reading `.xlsm` and
 /// `.xltm` runs no macros. An explicit `options.delimiter` replaces the suffix rule for every delimited-text
-/// suffix. Detection (`.txt` and `.dat`): skip a UTF-8 byte order mark, take the bytes before the first carriage
-/// return or line feed, and count tab, semicolon, comma, and vertical bar outside double-quoted text; the largest
-/// count wins, and a tie selects the earlier one in that order. A space is never a delimiter, because a matrix
-/// literal such as `[1 2]` holds spaces. The rule reads only the header, which holds names, so a comma inside a
-/// matrix literal of a data row cannot change the choice. Delimited text then follows the CSV rules: a double quote
-/// quotes a field, a doubled quote is one quote, rows are rectangular, and `options.csv` bounds the bytes, rows,
-/// columns, and fields.
+/// suffix.
 ///
-/// Require unique exact `id` and `reference_id` headers. Trim identifiers and retain source-row order.
-/// A blank or repeated `id` fails. A nonblank `reference_id` must name an `id` of the same table.
-/// Workbook selection is explicit or uses the first sheet. Only the selected sheet is decoded; the file-level
-/// workbook preflight still checks every entry or sheet. Readers never evaluate formulas or launch external programs.
+/// Delimiter detection (`.txt` and `.dat`) skips a UTF-8 byte order mark and takes the bytes before the first
+/// carriage return or line feed. It counts tab, semicolon, comma, and vertical bar outside double-quoted text.
+/// The largest count wins, and a tie selects the earlier one in that order. A space is never a delimiter,
+/// because a matrix literal such as `[1 2]` holds spaces. The rule reads only the header, which holds names,
+/// so a comma inside a matrix literal of a data row cannot change the choice. Delimited text then follows the
+/// CSV rules: a double quote quotes a field, a doubled quote is one quote, rows are rectangular, and
+/// `options.csv` bounds the bytes, rows, columns, and fields.
 ///
-/// Errors (`InvalidInput`, with the messages of DesignOptPy for the first three): an unsupported suffix, such as a
-/// legacy `.xls` or binary `.xlsb` workbook, gives `batch tables must be delimited text (.csv, .tsv, .txt, .dat)
-/// or workbooks (.xlsx, .xlsm, .xltx, .xltm, .ods); save a .xls or .xlsb workbook as .xlsx`, also with a
-/// delimiter; a workbook suffix with `Some` delimiter gives `delimiter applies only to delimited text tables
-/// (.csv, .tsv, .txt, .dat)`; a header without a candidate gives the detection error; and the option, limit,
-/// header, identifier, and cell errors of the table rules. A file that cannot be opened or read is `Io`.
+/// The header must hold unique exact `id` and `reference_id` columns. Identifiers are trimmed. Only the
+/// selected workbook sheet is decoded, but the file-level workbook preflight still checks every entry or sheet.
+/// Readers never evaluate formulas or launch external programs.
+///
+/// # Errors
+///
+/// - `InvalidInput` for an unsupported suffix, such as a legacy `.xls` or binary `.xlsb` workbook, also with
+///   a delimiter.
+/// - `InvalidInput` for a workbook suffix with `Some` delimiter.
+/// - `InvalidInput` for a `.txt` or `.dat` header without a delimiter candidate.
+/// - `InvalidInput` for a missing or repeated `id` or `reference_id` header, a blank or repeated `id`, a
+///   nonblank `reference_id` that names no `id` of the table, an exceeded limit, or a malformed cell.
+/// - `Io` when the file cannot be opened or read.
 pub fn read_batch_cases(
     path: impl AsRef<Path>,
     options: &BatchTableOptions,
@@ -401,9 +435,8 @@ pub fn read_batch_cases(
 
 /// Read the bytes of a delimited-text batch table once, bounded by `max_bytes`.
 ///
-/// Inputs: the file path and the byte limit of `BatchTableOptions::csv`. Output: the file bytes, which the
-/// delimiter detection and the CSV parser both use. Errors: `Io` when the file cannot be opened or read, and
-/// `InvalidInput("input exceeds its byte limit")`, the message of the native CSV reader, for a larger file.
+/// The delimiter detection and the CSV parser both use the returned bytes. Errors: `Io` when the file cannot
+/// be opened or read, and `InvalidInput` with the message of the CSV reader for a larger file.
 fn read_text_table(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
     use std::io::Read;
     let file = std::fs::File::open(path)
@@ -518,8 +551,16 @@ fn batch_cases_from_rows(
 }
 
 /// Convert configurations into typed options, applying each nonblank case value over `fixed`.
-/// `apply` mutates one canonical option. `validate` checks every completed record before any runner starts.
-/// Callbacks can resolve caller-owned configured functions without evaluating function names from input data.
+///
+/// `apply` receives a fresh copy of `fixed`, a column name, and the nonblank value, and sets one option.
+/// `validate` checks every completed record before any runner starts. Such callbacks can resolve
+/// caller-owned functions from a registry, so function names in input data are never evaluated.
+/// The output keeps the case order.
+///
+/// # Errors
+///
+/// The identifier errors of [`validate_batch_cases`], and the first error of `apply` or `validate`, with
+/// the case identifier added to its message.
 pub fn prepare_batch_cases<O: Clone>(
     cases: &[BatchCase<BatchConfiguration>],
     fixed: &O,
@@ -615,13 +656,12 @@ fn batch_json_value(value: &BatchOptionValue) -> Result<serde_json::Value> {
 
 /// Return a batch value whose enumerated text is replaced by the canonical choice name.
 ///
-/// Input: the option name (a field or a dotted nested field) and the cell value. Output: for a text cell of an
-/// enumerated option (`requirement_space`, `apply_leanness`, `trimming_order`, `leanness_order`, `trimming.passes`,
-/// `trimming.order`, `trimming.leanness_order`, the `performance_scoring` policies, and the component shape
-/// types), the canonical name that the
-/// text names under the choice-name rule of `designopt_core::choice_names`; otherwise the value unchanged. Serde
-/// then reads the canonical name, so a table matches choice names as DesignOptPy does. A text that names no choice
-/// stays unchanged and fails in serde with the list of valid names.
+/// `name` is a field or a dotted nested field. A text cell of an enumerated option (`requirement_space`,
+/// `apply_leanness`, `trimming_order`, `leanness_order`, `trimming.passes`, `trimming.order`,
+/// `trimming.leanness_order`, the `performance_scoring` policies, and the component shape types) becomes the
+/// canonical name that it names under the choice-name rule of `designopt_core::choice_names`. Every other
+/// value is returned unchanged. A text that names no choice stays unchanged and fails in serde with the list
+/// of valid names.
 fn canonical_batch_text(name: &str, value: &BatchOptionValue) -> BatchOptionValue {
     let BatchOptionValue::Text(text) = value else {
         return value.clone();
@@ -671,7 +711,7 @@ enum TableColumn {
     /// The `number_samples` column: one count, or a schedule vector. The workflow applies it after
     /// every other column, because a vector fills only the phase schedules that are still absent.
     NumberSamples,
-    /// The `growth_adaptation` column: the exact policy text `linear`, `volume`, or `volume-conservative`.
+    /// The `growth_adaptation` column: the policy name `linear`, `volume`, or `volume-conservative`.
     GrowthAdaptation,
     /// The `growth_adaptation_options` name-value cell. Its one key `minimum_growth_exponent` sets the field of
     /// the same name. The workflow applies it after every other column, because it needs the final policy.
@@ -679,12 +719,7 @@ enum TableColumn {
 }
 
 /// Columns that box and component tables share, with the option field that each one sets.
-/// Column names are the option names of DesignOptPy, compared exactly (case-sensitive, no trimming).
-/// These columns have the same meaning in DesignOptPy. `growth_adaptation` takes the policy names
-/// `linear`, `volume`, and `volume-conservative`, which DesignOptPy maps to its three built-in policies.
-/// `growth_adaptation_options` holds the keyword `minimum_growth_exponent` of the two volume policies.
-/// A column that holds a function has no text form. Input text never resolves executable functions.
-/// Use `prepare_batch_cases` with a caller-owned registry for those.
+/// The column contract is on [`BatchConfiguration`].
 const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
     ("requirement_space", TableColumn::Field("requirement_space")),
     ("apply_leanness", TableColumn::Field("apply_leanness")),
@@ -926,10 +961,8 @@ const COMPONENT_COLUMNS: &[(&str, TableColumn)] = &[
 ];
 
 /// Option fields of a cap. `Inf` in the table means no limit, so the field becomes `None`.
-/// DesignOptPy reads `Inf` the same way for the three evaluation caps, `maximum_trimming_passes`,
-/// `maximum_sampler_evaluations`, and `maximum_refill_batch_size` inside `candidate_sampler_options`
-/// (the field `sampling.maximum_refill_batch_size`). `maximum_batches` is not a cap of this kind: DesignOptPy has no
-/// unlimited batch count, so both readers require a finite positive integer there.
+/// `maximum_batches` is not a cap of this kind. A rejection sampler without a batch cap need not end on
+/// an empty region, so the reader requires a finite positive integer there.
 const CAP_FIELDS: &[&str] = &[
     "maximum_function_evaluations",
     "maximum_exploration_evaluations",
@@ -1002,10 +1035,15 @@ fn batch_name_value_pairs(value: &BatchOptionValue) -> Result<Vec<(String, &Batc
 }
 
 /// Convert a name-value cell into a configuration keyed by its names, as one table row holds it.
+///
 /// The cell is one row of alternating names and values, `{'a',1,'b',2}`, or rows of exactly two entries,
 /// `{'a',1;'b',2}`. Names are text and compare exactly. A later repeated name replaces the earlier one.
-/// `{}` gives an empty configuration. Any other value, such as text or a matrix, is an input error.
-/// The X-Ray `optimization_options` cell uses this form with box batch-table column names.
+/// `{}` gives an empty configuration.
+///
+/// # Errors
+///
+/// `InvalidInput` for a value that is not a cell, such as text or a matrix, for a cell of another shape,
+/// and for a name that is not text.
 pub fn name_value_configuration(value: &BatchOptionValue) -> Result<BatchConfiguration> {
     Ok(batch_name_value_pairs(value)?
         .into_iter()
@@ -1039,7 +1077,7 @@ fn positive_count(value: &BatchOptionValue) -> Option<usize> {
     }
 }
 
-/// The value of a `number_samples` cell, with the meaning of DesignOptPy `CommonSsoOptions.number_samples`.
+/// The value of a `number_samples` cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SampleCount {
     /// One sample count for every iteration of both phases.
@@ -1082,8 +1120,8 @@ fn batch_sample_count(value: &BatchOptionValue) -> Result<SampleCount> {
     }
 }
 
-/// Read a `growth_adaptation` cell. The value is the exact, case-sensitive text `linear`, `volume`, or
-/// `volume-conservative`. `[]` selects the default `volume` policy, as `None` does in DesignOptPy.
+/// Read a `growth_adaptation` cell: `linear`, `volume`, or `volume-conservative` under the choice-name rule.
+/// `[]` selects the default `volume` policy.
 /// Any other text, a number, a Boolean, or a cell fails with an error that lists the three names.
 fn batch_growth_adaptation(value: &BatchOptionValue) -> Result<GrowthAdaptation> {
     let policy = match value {
@@ -1100,10 +1138,9 @@ fn batch_growth_adaptation(value: &BatchOptionValue) -> Result<GrowthAdaptation>
 
 /// Read a `growth_adaptation_options` name-value cell, such as `{'minimum_growth_exponent',2}`.
 ///
-/// Output: the minimum growth exponent of the cell, or `None` for a cell without keys (`{}`).
+/// The output is the minimum growth exponent of the cell, or `None` for a cell without keys (`{}`).
 /// The only key is `minimum_growth_exponent`, a finite positive number. Another key fails with
-/// `unknown growth_adaptation option: <name>`. DesignOptPy binds the same key to its volume policy
-/// and checks it only at the first growth update; this reader checks it before the first case runs.
+/// `unknown growth_adaptation option: <name>`. The check runs before the first case runs.
 fn batch_growth_adaptation_options(value: &BatchOptionValue) -> Result<Option<f64>> {
     let mut exponent = None;
     for (name, item) in batch_name_value_pairs(value)? {
@@ -1125,10 +1162,9 @@ fn batch_growth_adaptation_options(value: &BatchOptionValue) -> Result<Option<f6
 
 /// Set the minimum growth exponent of a `growth_adaptation_options` cell after every other column is applied.
 ///
-/// Inputs: the exponent of the cell (`None` sets nothing), the resulting growth policy of the case, which
-/// comes from the case or from the fixed options, and the field to set. The exponent exists only for the two
-/// volume policies, so `Linear` fails with `minimum_growth_exponent needs the volume or volume-conservative policy`.
-/// The error names the column.
+/// `exponent` `None` sets nothing. `policy` is the resulting growth policy of the case, from the case or from
+/// the fixed options. The exponent exists only for the two volume policies, so `Linear` fails with an error
+/// that names the column.
 fn apply_growth_adaptation_options(
     exponent: Option<f64>,
     policy: GrowthAdaptation,
@@ -1179,8 +1215,7 @@ fn apply_table_case<'a, O>(
             let unavailable = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
             apply_field(options, field, &unavailable)
         } else if field == "sampling.maximum_evaluations" && number(0.0) {
-            // A zero proposal cap can only stop the run at the first sampler call.
-            // DesignOptPy rejects it before model work, so the table reader rejects it too.
+            // A zero proposal cap can only stop the run at the first sampler call, so the reader rejects it.
             Err(DesignOptError::InvalidInput(
                 "maximum_sampler_evaluations must be a positive integer, Inf, or []".into(),
             ))
@@ -1196,7 +1231,7 @@ fn apply_table_case<'a, O>(
     };
     let mut columns = Vec::with_capacity(configuration.len());
     for (column, value) in configuration {
-        // DesignOptPy reads this column as the record threshold of a run. Native runs have no such option.
+        // Native runs write progress records through the `log` facade, so no option sets a record threshold.
         if column == "logging_level" {
             return Err(DesignOptError::InvalidInput(
                 "batch table column 'logging_level' has no DesignOptRs option: native runs write records through the log facade, and the application selects them".into(),
@@ -1236,8 +1271,8 @@ fn apply_table_case<'a, O>(
             TableColumn::CandidateSamplerOptions => {
                 batch_name_value_pairs(value).and_then(|pairs| {
                     pairs.into_iter().try_for_each(|(name, item)| match name.as_str() {
-                        // DesignOptPy has no unlimited batch count, and a rejection sampler without a
-                        // batch cap need not end on an empty region. So the cap is a finite positive integer.
+                        // A rejection sampler without a batch cap need not end on an empty region.
+                        // So the cap is a finite positive integer.
                         "maximum_batches" => {
                             let count = positive_count(item).ok_or_else(|| {
                                 DesignOptError::InvalidInput(
@@ -1320,7 +1355,7 @@ fn apply_box_batch_option(
                 DesignOptError::InvalidInput(format!("box options have no field '{name}'"))
             })?;
     }
-    // `[]` is the only empty schedule, as in DesignOptPy. An empty cell `{}` is no vector.
+    // `[]` is the only empty schedule. An empty cell `{}` is no vector.
     if field.is_array() && matches!(value, BatchOptionValue::Cells(rows) if rows.is_empty()) {
         return Err(DesignOptError::InvalidInput(format!(
             "box batch option '{name}': {{}} is not a schedule; use [] for no schedule"
@@ -1339,11 +1374,15 @@ fn apply_box_batch_option(
     Ok(())
 }
 
-/// Prepare native box options from table configurations and a caller's fixed defaults.
-/// Nonblank case values override `fixed`; blank cells inherit it. Validate every case before returning any run-ready records.
-/// Columns are the box option names of DesignOptPy, compared exactly.
-/// An unknown column is an error, even when all its cells are blank, and so is a component-only column.
-/// Each case goes through `prepare_box_options`.
+/// Prepare box options from table configurations and a caller's fixed options.
+///
+/// Each case goes through [`prepare_box_options`]: nonblank case values override `fixed`, and blank cells
+/// inherit it. Every case is validated before any record returns. The output keeps the case order.
+///
+/// # Errors
+///
+/// The identifier errors of [`validate_batch_cases`], and the first error of [`prepare_box_options`], with
+/// the case identifier added to its message.
 pub fn prepare_box_batch_cases(
     cases: &[BatchCase<BatchConfiguration>],
     fixed: &BoxSsoOptions,
@@ -1356,15 +1395,19 @@ pub fn prepare_box_batch_cases(
 
 /// Apply one box configuration over `fixed` and return validated options.
 ///
-/// Input: a configuration keyed by box batch-table column names, as one row of a box table or the X-Ray
-/// `optimization_options` cell holds it. Output: a copy of `fixed` with each nonblank value applied, or an
-/// input error that names the column. A box table and the X-Ray cell use this one code path, so a name and a
-/// value mean the same in both.
+/// `configuration` is keyed by box batch-table column names (see [`BatchConfiguration`]), as one row of a
+/// box table or a [`name_value_configuration`] cell holds it. The output is a copy of `fixed` with each
+/// nonblank value applied.
 ///
-/// A scalar `number_samples` sets `number_samples`. A `number_samples` vector is a schedule with the meaning
-/// of DesignOptPy: after every column is applied, it fills `exploration_samples` and `consolidation_samples`
-/// where each is still empty, and `number_samples` becomes its first entry. A phase with its own schedule keeps it.
-/// `BoxSsoOptions` needs no extra field, because its phase schedules already hold the plan.
+/// A scalar `number_samples` sets `number_samples`. A `number_samples` vector is a schedule whose last entry
+/// repeats. After every column is applied, it fills `exploration_samples` and `consolidation_samples` where
+/// each is still empty, and `number_samples` becomes its first entry. A phase with its own schedule keeps it.
+///
+/// # Errors
+///
+/// `InvalidInput`, naming the column, for an unknown or component-only column (also when its cell is blank)
+/// and for a value that breaks the rules of [`BatchConfiguration`]. The validation errors of the completed
+/// [`BoxSsoOptions`].
 pub fn prepare_box_options(
     configuration: &BatchConfiguration,
     fixed: &BoxSsoOptions,
@@ -1478,7 +1521,7 @@ fn apply_component_batch_option(
     match name {
         "exploration_samples" => options.exploration_samples = batch_count_schedule(value)?,
         "consolidation_samples" => options.consolidation_samples = batch_count_schedule(value)?,
-        // `[]` means no padding limit, as `None` does in DesignOptPy. It also clears the scalar field
+        // `[]` means no padding limit. It also clears the scalar field
         // that a schedule of `None` falls back to, so a fixed scalar limit does not return.
         "minimum_padding_schedule" => {
             options.minimum_padding_schedule = batch_count_schedule(value)?;
@@ -1509,10 +1552,9 @@ fn apply_component_batch_option(
 /// Without that column, the rows keep the on or off state of the fixed options. A type column never turns rows on or off.
 /// While the rows are on, the type of the phase is `shape_type`, else `shape_type_<phase>`, else the fixed type,
 /// else the `ComponentSsoOptions` default of the phase (`advanced` in exploration, `simple` in consolidation).
-/// Type values are exactly `advanced` or `simple`. This is the DesignOptPy rule.
-/// One Rust field holds the type and the on or off state, so a field that is `None` holds no fixed type.
+/// Type values are `advanced` or `simple` under the choice-name rule.
+/// One field holds the type and the on or off state, so a field that is `None` holds no fixed type.
 /// When the fixed options remove the rows and the case turns them on without a type, the phase default applies.
-/// DesignOptPy uses its separate fixed type there, which is the same default unless an API caller set another type.
 fn apply_component_shape_columns(
     options: &mut ComponentSsoOptions,
     shapes: &BTreeMap<&str, &BatchOptionValue>,
@@ -1570,13 +1612,21 @@ fn apply_component_shape_columns(
     Ok(())
 }
 
-/// Prepare native component options, preserving defaults, explicit phase allocations, and typed measurement policies.
-/// Blank cells inherit `fixed`. Columns are the component option names of DesignOptPy, compared exactly.
-/// An unknown column is an error, even when all its cells are blank, and so is a box-only column.
-/// Scalar or vector schedules retain their fixed or repeat-last behavior. Every completed options record is validated.
-/// A scalar `number_samples` sets `number_samples` and clears a fixed `sample_schedule`, so the scalar applies as in
-/// DesignOptPy. A `number_samples` vector becomes `sample_schedule`, and `number_samples` becomes its first entry.
-/// Phase schedules (`exploration_samples`, `consolidation_samples`) keep precedence over both.
+/// Prepare component options from table configurations and a caller's fixed options.
+///
+/// Nonblank case values override `fixed`, and blank cells inherit it, also the explicit phase allocations
+/// and measure policies. Scalar or vector schedules keep their fixed or repeat-last behavior. A scalar
+/// `number_samples` sets `number_samples` and clears a fixed `sample_schedule`, so the scalar applies. A
+/// `number_samples` vector becomes `sample_schedule`, and `number_samples` becomes its first entry. Phase
+/// schedules (`exploration_samples`, `consolidation_samples`) keep precedence over both. The output keeps
+/// the case order.
+///
+/// # Errors
+///
+/// - The identifier errors of [`validate_batch_cases`].
+/// - `InvalidInput`, naming the case and the column, for an unknown or box-only column (also when all its
+///   cells are blank) and for a value that breaks the rules of [`BatchConfiguration`].
+/// - The validation errors of each completed [`ComponentSsoOptions`].
 pub fn prepare_component_batch_cases(
     cases: &[BatchCase<BatchConfiguration>],
     fixed: &ComponentSsoOptions,
@@ -1709,13 +1759,22 @@ fn format_batch_literal(value: &BatchOptionValue, limits: &LiteralLimits) -> Res
         limits,
     )
 }
-/// Write literal batch configurations as native CSV or XLSX tables with exact `id` and `reference_id` columns.
-/// Use the union of option names in sorted order. Missing options write blank inheritance cells.
-/// XLSX uses `options.sheet` or `Batch`. Output limits are checked by the native IO writer.
-/// A `.csv` table is always comma-separated. `options.delimiter` applies only to reading, so `Some` returns
-/// `InvalidInput("delimiter applies only to reading batch tables; write_batch_cases writes comma-separated .csv
-/// tables")`, and `validate` rejects a `csv.delimiter` other than the comma; neither creates a file.
-/// DesignOptPy has no batch writer, so this is native behavior only.
+/// Write literal batch configurations as a CSV or XLSX table that [`read_batch_cases`] reads back.
+///
+/// The columns are `id`, `reference_id`, and the union of option names in sorted order. A case without an
+/// option writes a blank cell, which means inheritance. A `.csv` table is always comma-separated. An XLSX
+/// table uses the sheet `options.sheet`, or `Batch` when it is `None`. Every check runs before any file is
+/// created.
+///
+/// # Errors
+///
+/// - The errors of [`BatchTableOptions::validate`], and `InvalidInput` for `Some` delimiter, which applies
+///   only to reading.
+/// - The identifier errors of [`validate_batch_cases`], and `InvalidInput` for an untrimmed identifier, a
+///   blank option name, or an option named `id` or `reference_id`.
+/// - `InvalidInput` for a literal that exceeds `options.literals`, an output limit, or a suffix other than
+///   `.csv` or `.xlsx`.
+/// - `Io` when the file cannot be written.
 pub fn write_batch_cases(
     path: impl AsRef<Path>,
     cases: &[BatchCase<BatchConfiguration>],
@@ -1815,7 +1874,14 @@ pub fn write_batch_cases(
 }
 
 /// Validate all case identifiers and option records before any model work.
-/// `validate_options` receives each effective options record. Empty batches are valid.
+///
+/// `validate_options` receives each effective options record. Identifiers compare exactly, so `A` and `a`
+/// are two cases. An empty batch is valid.
+///
+/// # Errors
+///
+/// - `InvalidInput` for a blank or repeated `id`, and for a `reference_id` that names no `id` of the batch.
+/// - The first error of `validate_options`, with the case identifier added to its message.
 pub fn validate_batch_cases<O>(
     cases: &[BatchCase<O>],
     mut validate_options: impl FnMut(&O) -> Result<()>,
@@ -1865,10 +1931,11 @@ pub struct BatchRun<O, T> {
     pub result: T,
 }
 
-/// A case failure with its original numerical error retained as a typed source.
+/// A case failure with its original error retained as a typed source.
 #[derive(Debug)]
 pub struct BatchFailure {
-    /// Failed case identifier.
+    /// Failed case identifier, or `<validation>` for a validation error that [`run_batch`] or
+    /// [`run_batch_parallel`] finds before the first case runs.
     pub case_id: String,
     /// Original error category and diagnostic message.
     pub source: DesignOptError,
@@ -1888,8 +1955,10 @@ impl std::error::Error for BatchFailure {
     }
 }
 
-/// Streaming generic batch runner. It stores no completed results.
-/// The first runner failure ends the stream after returning that case's typed error.
+/// Streaming generic batch runner, created by [`iter_batch`]. It stores no completed results.
+///
+/// Each item runs one case from a fresh clone of the common generator start. The first runner failure
+/// ends the stream after it returns the typed error of that case.
 pub struct BatchIter<'a, O, T, R, F> {
     cases: std::slice::Iter<'a, BatchCase<O>>,
     baseline: R,
@@ -1898,10 +1967,15 @@ pub struct BatchIter<'a, O, T, R, F> {
     output: PhantomData<T>,
 }
 
-/// Create a streaming batch after validating all IDs and options.
-/// The runner receives each case and a mutable clone of `baseline`.
-/// Generator clones must copy independent state. Under this contract, the caller's generator never advances.
-/// The runner can capture an evaluator or create one per case.
+/// Create a streaming batch after validating all identifiers and options.
+///
+/// The runner receives each case and a mutable clone of `baseline`. `R::clone` must copy independent
+/// state; then the caller's generator never advances. The runner can capture an evaluator or create one
+/// per case.
+///
+/// # Errors
+///
+/// The errors of [`validate_batch_cases`], before any runner call.
 pub fn iter_batch<'a, O: Clone, T, R: Rng + Clone, F>(
     cases: &'a [BatchCase<O>],
     baseline: &R,
@@ -1927,8 +2001,7 @@ where
 {
     type Item = std::result::Result<BatchRun<O, T>, BatchFailure>;
 
-    /// Execute one case from the common starting generator state.
-    /// Return its complete output or a typed failure. Do not accumulate previous outputs.
+    /// Run the next case from the common generator start and return its output or its typed failure.
     fn next(&mut self) -> Option<Self::Item> {
         if self.failed {
             return None;
@@ -1942,8 +2015,6 @@ where
 
 /// Run one case from a fresh clone of the common generator start.
 ///
-/// Inputs: the case, the common generator start `baseline`, and the `runner` of the case.
-/// Output: the completed record with a copy of the case, or the runner error with the case identifier.
 /// The clone gives every case the same first draws, so the cases use common random numbers.
 fn run_case<O: Clone, T, R: Clone>(
     case: &BatchCase<O>,
@@ -1963,8 +2034,14 @@ fn run_case<O: Clone, T, R: Clone>(
     }
 }
 
-/// Collect the generic batch stream. All case options are checked before the first runner call.
-/// Return completed records in input order, or the first typed case failure.
+/// Collect the generic batch stream of [`iter_batch`].
+///
+/// The output holds the completed records in input order.
+///
+/// # Errors
+///
+/// The first case failure. A validation error of [`validate_batch_cases`], found before the first runner
+/// call, has the case identifier `<validation>`.
 pub fn run_batch<O: Clone, T, R: Rng + Clone>(
     cases: &[BatchCase<O>],
     baseline: &R,
@@ -1979,21 +2056,20 @@ pub fn run_batch<O: Clone, T, R: Rng + Clone>(
     stream.collect()
 }
 
-/// Collect a generic batch on up to `workers` threads, with the same answer as `run_batch`.
+/// Collect a generic batch on up to `workers` threads, with the same answer as [`run_batch`].
 ///
-/// Inputs: `cases`, `baseline`, and `validate_options` as for `run_batch`; `workers`, the largest number
-/// of threads (default choice `WorkerCount::ONE`); and a `runner` that threads can share (`Fn + Sync`).
-/// Output: the completed records in input order, or the first case failure in input order.
-/// A validation error uses the case identifier `<validation>`, as in `run_batch`.
+/// `cases`, `baseline`, and `validate_options` are as for [`run_batch`]. `workers` is the largest number
+/// of threads; `WorkerCount::ONE` runs the cases on the calling thread in input order and stops at the
+/// first failure, exactly as [`run_batch`] does. The `runner` must be shareable between threads
+/// (`Fn + Sync`). The output holds the completed records in input order.
 ///
-/// With one worker, the cases run on the calling thread in input order, and the batch stops at the
-/// first failure, exactly as `run_batch` does. With more workers, several cases run at the same time.
+/// The thread schedule changes no record (see the [module documentation](self)), but a runner that keeps
+/// state between cases, such as a shared counter, breaks this. After a failure, later cases can also
+/// have run; their outputs are dropped. Elapsed times can change, because the threads compete for processors.
 ///
-/// Theory: each case starts from its own clone of `baseline` and reads no output of another case.
-/// The cases are therefore independent, and the order in which threads finish them changes no record.
-/// A runner that keeps state between cases breaks this independence, for example a shared counter.
-/// After a failure, cases above the failed case can also have run; their outputs are dropped.
-/// Elapsed times can change, because the threads compete for processors.
+/// # Errors
+///
+/// The first case failure in input order. A validation error has the case identifier `<validation>`.
 pub fn run_batch_parallel<O, T, R>(
     cases: &[BatchCase<O>],
     baseline: &R,
@@ -2014,12 +2090,12 @@ where
     try_map_ordered(workers, cases, |_, case| run_case(case, baseline, &runner))
 }
 
-/// One retained iteration's scientific summary. Counts describe evaluated samples only.
+/// Summary of one retained box iteration. Counts describe evaluated samples only.
 ///
 /// Normalized measures divide by the configured measure of the domain, so the units of one measure function cancel.
 /// A change ratio divides by the previous iteration. The first iteration has a zero predecessor. A ratio is NaN
 /// (undefined) when the predecessor is zero, NaN, or infinite, or when the quotient is not finite, so the first
-/// ratio is always NaN, as in DesignOptPy. NaN never reads as a measured growth.
+/// ratio is always NaN. A growth from zero has no finite ratio, and NaN never reads as a measured growth.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxIterationMetrics {
     /// Exploration or consolidation phase.
@@ -2078,11 +2154,9 @@ pub struct BoxIterationMetrics {
 
 /// Return one change ratio `current / previous`, or NaN when it is undefined.
 ///
-/// Inputs: the value of this iteration and the value of the previous one; `None` marks the first iteration, whose
-/// predecessor is zero. Output: the quotient, or NaN when the predecessor is zero, NaN, or infinite, or when the quotient
-/// is not finite. The ratio describes relative growth, and a growth from zero or from an undefined value has no finite
-/// ratio. An infinite ratio would read as a measured, unbounded growth in ratio plots, so NaN marks it undefined.
-/// DesignOptPy uses the same rule.
+/// `previous` `None` marks the first iteration, whose predecessor is zero. The rule is stated on
+/// [`BoxIterationMetrics`]. An infinite ratio would read as a measured, unbounded growth in ratio plots,
+/// so NaN marks it undefined.
 fn change_ratio(current: f64, previous: Option<f64>) -> f64 {
     let previous = previous.unwrap_or(0.0);
     let ratio = current / previous;
@@ -2095,9 +2169,8 @@ fn change_ratio(current: f64, previous: Option<f64>) -> f64 {
 
 /// Return the change ratio of an optional component metric, or `None` when it is undefined.
 ///
-/// Inputs: the value of this iteration and the value of the previous one, each `None` when unavailable; the first
-/// iteration passes `None`, because its predecessor is zero. Output: `None` for an unavailable value or predecessor,
-/// and wherever `change_ratio` gives NaN; otherwise the finite quotient. Box metrics give NaN in the same cases.
+/// The first iteration passes `previous` `None`, because its predecessor is zero. The output is `None` for an
+/// unavailable value or predecessor and wherever `change_ratio` gives NaN; otherwise the finite quotient.
 fn optional_change_ratio(current: Option<f64>, previous: Option<f64>) -> Option<f64> {
     let ratio = change_ratio(current?, previous);
     (!ratio.is_nan()).then_some(ratio)
@@ -2147,9 +2220,9 @@ pub struct BoxRunMetrics {
     pub evaluated_rows: usize,
     /// Actual evaluator calls.
     pub evaluation_batches: usize,
-    /// Optimizer's own termination reason.
+    /// Termination reason of the optimizer, copied from the result.
     pub termination_reason: SsoTerminationReason,
-    /// Ordered phase and operation stop evidence from the optimizer.
+    /// All applicable stopping facts of the optimizer, in its order.
     pub termination_reasons: Vec<SsoTerminationReason>,
     /// Whether any useful evaluated rows support the returned candidate.
     pub has_useful_retained_evidence: bool,
@@ -2173,9 +2246,15 @@ pub struct BoxRunMetrics {
     pub history: Option<Vec<BoxIterationMetrics>>,
 }
 
-/// Convert a native box result into truthful scalar totals and optional iteration summaries.
-/// Preserve sampled pre-trim purity as pre-trim evidence. It is not a final-region certificate.
-/// A non-finite box or domain measure keeps the completed run, and the matching metric is `None`.
+/// Reduce a box result to scalar totals and optional iteration summaries.
+///
+/// Sampled pre-trim purity stays pre-trim evidence. It does not certify the final region. A nonfinite box
+/// or domain measure keeps the completed run, and the matching metric is `None`. `history` is `None` when
+/// the result retained no iterations.
+///
+/// # Errors
+///
+/// `Numerical` when the cumulative evaluation count overflows `usize`.
 pub fn postprocess_box(result: &BoxOptimizationResult) -> Result<BoxRunMetrics> {
     let volume = available_volume(&result.candidate_box);
     let domain_volume = available_volume(&result.design_space);
@@ -2281,13 +2360,12 @@ pub fn postprocess_box(result: &BoxOptimizationResult) -> Result<BoxRunMetrics> 
 }
 
 /// Streamed batch runs, together with what the common case limits changed before the first run.
-/// `limit_diagnostics` holds the cases that the limits changed and the cases that the limits made equal.
-/// Two equalized cases execute equal settings, so their comparison says nothing about the declared difference.
+///
 /// Iterate this value to run the cases one by one.
 pub struct BatchRuns<I> {
     /// Cases that the limits changed, and declared cases that the limits made equal.
     pub limit_diagnostics: BatchCaseLimitDiagnostics,
-    /// The case stream. It stops after the first failure.
+    /// The case stream. It ends after the first failure.
     pub runs: I,
 }
 
@@ -2301,7 +2379,6 @@ impl<I: Iterator> Iterator for BatchRuns<I> {
 }
 
 /// Completed batch runs of a collecting runner, together with what the common case limits changed.
-/// `limit_diagnostics` has the meaning of `BatchRuns::limit_diagnostics`.
 #[derive(Debug)]
 pub struct CollectedBatchRuns<T> {
     /// Cases that the limits changed, and declared cases that the limits made equal.
@@ -2310,26 +2387,34 @@ pub struct CollectedBatchRuns<T> {
     pub runs: std::result::Result<Vec<T>, BatchFailure>,
 }
 
-/// Final box and metrics, with an optional complete optimization trace.
+/// Final box and metrics of one batch case, with an optional complete optimization result.
 #[derive(Debug, Clone, Serialize)]
 pub struct BatchBoxRun {
-    /// Final candidate geometry, preserved even when the full trace is discarded.
+    /// Final candidate box, kept also without the complete result.
     pub solution_space: DesignBox,
-    /// Scientific summary computed before optional trace removal.
+    /// Summary, computed from the complete result before it is dropped.
     pub metrics: BoxRunMetrics,
-    /// Full result, or `None` when metrics-only retention was requested.
+    /// Complete result, or `None` for metrics-only retention.
     pub optimization_result: Option<BoxOptimizationResult>,
-    /// Actual resolved options, retained also when the complete trace is released.
+    /// Executed options after the case limits, kept also without the complete result.
     pub executed_options: BoxSsoOptions,
 }
 
-/// Stream native box SSO cases with matched generator starts and a shared mutable evaluator.
-/// Validate every options record and the common initial box before any model evaluation.
-/// `retain_optimization_results=false` changes retention only. It does not change search work or options.
-/// Use generic `iter_batch` to create isolated evaluators or run component SSO cases.
-/// Use `run_batch_box_parallel` to run the cases on several threads with one evaluator per case.
-/// The returned value iterates the runs and holds the limit diagnostics.
-/// The generator type must own its state (`'static`), because each run records a `ChaCha8Rng` start state.
+/// Stream box SSO cases with matched generator starts and one shared mutable evaluator.
+///
+/// All cases start from `initial` in `domain`. `retain_optimization_results` `false` keeps only the metrics,
+/// the final box, and the executed options; it changes no search work and no option. `case_limits` applies
+/// [`BatchCaseLimits`] through [`prepare_box_case_limits`]; `None` runs the declared options. The returned
+/// value iterates the runs and holds the limit diagnostics. The generator type must own its state
+/// (`'static`), because each run records a `ChaCha8Rng` start state.
+///
+/// Use [`iter_batch`] to create one evaluator per case, and [`run_batch_box_parallel`] to run the cases on
+/// several threads.
+///
+/// # Errors
+///
+/// Before any model evaluation: `InvalidInput` when `initial` is not inside `domain` or has another
+/// dimension, and the errors of [`prepare_box_case_limits`]. A case failure is an item of the stream.
 pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'static>(
     cases: &[BatchCase<BoxSsoOptions>],
     evaluator: &'a mut E,
@@ -2403,10 +2488,6 @@ fn validate_batch_box(initial: &DesignBox, domain: &DesignBox) -> Result<()> {
 }
 
 /// Run one box SSO case from a fresh clone of `baseline` and summarize it.
-///
-/// Inputs: the case evaluator, the common initial box and domain, the executed options of the case,
-/// the common generator start, and the retention choice. Output: the final box, the metrics, the
-/// executed options, and the complete result when `retain_optimization_results` is true.
 fn run_box_case<E: DesignEvaluator + ?Sized, R: Rng + Clone + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
@@ -2426,26 +2507,24 @@ fn run_box_case<E: DesignEvaluator + ?Sized, R: Rng + Clone + 'static>(
     })
 }
 
-/// Run native box SSO cases on up to `workers` threads, with one new evaluator for each case.
+/// Run box SSO cases on up to `workers` threads, with one new evaluator for each case.
 ///
-/// Inputs: as for `iter_batch_box`, except two. `evaluator` is a factory that threads can share; it
-/// returns a new evaluator for each case. `workers` is the largest number of threads; the default
-/// choice is `WorkerCount::ONE`. Output: the limit diagnostics, and the completed runs in case order or
-/// the first case failure in case order. Every options record and the initial box are checked before
-/// any model evaluation.
+/// The inputs are as for [`iter_batch_box`], except two. `evaluator` is a factory that threads can share;
+/// it returns a new evaluator for each case. `workers` is the largest number of threads. The output holds
+/// the limit diagnostics, and the completed runs in case order or the first case failure in case order.
+/// Memory holds the runs of all cases at the same time.
 ///
-/// With one worker, the cases run on the calling thread in input order, and the batch stops at the
-/// first failure. The runs then equal those of `iter_batch_box` when each new evaluator answers as the
-/// shared evaluator of the stream does, that is, when the evaluator is deterministic and keeps no
-/// state between cases. With more workers, several cases run at the same time.
+/// `WorkerCount::ONE` runs the cases on the calling thread in input order and stops at the first failure.
+/// The runs then equal those of [`iter_batch_box`] when the evaluator is deterministic and keeps no state
+/// between cases. An evaluator that keeps state across cases, for example a compensation evaluator with
+/// `append_new_closest`, can give other results here, because each case starts with a new instance.
+/// The thread schedule changes no box, metric, status, or counter (see the [module documentation](self)).
+/// Elapsed times and stage timings can change. After a failure, later cases can also have run; their
+/// outputs are dropped.
 ///
-/// Theory: each case owns its evaluator and its clone of `baseline`, so the cases share no mutable
-/// state. The thread schedule therefore changes no box, metric, status, or counter. Elapsed times and
-/// stage timings can change, because the threads compete for processors. An evaluator that keeps state
-/// across cases, for example a compensation evaluator with `append_new_closest`, can give other
-/// results here than in the stream, because each case starts with a new instance. After a failure,
-/// cases above the failed case can also have run; their outputs are dropped. Memory holds the runs of
-/// all cases at the same time.
+/// # Errors
+///
+/// The input errors of [`iter_batch_box`], before any model evaluation.
 #[allow(
     clippy::too_many_arguments,
     reason = "The stream inputs and the thread count are independent public controls."
@@ -2492,7 +2571,10 @@ where
     })
 }
 
-/// Scientific summaries for one retained component iteration.
+/// Summary of one retained component iteration.
+///
+/// Measures keep their estimation uncertainty. A change ratio follows the rule of [`BoxIterationMetrics`],
+/// but `None` replaces NaN and also marks an unavailable measure.
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentIterationMetrics {
     /// Exploration or consolidation phase.
@@ -2529,18 +2611,17 @@ pub struct ComponentIterationMetrics {
     pub normalized_measure_before_trim: Option<f64>,
     /// Total post-trim measure divided by the design-space volume. None when either is unavailable, or the volume is zero.
     pub normalized_measure_after_trim: Option<f64>,
-    /// Change ratio of the total pre-trim measure. The first iteration has a zero predecessor. None when undefined:
-    /// an unavailable measure, a zero or nonfinite predecessor (so always for the first iteration), or a nonfinite quotient.
+    /// Change ratio of the total pre-trim measure. `None` for the first iteration.
     pub ratio_measure_change_before_trim: Option<f64>,
-    /// Change ratio of the total post-trim measure, with the `None` rule of `ratio_measure_change_before_trim`.
+    /// Change ratio of the total post-trim measure. `None` for the first iteration.
     pub ratio_measure_change_after_trim: Option<f64>,
     /// Pre-trim component measures divided by the volume of the component domain.
     pub normalized_component_measure_before_trim: Vec<Option<f64>>,
     /// Post-trim component measures divided by the volume of the component domain.
     pub normalized_component_measure_after_trim: Vec<Option<f64>>,
-    /// Change ratios of the pre-trim component measures, with the `None` rule of `ratio_measure_change_before_trim`.
+    /// Change ratios of the pre-trim component measures.
     pub ratio_component_measure_change_before_trim: Vec<Option<f64>>,
-    /// Change ratios of the post-trim component measures, with the `None` rule of `ratio_measure_change_before_trim`.
+    /// Change ratios of the post-trim component measures.
     pub ratio_component_measure_change_after_trim: Vec<Option<f64>>,
     /// Padding rows available after the padding limits.
     pub generated_padding: usize,
@@ -2562,7 +2643,9 @@ pub struct ComponentIterationMetrics {
     pub rolled_back: bool,
 }
 
-/// Component SSO summary with geometry availability and measurement uncertainty preserved.
+/// Component SSO run summary. Scalar totals remain available when iteration history was disabled.
+///
+/// Estimated measures keep their uncertainty diagnostics and are never reported as exact volumes.
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentRunMetrics {
     /// Actual completed model iterations, independent of history retention.
@@ -2573,13 +2656,13 @@ pub struct ComponentRunMetrics {
     pub evaluation_batches: usize,
     /// Actual component-membership proposal rows, including interrupted sampling.
     pub sampler_proposals: usize,
-    /// Optimizer's logical termination signal.
+    /// Termination reason of the optimizer, copied from the result.
     pub termination_reason: ComponentTerminationReason,
-    /// Ordered phase and operation stop evidence from the optimizer.
+    /// All applicable stopping facts of the optimizer, in its order.
     pub termination_reasons: Vec<ComponentTerminationReason>,
     /// Whether any useful evaluated rows support the returned candidate.
     pub has_useful_retained_evidence: bool,
-    /// Optional unavailable-geometry status from the optimizer.
+    /// Unavailable-geometry status of the optimizer, or `None` when all geometry was available.
     pub geometry_status: Option<GeometryStatus>,
     /// Final product of component measures, possibly estimated. `None` means measurement was unavailable.
     pub final_measure: Option<f64>,
@@ -2597,10 +2680,15 @@ pub struct ComponentRunMetrics {
     pub history: Option<Vec<ComponentIterationMetrics>>,
 }
 
-/// Summarize a native component result without replacing estimated measures by exact-volume claims.
-/// Scalar counts remain available without retained iterations. Preserve every final measurement diagnostic.
-/// Preserve an unavailable final measure as `None`, together with the original termination and geometry status.
-/// A non-finite final or domain measure keeps the completed run, and the matching metric is `None`.
+/// Reduce a component result to scalar totals and optional iteration summaries.
+///
+/// Every final measure diagnostic is kept. An unavailable final measure stays `None`, together with the
+/// original termination and geometry status. A nonfinite final or domain measure keeps the completed run,
+/// and the matching metric is `None`. `history` is `None` when the result retained no iterations.
+///
+/// # Errors
+///
+/// `InvalidInput` when the component layout does not match the design space of the result.
 pub fn postprocess_components(result: &ComponentOptimizationResult) -> Result<ComponentRunMetrics> {
     let full_volume = available_volume(&result.design_space);
     let component_volumes = (0..result.component_layout.n_components())
@@ -2730,30 +2818,39 @@ pub fn postprocess_components(result: &ComponentOptimizationResult) -> Result<Co
     })
 }
 
-/// Final native component regions and metrics, with optional complete optimization evidence.
+/// Final component regions and metrics of one batch case, with an optional complete optimization result.
 #[derive(Debug, Clone, Serialize)]
 pub struct BatchComponentRun {
-    /// Final owned native regions.
+    /// Final owned component regions, kept also without the complete result.
     pub solution_space: Vec<Region>,
-    /// Scientific summaries retaining exactness and measurement uncertainty.
+    /// Summary, computed from the complete result before it is dropped.
     pub metrics: ComponentRunMetrics,
-    /// Full result, or `None` for explicit metrics-only retention.
+    /// Complete result, or `None` for metrics-only retention.
     pub optimization_result: Option<ComponentOptimizationResult>,
-    /// Actual resolved options, retained also when the complete trace is released.
+    /// Executed options after the case limits, kept also without the complete result.
     pub executed_options: ComponentSsoOptions,
 }
 
 impl BatchComponentRun {
-    /// Export the retained frozen solution as data-only region metadata.
-    /// Registry dependencies remain in each dynamic region descriptor. They do not promise executable or portable restoration.
+    /// Export the final regions as data-only metadata with [`component_solution_metadata`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`component_solution_metadata`].
     pub fn solution_metadata(&self) -> Result<serde_json::Value> {
         component_solution_metadata(&self.solution_space)
     }
 }
 
-/// Export frozen component regions as metadata, without serializing providers or inventing a restore operation.
-/// Dynamic descriptors preserve their metadata-only or registry-dependent restoration declarations.
-/// The returned object holds data only, so it contains no executable code and promises no portable restoration.
+/// Export component regions as data-only metadata: a JSON object `{"regions": [...]}`.
+///
+/// Providers are not serialized, so the object holds no executable code and promises no portable
+/// restoration. A dynamic region keeps its descriptor, which declares whether it is metadata only or
+/// needs a registry to restore.
+///
+/// # Errors
+///
+/// `Io` when a region cannot be serialized.
 pub fn component_solution_metadata(regions: &[Region]) -> Result<serde_json::Value> {
     let regions = serde_json::to_value(regions).map_err(|error| {
         DesignOptError::Io(format!("serialize component region metadata: {error}"))
@@ -2761,11 +2858,21 @@ pub fn component_solution_metadata(regions: &[Region]) -> Result<serde_json::Val
     Ok(serde_json::json!({ "regions": regions }))
 }
 
-/// Stream component SSO cases with matched generator starts and fully typed options.
-/// Validate all case options before model work. The component optimizer validates common geometry before its first sample.
-/// Metrics-only retention changes stored evidence only. It preserves actual search settings and measurement diagnostics.
-/// Use `run_batch_components_parallel` to run metrics-only cases of native regions on several threads.
-/// The generator type must own its state (`'static`), because each run records a `ChaCha8Rng` start state.
+/// Stream component SSO cases with matched generator starts and one shared mutable evaluator.
+///
+/// All cases start from `initial_regions` in `domain` with `layout`. Each case copies the initial regions.
+/// `retain_optimization_results` `false` keeps only the metrics, the final regions, and the executed
+/// options; it changes no search work, option, or measure diagnostic. `case_limits` applies
+/// [`BatchCaseLimits`] through [`prepare_component_case_limits`]; `None` runs the declared options. The
+/// generator type must own its state (`'static`), because each run records a `ChaCha8Rng` start state.
+///
+/// Use [`run_batch_components_parallel`] to run metrics-only cases of native regions on several threads.
+///
+/// # Errors
+///
+/// The errors of [`prepare_component_case_limits`], before any model evaluation. The component optimizer
+/// checks the common geometry before its first sample, so a geometry error is the failure item of the
+/// first case.
 #[allow(
     clippy::too_many_arguments,
     reason = "Cases, evaluator, geometry, generator, retention, and case limits are independent public controls."
@@ -2827,10 +2934,6 @@ pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'static>(
 }
 
 /// Run one component SSO case from a fresh clone of `baseline` and summarize it.
-///
-/// Inputs: the case evaluator, the common initial regions, domain, and layout, the executed options of
-/// the case, the common generator start, and the retention choice. Output: the final regions, the
-/// metrics, the executed options, and the complete result when `retain_optimization_results` is true.
 #[allow(
     clippy::too_many_arguments,
     reason = "The case evaluator, geometry, options, generator, and retention are independent inputs."
@@ -2906,29 +3009,25 @@ struct TransferableComponentRun {
     executed_options: ComponentSsoOptions,
 }
 
-/// Run native component SSO cases on up to `workers` threads, with one new evaluator for each case.
+/// Run component SSO cases of native regions on up to `workers` threads, with one new evaluator per case.
 ///
-/// Inputs: as for `iter_batch_components`, except three. `evaluator` is a factory that threads can
-/// share; it returns a new evaluator for each case. `workers` is the largest number of threads; the
-/// default choice is `WorkerCount::ONE`. There is no retention choice: every run is metrics-only, as
-/// `retain_optimization_results = false` gives in the stream. Output: the limit diagnostics, and the
-/// completed runs in case order or the first case failure in case order. Each run holds the final
-/// regions, the metrics, and the executed options; `optimization_result` is always `None`.
-/// Every options record is checked before any model evaluation.
+/// The inputs are as for [`iter_batch_components`], except three. `evaluator` is a factory that threads
+/// can share; it returns a new evaluator for each case. `workers` is the largest number of threads. There
+/// is no retention choice: every run is metrics-only, so `optimization_result` is always `None`. The output
+/// holds the limit diagnostics, and the completed runs in case order or the first case failure in case
+/// order. Memory holds the runs of all cases at the same time.
 ///
-/// Errors: a dynamic initial region is an input error, because its provider can hold callbacks that
-/// run only on their owner thread. Use `iter_batch_components` for dynamic regions and for complete results.
+/// `WorkerCount::ONE` runs the cases on the calling thread in input order and stops at the first failure.
+/// The runs then equal the metrics-only runs of [`iter_batch_components`] when the evaluator is
+/// deterministic and keeps no state between cases. Each case owns its copy of the initial regions, as in
+/// the stream, so the thread schedule changes no region, metric, status, or counter. Elapsed times and
+/// stage timings can change. After a failure, later cases can also have run; their outputs are dropped.
 ///
-/// With one worker, the cases run on the calling thread in input order, and the batch stops at the
-/// first failure. The runs then equal the metrics-only runs of `iter_batch_components` when each new
-/// evaluator answers as the shared evaluator of the stream does, that is, when the evaluator is
-/// deterministic and keeps no state between cases. With more workers, several cases run at the same time.
+/// # Errors
 ///
-/// Theory: each case owns its evaluator, its clone of `baseline`, and its copy of the initial regions,
-/// so the cases share no mutable state. The stream copies the initial regions at the start of each
-/// case too, so the copies change no result. The thread schedule therefore changes no region, metric,
-/// status, or counter. Elapsed times and stage timings can change, because the threads compete for
-/// processors. This runner keeps the metrics only. Memory holds the runs of all cases at the same time.
+/// Before any model evaluation: `InvalidInput` for a dynamic initial region, because its provider can hold
+/// callbacks that run only on their owner thread (use [`iter_batch_components`] for it), and the errors of
+/// [`prepare_component_case_limits`].
 #[allow(
     clippy::too_many_arguments,
     reason = "The stream inputs and the thread count are independent public controls."
@@ -3027,7 +3126,9 @@ where
 }
 
 /// Descriptive statistics of finite scalar observations. Missing observations are counted separately.
-/// Sample variance uses n-1. A single observation has no estimated sample variance or standard error.
+///
+/// The sample variance divides by `count - 1`. A single observation has no estimated sample variance
+/// or standard error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DescriptiveStatistics {
     /// Number of available finite observations.
@@ -3038,7 +3139,7 @@ pub struct DescriptiveStatistics {
     pub mean: Option<f64>,
     /// Unbiased sample variance, available from two observations.
     pub sample_variance: Option<f64>,
-    /// Standard error, computed as `sqrt(sample_variance)/sqrt(count)`.
+    /// Standard error of the mean, `sqrt(sample_variance / count)`, available from two observations.
     pub standard_error: Option<f64>,
     /// Smallest observation.
     pub minimum: Option<f64>,
@@ -3046,12 +3147,17 @@ pub struct DescriptiveStatistics {
     pub maximum: Option<f64>,
 }
 
-/// Summarize finite optional observations using a centered, scaled online variance recurrence.
-/// `None` is unavailable evidence. NaN and infinity are errors, not silently omitted observations.
-/// Return unavailable estimates when the sample count cannot identify them.
-/// Center at the first observation to preserve small spreads around large offsets.
-/// Scale the central sum and divide before restoring its squared scale to avoid intermediate overflow.
-/// Unrepresentable variance, including positive variance underflow, returns a numerical error.
+/// Summarize optional finite observations.
+///
+/// `None` is unavailable evidence and counts as missing. An estimate that the count cannot identify is
+/// `None`. The function uses Welford's online variance recurrence, centered at the first observation
+/// to keep small spreads around large offsets, with a scaled central sum to avoid intermediate overflow.
+///
+/// # Errors
+///
+/// - `InvalidInput` for a NaN or infinite observation, which is never silently omitted.
+/// - `Numerical` when the mean or sample variance is not representable, including a positive variance
+///   that underflows to zero.
 pub fn descriptive_statistics(
     values: impl IntoIterator<Item = Option<f64>>,
 ) -> Result<DescriptiveStatistics> {
@@ -3135,12 +3241,19 @@ pub fn descriptive_statistics(
 }
 
 /// Summarize matched case-minus-reference differences without breaking their replicate pairing.
-/// Each pair contains optional finite observations. A missing member makes that pair unavailable.
-/// Pairing keeps the covariance reduction that common random numbers can give. The variance of a difference is
+///
+/// Each pair holds the optional finite observations `(case, reference)`. A missing member makes the
+/// difference of that pair missing. Pairing keeps the covariance reduction that common random numbers
+/// can give. The variance of a difference is
 /// `var(a) + var(b) - 2 cov(a, b)`. It is smaller than the sum of the two variances only when the paired outcomes
 /// have positive covariance. A shared random state does not guarantee this: outcomes that respond to the shared
 /// draws in opposite directions have negative covariance, and their difference varies more than either outcome.
 /// Matching a pair with the outcome of another replicate removes the covariance term.
+///
+/// # Errors
+///
+/// `InvalidInput` for a NaN or infinite member and for a difference that overflows, and the numerical
+/// errors of [`descriptive_statistics`].
 pub fn paired_difference_statistics(
     pairs: impl IntoIterator<Item = (Option<f64>, Option<f64>)>,
 ) -> Result<DescriptiveStatistics> {

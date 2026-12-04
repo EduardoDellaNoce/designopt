@@ -1,7 +1,4 @@
-//! Gaussian-process conditioning with explicit observation-noise and recovery evidence.
-//!
-//! Each output selects its family and profiles its trend against every covariance candidate.
-//! Signal and noise deviations use original response units. Only design columns are standardized.
+//! Gaussian process regression: [`GaussianProcessSurrogate`].
 
 use crate::linalg::{array, dense, least_squares};
 use crate::protocol::{appended_raw_rows, unfitted, validate_query};
@@ -27,16 +24,27 @@ mod gaussian_training;
 #[path = "gaussian_fitting.rs"]
 mod gaussian_fitting;
 
-/// Tiled Cholesky factorization with the bits of `nalgebra::linalg::Cholesky::new`. Kernel ridge uses it too.
+/// Tiled Cholesky factorization with the bits of `nalgebra::linalg::Cholesky::new`.
 #[path = "gaussian_cholesky.rs"]
 pub(crate) mod gaussian_cholesky;
 
-/// Native covariance callback in fitted coordinates. Return a finite `left.rows Ã— right.rows` matrix.
-/// Length scales are positive, with one entry per coordinate. Standardization follows model options.
-/// Self covariance must be symmetric with nonnegative diagonal. Positive semidefiniteness remains the caller's responsibility.
-/// Errors propagate unchanged. Only `Numerical` errors permit the configured numerical fallback.
+/// Custom covariance function of a [`GaussianProcessSurrogate`], in fitting coordinates.
+///
+/// Fitting coordinates are the design variables after the standardization of
+/// [`GaussianProcessOptions::standardize`]. The callback owns its signal scale. A closure with the signature of
+/// [`GaussianCovariance::covariance`] implements this trait.
 pub trait GaussianCovariance {
-    /// Evaluate finite cross covariance in fitting coordinates, with one positive length scale per input column.
+    /// Return the finite covariance matrix between the rows of `left` and the rows of `right`
+    /// (`left.nrows()` by `right.nrows()`).
+    ///
+    /// `length_scales` holds one positive entry per column. When `left` and `right` are the same rows, the
+    /// matrix must be symmetric with a nonnegative diagonal; the fitter checks this. Positive semidefiniteness is
+    /// the caller's responsibility; the Cholesky factorization fails without it.
+    ///
+    /// # Errors
+    ///
+    /// Any error is returned unchanged. Only a [`DesignOptError::Numerical`] error can start the recovery fit
+    /// of [`FitFailureAction::Fallback`].
     fn covariance(
         &self,
         left: ArrayView2<'_, f64>,
@@ -59,11 +67,16 @@ where
     }
 }
 
-/// Native mean-basis callback. Return a finite matrix with one row per fitted-coordinate input row.
-/// Keep basis columns and their order identical during fitting and prediction. Zero columns express a zero trend.
-/// Covariance-weighted least squares profiles the basis coefficients for each covariance candidate. Their uncertainty is excluded.
+/// Custom trend (mean basis) of a [`GaussianProcessSurrogate`], in fitting coordinates.
+///
+/// The fit computes the trend coefficients for each covariance by covariance-weighted least squares.
+/// Predictions do not include the uncertainty of these coefficients. A closure with the signature of
+/// [`GaussianTrend::basis`] implements this trait.
 pub trait GaussianTrend {
-    /// Evaluate finite basis columns for each input row. Return the same ordered columns throughout the fitted model's lifetime.
+    /// Return a finite basis matrix with one row per input row.
+    ///
+    /// Return the same columns in the same order for every call of one fitted model. Zero columns give a zero
+    /// trend.
     fn basis(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>>;
 }
 
@@ -76,21 +89,37 @@ where
     }
 }
 
-/// Descriptive component identity. Callback names identify user intent, not verified code or serialized state.
+/// Which covariance or trend a Gaussian process uses.
+///
+/// A callback is identified by its name only. The name records intent; it does not verify the code.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GaussianComponentProvenance {
+    /// A built-in kernel.
     BuiltinCovariance(GaussianKernel),
+    /// A built-in basis.
     BuiltinTrend(GaussianBasis),
-    NativeCallback { name: String },
+    /// A custom callback.
+    NativeCallback {
+        /// Name given with the callback.
+        name: String,
+    },
 }
 
-/// Fitted or configured component evidence. Callback code and captured state cannot be serialized or reconstructed here.
+/// Components of a configured or fitted Gaussian process.
+///
+/// Callback code and captured state cannot be serialized, so a process with callbacks cannot be rebuilt from
+/// this record.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct GaussianProcessProvenance {
+    /// Covariance.
     pub covariance: GaussianComponentProvenance,
+    /// Trend.
     pub trend: GaussianComponentProvenance,
+    /// Covariance optimizer.
     pub covariance_optimizer: GaussianOptimizerProvenance,
+    /// True when the process uses no callback: no custom covariance, trend, optimizer, selection loss, or
+    /// callback candidate.
     pub callbacks_serializable: bool,
 }
 
@@ -443,21 +472,37 @@ fn validate_candidate_names<'a>(
     Ok(())
 }
 
-/// Unit-variance stationary Gaussian-process covariance families.
+/// Built-in stationary kernel (covariance family) at unit signal variance.
+///
+/// Each kernel is a function of the scaled distance `r = sqrt(sum_j ((x_j - x'_j) / l_j)^2)`, with one length
+/// scale `l_j` per design variable. A kernel value is in `[0, 1]` and equals 1 at `r = 0`. The kernels differ in
+/// smoothness: a rougher kernel follows abrupt changes, and a smoother one interpolates smooth responses better.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GaussianKernel {
+    /// `exp(-r^2 / 2)`. Infinitely differentiable predictions.
     SquaredExponential,
+    /// `exp(-r)`. Continuous but not differentiable predictions.
     Exponential,
+    /// Matern 3/2: `(1 + sqrt(3) r) exp(-sqrt(3) r)`. Once differentiable predictions.
     Matern32,
+    /// Matern 5/2: `(1 + sqrt(5) r + 5 r^2 / 3) exp(-sqrt(5) r)`. Twice differentiable predictions.
     Matern52,
+    /// `(1 + r^2 / (2 alpha))^-alpha`: a mixture of squared-exponential kernels of different length scales.
+    /// The shape `alpha > 0` sets the mixture; a large `alpha` approaches the squared exponential.
     RationalQuadratic,
 }
 
 impl GaussianKernel {
-    /// Evaluate covariance between finite equal-width coordinates with positive coordinate length scales.
-    /// `alpha` is positive and controls rational-quadratic scale mixing. Other kernels ignore it.
-    /// Length scales measure distance in the coordinates supplied by the caller.
+    /// Return the kernel value between `left` and `right` with the length scales `scales`.
+    ///
+    /// The coordinates are those that the caller supplies. `alpha` is the rational-quadratic shape; the other
+    /// kernels ignore it, but it must still be valid.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if the vectors are empty or differ in length, if a coordinate is not
+    /// finite, or if a scale or `alpha` is not finite and positive.
     pub fn covariance(
         self,
         left: ArrayView1<'_, f64>,
@@ -482,65 +527,104 @@ impl GaussianKernel {
     }
 }
 
-/// Mean basis functions. Covariance-weighted minimum-norm least squares fits their coefficients.
+/// Built-in trend (mean basis) of a Gaussian process, in fitting coordinates.
+///
+/// The fit computes the coefficients by covariance-weighted minimum-norm least squares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GaussianBasis {
+    /// No trend: the prior mean is zero.
     Zero,
+    /// `[1]`: a constant prior mean.
     Constant,
+    /// `[1, x]`: a linear prior mean.
     Linear,
-    /// Pure quadratic `[1, x, x^2]`, without cross products.
+    /// Pure quadratic `[1, x, x^2]`, without cross products, so the basis grows linearly with the dimension.
     Quadratic,
 }
 
-/// Recovery policy after a numerical failure or continuous-optimizer nonconvergence.
+/// Action of a [`GaussianProcessSurrogate`] or [`NonlinearSurrogate`](crate::NonlinearSurrogate) fit when the fit of an output fails
+/// numerically or does not converge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FitFailureAction {
+    /// Return the error. The model stays unchanged.
     Error,
+    /// Refit only the failed output once with the recovery fit of the model (for a Gaussian process,
+    /// [`GaussianProcessOptions::fallback_options`]). The diagnostics record the primary failure. An input error
+    /// or a callback error is still returned.
     Fallback,
 }
 
-/// Continuous-fit completion. Convergence does not certify a global optimum or prediction accuracy.
+/// How the covariance settings of one output fit ended.
+///
+/// Convergence does not prove a global optimum or prediction accuracy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HyperparameterTermination {
+    /// No setting was optimized: the configured or data-based settings were used.
     Fixed,
+    /// A step-tolerance stop. The fitter does not report it: such a stop gives [`Self::OptimizerConverged`].
     StepTolerance,
+    /// An iteration-limit stop. The fitter does not report it: such a stop gives
+    /// [`Self::OptimizerNonconvergence`].
     IterationLimit,
+    /// No start gave an accepted point, and at least one returned point failed its numerical likelihood check.
     NumericalFailure,
+    /// At least one start gave an accepted point; the best one is used.
     OptimizerConverged,
+    /// No start gave an accepted point, and no returned point failed numerically.
     OptimizerNonconvergence,
 }
 
-/// Recognized primary-fit failures. Input errors and optimizer callback errors never become recovery evidence.
+/// Kind of a primary fit failure that started a recovery fit.
+///
+/// Input errors and callback errors never start a recovery fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GaussianFitFailureKind {
+    /// The covariance factorization, the trend fit, or a likelihood check failed numerically.
     Numerical,
+    /// The optimizer did not converge from any start.
     Convergence,
 }
 
-/// Complete nonrecursive recovery settings. Unset deviations and lengths use this output's data.
-/// Recovery uses the primary standardization, uncertainty convention, optimizer, and numerical controls.
+/// Settings of the recovery fit of [`FitFailureAction::Fallback`].
+///
+/// The recovery fit has no family search and no further recovery. It uses the standardization, uncertainty
+/// kind, seed, iteration limit, step tolerance, and optimizer of the primary options. Each field has the meaning
+/// of the field of the same name in [`GaussianProcessOptions`]. An unset value comes from the data of the output.
 #[derive(Debug, Clone)]
 pub struct GaussianFallbackOptions {
+    /// Kernel. Default: [`GaussianKernel::SquaredExponential`].
     pub kernel: GaussianKernel,
+    /// Basis. Default: [`GaussianBasis::Constant`].
     pub basis: GaussianBasis,
+    /// Length scales. Default: empty (from the data).
     pub length_scales: Vec<f64>,
+    /// Signal standard deviation. Default: `None` (from the data).
     pub signal_standard_deviation: Option<f64>,
+    /// Noise standard deviation. Default: `None` (from the data).
     pub noise_standard_deviation: Option<f64>,
+    /// Noise lower bound. Default: `None` (from the data).
     pub noise_standard_deviation_lower_bound: Option<f64>,
+    /// Rational-quadratic shape. Default: `1.0`.
     pub rational_quadratic_alpha: f64,
+    /// Optimize the covariance settings. Default: `true`.
     pub optimize_hyperparameters: bool,
+    /// Optimize the length scales. Default: `true`.
     pub optimize_length_scales: bool,
+    /// Optimize the signal standard deviation. Default: `true`.
     pub optimize_signal: bool,
+    /// Optimize the noise standard deviation. Default: `true`.
     pub optimize_noise: bool,
+    /// Optimize the rational-quadratic shape. Default: `true`.
     pub optimize_shape: bool,
+    /// Optimizer starts, at least 1. Default: `1`.
     pub optimizer_starts: usize,
 }
 
 impl Default for GaussianFallbackOptions {
-    /// Retry a squared-exponential constant-trend fit from data-based settings and one optimizer start.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             kernel: GaussianKernel::SquaredExponential,
@@ -560,7 +644,7 @@ impl Default for GaussianFallbackOptions {
     }
 }
 
-/// How an append update (`SurrogateModel::update`) reuses the previous fit. The default repeats the complete fit.
+/// How an append update ([`SurrogateModel::update`]) reuses the previous fit.
 ///
 /// The default refits every update as a new fit: each output searches its kernel and trend family again,
 /// and each hyperparameter search starts from data-based values. The two fields make an update cheaper.
@@ -570,7 +654,7 @@ impl Default for GaussianFallbackOptions {
 /// of the design columns uses all rows and changes every covariance entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GaussianRefitPolicy {
-    /// Positive update interval of the complete family search. Default: 1, a search in every update.
+    /// Update interval of the complete family search, at least 1. Default: `1`, a search in every update.
     /// With `k > 1`, only every `k`-th append update after a fit searches again. The other updates keep each
     /// output's previously selected kernel and trend and fit it once, instead of `kernels * bases * folds + 1` times.
     /// A kept kernel or trend can be a callback candidate; the update calls that callback again, also when other
@@ -586,7 +670,7 @@ pub struct GaussianRefitPolicy {
 }
 
 impl Default for GaussianRefitPolicy {
-    /// Search the family again and start from data-based values in every append update.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             family_search_interval: 1,
@@ -595,67 +679,108 @@ impl Default for GaussianRefitPolicy {
     }
 }
 
-/// Independent-output Gaussian-process settings. Deviations use original response units.
-/// Empty lengths and unset deviations resolve from the fitted data.
-/// Default family selection intentionally performs more work than a fixed-family fit.
+/// Options of [`GaussianProcessSurrogate`].
+///
+/// Standard deviations are in response units. An empty or unset setting comes from the data of each output.
+/// The default family search fits many more models than a fixed kernel and basis.
 #[derive(Debug, Clone)]
 pub struct GaussianProcessOptions {
+    /// Kernel when `kernel_candidates` is `None`. Default: [`GaussianKernel::SquaredExponential`].
     pub kernel: GaussianKernel,
+    /// Basis when `basis_candidates` is `None`. Default: [`GaussianBasis::Constant`].
     pub basis: GaussianBasis,
-    /// None fixes the configured `kernel`. A nonempty list searches that family axis.
-    /// A candidate list set on the surrogate ([`GaussianProcessSurrogate::with_kernel_candidates`]), which can hold
-    /// named covariance callbacks, replaces this field and `kernel`. A fixed covariance callback
+    /// Kernels of the family search, in search order; a kernel can repeat. `None` uses `kernel` alone.
+    /// Default: all five kernels (exponential, Matern 3/2, Matern 5/2, rational quadratic, squared exponential).
+    ///
+    /// A candidate list set with [`GaussianProcessSurrogate::with_kernel_candidates`], which can hold named
+    /// covariance callbacks, replaces this field and `kernel`. A fixed covariance callback
     /// ([`GaussianProcessSurrogate::with_covariance`]) replaces them too.
     pub kernel_candidates: Option<Vec<GaussianKernel>>,
-    /// None fixes the configured `basis`. A nonempty list searches that family axis.
-    /// A candidate list set on the surrogate ([`GaussianProcessSurrogate::with_basis_candidates`]), which can hold
-    /// named trend callbacks, replaces this field and `basis`. A fixed trend callback
-    /// ([`GaussianProcessSurrogate::with_trend`]) replaces them too.
+    /// Bases of the family search, in search order. `None` uses `basis` alone.
+    /// Default: all four bases (zero, constant, linear, quadratic).
+    ///
+    /// A candidate list set with [`GaussianProcessSurrogate::with_basis_candidates`], which can hold named trend
+    /// callbacks, replaces this field and `basis`. A fixed trend callback ([`GaussianProcessSurrogate::with_trend`])
+    /// replaces them too.
     pub basis_candidates: Option<Vec<GaussianBasis>>,
-    /// Empty uses `max(1e-3, sample_std)` of each fitting coordinate. One entry broadcasts.
+    /// Length scales in fitting coordinates, each finite and positive: empty, one entry for every variable, or one
+    /// per variable. Default: empty, which uses `max(1e-3, sample_std)` of each fitting coordinate.
+    /// With optimization, the value is the start; otherwise it is fixed.
     pub length_scales: Vec<f64>,
-    /// None uses `max(1e-3, sample_std(y) / sqrt(2))`. A custom covariance owns its amplitude and ignores it.
+    /// Signal standard deviation. Default: `None`, which uses `max(1e-3, sample_std(y) / sqrt(2))`.
+    /// A custom covariance owns its signal scale and ignores it.
     pub signal_standard_deviation: Option<f64>,
-    /// None uses `max(1e-3, sample_std(y) / sqrt(2))`. A fixed value below the lower bound rises to it.
+    /// Observation-noise standard deviation. Default: `None`, which uses `max(1e-3, sample_std(y) / sqrt(2))`.
+    /// A fixed value below the lower bound rises to it.
     pub noise_standard_deviation: Option<f64>,
-    /// None uses `max(1e-3, 0.01 sample_std(y))`.
+    /// Smallest noise standard deviation. Default: `None`, which uses `max(1e-3, 0.01 sample_std(y))`.
+    ///
+    /// The noise keeps the covariance matrix positive definite. A smaller bound lets the model interpolate the
+    /// data more closely, at the risk of a failed or ill-conditioned factorization.
     pub noise_standard_deviation_lower_bound: Option<f64>,
+    /// Rational-quadratic shape `alpha`, finite and positive. Default: `1.0`.
+    /// With optimization, the value is the start; otherwise it is fixed.
     pub rational_quadratic_alpha: f64,
-    /// Standardize design columns with the sample deviation (divisor `n - 1`). Default true.
-    /// Columns with deviation below `sqrt(epsilon)` stay unchanged. Responses keep their units.
+    /// Scale each design column to zero mean and unit sample standard deviation (divisor `n - 1`) before the fit.
+    /// Default: `true`. Columns with a standard deviation below `sqrt(f64::EPSILON)` stay unchanged.
+    /// Responses keep their units.
     pub standardize: bool,
+    /// Standard deviation that [`PredictionModel::predict`] returns. Default: [`UncertaintyKind::Response`].
     pub uncertainty_kind: UncertaintyKind,
+    /// Optimize the covariance settings by maximum likelihood. Default: `true`. `false` fixes every setting.
     pub optimize_hyperparameters: bool,
+    /// Optimize the length scales. Default: `true`.
     pub optimize_length_scales: bool,
+    /// Optimize the signal standard deviation. Default: `true`.
     pub optimize_signal: bool,
+    /// Optimize the noise standard deviation. Default: `true`.
     pub optimize_noise: bool,
+    /// Optimize the rational-quadratic shape. Default: `true`.
     pub optimize_shape: bool,
-    /// Positive start count of the continuous search. Default 1. Extra starts randomize lengths and noise only.
+    /// Optimizer starts per hyperparameter search, at least 1. Default: `1`.
+    ///
+    /// Extra starts randomize the length scales and the noise only ([`GaussianCovarianceOptimizer`] states the
+    /// ranges). More starts make a better likelihood optimum more likely, at a proportional cost.
     pub optimizer_starts: usize,
+    /// Seed of the random stream of the extra starts. Default: `0`.
     pub seed: u64,
-    /// Positive native BFGS iteration limit per start. Default: 1000. Custom providers receive the same requested limit.
-    /// Each iteration permits up to 60 backtracking likelihood trials; their runtime cost is unmeasured.
+    /// Iteration limit per start, at least 1. Default: `1000`. A custom optimizer receives the same limit.
+    /// Each iteration allows up to 60 backtracking likelihood evaluations.
     pub maximum_search_iterations: usize,
-    /// Positive finite tolerance. Default: 1e-6. Bounds the absolute maximum-coordinate likelihood gradient in log parameters.
-    /// Also bounds an accepted full step: `||step||_2 <= tolerance * (1 + ||log_parameters||_2)`.
-    /// A backtracked displacement alone cannot establish convergence.
+    /// Convergence tolerance, finite and positive. Default: `1e-6`.
+    ///
+    /// The search converges when the largest absolute likelihood gradient entry in log coordinates is at or below
+    /// it, or when an accepted full step satisfies `||step||_2 <= tolerance * (1 + ||log_parameters||_2)`.
+    /// A backtracked step alone cannot establish convergence.
     pub search_step_tolerance: f64,
+    /// Action when an output fit fails. Default: [`FitFailureAction::Fallback`].
     pub fit_failure_action: FitFailureAction,
+    /// Settings of the recovery fit. Default: [`GaussianFallbackOptions::default`].
     pub fallback_options: GaussianFallbackOptions,
-    /// Modulo folds of family scoring per output. Default 5.
+    /// Number of folds of the family search, at least 2. Default: `5`.
+    ///
+    /// Row `i` belongs to fold `i mod k`. With fewer rows than folds, each row is its own fold.
     pub model_selection_folds: usize,
-    /// Explicit folds address accepted rows. The validated plan must match the accepted row count.
+    /// Explicit folds of the family search, which replace `model_selection_folds`. Default: `None`.
+    /// The plan must address the accepted rows (after nonfinite rows are dropped).
     pub model_selection_plan: Option<ValidationPlan>,
-    /// Optional raw-row scoring weights. Fitting remains unweighted.
-    /// A fit needs one weight per row passed to it. An update fits `[retained rows; new rows as passed]`,
-    /// so it needs one weight per retained row, then one per new row, nonfinite new rows included.
+    /// Weights of the default selection loss (weighted mean squared error), one per row passed to the fit.
+    /// Default: `None`, equal weights. The fit itself stays unweighted.
+    ///
+    /// An update fits `[retained rows; new rows as passed]`, so it needs one weight per retained row, then one per
+    /// new row, nonfinite new rows included.
     pub model_selection_weights: Option<Array1<f64>>,
-    /// Fit budget per output, including one reserved final all-data fit. Default 256.
+    /// Largest number of fits per output, including the final fit on all rows, at least 1. Default: `256`.
+    ///
+    /// The family search needs `kernels * bases * folds + 1` fits; a larger need is an input error. The default
+    /// search needs `5 * 4 * 5 + 1 = 101`.
     pub maximum_model_selection_fits: usize,
+    /// Keep the likelihood history of each output in [`GaussianOutputFitDiagnostics::objective_history`].
+    /// Default: `false`.
     pub retain_history: bool,
-    /// Reuse of the previous fit by append updates. The default repeats the complete fit.
+    /// Reuse of the previous fit by append updates. Default: [`GaussianRefitPolicy::default`], a complete fit.
     pub refit_policy: GaussianRefitPolicy,
-    /// Positive count of query rows that one custom covariance callback receives during prediction. Default: 1.
+    /// Query rows that one call of a custom covariance receives during prediction, at least 1. Default: `1`.
     ///
     /// With the default, prediction calls the callback twice per query row and output: once for the cross
     /// covariance against the training rows and once for the 1-by-1 prior covariance. With `b > 1`, one call
@@ -668,7 +793,7 @@ pub struct GaussianProcessOptions {
     /// values do not depend on the other rows of a call gives the same predictions. A callback that depends on
     /// the call shape or on its call count can give other values, other errors, or other admitted variances.
     pub covariance_callback_rows: usize,
-    /// Largest number of threads for the native loops of a fit and of a prediction. Default: one worker,
+    /// Largest number of threads for the loops of a fit and of a prediction. Default: one worker,
     /// which runs every loop on the calling thread in its serial order.
     ///
     /// With more workers, three loops can run on scoped threads:
@@ -689,7 +814,7 @@ pub struct GaussianProcessOptions {
 }
 
 impl Default for GaussianProcessOptions {
-    /// Search five kernels and four bases independently per output, with five modulo folds.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
             kernel: GaussianKernel::SquaredExponential,
@@ -737,23 +862,35 @@ impl Default for GaussianProcessOptions {
     }
 }
 
-/// Held-out loss for one kernel and basis pair. Failed fits have infinite loss and retain their cause.
+/// Held-out loss of one kernel and basis pair in the family search.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GaussianFamilyScore {
+    /// Kernel of the pair.
     pub kernel: GaussianComponentProvenance,
+    /// Basis of the pair.
     pub basis: GaussianComponentProvenance,
+    /// Held-out loss. Positive infinity for a pair whose fit failed. NaN when the output has fewer than two
+    /// rows, so no fold exists (then the only score is the first pair).
     pub loss: f64,
+    /// Message of the numerical failure that stopped the folds of this pair.
     pub failure: Option<String>,
 }
 
-/// Per-output fitting evidence. Scoring attempts are separate from continuous-likelihood evaluations.
-/// On recovery, likelihood_evaluations covers recovery only; primary work has its own optional count.
+/// Diagnostics of the fit of one output.
+///
+/// The family-search fits are counted apart from the likelihood evaluations. After a recovery fit, the
+/// unprefixed fields describe the recovery fit, and the `primary_*` fields describe the failed primary fit.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GaussianOutputFitDiagnostics {
+    /// Kernel that the family search selected.
     pub selected_kernel: GaussianComponentProvenance,
+    /// Basis that the family search selected.
     pub selected_basis: GaussianComponentProvenance,
+    /// Components of the fit in use; after a recovery fit, those of the fallback.
     pub fitted_provenance: GaussianProcessProvenance,
+    /// One score per kernel and basis pair, in search order. Empty without a search.
     pub model_selection_scores: Vec<GaussianFamilyScore>,
+    /// Fits that the family search ran.
     pub model_selection_fit_count: usize,
     /// True when an append update kept the previous kernel and trend without a family search.
     /// Such an output has no selection scores and a zero selection fit count.
@@ -761,30 +898,52 @@ pub struct GaussianOutputFitDiagnostics {
     /// True when at least one optimized hyperparameter of the search started at its previous fitted value
     /// (`GaussianRefitPolicy::warm_start`). False when no search ran or when every start came from the options or the data.
     pub warm_started: bool,
+    /// True when the primary fit failed and the recovery fit of [`FitFailureAction::Fallback`] replaced it.
     pub used_fallback: bool,
+    /// Message of the primary failure. `None` without a recovery fit.
     pub primary_failure: Option<String>,
+    /// Kind of the primary failure. `None` without a recovery fit.
     pub primary_failure_kind: Option<GaussianFitFailureKind>,
+    /// Termination of the primary search. `None` without a recovery fit.
     pub primary_search_termination: Option<HyperparameterTermination>,
+    /// Likelihood evaluations of the primary fit. `None` without a recovery fit.
     pub primary_likelihood_evaluations: Option<usize>,
+    /// Optimizer record of the primary fit. `None` without a recovery fit or without optimization.
     pub primary_covariance_optimizer: Option<GaussianCovarianceOptimizerDiagnostics>,
+    /// Termination of the fit in use.
     pub search_termination: HyperparameterTermination,
+    /// Likelihood evaluations of the fit in use.
     pub likelihood_evaluations: usize,
+    /// Negative profiled log marginal likelihood of the fit in use.
     pub negative_log_marginal_likelihood: f64,
+    /// True when the noise was optimized and ended within `1e-3` relative of its lower bound (with at least two
+    /// rows). The lower bound then limits the fit; consider a smaller bound.
     pub hyperparameters_at_bounds: bool,
+    /// Negative log likelihood of each finite evaluation, in evaluation order, including the check of each
+    /// accepted point. `None` unless [`GaussianProcessOptions::retain_history`] is set.
     pub objective_history: Option<Vec<f64>>,
+    /// Optimizer record of the fit in use. `None` without optimization.
     pub covariance_optimizer: Option<GaussianCovarianceOptimizerDiagnostics>,
+    /// Trend coefficients, one per basis column.
     pub basis_coefficients: Array1<f64>,
+    /// Numerical rank of the whitened basis matrix. Below the column count, the minimum-norm solution is used.
     pub basis_rank: usize,
+    /// Sample standard deviation of the response, which sets the data-based defaults.
     pub response_sample_standard_deviation: f64,
+    /// Wall-clock time of this output fit, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Complete evidence from the last successful fit. No state is committed until all outputs succeed.
+/// Diagnostics of the last successful fit of a [`GaussianProcessSurrogate`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GaussianProcessFitDiagnostics {
+    /// Rows used by the fit.
     pub accepted_rows: usize,
+    /// Rows dropped because they held a nonfinite value.
     pub discarded_rows: usize,
+    /// One record per output.
     pub outputs: Vec<GaussianOutputFitDiagnostics>,
+    /// Wall-clock time of the fit, in seconds.
     pub elapsed_seconds: f64,
 }
 
@@ -810,40 +969,74 @@ struct GaussianFit {
     noise: f64,
 }
 
-/// Independent-output Gaussian-process regression with transactional fitting and optional diagnostics.
-/// Each likelihood takes cubic time and quadratic storage in the accepted training-row count.
+/// Gaussian process regression surrogate with one independent process per output.
 ///
-/// A clone shares the fitted factors and the retained training rows of the last successful fit through
-/// reference counting (`Rc`), because a fit replaces that state as a whole and never changes it in place.
-/// A clone therefore costs the options and the diagnostics, not `outputs * n^2` factor entries.
+/// A Gaussian process models the response as a random function: a trend (prior mean) `H beta` plus a zero-mean
+/// process whose covariance between two designs is `s^2 k(x, x')`, with the signal standard deviation `s` and a
+/// kernel `k` ([`GaussianKernel`]). Observations add independent noise of standard deviation `sigma`.
+/// Conditioning on the training data gives a predicted mean that passes near the data and a standard deviation
+/// that grows away from it. The latent standard deviation describes the response function; the response
+/// standard deviation adds the noise ([`UncertaintyKind`]). The kernel has one length scale per design variable
+/// (automatic relevance determination): a long length scale marks a variable with little effect.
 ///
-/// Theory: every covariance candidate profiles its trend. Whiten the trend and response, then fit the trend
-/// by minimum-norm least squares.
-/// Built-in derivatives use the envelope theorem: optimized trend coefficients need no derivative.
-/// Continuous coordinates are unconstrained. Positivity comes from exponentials, including the noise offset.
+/// The fit chooses the covariance settings (hyperparameters: length scales, signal and noise standard deviations,
+/// and the rational-quadratic shape) by maximum likelihood ([`GaussianCovarianceOptimizer`]). For each
+/// covariance, the trend coefficients are profiled out: factor `C = s^2 K + sigma^2 I = L L^T` (Cholesky),
+/// whiten `A = L^-1 H` and `b = L^-1 y`, and solve `min ||A beta - b||` by a minimum-norm singular value
+/// decomposition. This forms no normal equations and handles duplicate basis columns. With `r = b - A beta`, the
+/// negative log likelihood is `0.5 ||r||^2 + sum(log(diag(L))) + 0.5 n log(2 pi)`. A prediction is
+/// `H_query beta + K_query,train alpha` with `L^T alpha = r`. It excludes the uncertainty of the trend
+/// coefficients and of the fitted hyperparameters, so the predicted deviation is too small with few data.
 ///
-/// Profiled likelihood: factor `C = K + sigma^2 I = L L^T`, whiten `A = L^-1 H` and `b = L^-1 y`, and solve
-/// `min ||A beta - b||` by minimum-norm singular value decomposition. This forms no normal equations and
-/// handles duplicate basis columns. With `r = b - A beta`, the objective is
-/// `0.5 ||r||^2 + sum(log(diag(L))) + 0.5 n log(2 pi)`. Prediction uses `H_query beta + K_query,train alpha`,
-/// with `L^T alpha = r`; it excludes the estimation uncertainty of the trend coefficients and of the fitted
-/// hyperparameters.
+/// Family search: each output scores every kernel and basis pair by its cross-validated loss on the accepted
+/// rows, then fits the best pair on all rows. The scoring fits have no recovery fit, so a recovery family is
+/// never scored under the candidate name. A numerical failure scores infinity and skips the remaining folds of
+/// that pair. A tie, or all-infinite scores, keeps the first pair.
 ///
-/// Family selection scores each kernel and basis pair by cross-validated loss on the accepted rows. Scoring
-/// fits disable recovery, so a recovery family is never scored under the candidate name. A numerical failure
-/// scores infinity and skips the remaining folds of that pair. Ties and all-infinite scores keep the first
-/// pair. Scoring weights affect the loss only, never covariance fitting. The final fit uses all rows.
+/// Recovery: after a numerical failure or nonconvergence, [`FitFailureAction::Fallback`] refits only the
+/// failed output with [`GaussianFallbackOptions`]. A failed fit leaves the model unchanged: its predictions,
+/// training data, and diagnostics stay those of the last successful fit.
 ///
-/// Recovery: after a numerical rejection or reported nonconvergence, `FitFailureAction::Fallback` refits
-/// only the failed output with `GaussianFallbackOptions`, through the same profiled pipeline, without family
-/// search or further recovery. Input errors and optimizer callback errors propagate unchanged. A failed
-/// replacement fit keeps the previous predictions, training data, and diagnostics.
+/// Cost: each likelihood evaluation takes `O(n^3)` time and `O(n^2)` memory in the accepted row count `n`.
+/// A clone shares the fitted factors and training rows of the last successful fit through reference counting
+/// (`Rc`), so it copies only the options and the diagnostics.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_surrogate::{
+///     GaussianBasis, GaussianKernel, GaussianProcessOptions, GaussianProcessSurrogate, PredictionModel,
+///     TrainableModel,
+/// };
+/// use ndarray::{Axis, array};
+///
+/// // A fixed kernel and basis skip the family search.
+/// let options = GaussianProcessOptions {
+///     kernel: GaussianKernel::Matern52,
+///     kernel_candidates: None,
+///     basis: GaussianBasis::Constant,
+///     basis_candidates: None,
+///     ..GaussianProcessOptions::default()
+/// };
+/// let mut model = GaussianProcessSurrogate::new(options);
+/// let designs = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.5, 0.5], [0.2, 0.8], [0.8, 0.3]];
+/// let responses = designs.map_axis(Axis(1), |row| f64::sin(2.0 * row[0])).insert_axis(Axis(1));
+/// model.fit(designs.view(), responses.view())?;
+/// // One length scale per output and variable. The second variable has no effect, so its scale is longer.
+/// let scales = model.fitted_length_scales().expect("the model is fitted");
+/// assert!(scales[[0, 1]] > scales[[0, 0]]);
+/// let prediction = model.predict(array![[0.5, 0.2]].view())?;
+/// assert!(prediction.standard_deviation.is_some());
+/// # Ok::<(), designopt_surrogate::DesignOptError>(())
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct GaussianProcessSurrogate {
+    /// Options of the next fit.
     pub options: GaussianProcessOptions,
     callbacks: GaussianCallbacks,
     data: Option<Rc<TrainingData>>,
     fitted: Option<Rc<Vec<GaussianFit>>>,
+    /// Diagnostics of the last successful fit. `None` before the first fit.
     pub diagnostics: Option<GaussianProcessFitDiagnostics>,
     /// Selected family of each output of the last successful fit, for the refit policy of append updates.
     families: Option<Vec<SelectedFamily>>,
@@ -874,10 +1067,16 @@ struct RefitPlan {
     outputs: Vec<PreviousOutputFit>,
 }
 impl GaussianProcessSurrogate {
-    /// Select a named mutable native covariance optimizer for the next fit. Native unconstrained BFGS remains the default.
-    /// The provider receives enabled logarithmic coordinates, noise lower bound, starts, and controlled likelihood access.
-    /// Cloning shares its captured state. Code and state are not serialized, and callback side effects cannot roll back.
-    /// Callback errors propagate unchanged. Reported nonconvergence follows the configured fit-failure policy.
+    /// Use a named custom covariance optimizer for the next fits, in place of the built-in BFGS optimizer.
+    ///
+    /// [`GaussianCovarianceOptimizer`] states what the optimizer receives and how the fitter checks it. A clone
+    /// of the surrogate shares the optimizer and its captured state. The optimizer is not serialized, and its side
+    /// effects cannot be undone. Its errors are returned unchanged. Reported nonconvergence follows
+    /// [`GaussianProcessOptions::fit_failure_action`].
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `name` is empty.
     pub fn with_covariance_optimizer(
         mut self,
         name: impl Into<String>,
@@ -889,20 +1088,25 @@ impl GaussianProcessSurrogate {
         Ok(self)
     }
 
-    /// Restore native multistart BFGS for the next fit. Keep the last successful fitted process unchanged.
+    /// Use the built-in BFGS optimizer for the next fits. The fitted model stays unchanged.
     pub fn use_builtin_covariance_optimizer(mut self) -> Self {
         self.callbacks.optimizer = None;
         self
     }
 
-    /// Set a named native covariance for the next fit, one fixed covariance for every output.
-    /// Existing fitted predictions keep their previous callback.
-    /// Callbacks use shared ownership without thread-safety requirements. Cloning shares captured state; side effects cannot roll back.
-    /// Use deterministic callbacks. An empty name is invalid. Numerical options retain their built-in meanings.
+    /// Use a named custom covariance for every output in the next fits.
     ///
-    /// The fixed covariance acts as a one-entry callback list of `with_kernel_candidates`: it reduces the kernel
-    /// axis of the family search to itself, and the basis axis keeps its candidates. It replaces a kernel candidate
-    /// list of an earlier `with_kernel_candidates` call; a later call of that method replaces it in turn.
+    /// The fitted model keeps its previous covariance until the next successful fit. Clones share the callback
+    /// without a thread-safety bound, and its side effects cannot be undone; use a deterministic callback. The
+    /// numerical options keep their meaning.
+    ///
+    /// The fixed covariance acts as a one-entry callback list of [`Self::with_kernel_candidates`]: the kernel
+    /// axis of the family search holds only it, and the basis axis keeps its candidates. It replaces a kernel
+    /// candidate list of an earlier `with_kernel_candidates` call; a later call of that method replaces it.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `name` is empty.
     pub fn with_covariance(
         mut self,
         name: impl Into<String>,
@@ -915,14 +1119,16 @@ impl GaussianProcessSurrogate {
         Ok(self)
     }
 
-    /// Set a named native trend for the next fit, one fixed trend for every output.
-    /// Coefficients use covariance-weighted minimum-norm least squares.
-    /// A failed fit preserves the previous fitted data, diagnostics, coefficients, and callback handles.
-    /// Callback code and captured state are not serialized. External callback side effects cannot roll back.
+    /// Use a named custom trend for every output in the next fits.
     ///
-    /// The fixed trend acts as a one-entry callback list of `with_basis_candidates`: it reduces the basis axis of
-    /// the family search to itself, and the kernel axis keeps its candidates. It replaces a basis candidate list of
-    /// an earlier `with_basis_candidates` call; a later call of that method replaces it in turn.
+    /// The callback is not serialized, and its side effects cannot be undone. The fixed trend acts as a one-entry
+    /// callback list of [`Self::with_basis_candidates`]: the basis axis of the family search holds only it, and
+    /// the kernel axis keeps its candidates. It replaces a basis candidate list of an earlier
+    /// `with_basis_candidates` call; a later call of that method replaces it.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `name` is empty.
     pub fn with_trend(
         mut self,
         name: impl Into<String>,
@@ -935,22 +1141,21 @@ impl GaussianProcessSurrogate {
         Ok(self)
     }
 
-    /// Set the kernel axis of the next fit's family search, in search order.
+    /// Set the kernel axis of the family search of the next fits, in search order.
     ///
-    /// Inputs: a nonempty list of built-in kernels and named covariance callbacks. Built-in entries may repeat, as in
-    /// `GaussianProcessOptions::kernel_candidates`. Callback names must be nonempty and unique in the list.
-    /// Output: the surrogate. No callback runs, and the fitted model stays unchanged.
-    /// Errors: `InvalidInput` for an empty list, an empty callback name, and a repeated callback name
-    /// (`"kernel candidate callback names must be unique"`).
+    /// `candidates` holds built-in kernels and named covariance callbacks; a built-in kernel can repeat. No
+    /// callback runs, and the fitted model stays unchanged. The list replaces `options.kernel_candidates` and
+    /// `options.kernel`. It also replaces a fixed covariance of [`Self::with_covariance`], and a later
+    /// `with_covariance` call replaces the list. [`Self::use_builtin_covariance`] removes both.
     ///
-    /// The list replaces `options.kernel_candidates` and `options.kernel` for the next fits. It also replaces a fixed
-    /// covariance of an earlier `with_covariance` call; a later `with_covariance` call replaces the list in turn.
-    /// `use_builtin_covariance` removes both. Each output scores every pair of the kernel axis and the basis axis,
-    /// in kernel-then-basis order, by its held-out loss, and keeps the first pair with the lowest loss.
-    /// A numerical failure of one pair gives it an infinite loss. When every loss is infinite, the first pair wins.
-    /// The fit, the prediction, and the diagnostics of each output then use its winning candidate, also a callback.
-    /// A callback candidate keeps the family search and the optimizer starts on the calling thread.
-    /// Recovery after a numerical failure uses the built-in fallback kernel and basis, as for a fixed callback.
+    /// Each output scores every pair of the kernel axis and the basis axis, in kernel-then-basis order, and keeps
+    /// the first pair with the lowest loss. The fit, prediction, and diagnostics of the output then use its
+    /// winner, also a callback. A callback candidate keeps the family search and the optimizer starts on the
+    /// calling thread. A recovery fit uses the built-in fallback kernel and basis.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if the list is empty, or if a callback name is empty or repeated.
     pub fn with_kernel_candidates(
         mut self,
         candidates: Vec<GaussianKernelCandidate>,
@@ -966,17 +1171,15 @@ impl GaussianProcessSurrogate {
         Ok(self)
     }
 
-    /// Set the basis axis of the next fit's family search, in search order.
+    /// Set the basis axis of the family search of the next fits, in search order.
     ///
-    /// Inputs: a nonempty list of built-in bases and named trend callbacks. Built-in entries may repeat, as in
-    /// `GaussianProcessOptions::basis_candidates`. Callback names must be nonempty and unique in the list.
-    /// Output: the surrogate. No callback runs, and the fitted model stays unchanged.
-    /// Errors: `InvalidInput` for an empty list, an empty callback name, and a repeated callback name
-    /// (`"basis candidate callback names must be unique"`).
+    /// The rules of [`Self::with_kernel_candidates`] apply to the basis axis: the list replaces
+    /// `options.basis_candidates` and `options.basis`, [`Self::with_trend`] and this method replace each other,
+    /// and [`Self::use_builtin_trend`] removes both.
     ///
-    /// The list replaces `options.basis_candidates` and `options.basis` for the next fits, and the rules of
-    /// `with_kernel_candidates` apply to the basis axis: `with_trend` and this method replace each other, and
-    /// `use_builtin_trend` removes both.
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if the list is empty, or if a callback name is empty or repeated.
     pub fn with_basis_candidates(
         mut self,
         candidates: Vec<GaussianBasisCandidate>,
@@ -990,37 +1193,36 @@ impl GaussianProcessSurrogate {
         Ok(self)
     }
 
-    /// Select the configured built-in covariance for the next fit. Keep the current fitted model intact.
-    /// Remove a fixed covariance and a kernel candidate list, so the options set the kernel axis again.
+    /// Remove a fixed covariance and a kernel candidate list, so the options set the kernel axis of the next fits.
+    /// The fitted model stays unchanged.
     pub fn use_builtin_covariance(mut self) -> Self {
         self.callbacks.covariance = None;
         self.callbacks.kernel_candidates = None;
         self
     }
 
-    /// Select the configured built-in trend for the next fit. Keep the current fitted model intact.
-    /// Remove a fixed trend and a basis candidate list, so the options set the basis axis again.
+    /// Remove a fixed trend and a basis candidate list, so the options set the basis axis of the next fits.
+    /// The fitted model stays unchanged.
     pub fn use_builtin_trend(mut self) -> Self {
         self.callbacks.trend = None;
         self.callbacks.basis_candidates = None;
         self
     }
 
-    /// Describe the components selected for the next fit, including unavailable callback serialization.
-    /// A candidate list set on the surrogate reports its first candidate, and any callback candidate makes the
-    /// callbacks not serializable.
+    /// Describe the components of the next fit. A candidate list set on the surrogate reports its first candidate.
     pub fn configured_provenance(&self) -> GaussianProcessProvenance {
         self.callbacks.provenance(&self.options)
     }
 
-    /// Describe the last successful fit. Recovery can replace a custom covariance with the built-in fallback.
+    /// Describe the components of each output of the last successful fit, or `None` before the first fit.
+    /// After a recovery fit, an output reports the built-in fallback components.
     pub fn fitted_provenance(&self) -> Option<Vec<GaussianProcessProvenance>> {
         self.fitted
             .as_ref()
             .map(|fits| fits.iter().map(|fit| fit.provenance.clone()).collect())
     }
 
-    /// Construct an unfitted Gaussian process. Validate all settings before numerical fitting.
+    /// Create an unfitted Gaussian process. The fit validates the options.
     pub fn new(options: GaussianProcessOptions) -> Self {
         Self {
             options,
@@ -1028,8 +1230,16 @@ impl GaussianProcessSurrogate {
         }
     }
 
-    /// Select a finite scalar loss on complete original-order held-out arrays for one output.
-    /// Clones share captured callback state. Errors propagate unchanged and never trigger recovery.
+    /// Use a named custom loss for the family search, in place of the weighted mean squared error.
+    ///
+    /// The loss receives the responses and the held-out means of one output, each as one column in the original
+    /// row order, and returns a finite value; a lower value is better. It does not receive
+    /// [`GaussianProcessOptions::model_selection_weights`]. It runs on the calling thread. Clones share its
+    /// captured state. Its errors are returned unchanged and never start a recovery fit.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] if `name` is empty.
     pub fn with_selection_loss(
         mut self,
         name: impl Into<String>,
@@ -1041,7 +1251,8 @@ impl GaussianProcessSurrogate {
         Ok(self)
     }
 
-    /// Return lengths as output rows by input columns, or None before fitting.
+    /// Return the fitted length scales in fitting coordinates, one row per output and one column per design
+    /// variable, or `None` before the first fit.
     pub fn fitted_length_scales(&self) -> Option<Array2<f64>> {
         self.fitted.as_ref().map(|fits| {
             Array2::from_shape_fn((fits.len(), fits[0].length_scales.len()), |(i, j)| {
@@ -1050,45 +1261,54 @@ impl GaussianProcessSurrogate {
         })
     }
 
-    /// Return original-unit fitted signal deviations. Custom covariance owns its amplitude and returns None entries.
+    /// Return the fitted signal standard deviation of each output, in response units, or `None` before the first
+    /// fit. An output with a custom covariance has `None`, because the callback owns its signal scale.
     pub fn fitted_signal_standard_deviation(&self) -> Option<Vec<Option<f64>>> {
         self.fitted
             .as_ref()
             .map(|fits| fits.iter().map(|f| f.signal_standard_deviation).collect())
     }
 
-    /// Return positive fitted observation-noise deviations in original response units.
+    /// Return the fitted noise standard deviation of each output, in response units, or `None` before the first
+    /// fit.
     pub fn fitted_noise_standard_deviation(&self) -> Option<Array1<f64>> {
         self.fitted
             .as_ref()
             .map(|fits| Array1::from_iter(fits.iter().map(|f| f.noise_standard_deviation)))
     }
 
-    /// Return each output's positive noise lower bound in original response units.
+    /// Return the noise lower bound of each output, in response units, or `None` before the first fit.
     pub fn fitted_noise_standard_deviation_lower_bound(&self) -> Option<Array1<f64>> {
         self.fitted.as_ref().map(|fits| {
             Array1::from_iter(fits.iter().map(|f| f.noise_standard_deviation_lower_bound))
         })
     }
 
-    /// Return fitted positive rational-quadratic shapes. Other covariance families return None entries.
+    /// Return the fitted rational-quadratic shape of each output, or `None` before the first fit.
+    /// An output with another kernel has `None`.
     pub fn fitted_rational_quadratic_alpha(&self) -> Option<Vec<Option<f64>>> {
         self.fitted
             .as_ref()
             .map(|fits| fits.iter().map(|f| f.rational_quadratic_alpha).collect())
     }
 
-    /// Return the profiled log marginal likelihood of each actual fitted output.
+    /// Return the profiled log marginal likelihood of each output fit in use, or `None` before the first fit.
     pub fn fitted_log_marginal_likelihood(&self) -> Option<Array1<f64>> {
         self.fitted
             .as_ref()
             .map(|fits| Array1::from_iter(fits.iter().map(|f| f.log_marginal_likelihood)))
     }
 
-    /// Predict requested finite rows and uncertainty. Response variance adds modeled noise variance.
-    /// Profiled trend coefficients are fixed at prediction time; their estimation uncertainty is excluded.
-    /// Invalid negative posterior variance raises a numerical error beyond the established roundoff tolerance.
+    /// Predict the mean and the standard deviation of `kind` at finite query rows.
+    ///
     /// `options.workers` threads can condition the rows of a built-in covariance; the values stay the same.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] before the first fit or for an invalid query.
+    /// [`DesignOptError::Numerical`] if a posterior variance is negative beyond the roundoff allowance
+    /// `256 * EPSILON * max(|prior|, |projection|)`, or not finite. Errors of a covariance callback are returned
+    /// unchanged.
     pub fn predict_with_uncertainty(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -1188,10 +1408,9 @@ impl GaussianProcessSurrogate {
 /// `256*EPSILON*max(|prior|, |projection|)` and raises an error beyond it.
 /// The check does not certify an ill-conditioned covariance factor.
 ///
-/// Accuracy: no admission bound guards this path. The removed blocked predictor bounded only the roundoff
-/// of its reordered sums against `k'alpha` with the stored `alpha`, and it fell back to this scalar formula.
-/// On ill-conditioned fits, the error of the fitted `alpha` dominates the mean error, and both paths share it.
-/// Against a 50-digit reference (30 rows, noise deviation 1e-4), both paths had a mean error of 5.3e-10.
+/// Accuracy: no admission bound guards this path. On ill-conditioned fits, the error of the fitted `alpha`
+/// dominates the mean error. Against a 50-digit reference (30 rows, noise deviation 1e-4), the mean error was
+/// 5.3e-10.
 fn predict_output(
     fit: &GaussianFit,
     samples: ArrayView2<'_, f64>,
@@ -1336,7 +1555,7 @@ fn condition_row(
     let projection = forward_substitution_norm(lower, covariance);
     let variance = prior - projection;
     // Both covariance terms use squared response units. A unit floor would change errors when response units change.
-    // This preserves the established relative roundoff allowance without asserting a bound for an ill-conditioned solve.
+    // This relative roundoff allowance does not assert a bound for an ill-conditioned solve.
     let tolerance = (256.0 * f64::EPSILON) * prior.abs().max(projection.abs());
     if !variance.is_finite() || variance < -tolerance {
         return Err(DesignOptError::Numerical(format!(
@@ -1607,8 +1826,9 @@ fn predict_output_mean(fit: &GaussianFit, samples: ArrayView2<'_, f64>) -> Resul
 }
 
 impl PredictionModel for GaussianProcessSurrogate {
-    /// Select output columns, preserving repetitions. Empty requests validate input without invoking callbacks.
-    /// Only the requested outputs are conditioned, in the uncertainty convention of the last successful fit.
+    /// Predict the requested output columns; a repeated column repeats. Only the requested outputs are
+    /// conditioned, with the uncertainty kind of the last successful fit. An empty query validates the input and
+    /// calls no callback.
     fn predict_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -1620,7 +1840,8 @@ impl PredictionModel for GaussianProcessSurrogate {
         self.predict_columns(samples, columns, Some(kind))
     }
 
-    /// Select output columns with latent deviations. Only the requested outputs are conditioned.
+    /// Predict the requested output columns with latent standard deviations. Only the requested outputs are
+    /// conditioned.
     fn predict_latent_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -1629,10 +1850,10 @@ impl PredictionModel for GaussianProcessSurrogate {
         self.predict_columns(samples, columns, Some(UncertaintyKind::Latent))
     }
 
-    /// Return the means of every output. No posterior variance is solved.
-    /// The means keep the bits of `predict`, because the mean does not use the variance terms.
-    /// A custom covariance callback receives only the cross covariance of each row, not the self covariance.
-    /// A posterior variance that `predict` would reject as negative raises no error here.
+    /// Return the means of every output, with the bits of `predict`, without any variance computation.
+    ///
+    /// A custom covariance receives only the cross-covariance requests. A posterior variance that `predict`
+    /// rejects as negative raises no error here.
     fn predict_mean(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         let outputs: Vec<usize> = (0..self.fitted.as_ref().ok_or_else(unfitted)?.len()).collect();
         Ok(self.predict_columns(samples, &outputs, None)?.mean)
@@ -1663,7 +1884,8 @@ impl PredictionModel for GaussianProcessSurrogate {
         true
     }
 
-    /// Predict in the uncertainty convention retained by the last successful fit.
+    /// Predict with the uncertainty kind of the last successful fit ([`GaussianProcessOptions::uncertainty_kind`]).
+    /// The errors are those of [`GaussianProcessSurrogate::predict_with_uncertainty`].
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let kind = self.fitted.as_ref().ok_or_else(unfitted)?[0]
             .options
@@ -1671,16 +1893,24 @@ impl PredictionModel for GaussianProcessSurrogate {
         self.predict_with_uncertainty(samples, kind)
     }
 
-    /// Predict the response function without independent observation noise.
+    /// Predict with the latent standard deviation, which excludes the observation noise.
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         self.predict_with_uncertainty(samples, UncertaintyKind::Latent)
     }
 }
 
 impl TrainableModel for GaussianProcessSurrogate {
-    /// Filter finite paired rows, select each output family, and fit independent profiled covariances.
-    /// Numerical recovery retries only the failed output. Every output must succeed before any fitted state changes.
-    /// A direct fit always searches the families and starts from data-based values, whatever the refit policy.
+    /// Fit one Gaussian process per output column, as [`GaussianProcessSurrogate`] describes.
+    ///
+    /// Rows with a nonfinite value are dropped. A direct fit always runs the family search and starts from
+    /// data-based values, whatever the refit policy. A failed fit leaves the model unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for invalid options or data, or when the family search needs more fits
+    /// than `maximum_model_selection_fits`. [`DesignOptError::Numerical`] when an output fit fails and
+    /// [`FitFailureAction::Error`] is set, or when the recovery fit fails too. Callback errors are returned
+    /// unchanged.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_with_plan(samples, measures, None)?;
         self.updates_since_search = 0;
@@ -1926,11 +2156,12 @@ impl SurrogateModel for GaussianProcessSurrogate {
         self.data.as_deref()
     }
 
-    /// Append observations and refit `[retained rows; new rows as passed]`, as the default update does.
-    /// The fit drops the nonfinite new rows, and the row record uses the coordinates of that combined matrix.
-    /// So `model_selection_weights`, when set, needs one entry per combined row, retained rows first.
-    /// The refit policy of the options decides whether each output keeps its previous family or starts its search
-    /// at its previous values. The default policy repeats the complete fit. State changes only on success.
+    /// Append observations and refit on `[retained rows; new rows as passed]`.
+    ///
+    /// The fit drops the nonfinite new rows, and the row record uses the coordinates of that combined matrix, so
+    /// `model_selection_weights`, when set, needs one entry per combined row, retained rows first.
+    /// [`GaussianProcessOptions::refit_policy`] decides whether each output keeps its previous family or starts
+    /// its search at its previous values. A failed update leaves the model unchanged.
     fn update(
         &mut self,
         samples: ArrayView2<'_, f64>,

@@ -1,25 +1,4 @@
-//! Bind the native `solve` workflow and the three mapped quantity workflows of the point family.
-//!
-//! Behavior: `solve` selects one native scalar solver by its name (choice-name rule of
-//! `designopt_core::choice_names`), reads its options record, adds the
-//! workflow policies (evaluation logs, best-feasible selection, refinement, feasible-start recovery, the
-//! returned-design tolerance, and the constraint back-off), and returns the native `SolveResult` envelope.
-//! The mapped workflows optimize quantities of a Python bottom-up mapping, or the deficit score of a Python
-//! evaluator, with the same solver selection.
-//!
-//! Options record of a solver (one rule for every name): the record mirrors the payload of the native
-//! `PointSolver` variant. `sqp`, `slp`, `augmented-lagrangian`, and `mma` take the options layout of
-//! `optimize_constrained` (an optional `common` dictionary plus the method keys); `pattern-search` takes the
-//! options of `pattern_search_with_constraints`; `nelder-mead` takes those of `nelder_mead`. The seeded and
-//! policy-carrying variants take a record of the wrapper fields: `{options, feasibility, seed}` for
-//! `differential-evolution`, `particle-swarm`, `genetic-algorithm`, and `covariance-matrix-adaptation`;
-//! `{options, direct, feasibility, points, seed}` for `sampling`; `{options, seed}` for `bayesian`; and
-//! `{options, evaluation}` for the six gradient-method names. Each inner `options` record is the record of
-//! the matching standalone function.
-//!
-//! Theory: the native workflow keeps the result record and the feasibility verdict of each solver and copies
-//! their shared fields into one envelope. The binding copies that envelope and keeps the native record in
-//! `details`, so no evidence is lost and no verdict is recomputed in Python.
+//! Bind the `solve` workflow and the mapped quantity workflows of the point family.
 
 use super::constrained::PyConstraintResiduals;
 use super::mapping::PyMappingResponse;
@@ -104,7 +83,8 @@ fn seed_field(record: Option<&Bound<'_, PyDict>>) -> PyResult<u64> {
         .unwrap_or(0))
 }
 
-/// Return the merit policy of a gradient variant: the `evaluation` field, or the default without terms.
+/// Return the merit policy of a gradient variant: the `evaluation` field, or the default without
+/// terms.
 fn evaluation_field(
     record: Option<&Bound<'_, PyDict>>,
     errors: &ErrorSlot,
@@ -115,8 +95,8 @@ fn evaluation_field(
         .unwrap_or_default())
 }
 
-/// Canonical names of the point solvers (`PointSolver::as_str`), matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Canonical names of the point solvers (`PointSolver::as_str`), matched under the choice-name rule
+/// of `designopt_core::choice_names`.
 const SOLVER_NAMES: &[&str] = &[
     "sqp",
     "slp",
@@ -138,15 +118,12 @@ const SOLVER_NAMES: &[&str] = &[
     "trust-region",
 ];
 
-/// Read the native solver of one exact `solve` name with its options record.
+/// Read the native solver of one `solve` name with its options record.
 ///
-/// Inputs: the solver name (`sqp`, `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, `nelder-mead`,
-/// `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation`,
-/// `sampling`, `bayesian`, `steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`,
-/// `limited-memory-bfgs`, or `trust-region`), the optional options record (layout in the module
-/// documentation), and the error slot of the call (merit transforms hold Python callables). Output: the
-/// `PointSolver` variant. Errors: `ValueError("solver must be one of ...; got '<name>'")`, an unknown key, and a wrong kind.
-/// The native workflow validates the values before any model call.
+/// Inputs: a name of `SOLVER_NAMES`, the optional options record (layout on `solve`), and the error
+/// slot of the call (merit transforms hold Python callables). Output: the `PointSolver` variant.
+/// Errors: `ValueError` for an unknown name, an unknown key, or a field of the wrong kind. The
+/// native workflow checks the values before any model call.
 pub(super) fn point_solver(
     py: Python<'_>,
     name: &str,
@@ -318,7 +295,8 @@ fn design_rows(value: RealArrayDyn) -> PyResult<Array2<f64>> {
     }
 }
 
-/// Copy the objective calls of a solve log: one design matrix and one value vector per retained call.
+/// Copy the objective calls of a solve log: one design matrix and one value vector per retained
+/// call.
 fn objective_log_to_python<'py>(
     py: Python<'py>,
     log: &ObjectiveLog,
@@ -340,7 +318,8 @@ fn objective_log_to_python<'py>(
     Ok(item)
 }
 
-/// Copy the constraint calls of a solve log: one design matrix and one residual list per retained call.
+/// Copy the constraint calls of a solve log: one design matrix and one residual list per retained
+/// call.
 fn constraint_log_to_python<'py>(
     py: Python<'py>,
     log: &ConstraintLog,
@@ -370,10 +349,11 @@ fn constraint_log_to_python<'py>(
 
 /// Copy the native record of a solve phase as `{kind, result}`.
 ///
-/// `kind` is `constrained`, `pattern-search`, `unconstrained-pattern-search`, `nelder-mead`, `population`,
-/// `bayesian`, `gradient`, `limited-memory-bfgs`, `trust-region`, `sequential` (a two-phase solve; its phases
-/// are `search_result` and `refinement_result`), or `custom`. `result` is the record of the matching
-/// standalone function, or None for `sequential` and `custom`. `solver` names a population record and gives its seed.
+/// `kind` is `constrained`, `pattern-search`, `unconstrained-pattern-search`, `nelder-mead`,
+/// `population`, `bayesian`, `gradient`, `limited-memory-bfgs`, `trust-region`, `sequential` (a
+/// two-phase solve; its phases are `search_result` and `refinement_result`), or `custom`. `result`
+/// is the record of the matching standalone function, or None for `sequential` and `custom`.
+/// `solver` names a population record and gives its seed.
 fn details_to_python<'py>(
     py: Python<'py>,
     details: &SolverDetails,
@@ -434,10 +414,11 @@ fn details_to_python<'py>(
     Ok(item)
 }
 
-/// Copy one `SolveResult` envelope with its logs, phase results, recovery record, and native details.
+/// Copy one `SolveResult` envelope with its logs, phase results, recovery record, and native
+/// details.
 ///
-/// Inputs: the native envelope, the solver of its phase (or of the search phase of a two-phase solve),
-/// and the refinement solver of a two-phase solve. Output: the `SolveResult` dictionary.
+/// Inputs: the native envelope, the solver of its phase (or of the search phase of a two-phase
+/// solve), and the refinement solver of a two-phase solve. Output: the `SolveResult` dictionary.
 fn solve_result_to_python<'py>(
     py: Python<'py>,
     result: &SolveResult,
@@ -521,32 +502,79 @@ fn solve_result_to_python<'py>(
     Ok(item)
 }
 
-/// Minimize a Python objective on bounds with one native solver and the workflow policies.
+/// Minimize a Python objective on bounds with one named solver and the workflow policies.
 ///
-/// Behavior: `solve` checks the problem and every phase's options before any callback, runs the solver
-/// named by `solver` (default "sqp", the native analog of SciPy SLSQP), applies the policies, and returns
-/// one `SolveResult`. `initial_design` is one design vector or one design per row; the local solvers and
-/// "covariance-matrix-adaptation" need exactly one row. `bounds` is PointBounds or DesignBox. `constraints`
-/// returns ConstraintResiduals (a sequence of them per row with `vectorized=True`) with the tolerances and
-/// `nonfinite_policy` of `optimize_constrained`. `integer_variables` (zero-based) are only for DE, PSO, GA,
-/// and sampling. `evaluation_budget` caps the objective plus constraint rows of the whole solve.
+/// `solve` selects one native scalar solver by name, adds the workflow policies around it, and
+/// returns one result envelope. The envelope copies the shared fields of the solver record and
+/// keeps that record in `details`, so no evidence is lost and no verdict is computed again in
+/// Python. `solve` checks the problem and the options of every phase before any callback. A
+/// completed call does not certify a global optimum.
 ///
-/// Workflow keywords (DesignOptPy defaults): `log_evaluations` keeps every objective and constraint call in
-/// `objective_log` and `constraint_log`, up to `log_history_limit` calls each. `return_best_feasible` returns
-/// the best feasible design among the start, the retained history, and the final design ("best_feasible_selected");
-/// `reuse_history_residuals` reuses retained residuals (a deterministic model). `refinement` names a second
-/// solver that starts from the returned design, with `refinement_options`. `feasible_start` (a
-/// FeasibleStartOptions record; `{}` uses the defaults) recovers a feasible start before each constrained
-/// phase and keeps the record in `feasibility_result`. `return_constraint_tolerance` judges every
-/// returned-design decision with one finite nonnegative tolerance (at most the smallest source tolerance).
-/// `constraint_backoff` tightens the inequalities and bounds of the solver phase by a finite nonnegative
-/// margin, with `backoff_tolerance` (default: the smallest back-off / 10).
+/// Parameters:
+/// - `objective` (callable): `f(x) -> float`, or `f(rows) -> values` with `vectorized=True`.
+/// - `initial_design` (1D or 2D array of float): one design, or one design per row. The local
+///   solvers and "covariance-matrix-adaptation" need exactly one row.
+/// - `bounds` (`PointBounds` or `DesignBox`).
+/// - `solver` (str): one solver name (see Options records). Default "sqp", sequential quadratic
+///   programming.
+/// - `options` (dict or None): the options record of `solver`. Default None, the solver defaults.
+/// - `constraints` (callable or None): returns `ConstraintResiduals`, or one per row with
+///   `vectorized=True`. Default None.
+/// - `nonfinite_policy`, `inequality_tolerances`, `equality_tolerances`: those of
+///   `optimize_constrained`. The tolerances need `constraints`.
+/// - `integer_variables` (list of int or None): zero-based integer coordinates, only for
+///   "differential-evolution", "particle-swarm", "genetic-algorithm", and "sampling". Default None.
+/// - `evaluation_budget` (int or None): maximum objective plus constraint rows of the whole solve.
+///   Default None, no limit.
+/// - `vectorized` (bool): the callbacks take a matrix of rows. Default False.
+/// - `log_evaluations` (bool): keep every objective and constraint call in `objective_log` and
+///   `constraint_log`. Default False.
+/// - `log_history_limit` (int or None): retained calls per log. Default None, every call.
+/// - `return_best_feasible` (bool): return the best feasible design among the start, the retained
+///   history, and the final design; a replacement has status "best_feasible_selected". Default
+///   False.
+/// - `reuse_history_residuals` (bool): reuse the retained residuals in that selection; this assumes
+///   a deterministic constraint model. Default True.
+/// - `refinement` (str or None): a second solver that starts from the returned design. Default
+///   None.
+/// - `refinement_options` (dict or None): the options record of `refinement`. It needs
+///   `refinement`.
+/// - `feasible_start` (dict or None): `FeasibleStartOptions` keys; recover a feasible start before
+///   each constrained phase and keep the record in `feasibility_result`. `{}` uses the defaults.
+///   Default None, no recovery.
+/// - `return_constraint_tolerance` (float or None): one finite nonnegative residual tolerance for
+///   every returned-design decision, at most the smallest source tolerance. Default None, the
+///   source tolerances.
+/// - `constraint_backoff` (float): finite nonnegative margin that tightens the inequalities and
+///   bounds of each solver phase. Default 0.
+/// - `backoff_tolerance` (float or None): residual tolerance of the tightened problem. Default
+///   None, the smallest back-off divided by 10. It needs a positive back-off.
 ///
-/// Result: `success` is true only for a converged or threshold stop at a verified feasible design;
-/// `constraint_violation` is None exactly when `feasible` is None; `details` is `{kind, result}` with the
-/// native record. Errors: ValueError for an unknown solver ("solver must be one of ...; got '<name>'"), an unknown options
-/// key, `refinement_options` without `refinement`, and every native input error. The first Python exception
-/// propagates unchanged. A completed call does not certify a global optimum.
+/// Options records: `sqp`, `slp`, `augmented-lagrangian`, and `mma` take the options of
+/// `optimize_constrained` (an optional `common` dictionary plus the method keys). `pattern-search`
+/// takes the options of `pattern_search_with_constraints`, and `nelder-mead` those of
+/// `nelder_mead`. The other solvers take a record of wrapper fields, where each inner `options` is
+/// the record of the matching standalone function and `seed` defaults to 0:
+/// - `{options, feasibility, seed}` for `differential-evolution`, `particle-swarm`,
+///   `genetic-algorithm`, and `covariance-matrix-adaptation`;
+/// - `{options, direct, feasibility, points, seed}` for `sampling`;
+/// - `{options, seed}` for `bayesian`;
+/// - `{options, evaluation}` for `steepest-descent`, `conjugate-gradient`, `quasi-newton`,
+///   `modified-newton`, `limited-memory-bfgs`, and `trust-region`.
+///
+/// Returns a dictionary with the fields of the native `SolveResult` (designopt-point), which
+/// documents each field and status: `point`, `objective_value`, `status`, `solver_status`,
+/// `success`, `feasible`, `constraint_violation`, `message`, `n_iterations`, `counts`,
+/// `initial_point`, `initial_objective_value`, `final_constraints`, `objective_threshold`,
+/// `elapsed_seconds`, `objective_log`, `constraint_log`, `search_result`, `refinement_result`,
+/// `returned_phase`, `feasibility_result`, and `details` (`{kind, result}` with the native record
+/// of the solver). `success` is True only for a converged or threshold stop at a verified feasible
+/// design. `constraint_violation` is None exactly when `feasible` is None.
+///
+/// Raises:
+/// - `ValueError` for an unknown solver, an unknown options key, `refinement_options` without
+///   `refinement`, tolerances without `constraints`, or another invalid input.
+/// - The first exception of a Python callback, unchanged.
 #[pyfunction(signature = (objective, initial_design, bounds, *, solver="sqp", options=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, evaluation_budget=None, vectorized=false, log_evaluations=false, log_history_limit=None, return_best_feasible=false, reuse_history_residuals=true, refinement=None, refinement_options=None, feasible_start=None, return_constraint_tolerance=None, constraint_backoff=0.0, backoff_tolerance=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -659,10 +687,12 @@ fn solve<'py>(
     solve_result_to_python(py, &result, &selected, workflow.refinement.as_ref())
 }
 
-/// Read a mapper reply: a matrix, a vector (one column), a scalar for one row, or None for an absent group.
+/// Read a mapper reply: a matrix, a vector (one column), a scalar for one row, or None for an
+/// absent group.
 ///
-/// Inputs: the Python reply, the number of usable rows of the call, and whether None (an absent constraint
-/// group) is allowed. Output: one row per usable row; the native workflow checks the row count and values.
+/// Inputs: the Python reply, the number of usable rows of the call, and whether None (an absent
+/// constraint group) is allowed. Output: one row per usable row; the native workflow checks the row
+/// count and values.
 fn mapper_rows(value: &Bound<'_, PyAny>, rows: usize, absent: bool) -> PyResult<Array2<f64>> {
     if value.is_none() && absent {
         return Ok(Array2::zeros((rows, 0)));
@@ -739,11 +769,12 @@ fn mapped_options(
     })
 }
 
-/// Read the merit record of `optimize_quantities_of_interest`, with the optional `scalarizer` callable.
+/// Read the merit record of `optimize_quantities_of_interest`, with the optional `scalarizer`
+/// callable.
 ///
-/// Input: None or an `EvaluationOptions` dictionary. `scalarizer(objective_rows) -> one value per row`
-/// reduces two or more objective columns (default: the finite row sum); one column passes unchanged. The
-/// other keys follow `constrained::evaluation_options`. Output: the native merit policy.
+/// Input: None or an `EvaluationOptions` dictionary. A non-callable `scalarizer` raises
+/// `ValueError`; the other keys follow `constrained::evaluation_options`. Output: the native merit
+/// policy.
 fn quantity_evaluation(
     value: Option<&Bound<'_, PyDict>>,
     errors: &ErrorSlot,
@@ -779,7 +810,8 @@ fn quantity_evaluation(
     Ok(options)
 }
 
-/// Copy one mapping record: the full designs and their performance and physical-feasibility measures.
+/// Copy one mapping record: the full designs and their performance and physical-feasibility
+/// measures.
 fn response_to_python<'py>(
     py: Python<'py>,
     record: &ResponseRecord,
@@ -809,7 +841,8 @@ fn responses_to_python<'py>(
     Ok(list)
 }
 
-/// Copy a mapped scalar result: the full design, the objective, the solve envelope, and the records.
+/// Copy a mapped scalar result: the full design, the objective, the solve envelope, and the
+/// records.
 fn mapped_result_to_python<'py>(
     py: Python<'py>,
     result: &MappedOptimizationResult,
@@ -837,7 +870,8 @@ fn mapped_result_to_python<'py>(
     Ok(item)
 }
 
-/// Copy a mapped Pareto result: the reconstructed archive, its verdicts, and the native Pareto record.
+/// Copy a mapped Pareto result: the reconstructed archive, its verdicts, and the native Pareto
+/// record.
 fn mapped_pareto_to_python<'py>(
     py: Python<'py>,
     result: &MappedParetoResult,
@@ -912,7 +946,8 @@ impl PythonMappers<'_, '_> {
         }
     }
 
-    /// Call the combined mapper and read `(inequality, equality)`; None or zero columns is an absent group.
+    /// Call the combined mapper and read `(inequality, equality)`; None or zero columns is an
+    /// absent group.
     fn groups(
         &self,
         performance: ArrayView2<'_, f64>,
@@ -952,8 +987,8 @@ impl PythonMappers<'_, '_> {
 
 /// Run one mapped quantity workflow (scalar or Pareto) after its inputs are read.
 ///
-/// Inputs: the Python mapping and mappers, the start rows, the bounds, and a closure that runs the native
-/// workflow with the native mappers. Output: the closure's result after the first Python exception check.
+/// Inputs: the Python mapping and mappers, and a closure that runs the native workflow
+/// with the native mappers. Output: the closure's result after the first Python exception check.
 fn with_mappers<'py, T>(
     py: Python<'py>,
     mapping: &Bound<'py, PyAny>,
@@ -1008,27 +1043,55 @@ fn with_mappers<'py, T>(
 
 /// Minimize mapped quantities of a Python bottom-up mapping over the free design coordinates.
 ///
-/// Behavior: `mapping(designs) -> MappingResponse` maps full design rows. The mappers receive the copied
-/// `[performance, physical]` measure matrices of the usable rows and return one row per row: `objective`
-/// (one finite column or more), `inequality` (feasible when `<= 0`), `equality` (feasible when 0), or
-/// `combined -> (inequality, equality)` in one call. A vector is one column, a scalar serves a one-row call,
-/// and None (or zero columns) is an absent constraint group. `combined` together with a separate constraint
-/// mapper raises ValueError. Rows that the model rejects (infinite measures) get the placeholders 1.0
-/// (objective) and +1 (rejection column).
+/// A bottom-up mapping maps full design rows to performance and physical-feasibility measures.
+/// Mappers turn the measures of each usable row into the solver objective and constraint residuals.
+/// A row with `+inf` in a raw measure is rejected: the mappers do not see it, it gets the objective
+/// placeholder 1.0, and an extra last inequality (the rejection column) is +1 for it and -1 for
+/// other rows. A placeholder never makes a design feasible, because the final check reads the raw
+/// response. Success does not certify a global optimum.
 ///
-/// `initial_design` is one full design or zero rows; `lower` and `upper` cover every variable or only the
-/// free ones; `fixed_variables` holds one Boolean per variable (True keeps the initial value).
-/// `response_retention` is "none", "metrics" (default: first and latest), or "all", capped by
-/// `maximum_response_records`. `evaluation_budget` caps the solver callback rows.
-/// `noisy_repeat_evaluations=False` reuses responses through a cache of `response_cache_size` requests and
-/// qualifies the returned design from it; True qualifies it with one fresh observation, judged with
-/// `constraint_tolerance` (None: the tolerance of the solver verdict). `evaluation` is the merit record of
-/// the solver objective; its `scalarizer(objective_rows) -> values` reduces several objective columns
-/// (default: the row sum). Solver selection as in `solve`.
+/// Parameters:
+/// - `mapping` (callable): `mapping(designs) -> MappingResponse` for full design rows.
+/// - `initial_design` (1D or 2D array of float): one full design, or zero rows.
+/// - `lower`, `upper` (1D array of float): bounds of every variable or of the free variables only.
+/// - `objective` (callable): `f(performance, physical) -> rows` with one finite column or more.
+/// - `inequality`, `equality` (callable or None): `f(performance, physical) -> rows`; feasible when
+///   `<= 0` and when 0. Default None.
+/// - `combined` (callable or None): `f(performance, physical) -> (inequality, equality)` in one
+///   call. It excludes `inequality` and `equality`. Default None.
+/// - `fixed_variables` (1D array of bool or None): True keeps the initial value of that variable.
+///   Default None.
+/// - `solver`, `options`: the solver selection of `solve`. Default "sqp".
+/// - `response_retention` (str): "none", "metrics" (the first and the most recent record), or
+///   "all". Default "metrics".
+/// - `maximum_response_records` (int or None): cap of the retained records. Default None.
+/// - `evaluation_budget` (int or None): maximum solver callback rows. Default None.
+/// - `noisy_repeat_evaluations` (bool): False reuses responses through a cache and qualifies the
+///   returned design from it; True qualifies it with one fresh observation. Default False.
+/// - `constraint_tolerance` (float or None): tolerance of the fresh-observation check. Default
+///   None, the tolerance of the solver verdict.
+/// - `response_cache_size` (int): positive number of cached requests. Default 1.
+/// - `evaluation` (dict or None): the merit record of the solver objective (`EvaluationOptions`
+///   keys). Its `scalarizer(objective_rows) -> values` reduces two or more objective columns; the
+///   default is the finite row sum. Default None.
 ///
-/// Result: `{design, objective, optimization, evaluations, number_of_evaluations, response_retention,
-/// responses_truncated, final_evaluation}`; a rejected returned design gives "rejected_design". A Bayesian
-/// result is qualified by its selected observation. Success does not certify a global optimum.
+/// A mapper reply is a matrix with one row per usable row, a vector (one column), or a scalar for a
+/// one-row call. None or zero columns is an absent constraint group.
+///
+/// Returns a dictionary:
+/// - `design` (1D array of float) and `objective` (float): the returned full design and its
+///   objective.
+/// - `optimization` (dict): the `solve` result of the solver. A returned rejected design has status
+///   "rejected_design"; a Bayesian result is qualified by its selected observation.
+/// - `evaluations` (list of dict): the retained records `{designs, performance,
+///   physical_feasibility}`.
+/// - `number_of_evaluations` (int), `response_retention` (str), `responses_truncated` (bool), and
+///   `final_evaluation` (dict or None).
+///
+/// Raises:
+/// - `ValueError` for invalid input, `combined` together with a separate constraint mapper, or an
+///   invalid mapper reply.
+/// - The first exception of a Python callback, unchanged.
 #[pyfunction(signature = (mapping, initial_design, lower, upper, objective, *, inequality=None, equality=None, combined=None, fixed_variables=None, solver="sqp", options=None, response_retention="metrics", maximum_response_records=None, evaluation_budget=None, noisy_repeat_evaluations=false, constraint_tolerance=None, response_cache_size=1, evaluation=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -1092,16 +1155,24 @@ fn optimize_quantities_of_interest<'py>(
     mapped_result_to_python(py, &result, &selected)
 }
 
-/// Run pareto-search on two or more mapped objective columns of a Python bottom-up mapping.
+/// Run Pareto search on two or more mapped objective columns of a Python bottom-up mapping.
 ///
-/// Behavior: the mapping, the mappers, and the shared keywords follow `optimize_quantities_of_interest`;
-/// the bounds must be finite. `options` is `{options, feasibility, seed}`: the `pareto_search_domain`
-/// options, its feasibility record (without merit terms), and the seed (default 0).
-///
-/// Result: `{designs, objectives, rejected, final_feasible, status, success, feasible, final_hypervolume,
-/// message, optimization, evaluations, final_evaluation, number_of_evaluations, response_retention,
-/// responses_truncated}`, where `optimization` is the native Pareto record. Success does not certify a
+/// The mapping, the mappers, and the shared keywords are those of
+/// `optimize_quantities_of_interest`. The bounds must be finite. Success does not certify a
 /// complete Pareto front.
+///
+/// Parameters:
+/// - `options` (dict or None): `{options, feasibility, seed}`: the options of
+///   `pareto_search_domain`, its feasibility record without merit terms, and the seed (default 0).
+///   Default None.
+/// - The other parameters are those of `optimize_quantities_of_interest`.
+///
+/// Returns a dictionary: `designs`, `objectives`, `rejected`, `final_feasible`, `status`,
+/// `success`, `feasible`, `final_hypervolume`, `message`, `optimization` (the native Pareto
+/// record), `evaluations`, `final_evaluation`, `number_of_evaluations`, `response_retention`, and
+/// `responses_truncated`.
+///
+/// Raises the errors of `optimize_quantities_of_interest`.
 #[pyfunction(signature = (mapping, initial_design, lower, upper, objective, *, inequality=None, equality=None, combined=None, fixed_variables=None, options=None, response_retention="metrics", maximum_response_records=None, evaluation_budget=None, noisy_repeat_evaluations=false, constraint_tolerance=None, response_cache_size=1))]
 #[allow(
     clippy::too_many_arguments,
@@ -1177,7 +1248,8 @@ fn optimize_quantities_of_interest_pareto<'py>(
     mapped_pareto_to_python(py, &result, seed)
 }
 
-/// Read one score rule of the performance-score workflow: None (the default rule), a rule name, or a callable.
+/// Read one score rule of the performance-score workflow: None (the default rule), a rule name, or
+/// a callable.
 ///
 /// Output: the rule name (None for a callable or the default) and the optional Python scorer.
 fn score_rule<'py>(
@@ -1190,18 +1262,33 @@ fn score_rule<'py>(
     }
 }
 
-/// Minimize the deficit score of a Python design evaluator under its weighted physical-feasibility deficits.
+/// Minimize the deficit score of a Python design evaluator under its weighted physical-feasibility
+/// deficits.
 ///
-/// Behavior: `evaluator(designs) -> DesignEvaluation` evaluates full design rows (a `NativeEvaluator` runs
-/// natively). The objective is the deficit score of the performance deficits with `performance_weight` and
-/// the `score_good` ("geometric-mean", the default, or "worst-case") and `score_bad` ("euclidean-norm", the
-/// default, or "worst-case") rules, or Python scorers `(deficits, weights) -> one score per row`. The
-/// inequality residuals are the physical deficits multiplied by `physical_feasibility_weight`. Weights are
-/// positive finite scalars or vectors. `evaluation` is the merit record of the solver objective (no
-/// scalarizer: the score is one column). The other keywords follow `optimize_quantities_of_interest`.
+/// The objective is the deficit score of the weighted performance deficits. The inequality
+/// residuals are the physical-feasibility deficits multiplied by `physical_feasibility_weight`.
 ///
-/// Result: as `optimize_quantities_of_interest`; the final check also requires every raw physical deficit
-/// of the qualifying observation to be `<= 0` (else "final_feasibility_failed").
+/// Parameters:
+/// - `evaluator` (callable or `NativeEvaluator`): `evaluator(designs) -> DesignEvaluation` for full
+///   design rows. A `NativeEvaluator` runs natively.
+/// - `initial_design`, `lower`, `upper`, `fixed_variables`: those of
+///   `optimize_quantities_of_interest`.
+/// - `performance_weight`, `physical_feasibility_weight` (float or 1D array of float): positive
+///   finite weights. Default 1.0.
+/// - `score_good` (str, callable, or None): "geometric-mean" (default) or "worst-case", or
+///   `f(deficits, weights) -> one score per row`.
+/// - `score_bad` (str, callable, or None): "euclidean-norm" (default) or "worst-case", or a scorer
+///   of the same form.
+/// - `evaluation` (dict or None): the merit record of the solver objective, without `scalarizer`,
+///   because the score is one column. Default None.
+/// - The other parameters are those of `optimize_quantities_of_interest`.
+///
+/// Returns the dictionary of `optimize_quantities_of_interest`. The final check also requires every
+/// raw physical-feasibility deficit of the qualifying observation to be `<= 0`; otherwise the
+/// status is "final_feasibility_failed".
+///
+/// Raises `ValueError` for invalid input or an unknown score rule, `RuntimeError` for an evaluator
+/// without a performance requirement, and the first exception of a Python callback, unchanged.
 #[pyfunction(signature = (evaluator, initial_design, lower, upper, *, performance_weight=None, physical_feasibility_weight=None, fixed_variables=None, score_good=None, score_bad=None, solver="sqp", options=None, response_retention="metrics", maximum_response_records=None, evaluation_budget=None, noisy_repeat_evaluations=false, response_cache_size=1, evaluation=None), text_signature = "(evaluator, initial_design, lower, upper, *, performance_weight=1.0, physical_feasibility_weight=1.0, fixed_variables=None, score_good=None, score_bad=None, solver='sqp', options=None, response_retention='metrics', maximum_response_records=None, evaluation_budget=None, noisy_repeat_evaluations=False, response_cache_size=1, evaluation=None)")]
 #[allow(
     clippy::too_many_arguments,

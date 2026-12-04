@@ -1,4 +1,4 @@
-//! Native scalar/tensor sample evaluation, Boolean classification diagnostics, and structured design grids.
+//! Sample evaluation with shape checks, classification metrics, and design grids.
 
 use super::scalars::checked_extract;
 use super::{PyDesignBox, RealArray1, RealArray2, RealArrayDyn, callback_failure, native_error};
@@ -10,13 +10,15 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
 use std::cell::RefCell;
 
-/// Own actual Boolean membership values without coercing numeric arrays or missing labels.
+/// A Boolean array of any shape; numeric arrays are not converted to labels.
 struct BooleanArrayDyn(ArrayD<bool>);
 
 impl<'a, 'py> FromPyObject<'a, 'py> for BooleanArrayDyn {
     type Error = PyErr;
 
-    /// Copy a Boolean array with its complete shape, including scalar and empty arrays.
+    /// Copy a Boolean array with its shape, also a scalar or an empty array.
+    ///
+    /// Other data types raise `TypeError`.
     fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         let numpy = PyModule::import(value.py(), "numpy")?;
         let raw = numpy.call_method1("asarray", (value,))?;
@@ -31,7 +33,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for BooleanArrayDyn {
     }
 }
 
-/// Copy a real callback response and apply the shared strict scalar helper to every zero-dimensional response.
+/// Copy a real callback response; a zero-dimensional response goes through the strict scalar check.
 pub(super) fn callback_array(value: &Bound<'_, PyAny>) -> PyResult<ArrayD<f64>> {
     let array = value.extract::<RealArrayDyn>()?;
     if array.0.ndim() == 0 {
@@ -40,7 +42,7 @@ pub(super) fn callback_array(value: &Bound<'_, PyAny>) -> PyResult<ArrayD<f64>> 
     Ok(array.0)
 }
 
-/// Accept one shared integer node count or a sequence of strict integer counts.
+/// Read one node count for every coordinate, or a sequence of node counts.
 pub(super) fn node_counts(value: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
     match checked_extract::<usize>(value) {
         Ok(count) => Ok(vec![count]),
@@ -48,9 +50,11 @@ pub(super) fn node_counts(value: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
     }
 }
 
-/// Evaluate a Python callback with native vectorized or per-row shape normalization.
-/// Inputs are finite sample-major designs. Output shape declares trailing axes; an empty shape declares one scalar column.
-/// Empty per-row batches require an explicit output shape. Original Python failures retain their instance and traceback.
+/// Evaluate `function` on finite design rows and return the stacked responses.
+///
+/// `mode` is "vectorized" (default: one call with all rows) or "per-row" (one call per row).
+/// `output_shape` declares the trailing response axes; an empty shape declares one scalar column. An empty
+/// batch in "per-row" mode needs `output_shape`. The exception of `function` propagates unchanged.
 #[pyfunction]
 #[pyo3(signature=(function, samples, *, mode="vectorized", output_shape=None))]
 fn evaluate_samples<'py>(
@@ -88,7 +92,7 @@ fn evaluate_samples<'py>(
     Ok(result.map_err(native_error)?.into_pyarray(py))
 }
 
-/// Copy aggregate native classification ratios while preserving each undefined denominator as NaN.
+/// Copy the classification ratios; a ratio with a zero denominator is NaN.
 fn metrics_result<'py>(
     py: Python<'py>,
     record: ClassificationMetrics,
@@ -106,8 +110,11 @@ fn metrics_result<'py>(
     Ok(result)
 }
 
-/// Compare identically shaped Boolean label arrays and aggregate all entries into native classification metrics.
-/// Empty arrays retain undefined NaN ratios. Array shape does not change which entries participate.
+/// Compare two Boolean label arrays of equal shape over all entries and return the classification ratios.
+///
+/// The dict keys are `accuracy`, `precision`, `recall`, `specificity`, `f1_score`, `balanced_accuracy`,
+/// `false_positive_rate`, `false_negative_rate`, and `matthews_correlation`. A ratio with a zero denominator,
+/// for example of empty arrays, is NaN.
 #[pyfunction]
 fn classification_metrics<'py>(
     py: Python<'py>,
@@ -121,8 +128,10 @@ fn classification_metrics<'py>(
     )
 }
 
-/// Calculate classification ratios from finite nonnegative false-positive, false-negative, true-positive, and true-negative counts.
-/// Boolean controls and complex counts are rejected before conversion. Zero denominators remain NaN.
+/// Return the classification ratios of four counts.
+///
+/// The false-positive, false-negative, true-positive, and true-negative counts are finite and nonnegative.
+/// A Boolean or complex count raises `TypeError`. A ratio with a zero denominator is NaN.
 #[pyfunction]
 fn classification_evaluation_metrics<'py>(
     py: Python<'py>,
@@ -143,7 +152,10 @@ fn classification_evaluation_metrics<'py>(
     )
 }
 
-/// Return copied mutually exclusive confusion masks, native population counts, and the actual compared entry count.
+/// Return the confusion masks of two Boolean label arrays, with their counts and `sample_count`.
+///
+/// The keys are `true_positive`, `true_negative`, `false_positive`, and `false_negative` (mutually exclusive
+/// masks) and the matching `*_count` entries.
 #[pyfunction]
 fn confusion_matrix<'py>(
     py: Python<'py>,
@@ -166,8 +178,11 @@ fn confusion_matrix<'py>(
     Ok(result)
 }
 
-/// Reduce Boolean false/true positive/negative memberships along axis zero and preserve remaining test dimensions.
-/// Inputs need equal shapes and at least one axis. Nonexclusive memberships retain the native independent-count interpretation.
+/// Return the classification ratios of four Boolean membership arrays, counted along axis zero.
+///
+/// The four inputs have equal shapes with at least one axis. Each ratio is an array over the other axes.
+/// The memberships need not be exclusive; each is counted on its own. The keys are those of
+/// `classification_metrics`.
 #[pyfunction]
 fn classification_membership_metrics<'py>(
     py: Python<'py>,
@@ -208,8 +223,9 @@ fn classification_membership_metrics<'py>(
     Ok(result)
 }
 
-/// Own checked scalar grid response groups and opaque typed metadata.
-/// Numerical arrays are copied. Opaque metadata retains its Python identity and is never interpreted by native numerics.
+/// The response of a grid callback: one primary column, optional secondary values, and opaque metadata.
+///
+/// The arrays are copied. The metadata keeps its Python identity, and the native code never reads it.
 #[pyclass(name = "GridResponse", frozen, module = "designoptrs")]
 struct PyGridResponse {
     primary: ndarray::Array2<f64>,
@@ -219,7 +235,7 @@ struct PyGridResponse {
 
 #[pymethods]
 impl PyGridResponse {
-    /// Construct one finite primary column and optional aligned zero/one-column secondary values; retain optional opaque metadata.
+    /// Copy one finite primary column and optional row-aligned secondary values with zero or one column.
     #[new]
     #[pyo3(signature=(primary, secondary=None, metadata=None))]
     fn new(
@@ -237,7 +253,7 @@ impl PyGridResponse {
         })
     }
 
-    /// Support type-only metadata parameterization while retaining one native runtime class.
+    /// Support the type hint `GridResponse[Metadata]`; every parameter gives the same class.
     #[classmethod]
     fn __class_getitem__(
         class: &Bound<'_, PyType>,
@@ -246,13 +262,13 @@ impl PyGridResponse {
         class.clone().into_any().unbind()
     }
 
-    /// Return a copied finite primary scalar column.
+    /// Return a copy of the primary column.
     #[getter]
     fn primary<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.primary.to_owned().into_pyarray(py)
     }
 
-    /// Return copied aligned secondary values, or None when absent.
+    /// Return a copy of the secondary values, or None.
     #[getter]
     fn secondary<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
         self.secondary
@@ -260,16 +276,19 @@ impl PyGridResponse {
             .map(|value| value.to_owned().into_pyarray(py))
     }
 
-    /// Return opaque metadata by identity, or None when it was not supplied.
+    /// Return the metadata object by identity, or None.
     #[getter]
     fn metadata(&self, py: Python<'_>) -> Option<Py<PyAny>> {
         self.metadata.as_ref().map(|value| value.clone_ref(py))
     }
 }
 
-/// Evaluate native one-to-three-coordinate structured grids with fixed full-design coordinates and one scalar output per group.
-/// Counts are shared or free-coordinate aligned. Two/three dimensional outputs use Python-compatible xy indexing.
-/// The callback receives an owned design matrix and returns GridResponse. Opaque metadata retains identity.
+/// Evaluate `function` on a structured grid of one to three free coordinates of the design space.
+///
+/// `number_points` is one count for every free coordinate or one count per free coordinate.
+/// `fixed_variables` fixes the other coordinates of the full design. `function(designs)` receives the grid
+/// designs, one per row, and returns a `GridResponse`. Two- and three-dimensional outputs use "xy" indexing,
+/// as `numpy.meshgrid` does. The metadata keeps its identity.
 #[pyfunction]
 #[pyo3(signature=(function, bounds, number_points, *, fixed_variables=None))]
 fn compute_design_space_grid_value<'py>(
@@ -330,7 +349,7 @@ fn compute_design_space_grid_value<'py>(
     Ok(result)
 }
 
-/// Register complete native sample evaluation, classification diagnostics, and structured grid interfaces.
+/// Register the sample evaluation, classification metric, and design grid bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyGridResponse>()?;
     module.add_function(wrap_pyfunction!(evaluate_samples, module)?)?;

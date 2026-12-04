@@ -1,4 +1,4 @@
-//! Additive native learning lifecycle controls, independent snapshots, and scheduled top-down response requests.
+//! The surrogate learning workflow: lifecycle options, snapshots, callbacks, and scheduled top-down requests.
 
 use super::acquisition::{PyResponseLimits, selection_result};
 use super::callback_surrogate::{BindingModel, ModelTemplate, model_to_python};
@@ -30,14 +30,16 @@ use std::{cell::RefCell, rc::Rc};
 type State = ();
 type Iteration = LearningWorkflowIteration<BindingModel, ArrayD<f64>, State>;
 
-/// Parse nested lifecycle controls independently from strategy settings; every numeric and Boolean value uses strict helpers.
+/// Parse the `options` dictionary of a learning workflow over the default profile.
 pub(super) fn workflow_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<LearningWorkflowOptions> {
     workflow_options_from(LearningWorkflowOptions::default(), dictionary)
 }
 
-/// Apply explicit nested controls to a native workflow profile while retaining every omitted scientific default.
+/// Apply the `options` dictionary to a workflow profile; an omitted key keeps the profile value.
+///
+/// An unknown key or an unknown choice name raises `ValueError`.
 pub(super) fn workflow_options_from(
     mut options: LearningWorkflowOptions,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -132,7 +134,7 @@ pub(super) fn workflow_options_from(
     Ok(options)
 }
 
-/// Copy the native effective lifecycle controls without inferring snapshot providers or missing work evidence.
+/// Copy the effective workflow options to a dictionary with the keys of the `options` argument.
 pub(super) fn options_result<'py>(
     py: Python<'py>,
     options: &LearningWorkflowOptions,
@@ -175,7 +177,11 @@ pub(super) fn options_result<'py>(
     Ok(result)
 }
 
-/// Return native standard or top-down lifecycle defaults, including complete nested run and snapshot controls.
+/// Return the default workflow options of a profile, with every nested `run` and `snapshot` key.
+///
+/// `profile` is "default" or "top-down" (the profile of `strategy="scheduled_top_down"`). Use the result to
+/// see the keys and defaults that the `options` argument of the learning workflows overrides. Raises
+/// `ValueError` for another profile.
 #[pyfunction]
 #[pyo3(signature=(profile="default"))]
 fn learning_workflow_defaults<'py>(py: Python<'py>, profile: &str) -> PyResult<Bound<'py, PyDict>> {
@@ -187,7 +193,7 @@ fn learning_workflow_defaults<'py>(py: Python<'py>, profile: &str) -> PyResult<B
     options_result(py, &options)
 }
 
-/// Own only callback references; native algorithms borrow their synchronous adapters during one workflow call.
+/// The optional callbacks of one workflow call.
 #[derive(Default)]
 struct Collaborators {
     initial_sampler: Option<Py<PyAny>>,
@@ -198,7 +204,9 @@ struct Collaborators {
     trace_sink: Option<Py<PyAny>>,
 }
 
-/// Reject unknown collaborator names and noncallable entries before any native physical work.
+/// Read the `callbacks` dictionary before any evaluation.
+///
+/// An unknown name raises `ValueError`, and a value that is neither callable nor None raises `TypeError`.
 fn collaborators(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Collaborators> {
     let mut callbacks = Collaborators::default();
     if let Some(dictionary) = dictionary {
@@ -231,7 +239,7 @@ fn collaborators(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Collaborato
     Ok(callbacks)
 }
 
-/// Require side-effect collaborators to acknowledge success with None; errors remain their original Python failures.
+/// Require a callback without a result to return None; another value raises `TypeError`.
 pub(super) fn require_none(value: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
     if !value.is_none() {
         return Err(PyTypeError::new_err(format!("{name} must return None")));
@@ -239,7 +247,7 @@ pub(super) fn require_none(value: &Bound<'_, PyAny>, name: &str) -> PyResult<()>
     Ok(())
 }
 
-/// Preserve the first Python error from an optional collaborator while the native runner uses its typed error channel.
+/// Keep the first Python error of a callback and return a native callback failure to the runner.
 pub(super) fn callback_result<T>(
     errors: &RefCell<Option<PyErr>>,
     result: PyResult<T>,
@@ -250,11 +258,11 @@ pub(super) fn callback_result<T>(
     }
 }
 
-/// Return the response limits of a training weight function, or None without one.
+/// Return a copy of the response limits that every training weight call receives, or None without a weight
+/// function.
 ///
-/// Inputs: whether the weight function and a custom `fitter` are supplied, and the `limits` of the call.
-/// Output: a copy of the limits, which every weight call receives. Errors: ValueError when `fitter` is also
-/// supplied (both set the observation weights of every fit) or when `limits` is None.
+/// Raises `ValueError` when `fitter` is also supplied (both set the observation weights of every fit) or when
+/// `limits` is None.
 pub(super) fn training_weight_limits(
     weight_function: bool,
     fitter: bool,
@@ -276,10 +284,9 @@ pub(super) fn training_weight_limits(
     ))
 }
 
-/// Call the Python weight rule `training_weight_function(measures, lower_limits, upper_limits)` once.
+/// Call `training_weight_function(measures, lower_limits, upper_limits)` once and copy the returned weights.
 ///
-/// Inputs: the callable, the responses of the fit rows (one row per fit row), and the response limits.
-/// Output: the returned real weights, copied; `TrainingWeightFitter` checks that there is one per fit row.
+/// `measures` has one row per fit row. The native fitter checks that there is one weight per fit row.
 pub(super) fn training_weights(
     callback: &Py<PyAny>,
     measures: ArrayView2<'_, f64>,
@@ -298,7 +305,7 @@ pub(super) fn training_weights(
     })
 }
 
-/// Copy actual immutable-request prediction counts, independently of physical evaluation and fitting counts.
+/// Copy the prediction counts of the requests; they are separate from the evaluation and fit counts.
 pub(super) fn prediction_work<'py>(
     py: Python<'py>,
     record: LearningPredictionWork,
@@ -309,7 +316,7 @@ pub(super) fn prediction_work<'py>(
     Ok(result)
 }
 
-/// Copy complete native request evidence; unavailable evidence is None rather than a synthesized empty report.
+/// Copy the selection record of one request; an unavailable entry is None, not an empty report.
 pub(super) fn workflow_selection<'py>(
     py: Python<'py>,
     record: &LearningWorkflowSelection,
@@ -351,7 +358,7 @@ pub(super) fn workflow_selection<'py>(
     Ok(result)
 }
 
-/// Copy one completed native requested round, including its pre-update snapshot and nullable selected scores.
+/// Copy one completed round, with its pre-update snapshot and its selected scores (or None).
 fn iteration_result<'py>(
     py: Python<'py>,
     record: &Iteration,
@@ -360,7 +367,7 @@ fn iteration_result<'py>(
     iteration_with_state(py, record, errors, &|py, _state| Ok(py.None()))
 }
 
-/// Copy one native round using its strategy's explicit state serializer; preserve all snapshot and work evidence.
+/// Copy one round, with the strategy state converted by `state`.
 pub(super) fn iteration_with_state<'py, A>(
     py: Python<'py>,
     record: &LearningWorkflowIteration<BindingModel, ArrayD<f64>, A>,
@@ -432,7 +439,7 @@ pub(super) fn iteration_with_state<'py, A>(
     Ok(result)
 }
 
-/// Return native final model, observations, optional history/checkpoint, and independent scientific work counters.
+/// Copy the final model, the observations, the optional history and checkpoint, and the work counters.
 fn workflow_result<'py>(
     py: Python<'py>,
     record: LearningWorkflowResult<BindingModel, ArrayD<f64>, State>,
@@ -441,7 +448,7 @@ fn workflow_result<'py>(
     workflow_with_state(py, record, errors, &|py, _state| Ok(py.None()))
 }
 
-/// Copy native learning results for a typed strategy state without changing model, history, or optional evidence contracts.
+/// Copy a workflow result, with each strategy state converted by `state`.
 pub(super) fn workflow_with_state<'py, A>(
     py: Python<'py>,
     record: LearningWorkflowResult<BindingModel, ArrayD<f64>, A>,
@@ -505,16 +512,16 @@ pub(super) fn workflow_with_state<'py, A>(
     Ok(result)
 }
 
-/// Adapt the established uncertainty/distance strategies without claiming separate acquisition-state or regional diagnostic evidence.
+/// The uncertainty and distance strategies, which have no acquisition state.
 pub(super) struct PlainStrategy {
     pub(super) inner: ExplorationCandidateStrategy,
 }
 
 impl LearningWorkflowStrategy for PlainStrategy {
     type RoundState = State;
-    /// Existing strategies have no mutable acquisition state.
+    /// Return the empty state.
     fn snapshot_state(&self) -> State {}
-    /// Select one native candidate batch while the workflow runner owns joint novelty and scientific budgets.
+    /// Select one candidate batch; the workflow runner applies the novelty rule and the budgets.
     fn propose(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -532,16 +539,17 @@ pub(super) struct StrategySettings {
     pub(super) individual_limit_cadence: IndividualLimitCadence,
     pub(super) exploration_cadence: Option<usize>,
     pub(super) exploration_factor: f64,
-    /// Top-down preset of the regional selectors without a supplied selector; None keeps the built-in selection.
+    /// Top-down preset of the regional selectors without a supplied selector.
+    ///
+    /// None keeps the built-in selection.
     pub(super) model_type: Option<TopDownModelType>,
 }
 
 /// Return the preset selector of the top-down model type for one selector slot, or None.
 ///
-/// Inputs: the strategy settings and whether the caller supplied a selector for the slot. Output: None without a
-/// `model_type` or with a supplied selector; else `TopDownSelector::optimal()` for `"gaussian"` and
-/// `TopDownSelector::regional_pool(candidate_count)` for `"point-prediction"`. The preset owns its sampler settings,
-/// so `exploration_factor` and `retain_candidates` do not apply to its slot; the pool takes `candidate_count`.
+/// None without a `model_type` or when the slot has a supplied selector; else `TopDownSelector::optimal()` for
+/// "gaussian" and `TopDownSelector::regional_pool(candidate_count)` for "point-prediction". The preset owns its
+/// sampler settings, so `exploration_factor` and `retain_candidates` do not apply to its slot.
 pub(super) fn preset_selector(
     settings: &StrategySettings,
     supplied: bool,
@@ -557,7 +565,9 @@ pub(super) fn preset_selector(
         })
 }
 
-/// Parse strategy-specific controls and reject controls that the selected native strategy cannot use.
+/// Parse the `strategy_options` dictionary.
+///
+/// An option of another strategy or an unknown key raises `ValueError`.
 pub(super) fn strategy_options(
     strategy: &str,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -649,7 +659,7 @@ pub(super) fn strategy_options(
     Ok(options)
 }
 
-/// Select exactly one native initialization route; reject ignored arrays or regions before physical work.
+/// Select the initialization route; an array or region that the route does not use raises `ValueError`.
 pub(super) fn initialization(
     mode: &str,
     model: &BindingModel,
@@ -677,12 +687,35 @@ pub(super) fn initialization(
     }
 }
 
-/// Run native response learning with explicit initialization, fit/batch policies, pre-update snapshots, and optional trace callbacks.
-/// New designs remain in bounds; historical observations may lie outside narrowed proposal bounds. Fitted-model initialization costs no initial work.
-/// Custom snapshot providers must return independent state. Completed physical work and external callback side effects cannot roll back.
-/// `callbacks["training_weight_function"](measures, lower_limits, upper_limits)` (scheduled top-down with `limits`)
-/// returns one observation weight per fit row before every fit; it needs a model with weight support and excludes
-/// `fitter`. `strategy_options["model_type"]` installs the top-down preset selectors on slots without a selector.
+/// Learn a surrogate of the responses in rounds of fitting, proposing new designs, and evaluating them.
+///
+/// Parameters:
+/// - `model`: a `Surrogate` or `CallbackSurrogate` template.
+/// - `evaluate(designs)`: returns the measured responses, one row per design.
+/// - `bounds`: the `DesignBox` of new designs. Historical observations can lie outside it.
+/// - `initialization`: "sample" (default; samples `initial_region`, or `bounds` when None), "model" (starts
+///   from the fitted `model`, with no initial evaluation), "designs" (evaluates `initial_designs`), or
+///   "observations" (uses `initial_designs` and `initial_measures`).
+/// - `strategy`: "uncertainty" (default), "distance", or "scheduled_top_down". Only "scheduled_top_down"
+///   accepts `limits` (required), `limit_selector`, and `exploration_selector`.
+/// - `options`: overrides of `learning_workflow_defaults(profile)`, with the "top-down" profile for
+///   "scheduled_top_down": `run`, `fit_policy`, `batch_policy`, `snapshot`, `retain_empty_rounds`,
+///   `stop_without_progress`, and `retain_accepted_training_rows`.
+/// - `strategy_options`: `candidate_count` (default 1000; None for the top-down strategy) and
+///   `retain_candidates` (default False) for every strategy; `region` for "uncertainty" and "distance";
+///   `individual_limit_cadence` ("disabled", "combined-only", or a positive integer; default 3),
+///   `exploration_cadence` (default None), `exploration_factor` (default 0.5), and `model_type` for
+///   "scheduled_top_down". `model_type` ("gaussian" or "point-prediction") installs a preset selector on
+///   each selector slot without a supplied selector.
+/// - `callbacks`: optional `initial_sampler`, `fitter`, `training_weight_function`, `parameter_snapshotter`,
+///   `model_snapshotter`, and `trace_sink`. `training_weight_function(measures, lower_limits, upper_limits)`
+///   returns one observation weight per fit row before every fit; it needs `limits`, a model with weight
+///   support, and no `fitter`. Snapshot providers must return independent state.
+/// - `seed` (default 0): the seed of the native random stream.
+///
+/// Returns the final model, the observations, the optional history and checkpoints, and the work counters.
+/// Raises `ValueError` for an invalid option combination, before any evaluation, and the original exception
+/// of a callback. Completed evaluations and external side effects of callbacks cannot roll back.
 #[pyfunction]
 #[pyo3(signature=(model, evaluate, bounds, *, initialization="sample", initial_designs=None, initial_measures=None, initial_region=None, strategy="uncertainty", limits=None, options=None, strategy_options=None, callbacks=None, limit_selector=None, exploration_selector=None, seed=0))]
 #[allow(
@@ -957,7 +990,7 @@ fn train_learning_workflow<'py>(
     workflow_result(py, model.finish(result)?, errors.clone())
 }
 
-/// Register the complete additive native lifecycle runner and discoverable native option profiles.
+/// Register the learning workflow bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(learning_workflow_defaults, module)?)?;
     module.add_function(wrap_pyfunction!(train_learning_workflow, module)?)?;

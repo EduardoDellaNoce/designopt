@@ -1,4 +1,4 @@
-//! Adapt explicit Python fit/predict factories at the binding boundary without Python dependencies in numerical crates.
+//! `CallbackSurrogate`: a surrogate that fits and predicts with Python models from a factory.
 
 use super::scalars::checked_extract;
 use super::surrogate::{NativeSurrogate, PyPrediction, PySurrogate};
@@ -17,7 +17,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-/// Own a Python factory and accepted model state without requiring callback transfer between threads.
+/// The native model of a `CallbackSurrogate`: the factory, the accepted Python model, and its training data.
 #[derive(Clone)]
 pub(super) struct CallbackSurrogateModel {
     factory: Rc<Py<PyAny>>,
@@ -30,9 +30,10 @@ pub(super) struct CallbackSurrogateModel {
 }
 
 impl CallbackSurrogateModel {
-    /// Reserve one factory result across template clones before Python attribute lookup or fitting.
-    /// Weak identity claims cover accepted and in-flight models without retaining released models.
-    /// Factory re-entry runs before its result is known; the later claim checks any nested accepted model.
+    /// Call the factory and claim its result, so that no two fits share one Python model.
+    ///
+    /// The claims are weak references by identity, shared across template clones; they cover accepted and
+    /// running fits and do not keep a released model alive.
     fn claim_model(&self, py: Python<'_>) -> PyResult<Rc<Py<PyAny>>> {
         let candidate = Rc::new(self.factory.call0(py)?);
         let duplicate = {
@@ -55,7 +56,7 @@ impl CallbackSurrogateModel {
         Ok(candidate)
     }
 
-    /// Predict through a copied-input callback and require an aligned native Prediction value.
+    /// Call `model.predict(samples, latent=...)` with a copy of the rows and require an aligned `Prediction`.
     fn prediction(&self, samples: ArrayView2<'_, f64>, latent: bool) -> Result<Prediction> {
         let data = self.data.as_ref().ok_or_else(|| {
             DesignOptError::InvalidInput("callback surrogate requires a successful fit".into())
@@ -97,19 +98,19 @@ impl CallbackSurrogateModel {
 }
 
 impl PredictionModel for CallbackSurrogateModel {
-    /// Return copied finite mean and uncertainty arrays from the callback's ordinary prediction convention.
+    /// Predict with the response uncertainty of the Python model.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         self.prediction(samples, false)
     }
 
-    /// Ask the callback for latent uncertainty without renaming its returned uncertainty convention.
+    /// Predict with `latent=True`; the Python model decides what uncertainty it returns.
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         self.prediction(samples, true)
     }
 }
 
 impl TrainableModel for CallbackSurrogateModel {
-    /// Fit an independent factory result to accepted finite paired rows and commit only after successful Python fitting.
+    /// Fit a fresh factory result without weights; the model changes only after a successful fit.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.fit_weighted(samples, measures, None)
     }
@@ -121,7 +122,8 @@ impl TrainableModel for CallbackSurrogateModel {
         true
     }
 
-    /// Filter paired rows natively, then supply copied designs, responses, and optional row weights to a fresh Python model.
+    /// Filter the paired rows natively, then fit a fresh Python model with copies of the rows and optional
+    /// weights.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -165,9 +167,10 @@ impl TrainableModel for CallbackSurrogateModel {
         Ok(())
     }
 
-    /// Fit native-prepared finite fold-local observations through an explicit quadratic-weight provider.
-    /// The provider validates positive semidefiniteness/nonzero W and applies r^T W r directly. No matrix inversion or reduction is inferred.
-    /// Only additive native validation dispatches here. No direct raw-row Python generalized-fit method is exposed.
+    /// Fit fold-local observations through the `generalized_fit` provider with a quadratic weight matrix W.
+    ///
+    /// The provider checks that W is positive semidefinite and nonzero and minimizes r^T W r directly; the
+    /// binding neither inverts nor reduces W.
     fn fit_generalized(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -211,22 +214,25 @@ impl TrainableModel for CallbackSurrogateModel {
         Ok(())
     }
 
-    /// Return the explicitly supplied predictor count, or None when its degrees of freedom are unavailable.
+    /// Return the supplied predictor count, or None when the degrees of freedom are unavailable.
     fn n_predictors(&self) -> Option<usize> {
         self.n_predictors
     }
 }
 
 impl SurrogateModel for CallbackSurrogateModel {
-    /// Borrow native accepted paired data independently of Python callback storage.
+    /// Borrow the accepted training data.
     fn training_data(&self) -> Option<&TrainingData> {
         self.data.as_ref()
     }
 }
 
-/// A transactional factory-backed Python fit/predict adapter for native consumers.
-/// Each fit calls factory(), then model.fit(samples, measures, weights=...). Prediction calls model.predict(samples, latent=...).
-/// Inputs are owned copies. Predict must return native Prediction. Callback side effects outside the model cannot roll back.
+/// A surrogate that fits and predicts with Python models, for every function that accepts a surrogate.
+///
+/// Each fit calls `factory()` for a fresh model, then `model.fit(samples, measures, weights=...)`. Each
+/// prediction calls `model.predict(samples, latent=...)`, which returns a `Prediction`. The callbacks
+/// receive copies. A failed fit keeps the previous accepted state, but side effects of a callback outside
+/// the model cannot roll back. The object stays on its creating Python thread.
 #[pyclass(name = "CallbackSurrogate", unsendable, module = "designoptrs")]
 pub(super) struct PyCallbackSurrogate {
     inner: CallbackSurrogateModel,
@@ -234,7 +240,12 @@ pub(super) struct PyCallbackSurrogate {
 
 #[pymethods]
 impl PyCallbackSurrogate {
-    /// Construct an unfitted callback adapter with an optional strictly checked predictor count for adjusted R-squared.
+    /// Create an unfitted surrogate.
+    ///
+    /// `factory()` returns a fresh Python model with `fit` and `predict`. `n_predictors` is the optional
+    /// predictor count for adjusted R-squared. `generalized_fit(model, samples, measures, weight_matrix)` is
+    /// an optional provider for generalized least-squares fits. Raises `TypeError` when a callback is not
+    /// callable.
     #[new]
     #[pyo3(signature=(factory, *, n_predictors=None, generalized_fit=None))]
     pub(super) fn new(
@@ -269,7 +280,9 @@ impl PyCallbackSurrogate {
         })
     }
 
-    /// Replace a fit with finite paired observations and optional nonnegative row weights; preserve the previous accepted state on failure.
+    /// Fit a fresh model to finite paired rows with optional nonnegative row weights.
+    ///
+    /// A failure keeps the previous accepted state and raises the original exception of the Python model.
     #[pyo3(signature=(samples, measures, *, weights=None))]
     fn fit(
         &mut self,
@@ -286,7 +299,9 @@ impl PyCallbackSurrogate {
         finish(&self.inner.errors, result)
     }
 
-    /// Append compatible finite observations and refit a fresh Python factory result with optional combined-row weights.
+    /// Append finite paired rows to the training data and fit a fresh model to all rows.
+    ///
+    /// `combined_weights` is None or one weight per combined row.
     #[pyo3(signature=(samples, measures, *, combined_weights=None))]
     fn update(
         &mut self,
@@ -306,8 +321,11 @@ impl PyCallbackSurrogate {
         finish(&self.inner.errors, result)
     }
 
-    /// Predict finite query rows with owned callback arrays; optionally request latent uncertainty and select response columns.
-    /// The Python model always returns its full Prediction. `uncertainty=False` then keeps only the means.
+    /// Predict finite query rows and return a `Prediction`.
+    ///
+    /// `latent` is passed to `model.predict`, which decides what uncertainty it returns. `outputs` selects
+    /// response columns, and `uncertainty=False` keeps only the means. The Python model always predicts every
+    /// output with uncertainty, so these two options do not save work.
     #[pyo3(signature=(samples, *, latent=false, outputs=None, uncertainty=true))]
     fn predict(
         &self,
@@ -330,7 +348,9 @@ impl PyCallbackSurrogate {
         Ok(PyPrediction { inner: prediction })
     }
 
-    /// Return copied accepted native observations, row weights, and filtering evidence, or None before a successful fit.
+    /// Return a copy of the training data, or None before a successful fit.
+    ///
+    /// Keys: `samples`, `measures`, `sample_weights` (or None), `accepted_rows`, and `discarded_rows`.
     #[getter]
     fn training_data<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         self.inner
@@ -353,15 +373,16 @@ impl PyCallbackSurrogate {
             .transpose()
     }
 
-    /// Return the optional explicit predictor count used by native adjusted R-squared diagnostics.
+    /// Return the predictor count for adjusted R-squared, or None.
     #[getter]
     fn n_predictors(&self) -> Option<usize> {
         self.inner.n_predictors
     }
 }
 
-/// Keep native numerical families and Python callback adapters distinct while sharing native consumer traits.
-/// Heap storage keeps variants compact; clones preserve each model's shared callback handles.
+/// A native surrogate family or a Python callback model, behind one native model interface.
+///
+/// The boxed variants keep the enum small; a clone shares the callback handles of its model.
 #[derive(Clone)]
 pub(super) enum BindingModel {
     Native(Box<NativeSurrogate>),
@@ -369,9 +390,10 @@ pub(super) enum BindingModel {
 }
 
 impl BindingModel {
-    /// Copy accepted fitted state for a retained workflow checkpoint.
-    /// Native arrays clone independently. Python models use `copy.deepcopy`, never a shared fitted handle.
-    /// A Python copy failure retains its original exception for the enclosing synchronous workflow.
+    /// Copy the fitted state for a workflow checkpoint.
+    ///
+    /// Native models clone their arrays; Python models use `copy.deepcopy`. A failure of the Python copy keeps
+    /// its original exception for the workflow.
     pub(super) fn independent_snapshot(&self) -> Result<Self> {
         match self {
             Self::Native(model) => Ok(Self::Native(model.clone())),
@@ -419,7 +441,7 @@ impl BindingModel {
         }
     }
 
-    /// Borrow a retained-data model without requiring transfer between threads.
+    /// Borrow the selected model.
     fn model(&self) -> &dyn SurrogateModel {
         match self {
             Self::Native(model) => model.model(),
@@ -427,7 +449,7 @@ impl BindingModel {
         }
     }
 
-    /// Borrow a model for native transactional fit or append/refit operations.
+    /// Borrow the selected model mutably, for fits and updates.
     fn model_mut(&mut self) -> &mut dyn SurrogateModel {
         match self {
             Self::Native(model) => model.model_mut(),
@@ -439,19 +461,15 @@ impl BindingModel {
 /// Every method forwards to the selected model, so a native family keeps its specialized work saving.
 /// A Python callback model uses the protocol defaults, which predict every output with uncertainty.
 impl PredictionModel for BindingModel {
-    /// Preserve the selected model's ordinary finite prediction convention.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         self.model().predict(samples)
     }
-    /// Preserve explicit latent requests without fabricating unavailable uncertainty.
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         self.model().predict_latent(samples)
     }
-    /// Preserve specialized mean-only prediction.
     fn predict_mean(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         self.model().predict_mean(samples)
     }
-    /// Preserve specialized selected-output prediction.
     fn predict_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -459,7 +477,6 @@ impl PredictionModel for BindingModel {
     ) -> Result<Prediction> {
         self.model().predict_selected(samples, indices)
     }
-    /// Preserve specialized selected-output latent prediction.
     fn predict_latent_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -467,7 +484,6 @@ impl PredictionModel for BindingModel {
     ) -> Result<Prediction> {
         self.model().predict_latent_selected(samples, indices)
     }
-    /// Preserve specialized selected-output mean prediction.
     fn predict_mean_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -475,7 +491,6 @@ impl PredictionModel for BindingModel {
     ) -> Result<Array2<f64>> {
         self.model().predict_mean_selected(samples, indices)
     }
-    /// Preserve specialized selected-output latent mean prediction.
     fn predict_latent_mean_selected(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -483,14 +498,13 @@ impl PredictionModel for BindingModel {
     ) -> Result<Array2<f64>> {
         self.model().predict_latent_mean_selected(samples, indices)
     }
-    /// Report the mean-equality capability of the selected model.
     fn latent_mean_equals_mean(&self) -> bool {
         self.model().latent_mean_equals_mean()
     }
 }
 
 impl TrainableModel for BindingModel {
-    /// Forward generalized fitting without reducing, inverting, or silently dropping the supplied quadratic matrix.
+    /// Forward to the selected model, with the full quadratic weight matrix.
     fn fit_generalized(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -501,11 +515,10 @@ impl TrainableModel for BindingModel {
             .fit_generalized(samples, measures, weight_matrix)
     }
 
-    /// Replace the selected native or callback fit from paired observation rows.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         self.model_mut().fit(samples, measures)
     }
-    /// Forward supplied observation weights to the selected model without silently dropping them.
+    /// Forward to the selected model, with the weights.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -514,18 +527,15 @@ impl TrainableModel for BindingModel {
     ) -> Result<()> {
         self.model_mut().fit_weighted(samples, measures, weights)
     }
-    /// Forward the weight capability of the selected native or callback model.
     fn supports_sample_weights(&self) -> bool {
         self.model().supports_sample_weights()
     }
-    /// Preserve native or explicitly supplied predictor-count evidence.
     fn n_predictors(&self) -> Option<usize> {
         self.model().n_predictors()
     }
 }
 
 impl SurrogateModel for BindingModel {
-    /// Borrow accepted paired observations retained by the selected model.
     fn training_data(&self) -> Option<&TrainingData> {
         self.model().training_data()
     }
@@ -557,7 +567,7 @@ impl SurrogateModel for BindingModel {
     }
 }
 
-/// Own a cloned consumer template and the shared first-Python-error slot for one synchronous native workflow.
+/// A cloned model template and the slot for the first Python error of one workflow call.
 pub(super) struct ModelTemplate {
     pub(super) inner: BindingModel,
     pub(super) errors: Rc<RefCell<Option<PyErr>>>,
@@ -566,7 +576,7 @@ pub(super) struct ModelTemplate {
 impl<'a, 'py> FromPyObject<'a, 'py> for ModelTemplate {
     type Error = PyErr;
 
-    /// Accept explicit native Surrogate or CallbackSurrogate objects and clone their independent native model state.
+    /// Clone the model of a `Surrogate` or `CallbackSurrogate`; another type raises `TypeError`.
     fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         if let Ok(model) = value.extract::<PyRef<'_, PySurrogate>>() {
             return Ok(Self {
@@ -587,13 +597,13 @@ impl<'a, 'py> FromPyObject<'a, 'py> for ModelTemplate {
 }
 
 impl ModelTemplate {
-    /// Restore the original Python factory, fit, predict, or collaborator error before mapping a native failure.
+    /// Return the first Python callback error, if any, before a mapped native error.
     pub(super) fn finish<T>(&self, result: Result<T>) -> PyResult<T> {
         finish(&self.errors, result)
     }
 }
 
-/// Restore the first original Python error and keep native configuration/numerical failures typed.
+/// Return the first Python callback error, if any; else map the native error.
 fn finish<T>(errors: &RefCell<Option<PyErr>>, result: Result<T>) -> PyResult<T> {
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
@@ -601,7 +611,7 @@ fn finish<T>(errors: &RefCell<Option<PyErr>>, result: Result<T>) -> PyResult<T> 
     result.map_err(native_error)
 }
 
-/// Return the matching explicit Python class for a fitted native family or Python callback adapter.
+/// Return the Python object of a model: a `Surrogate` for a native family, or a `CallbackSurrogate`.
 pub(super) fn model_to_python(
     py: Python<'_>,
     model: BindingModel,
@@ -617,7 +627,7 @@ pub(super) fn model_to_python(
     }
 }
 
-/// Register the complete explicit Python callback surrogate adapter.
+/// Register the `CallbackSurrogate` class.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyCallbackSurrogate>()?;
     Ok(())

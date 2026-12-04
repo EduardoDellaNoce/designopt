@@ -1,15 +1,14 @@
 //! Native scalable vector graphics (SVG) for generic numerical inputs.
 //!
 //! Plot functions return SVG text without opening a window. Missing or nonfinite samples
-//! are skipped and counted. Axes are linear unless `PlotOptions::x_scale` or `y_scale`
-//! selects a logarithmic or symmetric logarithmic scale; the SSO run-history views set their own
-//! logarithmic measure axes and axis break, and the optimization progress views choose the scale
-//! of each panel with the DesignOptPy rules. These displays do not imply interpolation
-//! accuracy, feasibility outside samples, or convergence of a numerical algorithm.
-//! The separate [`output`] module creates run folders, writes a figure index page, and opens
-//! a file in the default viewer for programs that save and show their figures. The [`animation`]
-//! module writes numbered SVG frame sequences and, with the `gif-export` feature, GIF files.
-//! [`FigureFormat`] names the saved figure formats; with the `figure-export` feature,
+//! are skipped and counted. Axes are linear unless [`PlotOptions::x_scale`] or
+//! [`PlotOptions::y_scale`] selects another [`AxisScale`]. The solution space optimization (SSO)
+//! run-history views set their own logarithmic measure axes and axis break, and the optimization
+//! progress views choose the scale of each panel. A figure does not imply interpolation
+//! accuracy, feasibility outside the samples, or convergence of a numerical algorithm.
+//! [`output`] creates run folders, writes a figure index page, and opens a file in the default
+//! viewer. [`animation`] writes numbered SVG frame sequences and, with the `gif-export` feature,
+//! GIF files. [`FigureFormat`] names the saved figure formats; with the `figure-export` feature,
 //! `FigureExporter` writes PNG copies of SVG figures.
 
 #![doc = include_str!("../README.md")]
@@ -17,35 +16,35 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Frame sequences with a manifest and optional GIF export. Callers name it as `designopt_plotting::animation`.
+// Frame sequences with a manifest and optional GIF export.
 pub mod animation;
 // Progress frames of one-variable Bayesian optimization.
 mod bayesian_progress;
-// Batch comparison and sensitivity figures of several SSO runs, and their export folder names (G040).
+// Batch comparison and sensitivity figures of several SSO runs, and their export folder names.
 pub mod batch;
 mod candidate;
 mod chart;
-// Contour lines of sampled fields beneath labeled series (P32 G243).
+// Contour lines of sampled fields beneath labeled series.
 mod contour_overlay;
 // Drawn coordinates of finished documents, kept in a band around the canvas.
 mod coordinate_band;
 mod diagnostic;
 mod engineering;
-// Region-state evolution figures of component SSO runs (G017).
+// Region-state evolution figures of component SSO runs.
 mod evolution;
-// Saved figure formats and, with the `figure-export` feature, PNG copies of SVG figures (G256).
+// Saved figure formats and, with the `figure-export` feature, PNG copies of SVG figures.
 mod export;
 mod field;
 mod frame;
 mod geometry;
-// Histograms of observed values with the NumPy bin rules (G262).
+// Histograms of observed values with the NumPy bin rules.
 mod histogram;
 // Objective landscapes on a grid of two coordinates: evaluation cap, batches, reuse, and masking.
 mod landscape;
 // Progress figures of top-down active learning from retained rounds and model snapshots.
 mod learning_progress;
 pub mod output;
-// Layered 2D geometry overlays: polygons, polylines, and markers (G258).
+// Layered 2D geometry overlays: polygons, polylines, and markers.
 mod overlay;
 // Colorblind-safe categorical palettes: IBM, Okabe-Ito, and Paul Tol.
 pub mod palettes;
@@ -56,16 +55,16 @@ mod point_results;
 // Stage views of differential evolution, genetic algorithms, and particle swarms.
 mod population_stages;
 mod progress;
-// Styled projection figure (G022).
+// Styled projection figure.
 mod projection;
 mod scene;
-// SSO run-history comparison views (G016).
+// SSO run-history comparison views.
 mod sso_comparison;
 // Multi-panel figure frame of the SSO views.
 mod sso_frame;
 // Plain SSO run-history input types.
 mod sso_history;
-// Single-run SSO view suite (G015).
+// Single-run SSO view suite.
 mod sso_metrics;
 // Number text of the SSO views.
 mod sso_text;
@@ -73,7 +72,7 @@ pub mod style;
 // Surrogate figures: model sections, cross-validation panels, and classifier training data.
 mod surrogate_views;
 mod truss_diagnostic;
-// Truss structure figure with wall, loads, supports, sampled trusses (G284), and region layers (G250).
+// Truss structure figure with wall, loads, supports, sampled trusses, and region layers.
 mod truss_structure;
 
 pub use bayesian_progress::{
@@ -188,111 +187,109 @@ pub use truss_structure::{
 ///
 /// Text sizes are in pixels, the SVG user unit: 1 pixel is 1/96 inch, or 0.75 point. Each text of
 /// a figure belongs to one of five size categories (`text_font_size`, `axes_font_size`,
-/// `label_font_size`, `title_font_size`, `legend_font_size`), as in DesignOptPy
-/// `format_figure_text`. A text that the figures draw smaller or larger than its category, such as
-/// a 13-pixel histogram caption among 16-pixel labels, keeps its ratio to the category size. Layout
-/// bands (title, notes, legend rows, tick labels, axis labels) grow with their text, so a larger
-/// size leaves a smaller data area; a text that no longer fits gives an input error before any
-/// SVG is written, such as the "figure is too small" or "figure is too narrow" error of the
-/// figure or the 32768-pixel limit of a composed figure.
+/// `label_font_size`, `title_font_size`, `legend_font_size`). A text that the figures draw smaller
+/// or larger than its category, such as a 13-pixel histogram caption among 16-pixel labels, keeps
+/// its ratio to the category size. Layout bands (title, notes, legend rows, tick labels, axis
+/// labels) grow with their text, so a larger size leaves a smaller data area. A text that no
+/// longer fits gives an input error before any SVG is written, such as "figure is too small",
+/// "figure is too narrow", or the 32768-pixel limit of a composed figure.
 #[derive(Clone, Debug)]
 pub struct PlotOptions {
-    /// Text above the plot. Text is escaped. With the default [`TextInterpreter::Tex`], a power
-    /// such as "^3" or "^-2" is drawn as a superscript, also in the axis labels and in
-    /// `color_label`, so "volume (m^3)" reads as m³; [`TextInterpreter::None`] shows it literally.
+    /// Text above the plot, escaped. With [`TextInterpreter::Tex`], a power such as "^3" or "^-2"
+    /// is drawn as a superscript, also in the axis labels and in `color_label`, so "volume (m^3)"
+    /// reads as m³. Default: empty (no title).
     pub title: String,
-    /// Horizontal-axis label, escaped, with the markup of `interpreter` as for `title`.
+    /// Horizontal-axis label, escaped, with the markup of `interpreter`. Default: `"x"`.
     pub x_label: String,
-    /// Vertical-axis label, escaped, with the markup of `interpreter` as for `title`.
+    /// Vertical-axis label, escaped, with the markup of `interpreter`. Default: `"y"`.
     pub y_label: String,
-    /// SVG width in pixels, at least 240 to leave room for the plot margins.
+    /// SVG width in pixels, at least 240 to leave room for the plot margins. Default: 640.
     pub width: u32,
-    /// SVG height in pixels, at least 200 to leave room for the plot margins.
+    /// SVG height in pixels, at least 200 to leave room for the plot margins. Default: 396.
     pub height: u32,
-    /// Optional finite, strictly increasing horizontal bounds. Outside values are clipped.
+    /// Finite, strictly increasing horizontal bounds; outside values are clipped. Default: `None`
+    /// (the range of the data).
     pub x_limits: Option<(f64, f64)>,
-    /// Optional finite, strictly increasing vertical bounds. Outside values are clipped.
+    /// Finite, strictly increasing vertical bounds; outside values are clipped. Default: `None`
+    /// (the range of the data).
     pub y_limits: Option<(f64, f64)>,
-    /// Maximum number of input points, intervals, cells, or members. No silent subsampling occurs.
+    /// Maximum number of input points, intervals, cells, or members, at least 1. More input is an
+    /// error; no silent subsampling occurs. Default: 100000.
     pub max_points: usize,
     /// Label of the numerical color key, with units, such as "axial force (kN)".
-    /// [`heatmap_svg`] and [`truss_svg`] color by caller values and draw this key. Empty text
+    /// [`heatmap_svg`] and [`truss_svg`] color by caller values and draw this key; empty text
     /// selects their generic labels "cell value" and "member value". [`contour_svg`] names its
     /// contoured quantity with it in a note ("contour levels of pressure (kPa)"). Other functions
-    /// name their own keys and do not draw this label.
+    /// name their own keys and do not draw this label. Default: empty.
     pub color_label: String,
     /// One screen scale on both axes, so that one data unit has the same length horizontally and
-    /// vertically. `None` keeps the rule of each plot function: geometry views (truss, ellipse,
-    /// two-coordinate convex hull, surrogate parity, 3D scenes) always use one scale, and spatial
-    /// views (scatter, boxes, heatmaps, contours, contour overlays, candidate slices, geometry
-    /// overlays) use one scale when both axis labels end with the same unit in parentheses, such as
-    /// "(mm)". `Some(true)` or `Some(false)` sets it for the spatial views, for the surrogate parity
-    /// plot, and for [`diagnostic_svg`];
-    /// with `None`, `diagnostic_svg` keeps independent scales. Truss, ellipse,
-    /// two-coordinate convex hull, and 3D views keep one scale. The contour and pairwise panels of
-    /// [`point_optimization_results_svg`] use one scale when their two design spans differ by at
-    /// most a factor of four (with bounds as design limits; otherwise independent scales), and the
-    /// two-variable design panel of [`pareto_archive_svg`] and the projections of
-    /// [`scalarized_objectives_svg`] keep independent scales; `Some(b)` sets one scale to `b` for
-    /// these panels. The history panels of the point-result views, including
-    /// the per-variable figures of [`design_variable_summaries_svg`], keep independent scales.
-    /// With explicit `x_limits` and `y_limits`, no range can grow, so the data area shrinks and is
-    /// centered instead; limits that would leave a data area under one pixel are an input error.
-    /// `Some(true)` needs linear axes: one data unit has no fixed length on a logarithmic axis.
+    /// vertically. Default: `None`, the rule of each plot function:
+    ///
+    /// - Truss, ellipse, two-coordinate convex hull, surrogate parity, and 3D views use one scale.
+    /// - Spatial views (scatter, boxes, heatmaps, contours, contour overlays, candidate slices,
+    ///   geometry overlays) use one scale when both axis labels end with the same unit in
+    ///   parentheses, such as "(mm)".
+    /// - [`diagnostic_svg`] keeps independent scales.
+    /// - The contour and pairwise panels of [`point_optimization_results_svg`] use one scale when
+    ///   their two design spans differ by at most a factor of four (with bounds as design limits).
+    ///   The two-variable design panel of [`pareto_archive_svg`] and the projections of
+    ///   [`scalarized_objectives_svg`] keep independent scales.
+    ///
+    /// `Some(b)` sets one scale to `b` for the spatial views, the surrogate parity plot,
+    /// [`diagnostic_svg`], and the point-result panels above. Truss, ellipse, two-coordinate convex
+    /// hull, and 3D views always keep one scale. The history panels of the point-result views,
+    /// including the per-variable figures of [`design_variable_summaries_svg`], always keep
+    /// independent scales. With explicit `x_limits` and `y_limits`, no range can grow, so the data
+    /// area shrinks and is centered instead; limits that would leave a data area under one pixel
+    /// are an input error. `Some(true)` needs linear axes: one data unit has no fixed length on a
+    /// logarithmic axis.
     pub equal_aspect: Option<bool>,
-    /// Scale of the horizontal axis. Default [`AxisScale::Linear`].
-    /// [`history_svg`], [`history_xy_svg`], and [`diagnostic_svg`] honor it. The point-result
-    /// views ([`point_optimization_results_svg`], [`design_variable_summaries_svg`],
-    /// [`scalarized_objectives_svg`], [`pareto_archive_svg`]) choose the scales of their panels
-    /// from their `line_type` renderer instead. Every plot function other than the
-    /// three honoring ones returns an input error for a scale that is not linear, so no scale is
-    /// silently ignored. A record whose horizontal value is zero or negative on an [`AxisScale::Log`] axis
-    /// has no position: it is omitted, counted in [`SvgPlot::skipped`], and named in the count note.
-    /// `AxisScale::Log` with explicit `x_limits` needs a positive lower limit.
+    /// Scale of the horizontal axis. [`history_svg`], [`history_xy_svg`], and [`diagnostic_svg`]
+    /// honor it. The point-result views ([`point_optimization_results_svg`],
+    /// [`design_variable_summaries_svg`], [`scalarized_objectives_svg`], [`pareto_archive_svg`])
+    /// choose the scales of their panels from their `line_type` renderer instead. Every other plot
+    /// function returns an input error for a scale that is not linear, so no scale is silently
+    /// ignored. A record whose horizontal value is zero or negative on an [`AxisScale::Log`] axis
+    /// has no position: it is omitted, counted in [`SvgPlot::skipped`], and named in the count
+    /// note. `AxisScale::Log` with explicit `x_limits` needs a positive lower limit.
+    /// Default: [`AxisScale::Linear`].
     pub x_scale: AxisScale,
     /// Scale of the vertical axis, with the rules of `x_scale` for vertical values and `y_limits`.
-    /// Default [`AxisScale::Linear`].
+    /// Default: [`AxisScale::Linear`].
     pub y_scale: AxisScale,
-    /// Size of general text, in pixels; finite and positive. Default 12. It covers method notes,
-    /// count notes, direct line labels and annotation chips (such as truss member numbers and
-    /// scene label chips), "interval unavailable" marks, scene notes, and every other text without
-    /// a category. DesignOptPy `text_font_size`.
+    /// Size of general text, in pixels; finite and positive. It covers method notes, count notes,
+    /// direct line labels, annotation chips (such as truss member numbers and scene label chips),
+    /// "interval unavailable" marks, scene notes, and every other text without a category.
+    /// Default: 12.
     pub text_font_size: f64,
-    /// Size of tick labels, in pixels; finite and positive. Default 14. It covers the tick labels
-    /// of axes and color keys and the numbers on scene box edges; the root `<g font-size>` of a
-    /// figure carries it. DesignOptPy `axes_font_size`.
+    /// Size of tick labels, in pixels; finite and positive. It covers the tick labels of axes and
+    /// color keys and the numbers on scene box edges; the root `<g font-size>` of a figure carries
+    /// it. Default: 14.
     pub axes_font_size: f64,
-    /// Size of axis labels, in pixels; finite and positive. Default 16. It covers axis labels,
-    /// color-key titles, scene axis names, and panel captions. DesignOptPy `label_font_size`.
+    /// Size of axis labels, in pixels; finite and positive. It covers axis labels, color-key
+    /// titles, scene axis names, and panel captions. Default: 16.
     pub label_font_size: f64,
-    /// Size of figure and grid titles, in pixels; finite and positive. Default 18.
-    /// DesignOptPy `title_font_size`.
+    /// Size of figure and grid titles, in pixels; finite and positive. Default: 18.
     pub title_font_size: f64,
-    /// Size of legend entries, in pixels; finite and positive. Default 14. A legend row is 1.5
-    /// times this size high. DesignOptPy `legend_font_size`.
+    /// Size of legend entries, in pixels; finite and positive. A legend row is 1.5 times this size
+    /// high. Default: 14.
     pub legend_font_size: f64,
     /// Whether markup in titles, axis labels, color-key labels, scene axis names, truss key labels,
-    /// and candidate-slice unit labels is processed. Default [`TextInterpreter::Tex`]. The styled
-    /// projection ([`projection_svg`]) and the region-evolution figure
-    /// ([`component_evolution_svg`]) also apply it to their panel titles, legend entries, and
-    /// notes; other legend entries and notes are always literal. Tick labels are numbers that the
-    /// figure writes, so their powers of ten stay superscripts. DesignOptPy `interpreter`.
+    /// and candidate-slice unit labels is processed. [`projection_svg`] and
+    /// [`component_evolution_svg`] also apply it to their panel titles, legend entries, and notes;
+    /// other legend entries and notes are always literal. Tick labels are numbers that the figure
+    /// writes, so their powers of ten stay superscripts. Default: [`TextInterpreter::Tex`].
     pub interpreter: TextInterpreter,
 }
 
-/// The default size is the full-width landscape figure of [`style::figure_size`], 640 by 396
-/// pixels (width / height is the golden ratio). It gives text of 14 pixels on a 640-pixel width,
-/// the same ratio as the Matplotlib defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal
-/// column, the text is about 5.4 pt and a 1.8-pixel line about 0.7 pt; set larger text sizes, or
-/// a smaller `width` and `height`, for larger text at that size. A 3D view or an equal-scale view
-/// takes the square size of [`style::figure_size`] instead. The SSO run-history views take a
-/// [`style::FigureColumn`] instead.
+/// The default size is the full-width landscape figure of [`style::figure_size`] (width / height
+/// is the golden ratio). Its 14-pixel text on a 640-pixel width has the ratio of the Matplotlib
+/// defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal column, the text is about 5.4 pt and a
+/// 1.8-pixel line about 0.7 pt; set larger text sizes, or a smaller `width` and `height`, for
+/// larger text at that size. A 3D view or an equal-scale view takes the square size of
+/// [`style::figure_size`] instead ([`PlotOptions::with_shape`]).
 impl Default for PlotOptions {
-    /// Return a 640 by 396 pixel plot on white (the [`style::FigureShape::Landscape`] size at full
-    /// width), automatic linear axes (`AxisScale::Linear`), a 100000-item limit, the generic
-    /// color-key label, the equal-scale rule of each plot function, the text sizes 12 (general
-    /// text), 14 (tick labels), 16 (axis labels), 18 (titles), and 14 (legend entries) pixels, and
-    /// the [`TextInterpreter::Tex`] markup.
+    /// Return the defaults that the field docs state.
     fn default() -> Self {
         let [width, height] =
             style::figure_size(style::FigureShape::Landscape, style::FigureColumn::Full);
@@ -320,11 +317,10 @@ impl Default for PlotOptions {
 }
 
 impl PlotOptions {
-    /// Return the default options at the size of a figure shape.
+    /// Return [`PlotOptions::default`] with `width` and `height` from [`style::figure_size`].
     ///
-    /// Inputs: a [`style::FigureShape`] and a [`style::FigureColumn`]. Output: [`PlotOptions::default`]
-    /// with `width` and `height` from [`style::figure_size`], for example 480 by 480 pixels for
-    /// `(FigureShape::Square, FigureColumn::Full)`. Use it in a struct update, such as
+    /// For example, `(FigureShape::Square, FigureColumn::Full)` gives 480 by 480 pixels. Use it in
+    /// a struct update, such as
     /// `PlotOptions { title, ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full) }`
     /// for a 3D view.
     pub fn with_shape(shape: style::FigureShape, column: style::FigureColumn) -> Self {
@@ -336,15 +332,18 @@ impl PlotOptions {
         }
     }
 
-    /// Validate finite increasing axes, image dimensions, nonzero item limit, bounded label
-    /// lengths, text sizes, and the axis scales.
+    /// Check the options against the domains that the field docs state.
     ///
-    /// Errors (`InvalidInput`), in this order: too small dimensions or a zero item limit; nonfinite
-    /// or not strictly increasing limits; long labels or invalid XML characters; a text size that
-    /// is not finite and positive ("font sizes must be finite and positive", the DesignOptPy
-    /// message); a symmetric logarithmic threshold that is not finite and positive; a logarithmic
-    /// axis with explicit limits whose lower limit is zero or negative; and
-    /// `equal_aspect == Some(true)` with a scale that is not linear.
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for the first failed check, in this order:
+    /// - `width` under 240, `height` under 200, or `max_points` zero;
+    /// - limits that are not finite or not strictly increasing;
+    /// - a title or label over 4096 bytes or with a character that XML 1.0 forbids;
+    /// - a text size that is not finite and positive;
+    /// - a symmetric logarithmic threshold that is not finite and positive;
+    /// - a logarithmic axis with explicit limits whose lower limit is zero or negative;
+    /// - `equal_aspect == Some(true)` with a scale that is not linear.
     pub fn validate(&self) -> Result<()> {
         if self.width < 240 || self.height < 200 || self.max_points == 0 {
             return Err(invalid("plot dimensions or item limit are invalid"));
@@ -417,23 +416,18 @@ impl PlotOptions {
     /// Set `width` and `height` from a physical figure size, at 96 pixels per inch, rounded to
     /// whole pixels.
     ///
-    /// Inputs: `size` is `[width, height]` in `units`, two finite positive values; `units` is the
-    /// length unit. Pixels per unit: px 1, pt 96/72, in 96, cm 96/2.54, mm 96/25.4. Each side
-    /// becomes `(value * pixels_per_unit).round()`.
-    /// Output: `Ok(())` after both fields are set. Other fields do not change, so the text sizes
-    /// keep their pixel values and a smaller figure shows relatively larger text.
+    /// `size` is `[width, height]` in `units`, two finite positive values. Each side becomes
+    /// `(value * pixels_per_unit).round()`, with px 1, pt 96/72, in 96, cm 96/2.54, and mm
+    /// 96/25.4. Other fields do not change, so the text sizes keep their pixel values and a smaller
+    /// figure shows relatively larger text. SVG and CSS define the pixel as 1/96 inch, so an SVG
+    /// with `width="302"` is 8 cm wide when it is printed or embedded at its natural size.
+    /// Rounding changes a side by at most half a pixel (0.13 mm).
     ///
-    /// Errors (`InvalidInput`; no field changes on error): a nonfinite or nonpositive value
-    /// ("size must contain two positive finite values", the DesignOptPy message); a result under
-    /// the 240 by 200 pixel minimum of [`PlotOptions::validate`] ("figure size must convert to at
-    /// least 240 by 200 pixels"); a result above `u32::MAX` pixels on a side ("figure size must
-    /// convert to at most 4294967295 pixels per side").
+    /// # Errors
     ///
-    /// Theory: SVG and CSS define the pixel as the reference pixel of 1/96 inch, so an SVG with
-    /// `width="302"` is 8 cm wide when it is printed or embedded at its natural size. Rounding to
-    /// whole pixels changes a side by at most half a pixel (0.13 mm). DesignOptPy
-    /// `set_figure_size` takes the same physical units; its pixel is a device pixel at the figure
-    /// resolution instead, so only the physical units agree between the two languages.
+    /// [`DesignOptError::InvalidInput`], with no field changed, for a value that is not finite and
+    /// positive, for a result under the 240 by 200 pixel minimum of [`PlotOptions::validate`], or
+    /// for a result above `u32::MAX` pixels on a side.
     pub fn set_figure_size(&mut self, size: [f64; 2], units: LengthUnit) -> Result<()> {
         if !size.iter().all(|value| value.is_finite() && *value > 0.0) {
             return Err(invalid("size must contain two positive finite values"));
@@ -472,18 +466,13 @@ impl PlotOptions {
 
 /// Whether text markup in titles and labels is processed.
 ///
-/// Behavior: [`PlotOptions::interpreter`] selects it. It governs the texts that carry markup:
-/// titles, axis labels, color-key labels, scene axis names, truss key labels, and the unit labels
-/// of candidate slices, and in [`projection_svg`] and [`component_evolution_svg`] also the panel
-/// titles, legend entries, and notes. Every text is XML-escaped in both cases.
-///
-/// The names are those of DesignOptPy `format_figure_text(interpreter=...)`: `"tex"` and `"none"`.
-/// DesignOptPy also accepts `"latex"`, which typesets text with an external LaTeX installation;
-/// an SVG writer has no typesetting engine, so [`TextInterpreter::from_name`] returns `None` for it.
+/// [`PlotOptions::interpreter`] selects it and names the texts that carry markup. Every text is
+/// XML-escaped with both variants. Full LaTeX typesetting needs an external engine that an SVG
+/// writer does not have, so no LaTeX variant exists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextInterpreter {
     /// Process the TeX power notation: "^3" or "^-2" becomes a superscript ("m^3" reads m³).
-    /// A "^" without digits and other TeX commands stay literal text. This is the default.
+    /// A "^" without digits and other TeX commands stay literal text. Default.
     #[default]
     Tex,
     /// Show every character literally: "m^3" stays "m^3".
@@ -499,8 +488,8 @@ impl TextInterpreter {
         }
     }
 
-    /// Return the interpreter that a name selects under the choice-name rule of `designopt_core::choice_names`.
-    /// `"latex"` and every other name give `None`.
+    /// Return the interpreter that a name selects under the rule of
+    /// [`designopt_core::choice_names`]. `"latex"` and every other name give `None`.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["tex", "none"]) {
             Some("tex") => Some(Self::Tex),
@@ -510,15 +499,14 @@ impl TextInterpreter {
     }
 }
 
-/// Physical length units of a figure size for [`PlotOptions::set_figure_size`]. The SVG user unit
-/// is the CSS reference pixel, 1/96 inch.
+/// Physical length units of a figure size for [`PlotOptions::set_figure_size`].
 ///
-/// Screen-relative units ("normalized", a fraction of the screen, and "characters", a multiple
-/// of the system font size) do not exist: an SVG file has no screen and no system font.
-/// DesignOptPy rejects them too.
+/// The SVG user unit is the CSS reference pixel, 1/96 inch. Screen-relative units (a fraction of
+/// the screen, or a multiple of the system font size) do not exist: an SVG file has no screen and
+/// no system font.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LengthUnit {
-    /// The CSS reference pixel, 1/96 inch: the SVG user unit. This is the default.
+    /// The CSS reference pixel, 1/96 inch: the SVG user unit. Default.
     #[default]
     Pixels,
     /// The typographic point, 1/72 inch.
@@ -543,8 +531,8 @@ impl LengthUnit {
         }
     }
 
-    /// Return the unit that a name selects under the choice-name rule of `designopt_core::choice_names`. DesignOptPy
-    /// also accepts long spellings such as `"inches"`; they give `None` here.
+    /// Return the unit that a name selects under the rule of [`designopt_core::choice_names`].
+    /// Long spellings such as `"inches"` give `None`.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["px", "pt", "in", "cm", "mm"]) {
             Some("px") => Some(Self::Pixels),
@@ -616,8 +604,8 @@ impl FigureText {
 
 /// Scale of one plot axis: where a data value lies along the axis.
 ///
-/// Behavior: the position of a value between the axis limits `[low, high]` is the linear map of
-/// its scaled value `s(v)` between `s(low)` and `s(high)`:
+/// The position of a value between the axis limits `[low, high]` is the linear map of its scaled
+/// value `s(v)` between `s(low)` and `s(high)`:
 ///
 /// - `Linear`: `s(v) = v`.
 /// - `Log`: `s(v) = log10(v)` for `v > 0`. A zero or negative value has no position.
@@ -626,30 +614,19 @@ impl FigureText {
 ///   value has a position. The linear part `[0, t]` takes 2/3 of the length of one decade.
 ///
 /// The symmetric logarithmic form is the Matplotlib transform of
-/// `set_yscale("symlog", linthresh=t, linscale=0.6)`, which DesignOptPy uses, divided by `t`; the
-/// division leaves every axis position unchanged and gives one decade the length 1 on both
-/// logarithmic scales. [`history_svg`], [`history_xy_svg`], and [`diagnostic_svg`] honor the scales
-/// of [`PlotOptions`]; there a value without a position is omitted, counted in
-/// [`SvgPlot::skipped`], and named in the count note. A logarithmic axis labels its decades `10^k`;
-/// a symmetric logarithmic axis labels 0 and `±10^k`, and these three functions name its
-/// threshold in a note.
+/// `set_yscale("symlog", linthresh=t, linscale=0.6)` divided by `t`; the division leaves every
+/// axis position unchanged and gives one decade the length 1 on both logarithmic scales.
+/// [`PlotOptions::x_scale`] names the plot functions that honor a caller scale; there a value
+/// without a position is omitted and counted. A logarithmic axis labels its decades `10^k`; a
+/// symmetric logarithmic axis labels 0 and `±10^k`, and the figure names its threshold in a note.
+/// [`HistoryRenderer`] maps the renderer names to scales.
 ///
-/// | `HistoryRenderer` | `line()` | `x_scale()` | `y_scale()` |
-/// | --- | --- | --- | --- |
-/// | `line` | `Straight` | `Linear` | `Linear` |
-/// | `stairs` | `Step` | `Linear` | `Linear` |
-/// | `stem` | `Stem` | `Linear` | `Linear` |
-/// | `semilogx` | `Straight` | `Log` | `Linear` |
-/// | `semilogy` | `Straight` | `Linear` | `Log` |
-/// | `loglog` | `Straight` | `Log` | `Log` |
-///
-/// Theory: a logarithmic axis turns ratios into lengths. A history that falls from 10^4 to 1
-/// shows each decade at the same height, so late progress stays readable, while a linear axis
-/// presses the last values onto zero. The logarithm has no value at zero or below, so such
-/// values cannot be shown. The symmetric logarithmic scale ("symlog") joins a linear part around
-/// zero, where the logarithm fails, to logarithmic parts beyond the threshold, so zero, small
-/// values, and large values share one axis. Its positions follow two rules, so a reader must know
-/// the threshold; the figure names it.
+/// A logarithmic axis turns ratios into lengths. A history that falls from 10^4 to 1 shows each
+/// decade at the same height, so late progress stays readable, while a linear axis presses the
+/// last values onto zero. The logarithm has no value at zero or below, so such values cannot be
+/// shown. The symmetric logarithmic scale ("symlog") joins a linear part around zero, where the
+/// logarithm fails, to logarithmic parts beyond the threshold, so zero, small values, and large
+/// values share one axis. Its positions follow two rules, so a reader must know the threshold.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum AxisScale {
     /// Equal value differences get equal lengths. This is the default.
@@ -659,8 +636,8 @@ pub enum AxisScale {
     /// Only positive values have a position.
     Log,
     /// Symmetric logarithmic: linear for `|v| <= linear_threshold` and logarithmic beyond it, for
-    /// both signs. The linear part `[0, t]` takes 2/3 of the length of one decade (the DesignOptPy
-    /// `linscale` 0.6, divided by `1 - 1/10` as Matplotlib does).
+    /// both signs. The linear part `[0, t]` takes 2/3 of the length of one decade (the Matplotlib
+    /// `linscale` 0.6, divided by `1 - 1/10`).
     SymmetricLog {
         /// Threshold `t` of the linear part, in data units; finite and positive. It is the
         /// Matplotlib `linthresh`.
@@ -669,7 +646,7 @@ pub enum AxisScale {
 }
 
 /// Length of the linear part `[0, t]` of a symmetric logarithmic axis, in decades: the
-/// DesignOptPy `linscale` 0.6 divided by `1 - 1/10`, as in the Matplotlib transform.
+/// Matplotlib `linscale` 0.6 divided by `1 - 1/10`.
 const SYMLOG_LINEAR_DECADES: f64 = 0.6 / (1.0 - 0.1);
 
 impl AxisScale {
@@ -685,12 +662,10 @@ impl AxisScale {
 
     /// Return `Log` when the finite values span more than two decades, otherwise `Linear`.
     ///
-    /// Input: any values; nonfinite values are ignored.
-    /// Output: `Log` when at least two finite values exist, all of them are positive, and the
-    /// largest is more than 100 times the smallest (`max / min > 100`; a ratio that overflows to
-    /// infinity counts as wide). A ratio of exactly 100 stays `Linear`.
-    /// This is the wide-range rule of the DesignOptPy objective and SSO figures: a linear axis
-    /// would press the small values of such data onto zero.
+    /// Nonfinite values are ignored. The result is `Log` when at least two finite values exist,
+    /// all of them are positive, and `max / min > 100` (a ratio that overflows to infinity counts
+    /// as wide). A ratio of exactly 100 stays `Linear`. The objective and SSO figures use this
+    /// rule, because a linear axis would press the small values of such data onto zero.
     pub fn log_if_wide(values: impl IntoIterator<Item = f64>) -> Self {
         let mut count = 0_usize;
         let mut low = f64::INFINITY;
@@ -792,13 +767,19 @@ pub struct SvgPlot {
 }
 
 impl SvgPlot {
-    /// Publish the complete SVG text at a caller-owned path. Parent directories must already exist.
-    /// Return an error if temporary writing or publication fails. Handled failures preserve the old destination.
-    /// Write a unique temporary sibling first, then replace the destination directory entry.
-    /// An existing symbolic link is replaced; its target is unchanged. Failed temporary files are removed on drop.
-    /// This does not provide crash durability or coordinate concurrent writers.
-    /// On Unix, the published file keeps the owner-only mode (0600) of the temporary file; the permissions of the
-    /// previous destination are not kept.
+    /// Write the complete SVG text to `path`, replacing an existing file.
+    ///
+    /// The parent directory must exist. The bytes go to a unique temporary sibling first, which
+    /// then replaces the destination directory entry, so a handled failure keeps the old file and
+    /// removes the temporary file. An existing symbolic link is replaced; its target is unchanged.
+    /// The write is not crash-durable and does not coordinate concurrent writers. On Unix, the file
+    /// has the owner-only mode (0600) of the temporary file; the permissions of the previous
+    /// destination are not kept.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::Io`] when the temporary file cannot be created or written, or when the
+    /// replacement fails.
     pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
         let path = path.as_ref();
         let parent = path
@@ -818,13 +799,15 @@ impl SvgPlot {
             .map_err(|error| DesignOptError::Io(format!("publish SVG plot: {error}")))
     }
 
-    /// Return the figure size `[width, height]` in SVG pixels, read from the root `width` and `height` attributes.
+    /// Return the figure size `[width, height]` in SVG pixels, read from the root `width` and
+    /// `height` attributes.
     ///
-    /// Input: a generated SVG document of this crate: the text starts with the root `<svg ` element, whose `width`
-    /// and `height` are integers. Output: the two integers. `FigureExporter::write_png` reads the size with this
-    /// method, so a caller can choose a PNG scale with [`png_fitting_scale`] before it writes the copy.
-    /// Errors (`InvalidInput`): `the plot is not a generated SVG document` when the text does not start with an
-    /// `<svg ` element; `SVG panel has invalid dimensions` for a missing or nonnumeric `width` or `height`.
+    /// Use it with [`png_fitting_scale`] to choose a PNG scale before a PNG copy is written.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when the text does not start with an `<svg ` element, or
+    /// when its `width` or `height` is missing or not an integer.
     pub fn size(&self) -> Result<[u32; 2]> {
         let end = self
             .svg

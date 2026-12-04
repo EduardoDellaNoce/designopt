@@ -1,56 +1,4 @@
-//! Preserve optional physical response channels and typed metadata around native response learning.
-//!
-//! Behavior: [`LearningEvaluation`] holds optional performance and physical-feasibility channels and typed
-//! metadata. An absent channel is `None`; a present zero-column matrix stays present. `train_mapping_workflow`
-//! passes the channel that `LearningResponseChoice` (or a custom `LearningMeasureSelector`) selects to the
-//! shared learning runner and keeps the raw evaluations in the result. Signed infinity marks a rejected
-//! design: the model leaves that row out of training, but the physical records and the evaluation ledger
-//! keep it. A batch without any finite new selected row cannot make an append update and returns an error.
-//!
-//! Theory: training responses and physical evidence have different contracts. The model needs finite
-//! selected responses; the caller needs every evaluated value, also rejections and unselected channels.
-//! Keeping them separate lets one run serve both. A complete channel aggregate needs that channel in every
-//! batch, so it stays unavailable when any batch lacks it, and after a resume: a fitted model provides
-//! training responses, not the historical physical channels. An empty round has no physical evaluation and
-//! never becomes the final checkpoint.
-//!
-//! ```
-//! use designopt_core::DesignBox;
-//! use designopt_surrogate::*;
-//! use ndarray::{array, ArrayView2};
-//! use rand::SeedableRng;
-//! use rand_chacha::ChaCha8Rng;
-//! # fn main() -> Result<()> {
-//! let bounds = DesignBox::new(array![0.0], array![1.0])?;
-//! let mut strategy = ExplorationCandidateStrategy {
-//!     mode: ExplorationMode::Distance,
-//!     candidate_count: 16,
-//!     ..Default::default()
-//! };
-//! let options = LearningWorkflowOptions {
-//!     run: LearningRunOptions { iterations: 1, ..Default::default() },
-//!     snapshot: LearningSnapshotPolicy { mode: LearningSnapshotMode::MetricsOnly, ..Default::default() },
-//!     ..Default::default()
-//! };
-//! let result = train_mapping_workflow(
-//!     || Ok(LinearSurrogate::default()),
-//!     |x: ArrayView2<'_, f64>| LearningEvaluation::new(
-//!         Some(x.mapv(|value| 1.0 + 2.0 * value)), None,
-//!         Some(format!("evaluated {} designs", x.nrows())),
-//!     ),
-//!     &bounds,
-//!     MappingLearningInitialization::Designs(array![[0.0], [1.0]]),
-//!     &mut strategy,
-//!     &options,
-//!     MappingLearningCallbacks::<LinearSurrogate, (), (), String>::default(),
-//!     &mut LearningResponseChoice::Performance,
-//!     &mut ChaCha8Rng::seed_from_u64(7),
-//! )?;
-//! assert_eq!(result.learning.evaluated_rows, 3);
-//! assert!(result.performance.is_some());
-//! assert!(result.physical_feasibility.is_none());
-//! # Ok(()) }
-//! ```
+//! Response learning that keeps the physical evaluation channels: [`train_mapping_workflow`].
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -66,17 +14,25 @@ use ndarray::{Array2, ArrayView2};
 use rand::RngCore;
 use std::{cell::RefCell, rc::Rc};
 
-/// One physical evaluation. Channels use one row per design and may contain signed infinity, but never NaN.
-/// Metadata is caller-defined owned state. No Clone, serialization, or thread-safety requirement is imposed on it.
+/// One physical evaluation of a batch of designs: two optional response channels and optional metadata.
+///
+/// Each channel has one row per design. A channel can hold a signed infinity (a rejected design), but never NaN.
+/// `None` means that the evaluator did not provide the channel; a present channel with zero columns stays present.
 pub struct LearningEvaluation<D = ()> {
+    /// Performance measures, one row per design, or `None` when unavailable.
     pub performance: Option<Array2<f64>>,
+    /// Physical feasibility measures, one row per design, or `None` when unavailable.
     pub physical_feasibility: Option<Array2<f64>>,
+    /// Caller-defined metadata of the batch. It needs no `Clone`, serialization, or thread safety.
     pub metadata: Option<D>,
 }
 
 impl<D> LearningEvaluation<D> {
-    /// Construct optional aligned physical channels and optional typed metadata. Both channels may be unavailable.
-    /// Present zero-column channels stay present. Reject NaN or disagreeing row counts.
+    /// Create an evaluation. Both channels can be `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::Evaluation`] if a channel holds NaN or the two channels differ in row count.
     pub fn new(
         performance: Option<Array2<f64>>,
         physical_feasibility: Option<Array2<f64>>,
@@ -94,7 +50,7 @@ impl<D> LearningEvaluation<D> {
         value.validate(rows)?;
         Ok(value)
     }
-    /// Copy both present core mapping channels. Empty core groups are not interpreted as missing data.
+    /// Copy both channels of a core mapping response. Both become present, also a channel with zero columns.
     pub fn from_core(response: &MappingResponse, metadata: Option<D>) -> Self {
         Self {
             performance: Some(response.performance_measure().clone()),
@@ -102,7 +58,11 @@ impl<D> LearningEvaluation<D> {
             metadata,
         }
     }
-    /// Validate channel row counts against the actual physical query batch and reject NaN values.
+    /// Check the evaluation against a batch of `rows` designs.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::Evaluation`] if a present channel does not have `rows` rows or holds NaN.
     pub fn validate(&self, rows: usize) -> Result<()> {
         if [&self.performance, &self.physical_feasibility]
             .into_iter()
@@ -118,18 +78,31 @@ impl<D> LearningEvaluation<D> {
     }
 }
 
-/// Select the physical channel used as response-regression targets. Signed infinity marks rejected training rows.
+/// Channel of a [`LearningEvaluation`] that the model learns.
+///
+/// As a [`LearningMeasureSelector`], it returns a copy of that channel, or [`DesignOptError::Evaluation`] when the
+/// evaluation does not provide it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LearningResponseChoice {
+    /// The performance measures.
     Performance,
+    /// The physical feasibility measures.
     PhysicalFeasibility,
 }
 
-/// Transform a complete physical evaluation into the runner's positive-width response matrix without NaN.
-/// A classifier adapter may transform signed-infinite responses into finite Boolean-label values here.
+/// Rule that turns a [`LearningEvaluation`] into the responses that the model learns.
+///
+/// A closure with the signature of [`LearningMeasureSelector::select`] implements this trait. A selector can also
+/// transform the responses, for example into labels of 0 or 1 for a classifier.
 pub trait LearningMeasureSelector<D> {
-    /// Return one response row per physical design. Signed infinity is valid; NaN and unavailable channels cause errors.
+    /// Return one response row per design, with the same positive width at every call.
+    ///
+    /// Signed infinity is valid and marks a rejected design.
+    ///
+    /// # Errors
+    ///
+    /// The error that stops the run, for example for an unavailable channel. The run rejects NaN.
     fn select(&mut self, evaluation: &LearningEvaluation<D>) -> Result<Array2<f64>>;
 }
 
@@ -137,14 +110,14 @@ impl<D, F> LearningMeasureSelector<D> for F
 where
     F: FnMut(&LearningEvaluation<D>) -> Result<Array2<f64>>,
 {
-    /// Forward the complete physical channels and metadata to a typed mutable response selector.
+    /// Call the closure with the evaluation.
     fn select(&mut self, evaluation: &LearningEvaluation<D>) -> Result<Array2<f64>> {
         self(evaluation)
     }
 }
 
 impl<D> LearningMeasureSelector<D> for LearningResponseChoice {
-    /// Copy the selected present channel. The learning runner rejects NaN and validates stable positive width.
+    /// Return a copy of the chosen channel.
     fn select(&mut self, evaluation: &LearningEvaluation<D>) -> Result<Array2<f64>> {
         let channel = match self {
             Self::Performance => &evaluation.performance,
@@ -158,44 +131,59 @@ impl<D> LearningMeasureSelector<D> for LearningResponseChoice {
     }
 }
 
-/// Mapping-aware initialization. Supplied complete observations do not consume the new physical-evaluation budget.
+/// Start of a [`train_mapping_workflow`] run, as in [`LearningWorkflowInitialization`].
 pub enum MappingLearningInitialization<M, D> {
+    /// Evaluate these finite designs inside the bounds, after the novelty filter and the evaluation budget.
     Designs(Array2<f64>),
+    /// Fit already evaluated designs. They cost no evaluation.
     Observations {
+        /// Designs, one row per observation.
         samples: Array2<f64>,
+        /// Evaluation of `samples`, with one row per design in each present channel.
         evaluation: LearningEvaluation<D>,
     },
-    /// Retained selected responses are available, but historical complete physical channels remain unavailable.
+    /// Continue from a fitted model without a fit or an evaluation. The model keeps its selected training
+    /// responses but not the channels of its earlier evaluations, so the result has no complete channel.
     Model(M),
+    /// Draw [`LearningRunOptions::initial_evaluations`](crate::LearningRunOptions::initial_evaluations) designs
+    /// once, capped by the budget, and evaluate the novel ones.
     Sample {
+        /// Sampling box, a subset of the bounds. `None` uses the bounds.
         region: Option<DesignBox>,
     },
 }
 
-/// Full physical evaluation associated with one requested round. Empty requested rounds have no fabricated evaluation.
+/// Evaluation of one round of a [`train_mapping_workflow`] run.
 pub struct MappingLearningEvaluationRecord<D> {
+    /// One-based round number.
     pub iteration: usize,
+    /// Evaluation of the designs of the round. `None` for a round without a novel design.
     pub evaluation: Option<Rc<LearningEvaluation<D>>>,
 }
 
-/// A live event exposes the original model/snapshot record together with complete physical channels and metadata.
+/// Completed round of a [`train_mapping_workflow`] run, as its trace sink receives it.
 pub struct MappingLearningEvent<'a, M, P, A, D> {
+    /// Round record of the learning loop, with its snapshot.
     pub round: &'a LearningWorkflowIteration<M, P, A>,
+    /// Evaluation of the designs of the round. `None` for a round without a novel design.
     pub evaluation: Option<&'a LearningEvaluation<D>>,
 }
 
-/// Stream an enriched completed round without requiring model or metadata cloning.
+/// Receive each completed round with its evaluation. The model and the metadata are borrowed, not copied.
 pub type MappingLearningTraceSink<'a, M, P, A, D> =
     dyn FnMut(&MappingLearningEvent<'_, M, P, A, D>) -> Result<()> + 'a;
 
-/// Base learning collaborators and an optional enriched live trace sink. Base trace sinks remain supported.
+/// Optional collaborators of [`train_mapping_workflow`].
 pub struct MappingLearningCallbacks<'a, M, P = (), A = (), D = ()> {
+    /// Collaborators of the learning loop ([`LearningWorkflowCallbacks`]). Its trace sink receives each round after
+    /// `trace_sink`.
     pub learning: LearningWorkflowCallbacks<'a, M, P, A>,
+    /// Receiver of each completed round with its evaluation. `None` sets no receiver.
     pub trace_sink: Option<&'a mut MappingLearningTraceSink<'a, M, P, A, D>>,
 }
 
 impl<M, P, A, D> Default for MappingLearningCallbacks<'_, M, P, A, D> {
-    /// Provide no optional collaborators without imposing defaults on model, metadata, or state types.
+    /// Set no collaborator. The model, metadata, and state types need no `Default`.
     fn default() -> Self {
         Self {
             learning: LearningWorkflowCallbacks::default(),
@@ -204,27 +192,93 @@ impl<M, P, A, D> Default for MappingLearningCallbacks<'_, M, P, A, D> {
     }
 }
 
-/// Selected-response learning plus complete optional physical channels and per-round typed metadata.
-/// A complete aggregate channel is unavailable if any historical or newly evaluated batch lacked that channel.
+/// Result of [`train_mapping_workflow`]: the learning result and the evaluations of every batch.
 pub struct MappingLearningResult<M, P, A, D> {
-    /// Label provenance for classifier workflows. Response regression workflows leave this unavailable.
+    /// Response channel and limits that produced the labels of a classifier run
+    /// ([`train_classifier_workflow`](crate::train_classifier_workflow)). `None` for response regression.
     pub predicate: Option<crate::ClassificationPredicate>,
+    /// Result of the learning loop, with the selected responses.
     pub learning: LearningWorkflowResult<M, P, A>,
+    /// Evaluation of the initial designs, or the supplied observations. `None` for a resumed model.
     pub initial_evaluation: Option<Rc<LearningEvaluation<D>>>,
+    /// Performance measures of every evaluated batch, in observation order. `None` when a batch lacked the
+    /// channel or the run resumed a model.
     pub performance: Option<Array2<f64>>,
+    /// Physical feasibility measures of every evaluated batch, in observation order, under the condition of
+    /// `performance`.
     pub physical_feasibility: Option<Array2<f64>>,
+    /// One record per kept round, aligned with the learning history. `None` when
+    /// [`LearningRunOptions::retain_history`](crate::LearningRunOptions::retain_history) is false.
     pub evaluation_history: Option<Vec<MappingLearningEvaluationRecord<D>>>,
+    /// Evaluation of the round of the learning final checkpoint. `None` without that checkpoint.
     pub final_checkpoint_evaluation: Option<MappingLearningEvaluationRecord<D>>,
 }
 
-/// Learn selected responses while preserving full optional physical evaluations and metadata.
-/// Physical channels and selected responses accept signed infinity but reject NaN. The model filters rejected regression rows.
-/// Supplied observations and fitted-model histories can lie outside narrowed proposal bounds. Newly evaluated designs cannot.
-/// Enriched events precede base trace callbacks and retention. History disabling also disables the parallel evaluation history.
-/// Returned aggregates include every training observation only when the channel is available for every batch.
-/// Borrowed callbacks are consumed as collaborators, not serialized. Their external effects cannot be rolled back after failure.
-/// Progress records: the run writes the records of [`train_learning_workflow`] (target `designopt_surrogate::learning_controls`).
-#[allow(clippy::too_many_arguments)] // The facade keeps physical response selection distinct from the native learning controls.
+/// Run [`train_learning_workflow`] on one channel of a physical evaluation, and keep every evaluated channel.
+///
+/// `evaluate` returns a [`LearningEvaluation`] with optional performance and physical-feasibility channels and
+/// optional metadata. `selector` picks the responses that the model learns, for example a
+/// [`LearningResponseChoice`]. The model needs finite selected responses, but the caller needs every evaluated
+/// value, also rejected designs and unselected channels. This function keeps the two apart, so one run serves both:
+/// the learning loop fits the selected responses, and the result keeps the raw evaluations.
+///
+/// A signed infinity marks a rejected design: the model leaves that row out of training, but the evaluation
+/// records and the evaluation ledger keep it. A batch without a finite selected row cannot make an append
+/// update, which is an error. A complete channel of the result needs that channel in every batch. It stays `None`
+/// when a batch lacks the channel, and after a resumed model, because a fitted model holds training responses
+/// but not the channels of its earlier evaluations. Supplied observations and the rows of a resumed model can lie
+/// outside `bounds`; new designs cannot. A round without a novel design has no evaluation and never becomes the
+/// final checkpoint.
+///
+/// `callbacks.trace_sink` receives each round before the trace sink of the learning loop. The callbacks are
+/// borrowed and not serialized, and their side effects cannot be undone after an error. The run writes the
+/// progress records of [`train_learning_workflow`] (target `designopt_surrogate::learning_controls`).
+///
+/// # Errors
+///
+/// [`DesignOptError::Evaluation`] if an evaluation holds NaN, does not match its batch, or lacks the selected
+/// channel. The other errors of [`train_learning_workflow`], and the errors of `evaluate` and `selector`.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_core::DesignBox;
+/// use designopt_surrogate::*;
+/// use ndarray::{array, ArrayView2};
+/// use rand::SeedableRng;
+/// use rand_chacha::ChaCha8Rng;
+/// # fn main() -> Result<()> {
+/// let bounds = DesignBox::new(array![0.0], array![1.0])?;
+/// let mut strategy = ExplorationCandidateStrategy {
+///     mode: ExplorationMode::Distance,
+///     candidate_count: 16,
+///     ..Default::default()
+/// };
+/// let options = LearningWorkflowOptions {
+///     run: LearningRunOptions { iterations: 1, ..Default::default() },
+///     snapshot: LearningSnapshotPolicy { mode: LearningSnapshotMode::MetricsOnly, ..Default::default() },
+///     ..Default::default()
+/// };
+/// let result = train_mapping_workflow(
+///     || Ok(LinearSurrogate::default()),
+///     |x: ArrayView2<'_, f64>| LearningEvaluation::new(
+///         Some(x.mapv(|value| 1.0 + 2.0 * value)), None,
+///         Some(format!("evaluated {} designs", x.nrows())),
+///     ),
+///     &bounds,
+///     MappingLearningInitialization::Designs(array![[0.0], [1.0]]),
+///     &mut strategy,
+///     &options,
+///     MappingLearningCallbacks::<LinearSurrogate, (), (), String>::default(),
+///     &mut LearningResponseChoice::Performance,
+///     &mut ChaCha8Rng::seed_from_u64(7),
+/// )?;
+/// assert_eq!(result.learning.evaluated_rows, 3);
+/// assert!(result.performance.is_some());
+/// assert!(result.physical_feasibility.is_none());
+/// # Ok(()) }
+/// ```
+#[allow(clippy::too_many_arguments)] // The facade keeps physical response selection distinct from the learning controls.
 pub fn train_mapping_workflow<'a, M, F, E, S, P, D, Q>(
     factory: F,
     mut evaluate: E,
@@ -305,7 +359,7 @@ where
         mut model_snapshotter,
         trace_sink: mut base_sink,
     } = learning;
-    // Reborrow collaborators through local closures. Their object lifetimes must not force local event state to outlive this call.
+    // Reborrow the collaborators through local closures, so their lifetimes do not bind the local event state.
     let mut sampler_proxy = |bounds: &DesignBox, count: usize, rng: &mut dyn RngCore| {
         if let Some(sampler) = &mut initial_sampler {
             sampler.sample(bounds, count, rng)
@@ -412,7 +466,7 @@ where
     })
 }
 
-/// Internal complete-channel state. A channel cannot become complete again after a missing historical batch.
+/// Accumulated channels of a run. A channel cannot become complete again after a batch without it.
 struct MappingAccumulator<D> {
     initial: Option<Rc<LearningEvaluation<D>>>,
     pending: Option<Rc<LearningEvaluation<D>>>,
@@ -424,7 +478,7 @@ struct MappingAccumulator<D> {
 }
 
 impl<D> MappingAccumulator<D> {
-    /// Append complete physical channels in observation order, preserving missingness and present empty groups.
+    /// Append the channels of one evaluation in observation order. A missing channel stays missing.
     fn append_channels(&mut self, evaluation: &LearningEvaluation<D>) -> Result<()> {
         if !self.initialized_history {
             self.performance = evaluation.performance.clone();
@@ -442,7 +496,7 @@ impl<D> MappingAccumulator<D> {
     }
 }
 
-/// Concatenate a physical channel only when both observation batches supply it with compatible widths.
+/// Concatenate a channel when both batches supply it; otherwise return `None`. Widths must agree.
 fn append_optional(
     old: Option<&Array2<f64>>,
     new: Option<&Array2<f64>>,

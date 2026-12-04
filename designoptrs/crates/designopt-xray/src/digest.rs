@@ -1,27 +1,4 @@
-//! Identify stored observations in configuration stamps by a SHA-256 digest of their exact bits.
-//!
-//! Behavior: `ObservationDigest::of` reads the three stored matrices once and returns their shape
-//! and one 256-bit digest. A configuration stamp writes this record in place of every stored value,
-//! so a stamp of a configuration with many stored rows stays small and costs no number formatting.
-//!
-//! Theory: SHA-256 (Secure Hash Algorithm 2 with a 256-bit output, defined in FIPS 180-4) maps a
-//! byte message of any length to 32 bytes. Two equal messages always give the same digest. Two
-//! different messages give the same digest only by a collision. No SHA-256 collision is known, and
-//! the chance of an accidental collision among `n` different observation sets is below
-//! `n * n / 2^257`, which is negligible for any number of sets that a computer can store. Equal
-//! digests therefore identify equal observations for the freshness checks of X-Ray. The digest is
-//! not a signature: a person who edits a session file can also write a matching digest. The import
-//! checks compute it again from the imported observations, so a stamp cannot claim other rows than
-//! the file holds.
-//!
-//! The digest comes from `designopt_core::Sha256`, the shared SHA-256 of the workspace.
-//!
-//! The hashed message holds the row count and the three column counts, then every value of the
-//! design, performance, and physical matrices in row-major order. Each count is a 64-bit unsigned
-//! integer and each value is the 64-bit pattern of the float, both in little-endian byte order.
-//! The counts come first, so the message also fixes where each matrix starts. Two observation sets
-//! with the same values in other shapes therefore give different messages. The bit pattern keeps
-//! every distinction of the stored values, also `-0.0` against `0.0` and the sign of infinity.
+//! The SHA-256 digest of stored observations, for configuration stamps.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,8 +9,22 @@ use serde::{Deserialize, Serialize};
 
 /// The shape of stored observations and the SHA-256 digest of their exact bits.
 ///
-/// A configuration stamp holds this record instead of the stored values. The record of one
-/// `XRaySampleData` is computed once and shared by its clones.
+/// A configuration stamp holds this record instead of the stored values, so a stamp stays small and costs no
+/// number formatting. The record of one [`XRaySampleData`](crate::XRaySampleData) is computed once and shared by
+/// its clones.
+///
+/// SHA-256 (Secure Hash Algorithm 2 with a 256-bit output, FIPS 180-4) maps a byte message of any length to
+/// 32 bytes. Equal messages give equal digests. Different messages give the same digest only by a collision. No
+/// SHA-256 collision is known, and the chance of an accidental collision among `n` different observation sets is
+/// below `n * n / 2^257`. Equal digests therefore identify equal observations for the freshness checks. The digest
+/// is not a signature: a person who edits a session file can also write a matching digest. An import computes it
+/// again from the imported observations, so a stamp cannot claim other rows than the file holds.
+///
+/// The hashed message holds the row count and the three column counts, then every value of the design,
+/// performance, and physical matrices in row-major order. Each count is a 64-bit unsigned integer and each value
+/// is the 64-bit pattern of the float, both little-endian. The counts fix where each matrix starts, so the same
+/// values in another shape give another message. The bit pattern keeps every distinction, also `-0.0` against
+/// `0.0` and the sign of infinity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObservationDigest {
@@ -45,8 +36,7 @@ pub struct ObservationDigest {
     pub performance_columns: usize,
     /// The number of physical measure columns, one per physical quantity.
     pub physical_columns: usize,
-    /// The SHA-256 digest of the counts and values (see the module documentation), as 64
-    /// lowercase hexadecimal digits.
+    /// The SHA-256 digest of the counts and values, as 64 lowercase hexadecimal digits.
     pub sha256: String,
 }
 
@@ -54,7 +44,7 @@ impl ObservationDigest {
     /// Return the shape and the digest of three row-aligned observation matrices.
     ///
     /// Inputs: the design rows and the performance and physical measures, with the same row count.
-    /// Values can be any float, including infinity. Output: the record of this module.
+    /// Values can be any float, including infinity.
     /// The cost is one pass over the values, without a copy of them.
     pub(crate) fn of(
         design: ArrayView2<'_, f64>,

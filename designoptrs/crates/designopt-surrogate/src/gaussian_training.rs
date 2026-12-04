@@ -1,16 +1,4 @@
-//! Built-in training covariance in the factorization's column-major storage.
-//!
-//! Stationary kernels depend on absolute coordinate differences. Reversing a pair changes only signs,
-//! so every distance reduction below gives identical bits for either pair direction.
-//! Each pair distance is a direct sum of squares when every square is a normal float and the sum is finite.
-//! Otherwise the pair uses the stable `hypot` fold, which keeps subnormal and huge differences accurate.
-//! This is the guarded distance of prediction (`prediction_kernel`), so a query at a training row gets the
-//! covariance value that the fit used before its symmetry average. A direct square costs one multiplication
-//! per coordinate instead of one `hypot` call.
-//! Each pair retains coordinate order and the original half-plus-half symmetry average.
-//! Interleaving eight independent pairs exposes parallel arithmetic without changing any pair's reduction.
-//! The scaled pair distances are returned too, so the likelihood gradient reuses them without recomputation.
-//! Custom covariance callbacks use the original full-matrix evaluator and its validation.
+//! Built-in training covariance of the Gaussian process fit: `builtin_covariance`.
 
 use super::{
     GaussianProcessOptions, kernel_from_distance, scaled_difference, stable_scaled_distance,
@@ -18,11 +6,21 @@ use super::{
 use nalgebra::DMatrix;
 use ndarray::{ArrayView1, ArrayView2};
 
-/// Evaluate symmetric built-in covariance for finite training rows and positive aligned length scales.
-/// Return the full covariance matrix, with the half-plus-half symmetry rounding of checked self covariance.
-/// Also return the symmetric matrix of scaled Euclidean pair distances, with a zero diagonal.
-/// The distances use the guarded sum of squares of the module documentation.
-/// The caller validates options and fitted coordinates before this private operation.
+/// Evaluate the symmetric built-in covariance of finite training rows with positive aligned length scales.
+///
+/// Output: the full covariance matrix in the column-major storage of the factorization, and the symmetric
+/// matrix of scaled Euclidean pair distances with a zero diagonal. The likelihood gradient reuses the
+/// distances. The caller validates the options and the fitting coordinates. Custom covariance callbacks use
+/// the full-matrix evaluator and its checks instead.
+///
+/// Each pair distance is a direct sum of squares when every square is a normal float and the sum is finite.
+/// Otherwise the pair uses the stable `hypot` fold, which keeps subnormal and huge differences accurate.
+/// This is the guarded distance of prediction (`prediction_kernel`), so a query at a training row gets the
+/// covariance value that the fit used before its symmetry average. A direct square costs one multiplication
+/// per coordinate instead of one `hypot` call. Stationary kernels depend on absolute coordinate differences,
+/// and reversing a pair changes only signs, so both pair directions give the same bits. Each pair keeps the
+/// coordinate order and the half-plus-half symmetry average of the full-matrix evaluator. Eight independent
+/// pairs are interleaved for parallel arithmetic, without a change to the reduction of any pair.
 pub(super) fn builtin_covariance(
     samples: ArrayView2<'_, f64>,
     scales: ArrayView1<'_, f64>,

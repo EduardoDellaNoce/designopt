@@ -16,13 +16,12 @@ use rand::RngCore;
 
 /// Family of the default model and the default regional selectors of a top-down run.
 ///
-/// The interface names are `"gaussian"` and `"point-prediction"`, the DesignOptPy `model_type` values.
-/// Behavior: [`TopDownModelType`] names one of two model families. [`TopDownModelType::default_model`] returns an
-/// unfitted model of that family. [`TopDownModelType::default_selector`] returns the regional selector that matches
-/// it. The caller installs one selector in each selector slot of [`crate::ScheduledTopDownStrategy`] and returns the
-/// model from the factory of `train_learning_workflow`. A model or selector that the caller supplies replaces only its
-/// own default. The presets do not change the schedule: [`crate::ScheduledTopDownStrategy::new`] keeps individual
-/// limits on every third round and exploration off, as the DesignOptPy top-down defaults do.
+/// The interface names are `"gaussian"` and `"point-prediction"`. [`TopDownModelType::default_model`] returns an
+/// unfitted model of the family, and [`TopDownModelType::default_selector`] returns the regional selector that
+/// matches it. The caller installs one selector in each selector slot of [`crate::ScheduledTopDownStrategy`] and
+/// returns the model from the factory of [`crate::train_learning_workflow`]. A model or selector that the caller
+/// supplies replaces only its own default. The presets do not change the schedule of
+/// [`crate::ScheduledTopDownStrategy::new`]: individual limits on every third round, and exploration off.
 ///
 /// | Model type | Default model | Limit requests | Exploration requests |
 /// | --- | --- | --- | --- |
@@ -38,10 +37,7 @@ use rand::RngCore;
 /// rows whose predicted mean is near a limit (limit requests) or inside the requested region (exploration requests).
 /// Among these rows, they pick the row whose nearest training design is farthest away. This rule is maximin selection.
 /// Each preset pairs a model with samplers that read only what that model predicts.
-///
-/// DesignOptPy selects the same pairs with `train_top_down_mapping(model_type=...)` and the same two exact names.
-/// The native optimizers and random generators differ from SciPy and NumPy, so seeded runs of the two libraries
-/// propose different designs. A preset is a starting choice. It does not certify the accuracy of the trained model.
+/// A preset is a starting choice. It does not certify the accuracy of the trained model.
 ///
 /// The caller installs the preset, so each defining choice stays visible:
 ///
@@ -78,8 +74,8 @@ impl TopDownModelType {
         }
     }
 
-    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for every other string.
-    /// Accept `"gaussian"` and `"point-prediction"`. Short forms are not accepted.
+    /// Parse `"gaussian"` or `"point-prediction"` under the choice-name rule of `designopt_core::choice_names`.
+    /// Return `None` for every other string, including short forms.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["gaussian", "point-prediction"]) {
             Some("gaussian") => Some(Self::Gaussian),
@@ -313,8 +309,6 @@ pub enum TopDownSelector {
 
 impl TopDownSelector {
     /// Return the `gaussian` preset selector: `Optimal(OptimalSamplingOptions::default())`.
-    /// The defaults are 10 trial starts, exploration factor `None` (0.5 for limits, pure uncertainty for
-    /// exploration), the native pattern-search optimizer, and no retained candidates.
     pub fn optimal() -> Self {
         Self::Optimal(OptimalSamplingOptions::default())
     }

@@ -1,4 +1,18 @@
-//! A compiled three-variable study. Squared radius and sum limits make each projection interpretable.
+//! The built-in demo study: three variables and two performance requirements that each projection can explain.
+//!
+//! The variables `x`, `y`, and `z` have the design space `[-1, 1]` and the box `[-0.3, 0.3]`. The squared radius
+//! couples all three coordinates, so the hidden coordinate changes the evidence of every pair. The coordinate sum
+//! has a lower and an upper limit, so it violates on two sides. The command-line option `--demo` opens this study.
+//!
+//! ```
+//! use designopt_xray::{XRayDomain, demo};
+//!
+//! let domain = XRayDomain::new(demo::configuration()?)?;
+//! let registry = demo::registry()?;
+//! assert_eq!(registry.models(), vec![("demo.sphere", "1")]);
+//! let _model = registry.create(domain.config())?;
+//! # Ok::<(), designopt_xray::XRayError>(())
+//! ```
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,7 +24,15 @@ use crate::{
 use ndarray::{Array2, ArrayView2};
 use std::sync::Arc;
 
-/// Return a three-variable domain with radius and sum measures, one finite radius-scale parameter, and all pairs.
+/// Return the demo configuration for the evaluator `demo.sphere`, version 1.
+///
+/// Requirements: `squared_radius <= 0.65` and `-0.8 <= coordinate_sum <= 0.8`. The parameter `radius_scale` is
+/// `1.0`. The configuration shows all three unordered pairs, with 1000 samples per pair and 256 designs per
+/// evaluator call.
+///
+/// # Errors
+///
+/// None for this fixed input; the `Result` comes from the checked constructors.
 pub fn configuration() -> Result<XRayConfig> {
     let variables = ["x", "y", "z"]
         .into_iter()
@@ -32,8 +54,16 @@ pub fn configuration() -> Result<XRayConfig> {
     Ok(config)
 }
 
-/// Evaluate finite n-by-3 designs and one positive scale parameter; return n-by-2 raw performance measures.
-/// Squared radius couples all coordinates. Hidden-coordinate sampling therefore changes each pair's evidence.
+/// Return the raw demo measures of `n` designs: column 0 is `radius_scale * (x^2 + y^2 + z^2)`, column 1 is
+/// `x + y + z`.
+///
+/// Inputs: an `n`-by-3 design matrix and one parameter, `radius_scale`. Output: an `n`-by-2 performance measure
+/// matrix and no physical feasibility measure.
+///
+/// # Errors
+///
+/// `InvalidInput` when the designs do not have three columns, or when the parameter list is not one finite positive
+/// value.
 pub fn measures(
     samples: ArrayView2<'_, f64>,
     parameters: &[f64],
@@ -55,8 +85,16 @@ pub fn measures(
     Ok(MeasureResponse::performance_only(values))
 }
 
-/// Return a registry containing the actual compiled demo evaluator, version 1, with
-/// limit-independent raw measures declared, so a limit edit can relabel the retained samples.
+/// Return a registry that holds the demo evaluator `demo.sphere`, version 1, as a [`MeasuresEvaluator`] of
+/// [`measures`].
+///
+/// The registry declares the measures limit-independent
+/// ([`EvaluatorRegistry::declare_limit_independent_measures`]), so a limit edit can relabel the retained samples
+/// without a model call.
+///
+/// # Errors
+///
+/// None for this fixed input; the `Result` comes from the checked registration.
 pub fn registry() -> Result<EvaluatorRegistry> {
     let mut registry = EvaluatorRegistry::default();
     registry.register(

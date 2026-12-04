@@ -1,6 +1,6 @@
 //! Compose objective scalarization and constraint terms into one merit value per design.
 //!
-//! Behavior: an [`ObjectiveEvaluator`] calls an objective (one column, or several columns through
+//! An [`ObjectiveEvaluator`] calls an objective (one column, or several columns through
 //! a [`MultiObjective`]) and optional nonlinear constraints for a batch of design rows. It reduces
 //! several objective columns to one scalar per row (the row sum, or a caller [`Scalarizer`]) and
 //! adds the constraint terms that [`EvaluationOptions`] configures. The result is the *merit*: the
@@ -25,7 +25,7 @@
 //! inequality penalty is set (for example `-log(-c)`, which is `+inf` at `c >= 0`). A length-one
 //! multiplier or weight vector applies to every residual of its group.
 //!
-//! Theory: penalties are divided by `r`, so a smaller `r` makes the exterior penalty stronger and a
+//! Penalties are divided by `r`, so a smaller `r` makes the exterior penalty stronger and a
 //! zero penalty stays zero. A barrier is multiplied by `r`, so a smaller `r` weakens the interior
 //! barrier, and the sequence of minimizers approaches the constrained minimum from inside. This is
 //! the classical penalty and barrier continuation. The Lagrange and merit-weight terms form an
@@ -37,8 +37,7 @@
 //! holds the full decomposition. At `r == 0`, [`ObjectiveEvaluator::values`] runs no policy.
 //! Nonfinite residuals exist only under `NonfiniteModelPolicy::Reject`: a rejected row (a `+inf`
 //! inequality, an infinite equality, or a `+inf` objective) has merit `+inf`, and an inactive
-//! `-inf` inequality contributes zero to every term. The term formulas and the default policies
-//! are those of the DesignOptPy `ObjectiveEvaluator`.
+//! `-inf` inequality contributes zero to every term.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -86,39 +85,43 @@ impl Scalarizer {
 
 /// Configure how raw objective columns and constraint residuals become one merit value.
 ///
-/// Every field has the name of the DesignOptPy `EvaluationOptions` field. The default is the
-/// policy without constraint terms: the row sum of the objective columns, `r = 0`, and zero
-/// multipliers and merit weights. See the module documentation for the merit formula.
+/// The default is the policy without constraint terms: the merit equals the scalarized objective.
+/// The [module docs](crate::merit) state the merit formula.
 #[derive(Clone, Debug)]
 pub struct EvaluationOptions {
     /// Reduction of two or more objective columns. `None` uses the row sum, which must be finite:
     /// an overflowing sum of finite columns is an `Evaluation` error. One column passes unchanged.
+    /// Default: `None`.
     pub scalarizer: Option<Scalarizer>,
     /// Finite nonnegative penalty constant `r`. For `r > 0` the merit adds `r * barrier` and
-    /// `(inequality_penalty + equality_penalty) / r`. Zero disables both. Default `0.0`.
+    /// `(inequality_penalty + equality_penalty) / r`. Zero disables both. Default: `0.0`.
     pub penalty_constant: f64,
     /// Inequality penalty `P_i`, called with the active inequality residuals of one design.
     /// `None` uses [`squared_inequality_penalty`]. It takes precedence over `inequality_barrier`.
+    /// Default: `None`.
     pub inequality_penalty: Option<PenaltyFunction>,
     /// Equality penalty `P_e`, called with the equality residuals of one design.
-    /// `None` uses [`squared_equality_penalty`].
+    /// `None` uses [`squared_equality_penalty`]. Default: `None`.
     pub equality_penalty: Option<PenaltyFunction>,
     /// Inequality barrier `B`, used only when `inequality_penalty` is `None`.
     /// [`logarithmic_barrier`] and [`inverse_barrier`] are the provided barriers.
+    /// Default: `None` (no barrier).
     pub inequality_barrier: Option<PenaltyFunction>,
     /// Finite inequality Lagrange multipliers: one value for every inequality, or one per inequality.
+    /// Default: `[0.0]`.
     pub inequality_lagrange: Array1<f64>,
     /// Finite equality Lagrange multipliers: one value for every equality, or one per equality.
+    /// Default: `[0.0]`.
     pub equality_lagrange: Array1<f64>,
     /// Finite nonnegative weights of `max(c, 0)`: one value, or one per inequality.
+    /// Default: `[0.0]`.
     pub inequality_merit_weight: Array1<f64>,
-    /// Finite nonnegative weights of `|h|`: one value, or one per equality.
+    /// Finite nonnegative weights of `|h|`: one value, or one per equality. Default: `[0.0]`.
     pub equality_merit_weight: Array1<f64>,
 }
 
 impl Default for EvaluationOptions {
-    /// Use the policy without constraint terms, as DesignOptPy does: row sum, `r = 0`,
-    /// default penalties, no barrier, and zero multipliers and merit weights.
+    /// Return the defaults stated on each field: the policy without constraint terms.
     fn default() -> Self {
         Self {
             scalarizer: None,
@@ -137,9 +140,13 @@ impl Default for EvaluationOptions {
 impl EvaluationOptions {
     /// Check the scalar and vector coefficients before any callback.
     ///
-    /// Errors: `InvalidInput` for a negative or nonfinite `penalty_constant`, an empty or nonfinite
-    /// multiplier or weight vector, or a negative merit weight. Vector widths are checked against
-    /// the residual counts at the first evaluation, because the counts are not known before.
+    /// Vector widths are checked against the residual counts at the first evaluation, because the
+    /// counts are not known before.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a negative or nonfinite `penalty_constant`, an empty or nonfinite
+    /// multiplier or weight vector, or a negative merit weight.
     pub fn validate(&self) -> Result<()> {
         if !self.penalty_constant.is_finite() || self.penalty_constant < 0.0 {
             return Err(DesignOptError::InvalidInput(
@@ -313,7 +320,10 @@ impl ObjectiveEvaluationBatch {
     /// field, to the record that [`ObjectiveEvaluator::evaluate`] returns for the same design in
     /// the same batch. An evaluator without a constraint source gives `constraints: None`; an
     /// evaluator with a source gives `Some`, also when both residual groups are empty.
-    /// Error: `InvalidInput("objective evaluation index is out of range")` for another index.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an index at or above the row count.
     pub fn record(&self, index: usize) -> Result<ObjectiveEvaluation> {
         if index >= self.points.nrows() {
             return Err(DesignOptError::InvalidInput(
@@ -464,7 +474,7 @@ pub(crate) fn merit_record(
         }
     }
 
-    // The group sums are added in the order of DesignOptPy, so the rounding agrees.
+    // The group sums are added in the term order of the module formula.
     let mut merit = unconstrained;
     if !inequality.is_empty() {
         merit += active
@@ -502,7 +512,7 @@ pub(crate) fn merit_record(
 /// One column passes unchanged. Two or more columns use the scalarizer of `options`, or the
 /// row sum. Error: `Evaluation` when the scalarizer, or the default row sum, does not give one
 /// finite value. Finite columns can still overflow to an infinite sum (for example two values
-/// of `1e308`); that sum is an invalid scalarization, not a rejected design, as in DesignOptPy.
+/// of `1e308`); that sum is an invalid scalarization, not a rejected design.
 fn scalarized(base_objectives: ArrayView1<'_, f64>, options: &EvaluationOptions) -> Result<f64> {
     if base_objectives.len() == 1 {
         return Ok(base_objectives[0]);
@@ -529,7 +539,7 @@ fn scalarized(base_objectives: ArrayView1<'_, f64>, options: &EvaluationOptions)
 /// Return the coefficient of residual `i`: a length-one vector broadcasts to every residual.
 ///
 /// Inputs: the coefficient vector, the residual count of its group, and the option name for the
-/// error. An empty group needs no check, as DesignOptPy skips the terms of an empty group.
+/// error. An empty group needs no check, because it has no terms.
 /// Error: `Evaluation` when a nonempty group has another width than one or the residual count.
 fn coefficients<'a>(
     values: &'a Array1<f64>,
@@ -619,7 +629,10 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
     ///
     /// Inputs: the objective (one value per design), an optional residual source, and the policy.
     /// Output: an evaluator with zero counts. No callback runs.
-    /// Error: `InvalidInput` from [`EvaluationOptions::validate`].
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` from [`EvaluationOptions::validate`].
     pub fn new(
         objective: &'a mut dyn Objective,
         constraints: Option<&'a mut NonlinearConstraints<'c>>,
@@ -637,7 +650,8 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
 
     /// Bind a vector objective with one or more columns, optional constraints, and a merit policy.
     ///
-    /// Inputs and output follow [`Self::new`]. Two or more columns are scalarized by the policy.
+    /// Inputs, output, and errors follow [`Self::new`]. Two or more columns are scalarized by the
+    /// policy.
     pub fn with_vector_objective(
         objective: &'a mut dyn MultiObjective,
         constraints: Option<&'a mut NonlinearConstraints<'c>>,
@@ -658,8 +672,15 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
     /// Input: finite design rows, one design per row. Output: the merits (finite or `+inf`) and
     /// the records, in row order. The penalty and barrier policies always run here, also at
     /// `penalty_constant == 0`, so the records hold the full decomposition.
-    /// Errors: `InvalidInput` for nonfinite or empty design rows; `Evaluation` for a callback
-    /// failure or an invalid value (see `merit_record` rules in the module documentation).
+    ///
+    /// # Errors
+    ///
+    /// - `InvalidInput` for nonfinite or empty design rows.
+    /// - `Evaluation` for an objective without columns, a NaN or `-inf` objective value, a
+    ///   scalarizer value or default row sum that is not one finite number, a multiplier or weight
+    ///   vector whose width fits neither one value nor one residual count, a policy value that is
+    ///   NaN or `-inf` or has another length, or a merit that is NaN or `-inf`.
+    /// - Errors of the callbacks pass through.
     pub fn evaluate(
         &mut self,
         points: ArrayView2<'_, f64>,
@@ -798,7 +819,7 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
     ///
     /// Inputs: design rows and the record flag. Output: merits, the residuals of the batch (`None`
     /// without a constraint source), and the records (empty when `records` is false). A zero-row
-    /// batch calls no callback. The objective runs first, then the constraints, as in DesignOptPy.
+    /// batch calls no callback. The objective runs first, then the constraints.
     fn run(&mut self, points: ArrayView2<'_, f64>, records: bool) -> Result<BatchMerits> {
         if points.ncols() == 0 || points.iter().any(|value| !value.is_finite()) {
             return Err(DesignOptError::InvalidInput(

@@ -28,13 +28,15 @@ pub struct ColorCategory {
     pub color: [u8; 3],
     /// Legend text, such as "good design". The legend adds the count of finite samples. An
     /// empty label draws no legend entry: the samples keep their color and marker, but the
-    /// legend has no key without text (the legend rule of DesignOptPy `legend_valid`).
+    /// legend has no key without text.
     pub label: String,
 }
 
-/// Draw two-column sample rows using one explicit RGB color per row.
-/// Nonfinite samples are omitted and counted. Colors retain caller-defined category meanings.
-/// See [`scatter_svg_colored_with_boxes`] for `categories`, markers, and the legend.
+/// Draw two-column sample rows with one explicit RGB color per row.
+///
+/// Nonfinite samples are omitted and counted. Colors keep caller-defined category meanings.
+/// [`scatter_svg_colored_with_boxes`] states the rules of `categories`, markers, the legend, and
+/// the errors.
 pub fn scatter_svg_colored(
     points: ArrayView2<'_, f64>,
     colors: &[[u8; 3]],
@@ -46,20 +48,26 @@ pub fn scatter_svg_colored(
 
 /// Draw colored two-column samples and closed rectangle overlays with shared linear axes.
 ///
-/// Inputs: `points` has two columns; `colors` has one RGB color per row. `categories` names the
-/// colors: when it is not empty, its colors must be distinct, every row color must be listed, and
-/// the legend above the axes shows each label with its count of finite samples; a category with
-/// an empty label gets no legend entry, and without labeled entries no legend is drawn. Category `i`
-/// draws marker shape `i mod 4` (circle, square, diamond, triangle), a second cue beside the
-/// color. Without categories, there is no sample legend and all markers are circles.
-/// Rows colored with [`crate::style::BAD_COLOR`] are always crosses, so the bad category also
-/// survives grayscale printing. At most 64 categories are accepted.
-/// Overlay bounds must be finite and ordered; a labeled overlay gets a legend entry.
+/// `points` has two columns; `colors` has one RGB color per row. `categories` names the colors:
+/// when it is not empty, the legend above the axes shows each label with its count of finite
+/// samples; a category with an empty label gets no legend entry, and without labeled entries no
+/// legend is drawn. Category `i` draws marker shape `i mod 4` (circle, square, diamond,
+/// triangle), a second cue beside the color. Without categories, there is no sample legend and
+/// all markers are circles. Rows colored with [`crate::style::BAD_COLOR`] are always crosses, so
+/// the bad category also survives grayscale printing. A labeled overlay gets a legend entry.
 ///
 /// Automatic axes include finite samples and overlays, with 4 % margins. Explicit limits clip
 /// the data group. Dense samples use smaller, translucent markers. Samples are drawn above the
 /// rectangle outlines, so no sample is hidden; outlines are wider under more than 200 samples.
-/// Returned counts describe samples only.
+/// The returned counts describe samples only.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`; `points` without two columns,
+/// `colors` without one color per row, or more rows or overlays than `options.max_points`; more
+/// than 64 categories, two categories with one color, or a row color that no category lists (when
+/// categories are given); a category or overlay label over 4096 bytes or with a character that
+/// XML 1.0 forbids; and overlay bounds that are not finite and ordered.
 pub fn scatter_svg_colored_with_boxes(
     points: ArrayView2<'_, f64>,
     colors: &[[u8; 3]],
@@ -230,12 +238,29 @@ pub fn scatter_svg_colored_with_boxes(
 }
 
 /// Draw finite two-column sample rows as points, with optional Boolean labels.
+///
 /// `true` marks good, accepted, or feasible samples: green circles. `false` marks bad, rejected,
-/// or infeasible samples: red crosses. Without labels, all samples are blue circles.
-/// The legend above the axes reads "good design (n)" and "bad design (m)", with the counts of
-/// finite samples.
-/// Reject mismatched dimensions and excessive input counts.
-/// Omit and count rows with nonfinite coordinates. Samples do not imply a continuous region.
+/// or infeasible samples: red crosses. Without labels, all samples are blue circles. The legend
+/// above the axes reads "good design (n)" and "bad design (m)", with the counts of finite
+/// samples. Rows with nonfinite coordinates are omitted and counted. Samples do not imply a
+/// continuous region.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, `points` without two columns,
+/// `labels` without one label per row, or more rows than `options.max_points`.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_plotting::{PlotOptions, scatter_svg};
+/// use ndarray::array;
+///
+/// let points = array![[0.0, 1.0], [1.0, 2.0], [f64::NAN, 3.0]];
+/// let plot = scatter_svg(points.view(), Some(&[true, false, false]), &PlotOptions::default())?;
+/// assert_eq!((plot.plotted, plot.skipped), (2, 1));
+/// # Ok::<(), designopt_plotting::DesignOptError>(())
+/// ```
 pub fn scatter_svg(
     points: ArrayView2<'_, f64>,
     labels: Option<&[bool]>,
@@ -414,8 +439,7 @@ pub enum HistoryLine {
 }
 
 impl HistoryLine {
-    /// Return the shared name: `"line"` (`Straight`), `"stairs"` (`Step`), or `"stem"` (`Stem`),
-    /// the DesignOptPy `line_type` spellings.
+    /// Return the shared name: `"line"` (`Straight`), `"stairs"` (`Step`), or `"stem"` (`Stem`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Straight => "line",
@@ -427,7 +451,8 @@ impl HistoryLine {
     /// Every choice, in declaration order.
     pub const ALL: [Self; 3] = [Self::Straight, Self::Step, Self::Stem];
 
-    /// Return the variant that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
+    /// Return the variant that a name selects under the rule of [`designopt_core::choice_names`],
+    /// or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -436,18 +461,15 @@ impl HistoryLine {
 }
 designopt_core::assert_choice_names!(HistoryLine);
 
-/// A DesignOptPy history renderer: how a history joins its records, and which axes are
-/// logarithmic.
+/// A history renderer: how a history joins its records, and which axes are logarithmic.
 ///
-/// Behavior: `Line`, `Stairs`, and `Stem` join records with [`HistoryLine::Straight`],
+/// `Line`, `Stairs`, and `Stem` join records with [`HistoryLine::Straight`],
 /// [`HistoryLine::Step`], and [`HistoryLine::Stem`] on linear axes. `SemilogX`, `SemilogY`, and
 /// `LogLog` are straight lines on base-10 logarithmic axes: the horizontal axis, the vertical
 /// axis, or both. A caller with a renderer passes `renderer.line()` to [`history_xy_svg`] and
-/// sets `PlotOptions::x_scale` and `y_scale` from `x_scale()` and `y_scale()`. A view that applies
-/// the DesignOptPy wide-range rule to `Line` and `Stairs` calls [`AxisScale::log_if_wide`] itself.
-/// The names are the DesignOptPy `line_type` values; DesignOptPy also folds their letter case.
-///
-/// Theory: `semilogx`, `semilogy`, and `loglog` are plotting functions of Matplotlib that combine
+/// sets [`PlotOptions::x_scale`] and [`PlotOptions::y_scale`] from `x_scale()` and `y_scale()`. A
+/// view that applies the wide-range rule to `Line` and `Stairs` calls [`AxisScale::log_if_wide`]
+/// itself. In Matplotlib, `semilogx`, `semilogy`, and `loglog` are plotting functions that combine
 /// a straight line with logarithmic axes. Here the line shape and the axis scales are separate
 /// choices, so each renderer is a pair of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -468,7 +490,7 @@ pub enum HistoryRenderer {
 }
 
 impl HistoryRenderer {
-    /// Every renderer in the DesignOptPy order.
+    /// Every renderer, in declaration order.
     pub const ALL: [HistoryRenderer; 6] = [
         Self::Line,
         Self::Stairs,
@@ -491,7 +513,8 @@ impl HistoryRenderer {
         }
     }
 
-    /// Return the renderer that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
+    /// Return the renderer that a name selects under the rule of [`designopt_core::choice_names`],
+    /// or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|renderer| {
             designopt_core::choice_names::choice_name_matches(name, renderer.as_str())
@@ -526,33 +549,37 @@ impl HistoryRenderer {
 }
 designopt_core::assert_choice_names!(HistoryRenderer);
 
-/// Draw history values against supplied iteration, evaluation-count, time, or other numerical coordinates.
-/// `coordinates` and `values` must have matching lengths within `options.max_points`.
-/// `order` checks the complete finite coordinate subsequence, including records with nonfinite values.
-/// `line` joins consecutive finite records with straight segments or with steps, or draws one stem
-/// from zero per record; a step history names its rule in a note below the title.
-/// Nonfinite coordinates or values omit and count their record, and break the connecting line.
-/// Automatic horizontal bounds retain all finite coordinates, including records with missing values.
-/// Coordinates remain in their supplied units and spacing. No sorting, renumbering, or filling occurs.
-/// Up to 40 finite records get a marker each; denser histories show a thinner line only.
-/// Set `options.x_label` to identify the chosen coordinate. The plot does not certify solver convergence.
+/// Draw history values against supplied iteration, evaluation-count, time, or other numerical
+/// coordinates.
 ///
-/// Axis scales: `options.x_scale` and `options.y_scale` select linear, logarithmic, or symmetric
-/// logarithmic axes. On a logarithmic axis, a record whose coordinate or value is zero or negative
-/// has no position: it is omitted as a nonfinite record is (it breaks the line and gets no marker,
-/// stem, or gap mark), counted in `skipped`, and named in the count note ("omitted as nonpositive
-/// on a log axis"). A record counts once: as nonfinite when a value is not finite, else as
-/// nonpositive. Automatic vertical bounds use only records whose coordinate the horizontal axis
-/// can show. Each symmetric logarithmic axis gets the note "horizontal scale: linear up to t,
-/// logarithmic above" or the same for the vertical axis.
+/// `order` checks the complete finite coordinate subsequence, including records with nonfinite
+/// values. `line` joins consecutive finite records with straight segments or with steps, or
+/// draws one stem from zero per record; a step history names its rule in a note below the title.
+/// Nonfinite coordinates or values omit and count their record and break the line. Automatic
+/// horizontal bounds keep all finite coordinates, including records with missing values.
+/// Coordinates keep their supplied units and spacing; no sorting, renumbering, or filling occurs.
+/// Up to 40 finite records get a marker each; denser histories show a thinner line only. Set
+/// `options.x_label` to name the chosen coordinate. The plot does not certify solver convergence.
 ///
-/// Stems (`HistoryLine::Stem`): one vertical segment from zero to each drawn value, in the history
-/// color and line width, a marker at each value up to 40 drawn records, and a grey baseline at zero
-/// from the smallest to the largest drawn coordinate. The automatic vertical range includes zero;
-/// explicit `y_limits` stay as given and clip the stems.
+/// `options.x_scale` and `options.y_scale` select the [`AxisScale`]. On a logarithmic axis, a
+/// record whose coordinate or value is zero or negative has no position: it is omitted as a
+/// nonfinite record is (it breaks the line and gets no marker, stem, or gap mark), counted in
+/// `skipped`, and named in the count note ("omitted as nonpositive on a log axis"). A record
+/// counts once: as nonfinite when a value is not finite, else as nonpositive. Automatic vertical
+/// bounds use only records whose coordinate the horizontal axis can show. Each symmetric
+/// logarithmic axis gets the note "horizontal scale: linear up to t, logarithmic above" or the
+/// same for the vertical axis.
 ///
-/// Errors (`InvalidInput`): the errors of [`PlotOptions::validate`]; unmatched or too long slices;
-/// coordinates that violate `order`; and `HistoryLine::Stem` with a logarithmic vertical axis.
+/// A stem history ([`HistoryLine::Stem`]) draws each stem in the history color and line width, a
+/// marker at each value up to 40 drawn records, and a grey baseline at zero from the smallest to
+/// the largest drawn coordinate. The automatic vertical range includes zero; explicit `y_limits`
+/// stay as given and clip the stems.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options` ([`PlotOptions::validate`]),
+/// `coordinates` and `values` of different lengths or longer than `options.max_points`,
+/// coordinates that violate `order`, and [`HistoryLine::Stem`] with a logarithmic vertical axis.
 pub fn history_xy_svg(
     coordinates: &[f64],
     values: &[f64],
@@ -620,17 +647,17 @@ pub fn history_xy_svg(
 }
 
 /// Draw values at equally spaced record indices, starting at zero.
-/// Nonfinite values are omitted and break the connecting line. No gap is bridged.
-/// Up to 40 finite records get a marker each; denser histories show a thinner line only.
-/// This graph displays supplied history; it does not certify convergence or best-so-far monotonicity.
 ///
-/// Axis scales: `options.x_scale` and `options.y_scale` select linear, logarithmic, or symmetric
-/// logarithmic axes, with the omission, count, and note rules of [`history_xy_svg`]. On a
-/// logarithmic horizontal axis, record 0 has no position and is omitted and counted, and the
-/// integer ticks keep only values of at least 1.
+/// Nonfinite values are omitted and break the line; no gap is bridged. Up to 40 finite records get
+/// a marker each; denser histories show a thinner line only. The figure shows the supplied
+/// history; it does not certify convergence or best-so-far monotonicity. The axis scales follow
+/// the rules of [`history_xy_svg`]. On a logarithmic horizontal axis, record 0 has no position and
+/// is omitted and counted, and the integer ticks keep only values of at least 1.
 ///
-/// Errors (`InvalidInput`): the errors of [`PlotOptions::validate`] and a history longer than
-/// `options.max_points`.
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options` ([`PlotOptions::validate`]) or
+/// a history longer than `options.max_points`.
 pub fn history_svg(values: &[f64], options: &PlotOptions) -> Result<SvgPlot> {
     options.validate()?;
     if values.len() > options.max_points {
@@ -670,12 +697,18 @@ pub(crate) fn has_position(scale: AxisScale, value: f64) -> bool {
 }
 
 /// Draw finite closed intervals, one per input index, as horizontal lines with endpoint marks.
-/// Lower and upper arrays must have equal lengths. Finite reversed bounds are rejected.
+///
 /// Nonfinite endpoint pairs are omitted and counted. Fixed intervals remain visible as diamonds.
 /// Input index `i` occupies row `i + 1`, so rows carry one-based variable numbers, with half a row
 /// of space at both ends; every row is labeled when rows are at least 15 pixels apart. A figure
 /// with few rows becomes shorter (at most 40 pixels per row). A row without finite bounds shows
 /// the text "interval unavailable".
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, `lower` and `upper` of
+/// different lengths or longer than `options.max_points`, or a finite lower bound above its
+/// finite upper bound.
 pub fn intervals_svg(lower: &[f64], upper: &[f64], options: &PlotOptions) -> Result<SvgPlot> {
     options.validate()?;
     if lower.len() != upper.len() || lower.len() > options.max_points {
@@ -771,16 +804,21 @@ pub fn intervals_svg(lower: &[f64], upper: &[f64], options: &PlotOptions) -> Res
 }
 
 /// Draw projected two-dimensional boxes, one lower/upper row pair per box.
-/// Both matrices must have two columns and identical shapes. Ordered finite bounds are required.
-/// Nonfinite boxes are omitted and counted.
 ///
-/// Up to four boxes are blue with a light fill. More boxes form a sequence, such as one box per
-/// iteration: each takes its one-based input row number as color, from light (first) to dark
-/// (last), with a stepped or continuous key, and only outlines are drawn, so overlaps do not stack
-/// into a dark center. The last finite box of a sequence, often the result, has a wider outline
-/// and a light blue fill (the color of computed results) and is named in the legend. More than ten boxes use thinner outlines.
-/// A box with one zero-width side is drawn as a line, a box with two as a diamond; the legend
-/// names these cases, so they do not read as guide lines.
+/// Boxes with a nonfinite bound are omitted and counted. Up to four boxes are blue with a light
+/// fill. More boxes form a sequence, such as one box per iteration: each takes its one-based input
+/// row number as color, from light (first) to dark (last), with a stepped or continuous key, and
+/// only outlines are drawn, so overlaps do not stack into a dark center. The last finite box of a
+/// sequence, often the result, has a wider outline and a light blue fill (the color of computed
+/// results) and is named in the legend. More than ten boxes use thinner outlines. A box with one
+/// zero-width side is drawn as a line, a box with two as a diamond; the legend names these cases,
+/// so they do not read as guide lines.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, matrices of different shapes or
+/// without two columns, more rows than `options.max_points`, or a finite box whose lower bound
+/// exceeds its upper bound.
 pub fn boxes_svg(
     lower: ArrayView2<'_, f64>,
     upper: ArrayView2<'_, f64>,
@@ -913,15 +951,20 @@ pub fn boxes_svg(
 
 /// Draw one colored rectangular cell per finite sampled scalar, with a numerical color key.
 ///
-/// Inputs: `x_edges` and `y_edges` are finite, strictly increasing cell boundaries; `values` has
-/// `y_edges.len()-1` rows and `x_edges.len()-1` columns (`[y,x]` indexing).
-/// `options.color_label` names the scalar and its units on the key ("cell value" when empty).
-/// Output: cells whose color encodes the value. Finite values of one sign use a light-to-dark
+/// `x_edges` and `y_edges` are cell boundaries; `values` has `y_edges.len() - 1` rows and
+/// `x_edges.len() - 1` columns (`[y, x]` indexing). `options.color_label` names the scalar and
+/// its units on the key ("cell value" when empty). Finite values of one sign use a light-to-dark
 /// blue ramp over their range. Values of both signs use a diverging map (blue negative, grey
-/// zero, ochre positive) with zero at the grey center, so the sign stays readable.
-/// Nonfinite cells get a grey hatch, are named in the legend, and are counted. An all-missing
-/// field has no key. A constant finite field uses a padded key range.
-/// Cells show supplied samples, with no interpolation or guarantee between samples.
+/// zero, ochre positive) with zero at the grey center, so the sign stays readable. Nonfinite cells
+/// get a grey hatch, are named in the legend, and are counted. An all-missing field has no key. A
+/// constant finite field uses a padded key range. Cells show supplied samples, with no
+/// interpolation or guarantee between samples.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, fewer than two edges on an
+/// axis, `values` of another shape, more cells than `options.max_points`, or edges that are not
+/// finite and strictly increasing.
 pub fn heatmap_svg(
     x_edges: &[f64],
     y_edges: &[f64],
@@ -1163,8 +1206,7 @@ fn draw_history(
 /// drawn record or when the vertical axis has no position for zero; the stem views keep a linear
 /// vertical axis, which contains zero.
 ///
-/// Input: the screen points of the drawn records. The point-result views of `point_results`
-/// draw their stems with this function too, so the crate has one stem drawing.
+/// Input: the screen points of the drawn records.
 pub(crate) fn draw_stems(
     canvas: &mut Canvas,
     points: &[(f64, f64)],

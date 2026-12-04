@@ -1,5 +1,4 @@
-//! Nearest opposite-label selections combine fixed metrics without block-dependent statistical geometry.
-//! The `_with` variants take caller-defined distance functions instead of, or beside, the named metrics.
+//! Selection of labeled samples near the boundary between two classes.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,18 +13,19 @@ use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
-/// Metric union and memory controls for a nearest-opposite-label boundary estimate.
+/// Options of [`boundary_samples`]: the metrics to combine and the block size.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoundarySelectionOptions {
-    /// Metrics whose masks are combined. An empty list gives an all-false mask without comparisons.
+    /// Metrics whose selections are combined. An empty list selects no row and computes no distance.
+    /// Default: Euclidean, pooled standardized Euclidean, Manhattan, Chebyshev, and pooled Mahalanobis.
     pub metrics: Vec<DistanceMetricSource>,
-    /// Positive maximum pairwise matrix entries per block. None permits a complete opposite-class matrix.
+    /// Largest number of stored pair distances per block, at least 1. It bounds memory, not the result.
+    /// `None` computes the complete matrix between the two classes at once. Default: `Some(1_000_000)`.
     pub maximum_pairwise_distances: Option<usize>,
 }
 
 impl Default for BoundarySelectionOptions {
-    /// Combine Euclidean, pooled standardized Euclidean, Manhattan, Chebyshev, and pooled Mahalanobis metrics.
-    /// Reject invalid statistics and store at most one million pair distances per block.
+    /// Five metrics and blocks of at most one million pair distances.
     fn default() -> Self {
         Self {
             metrics: vec![
@@ -40,29 +40,31 @@ impl Default for BoundarySelectionOptions {
     }
 }
 
-/// Boundary-selection mask with actual distance work and effective metric evidence.
+/// Result of a boundary selection: the selected rows, the distance work, and the metrics used.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoundarySelectionResult {
-    /// True for rows nearest to at least one opposite-class row under any participating metric.
+    /// True for a row that is the nearest opposite-label row of at least one row, under any metric.
     pub selected: Array1<bool>,
-    /// Number of completed pair distances over all participating metrics.
+    /// Number of pair distances computed, over all metrics.
     pub pairwise_evaluations: usize,
-    /// Number of pairwise matrix blocks calculated.
+    /// Number of distance blocks computed.
     pub distance_blocks: usize,
-    /// Effective named metrics in input order. Single-class inputs skip preparation and leave this empty.
+    /// The prepared named metrics, in input order. Empty for single-class input, which prepares no metric.
     /// A distance function adds no entry, because it has no prepared parameters.
     pub effective_metrics: Vec<DistanceMetric>,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Validate boundary inputs and return whether opposite-label distance geometry is required.
+/// Check the inputs of a boundary selection and return true when both classes are present.
 ///
-/// Samples contain finite coordinate rows. Labels contain exactly one Boolean per sample row.
-/// A supplied matrix-entry limit must be positive, including for empty or single-class inputs.
-/// Validate samples, label count, and block limit in that order. Return true only when both classes exist.
-/// No statistic is prepared and no pairwise distance is evaluated. A missing class needs no distance geometry.
-/// Bindings can use this result before converting metric-specific numerical arrays.
+/// The function prepares no statistic and computes no distance. A caller can use it to skip the conversion of
+/// metric data when one class is missing, because the selection then needs no distance.
+///
+/// # Errors
+///
+/// [`DesignOptError::InvalidInput`], checked in this order: a nonfinite sample, a label count other than the row
+/// count, or `Some(0)` as the block limit (also for empty or single-class input).
 pub fn validate_boundary_inputs(
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,
@@ -86,15 +88,17 @@ pub fn validate_boundary_inputs(
     Ok(false)
 }
 
-/// Select finite rows that are nearest to at least one row with the opposite Boolean label.
+/// Select every row that is the nearest opposite-label row of at least one row, under one metric.
 ///
-/// Labels contain exactly one Boolean per sample. A positive block limit bounds stored pairwise distance entries.
-/// None permits one complete opposite-class matrix. Zero is invalid even for empty or single-class data.
-/// Prepare supplied or pooled distance parameters once from all rows before processing blocks.
-/// Return an all-false selection without preparing a metric when either class is absent.
-/// Running nearest distances and strict improvements retain the lower original index on ties, independently of block size.
-/// All computed distances must satisfy the prepared metric's checked finite nonnegative domain.
-/// Stable norm arithmetic preserves existing nearest-neighbor decisions, including rounding-sensitive ties.
+/// The metric is prepared once from all rows before the blocks run, so the result does not depend on the block
+/// size. A tie keeps the row with the lower index. With one class missing, no row is selected and no metric is
+/// prepared. `maximum_pairwise_distances` is the block limit of
+/// [`BoundarySelectionOptions::maximum_pairwise_distances`].
+///
+/// # Errors
+///
+/// - The errors of [`validate_boundary_inputs`] and of the metric preparation.
+/// - [`DesignOptError::Numerical`] when a distance is not finite and nonnegative.
 pub fn closest_points_with_different_labels(
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,
@@ -207,15 +211,18 @@ pub fn closest_points_with_different_labels(
 
 /// Select rows nearest to at least one opposite-label row, with a caller-defined distance function.
 ///
-/// Inputs, validation, blocks, and selection rules follow [`closest_points_with_different_labels`]; `distance`
+/// Inputs, blocks, and selection rules are those of [`closest_points_with_different_labels`]; `distance`
 /// replaces the prepared metric, so no statistic is estimated. Each block call passes the negative rows of the
 /// block as `first` and the positive rows as `second`, in their original row order, so entry `(i, j)` is the
-/// distance from negative row `i` to positive row `j`. A row is marked when it is the nearest opposite-label row
-/// of some row; ties keep the lower original index, independently of the block size.
-/// Output: [`BoundarySelectionResult`] with `pairwise_evaluations` the sum of the requested block sizes
-/// (`n_negative * n_positive`) and an empty `effective_metrics`. A single-class input calls no function.
-/// Errors: those of [`closest_points_with_different_labels`] for the inputs; `InvalidInput` for a returned block
-/// of another shape; `Numerical` for a NaN, infinite, or negative distance; and the errors of `distance`, unchanged.
+/// distance from negative row `i` to positive row `j`. `pairwise_evaluations` is `n_negative * n_positive`, and
+/// `effective_metrics` is empty. A single-class input calls no function.
+///
+/// # Errors
+///
+/// - The errors of [`validate_boundary_inputs`].
+/// - [`DesignOptError::InvalidInput`] for a returned block of another shape.
+/// - [`DesignOptError::Numerical`] for a NaN, infinite, or negative distance.
+/// - Errors of `distance` propagate unchanged.
 pub fn closest_points_with_different_labels_with(
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,
@@ -303,7 +310,7 @@ pub fn closest_points_with_different_labels_with(
     })
 }
 
-/// Add one nearest-opposite-label selection to a boundary union: its mask, its work, and its metric evidence.
+/// Add one selection to a union: its mask, its work, and its metrics.
 fn add_to_union(
     union: &mut BoundarySelectionResult,
     current: BoundarySelectionResult,
@@ -327,11 +334,18 @@ fn add_to_union(
     Ok(())
 }
 
-/// Combine nearest-opposite-label masks under the selected fixed distance geometries.
+/// Select labeled samples near the class boundary: the union of nearest opposite-label selections over metrics.
 ///
-/// Inputs follow `closest_points_with_different_labels`. The default five metrics expose different notions of proximity.
-/// Prepare each metric once from the complete input population. Return their mask union and actual aggregated work.
-/// Empty metric lists and single-class inputs produce no selected rows. This data-derived estimate does not certify a physical boundary.
+/// For each row, the nearest row with the other label lies near the boundary between the two classes. The
+/// function marks every such candidate under each metric of `options.metrics`, by
+/// [`closest_points_with_different_labels`], and returns the union. Different metrics express different notions
+/// of proximity, so the union covers more of the boundary than one metric. Each metric is prepared once from all
+/// rows. The selection estimates the boundary from the samples only; it does not certify where the boundary lies.
+/// An empty metric list or single-class input selects no row.
+///
+/// # Errors
+///
+/// The errors of [`closest_points_with_different_labels`].
 pub fn boundary_samples(
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,
@@ -361,15 +375,15 @@ pub fn boundary_samples(
     Ok(result)
 }
 
-/// Combine nearest-opposite-label masks of named metrics and of caller-defined distance functions.
+/// Run [`boundary_samples`], then add one selection per caller-defined distance function to the union.
 ///
-/// Inputs follow [`boundary_samples`]; `distances` adds one selection per distance function, computed by
-/// [`closest_points_with_different_labels_with`] with `options.maximum_pairwise_distances`. The union first takes
-/// every metric of `options.metrics`, in order, then every function, in order. A distance function adds its
-/// own selection to the union, as a named metric does, and adds no entry to `effective_metrics`.
-/// Output: the union mask, the summed pair and block counts, and the effective named metrics.
-/// Empty lists and single-class inputs select no row. This data-derived estimate does not certify a physical
-/// boundary. Errors: those of [`boundary_samples`] and of [`closest_points_with_different_labels_with`].
+/// Each function runs through [`closest_points_with_different_labels_with`] with
+/// `options.maximum_pairwise_distances`, after the named metrics, in order. A function adds no entry to
+/// `effective_metrics`. Empty lists and single-class input select no row.
+///
+/// # Errors
+///
+/// The errors of [`boundary_samples`] and of [`closest_points_with_different_labels_with`].
 pub fn boundary_samples_with(
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,

@@ -126,7 +126,7 @@ fn validate_evaluation_rows(evaluation: &DesignEvaluation, rows: usize) -> Resul
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PhysicalFidelityPolicy {
-    /// Keep low-fidelity physical deficits for unselected rows, as DesignOptPy does. This is the default.
+    /// Keep low-fidelity physical deficits for unselected rows. Default.
     /// Only selected rows and rejected rows reach high fidelity, so the low model saves detailed-model rows.
     /// The physical labels of unselected rows then depend on the accuracy of the low model.
     #[default]
@@ -136,10 +136,18 @@ pub enum PhysicalFidelityPolicy {
     VerifyAll,
 }
 
-/// Required callback for choosing performance rows that need detailed-model replacement.
+/// Decision callback that selects the rows that need the detailed model.
+///
+/// Closures with the signature of [`FidelityDecision::select`] implement it. [`ScoreThresholdDecision`] is the
+/// built-in decision.
 pub trait FidelityDecision {
-    /// Return one Boolean per finite input row, using aligned complete low-fidelity deficits.
-    /// True requests high-fidelity performance and physical evidence for that row.
+    /// Return one flag per finite input row, from the aligned complete low-fidelity deficits.
+    ///
+    /// `true` requests high-fidelity performance and physical evidence for that row.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the decision. The evaluator returns it unchanged.
     fn select(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -151,7 +159,7 @@ impl<F> FidelityDecision for F
 where
     F: for<'a> FnMut(ArrayView2<'a, f64>, &DesignEvaluation) -> Result<Array1<bool>>,
 {
-    /// Invoke the caller's design-aware selection callback without requiring thread safety.
+    /// Call the closure.
     fn select(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -188,7 +196,7 @@ pub struct MultiFidelityDiagnostics {
 ///
 /// The decision callback receives the low-fidelity evaluation with its metadata. The returned evaluation then
 /// holds this record as its `EvaluationMetadata`, so a run that retains evaluator metadata keeps the member
-/// metadata of both fidelities. DesignOptPy returns a record of the same name and fields.
+/// metadata of both fidelities.
 #[derive(Debug, Clone, Serialize)]
 pub struct MultiFidelityEvaluationMetadata {
     /// The performance selection, one flag per input row in input order: the decision mask OR the rows with
@@ -206,9 +214,11 @@ pub struct MultiFidelityEvaluationMetadata {
     pub high_fidelity_evaluation_metadata: Option<EvaluationMetadata>,
 }
 
-/// Combine approximate performance with detailed replacements and an explicit physical evidence policy.
-/// Low-model rejection in either deficit group always forces high-fidelity replacement.
-/// Every returned evaluation carries a `MultiFidelityEvaluationMetadata` record as its metadata.
+/// Multi-fidelity evaluator: an approximate model with detailed replacements of the selected rows.
+///
+/// A rejection of the approximate model in either deficit group always forces the detailed replacement.
+/// [`PhysicalFidelityPolicy`] decides the physical evidence of unselected rows. Every returned evaluation
+/// carries a [`MultiFidelityEvaluationMetadata`] record as its metadata.
 pub struct MultiFidelityEvaluator<L, H, D> {
     low: L,
     high: H,
@@ -219,8 +229,9 @@ pub struct MultiFidelityEvaluator<L, H, D> {
 }
 
 impl<L, H, D> MultiFidelityEvaluator<L, H, D> {
-    /// Own two evaluators and a design-aware decision callback.
-    /// The default trusts low-fidelity physical deficits on unselected rows.
+    /// Own the low-fidelity and high-fidelity evaluators and the decision callback.
+    ///
+    /// The physical policy starts at `TrustLowFidelity`, and evaluation retention starts disabled.
     pub fn new(low: L, high: H, decision: D) -> Self {
         Self {
             low,
@@ -232,13 +243,14 @@ impl<L, H, D> MultiFidelityEvaluator<L, H, D> {
         }
     }
 
-    /// Set the physical evidence policy. Verifying every row costs high-fidelity rows and can change physical labels.
+    /// Set the physical evidence policy. `VerifyAll` costs high-fidelity rows and can change physical labels.
     pub fn set_physical_policy(&mut self, policy: PhysicalFidelityPolicy) {
         self.physical_policy = policy;
     }
 
-    /// Enable copied low/high results and masks in the latest diagnostics, or disable these copies.
-    /// Counts and timing remain available independently of this flag.
+    /// Enable or disable copies of the low and high results and masks in the latest diagnostics.
+    ///
+    /// Counts and timing remain available without the copies.
     pub fn set_retain_evaluations(&mut self, enabled: bool) {
         self.retain_evaluations = enabled;
     }
@@ -258,10 +270,16 @@ impl<L: DesignEvaluator, H: DesignEvaluator, D: FidelityDecision> DesignEvaluato
     for MultiFidelityEvaluator<L, H, D>
 {
     /// Evaluate finite rows with the low model, then replace both deficit groups of the rows that need high fidelity.
-    /// Rows with positive infinity in either low group always need it. Return one row per input row, in input order.
-    /// Output rows mix fidelities by design. A model failure propagates, and the diagnostics keep the row counts.
-    /// The returned evaluation carries a `MultiFidelityEvaluationMetadata` with the selection mask and the
+    ///
+    /// Rows with positive infinity in either low group always need it. The output holds one row per input row,
+    /// in input order, and its rows mix fidelities by design. The metadata holds the selection mask and the
     /// metadata of both member calls, also for an empty batch and a batch without a high call.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for nonfinite rows and for a decision with another row count. `Evaluation` for model
+    /// output with another row count, and for low and high deficit groups of different widths. Every model and
+    /// decision error, unchanged; the diagnostics then keep the row counts.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         validate_samples(samples)?;
         let started = Instant::now();
@@ -358,11 +376,11 @@ impl<L: DesignEvaluator, H: DesignEvaluator, D: FidelityDecision> DesignEvaluato
     }
 }
 
-/// Calibration evidence attached to one score band's uncertainty decision.
+/// Calibration evidence of the uncertainty band of one deficit group.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CalibrationEvidence {
-    /// No explicit calibration statement. An absent interval disables this group.
+    /// No explicit calibration statement. An absent interval disables this group. Default.
     #[default]
     Unspecified,
     /// Observed classification errors require an explicitly chosen interval.
@@ -375,22 +393,32 @@ pub enum CalibrationEvidence {
     InsufficientEvidence,
 }
 
-/// Inclusive uncertainty score band for one deficit group.
+/// Inclusive uncertainty score band of one deficit group.
+///
+/// A row is uncertain when its aggregate score lies inside the band. The default band disables the group.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScoreThreshold {
-    /// Optional inclusive lower and upper aggregate-score bounds. Signed infinities are valid.
+    /// Inclusive lower and upper aggregate-score bounds. Signed infinities are valid. `None` disables the band,
+    /// unless `calibration` selects every row.
+    /// Default: `None`.
     pub interval: Option<(f64, f64)>,
-    /// Optional positive finite scalar or per-requirement weights.
+    /// Positive finite weights, one scalar or one per requirement. `None` weighs every requirement equally.
+    /// Default: `None`.
     pub weights: Option<Array1<f64>>,
-    /// Shared core good-design and bad-design score policies.
+    /// Shared core good-design and bad-design score policies. Default: `DeficitScoringPolicy::default()`.
     pub scoring: DeficitScoringPolicy,
-    /// Explicit calibration evidence and no-error trust choice.
+    /// Explicit calibration evidence and no-error trust choice. Default: [`CalibrationEvidence::Unspecified`].
     pub calibration: CalibrationEvidence,
 }
 
 impl ScoreThreshold {
     /// Construct a symmetric inclusive score band `[-half_width, half_width]` with default scoring.
-    /// The half-width must be nonnegative and not NaN. Positive infinity selects all finite or infinite scores.
+    ///
+    /// Positive infinity selects all finite or infinite scores.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `half_width` is negative or NaN.
     pub fn symmetric(half_width: f64) -> Result<Self> {
         if half_width.is_nan() || half_width < 0.0 {
             return Err(DesignOptError::InvalidInput(
@@ -403,14 +431,26 @@ impl ScoreThreshold {
         })
     }
 
-    /// Select rows whose shared core scores lie in this inclusive band.
-    /// Conservative evidence selects every row, but still validates intervals, weights, and nonempty requirement width.
+    /// Select the rows whose scores lie in this inclusive band, one flag per deficit row.
+    ///
+    /// Conservative calibration evidence selects every row, but still validates the interval, the weights, and a
+    /// nonempty requirement width.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an invalid interval or weights, a calibration that needs an interval without one, and
+    /// NaN deficits.
     pub fn select(&self, deficits: ArrayView2<'_, f64>) -> Result<Array1<bool>> {
         self.select_with_callbacks(deficits, None, None)
     }
 
-    /// Select score-band rows with mutable shared-core scorers. Labels still come from original deficit signs.
-    /// Disabled and conservative bands validate configuration without invoking unused callbacks.
+    /// Run [`Self::select`] with custom good and bad scorers. Labels still come from the deficit signs.
+    ///
+    /// Disabled and conservative bands validate their configuration without calling the scorers.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::select`], and every scorer error.
     pub fn select_with_callbacks(
         &self,
         deficits: ArrayView2<'_, f64>,
@@ -473,18 +513,26 @@ impl ScoreThreshold {
     }
 }
 
-/// Independent uncertainty bands for performance and physical requirements.
+/// Built-in [`FidelityDecision`]: independent uncertainty bands of performance and physical requirements.
+///
+/// A row is selected when either enabled group score lies inside its band.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScoreThresholdDecision {
-    /// Performance uncertainty band. An absent ordinary band disables this group.
+    /// Performance uncertainty band. A band without interval and calibration statement disables this group.
     pub performance: ScoreThreshold,
-    /// Physical uncertainty band. An absent ordinary band disables this group.
+    /// Physical uncertainty band. A band without interval and calibration statement disables this group.
     pub physical: ScoreThreshold,
 }
 
 impl ScoreThresholdDecision {
-    /// Select either group's uncertainty band with mutable core score callbacks and aligned finite design rows.
-    /// Positive-infinity rejection bypasses custom scoring. Multi-fidelity still forces its detailed fallback.
+    /// Select the rows of either group band with custom score callbacks and aligned finite design rows.
+    ///
+    /// A positive-infinity rejection bypasses custom scoring; the multi-fidelity evaluator forces its detailed
+    /// model for such rows anyway.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ScoreThreshold::select_with_callbacks`] for each group.
     pub fn select_with_scorers(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -546,18 +594,21 @@ impl FidelityDecision for ScoreThresholdDecision {
     }
 }
 
-/// Policy when no training row satisfies a predicted response group's requirements.
+/// Policy when no training row satisfies the requirements of a predicted response group.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EmptyPredictionRangePolicy {
-    /// Report missing trusted evidence as an input error.
+    /// Report missing trusted evidence as an input error. Default.
     #[default]
     Error,
     /// Explicitly reject every prediction, so a multi-fidelity adapter can use its detailed model.
     RejectAll,
 }
 
-/// Explicit design-domain trust for predictions. A training box is empirical evidence, not an accuracy certificate.
+/// Design domain in which predictions are trusted.
+///
+/// A training box is empirical evidence, not an accuracy certificate. A row outside the range is not
+/// predicted; its measures and deficits are positive infinity.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PredictionRange {
@@ -587,7 +638,10 @@ pub enum PredictionRange {
 
 impl PredictionRange {
     /// Construct explicit inclusive bounds, allowing infinity and reversed empty intervals.
-    /// Inputs have equal positive widths and no NaN. Return a trusted range or an input error.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for bounds of different or zero width and for NaN.
     pub fn from_bounds(lower: Array1<f64>, upper: Array1<f64>) -> Result<Self> {
         if lower.is_empty()
             || lower.len() != upper.len()
@@ -600,9 +654,16 @@ impl PredictionRange {
         Ok(Self::TrustedBox { lower, upper })
     }
 
-    /// Derive an inclusive coordinate box from training designs whose converted measures satisfy every requirement.
-    /// Training matrices must have equal positive row counts and finite values. Policies use core conversion.
-    /// No satisfying row raises an error unless `RejectAll` was explicitly selected.
+    /// Derive an inclusive coordinate box from the training designs whose converted measures satisfy every
+    /// requirement.
+    ///
+    /// The conversion is the shared core deficit conversion. With `RejectAll`, no satisfying row gives a range
+    /// that rejects every prediction.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for training matrices with different or zero row counts or nonfinite values, for invalid
+    /// conversion settings, and for no satisfying row under the default policy.
     pub fn from_training(
         designs: ArrayView2<'_, f64>,
         measures: ArrayView2<'_, f64>,
@@ -711,7 +772,7 @@ impl PredictionRange {
     }
 }
 
-/// Mutable native prediction callback. It accepts finite design rows and returns aligned response measures.
+/// Prediction callback. It accepts finite design rows and returns one row of response measures per design.
 pub type PredictionCallback<'a> =
     dyn for<'s> FnMut(ArrayView2<'s, f64>) -> Result<Array2<f64>> + 'a;
 
@@ -723,7 +784,7 @@ enum PredictionSource<'a> {
 /// Aligned deficits, predicted measures, and an optional trusted-row mask for one response group.
 type PredictionGroupEvidence = (Array2<f64>, Array2<f64>, Option<Array1<bool>>);
 
-/// One predicted response group, its prepared core conversion, and explicit prediction-domain trust.
+/// One predicted response group: a predictor, its deficit conversion, and its trusted prediction range.
 pub struct PredictionGroup<'a> {
     source: PredictionSource<'a>,
     conversion: PreparedDeficitConversion,
@@ -731,9 +792,12 @@ pub struct PredictionGroup<'a> {
 }
 
 impl<'a> PredictionGroup<'a> {
-    /// Own a mutable measure predictor with explicit conversion and design-domain trust.
-    /// Batch-dependent normalization is rejected because stochastic batches must not redefine requirement scales.
-    /// Check and own effective conversion settings before prediction. Return an input error for invalid settings.
+    /// Own a measure predictor with an explicit deficit conversion and trusted range.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for invalid conversion settings, and for batch-dependent normalization, because random
+    /// batches must not redefine requirement scales (see the [module documentation](self)).
     pub fn new(
         predictor: impl for<'s> FnMut(ArrayView2<'s, f64>) -> Result<Array2<f64>> + 'a,
         conversion: DeficitConversionPolicy,
@@ -755,8 +819,14 @@ impl<'a> PredictionGroup<'a> {
         })
     }
 
-    /// Repeat explicit deficit defaults for each design. Empty defaults declare that this group has no requirements.
-    /// Deficits must not contain NaN. Signed infinity keeps its rejection or inactive meaning.
+    /// Return the same explicit deficits for every design, without a predictor.
+    ///
+    /// Empty defaults declare that this group has no requirements. Signed infinity keeps its rejection or
+    /// inactive meaning.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `deficit` contains NaN.
     pub fn default_deficit(deficit: Array1<f64>) -> Result<Self> {
         if deficit.iter().any(|value| value.is_nan()) {
             return Err(DesignOptError::InvalidInput(
@@ -831,22 +901,22 @@ impl<'a> PredictionGroup<'a> {
     }
 }
 
-/// Optional measured predictions and independent trusted-range masks.
+/// Predicted measures and trusted-range masks of the latest successful call.
 #[derive(Debug, Clone, Serialize)]
 pub struct FastForwardDiagnostics {
     /// Performance measures; skipped predictions contain positive infinity.
     pub performance_measure: Array2<f64>,
     /// Physical measures; skipped predictions contain positive infinity.
     pub physical_feasibility_measure: Array2<f64>,
-    /// Trusted performance rows, or None when no model/range applies.
+    /// Trusted performance rows, or `None` when no model or range applies.
     pub performance_prediction_range_valid: Option<Array1<bool>>,
-    /// Trusted physical rows, or None when no model/range applies.
+    /// Trusted physical rows, or `None` when no model or range applies.
     pub physical_prediction_range_valid: Option<Array1<bool>>,
     /// Successful prediction and conversion time in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Evaluate separate native predictors or explicit defaults without calling Python.
+/// Prediction evaluator: separate performance and physical prediction groups as one [`DesignEvaluator`].
 pub struct FastForwardEvaluator<'a> {
     performance: PredictionGroup<'a>,
     physical: PredictionGroup<'a>,
@@ -855,7 +925,7 @@ pub struct FastForwardEvaluator<'a> {
 }
 
 impl<'a> FastForwardEvaluator<'a> {
-    /// Own separate performance and physical prediction groups. Retained arrays are disabled initially.
+    /// Own the performance and physical prediction groups. Diagnostic retention starts disabled.
     pub fn new(performance: PredictionGroup<'a>, physical: PredictionGroup<'a>) -> Self {
         Self {
             performance,
@@ -865,7 +935,7 @@ impl<'a> FastForwardEvaluator<'a> {
         }
     }
 
-    /// Enable measure and trust-mask retention, or clear retained evidence when disabling it.
+    /// Enable retention of the measures and trust masks, or disable it and clear the retained evidence.
     pub fn set_diagnostics(&mut self, enabled: bool) {
         self.retain_diagnostics = enabled;
         if !enabled {
@@ -880,8 +950,14 @@ impl<'a> FastForwardEvaluator<'a> {
 }
 
 impl DesignEvaluator for FastForwardEvaluator<'_> {
-    /// Predict finite rows, convert measures with core policies, and replace untrusted deficits with positive infinity.
-    /// Both output groups preserve row order. No unavailable quantity is filled with zero deficits.
+    /// Predict finite rows, convert the measures to deficits, and give untrusted rows positive infinity.
+    ///
+    /// Both output groups keep the row order. No unavailable quantity is filled with zero deficits.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for nonfinite rows. `Evaluation` for predictor output with another row count, nonfinite
+    /// values, or another width than the training data. Every predictor and conversion error.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         validate_samples(samples)?;
         let started = Instant::now();
@@ -912,7 +988,14 @@ pub struct CompensationSpace {
 
 impl CompensationSpace {
     /// Construct a partition from a full-coordinate mask and paired finite bounds.
-    /// True mask entries select A-space coordinates. Bounds cover either all coordinates or B-space coordinates only.
+    ///
+    /// `true` mask entries select A-space coordinates. The bounds cover either all coordinates or the B-space
+    /// coordinates only.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an empty A-space or B-space, bounds of another width, and bounds that
+    /// [`DesignBox::new`] rejects.
     pub fn new(a_mask: Vec<bool>, lower: Array1<f64>, upper: Array1<f64>) -> Result<Self> {
         let a_indices: Vec<usize> = a_mask
             .iter()
@@ -986,8 +1069,11 @@ impl CompensationSpace {
             .map(|bounds| bounds.upper().select(Axis(0), &self.a_indices))
     }
 
-    /// Map full-coordinate component groups into A coordinates, dropping B columns and emptied groups.
-    /// Each supplied group must be nonempty, contain unique indices, and remain inside the full design width.
+    /// Map full-coordinate component groups to A-space coordinates, dropping B-space columns and emptied groups.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an empty group, a repeated index in a group, and an index outside the full design width.
     pub fn remap_components(&self, components: &[Vec<usize>]) -> Result<Vec<Vec<usize>>> {
         let mut remapped = Vec::new();
         let width = self.a_indices.len() + self.b_indices.len();
@@ -1011,8 +1097,12 @@ impl CompensationSpace {
         Ok(remapped)
     }
 
-    /// Assemble one finite full design from aligned A-space and bounded B-space vectors.
-    /// A-space values must satisfy full-design bounds when those bounds are available.
+    /// Assemble one full design from an A-space vector and a B-space vector.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a vector of the wrong width or with nonfinite values, a B-space vector outside the
+    /// B-space bounds, and an A-space vector outside the full-design bounds when those bounds are available.
     pub fn full_design(
         &self,
         a: ArrayView1<'_, f64>,
@@ -1053,13 +1143,16 @@ impl CompensationSpace {
 /// Shared core score policies used for compensation ranking and constrained search.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CompensationScoring {
-    /// Positive finite performance weights, scalar or one per performance requirement.
+    /// Positive finite performance weights, scalar or one per performance requirement. `None` weighs every
+    /// requirement equally. Default: `None`.
     pub performance_weights: Option<Array1<f64>>,
-    /// Positive finite physical weights, scalar or one per physical requirement.
+    /// Positive finite physical weights, scalar or one per physical requirement. `None` weighs every
+    /// requirement equally. Default: `None`.
     pub physical_weights: Option<Array1<f64>>,
-    /// Performance margin and violation scoring policies.
+    /// Performance margin and violation scoring policies. Default: `DeficitScoringPolicy::default()`.
     pub performance_policy: DeficitScoringPolicy,
     /// Physical violation scoring for native feasibility recovery and optional physical-priority candidate selection.
+    /// Default: `DeficitScoringPolicy::default()`.
     pub physical_policy: DeficitScoringPolicy,
 }
 
@@ -1124,8 +1217,13 @@ fn validate_compensation_observation(
 }
 
 impl CompensationScoring {
-    /// Derive ranking and validity for one finite B-space design and one actual evaluation row.
-    /// Preserve signed infinity signals. Reject wrong row counts, invalid weights, and score arithmetic failures.
+    /// Derive the ranking and validity of one finite B-space design from its one-row evaluation.
+    ///
+    /// Signed infinity keeps its rejection or inactive meaning.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::candidate_with_scorers`].
     pub fn candidate(
         &self,
         design: Array1<f64>,
@@ -1134,8 +1232,15 @@ impl CompensationScoring {
         self.candidate_with_scorers(design, evaluation, &mut LabelScorers::default())
     }
 
-    /// Rank one actual evaluation with mutable core score callbacks and positive configured weights.
-    /// Any model rejection bypasses custom scorers. Raw deficit signs own validity and physical feasibility.
+    /// Run [`Self::candidate`] with custom good and bad score callbacks.
+    ///
+    /// A model rejection bypasses the custom scorers. The deficit signs alone decide validity and physical
+    /// feasibility.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for an evaluation that does not hold one row, nonfinite coordinates, and invalid weights.
+    /// Score arithmetic failures and every scorer error.
     pub fn candidate_with_scorers(
         &self,
         design: Array1<f64>,
@@ -1216,7 +1321,7 @@ impl CompensationScoring {
     }
 }
 
-/// Ordinary search stopping signals. None certifies a local or global minimum.
+/// Ordinary search stopping signals. No variant certifies a local or global minimum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompensationSearchTermination {
@@ -1360,7 +1465,11 @@ pub struct SequentialCompensationOptimizer {
 }
 
 impl SequentialCompensationOptimizer {
-    /// Own validated native point controls.
+    /// Own the sequential solver options.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`SequentialOptions::validate`].
     pub fn new(options: SequentialOptions) -> Result<Self> {
         options.validate()?;
         Ok(Self {
@@ -1587,6 +1696,9 @@ where
 }
 
 /// A-space traversal policy. Greedy paths can improve nearby warm starts without proving smooth compensation.
+///
+/// Default: `NearestNeighbor { starts: Some(1), maximum_starts: 256, normalize: true }`, one normalized
+/// path from input row zero. More starts can shorten the longest path segment, at the cost of more distance work.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompensationPathPolicy {
@@ -1594,9 +1706,11 @@ pub enum CompensationPathPolicy {
     InputOrder,
     /// Try leading starting rows and select the greedy nearest-neighbor path with the smallest maximum segment.
     NearestNeighbor {
-        /// Number of leading starting rows; `None` explicitly tries every row.
+        /// Number of leading starting rows, at least 1. `None` tries every row. A count above the batch size
+        /// tries every row.
         starts: Option<usize>,
-        /// Reject requests above this hard cap before any model work.
+        /// Hard cap on the number of tried starting rows, at least 1. A larger count, also from `starts` `None`
+        /// on a larger batch, is an input error before any model work.
         maximum_starts: usize,
         /// Normalize each nonconstant A dimension to its observed range for path construction.
         normalize: bool,
@@ -1615,6 +1729,8 @@ impl Default for CompensationPathPolicy {
 }
 
 /// Independent optional compensation diagnostics. Disabled fields use `None`, including on empty input.
+///
+/// Every flag defaults to `false`. Retention copies data and changes no count, selection, or status.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct CompensationRetention {
     /// Retain A traversal order and entering-segment distances.
@@ -1639,6 +1755,7 @@ pub struct CompensationRetention {
 #[serde(rename_all = "kebab-case")]
 pub enum CompensationSelectionPolicy {
     /// Prefer lower performance scores after validity and physical feasibility, including among infeasible candidates.
+    /// Default.
     #[default]
     PerformanceScore,
     /// Among physically infeasible candidates, prefer lower physical violation scores before lower performance scores.
@@ -1647,6 +1764,8 @@ pub enum CompensationSelectionPolicy {
 }
 
 /// Shared-core distance preparation for path and nearby-start comparisons.
+///
+/// Default: `Supplied(DistanceMetric::Euclidean)`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompensationDistancePolicy {
@@ -1673,18 +1792,24 @@ impl Default for CompensationDistancePolicy {
 /// The nearby-start search makes one batch request per A-space row, from that row to every stored witness.
 /// The input-order path makes one single-row request per consecutive pair.
 pub trait CompensationDistance {
-    /// Return a finite nonnegative distance. Path vectors may be normalized; nearby-start vectors follow normalize_witness_dimensions.
+    /// Return a finite nonnegative distance. Path vectors can be normalized; nearby-start vectors follow
+    /// `CompensationOptions::normalize_witness_dimensions`.
     fn distance(&mut self, first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> Result<f64>;
 
     /// Return the distance from `query` to each row of `candidates`, in row order.
     ///
-    /// Inputs: one finite query vector and a finite matrix with one candidate vector of the same width per row.
-    /// Output: one finite nonnegative distance per candidate row.
+    /// `query` is one finite vector, and `candidates` is a finite matrix with one vector of the same width per row.
+    /// The result holds one finite nonnegative distance per candidate row.
+    ///
     /// The default calls `distance(query, row)` once per row, in row order. It stops at the first error,
     /// or at the first value that is not finite and nonnegative. It therefore makes the same calls and
     /// reports the same error as one pair comparison per candidate.
     /// Override it to answer a whole request in one call, for example across a language boundary.
     /// A stateful implementation then sees one call per request instead of one call per pair.
+    ///
+    /// # Errors
+    ///
+    /// `Numerical` for a distance that is not finite and nonnegative, and every error of `distance`.
     fn distance_batch(
         &mut self,
         query: ArrayView1<'_, f64>,
@@ -1718,18 +1843,19 @@ fn checked_custom_distance(distance: f64) -> Result<f64> {
     Ok(distance)
 }
 
-/// Derive the metadata of one start from the metadata of a batched base-evaluator call.
-/// Inputs: the call metadata and the zero-based row of the start in that call.
-/// Output: the metadata of that start, or `None` for a start without metadata. An error stops the row.
+/// Callback that derives the metadata of one start from the metadata of a batched base-evaluator call.
+///
+/// The arguments are the call metadata and the zero-based row of the start in that call. The result is the
+/// metadata of that start, or `None` for a start without metadata. An error stops the row.
 pub type StartBatchRowMetadata<'a> =
     dyn FnMut(&EvaluationMetadata, usize) -> Result<Option<EvaluationMetadata>> + 'a;
 
-/// Optional mutable scorer and distance callbacks for one compensation operation.
+/// Optional scorer, distance, and metadata callbacks for one compensation call. The default has none.
 #[derive(Default)]
 pub struct CompensationCallbacks<'a> {
-    /// Shared-core good and bad callbacks for both deficit groups. Closures can retain their own typed options.
+    /// Good and bad score callbacks for both deficit groups. Closures can keep their own typed options.
     pub scorers: LabelScorers<'a>,
-    /// Override configured supplied or pooled distances with a mutable native metric.
+    /// Custom metric that replaces the configured [`CompensationDistancePolicy`]. `None` keeps the policy.
     pub distance: Option<&'a mut dyn CompensationDistance>,
     /// Derive the metadata of each start from the metadata of a batched base call.
     ///
@@ -1739,35 +1865,36 @@ pub struct CompensationCallbacks<'a> {
     /// returns the metadata of that start. Each start candidate, and so a selected evaluation that came from a start,
     /// keeps the result. A call without metadata gives `None` without a callback call. Without this callback, a
     /// batched start has no metadata. One-row calls keep their own metadata and never call it.
-    /// DesignOptPy uses its adapter `CompensationEvaluator.start_batch_row_metadata` also as the batching switch;
-    /// DesignOptRs keeps the separate `batch_start_evaluation` flag.
-    /// Input: the call metadata and the zero-based row. Output: the metadata of that start, or `None`.
-    /// An error stops the row as a scorer error does.
+    /// An error stops the row as a scorer error does. See [`StartBatchRowMetadata`].
     pub start_batch_row_metadata: Option<&'a mut StartBatchRowMetadata<'a>>,
 }
 
-/// Explicit compensation work, search, warm-start, selection, and retention choices.
+/// Compensation work, start sources, search, selection, and retention choices.
+///
+/// Each field states its default. The default valid-start shortcut saves work, but it can select designs with
+/// smaller margins than a search from every start.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompensationOptions {
-    /// Optional B-space start. A full-design start is accepted and reduced at construction.
+    /// Given B-space start. A full-design start is reduced to the B-space at construction. Default: `None`.
     pub initial_design: Option<Array1<f64>>,
-    /// Additional bounded B-space starts, in supplied order.
+    /// Additional bounded B-space starts, in supplied order. Default: empty.
     pub additional_starts: Vec<Array1<f64>>,
-    /// Try B-space coordinates from cached full designs, ordered by the configured normalized A distance.
+    /// Try B-space coordinates of cached full designs, nearest A-space coordinates first. Default: `true`.
     pub use_closest: bool,
-    /// Normalize witness comparisons in declared A-space bounds or the initial pooled A box. Default true.
+    /// Normalize nearby-start comparisons by the declared A-space bounds, or by the box of the first pooled
+    /// A-space rows. Default: `true`.
     pub normalize_witness_dimensions: bool,
-    /// Try paired B-space input coordinates when full-space input was explicitly enabled.
+    /// Try the B-space coordinates of each input row when `accept_full_space_samples` is set. Default: `true`.
     pub use_current: bool,
-    /// Try the supplied initial design independently from other sources.
+    /// Try `initial_design`. Default: `true`.
     pub use_given_initial: bool,
-    /// Try the finite B-space bound midpoint.
+    /// Try the midpoint of the finite B-space bounds. Default: `true`.
     pub use_center: bool,
-    /// Try the additional-start source independently from the given start.
+    /// Try `additional_starts`. Default: `true`.
     pub use_additional: bool,
-    /// Stop testing initial starts when one is a valid design.
+    /// Stop testing starts, and skip the solver, when one start is a valid design. Default: `true`.
     pub do_not_optimize_if_initial_is_valid: bool,
-    /// Evaluate all starts of one A-space row in one base-evaluator call. Default false.
+    /// Evaluate all starts of one A-space row in one base-evaluator call. Default: `false`.
     /// It applies only when `do_not_optimize_if_initial_is_valid` is false, because then every start is evaluated.
     /// The base evaluator must be row independent: each row of a call must get the deficits of a one-row call.
     /// Then the selected designs and the row counts stay the same, and the base receives one call per row
@@ -1775,43 +1902,48 @@ pub struct CompensationOptions {
     #[serde(default)]
     pub batch_start_evaluation: bool,
     /// Solver-start cap per A-space row. `None` tries every ranked start until a valid design is found.
+    /// Default: `None`.
     pub maximum_optimizations: Option<usize>,
-    /// Nearby cached start cap per A-space row. `None` uses all cached designs.
+    /// Cap of nearby cached starts per A-space row. `None` uses all cached designs. Default: `None`.
     pub maximum_closest: Option<usize>,
-    /// Persist the updated nearby-start store after a successful call.
+    /// Keep the selected designs in the nearby-start store after a successful call. Default: `false`.
     pub append_new_closest: bool,
-    /// Permit unsuccessful selected designs in the nearby-start store.
+    /// Also store selected designs that are not valid. Default: `false`.
     pub include_invalid_in_closest: bool,
-    /// Cap persisted full designs after successful append, removing oldest rows first. None is unbounded; zero empties storage.
+    /// Cap of stored full designs after an append; the oldest rows go first. `None` is unbounded, and zero
+    /// empties the store. Default: `None`.
     pub maximum_cached_designs: Option<usize>,
     /// Retain repeated starts and disable evaluation memoization, for a model whose repeated evaluations differ.
     /// Each refinement result is evaluated again before it competes, so one fresh observation ranks each candidate.
+    /// Default: `false`.
     pub noisy_repeats: bool,
-    /// Accept full-design input rows and preserve their paired current B starts.
+    /// Accept full-design input rows, and keep their B-space coordinates as starts. Default: `false`.
     pub accept_full_space_samples: bool,
-    /// Declared performance and physical widths. Needed for an empty batch before widths have been observed.
+    /// Declared performance and physical requirement counts. An empty first batch needs them. Default: `None`.
     pub requirement_widths: Option<(usize, usize)>,
-    /// Candidate scoring and physical-feasibility recovery policy.
+    /// Candidate scoring and physical feasibility recovery policy. Default: [`CompensationScoring::default`].
     pub scoring: CompensationScoring,
-    /// Rank initial starts and actual selected evidence after validity and physical feasibility.
-    /// The default uses performance scores. Physical-violation priority is an explicit quality tradeoff.
+    /// Rank starts and selected candidates after validity and physical feasibility.
+    /// Physical-violation priority is an explicit quality tradeoff.
+    /// Default: [`CompensationSelectionPolicy::PerformanceScore`].
     #[serde(default)]
     pub selection_policy: CompensationSelectionPolicy,
-    /// A-space traversal policy.
+    /// Order in which the A-space rows are compensated. Default: [`CompensationPathPolicy::default`].
     pub path: CompensationPathPolicy,
-    /// Metric for path and nearby-start comparisons. Nearby statistics use current witnesses, excluding the query.
+    /// Metric for path and nearby-start comparisons. Nearby statistics use the current stored designs,
+    /// excluding the query. Default: [`CompensationDistancePolicy::default`] (Euclidean).
     #[serde(default)]
     pub distance: CompensationDistancePolicy,
-    /// Optional full-coordinate component groups, remapped into A coordinates at construction.
+    /// Component groups in full-design coordinates, remapped to A-space coordinates at construction.
+    /// Default: `None`.
     #[serde(default)]
     pub component_index: Option<Vec<Vec<usize>>>,
-    /// Optional copied diagnostics, independent of the row counts.
+    /// Copied diagnostics, independent of the row counts. Default: nothing retained.
     pub retention: CompensationRetention,
 }
 
 impl Default for CompensationOptions {
-    /// Use performance ranking, all ranked starts, deterministic memoization, and unbounded nearby-start storage.
-    /// The initial valid-design shortcut saves work and can change selected margins compared with searching every start.
+    /// Return the defaults that each field documents.
     fn default() -> Self {
         Self {
             initial_design: None,
@@ -1913,8 +2045,8 @@ pub struct CompensationSampleDiagnostics {
     pub solver_evidence: Option<Vec<Option<CompensationSolverEvidence>>>,
     /// Actual selected deficits, or `None` when not requested or unavailable.
     /// The evaluation keeps the base evaluator metadata of the selected candidate, shared and not copied. A batched
-    /// start has metadata only through `CompensationCallbacks::start_batch_row_metadata`. DesignOptPy keeps this
-    /// metadata with its separate flag `save_base_evaluation_metadata_optimal`; here `retention.evaluations` keeps it.
+    /// start has metadata only through `CompensationCallbacks::start_batch_row_metadata`. `retention.evaluations`
+    /// enables this field.
     pub selected_evaluation: Option<DesignEvaluation>,
     /// Verified base records in optimizer execution order, or None when retention is disabled.
     /// This can be shorter than search_outputs when a proposal could not receive final verification.
@@ -1964,8 +2096,13 @@ pub struct CompensationEvaluator<E, O = SequentialCompensationOptimizer> {
 }
 
 impl<E> CompensationEvaluator<E, SequentialCompensationOptimizer> {
-    /// Construct compensation with the native sequential quadratic programming solver.
-    /// DesignOptPy uses SciPy SLSQP, so numerical trajectories differ. A custom solver goes through `with_optimizer`.
+    /// Construct compensation with the built-in sequential quadratic programming solver.
+    ///
+    /// Use [`Self::with_optimizer`] for a custom solver.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::with_optimizer`].
     pub fn new(base: E, space: CompensationSpace, options: CompensationOptions) -> Result<Self> {
         Self::with_optimizer(
             base,
@@ -1977,8 +2114,14 @@ impl<E> CompensationEvaluator<E, SequentialCompensationOptimizer> {
 }
 
 impl<E, O> CompensationEvaluator<E, O> {
-    /// Own a base evaluator and a caller-supplied optimizer, validating starts before model work.
-    /// Every optimizer result is resolved against owned actual-model evidence before selection.
+    /// Own a base evaluator and a custom optimizer.
+    ///
+    /// The base evaluator verifies every optimizer result before selection.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a nearest-neighbor path with `starts` `Some(0)` or `maximum_starts` 0, starts outside
+    /// the B-space bounds or of the wrong width, and the errors of [`CompensationSpace::remap_components`].
     pub fn with_optimizer(
         base: E,
         space: CompensationSpace,
@@ -2047,8 +2190,14 @@ impl<E, O> CompensationEvaluator<E, O> {
         &self.a_components
     }
 
-    /// Seed nearby initial guesses with full finite designs whose B-space coordinates lie in the B-space bounds.
+    /// Replace the nearby-start store with full designs.
+    ///
     /// These designs provide starts only. Their old deficits are never reused at a changed A-space design.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for nonfinite values, rows of another width than the full design, and B-space coordinates
+    /// outside the B-space bounds.
     pub fn set_precomputed_designs(&mut self, samples: ArrayView2<'_, f64>) -> Result<()> {
         validate_samples(samples)?;
         if samples.ncols() != self.space.a_indices.len() + self.space.b_indices.len() {
@@ -2104,9 +2253,12 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
     /// A trial point of a solver cannot become the selected design, so solver scores do not choose it.
     /// In noisy mode each refinement result is a fresh observation, and the selected row is that observation.
     /// The returned evaluation carries the `CompensationDiagnostics` of this call as its metadata, shared with
-    /// `diagnostics()`. Retained base records and selected evaluations keep the base evaluator metadata. This is the
-    /// counterpart of the DesignOptPy `CompensationEvaluationMetadata`; Rust keeps the selected base metadata with
-    /// `retention.evaluations`, where DesignOptPy has `save_base_evaluation_metadata_optimal`.
+    /// `diagnostics()`. Retained base records and selected evaluations keep the base evaluator metadata.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for nonfinite rows and rows of another width. Every base model, optimizer, and callback
+    /// error, unchanged.
     pub fn evaluate_with_callbacks(
         &mut self,
         samples: ArrayView2<'_, f64>,

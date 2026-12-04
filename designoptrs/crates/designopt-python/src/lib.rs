@@ -1,23 +1,20 @@
-//! Optional Python bindings for native DesignOptRs algorithms.
+//! Python bindings of the native DesignOptRs algorithms: the `designoptrs._native` extension module.
 //!
-//! Enable the `python` feature to build the extension. Numerical crates do not
-//! depend on this crate, Python, or NumPy. Inputs are copied before callbacks.
+//! Enable the `python` feature to build the extension. The numerical crates do not
+//! depend on this crate, Python, or NumPy.
 //!
 //! The bindings hold no numerical method. They convert NumPy and Python values, call the native crates, and
-//! convert the results. The numerical crates check every input domain.
+//! convert the results. The numerical crates check every input domain. The `designoptrs._native` module
+//! docstring states the copy, error, and name-matching rules that Python users see.
 //!
-//! - Ownership: inputs are copied into native storage, and result records own their arrays. A callback cannot
-//!   change retained algorithm state through a shared NumPy buffer.
-//! - Interpreter: callback adapters stay attached to Python. A few calls without callbacks release the
-//!   interpreter lock while they compute (`Python::detach`); their results do not change.
-//! - Errors: native errors become Python exceptions. The first Python callback exception is kept and raised
-//!   again unchanged.
-//! - Threads: a live Python region or model provider stays on its creating thread. A native region with a Python
-//!   provider can move to another thread, but a query there fails without a Python call. No binding asserts
-//!   `Send` or `Sync` with `unsafe` code.
-//! - Shared policy: scoring and SSO policy names, constrained callback applicability, and named evaluation counters
-//!   come from the native types that `designopt-bridge` also uses. NumPy coercion, generator probes, opaque
-//!   metadata identity, and callback exceptions stay in this adapter; no generic bridge value tree is inserted.
+//! - Ownership: a callback cannot change retained algorithm state through a shared NumPy buffer, because the
+//!   inputs are copied.
+//! - Interpreter: callback adapters stay attached to Python. Some calls without callbacks release the
+//!   global interpreter lock (GIL) while they compute, so other Python threads can run. Their results do not
+//!   change.
+//! - Threads: a live Python region or model provider stays on its creating thread. A native region with a
+//!   Python provider can move to another thread, but a query there fails without a Python call. No binding
+//!   asserts `Send` or `Sync` with `unsafe` code.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

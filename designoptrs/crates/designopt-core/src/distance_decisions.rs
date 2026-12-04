@@ -1,23 +1,4 @@
-//! Fast bounded matrix estimates with stable refinement for competitive nearest-distance decisions.
-//!
-//! A batch retains one checked distance per pair. Extra roundoff refinement is an
-//! internal arithmetic step, not another proposal or another pair in public work counts.
-//!
-//! The admitted domain has normal nonzero squared differences and no overflow.
-//! The comparison margin assumes each library hypot has relative error at most
-//! 256 machine epsilons and returns positive zero for two zeros. This is a coarse
-//! platform assumption, not a documented universal Rust ULP guarantee. A fold of
-//! d hypot calls then has relative error bounded by `(1+256*epsilon)^d-1`.
-//! The estimate retains the same coordinate subtractions and square-root scales.
-//! Its positive sum and square root add much less error. The margin also covers squaring and
-//! the rounded comparison. Competitive and tied pairs use the scalar result.
-//!
-//! Larger ordinary decision batches use four independent pair lanes. Standardized
-//! estimates multiply differences by cached reciprocals of the same original
-//! square-root scales. This adds at most three basic-operation rounding units
-//! relative to division. The deliberately coarse comparison margin includes it.
-//! These estimates remain private. Returned winning distances still use division
-//! and the original scalar norm. Public pairwise values do not change here.
+//! Fast matrix estimates with scalar refinement for nearest-distance decisions.
 
 use super::{
     CosineRows, DistanceMetric, DistanceWorkspace, PreparedDistanceMetric, domain_standardized_sum,
@@ -28,7 +9,22 @@ use crate::parallel::WorkerCount;
 use ndarray::{Array2, ArrayView2, Axis, Slice};
 
 /// Checked pair values and a conservative ordinary-norm comparison margin.
-/// Exact batches keep their original arithmetic. Guarded batches refine only competitive entries.
+/// Exact batches keep the scalar arithmetic. Guarded batches refine only competitive entries.
+///
+/// A batch keeps one checked distance per pair. A refinement is an internal arithmetic step, not another pair
+/// in the public work counts.
+///
+/// The admitted domain has normal nonzero squared differences and no overflow. The comparison margin assumes
+/// that each library `hypot` has a relative error of at most 256 machine epsilons and returns positive zero for
+/// two zeros. This is a coarse platform assumption, not a documented Rust guarantee. A fold of d `hypot` calls
+/// then has a relative error of at most `(1+256*epsilon)^d-1`. The estimate keeps the same coordinate
+/// subtractions and square-root scales; its positive sum and square root add much less error. The margin also
+/// covers squaring and the rounded comparison. Competitive and tied pairs use the scalar result.
+///
+/// Larger ordinary decision batches use four independent pair lanes. Standardized estimates multiply
+/// differences by cached reciprocals of the square-root scales. This adds at most three basic-operation
+/// rounding units relative to division, which the coarse margin includes. Returned winning distances use
+/// division and the scalar norm.
 pub(crate) struct DecisionDistances<'a> {
     values: Array2<f64>,
     relative_guard: f64,

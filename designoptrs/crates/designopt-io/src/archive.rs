@@ -1,11 +1,13 @@
-//! Versioned run archives with typed metadata and little-endian floating-point arrays.
+//! Versioned run archives: typed metadata and bit-exact floating-point arrays in one ZIP file.
 //!
-//! Schema 1 has one `manifest.json` and one `arrays/NAME.f64le` entry per array.
-//! Arrays use row-major order. Binary storage retains NaN payloads, infinities, and signed zero.
-//! The manifest rejects unknown fields and invalid scalar tags. Files are never extracted.
-//! The reader rejects duplicate entry names, symbolic links, absolute paths, backslashes, drive syntax, and parent
-//! traversal, and it rejects multi-disk and ZIP64 containers; the default byte limits do not need ZIP64 addressing.
-//! Use an archive when a value must survive bit for bit: NaN payloads, signed zero, and empty shapes of any rank.
+//! Use a run archive when a value must survive bit for bit: NaN payloads, signed zero, infinities, and empty
+//! shapes of any rank. [CSV](crate::csv) and [workbook](crate::workbook) files do not keep NaN payloads.
+//!
+//! Schema 1 ([`ARCHIVE_SCHEMA`]) has one `manifest.json` entry and one `arrays/NAME.f64le` entry per array.
+//! The manifest is JSON with the schema number, the metadata, and the shape of each array. JSON has no NaN or
+//! infinity, so each metadata scalar carries a type tag ([`Number`]). An array entry holds the values in row-major
+//! order as little-endian `f64` bytes. The reader rejects unknown manifest fields, unknown tags, and entries that
+//! the manifest does not declare. It applies the ZIP rules of [`ZipLimits`] and never extracts an entry.
 
 pub use crate::bounded_zip::ZipLimits;
 use crate::bounded_zip::{checked_zip, read_bounded, read_bounded_expected};
@@ -17,7 +19,7 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 use zip::write::SimpleFileOptions;
 
-/// Archive schema implemented by this crate. Other versions are rejected.
+/// The archive schema that this crate writes and reads. The reader rejects other versions.
 pub const ARCHIVE_SCHEMA: u32 = 1;
 
 /// Number of array values that the encoder converts to bytes before one ZIP write.
@@ -25,22 +27,20 @@ pub const ARCHIVE_SCHEMA: u32 = 1;
 /// the deflate encoder can split its blocks at other places when its input arrives in other pieces.
 const VALUES_PER_WRITE: usize = 8192;
 
-/// ZIP compression method for every entry that the encoder writes.
-///
-/// The reader accepts both methods. It reads each entry by name and checks its expanded size.
+/// ZIP compression method for every entry that the encoder writes. The reader accepts both methods.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ArchiveCompression {
     /// Compress with deflate. This is the default and gives the smallest files.
-    /// Labels, repeated values, and infinite deficits compress well. Random coordinates compress little.
+    /// Repeated values and constant infinities compress well. Random coordinates compress little.
     #[default]
     Deflated,
     /// Store bytes without compression. Encoding is faster, and the file is larger.
-    /// A larger file reaches the `max_file_bytes` limit sooner.
-    /// The encoder can then reject an archive whose deflated form fits the same limit.
+    /// The larger file reaches [`ZipLimits::max_file_bytes`] sooner, so the encoder can reject an archive whose
+    /// deflated form fits the same limit.
     Stored,
 }
 
-/// A tagged scalar. JSON never has to approximate a nonfinite floating-point value.
+/// A tagged floating-point scalar of the manifest. The tag keeps NaN and infinity exact in JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", deny_unknown_fields)]
 pub enum Number {
@@ -55,7 +55,7 @@ pub enum Number {
 }
 
 impl Number {
-    /// Tag any `f64` value. NaN payload bits belong in a numerical array when they matter.
+    /// Tag any `f64` value. A NaN loses its payload bits; store it in a [`NumericArray`] when they matter.
     pub fn from_f64(value: f64) -> Self {
         if value.is_nan() {
             Self::NaN
@@ -79,7 +79,7 @@ impl Number {
     }
 }
 
-/// Typed, nonrecursive run metadata. Missing values do not become numeric zero.
+/// One typed, nonrecursive metadata value. A missing value stays [`Missing`](Self::Missing), never zero.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", deny_unknown_fields)]
 pub enum MetadataValue {
@@ -107,8 +107,14 @@ pub struct NumericArray {
 }
 
 impl NumericArray {
-    /// Construct an array after checking rank, shape multiplication, and element count.
-    /// Empty dimensions are valid. The maximum rank is 32.
+    /// Construct an array from a shape and its row-major values.
+    ///
+    /// A dimension of length 0 is valid, and an empty shape holds one scalar.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when the rank exceeds 32, the product of the lengths overflows `usize`, or `values.len()`
+    /// differs from that product.
     pub fn new(shape: Vec<usize>, values: Vec<f64>) -> Result<Self> {
         if element_count(&shape)? != values.len() {
             return Err(invalid("array shape does not match its value count"));
@@ -116,7 +122,7 @@ impl NumericArray {
         Ok(Self { shape, values })
     }
 
-    /// Copy an ndarray view into row-major archive storage, retaining every value bit pattern.
+    /// Copy an ndarray view of any memory layout into row-major storage, keeping every value bit pattern.
     pub fn from_ndarray(values: ArrayViewD<'_, f64>) -> Self {
         Self {
             shape: values.shape().to_vec(),
@@ -124,7 +130,11 @@ impl NumericArray {
         }
     }
 
-    /// Validate and copy this array into an owned ndarray with the same dimensions.
+    /// Copy this array into an owned ndarray with the same shape.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when the public fields do not satisfy the checks of [`NumericArray::new`].
     pub fn to_ndarray(&self) -> Result<ArrayD<f64>> {
         if element_count(&self.shape)? != self.values.len() {
             return Err(invalid("array shape does not match its value count"));
@@ -134,30 +144,32 @@ impl NumericArray {
     }
 }
 
-/// A complete numerical run. Array names must use ASCII letters, digits, underscores, or hyphens.
+/// The content of one run archive: named metadata and named arrays.
 #[derive(Clone, Debug, Default)]
 pub struct RunArchive {
-    /// Typed application metadata. The caller defines its meaning.
+    /// Typed application metadata. The caller defines its meaning. A key has 1 to 256 UTF-8 bytes.
     pub metadata: BTreeMap<String, MetadataValue>,
-    /// Named numerical arrays. Use separate arrays for optional diagnostics.
+    /// Named numerical arrays. A name has 1 to 128 ASCII letters, digits, underscores, or hyphens, because it
+    /// becomes part of an entry name. Use separate arrays for optional diagnostics.
     pub arrays: BTreeMap<String, NumericArray>,
 }
 
-/// Limits applied before deserializing metadata or allocating numerical arrays.
+/// Limits that the encoder and the decoder apply before they parse metadata or allocate arrays.
 #[derive(Clone, Debug)]
 pub struct ArchiveLimits {
-    /// ZIP input and expanded byte limits.
+    /// ZIP container limits. They also bound the byte length of one array and of the whole run.
+    /// Default: [`ZipLimits::default`].
     pub zip: ZipLimits,
-    /// Maximum JSON manifest length in bytes.
+    /// Maximum JSON manifest length in bytes. It must not exceed `zip.max_entry_bytes`. Default: 1 MiB.
     pub max_manifest_bytes: usize,
-    /// Maximum array count.
+    /// Maximum array count. Default: 128.
     pub max_arrays: usize,
-    /// Maximum metadata item count.
+    /// Maximum metadata item count. Default: 1024.
     pub max_metadata: usize,
 }
 
 impl Default for ArchiveLimits {
-    /// Return 1 MiB metadata, 128 arrays, 1024 metadata items, and default ZIP limits.
+    /// Return the default of each field.
     fn default() -> Self {
         Self {
             zip: ZipLimits::default(),
@@ -169,7 +181,12 @@ impl Default for ArchiveLimits {
 }
 
 impl ArchiveLimits {
-    /// Reject zero limits, unrepresentable sentinels, and a manifest larger than one ZIP entry.
+    /// Check that the limits are usable.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ZipLimits::validate`], and `InvalidInput` when a count or the manifest limit is 0, or the
+    /// manifest limit exceeds `zip.max_entry_bytes`.
     pub fn validate(&self) -> Result<()> {
         self.zip.validate()?;
         if self.max_manifest_bytes == 0
@@ -248,8 +265,11 @@ fn validate_manifest(manifest: &Manifest, limits: &ArchiveLimits) -> Result<()> 
     Ok(())
 }
 
-/// Read a schema-1 run archive from a file, within `limits`.
-/// Return typed metadata and bit-exact arrays. Reject unknown entries and malformed dimensions.
+/// Read a run archive file. The file is read once, within `zip.max_file_bytes`, then decoded in memory.
+///
+/// # Errors
+///
+/// `Io` when the file cannot be opened or read, and every error of [`decode_archive`].
 pub fn read_archive(path: impl AsRef<Path>, limits: &ArchiveLimits) -> Result<RunArchive> {
     limits.validate()?;
     let file = std::fs::File::open(path).map_err(|e| io_error("open run archive", e))?;
@@ -257,8 +277,20 @@ pub fn read_archive(path: impl AsRef<Path>, limits: &ArchiveLimits) -> Result<Ru
     decode_archive(&bytes, limits)
 }
 
-/// Decode bounded ZIP bytes into a run archive without creating files.
-/// Only declared `f64-le` arrays and one strict schema-1 manifest are accepted.
+/// Decode the bytes of a run archive. The decoder creates no file.
+///
+/// Output: the metadata and the arrays, with every `f64` bit pattern unchanged.
+///
+/// # Errors
+///
+/// - Invalid `limits`, see [`ArchiveLimits::validate`].
+/// - `InvalidInput` for a violated ZIP rule of [`ZipLimits`]. Bytes that are not a readable ZIP archive give
+///   `InvalidInput` or `Io`.
+/// - `Io` when the manifest or a declared array entry is missing.
+/// - `InvalidInput` for an oversized or malformed manifest: another schema, an unknown field or tag, an invalid
+///   array name or metadata key, or more arrays or metadata items than the limits allow.
+/// - `InvalidInput` when the entry count differs from the declared arrays, an array type is not `f64-le`, or an
+///   entry length differs from the length of its shape.
 pub fn decode_archive(bytes: &[u8], limits: &ArchiveLimits) -> Result<RunArchive> {
     limits.validate()?;
     let mut zip = checked_zip(bytes, &limits.zip)?;
@@ -318,19 +350,25 @@ pub fn decode_archive(bytes: &[u8], limits: &ArchiveLimits) -> Result<RunArchive
     })
 }
 
-/// Encode typed metadata and row-major arrays into a bounded, deflated schema-1 ZIP container.
-/// All floating-point array bit patterns are preserved. Invalid shapes and limits return errors.
-/// This is `encode_archive_with_compression` with `ArchiveCompression::Deflated`.
+/// Encode a run into the bytes of a deflated run archive.
+///
+/// This is [`encode_archive_with_compression`] with [`ArchiveCompression::Deflated`], and it has the same errors.
 pub fn encode_archive(run: &RunArchive, limits: &ArchiveLimits) -> Result<Vec<u8>> {
     encode_archive_with_compression(run, limits, ArchiveCompression::Deflated)
 }
 
-/// Encode typed metadata and row-major arrays with the selected ZIP compression method.
+/// Encode a run into the bytes of a run archive with the selected compression for every entry.
 ///
-/// `run` holds the metadata and arrays. `limits` bounds item counts, manifest size, entry sizes,
-/// the expanded total, and the final compressed file size. `compression` applies to every entry.
-/// Return the ZIP bytes, or an error for invalid names, shapes, or exceeded limits.
-/// All floating-point array bit patterns are preserved with either method.
+/// Every `f64` bit pattern is kept with either method. Every check except the final compressed length runs
+/// before the encoder compresses the arrays.
+///
+/// # Errors
+///
+/// - Invalid `limits`, see [`ArchiveLimits::validate`].
+/// - `InvalidInput` for an invalid array name or metadata key (see [`RunArchive`]), a nonfinite
+///   [`Number::Finite`], or an array whose shape fails the checks of [`NumericArray::new`].
+/// - `InvalidInput` when the item counts, the manifest length, one array length, the expanded total, or the
+///   final compressed length exceed `limits`.
 pub fn encode_archive_with_compression(
     run: &RunArchive,
     limits: &ArchiveLimits,
@@ -440,9 +478,9 @@ pub fn encode_archive_with_compression(
     Ok(bytes)
 }
 
-/// Validate and encode a deflated run, then replace `path` with its ZIP bytes.
-/// The caller owns the destination. Parent directories must already exist.
-/// This is `write_archive_with_compression` with `ArchiveCompression::Deflated`.
+/// Encode a deflated run archive and write it to `path`, replacing an existing file.
+///
+/// This is [`write_archive_with_compression`] with [`ArchiveCompression::Deflated`], and it has the same errors.
 pub fn write_archive(
     path: impl AsRef<Path>,
     run: &RunArchive,
@@ -451,9 +489,14 @@ pub fn write_archive(
     write_archive_with_compression(path, run, limits, ArchiveCompression::Deflated)
 }
 
-/// Validate and encode a run with the selected compression, then replace `path` with its ZIP bytes.
-/// Inputs and limits follow `encode_archive_with_compression`. Parent directories must already exist.
-/// An encoding error returns before the destination changes.
+/// Encode a run archive with the selected compression and write it to `path`, replacing an existing file.
+///
+/// The parent folder must exist. An encoding error returns before the destination changes. For several files
+/// that must change together, see [`staged_output_files`](crate::outputs::staged_output_files).
+///
+/// # Errors
+///
+/// The errors of [`encode_archive_with_compression`], and `Io` when the file cannot be written.
 pub fn write_archive_with_compression(
     path: impl AsRef<Path>,
     run: &RunArchive,

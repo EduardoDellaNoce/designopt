@@ -1,7 +1,12 @@
-//! Run local quality assurance without reading Git metadata.
+//! Run the local quality assurance of the DesignOptRs workspace without reading Git metadata.
 //!
-//! Cargo metadata supplies package names, source targets, and declared dependencies.
-//! The result describes executed checks. It does not establish language or feature parity.
+//! Each package belongs to one qualification lane (native, python, gui, development, or foreign), which selects
+//! the features and checks that apply to it. The `gui` lane holds the graphical user interface (GUI) packages.
+//! Cargo metadata supplies the package names, source targets, and declared dependencies, so a new package or
+//! binary needs no edit here. `xtask --help` lists the commands, and `CONTRIBUTING.md` shows how to build and run
+//! the runner.
+//! Each run writes the output and status of every check to a new folder below `.artifacts`. A pass covers only
+//! the executed checks on the source state of that run.
 
 mod foreign;
 
@@ -177,8 +182,7 @@ struct Runner {
     stopped: bool,
 }
 
-/// Parse process arguments, run selected checks, and return a truthful process exit code.
-/// Inputs come from the command line. Outputs include diagnostics and an optional result file.
+/// Parse the command line, run the selected checks, and return the exit code that `HELP` documents.
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
     if arguments
@@ -198,8 +202,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Validate argument strings and return explicit command settings or an input error.
-/// Relative paths use the caller's current directory. No file is written here.
+/// Parse the command-line arguments into [`Options`]. Relative paths stay relative to the current directory.
 fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
     let mut values = arguments.into_iter();
     let action = values.next().ok_or_else(|| HELP.to_owned())?;
@@ -270,7 +273,7 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
 /// plain form names the same folder and links. A network path (`\\?\UNC\`) stays unchanged,
 /// because removing the prefix would not give a valid path.
 ///
-/// Input: any path. Output: the same location, spelled for child build processes.
+/// The result names the same location, spelled for child build processes.
 fn without_extended_length_prefix(path: &Path) -> PathBuf {
     match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
         Some(plain) if !plain.starts_with(r"UNC\") => PathBuf::from(plain),
@@ -278,8 +281,8 @@ fn without_extended_length_prefix(path: &Path) -> PathBuf {
     }
 }
 
-/// Prepare local output paths and return whether every required check passed.
-/// An existing result directory is rejected, so earlier evidence cannot be overwritten.
+/// Create the result folder, run the selected checks, and return whether every check passed.
+/// The result folder must be new and below the repository `.artifacts` folder, so no earlier result is overwritten.
 fn run(mut options: Options) -> Result<bool, String> {
     options.manifest = options
         .manifest
@@ -392,16 +395,17 @@ fn run(mut options: Options) -> Result<bool, String> {
 }
 
 impl Runner {
-    /// Write the current report and elapsed time to results.json, or return a write error.
-    /// A running report remains distinguishable from completed evidence after interruption.
+    /// Write the current report and elapsed time to `results.json`.
+    /// An interrupted run keeps the status `running`, so it cannot pass for a completed run.
     fn save(&mut self) -> Result<(), String> {
         self.report.elapsed_ms = self.started.elapsed().as_millis();
         let output = File::create(self.options.artifacts.join("results.json")).map_err(io_error)?;
         serde_json::to_writer_pretty(output, &self.report).map_err(|error| error.to_string())
     }
 
-    /// Execute one command and retain both byte streams, elapsed time, and process status.
-    /// Failed spawning has no exit code. A terminated process also has no numeric exit code.
+    /// Run one command, record its output streams, elapsed time, and status, and return whether it passed.
+    /// After a failure under fail-fast, record the step as `not_run` instead. A process that fails to start or ends
+    /// by a signal has no exit code.
     fn step(
         &mut self,
         group: &str,
@@ -512,8 +516,8 @@ impl Runner {
         Ok(passed)
     }
 
-    /// Add common Cargo manifest and network options to supplied subcommand arguments.
-    /// The returned vector is passed directly to Cargo, without a shell.
+    /// Append the manifest path and the `--offline` and `--locked` options to Cargo subcommand arguments.
+    /// The result goes directly to Cargo, without a shell.
     fn cargo_arguments(&self, arguments: &[&str]) -> Vec<String> {
         let mut arguments: Vec<String> = arguments
             .iter()
@@ -533,8 +537,8 @@ impl Runner {
         arguments
     }
 
-    /// Record a refused command without creating a child process or inventing an exit code.
-    /// Inputs describe the planned command and rejection. Outputs are failed evidence and the selected stop policy.
+    /// Record a refused command as a failed step without an exit code. No child process starts.
+    /// Under fail-fast, the later steps do not run.
     fn reject_command(
         &mut self,
         group: &str,
@@ -573,9 +577,9 @@ impl Runner {
         self.save()
     }
 
-    /// Validate one example's native feature request before compilation.
-    /// Return a rejection reason, or no reason when declared and resolved dependency checks pass.
-    /// Full metadata supplies external dependency identities. Feature expansion starts only at this package.
+    /// Check that the required features of a native target activate no GUI, Python, or nonnative dependency.
+    /// Return the reason for a refusal, or `None` when both the declared and the resolved dependency checks pass.
+    /// The resolved check reads full Cargo metadata, which identifies external and renamed dependencies.
     fn native_example_features(
         &mut self,
         package: &Package,
@@ -633,8 +637,8 @@ impl Runner {
         .err())
     }
 
-    /// Discover packages, select one runtime lane, and run independent qualification groups.
-    /// Metadata is mandatory. Continued checking cannot recover a missing package graph.
+    /// Read the workspace packages from Cargo metadata, select the packages of the lane, and run the check groups.
+    /// A metadata failure ends the run, also under `--continue-all`, because no package selection exists without it.
     fn qualify(&mut self) -> Result<(), String> {
         let arguments = self.cargo_arguments(&["metadata", "--format-version", "1", "--no-deps"]);
         if !self.step(
@@ -764,8 +768,7 @@ impl Runner {
         Ok(())
     }
 
-    /// Check the current foreign sources and retain a separate static result without a child process.
-    /// Inputs come from current metadata and disk. Failure has no fabricated numeric exit code.
+    /// Run [`foreign::check_sources`] in this process and record it as one static step without an exit code.
     fn foreign_source_checks(&mut self) -> Result<(), String> {
         let number = self.report.steps.len() + 1;
         let stdout = self
@@ -832,10 +835,10 @@ impl Runner {
         self.save()
     }
 
-    /// Run one check group for a selected package, including an explicit runtime feature.
-    /// Native behavior checks execute binary entry points when the runtime policy is headless, with the
-    /// arguments that `binary_arguments` reads from the package metadata (an opt-out list, then per-binary arguments).
-    /// Package archives with workspace path dependencies receive listing evidence only.
+    /// Run one check group (`test`, `static`, or `package`) for one package, with the feature of the lane.
+    /// The native `test` group also runs each binary of a headless package with the arguments of
+    /// [`binary_arguments`], but only builds a binary with required features. A package with path dependencies
+    /// gets a package listing, but no archive.
     fn package_checks(&mut self, group: &str, package: &Package) -> Result<(), String> {
         let mut commands: Vec<(&str, Vec<&str>, &[String])> = match group {
             "test" => vec![("behavior tests", vec!["test"], &[])],
@@ -862,7 +865,7 @@ impl Runner {
                 .iter()
                 .filter(|target| target.kind.iter().any(|kind| kind == "bin"))
             {
-                // An optional feature marks a binary that needs caller-owned input, such as
+                // A required feature marks a binary that needs caller-owned input, such as
                 // catalogue files. It takes arguments, so this group only compiles it.
                 let action = if target.required_features.is_empty() {
                     "run"
@@ -980,8 +983,10 @@ impl Runner {
     }
 }
 
-/// Infer a default package lane from metadata, binding markers, and active default GUI dependencies.
-/// Optional disabled GUI features preserve a native engine lane. Explicit metadata must name a known lane.
+/// Return the qualification lane of a package.
+/// `package.metadata.qualification.lane` wins and must name a known lane. Otherwise a Python feature or dependency
+/// selects `python`, a GUI feature or dependency active by default selects `gui`, and every other package is
+/// `native`. An optional GUI feature that is off by default keeps the package native.
 fn package_lane(package: &Package) -> Result<String, String> {
     if let Some(lane) = package
         .metadata
@@ -1018,9 +1023,9 @@ fn package_lane(package: &Package) -> Result<String, String> {
     Ok("native".to_owned())
 }
 
-/// Reject active GUI, Python, or nonnative workspace dependencies in a native request.
-/// Requested features apply to each selected root, with defaults retained.
-/// Optional full metadata identifies external and renamed dependency edges. Success returns no value.
+/// Reject a GUI, Python, or nonnative dependency that a native request activates, directly or transitively.
+/// `requested` features apply to each selected package, together with its default features. `resolved`, the full
+/// Cargo metadata, identifies external and renamed dependencies; without it, only workspace path edges are followed.
 fn validate_native_dependencies(
     selected: &[Package],
     inventory: &[PackageInventory],
@@ -1104,8 +1109,8 @@ fn validate_native_dependencies(
     Ok(())
 }
 
-/// Find declared workspace targets or resolved dependency package identities, including aliases.
-/// Inputs are one parent edge and current metadata. Outputs can contain multiple resolved versions.
+/// Return the packages that one dependency edge of `parent` names: the resolved packages when `resolved` is
+/// given, which can hold several versions, and otherwise the matching workspace packages. Aliases count.
 fn dependency_targets<'a>(
     parent: &Package,
     dependency: &Dependency,
@@ -1147,8 +1152,8 @@ fn dependency_targets<'a>(
         .collect()
 }
 
-/// Expand requested package features and, optionally, default features through the local feature graph.
-/// Inputs use Cargo feature syntax. Outputs retain local names and dependency feature markers.
+/// Expand the requested features, and the `default` feature when `defaults` is true, through the feature table of
+/// the package. The result keeps local names and dependency markers such as `dep:name` and `name/feature`.
 fn enabled_features(package: &Package, defaults: bool, requested: &[String]) -> BTreeSet<String> {
     let mut pending = requested.to_vec();
     if defaults {
@@ -1166,8 +1171,8 @@ fn enabled_features(package: &Package, defaults: bool, requested: &[String]) -> 
     enabled
 }
 
-/// Identify an active declared dependency from its optional flag and expanded feature markers.
-/// Inputs include dependency aliases. The output does not evaluate target-platform conditions.
+/// Return whether a dependency is active: nonoptional, or named by an enabled feature or dependency marker.
+/// Aliases count. Target-platform conditions are not evaluated.
 fn dependency_active(dependency: &Dependency, enabled: &BTreeSet<String>) -> bool {
     let name = dependency.rename.as_ref().unwrap_or(&dependency.name);
     !dependency.optional
@@ -1178,20 +1183,19 @@ fn dependency_active(dependency: &Dependency, enabled: &BTreeSet<String>) -> boo
             .any(|feature| feature.starts_with(&format!("{name}/")))
 }
 
-/// Identify documented graphical runtime dependencies by their Cargo package name.
-/// The input is a Cargo package name. The boolean output does not imply that it is active.
+/// Return whether a Cargo package name is a known graphical runtime. The result does not say that it is active.
 fn gui_dependency(name: &str) -> bool {
     ["eframe", "egui", "tauri", "iced", "gtk4", "winit"].contains(&name)
 }
 
-/// Identify known Python binding dependencies by Cargo package name, independent of an alias or lane override.
-/// The boolean output identifies a marker. Dependency activation is checked separately.
+/// Return whether a Cargo package name is a known Python binding dependency. The result does not say that it is
+/// active.
 fn python_dependency(name: &str) -> bool {
     ["pyo3", "numpy"].contains(&name)
 }
 
-/// Identify packages whose binaries can offer a graphical runtime, even when that runtime is optional.
-/// The output selects a conservative fallback when no binary runtime policy is declared.
+/// Return whether the binaries of a package can open a graphical runtime, even an optional one.
+/// [`binary_runtime`] then selects the `manual` policy when the package declares none.
 fn gui_capable(package: &Package) -> bool {
     package.features.contains_key("gui")
         || package
@@ -1200,8 +1204,9 @@ fn gui_capable(package: &Package) -> bool {
             .any(|dependency| gui_dependency(&dependency.name))
 }
 
-/// Read the package's no-argument binary runtime contract, returning headless or manual execution.
-/// Explicit metadata can declare headless defaults despite optional GUI support. Unknown GUI runtimes remain manual.
+/// Return the binary runtime policy of a package: `headless` binaries run in the native `test` group, and
+/// `manual` binaries do not. `package.metadata.qualification.binary_runtime` wins, so a package with optional GUI
+/// support can declare `headless`. Otherwise a GUI-capable package is `manual`.
 fn binary_runtime(package: &Package) -> Result<String, String> {
     if let Some(runtime) = package
         .metadata
@@ -1227,12 +1232,12 @@ fn binary_runtime(package: &Package) -> Result<String, String> {
     .to_owned())
 }
 
-/// Read the program arguments that the behavior group passes to one headless binary.
+/// Return the program arguments that the `test` group passes to one headless binary.
 /// The list starts with `package.metadata.qualification.binary_default_arguments`, which every executed
 /// binary of the package receives. A package whose binaries save files or open viewers by default
 /// declares its opt-out here, such as `["--no-save"]`. The list continues with
 /// `package.metadata.qualification.binary_arguments.<binary>`, such as a documented fast run.
-/// A missing entry adds no argument. Return an error for an entry that is not a list of strings.
+/// A missing entry adds no argument. An entry that is not a list of strings fails.
 fn binary_arguments(package: &Package, binary: &str) -> Result<Vec<String>, String> {
     let qualification = package.metadata.get("qualification");
     let defaults = qualification.and_then(|metadata| metadata.get("binary_default_arguments"));
@@ -1249,8 +1254,7 @@ fn binary_arguments(package: &Package, binary: &str) -> Result<Vec<String>, Stri
 }
 
 /// Return the strings of an optional `package.metadata.qualification.<key>` list.
-/// A missing entry gives an empty list. Return an error that names the key for an entry that is not
-/// a list of strings.
+/// A missing entry gives an empty list. An entry that is not a list of strings fails with an error that names the key.
 fn string_list(
     package: &Package,
     key: &str,
@@ -1275,8 +1279,8 @@ fn string_list(
         })
 }
 
-/// Match a path dependency to a workspace package after resolving relative path segments.
-/// Inputs come from Cargo metadata. Missing directories cannot form a matched dependency edge.
+/// Return whether a path dependency names the directory of a workspace package, after canonicalization.
+/// A dependency without a path, or a directory that does not exist, never matches.
 fn dependency_matches(dependency: &Dependency, package: &Package) -> bool {
     match (dependency.path.as_ref(), package.manifest_path.parent()) {
         (Some(path), Some(directory)) => match (path.canonicalize(), directory.canonicalize()) {
@@ -1287,8 +1291,7 @@ fn dependency_matches(dependency: &Dependency, package: &Package) -> bool {
     }
 }
 
-/// Convert a standard input/output error into a command-line diagnostic string.
-/// The input error is consumed. The output retains its original message.
+/// Convert an input/output error into its message.
 fn io_error(error: io::Error) -> String {
     error.to_string()
 }

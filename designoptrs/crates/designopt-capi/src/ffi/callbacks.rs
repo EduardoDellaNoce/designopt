@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::thread::{self, ThreadId};
 
-/// Host entry point. Host code must contain every exception before returning.
+/// Host `invoke` function of a [`DoptCallback`]. It must catch every host exception.
 ///
 /// # Safety
 /// Host code must honor the borrowed args/scope lifetime and the owned result
@@ -33,14 +33,21 @@ pub type Invoke = unsafe extern "C-unwind" fn(
 /// without accessing expired scopes or unwinding any host exception.
 pub type Release = unsafe extern "C-unwind" fn(*mut c_void);
 
-/// C99 callback descriptor. Its layout matches include/designopt.h exactly.
+/// Host callback descriptor, `dopt_callback` in C. Its layout matches `include/designopt.h`.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct DoptCallback {
+    /// Size of this descriptor in bytes. Another size than `size_of::<DoptCallback>()` is
+    /// [`ABI_MISUSE`](super::ABI_MISUSE).
     pub struct_size: u32,
+    /// Reserved. A nonzero value is [`INVALID_INPUT`](super::INVALID_INPUT).
     pub flags: u32,
+    /// Host state passed to `invoke` and `release`.
     pub user_data: *mut c_void,
+    /// Required callback function. NULL is [`ABI_MISUSE`](super::ABI_MISUSE).
     pub invoke: Option<Invoke>,
+    /// Optional destructor of `user_data`. After a successful registration, it runs at most once,
+    /// on the owner thread, when the last reference drops. A drop on another thread leaks it.
     pub release: Option<Release>,
 }
 
@@ -51,10 +58,9 @@ struct Host {
 }
 
 /// Scope pointer erasure is confined to the synchronous callback frame.
-/// Current store operations cannot fail here: only this owner thread changes
+/// Store operations cannot fail here: only this owner thread changes
 /// the live frame, and no store borrow crosses a host call or payload drop.
-/// Expiry/capture rely on that invariant. Out-of-store liveness hardening is
-/// deferred; future edits must not introduce store borrows across host calls.
+/// Expiry and capture rely on that invariant, so do not hold a store borrow across a host call.
 struct ScopeFrame {
     scope: *mut CallScope<'static>,
     busy: bool,

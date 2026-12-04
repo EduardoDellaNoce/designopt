@@ -1,4 +1,4 @@
-//! Checked component layouts, native component optimization, and retained sampled evidence.
+//! Component solution spaces: layouts, component regions, sampling, trimming, and optimization.
 
 use super::component_strategies::{PythonWholeTrimmer, cut_rank, pass_rank};
 use super::dynamic_regions::{finish_native, take_region_error};
@@ -33,7 +33,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 
-/// Copy a sequence of checked immutable region wrappers into independent native geometry.
+/// Copy a sequence of region objects into native regions.
 pub(super) fn region_values(regions: &Bound<'_, PyAny>) -> PyResult<Vec<Region>> {
     regions
         .try_iter()?
@@ -46,7 +46,7 @@ pub(super) fn region_values(regions: &Bound<'_, PyAny>) -> PyResult<Vec<Region>>
         .collect()
 }
 
-/// Copy native concrete geometry into immutable Python wrappers in the same component order.
+/// Wrap native regions as Python region objects, in component order.
 pub(super) fn regions_to_python<'py>(
     py: Python<'py>,
     regions: &[Region],
@@ -60,7 +60,7 @@ pub(super) fn regions_to_python<'py>(
     Ok(output)
 }
 
-/// Ordered, complete disjoint partition of zero-based full-design coordinate indices.
+/// An ordered partition of the design coordinates into components, with zero-based indices.
 #[pyclass(name = "ComponentLayout", frozen, module = "designoptrs")]
 #[derive(Clone)]
 pub(super) struct PyComponentLayout {
@@ -68,11 +68,11 @@ pub(super) struct PyComponentLayout {
 }
 #[pymethods]
 impl PyComponentLayout {
-    /// Validate nonempty disjoint components; preserve local coordinate order.
+    /// Create a layout from nonempty, disjoint index lists; each list keeps its coordinate order.
     ///
-    /// With `require_complete=True` (the default) the components must cover every coordinate exactly once.
-    /// `require_complete=False` accepts a partial layout whose components leave some coordinates out; the
-    /// component workflows that need a complete partition reject it before any work.
+    /// With `require_complete=True` (the default) the components must cover every coordinate of `dimension`
+    /// exactly once. `require_complete=False` accepts a partial layout; the component workflows that need a
+    /// complete partition reject it before any work. Invalid indices raise `ValueError`.
     #[new]
     #[pyo3(signature = (indices, dimension, require_complete=true))]
     fn new(
@@ -94,22 +94,22 @@ impl PyComponentLayout {
     fn require_complete(&self) -> bool {
         self.inner.require_complete()
     }
-    /// Return independent ordered zero-based index lists.
+    /// Return a copy of the index lists.
     #[getter]
     fn indices(&self) -> Vec<Vec<usize>> {
         self.inner.indices().to_vec()
     }
-    /// Return the positive complete-design coordinate count.
+    /// Return the number of coordinates of a complete design.
     #[getter]
     fn dimension(&self) -> usize {
         self.inner.dimension()
     }
-    /// Return the positive component count.
+    /// Return the number of components.
     #[getter]
     fn n_components(&self) -> usize {
         self.inner.n_components()
     }
-    /// Project a matching finite box to one checked component's local coordinate order.
+    /// Return the coordinates of a full-design box that belong to one component, in the component order.
     fn project_box(
         &self,
         bounds: &PyDesignBox,
@@ -124,7 +124,7 @@ impl PyComponentLayout {
     }
 }
 
-/// Parse an optional fixed or repeat-last count schedule, preserving None as unavailable.
+/// Parse a count schedule: None, one count, or a list whose last count repeats.
 fn count_schedule(value: &Bound<'_, PyAny>) -> PyResult<Option<ComponentCountSchedule>> {
     if value.is_none() {
         return Ok(None);
@@ -163,11 +163,10 @@ fn count_schedule(value: &Bound<'_, PyAny>) -> PyResult<Option<ComponentCountSch
     }
 }
 
-/// Canonical names of `reference_designs`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The names of `reference_designs`, matched under the rule of `designopt_core::choice_names`.
 const REFERENCE_DESIGNS_NAMES: &[&str] = &["all", "keep", "boundary", "center"];
 
-/// Read PlanarTrimmingOptions overrides with strict scalar types and unchanged omitted native defaults.
+/// Read `PlanarTrimmingOptions` overrides; an omitted key keeps the native default.
 pub(super) fn planar_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PlanarTrimmingOptions> {
@@ -221,11 +220,10 @@ pub(super) fn planar_options(
     Ok(options)
 }
 
-/// Canonical names of `corners_to_test`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The names of `corners_to_test`, matched under the rule of `designopt_core::choice_names`.
 const CORNERS_TO_TEST_NAMES: &[&str] = &["all", "away"];
 
-/// Read CornerTrimmingOptions overrides with strict scalar types and unchanged omitted native defaults.
+/// Read `CornerTrimmingOptions` overrides; an omitted key keeps the native default.
 pub(super) fn corner_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<CornerTrimmingOptions> {
@@ -269,11 +267,10 @@ pub(super) fn corner_options(
     Ok(options)
 }
 
-/// Canonical names of `ranking`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The names of `ranking`, matched under the rule of `designopt_core::choice_names`.
 const RANKING_NAMES: &[&str] = &["sample-counts", "viable-then-measure"];
 
-/// Read ComponentTrimmingOptions overrides with strict scalar types and unchanged omitted native defaults.
+/// Read `ComponentTrimmingOptions` overrides; an omitted key keeps the native default.
 pub(super) fn trimming_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<ComponentTrimmingOptions> {
@@ -360,12 +357,15 @@ pub(super) fn trimming_options(
     Ok(options)
 }
 
-/// Canonical names of `shape_exploration` and `shape_consolidation`, matched under the choice-name rule of
+/// The names of `shape_exploration` and `shape_consolidation`, matched under the rule of
 /// `designopt_core::choice_names`.
 const SHAPE_TYPE_NAMES: &[&str] = &["simple", "advanced"];
 
-/// Read ComponentSsoOptions overrides with strict scalar types and unchanged omitted native defaults.
-/// A component run keeps no physical score, so the dictionary has no physical scoring keys. An unknown key raises `ValueError`.
+/// Read `ComponentSsoOptions` overrides.
+///
+/// An omitted key keeps the native default, and an unknown key raises `ValueError`.
+///
+/// A component run keeps no physical score, so the dictionary has no physical scoring keys.
 pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ComponentSsoOptions> {
     let mut options = ComponentSsoOptions::default();
     if let Some(dictionary) = dictionary {
@@ -570,13 +570,11 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
     Ok(options)
 }
 
-/// Copy a result's native fields and replace reusable geometry with checked immutable wrappers.
+/// Copy a trimming result to a dict, with the regions as Python region objects.
 ///
-/// Each converter below serializes the native record once. The fields that receive a typed
-/// Python wrapper are None placeholders in that serialization (`to_python_except`), so their
-/// keys keep the native field order and their evidence is converted only once.
-/// `all_requested_exclusions_removed` is a native method, not a field, so the trim and iteration
-/// converters add it explicitly: True when `residual_exclusion_indices` is empty.
+/// Each converter below serializes the native record once; the region fields are None placeholders in that
+/// serialization (`to_python_except`), so the keys keep the native field order. The key
+/// `all_requested_exclusions_removed` is True when `residual_exclusion_indices` is empty.
 pub(super) fn trim_to_python<'py>(
     py: Python<'py>,
     result: &ComponentTrimResult,
@@ -595,7 +593,7 @@ pub(super) fn trim_to_python<'py>(
     Ok(record)
 }
 
-/// Preserve all native leanness evidence and expose the selected reusable region geometry.
+/// Copy a leanness result to a dict, with the selected regions as Python region objects.
 fn lean_to_python<'py>(
     py: Python<'py>,
     result: &ComponentLeannessResult,
@@ -610,7 +608,7 @@ fn lean_to_python<'py>(
     Ok(record)
 }
 
-/// Copy unconditional iteration counts and timings, with None for disabled optional evidence.
+/// Copy one iteration record: counts and timings, with None for each disabled optional record.
 ///
 /// `all_requested_exclusions_removed` is True or False after a trim and None when trimming did not run.
 fn iteration_to_python<'py>(
@@ -679,7 +677,7 @@ fn iteration_to_python<'py>(
     Ok(record)
 }
 
-/// Copy final geometry, native termination and work counters, and all requested diagnostic evidence.
+/// Copy a component run result: final regions, termination, work counters, and the requested diagnostics.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &ComponentOptimizationResult,
@@ -738,13 +736,17 @@ pub(super) fn result_to_python<'py>(
     Ok(record)
 }
 
-/// Return native component options without resolving or changing optional phase limits.
+/// Return the default `ComponentSsoOptions` as a dict; optional phase limits stay unresolved (None).
 #[pyfunction]
 fn component_sso_defaults(py: Python<'_>) -> PyResult<Py<PyAny>> {
     to_python(py, &ComponentSsoOptions::default())
 }
 
-/// Resolve optional phase counts through the native planner, including sample schedules and evaluation budgets.
+/// Return the (exploration, consolidation) iteration counts that the planner resolves from `options`.
+///
+/// Two explicit phase limits stay as given. Otherwise the total (`maximum_iterations`, default 40) is split
+/// evenly, or the explicit phase limit is subtracted from it. Evaluation caps do not change the counts.
+/// Raises `ValueError` for invalid options.
 #[pyfunction(signature = (*, options=None))]
 fn component_phase_iterations(options: Option<&Bound<'_, PyDict>>) -> PyResult<(usize, usize)> {
     sso_options(options)?
@@ -752,8 +754,7 @@ fn component_phase_iterations(options: Option<&Bound<'_, PyDict>>) -> PyResult<(
         .map_err(native_error)
 }
 
-/// Canonical names of `region kind`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// The region kind names, matched under the rule of `designopt_core::choice_names`.
 const REGION_KIND_NAMES: &[&str] = &["bounding-box", "convex-hull", "planar", "corner-removal"];
 
 /// Read one region kind per component. None selects bounding boxes for every component.
@@ -779,8 +780,10 @@ fn region_kinds(kinds: Option<Vec<String>>, count: usize) -> PyResult<Vec<Compon
         .collect()
 }
 
-/// Initialize concrete component geometry from contained finite seed/domain boxes and a complete layout.
-/// Kinds contains one native geometry name per component. None selects bounding-box for each component.
+/// Create one region per component from a finite seed box inside a finite domain box.
+///
+/// `kinds` holds one region kind per component ("bounding-box", "convex-hull", "planar", or
+/// "corner-removal"); None selects "bounding-box" for every component. `layout` must be complete.
 #[pyfunction(name = "initialize_component_regions", signature = (initial, domain, layout, kinds=None, *, geometry_work=None))]
 fn py_initialize<'py>(
     py: Python<'py>,
@@ -804,17 +807,27 @@ fn py_initialize<'py>(
     )
 }
 
-/// Grow, sample, evaluate, and trim a Cartesian product of native component regions.
-/// Evaluator receives owned sample-major float64 arrays and returns DesignEvaluation.
-/// A NativeEvaluator runs natively, without a Python call, with the same results and errors.
-/// Progress receives independent iteration evidence; a strict Boolean True requests an ordinary stop.
-/// Optional trimming rankers request lazy measures through owned generator messages. A whole trimmer returns proposed geometry.
-/// Native code validates containment and membership, and retains unknown completion separately.
-/// Return native counts, termination, geometry status, selected regions, and optional diagnostics.
-/// Finite sampled purity does not certify feasibility between evaluated designs.
-/// evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator) before the first
-/// batch, also when no batch runs; the returned object (or None) is the result key evaluator_snapshot,
-/// by identity, and an exception of the call propagates unchanged.
+/// Find a component solution space: grow, sample, evaluate, and trim a Cartesian product of component regions.
+///
+/// Parameters:
+/// - `evaluator(samples)` receives a float64 array with one design per row and returns a `DesignEvaluation`.
+///   A `NativeEvaluator` runs without a Python call, with the same results and errors.
+/// - `initial_regions` holds one region per component of `layout`, inside the finite `domain` box.
+/// - `options` holds `ComponentSsoOptions` keys (see `component_sso_defaults`); `seed` (default 0) seeds the
+///   native random stream.
+/// - `progress(record)` receives each iteration record and returns a bool; True requests a normal stop.
+/// - `trimmer`, `cut_ranker`, `component_ranker`, and `pass_ranker` replace parts of the trimming, as in
+///   `trim_components_with_strategies`. The native code validates containment and membership.
+/// - `ordering(scores)` and `leanness_ordering(scores)` receive the scores of the selected rows and return a
+///   list of removal orders: each is a permutation of zero-based indices into those rows. An empty list
+///   requests no trimming pass.
+/// - `geometry_change(previous_regions, current_regions)` returns the geometry change as a float.
+/// - `evaluator_snapshot(evaluator)` is called once before the first batch, also when no batch runs; its
+///   return value is the result key `evaluator_snapshot`, by identity.
+///
+/// Returns the counts, the termination, the geometry status, the final regions, and the optional
+/// diagnostics. Sampled designs cannot certify that the designs between them are good. The first exception
+/// of a callback propagates unchanged.
 #[pyfunction(name = "optimize_components", signature = (evaluator, initial_regions, domain, layout, *, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None, evaluator_snapshot=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -861,9 +874,11 @@ fn py_optimize_components<'py>(
     )
 }
 
-/// Run `optimize_components` from a numeric seed box and one region kind per component.
-/// The seed defines no earlier solution space, so the first accepted batch makes no geometry comparison and cannot converge.
-/// Kinds contains one native geometry name per component. None selects bounding-box for each component.
+/// Run `optimize_components` from a finite seed box `initial` and one region kind per component.
+///
+/// `kinds` is that of `initialize_component_regions`. The seed defines no earlier solution space, so the
+/// first accepted batch makes no geometry comparison and cannot converge. The other parameters are those of
+/// `optimize_components`.
 #[pyfunction(name = "optimize_components_from_box", signature = (evaluator, initial, domain, layout, *, kinds=None, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None, evaluator_snapshot=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -933,11 +948,11 @@ struct ComponentHooks<'py> {
     ordering: Option<Bound<'py, PyAny>>,
     leanness_ordering: Option<Bound<'py, PyAny>>,
     geometry_change: Option<Bound<'py, PyAny>>,
-    /// Called once as `evaluator_snapshot(evaluator)` before the first batch; see `PythonEvaluator::snapshot`.
+    /// Called once as `evaluator_snapshot(evaluator)` before the first batch.
     evaluator_snapshot: Option<Bound<'py, PyAny>>,
 }
 
-/// Run native growth, sampling, evaluation, and qualified component strategies from one start.
+/// Run a component optimization from one start, with the optional Python hooks.
 #[allow(
     clippy::too_many_arguments,
     reason = "The evaluator, the start, the domain, the layout, the options, the seed, and the hooks are independent."
@@ -1122,8 +1137,12 @@ fn run_components<'py>(
     result_to_python(py, &result)
 }
 
-/// Trim native component geometry against finite full-design samples and aligned Boolean labels/scores.
-/// Return reusable regions, actual residual exclusions, search completion, geometry status, and optional cut evidence.
+/// Trim component regions so that they exclude unwanted evaluated designs.
+///
+/// `samples` holds finite full designs, one per row. `acceptable`, `useful` (Boolean), and `scores` (float)
+/// hold one entry per row. `options` holds `ComponentTrimmingOptions` keys; `seed` (default 0) seeds the
+/// native random stream. Returns the trimmed regions, the rows that remain excluded, whether the search is
+/// complete, the geometry status, and the optional cut records.
 #[pyfunction(name = "trim_components", signature = (regions, layout, samples, acceptable, useful, scores, *, options=None, seed=0))]
 #[allow(
     clippy::too_many_arguments,
@@ -1159,16 +1178,19 @@ fn py_trim_components<'py>(
     )
 }
 
-/// Draw region-feasible full-design rows through native component sampling and declared custom providers.
-/// Return partial output and actual local proposal/filler counts if a configured work cap stops sampling.
-/// Dynamic provider distributions need not be uniform or independent.
+/// Sample full designs whose component coordinates lie in each component region, one component at a time.
+///
+/// Each component samples its own region independently. When a work cap stops the sampling, the result holds
+/// the partial rows and the proposal and filler counts. A dynamic region provider can have a distribution
+/// that is not uniform or not independent.
 ///
 /// `sample_design_space=True` proposes in each region's outer bounds instead of its sampling box.
 /// `maximum_evaluations_per_component` (positive or None) caps the membership rows of one component.
 /// `require_complete_component_partition=False` accepts a partial layout; the uncovered columns are NaN.
 /// `sampler(bounds, count, seed)` (default None: uniform proposals) is a custom base sampler: it returns
-/// `(count, box width)` finite rows inside the proposal box of one component, for every proposal and padding filler.
-/// Rejection keeps the sampler distribution restricted to the region, so only a uniform sampler gives uniform samples.
+/// `(count, box width)` finite rows inside the proposal box of one component, for every proposal and padding
+/// filler. Rejection keeps the sampler distribution restricted to the region, so only a uniform sampler gives
+/// uniform samples.
 #[pyfunction(name = "sample_individual_feasible", signature = (regions, layout, count, *, options=None, seed=0, sample_design_space=false, maximum_evaluations_per_component=None, require_complete_component_partition=true, sampler=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -1211,11 +1233,9 @@ fn py_sample_components(
     to_python(py, &finish_native(result, &owned_regions)?)
 }
 
-/// Adapt an optional Python base sampler of the component samplers.
+/// Adapt an optional Python base sampler `(bounds, count, seed) -> rows`; None selects uniform proposals.
 ///
-/// Input: None (uniform proposals) or a callable `(bounds, count, seed) -> rows`, as the box SSO `sampler`.
-/// Output: the native sampler adapter, which keeps the first Python exception in `errors`. Error: `TypeError`
-/// for a value that is not callable.
+/// The adapter keeps the first Python exception in `errors`. A value that is not callable raises `TypeError`.
 fn base_sampler<'a, 'py>(
     sampler: Option<Bound<'py, PyAny>>,
     errors: &'a RefCell<Option<PyErr>>,
@@ -1276,9 +1296,11 @@ fn py_sample_all_feasible(
     to_python(py, &finish_native(result, &owned_regions)?)
 }
 
-/// Assemble full-design boundary-evidence rows without evaluating a model.
-/// Simple fills absent coordinates uniformly. Advanced inserts each component's shape into feasible complements.
-/// These auxiliary rows need not belong to the full region product or satisfy model requirements.
+/// Build auxiliary full-design rows that trace the shape of each component region, without a model call.
+///
+/// `shape_type` "simple" fills the other coordinates uniformly; "advanced" (default) inserts the shape of each
+/// component into designs that lie inside the regions of the other components. The rows need not lie in the
+/// product of the regions, and they are not evaluated.
 #[pyfunction(name = "sample_component_shapes", signature = (regions, layout, *, shape_type="advanced", options=None, seed=0))]
 fn py_sample_shapes(
     py: Python<'_>,
@@ -1313,7 +1335,7 @@ fn py_sample_shapes(
     )
 }
 
-/// Register complete component geometry, sampling, trimming, and optimization interfaces.
+/// Register the component bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyComponentLayout>()?;
     module.add_function(wrap_pyfunction!(component_sso_defaults, module)?)?;
@@ -1329,8 +1351,12 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Remove non-useful evaluated evidence while protecting every initially joint acceptable/useful evaluated row.
-/// Auxiliary shape/padding rows are neither protected nor requested for removal. Return actual native cut and residual evidence.
+/// Trim component regions to remove the evaluated rows that are not useful.
+///
+/// Every evaluated row that is both acceptable and useful at the start stays inside.
+///
+/// `is_auxiliary` marks shape and padding rows; they are neither kept nor removed on purpose. The other
+/// parameters are those of `trim_components`. Returns the cuts and the rows that remain.
 #[pyfunction(name = "make_components_lean", signature = (regions, layout, samples, acceptable, useful, scores, is_auxiliary, *, options=None))]
 #[allow(
     clippy::too_many_arguments,

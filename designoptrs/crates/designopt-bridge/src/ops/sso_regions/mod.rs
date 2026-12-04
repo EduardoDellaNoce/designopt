@@ -1,7 +1,4 @@
-//! Native solution-space optimization, regions, and product-family workflows.
-//!
-//! All numerical decisions remain in designopt-sso and designopt-regions.
-//! Arrays contain row-major, sample-major data. Handles stay on their owner thread.
+//! Solution space optimization (SSO), region, and product-family handlers. Arrays hold one sample per row.
 
 mod batch;
 mod component_strategies;
@@ -20,7 +17,7 @@ use crate::Registry;
 
 pub(crate) use evaluators::compensation_diagnostics_value;
 
-/// Register implemented native operations and classes. No unsupported handler enters this inventory.
+/// Register the native operations and classes.
 pub(crate) fn register(registry: &mut Registry) {
     regions::register(registry);
     point_hull::register(registry);

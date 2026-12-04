@@ -1,4 +1,4 @@
-//! Expose native per-output Bayesian learning with synchronous batch optimizers and explicit lifecycle collaborators.
+//! Bayesian learning workflow (one uncertainty maximum per output) and the shared lifecycle callbacks.
 
 use super::acquisition::optimizer_options;
 use super::callback_surrogate::{BindingModel, ModelTemplate, model_to_python};
@@ -27,7 +27,7 @@ use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::{cell::RefCell, rc::Rc};
 
-/// Own optional synchronous lifecycle collaborators without thread-safety requirements.
+/// The optional lifecycle callbacks that several learning workflows share.
 #[derive(Default)]
 pub(super) struct WorkflowCallbacks {
     pub(super) initial_sampler: Option<Py<PyAny>>,
@@ -37,7 +37,7 @@ pub(super) struct WorkflowCallbacks {
     pub(super) trace_sink: Option<Py<PyAny>>,
 }
 
-/// Parse only shared lifecycle collaborators; strategy collaborators have separate named arguments.
+/// Read the shared lifecycle callbacks of a `callbacks` dictionary; an unknown name raises `ValueError`.
 pub(super) fn workflow_callbacks(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<WorkflowCallbacks> {
@@ -66,7 +66,7 @@ pub(super) fn workflow_callbacks(
     Ok(callbacks)
 }
 
-/// Reject a noncallable collaborator before native evaluation or model fitting starts.
+/// Raise `TypeError` when a callback is not callable.
 pub(super) fn require_callable(value: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
     if !value.is_callable() {
         return Err(PyTypeError::new_err(format!("{name} must be callable")));
@@ -74,7 +74,8 @@ pub(super) fn require_callable(value: &Bound<'_, PyAny>, name: &str) -> PyResult
     Ok(())
 }
 
-/// Copy a box as lower/upper rows and require an owned real sample matrix from the caller's exact-count sampler.
+/// Call `sampler(bounds, count)` with a (2, dimension) array of lower and upper bounds and copy the sample
+/// rows.
 pub(super) fn sample(
     callback: &Py<PyAny>,
     region: &DesignBox,
@@ -93,7 +94,7 @@ pub(super) fn sample(
     })
 }
 
-/// Supply an owned DesignBox and require an owned real sample matrix from the existing proposal-sampler protocol.
+/// Call `sampler(region, count)` with a `DesignBox` and copy the sample rows.
 pub(super) fn sample_box(
     callback: &Py<PyAny>,
     region: &DesignBox,
@@ -115,8 +116,13 @@ pub(super) fn sample_box(
     })
 }
 
-/// Install copied-input, transactional model collaborators around a native runner with any explicit round-state type.
-/// The runner consumes no borrowed callback. Parameter snapshots are owned real arrays; complete model snapshots need an independent provider.
+/// Run a native workflow with the shared lifecycle callbacks installed.
+///
+/// The callback protocols are: `initial_sampler(bounds, count)` returns `count` sample rows (see [`sample`]);
+/// `fitter(model, samples, measures, {"operation", "iteration"})` fits `model` in place and returns None;
+/// `parameter_snapshotter(model)` returns a real array; `model_snapshotter(model)` returns an independent
+/// fitted model; `trace_sink(record)` receives each completed round. Each callback receives copies. Without
+/// `model_snapshotter`, the "full-models" and "checkpoints" snapshot modes copy the model natively.
 pub(super) fn with_workflow_callbacks<A, T>(
     callbacks: &WorkflowCallbacks,
     snapshot_policy: &LearningSnapshotPolicy,
@@ -259,7 +265,7 @@ pub(super) fn with_workflow_callbacks<A, T>(
     result.map_err(native_error)
 }
 
-/// Parse native Bayesian strategy controls without changing the separate physical-work budgets.
+/// Parse the `strategy_options` of `train_bayesian_workflow`; an unknown key raises `ValueError`.
 fn bayesian_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<BayesianWorkflowOptions> {
     let mut options = BayesianWorkflowOptions::default();
     if let Some(dictionary) = dictionary {
@@ -296,7 +302,7 @@ fn bayesian_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bayesian
     Ok(options)
 }
 
-/// Return copied strategy settings, including ten-start defaults and the native local optimizer controls.
+/// Copy the effective strategy options, with the acquisition optimizer options.
 fn bayesian_options_result<'py>(
     py: Python<'py>,
     options: &BayesianWorkflowOptions,
@@ -315,7 +321,7 @@ fn bayesian_options_result<'py>(
     Ok(result)
 }
 
-/// Parse an explicit full-batch report; missing convergence and work remain unavailable rather than becoming successful zero-work evidence.
+/// Parse the final report of a batch optimizer; a missing convergence or count stays unavailable, not zero.
 fn batch_from_python(dictionary: &Bound<'_, PyDict>) -> PyResult<BayesianOptimizationBatch> {
     let designs = dictionary
         .get_item("designs")?
@@ -363,7 +369,11 @@ fn batch_from_python(dictionary: &Bound<'_, PyDict>) -> PyResult<BayesianOptimiz
     Ok(result)
 }
 
-/// Keep the borrowed acquisition on the native stack while Python yields query matrices and receives copied score vectors.
+/// Run a Python batch optimizer as a generator: it yields query rows, receives their acquisition values, and
+/// returns its report dictionary. A function that returns the report directly is also accepted.
+///
+/// The acquisition is a native borrow that cannot outlive this call, so the optimizer reaches it only
+/// through these requests.
 fn batch_optimize(
     py: Python<'_>,
     callback: &Py<PyAny>,
@@ -399,7 +409,7 @@ fn batch_optimize(
     }
 }
 
-/// Copy an optimizer's complete optional report and each retained native trial without inferring actual work from reported counts.
+/// Copy a batch optimizer report with its retained trials; reported counts are not taken as measured work.
 fn batch_result<'py>(
     py: Python<'py>,
     record: &BayesianOptimizationBatch,
@@ -434,7 +444,8 @@ fn batch_result<'py>(
     Ok(result)
 }
 
-/// Copy immutable per-output starts, optimizer evidence, recomputed scores, selected rows, and actual collaborator counts.
+/// Copy the strategy state of one round: per output, the starts, the optimizer result, the recomputed
+/// acquisition, the selected designs, and the call counts.
 pub(super) fn bayesian_state_result(
     py: Python<'_>,
     records: &Vec<BayesianOutputSelection>,
@@ -482,7 +493,11 @@ pub(super) fn bayesian_state_result(
     Ok(result.into_any().unbind())
 }
 
-/// Grow an optional finite initial region by a nonnegative fraction of domain widths and clip it natively to the domain.
+/// Return the initial sampling region: `initial_region` grown by `growth`, clipped to `bounds`.
+///
+/// Each face moves outward by `growth` times the width of `bounds` in its coordinate. `initial_region` None
+/// selects `bounds`. `growth` (default 0.1) is a finite nonnegative real number. Raises `ValueError` for
+/// invalid inputs.
 #[pyfunction]
 #[pyo3(
     signature=(bounds, initial_region=None, growth=StrictReal(0.1)),
@@ -503,9 +518,22 @@ fn grown_initial_sampling_region(
     })
 }
 
-/// Learn one uncertainty maximum per output with native novelty, fitting, budgets, and lifecycle controls.
-/// Ten independent starts per output remain the default. Native coordinate pattern search differs from SciPy L-BFGS-B and certifies no global maximum.
-/// Custom samplers return exactly the requested finite in-box rows. Custom batch optimizers return one finite in-box row per start.
+/// Learn a surrogate by adding, per output, the design of largest predicted uncertainty in each round.
+///
+/// The parameters `model`, `evaluate`, `bounds`, `initialization`, `initial_designs`, `initial_measures`,
+/// `initial_region`, `options`, `callbacks`, and `seed` are those of `train_learning_workflow`;
+/// `callbacks` has no `training_weight_function`. `options` overrides a Bayesian profile of the defaults:
+/// `fit_policy` "append-update", `batch_policy` "all-proposals", and `retain_empty_rounds` and
+/// `retain_accepted_training_rows` True. With "sample", the initial region is
+/// `grown_initial_sampling_region(bounds, initial_region, initial_region_growth)`.
+///
+/// `strategy_options`: `starts_per_output` (default 10), `optimizer` (the options of
+/// `optimize_acquisition`), `nonconvergence` ("use-candidate", the default, keeps a nonconverged bounded
+/// candidate; "error" raises), and `retain_diagnostics` (default True).
+/// `sampler(region, count)` returns exactly `count` finite rows inside `region`. `optimizer(starts, bounds,
+/// options)` returns a report dict with one finite row per start in `designs`, or is a generator that
+/// yields query rows and receives their acquisition values. The default optimizer is a bounded coordinate
+/// pattern search, so no result is a certified global maximum.
 #[pyfunction]
 #[pyo3(signature=(model, evaluate, bounds, *, initialization="sample", initial_designs=None, initial_measures=None, initial_region=None, initial_region_growth=None, options=None, strategy_options=None, callbacks=None, sampler=None, optimizer=None, seed=0))]
 #[allow(
@@ -622,7 +650,7 @@ fn train_bayesian_workflow<'py>(
     workflow_with_state(py, record, errors, &bayesian_state_result)
 }
 
-/// Register the complete Bayesian lifecycle surface and native grown-region helper.
+/// Register the Bayesian learning workflow bindings.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(grown_initial_sampling_region, module)?)?;
     module.add_function(wrap_pyfunction!(train_bayesian_workflow, module)?)?;

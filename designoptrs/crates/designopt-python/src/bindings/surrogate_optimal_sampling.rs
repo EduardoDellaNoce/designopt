@@ -1,4 +1,4 @@
-//! Native optimal regional sampling with copied callbacks and safely scoped generator optimizer queries.
+//! Bind the multistart optimal acquisition samplers and the Python optimizer protocol.
 
 use super::acquisition::{PyResponseLimits, optimizer_options, selection_result};
 use super::callback_surrogate::ModelTemplate;
@@ -19,7 +19,7 @@ use pyo3::types::{PyDict, PyList};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-/// Copy native acquisition optimizer controls for a Python optimizer collaborator.
+/// Copy the acquisition optimizer options into the dictionary that a Python optimizer receives.
 pub(super) fn optimizer_controls<'py>(
     py: Python<'py>,
     options: &AcquisitionOptimizerOptions,
@@ -33,14 +33,14 @@ pub(super) fn optimizer_controls<'py>(
     Ok(result)
 }
 
-/// Read a required typed report field without inventing missing numerical evidence.
+/// Read a required report field; a missing field raises `ValueError`.
 fn required<'py>(dictionary: &Bound<'py, PyDict>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     dictionary
         .get_item(name)?
         .ok_or_else(|| PyValueError::new_err(format!("optimizer report requires {name}")))
 }
 
-/// Parse copied custom optimizer history and strictly validate every scalar control.
+/// Read the optional `history` of an optimizer report; every field is checked.
 fn history_from_python(
     value: &Bound<'_, PyAny>,
 ) -> PyResult<Option<Vec<SamplingOptimizationIteration>>> {
@@ -77,7 +77,7 @@ fn history_from_python(
     Ok(Some(history))
 }
 
-/// Parse custom coordinates and optional optimizer evidence without converting unknown convergence into success.
+/// Read an optimizer report; an absent `converged` stays unknown and never becomes success.
 pub(super) fn trial_from_python(
     dictionary: &Bound<'_, PyDict>,
 ) -> PyResult<SamplingOptimizationTrial> {
@@ -105,8 +105,10 @@ pub(super) fn trial_from_python(
     Ok(result)
 }
 
-/// Drive a custom optimizer generator while its borrowed native query functions remain inside this Rust stack frame.
-/// Each yield requests acquisition or constraint values for owned rows. The final return supplies the optimizer report.
+/// Drive a Python optimizer; `sample_limit_optimal_acquisition` documents the protocol.
+///
+/// A generator optimizer yields queries while the native query functions stay borrowed in this
+/// stack frame.
 pub(super) fn python_optimizer(
     py: Python<'_>,
     callback: &Py<PyAny>,
@@ -164,7 +166,7 @@ pub(super) fn python_optimizer(
     }
 }
 
-/// Copy every trial's own coordinates, objective, and optional convergence/work evidence.
+/// Copy one trial: its design, objective, and optional convergence and work records.
 pub(super) fn trial_result<'py>(
     py: Python<'py>,
     record: &SamplingOptimizationTrial,
@@ -198,7 +200,7 @@ pub(super) fn trial_result<'py>(
     Ok(result)
 }
 
-/// Copy native optimal-sampling counts and reports independently of optional retained candidate arrays.
+/// Copy the optimal-sampling counts and reports; the candidate arrays are None unless retained.
 pub(super) fn diagnostics_result<'py>(
     py: Python<'py>,
     record: &OptimalSamplingDiagnostics,
@@ -287,7 +289,7 @@ pub(super) fn diagnostics_result<'py>(
     Ok(result)
 }
 
-/// Copy the selected design and separate membership, reported convergence, and actual predictor work.
+/// Copy the selected design with its membership, reported convergence, and actual predictor work.
 fn sampling_result<'py>(
     py: Python<'py>,
     record: OptimalSamplingResult,
@@ -304,7 +306,7 @@ fn sampling_result<'py>(
     Ok(result)
 }
 
-/// Run the selected native multistart sampler and keep every Python callback inside its safe native borrow scope.
+/// Run the limit or exploration optimal sampler with the optional Python callbacks.
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep target, ledger, budgets, and each independent collaborator visible."
@@ -459,8 +461,43 @@ fn sample_optimal<'py>(
     sampling_result(py, model.finish(result)?)
 }
 
-/// Run native multistart limit acquisition sampling and retain independent convergence, membership, and work evidence.
-/// Python collaborators receive copied inputs. A custom optimizer returns a report or yields scoped native query requests.
+/// Select up to one novel design near the response limits by maximizing an acquisition from several
+/// starts.
+///
+/// Each sampled start is optimized independently, and the largest eligible gain wins. When repeated
+/// evaluations are not allowed, a refinement that repeats a ledger design or an earlier refinement
+/// falls back to its start, and its gain is recomputed.
+///
+/// Parameters:
+/// - `model`, `bounds`, `output`, `lower`, `upper`, `evaluation_ledger`,
+///   `allow_repeated_evaluations`, `requested_count`, `seed`: as for `sample_limit_random`.
+/// - `options` (dict or None): the fields of the native `OptimalSamplingOptions`
+///   (designopt-surrogate), which documents their meanings and defaults: `trial_count`,
+///   `exploration_factor`, `optimizer` (the acquisition optimizer options: `maximum_iterations`,
+///   `initial_step`, `step_tolerance`, `retain_history`, and `refined_starts`, which must stay
+///   unset here), `retain_candidates`, and `nonconvergence` ("use-candidate" or "error").
+/// - `sampler` (callable or None): `sampler(region, count)` returns the start rows, as for
+///   `sample_limit_random`.
+/// - `acquisition` (callable or None): `acquisition(prediction, limits, factor)` takes a
+///   `Prediction`, a `ResponseLimits`, and the exploration factor, and returns one value per
+///   predicted row.
+/// - `optimizer` (callable or None): `optimizer(start, bounds, options)` takes the start (1D
+///   array), a `DesignBox`, and the optimizer options dictionary. It returns a report, or it is a
+///   generator: it yields queries `{"kind": "acquisition" | "constraint", "samples": 2D array}`,
+///   receives the values through `send`, and returns the report. A report has `design` and
+///   `objective`, and optionally `converged`, `termination`, `reported_query_rows`, `iterations`,
+///   `status_codes`, and `history` (a list of `{iteration, design, acquisition,
+///   constraint_residual, relative_step}`).
+///
+/// Returns: a dictionary with the selected design, its membership, the reported convergence, and
+/// the actual predictor work.
+///
+/// Raises:
+/// - `ValueError`: invalid input, an unknown option, report, or query field.
+/// - `RuntimeError`: a gain that is not finite, a prediction of the wrong shape, or a trial that
+///   does not converge under `nonconvergence="error"`.
+///
+/// The first exception of a Python callable is raised unchanged.
 #[pyfunction]
 #[pyo3(signature=(model, bounds, output, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, sampler=None, acquisition=None, optimizer=None))]
 #[allow(
@@ -504,8 +541,13 @@ fn sample_limit_optimal_acquisition<'py>(
     )
 }
 
-/// Run native multistart exploration acquisition sampling and retain independent convergence, membership, and work evidence.
-/// Python collaborators receive copied inputs. A custom optimizer returns a report or yields scoped native query requests.
+/// Select up to one novel design inside the requested response region by maximizing an acquisition
+/// from several starts.
+///
+/// The default acquisition is the predicted standard deviation. When no eligible result belongs to
+/// the region, the largest gain is kept and the regional fallback is reported. Parameters and
+/// errors are as for `sample_limit_optimal_acquisition`, but at least one of `lower` and `upper` is
+/// required, and `options["exploration_factor"]` raises `ValueError`.
 #[pyfunction]
 #[pyo3(signature=(model, bounds, output, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, sampler=None, acquisition=None, optimizer=None))]
 #[allow(
@@ -549,7 +591,7 @@ fn sample_exploration_optimal_acquisition<'py>(
     )
 }
 
-/// Register complete native multistart optimal sampling interfaces.
+/// Register the optimal acquisition samplers.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(sample_limit_optimal_acquisition, module)?)?;
     module.add_function(wrap_pyfunction!(

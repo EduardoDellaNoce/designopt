@@ -1,4 +1,4 @@
-//! Finite differences estimate derivatives from nearby finite model evaluations.
+//! Finite-difference coefficients and derivatives of models and signals.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,17 +10,34 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DesignBox, DesignOptError, Result};
 
-/// Return polynomial finite-difference weights at offset zero for distinct finite `offsets`.
+/// Return the finite-difference weights of derivative `order` at offset zero for the nodes `offsets`.
 ///
-/// The derivative order must be smaller than the positive node count.
-/// Applying these weights to values at `x + offsets * h` estimates the derivative multiplied by `h.powi(order)`.
-/// Divide the weighted sum by the physical step once per derivative order.
-/// The weights reproduce polynomial derivatives through degree `offsets.len() - 1`.
+/// The weighted sum of values at `x + offsets * h` estimates the derivative times `h.powi(order)`, so divide
+/// the sum by the physical step `h` once per derivative order. The weights are exact for polynomials up to
+/// degree `offsets.len() - 1`. The Fornberg recurrence computes them from the interpolating polynomial without
+/// inverting a Vandermonde matrix. The nodes are scaled first to avoid overflow. Widely separated nodes can
+/// still be poorly conditioned;
+/// [`finite_differences_coefficients_with_diagnostics`](crate::finite_differences_coefficients_with_diagnostics)
+/// estimates the conditioning.
 ///
-/// The Fornberg recurrence builds interpolation derivatives without a Vandermonde matrix inversion.
-/// Scale nodes before the recurrence to reduce unnecessary overflow. Retain every nonzero coefficient.
-/// Reject nonfinite weights, coefficient underflow, or failed polynomial-moment checks.
-/// Widely separated nodes can remain poorly conditioned despite these checks.
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for no node, a nonfinite or repeated node, or `order` at least the node
+///   count.
+/// - [`DesignOptError::Numerical`] for a nonfinite weight, a weight that underflows to zero, or weights that
+///   fail the polynomial moment check.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_core::finite_differences_coefficients;
+/// use designopt_core::ndarray::array;
+///
+/// let weights = finite_differences_coefficients(array![-1.0, 0.0, 1.0].view(), 1)?;
+/// assert!((weights[0] + 0.5).abs() < 1e-15 && weights[1].abs() < 1e-15);
+/// assert!((weights[2] - 0.5).abs() < 1e-15);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
 pub fn finite_differences_coefficients(
     offsets: ArrayView1<'_, f64>,
     order: usize,
@@ -126,14 +143,20 @@ pub fn finite_differences_coefficients(
     Ok(weights)
 }
 
-/// Differentiate finite uniformly spaced signal values with a shifted polynomial stencil.
+/// Differentiate a uniformly sampled signal with polynomial stencils of `stencil_width` points.
 ///
-/// The positive finite spacing is `step`. `stencil_width` must exceed `order` and not exceed the signal length.
-/// Return one derivative per input value. Shift the full stencil near either endpoint.
-/// Subtract each target's base value before applying nonzero-order weights to reduce cancellation.
-/// Polynomial reproduction assumes uniform sample spacing and sufficient smoothness across every stencil.
-/// The weights depend only on the target position inside its stencil, so at most `stencil_width` weight sets exist.
-/// Each set is solved once, at its first target, and reused for later targets with the same position.
+/// Each stencil is centered on its target and shifted inward at the ends, so it keeps its full width. The
+/// target value is subtracted before weighting, which reduces cancellation. The method assumes uniform spacing
+/// and a signal that is smooth across every stencil. [`signal_derivative`](crate::signal_derivative) adds
+/// coordinate checks and a conditioning estimate.
+///
+/// Inputs: `values`, finite; `step`, the positive finite spacing; `stencil_width`, larger than `order` and at
+/// most the signal length.
+///
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for a nonfinite value, an invalid step, or an invalid stencil width.
+/// - [`DesignOptError::Numerical`] when a weight or a derivative is not finite.
 pub fn finite_differences_derivative(
     values: ArrayView1<'_, f64>,
     step: f64,
@@ -182,7 +205,7 @@ pub fn finite_differences_derivative(
     Ok(derivative)
 }
 
-/// Derivative information to calculate for every sample and model output.
+/// The derivatives that [`differentiate`] calculates. No default exists: a caller states the order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DerivativeOrder {
@@ -192,24 +215,30 @@ pub enum DerivativeOrder {
     Hessian,
 }
 
-/// Step selection, box bounds, evaluation budgets, and optional derivative evidence.
+/// Options of [`differentiate`].
 #[derive(Debug, Clone, Serialize)]
 pub struct DifferentiationOptions {
-    /// Positive finite scalar or coordinate-width step factors. `None` selects the order-specific default.
+    /// Step factors, positive and finite: one scalar or one per coordinate. Default: `None`, which selects
+    /// `f64::EPSILON.cbrt()` (about `6e-6`) for a Jacobian and `1e-4` for a Hessian. Tradeoff: a smaller step
+    /// reduces the truncation error but amplifies rounding error and model noise.
     pub step_size: Option<Array1<f64>>,
-    /// Positive finite scalar or coordinate-width characteristic sizes. Defaults to one.
+    /// Typical coordinate sizes for relative steps, positive and finite: one scalar or one per coordinate.
+    /// Default: `None`, which means one.
     pub typical_x: Option<Array1<f64>>,
-    /// Scale each step by `max(abs(x), typical_x)`. Defaults to true.
+    /// Multiply each step factor by `max(abs(x), typical_x)` to get the physical step. Default: `true`.
     pub use_relative_step_size: bool,
-    /// Optional finite bounds. Shift or reduce stencils near faces. Fixed coordinates have zero allowed-motion derivatives.
+    /// Box that every evaluated point stays in. Near a face, the stencil is shifted or shortened. A fixed
+    /// coordinate gets a zero derivative. Default: `None`, no bounds.
     pub bounds: Option<DesignBox>,
-    /// Maximum number of evaluated model rows. `None` means no explicit limit.
+    /// Largest number of evaluated model rows. Default: `None`, no limit.
     pub max_evaluations: Option<usize>,
-    /// Positive maximum rows sent to one model call. Defaults to 1024.
-    /// One call holds the complete stencil rows of one or more consecutive base samples.
-    /// A stencil with more rows than this size is split over several calls of its own.
+    /// Largest number of rows in one model call, at least 1. Default: `1024`.
+    ///
+    /// One call holds the complete stencil rows of one or more consecutive samples, which reduces the per-call
+    /// cost of host callbacks. A stencil with more rows than this size is split over several calls of its own.
     pub evaluation_batch_size: usize,
-    /// Retain stencil points, model values, and actual physical steps.
+    /// Keep the evaluated points, the model values, and the physical steps in
+    /// [`DifferentiationResult::diagnostics`]. Default: `false`.
     pub retain_diagnostics: bool,
 }
 
@@ -227,66 +256,72 @@ impl Default for DifferentiationOptions {
     }
 }
 
-/// Ordinary derivative-work termination.
+/// Why [`differentiate`] stopped. Both values are ordinary ends, not errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DifferentiationTermination {
     /// Every supplied sample has complete derivative information.
     AllSamplesCompleted,
-    /// The evaluation budget could not complete the next sample's stencil.
+    /// The next sample's stencil does not fit `max_evaluations`. The result holds the samples before it.
     EvaluationBudgetExhausted,
 }
 
-/// Optional points and values used to construct completed derivatives.
+/// The evaluations behind the completed derivatives.
 #[derive(Debug, Clone, Serialize)]
 pub struct DerivativeDiagnostics {
     /// Evaluated design rows in callback order.
     pub points: Array2<f64>,
     /// Model values for each evaluated row.
     pub values: Array2<f64>,
-    /// Actual per-sample physical stencil scales. Fixed coordinates report zero.
+    /// Physical step of each completed sample and coordinate. A fixed coordinate reports zero.
     pub step_size: Array2<f64>,
     /// Number of model callback batches.
     pub batches: usize,
 }
 
-/// Complete derivative rows, counts, timing, and an ordinary termination signal.
+/// Result of [`differentiate`]. It holds only completed samples, in input order.
 #[derive(Debug, Clone, Serialize)]
 pub struct DifferentiationResult {
-    /// Model values at completed base samples, shaped samples by outputs.
+    /// Model values at the completed samples, shape samples by outputs. With no completed sample, the output
+    /// width is unknown and is zero.
     pub values: Array2<f64>,
     /// First derivatives, shaped samples by outputs by design coordinates.
     pub jacobian: Array3<f64>,
-    /// Optional second derivatives, shaped samples by outputs by first coordinate by second coordinate.
+    /// Second derivatives for [`DerivativeOrder::Hessian`], shape samples by outputs by coordinates by
+    /// coordinates; otherwise `None`.
     pub hessian: Option<Array4<f64>>,
     /// Number of evaluated model rows, including base rows.
     pub evaluations: usize,
-    /// Reason derivative evaluation stopped.
+    /// Why the evaluation stopped.
     pub termination: DifferentiationTermination,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
-    /// Optional evaluated points, values, and physical stencil scales.
+    /// Evaluations, with [`DifferentiationOptions::retain_diagnostics`]; otherwise `None`.
     pub diagnostics: Option<DerivativeDiagnostics>,
 }
 
-/// Estimate Jacobians, and optionally Hessians, for finite sample-major design rows.
+/// Estimate the Jacobian, and optionally the Hessian, of a model at each sample row by finite differences.
 ///
-/// This is the simple path. It always uses the three-point central stencil with relative points `[-1, 0, 1]`, the default stencil.
-/// Use `differentiate_stencil` to choose other relative points. That function fits its stencils with its own code.
+/// A finite difference estimates a derivative from model values at nearby points. This function uses the
+/// three-point central stencil (relative points `[-1, 0, 1]`) along each coordinate; use
+/// [`differentiate_stencil`](crate::differentiate_stencil) for other stencils. At a box face, the stencil shifts
+/// to a three-point one-sided stencil, shortened to fit the interval, and the weights are recomputed from the
+/// representable node positions. No point leaves the box. A Hessian reuses the axis points and adds
+/// tensor-product stencils for the mixed derivatives. The estimate assumes a smooth model; it proves nothing
+/// about smoothness or optimality.
 ///
-/// The mutable model receives finite design batches and returns one finite output row per design row.
-/// Output width must remain constant. Return only complete sample derivatives when the evaluation budget ends.
-/// A stencil plan does not depend on model values. Plans of consecutive samples therefore share one model call,
-/// up to `evaluation_batch_size` rows. This cuts the per-call cost of host callbacks. Row order stays sample order.
-/// With no evaluated samples, output width is unavailable and represented by zero output columns.
-/// Zero input rows are valid. At least one design coordinate is required.
+/// The stencil rows of a sample do not depend on model values, so the rows of consecutive samples share one model
+/// call (see [`DifferentiationOptions::evaluation_batch_size`]). The rows keep sample order. The model returns one
+/// finite output row per input row, with a constant width. When the budget ends, the result holds only the
+/// completed samples (see [`DifferentiationTermination`]). Zero sample rows are valid.
 ///
-/// Use three-point central stencils when they fit. At a box face, shift to a three-point one-sided stencil.
-/// Reduce a shifted stencil to fit the available interval. Recompute coefficients from representable node positions.
-/// Fixed coordinates have zero derivatives along allowed box motions, without evaluating outside the box.
-/// Defaults use `EPSILON.cbrt()` for Jacobians and `1e-4` for Hessians, before optional relative scaling.
-/// Small steps reduce truncation error but amplify rounding error and model noise.
-/// Hessians reuse axis points and add tensor-product mixed stencils. No derivative-free optimum or smoothness claim is implied.
+/// # Errors
+///
+/// - [`DesignOptError::InvalidInput`] for zero coordinates, a nonfinite sample, a zero batch size, bounds of
+///   another width or that do not contain every sample, or invalid step options.
+/// - [`DesignOptError::Evaluation`] when the model returns another row count, a changed width, or a nonfinite value.
+/// - [`DesignOptError::Numerical`] when a derivative is not finite.
+/// - Model errors propagate. An error of an earlier sample takes priority over a later one.
 pub fn differentiate<F>(
     samples: ArrayView2<'_, f64>,
     model: &mut F,

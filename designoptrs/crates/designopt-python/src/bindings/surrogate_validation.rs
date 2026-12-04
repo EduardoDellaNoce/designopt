@@ -1,4 +1,5 @@
-//! Native finite-sample uncertainty validation without fabricated error thresholds or unchecked labels.
+//! Bind the finite-sample validation of model uncertainty: the error threshold and the
+//! uncertainty-score search.
 
 use super::callback_surrogate::ModelTemplate;
 use super::conversion::policy_from_python;
@@ -19,7 +20,8 @@ use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 
-/// Copy the frozen conversion policy, including native normalization factors and absent optional vectors.
+/// Copy the frozen conversion policy, with the normalization factors and None for absent optional
+/// vectors.
 fn conversion_result<'py>(
     py: Python<'py>,
     policy: &DeficitConversionPolicy,
@@ -71,7 +73,7 @@ fn conversion_result<'py>(
     Ok(result)
 }
 
-/// Parse shared scoring policies and preserve their default when no dictionary is supplied.
+/// Read a scoring policy mapping; None keeps the default policy.
 fn scoring_policy(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<DeficitScoringPolicy> {
     dictionary.map_or_else(
         || Ok(DeficitScoringPolicy::default()),
@@ -79,7 +81,7 @@ fn scoring_policy(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<DeficitSco
     )
 }
 
-/// Copy the independently selected feasible-margin and violation-ranking policies.
+/// Copy both ranking policies of a scoring policy.
 fn scoring_result<'py>(
     py: Python<'py>,
     policy: &DeficitScoringPolicy,
@@ -90,7 +92,8 @@ fn scoring_result<'py>(
     Ok(result)
 }
 
-/// Name observed-error evidence without interpreting an error-free sample as a global guarantee.
+/// Name a validation status: "observed-errors" (the threshold is the largest absolute predicted
+/// score of an error) or "no-errors-observed" (the threshold is None).
 fn validation_status(value: UncertaintyValidationStatus) -> &'static str {
     match value {
         UncertaintyValidationStatus::ObservedErrors => "observed-errors",
@@ -98,8 +101,29 @@ fn validation_status(value: UncertaintyValidationStatus) -> &'static str {
     }
 }
 
-/// Compare native model requirement labels with aligned non-NaN observations on a finite validation sample.
-/// Freeze response normalization from observations. Return threshold=None when no checked disagreement occurs.
+/// Compare the requirement labels of model predictions with those of observed measures at the same
+/// designs.
+///
+/// The deficit normalization is frozen once from `observed`, and both arrays are scored with it.
+///
+/// Parameters:
+/// - `model` (`Surrogate` or `CallbackSurrogate`): a fitted model.
+/// - `samples` (2D array of float): the validation designs, one per row.
+/// - `observed` (2D array of float): the observed measures, aligned with `samples`, without NaN. A
+///   `+inf` measure rejects its row.
+/// - `conversion` (dict or None): the deficit conversion options of `measure_to_deficit`.
+/// - `scoring` (dict or None): `{"good": "geometric-mean" | "worst-case", "bad": "euclidean-norm" |
+///   "worst-case"}`.
+///
+/// Returns: a dictionary with `threshold` (the largest absolute predicted score of a misclassified
+/// row, or None when this sample shows no error; None is not a guarantee of zero error), `status` ("observed-errors" or "no-errors-observed"),
+/// `predicted_measures`, the evaluated and predicted scores and labels, `is_misclassified`,
+/// `tested_rows`, `error_count`, `tested_absolute_score_range`, `frozen_conversion_policy`, and
+/// `scoring_policy`.
+///
+/// Raises:
+/// - `ValueError`: empty or misaligned rows, or a NaN observed measure.
+/// - `RuntimeError`: a prediction of another shape or a nonfinite predicted score.
 #[pyfunction]
 #[pyo3(signature=(model, samples, observed, *, conversion=None, scoring=None))]
 fn validate_uncertainty_threshold<'py>(
@@ -151,8 +175,8 @@ fn validate_uncertainty_threshold<'py>(
 
 /// Python score of the uncertainty search: `(deficits, weights)` returns one finite score per row.
 ///
-/// The callable receives owned copies of the selected deficit rows and the expanded requirement weights. The first
-/// Python exception is kept in `errors`. Labels do not depend on the score.
+/// The callable receives copies of the selected deficit rows and the expanded requirement weights.
+/// The first Python exception is kept in `errors`. The labels do not depend on the score.
 struct PythonSearchScore<'a, 'py> {
     callback: Bound<'py, PyAny>,
     errors: &'a RefCell<Option<PyErr>>,
@@ -180,10 +204,10 @@ impl DeficitScore for PythonSearchScore<'_, '_> {
     }
 }
 
-/// Return the measure groups of one Python evaluation reply.
+/// Return the measure groups of one evaluation reply: a `LearningEvaluation`, or a matrix for the
+/// group that `choice` selects.
 ///
-/// Input: a `LearningEvaluation` (both groups; its metadata stays in Python) or a real matrix, which becomes the
-/// group that `choice` selects. Output: the native evaluation without metadata. Errors: the extraction errors.
+/// The metadata of a `LearningEvaluation` stays in Python.
 fn search_evaluation(
     value: &Bound<'_, PyAny>,
     choice: LearningResponseChoice,
@@ -211,11 +235,7 @@ fn search_evaluation(
     })
 }
 
-/// Read the options of the uncertainty-score search with unchanged native defaults.
-///
-/// Keys: `candidate_count`, `evaluation_budget` (None: no budget), `evaluation_batch_size`, `retain_history`,
-/// `measure_choice` (`"performance"` or `"physical-feasibility"`), and `deficit_weight` (None, one positive value,
-/// or one per requirement). Errors: `ValueError` for an unknown key or measure choice.
+/// Read the `options` mapping of `find_uncertainty_score`; omitted keys keep the native defaults.
 fn search_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<UncertaintyScoreSearchOptions> {
     let mut settings = UncertaintyScoreSearchOptions::default();
     if let Some(options) = options {
@@ -267,16 +287,39 @@ fn search_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<UncertaintySc
     Ok(settings)
 }
 
-/// Evaluate a bounded native sample spread across predicted-score ranks using a fixed training-derived normalization.
-/// Unchecked scores remain NaN and unchecked labels remain None. A finite sample does not certify unchecked designs.
+/// Evaluate a bounded sample of designs spread across the ranks of the absolute predicted score.
 ///
-/// Inputs: a fitted `model`; `evaluate(samples)`, which returns the selected measure matrix or a
-/// `LearningEvaluation` with both groups; `bounds`, the sampling region, or None for the relaxed box of the
-/// training designs labeled good; the conversion and scoring policies; `options` (see `search_options`); `seed`;
-/// and the optional callables `sampler(bounds, count, seed) -> rows` (default: uniform draws) and `score_good`
-/// and `score_bad` `(deficits, weights) -> scores`, which rank rows and never change labels.
-/// Output: the search record with the checked ranks, the score strata, the requested settings, and the copied
-/// generator state. The native search checks the sampler rows and every evaluation before use.
+/// The normalization is fixed from the training data. Unchecked scores stay NaN, and unchecked
+/// labels stay None. A finite sample does not certify the unchecked designs.
+///
+/// Parameters:
+/// - `model` (`Surrogate` or `CallbackSurrogate`): a fitted model that keeps its training rows.
+/// - `evaluate` (callable): `evaluate(samples)` returns the measure matrix of the selected group,
+///   or a `LearningEvaluation` with both groups; one row per design, without NaN.
+/// - `bounds` (`DesignBox` or None): the sampling region. None uses the relaxed box of the training
+///   designs labeled good.
+/// - `conversion`, `scoring`: as for `validate_uncertainty_threshold`.
+/// - `options` (dict or None): the fields of the native `UncertaintyScoreSearchOptions`
+///   (designopt-surrogate), which documents their meanings and defaults: `candidate_count`,
+///   `evaluation_budget` (None: no budget), `evaluation_batch_size`, `retain_history`,
+///   `measure_choice` ("performance" or "physical-feasibility"), and `deficit_weight` (None, one
+///   positive value, or one per requirement).
+/// - `seed` (int): the seed of an independent ChaCha8 stream. Default 0.
+/// - `sampler` (callable or None): `sampler(bounds, count, seed)` returns `count` rows; None draws
+///   uniform rows.
+/// - `score_good`, `score_bad` (callable or None): `(deficits, weights) -> scores`; they rank rows
+///   and never change labels.
+///
+/// Returns: a dictionary with `threshold`, `nearest_error_score`, `status`, the predicted and
+/// evaluated scores and labels, `checked_indices`, `score_strata`, `tested_rows`, `error_count`,
+/// the optional `history`, the requested settings, and the copied generator state, which allows a
+/// replay.
+///
+/// Raises:
+/// - `ValueError`: an unknown option key or measure choice, or invalid input.
+/// - `TypeError`: a callback that is not callable.
+///
+/// The first exception of a Python callable is raised unchanged.
 #[pyfunction]
 #[pyo3(signature=(model, evaluate, bounds, *, conversion=None, scoring=None, options=None, seed=0, sampler=None, score_good=None, score_bad=None))]
 #[allow(
@@ -465,7 +508,7 @@ fn find_uncertainty_score<'py>(
     Ok(result)
 }
 
-/// Register complete finite-sample native uncertainty-validation interfaces.
+/// Register `validate_uncertainty_threshold` and `find_uncertainty_score`.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(validate_uncertainty_threshold, module)?)?;
     module.add_function(wrap_pyfunction!(find_uncertainty_score, module)?)?;
