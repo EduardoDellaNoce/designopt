@@ -421,7 +421,7 @@ fn bundle_evidence_writes_the_copied_bundle_after_the_session_changes() {
         Err(XRayError::StaleResult)
     ));
     let folder = TemporaryFolder::new("bundle-evidence");
-    let files = evidence.write(&folder.0.join("bundle")).unwrap();
+    let files = evidence.write(folder.0.join("bundle")).unwrap();
     assert!(files.iter().any(|path| path.ends_with("results.csv")));
 }
 
