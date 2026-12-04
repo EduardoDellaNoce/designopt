@@ -13,7 +13,7 @@ such data in two common layouts, and
   first column. In the bundled one-sheet workbook, ``quantity_columns=(3, 4)`` selects the
   fourth and fifth columns.
 - Two sheets. The first worksheet holds the designs, and the second worksheet holds the
-  measures, row by row. The reader ignores ``quantity_columns`` in this layout.
+  measures, row by row. ``quantity_columns`` must be empty in this layout.
 
 The header choice ``has_header`` is required. With ``has_header=True``, the first row of each
 sheet holds the column names. With ``has_header=False``, every row is data, and the reader
@@ -195,7 +195,7 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> WorkbookLayoutsResu
         _print_read(_call_text(one_sheet_file.name, (3, 4), True), one_sheet)
 
         # Two sheets without a header row: the first sheet holds the designs and the second
-        # sheet the measures. quantity_columns is not used in this layout.
+        # sheet the measures, so quantity_columns stays empty in this layout.
         two_sheets = read_workbook_model_data(two_sheet_file, has_header=False)
         _print_read(_call_text(two_sheet_file.name, (), False), two_sheets)
         identical = bool(

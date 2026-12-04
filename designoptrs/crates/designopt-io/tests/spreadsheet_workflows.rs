@@ -129,6 +129,14 @@ fn paired_workbook_import_keeps_names_missing_values_and_pairing() {
         rows: vec![vec![C::Number(1.0)]],
     });
     assert!(workbook_model_data(&two, &[], true, &limits).is_err());
+    // A paired two-sheet workbook takes its measures from the second sheet, so a column selection is an error.
+    two.sheets[1].rows = vec![
+        vec![C::Text("y".into())],
+        vec![C::Number(1.0)],
+        vec![C::Number(2.0)],
+    ];
+    assert!(workbook_model_data(&two, &[], true, &limits).is_ok());
+    assert!(workbook_model_data(&two, &[0], true, &limits).is_err());
     assert!(
         workbook_model_data(
             &data,

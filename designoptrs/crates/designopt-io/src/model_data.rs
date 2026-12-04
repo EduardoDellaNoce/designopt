@@ -132,8 +132,8 @@ pub fn read_workbook_model_data(
 /// Convert the cells of a one- or two-sheet workbook into paired design and response samples.
 ///
 /// Inputs: `quantity_columns` holds the zero-based response columns of a one-sheet workbook; the other
-/// columns are design variables. A two-sheet workbook uses its second sheet for the responses and checks
-/// `quantity_columns` only for duplicates. `has_header` makes the first row of each sheet the names.
+/// columns are design variables. A two-sheet workbook uses its second sheet for the responses, so it requires an
+/// empty `quantity_columns`. `has_header` makes the first row of each sheet the names.
 ///
 /// Conversion: a number stays; `true` and `false` become 1 and 0; text is trimmed and parsed as Rust `f64`
 /// text, which includes `NaN`, `inf`, and `infinity` in any letter case. Empty, error, and date cells and other
@@ -143,8 +143,9 @@ pub fn read_workbook_model_data(
 /// # Errors
 ///
 /// `InvalidInput` when `workbook` fails the checks of the limits (see [`WorkbookLimits`]), it has no sheet or
-/// more than two sheets, `quantity_columns` repeats a column or has more entries than `max_columns`, the two
-/// sheets have different sample counts, or a quantity column lies outside a one-sheet workbook.
+/// more than two sheets, `quantity_columns` repeats a column or has more entries than `max_columns`, it is not
+/// empty for a two-sheet workbook, the two sheets have different sample counts, or a quantity column lies outside a
+/// one-sheet workbook.
 pub fn workbook_model_data(
     workbook: &WorkbookData,
     quantity_columns: &[usize],
@@ -163,6 +164,11 @@ pub fn workbook_model_data(
     {
         return Err(invalid(
             "model workbook needs one or two sheets and unique quantity columns",
+        ));
+    }
+    if workbook.sheets.len() == 2 && !quantity_columns.is_empty() {
+        return Err(invalid(
+            "quantity_columns must be empty for a two-sheet workbook; its second sheet holds the measures",
         ));
     }
     let (first, names) = numeric_sheet(&workbook.sheets[0], has_header);

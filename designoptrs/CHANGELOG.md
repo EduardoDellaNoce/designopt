@@ -10,6 +10,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Tightened validation: `StencilDifferentiationPlan::from_group_values` requires a plan with `base_value`, because its group index selects a known base row. Without `base_value`, it returns `InvalidInput`; use `from_function_values`. Before, it ignored the group.
 - `MappingResult::into_response` returns `(MappingResponse, Option<M>)` instead of a `Result`, because construction already excludes every failure.
 - `CsvOptions` has no `rectangular` field. `read_csv` and `write_csv` take `rectangular` as an argument (a keyword in Python), because the numerical CSV functions always require a rectangular table. `read_numeric_csv` now reports a ragged table with its rectangular-table error, and the Python `options` of the numerical functions reject a `rectangular` key.
+- Tightened validation: `workbook_model_data` and `read_workbook_model_data` return `InvalidInput` for a nonempty `quantity_columns` with a two-sheet workbook. The selection was checked only for duplicates and then ignored before.
 
 ## 0.1.0 - 2026-11-30
 

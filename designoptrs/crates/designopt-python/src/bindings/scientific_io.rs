@@ -437,8 +437,8 @@ impl PyWorkbook {
     ///
     /// Parameters:
     /// - `quantity_columns` (sequence of int): the zero-based response columns of a one-sheet
-    ///   workbook; the other columns are design variables. A two-sheet workbook checks it only for
-    ///   duplicates.
+    ///   workbook; the other columns are design variables. A two-sheet workbook requires an empty
+    ///   sequence.
     /// - `has_header` (bool): the first row of each sheet holds the names. Default True.
     /// - `limits`: see `Workbook`.
     ///
