@@ -29,7 +29,7 @@ use crate::applications::QuadrotorComponent;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_plotting::{GrowthTarget, SsoPhase, SsoRunHistory, SsoRunKind, StageTimeSeries};
 use designopt_point::CoordinateControl;
-use designopt_point::constrained::{ConstrainedOptions, SequentialOptions, StationarityOptions};
+use designopt_point::constrained::{ConstrainedOptions, SqpHessian, SqpOptions, StationarityOptions};
 use designopt_point::line_search::{BacktrackingOptions, GoldenSectionOptions, LineSearchOptions};
 use designopt_point::programming::{ActiveSetOptions, SimplexOptions};
 use designopt_sso::family::{CommonalityValidationResult, FamilyOptimizationResult};
@@ -1309,14 +1309,14 @@ pub fn settings_value(options: &UavStudyOptions, custom_catalogue: bool) -> Valu
 /// Return the `seed_repair` value of [`settings_value`]: every field of the seed-repair options under its Rust name.
 ///
 /// Output: `solver` holds every field of the native sequential quadratic programming (SQP) controls, with the nested
-/// records `common`, `common.stationarity`, `common.stationarity.simplex_options`, `simplex_options`, and
-/// `quadratic_program_options` as objects; `line_search` holds every field of the Armijo backtracking controls. The
-/// encoding follows [`settings_value`]: floats through [`number`], a `None` value as the unavailable tag, and vectors as
-/// lists. A choice without a record is its Rust variant name (`difference_scheme`, `curvature_policy`, `pivot_rule`,
-/// `tangent_basis`); `typical_x` is its number or its list. `line_search_options` is an object whose one key names the
-/// variant (`GoldenSection` or `Armijo`) and holds its controls. `common.inner_solver` is the unavailable tag or the
-/// `Debug` text of the choice. The repair reads neither of these two fields: SQP uses no inner optimizer, and the
-/// `line_search` record selects the steps. The record keeps them, so it holds every effective control.
+/// records `common`, `stationarity`, `stationarity.simplex_options`, and `quadratic_program_options` as objects;
+/// `line_search` holds every field of the Armijo backtracking controls. The encoding follows [`settings_value`]: floats
+/// through [`number`], a `None` value as the unavailable tag, and vectors as lists. A choice without a record is its
+/// Rust variant name (`difference_scheme`, `curvature_policy`, `pivot_rule`, `tangent_basis`, and `hessian` for
+/// `DampedBfgs`); `typical_x` is its number or its list. A choice with a record is an object whose one key names the
+/// variant and holds its controls: `line_search_options` (`GoldenSection` or `Armijo`) and `hessian`
+/// (`FiniteDifferences`). The repair does not read `line_search_options`, because the `line_search` record selects the
+/// steps. The record keeps it, so it holds every effective control.
 ///
 /// Each encoder destructures its record without a rest pattern, so a new option field is a compile error here until
 /// the record holds it.
@@ -1341,19 +1341,10 @@ fn optional_numbers(values: Option<&Array1<f64>>) -> Value {
 }
 
 /// Return every field of the SQP controls of the seed repair (see [`seed_repair_value`]).
-fn sequential_value(options: &SequentialOptions) -> Value {
-    let SequentialOptions {
+fn sequential_value(options: &SqpOptions) -> Value {
+    let SqpOptions {
         common,
-        move_limit,
-        relative_move_limit,
-        move_limit_update,
-        minimum_move_limit,
-        initial_penalty_weight,
-        optimality_tolerance,
-        simplex_options,
-        use_bfgs,
-        hessian_step,
-        hessian_relative_points,
+        hessian,
         curvature_policy,
         minimum_subproblem_curvature,
         normalize_direction,
@@ -1361,61 +1352,35 @@ fn sequential_value(options: &SequentialOptions) -> Value {
         initial_equality_multipliers,
         quadratic_program_options,
         line_search_options,
+        objective_tolerance,
+        objective_relative_tolerance,
+        stationarity,
+        typical_x,
+        use_relative_step_size,
+        evaluation_batch_size,
+        gradient_relative_points,
+        jacobian_relative_points,
+        retain_derivative_records,
+        retain_derivatives,
     } = options;
+    let hessian = match hessian {
+        SqpHessian::FiniteDifferences {
+            step,
+            relative_points,
+        } => json!({
+            "FiniteDifferences": {
+                "step": number(*step),
+                "relative_points": optional_numbers(relative_points.as_ref()),
+            }
+        }),
+        SqpHessian::DampedBfgs => Value::from("DampedBfgs"),
+    };
     let line_search_options = match line_search_options {
         LineSearchOptions::GoldenSection(golden) => {
             json!({ "GoldenSection": golden_section_value(golden) })
         }
         LineSearchOptions::Armijo(armijo) => json!({ "Armijo": backtracking_value(armijo) }),
     };
-    json!({
-        "common": constrained_value(common),
-        "move_limit": number(*move_limit),
-        "relative_move_limit": relative_move_limit,
-        "move_limit_update": number(*move_limit_update),
-        "minimum_move_limit": number(*minimum_move_limit),
-        "initial_penalty_weight": number(*initial_penalty_weight),
-        "optimality_tolerance": number(*optimality_tolerance),
-        "simplex_options": simplex_value(simplex_options),
-        "use_bfgs": use_bfgs,
-        "hessian_step": number(*hessian_step),
-        "hessian_relative_points": optional_numbers(hessian_relative_points.as_ref()),
-        "curvature_policy": format!("{curvature_policy:?}"),
-        "minimum_subproblem_curvature": number(*minimum_subproblem_curvature),
-        "normalize_direction": normalize_direction,
-        "initial_inequality_multipliers": optional_numbers(initial_inequality_multipliers.as_ref()),
-        "initial_equality_multipliers": optional_numbers(initial_equality_multipliers.as_ref()),
-        "quadratic_program_options": active_set_value(quadratic_program_options),
-        "line_search_options": line_search_options,
-    })
-}
-
-/// Return every field of the shared constrained-solver controls of the seed repair (see [`seed_repair_value`]).
-fn constrained_value(options: &ConstrainedOptions) -> Value {
-    let ConstrainedOptions {
-        objective_tolerance,
-        objective_relative_tolerance,
-        stationarity,
-        max_iterations,
-        max_evaluations,
-        gradient_step,
-        jacobian_step,
-        difference_scheme,
-        gradient_relative_points,
-        jacobian_relative_points,
-        typical_x,
-        use_relative_step_size,
-        evaluation_batch_size,
-        retain_derivative_records,
-        stationarity_tolerance,
-        complementarity_tolerance,
-        inner_solver,
-        retain_history,
-        history_stride,
-        history_limit,
-        retain_derivatives,
-        retain_inner_results,
-    } = options;
     let stationarity = stationarity.as_ref().map_or(Value::Null, |stationarity| {
         let StationarityOptions {
             tolerance,
@@ -1434,32 +1399,50 @@ fn constrained_value(options: &ConstrainedOptions) -> Value {
         CoordinateControl::Scalar(value) => number(*value),
         CoordinateControl::PerCoordinate(values) => numbers(values.iter().copied()),
     };
-    let inner_solver = inner_solver
-        .as_ref()
-        .map_or_else(unavailable, |solver| Value::from(format!("{solver:?}")));
     json!({
+        "common": constrained_value(common),
+        "hessian": hessian,
+        "curvature_policy": format!("{curvature_policy:?}"),
+        "minimum_subproblem_curvature": number(*minimum_subproblem_curvature),
+        "normalize_direction": normalize_direction,
+        "initial_inequality_multipliers": optional_numbers(initial_inequality_multipliers.as_ref()),
+        "initial_equality_multipliers": optional_numbers(initial_equality_multipliers.as_ref()),
+        "quadratic_program_options": active_set_value(quadratic_program_options),
+        "line_search_options": line_search_options,
         "objective_tolerance": number(*objective_tolerance),
         "objective_relative_tolerance": number(*objective_relative_tolerance),
         "stationarity": stationarity,
+        "typical_x": typical_x,
+        "use_relative_step_size": use_relative_step_size,
+        "evaluation_batch_size": optional_count(*evaluation_batch_size),
+        "gradient_relative_points": optional_numbers(gradient_relative_points.as_ref()),
+        "jacobian_relative_points": optional_numbers(jacobian_relative_points.as_ref()),
+        "retain_derivative_records": retain_derivative_records,
+        "retain_derivatives": retain_derivatives,
+    })
+}
+
+/// Return every field of the shared constrained-solver controls of the seed repair (see [`seed_repair_value`]).
+fn constrained_value(options: &ConstrainedOptions) -> Value {
+    let ConstrainedOptions {
+        max_iterations,
+        max_evaluations,
+        gradient_step,
+        jacobian_step,
+        difference_scheme,
+        retain_history,
+        history_stride,
+        history_limit,
+    } = options;
+    json!({
         "max_iterations": max_iterations,
         "max_evaluations": optional_count(*max_evaluations),
         "gradient_step": number(*gradient_step),
         "jacobian_step": number(*jacobian_step),
         "difference_scheme": format!("{difference_scheme:?}"),
-        "gradient_relative_points": optional_numbers(gradient_relative_points.as_ref()),
-        "jacobian_relative_points": optional_numbers(jacobian_relative_points.as_ref()),
-        "typical_x": typical_x,
-        "use_relative_step_size": use_relative_step_size,
-        "evaluation_batch_size": optional_count(*evaluation_batch_size),
-        "retain_derivative_records": retain_derivative_records,
-        "stationarity_tolerance": number(*stationarity_tolerance),
-        "complementarity_tolerance": number(*complementarity_tolerance),
-        "inner_solver": inner_solver,
         "retain_history": retain_history,
         "history_stride": history_stride,
         "history_limit": optional_count(*history_limit),
-        "retain_derivatives": retain_derivatives,
-        "retain_inner_results": retain_inner_results,
     })
 }
 

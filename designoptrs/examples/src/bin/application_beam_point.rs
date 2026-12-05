@@ -23,7 +23,7 @@ use designopt_examples::{
     beam_point::{BeamPointStudy, minimize_beam_mass},
     say,
 };
-use designopt_point::constrained::{ConstrainedOptions, SequentialOptions};
+use designopt_point::constrained::{ConstrainedOptions, SqpOptions};
 use ndarray::array;
 
 /// Usage line of `--help`: the first sentence of the file header.
@@ -75,7 +75,7 @@ fn main() -> Result<()> {
         study,
         &bounds,
         0.09,
-        &SequentialOptions {
+        &SqpOptions {
             common: ConstrainedOptions {
                 max_iterations: 60,
                 max_evaluations: Some(400),

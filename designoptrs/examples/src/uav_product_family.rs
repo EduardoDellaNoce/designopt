@@ -69,7 +69,7 @@ use designopt_core::{
 };
 use designopt_point::constrained::{
     ConstrainedCallbacks, ConstraintResiduals, ConstraintTolerances, DEFAULT_CONSTRAINT_TOLERANCE,
-    NonlinearConstraints, SequentialOptions, sequential_quadratic_programming_with_callbacks,
+    NonlinearConstraints, SqpHessian, SqpOptions, sequential_quadratic_programming_with_callbacks,
 };
 use designopt_point::line_search::{BacktrackingOptions, backtracking_search};
 use designopt_point::{
@@ -1444,9 +1444,9 @@ impl FamilyContinuousOptimizer for AssignmentCostSearch {
                 &mut residuals,
                 ConstraintTolerances::uniform(width, 0, tolerance)?,
             )?;
-            let mut settings = SequentialOptions::default();
+            let mut settings = SqpOptions::default();
             settings.common.max_iterations = self.refinement_iterations;
-            settings.use_bfgs = true;
+            settings.hessian = SqpHessian::DampedBfgs;
             let line_search = BacktrackingOptions {
                 sufficient_decrease_fraction: 1e-4,
                 ..Default::default()
@@ -1992,9 +1992,9 @@ pub fn compensation_study(
         QuadrotorComponent::Battery,
     ];
     // B-space search: native SQP with the step allowance and the objective tolerance 1e-2.
-    let mut solver = SequentialOptions::default();
+    let mut solver = SqpOptions::default();
     solver.common.max_evaluations = Some(options.compensation_maximum_evaluations);
-    solver.common.objective_tolerance = 1e-2;
+    solver.objective_tolerance = 1e-2;
 
     // Part 1: A-space component regions, each A-space sample evaluated by a B-space search.
     let mut seed_searches = Vec::new();

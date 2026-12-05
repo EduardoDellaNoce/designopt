@@ -22,7 +22,7 @@ use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
     ConstraintCallback, ConstraintResiduals, DEFAULT_CONSTRAINT_TOLERANCE, FeasibleStartOptions,
     FeasibleStartResult, MovingAsymptotesOptions, NonfiniteModelPolicy, NonlinearConstraints,
-    SequentialOptions, augmented_lagrangian_with_callbacks, feasible_start,
+    SlpOptions, SqpOptions, augmented_lagrangian_with_callbacks, feasible_start,
     method_of_moving_asymptotes_with_callbacks, sequential_linear_programming_with_callbacks,
     sequential_quadratic_programming_with_callbacks,
 };
@@ -185,9 +185,9 @@ pub struct GradientSolver<O> {
 pub enum PointSolver {
     /// Sequential quadratic programming, `"sqp"`. Default. Without constraints it solves the
     /// bound-only model.
-    Sqp(SequentialOptions),
+    Sqp(SqpOptions),
     /// Sequential linear programming, `"slp"`. It needs at least one nonlinear constraint.
-    Slp(SequentialOptions),
+    Slp(SlpOptions),
     /// Augmented Lagrangian, `"augmented-lagrangian"`. It needs at least one nonlinear constraint.
     AugmentedLagrangian(AugmentedLagrangianOptions),
     /// Method of moving asymptotes, `"mma"`. It needs finite bounds and a nonlinear constraint.
@@ -225,9 +225,9 @@ pub enum PointSolver {
 }
 
 impl Default for PointSolver {
-    /// Use SQP with `SequentialOptions::default()`.
+    /// Use SQP with `SqpOptions::default()`.
     fn default() -> Self {
-        Self::Sqp(SequentialOptions::default())
+        Self::Sqp(SqpOptions::default())
     }
 }
 
@@ -286,8 +286,8 @@ impl PointSolver {
                     "trust-region"
                 ]
             ) {
-                Some("sqp") => Self::Sqp(SequentialOptions::default()),
-                Some("slp") => Self::Slp(SequentialOptions::default()),
+                Some("sqp") => Self::Sqp(SqpOptions::default()),
+                Some("slp") => Self::Slp(SlpOptions::default()),
                 Some("augmented-lagrangian") => {
                     Self::AugmentedLagrangian(AugmentedLagrangianOptions::default())
                 }
@@ -390,7 +390,8 @@ impl PointSolver {
             ))
         };
         match self {
-            Self::Sqp(options) | Self::Slp(options) => options.validate(),
+            Self::Sqp(options) => options.validate(),
+            Self::Slp(options) => options.validate(),
             Self::AugmentedLagrangian(options) => options.validate(),
             Self::MovingAsymptotes(options) => options.validate(),
             Self::PatternSearch(options) => options.search.validate(),
@@ -1521,33 +1522,34 @@ fn run_native(
     let remaining = ledger.remaining();
     let name = solver.as_str();
     let result = match solver {
-        PointSolver::Sqp(options) | PointSolver::Slp(options) => {
+        PointSolver::Sqp(options) => {
             let mut options = options.clone();
             options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
-            let quadratic = matches!(solver, PointSolver::Sqp(_));
             run_constrained(problem, |objective, start, bounds, constraints| {
-                let callbacks = &mut ConstrainedCallbacks::default();
-                if quadratic {
-                    sequential_quadratic_programming_with_callbacks(
-                        objective,
-                        start,
-                        bounds,
-                        constraints,
-                        &options,
-                        callbacks,
-                        None,
-                    )
-                } else {
-                    sequential_linear_programming_with_callbacks(
-                        objective,
-                        start,
-                        bounds,
-                        constraints,
-                        &options,
-                        callbacks,
-                        None,
-                    )
-                }
+                sequential_quadratic_programming_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::Slp(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                sequential_linear_programming_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
             })?
         }
         PointSolver::AugmentedLagrangian(options) => {

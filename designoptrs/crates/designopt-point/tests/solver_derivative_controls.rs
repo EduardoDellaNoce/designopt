@@ -6,7 +6,7 @@ use std::path::Path;
 use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
 use designopt_point::constrained::{
     ConstrainedIteration, ConstrainedOptions, ConstraintResiduals, ConstraintTolerances,
-    DifferenceScheme, NonlinearConstraints, SequentialOptions, sequential_linear_programming,
+    DifferenceScheme, NonlinearConstraints, SlpOptions, sequential_linear_programming,
 };
 use designopt_point::differentiation::{FirstDerivativeStencil, HessianDifferences};
 use designopt_point::gradient_methods::{
@@ -262,8 +262,11 @@ fn derivative_option_conflicts_are_rejected_before_model_work() {
         .validate()
     ));
     assert!(invalid(
-        ConstrainedOptions {
-            difference_scheme: DifferenceScheme::OneSided,
+        SlpOptions {
+            common: ConstrainedOptions {
+                difference_scheme: DifferenceScheme::OneSided,
+                ..Default::default()
+            },
             jacobian_relative_points: Some(array![-1.0, 0.0, 1.0]),
             ..Default::default()
         }
@@ -453,13 +456,13 @@ fn least_squares_and_constrained_records_keep_their_outputs() {
         ConstraintTolerances::uniform(1, 1, 1e-6).unwrap(),
     )
     .unwrap();
-    let options = SequentialOptions {
+    let options = SlpOptions {
         move_limit: 0.25,
         common: ConstrainedOptions {
             max_iterations: 1,
-            retain_derivative_records: true,
             ..Default::default()
         },
+        retain_derivative_records: true,
         ..Default::default()
     };
     let result = sequential_linear_programming(
@@ -506,12 +509,12 @@ fn general_constraint_stencil_reports_rejected_probes_as_unavailable() {
     .with_rejection();
     let mut statuses = Vec::new();
     for offsets in [Some(array![-1.0, 0.0, 1.0]), None] {
-        let options = SequentialOptions {
+        let options = SlpOptions {
             common: ConstrainedOptions {
-                jacobian_relative_points: offsets,
                 max_iterations: 1,
                 ..Default::default()
             },
+            jacobian_relative_points: offsets,
             ..Default::default()
         };
         let result = sequential_linear_programming(
@@ -550,12 +553,12 @@ fn inactive_inequality_with_finite_probes_is_unavailable_on_the_general_stencil(
     .unwrap()
     .with_rejection();
     for offsets in [None, Some(array![-1.0, 0.0, 1.0])] {
-        let options = SequentialOptions {
+        let options = SlpOptions {
             common: ConstrainedOptions {
-                jacobian_relative_points: offsets,
                 max_iterations: 1,
                 ..Default::default()
             },
+            jacobian_relative_points: offsets,
             ..Default::default()
         };
         let mut stop = |_: &ConstrainedIteration| true;
@@ -586,14 +589,14 @@ fn record_retention_keeps_the_result_of_a_far_clipped_constrained_sweep() {
     .unwrap();
     let mut results = Vec::new();
     for retain in [false, true] {
-        let options = SequentialOptions {
+        let options = SlpOptions {
             common: ConstrainedOptions {
                 // Both probes clip to the bounds, so the applied offsets are about `1e-309` in units of the step.
                 gradient_step: 1e308,
                 max_iterations: 1,
-                retain_derivative_records: retain,
                 ..Default::default()
             },
+            retain_derivative_records: retain,
             ..Default::default()
         };
         let mut stop = |_: &ConstrainedIteration| true;

@@ -35,7 +35,7 @@ use designopt_plotting::{
 };
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
-    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SequentialOptions,
+    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SqpOptions,
     sequential_quadratic_programming,
 };
 use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, conjugate_gradient};
@@ -319,7 +319,7 @@ fn main() -> Result<()> {
         start.view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         None,
     )?;
     println!(

@@ -57,7 +57,7 @@ use designopt_plotting::{
 };
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
-    ConstrainedOptions, ConstraintResiduals, NonlinearConstraints, SequentialOptions,
+    ConstrainedOptions, ConstraintResiduals, NonlinearConstraints, SqpOptions,
     sequential_quadratic_programming,
 };
 use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent};
@@ -220,12 +220,12 @@ fn main() -> Result<()> {
         retain_line_search: true,
         ..Default::default()
     };
-    let sequential = SequentialOptions {
+    let sequential = SqpOptions {
         common: ConstrainedOptions {
             max_iterations,
-            ..SequentialOptions::default().common
+            ..SqpOptions::default().common
         },
-        ..SequentialOptions::default()
+        ..SqpOptions::default()
     };
     local.validate()?;
     sequential.validate()?;

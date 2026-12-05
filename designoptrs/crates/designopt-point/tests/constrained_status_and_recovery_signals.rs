@@ -249,7 +249,7 @@ fn unlimited_refresh_with_a_feasible_changed_residual_keeps_convergence() -> Res
 #[test]
 fn nonfinite_model_values_are_errors_unless_rejection_is_selected() -> Result<()> {
     let bounds = PointBounds::new(array![0.0], array![1.0])?;
-    let options = SequentialOptions {
+    let options = SqpOptions {
         common: ConstrainedOptions {
             max_iterations: 1,
             ..Default::default()
@@ -313,7 +313,7 @@ fn barrier_start_gate_applies_only_to_a_gradient_inner_solver() -> Result<()> {
     )?;
     assert_eq!(direct.feasible, Some(true));
     assert!(direct.counts.subproblems > 0);
-    options.common.inner_solver = Some(ConstrainedInnerSolver::augmented_lagrangian_default());
+    options.inner_solver = Some(ConstrainedInnerSolver::augmented_lagrangian_default());
     let gradient = penalty_barrier(
         &mut objective,
         array![0.0].view(),
@@ -339,7 +339,7 @@ fn bound_only_stationarity_uses_the_default_constraint_tolerance() -> Result<()>
         array![1.0].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         None,
     )?;
     assert!(result.success);
@@ -357,11 +357,11 @@ fn line_search_history_retention_does_not_change_the_sqp_status() -> Result<()> 
         let mut constraints = NonlinearConstraints::bound_only(&mut residuals);
         // The merit rises in the search direction, so the search rejects its step at a last trial of zero.
         let mut gradient = |_: ArrayView1<'_, f64>| Ok(array![1.0]);
-        let mut options = SequentialOptions {
-            use_bfgs: true,
+        let mut options = SqpOptions {
+            hessian: SqpHessian::DampedBfgs,
             ..Default::default()
         };
-        options.common.stationarity = None;
+        options.stationarity = None;
         options.line_search_options = LineSearchOptions::GoldenSection(GoldenSectionOptions {
             retain_history,
             ..Default::default()
@@ -399,8 +399,11 @@ fn sqp_derivative_probes_use_separate_steps() -> Result<()> {
     };
     let mut constraints =
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
-    let mut options = SequentialOptions {
-        hessian_step: 0.1,
+    let mut options = SqpOptions {
+        hessian: SqpHessian::FiniteDifferences {
+            step: 0.1,
+            relative_points: None,
+        },
         ..Default::default()
     };
     options.common.max_iterations = 1;

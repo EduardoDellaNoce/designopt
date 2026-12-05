@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 
 use designopt_core::{DesignEvaluation, DesignOptError, MappingResponse, Result};
-use designopt_point::constrained::SequentialOptions;
+use designopt_point::constrained::SlpOptions;
 use designopt_point::population::{
     ConstraintSelection, DifferentialEvolutionOptions, ParetoSearchOptions,
     PopulationFeasibilityOptions, PopulationOptions,
@@ -603,7 +603,7 @@ fn default_sqp_omits_the_constant_rejection_inequality() {
     let sqp = run(&PointSolver::default());
     assert_eq!(sqp.optimization.counts.constraints, 1);
     assert!(sqp.design[0].abs() <= 1e-5, "design {}", sqp.design);
-    let slp = run(&PointSolver::Slp(SequentialOptions::default()));
+    let slp = run(&PointSolver::Slp(SlpOptions::default()));
     assert!(slp.optimization.counts.constraints > 1);
 }
 

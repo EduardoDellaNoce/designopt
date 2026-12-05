@@ -25,7 +25,7 @@ use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
     ConstrainedOptions, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
-    SequentialOptions, sequential_quadratic_programming,
+    SqpOptions, sequential_quadratic_programming,
 };
 use ndarray::{Array1, ArrayView1, array};
 
@@ -55,7 +55,7 @@ fn main() -> Result<()> {
     };
     let mut constraints =
         NonlinearConstraints::new(&mut residual, ConstraintTolerances::uniform(1, 0, 1e-7)?)?;
-    let options = SequentialOptions {
+    let options = SqpOptions {
         common: ConstrainedOptions {
             max_iterations: 40,
             max_evaluations: Some(300),

@@ -60,7 +60,7 @@ use designopt_plotting::{
     AxesOptions, FigureOptions, LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions,
     overlay_svg,
 };
-use designopt_point::constrained::{ConstrainedOptions, SequentialOptions};
+use designopt_point::constrained::{ConstrainedOptions, SqpOptions};
 use designopt_sso::evaluation::{
     CompensationEvaluator, CompensationOptions, CompensationRetention, CompensationSpace,
     SequentialCompensationOptimizer,
@@ -200,7 +200,7 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let optimizer = match WITNESS_MAXIMUM_ITERATIONS {
-        Some(max_iterations) => SequentialCompensationOptimizer::new(SequentialOptions {
+        Some(max_iterations) => SequentialCompensationOptimizer::new(SqpOptions {
             common: ConstrainedOptions {
                 max_iterations,
                 ..Default::default()

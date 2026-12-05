@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, Result};
-use designopt_point::constrained::SequentialOptions;
+use designopt_point::constrained::SqpOptions;
 use designopt_sso::{LabelScorers, evaluation::*};
 use ndarray::{Array2, ArrayView1, ArrayView2, array};
 
@@ -137,7 +137,7 @@ impl CompensationObjective for RepeatObjective {
 fn native_callback_cache_respects_explicit_noisy_repeats() -> Result<()> {
     let bounds = DesignBox::new(array![0.0], array![1.0])?;
     for noisy in [false, true] {
-        let mut options = SequentialOptions::default();
+        let mut options = SqpOptions::default();
         options.common.max_iterations = 0;
         let mut optimizer = SequentialCompensationOptimizer::new(options)?;
         let mut objective = RepeatObjective { rows: 0, noisy };

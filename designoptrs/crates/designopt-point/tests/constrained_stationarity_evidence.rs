@@ -9,7 +9,7 @@ use std::path::Path;
 use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::{
     ConstrainedCallbacks, ConstraintJacobians, ConstraintResiduals, ConstraintTolerances,
-    NonlinearConstraints, SequentialOptions, StationarityCheck, StationarityOptions,
+    NonlinearConstraints, SlpOptions, StationarityCheck, StationarityOptions,
     sequential_linear_programming, verify_constrained_stationarity,
     verify_constrained_stationarity_with,
 };
@@ -439,7 +439,7 @@ fn stationarity_check_keeps_a_callback_error_after_a_recovered_refused_probe() -
     Ok(())
 }
 
-/// The public stationarity check applies its step mode, typical magnitudes, and row cap as `ConstrainedOptions` does.
+/// The public stationarity check applies its step mode, typical magnitudes, and row cap as the method options do.
 #[test]
 fn stationarity_check_honors_its_derivative_controls() -> Result<()> {
     let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0])?;
@@ -544,9 +544,9 @@ fn constrained_results_keep_the_evidence_of_their_verdict() -> Result<()> {
             |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] + x[1] - 1.0], array![]);
         let mut constraints =
             NonlinearConstraints::new(&mut callback, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
-        let mut options = SequentialOptions::default();
+        let mut options = SlpOptions::default();
         if !verify {
-            options.common.stationarity = None;
+            options.stationarity = None;
         }
         let result = sequential_linear_programming(
             &mut objective,

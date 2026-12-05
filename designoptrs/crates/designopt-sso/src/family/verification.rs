@@ -6,7 +6,7 @@
 use super::*;
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
-    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SequentialOptions,
+    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SqpOptions,
     sequential_quadratic_programming,
 };
 use std::cell::{Cell, RefCell};
@@ -698,7 +698,7 @@ pub(super) fn solve_subproblem<R: Rng>(
             // A family model can reject a design with an infinite value. This adapter owns that signal.
             .with_rejection();
             // The solver's own row budget ends it with its accepted design before the share runs out.
-            let settings = SequentialOptions {
+            let settings = SqpOptions {
                 common: designopt_point::constrained::ConstrainedOptions {
                     max_iterations: options.maximum_iterations,
                     max_evaluations: search_limit

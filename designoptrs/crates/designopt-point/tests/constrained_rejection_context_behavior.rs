@@ -8,7 +8,7 @@ use designopt_point::PointBounds;
 use designopt_point::constrained::{
     ConstrainedCallbacks, ConstrainedHessianModel, ConstrainedOptions, ConstraintCallback,
     ConstraintJacobians, ConstraintResiduals, ConstraintTolerances, ContextConstraintJacobian,
-    NonlinearConstraints, SequentialOptions, sequential_quadratic_programming_with_callbacks,
+    NonlinearConstraints, SqpOptions, sequential_quadratic_programming_with_callbacks,
 };
 use designopt_point::differentiation::ObjectiveHessian;
 use designopt_point::{Objective, ObjectiveGradient, OptimizationStatus};
@@ -44,7 +44,7 @@ fn original_gradient_context_preserves_positive_infinite_rejection() -> Result<(
         array![0.5].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         &mut ConstrainedCallbacks {
             gradient: Some(&mut gradient),
             ..Default::default()
@@ -104,7 +104,7 @@ fn hessian_context_preserves_caught_objective_budget_failures() -> Result<()> {
             }
             Ok(array![[2.0]])
         });
-    let options = SequentialOptions {
+    let options = SqpOptions {
         common: ConstrainedOptions {
             max_evaluations: Some(3),
             ..Default::default()
@@ -183,7 +183,7 @@ fn hessian_context_uses_updated_nonzero_physical_multipliers() -> Result<()> {
             Ok(array![[2.0]])
         });
     let mut keep_going = |_state: &designopt_point::ConvergenceState<'_>| false;
-    let options = SequentialOptions {
+    let options = SqpOptions {
         common: ConstrainedOptions {
             max_iterations: 2,
             ..Default::default()
@@ -243,7 +243,7 @@ fn original_hessian_context_preserves_positive_infinite_rejection() -> Result<()
         array![0.5].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         &mut ConstrainedCallbacks {
             gradient: Some(&mut gradient),
             hessian: Some(&mut hessian),
@@ -307,7 +307,7 @@ fn final_qualification_preserves_objective_witness_and_checks_unlimited_residual
             array![0.0].view(),
             &bounds,
             &mut constraints,
-            &SequentialOptions::default(),
+            &SqpOptions::default(),
             &mut ConstrainedCallbacks {
                 gradient: Some(&mut gradient),
                 jacobian: Some(&mut jacobian),
@@ -365,7 +365,7 @@ fn original_derivative_contexts_reject_invalid_raw_scalar_values() -> Result<()>
                 array![0.5].view(),
                 &bounds,
                 &mut constraints,
-                &SequentialOptions::default(),
+                &SqpOptions::default(),
                 &mut ConstrainedCallbacks {
                     gradient: Some(&mut gradient),
                     hessian: Some(&mut hessian),

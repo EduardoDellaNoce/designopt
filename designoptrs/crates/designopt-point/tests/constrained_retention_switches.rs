@@ -7,16 +7,22 @@ use designopt_core::Result;
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerSolver, ConstrainedIteration,
-    ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals, ConstraintTolerances,
-    MovingAsymptotesOptions, NonlinearConstraints, PenaltyOptions, SequentialOptions,
+    ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances,
+    MovingAsymptotesOptions, NonlinearConstraints, PenaltyOptions, SlpOptions, SqpOptions,
     augmented_lagrangian, method_of_moving_asymptotes, penalty_barrier,
     sequential_linear_programming, sequential_quadratic_programming,
 };
 use designopt_point::gradient_methods::QuasiNewtonOptions;
 use ndarray::{ArrayView1, array};
 
-/// Edit the common options of one run to select one retention switch.
-type OptionsChange = fn(&mut ConstrainedOptions);
+/// Name one retention switch, or none for the reference run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Switch {
+    Reference,
+    RetainDerivatives,
+    RetainInnerResults,
+    HistoryLimit,
+}
 
 /// Name one constrained method of the fixtures.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,10 +34,10 @@ enum Method {
     Penalty,
 }
 
-/// Run one method on its fixture after `change` edits the common options, and return every observed record.
+/// Run one method on its fixture with one retention switch off, and return every observed record.
 fn run(
     method: Method,
-    change: impl Fn(&mut ConstrainedOptions),
+    switch: Switch,
 ) -> Result<(ConstrainedOptimizationResult, Vec<ConstrainedIteration>)> {
     let mut seen = Vec::new();
     let mut observe = |record: &ConstrainedIteration| {
@@ -51,7 +57,8 @@ fn run(
             )?;
             if method == Method::Mma {
                 let mut options = MovingAsymptotesOptions::default();
-                change(&mut options.common);
+                options.retain_derivatives = switch != Switch::RetainDerivatives;
+                options.common.history_limit = (switch == Switch::HistoryLimit).then_some(0);
                 method_of_moving_asymptotes(
                     &mut objective,
                     array![0.2, 0.2].view(),
@@ -60,15 +67,23 @@ fn run(
                     &options,
                     Some(&mut observe),
                 )?
+            } else if method == Method::Slp {
+                let mut options = SlpOptions::default();
+                options.retain_derivatives = switch != Switch::RetainDerivatives;
+                options.common.history_limit = (switch == Switch::HistoryLimit).then_some(0);
+                sequential_linear_programming(
+                    &mut objective,
+                    array![0.0, 0.0].view(),
+                    &PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?,
+                    &mut constraints,
+                    &options,
+                    Some(&mut observe),
+                )?
             } else {
-                let mut options = SequentialOptions::default();
-                change(&mut options.common);
-                let solve = if method == Method::Slp {
-                    sequential_linear_programming
-                } else {
-                    sequential_quadratic_programming
-                };
-                solve(
+                let mut options = SqpOptions::default();
+                options.retain_derivatives = switch != Switch::RetainDerivatives;
+                options.common.history_limit = (switch == Switch::HistoryLimit).then_some(0);
+                sequential_quadratic_programming(
                     &mut objective,
                     array![0.0, 0.0].view(),
                     &PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?,
@@ -92,8 +107,9 @@ fn run(
             ));
             if method == Method::Penalty {
                 let mut options = PenaltyOptions::default();
-                options.common.inner_solver = inner;
-                change(&mut options.common);
+                options.inner_solver = inner;
+                options.retain_inner_results = switch != Switch::RetainInnerResults;
+                options.common.history_limit = (switch == Switch::HistoryLimit).then_some(0);
                 penalty_barrier(
                     &mut objective,
                     array![0.0].view(),
@@ -104,8 +120,9 @@ fn run(
                 )?
             } else {
                 let mut options = AugmentedLagrangianOptions::default();
-                options.common.inner_solver = inner;
-                change(&mut options.common);
+                options.inner_solver = inner;
+                options.retain_inner_results = switch != Switch::RetainInnerResults;
+                options.common.history_limit = (switch == Switch::HistoryLimit).then_some(0);
                 augmented_lagrangian(
                     &mut objective,
                     array![0.0].view(),
@@ -123,15 +140,6 @@ fn run(
 /// The retention switches drop their evidence and keep the point, objective, status, counts, and every observed record.
 #[test]
 fn retention_switches_keep_the_constrained_run() -> Result<()> {
-    let switches: [(&str, OptionsChange); 3] = [
-        ("retain_derivatives", |options| {
-            options.retain_derivatives = false
-        }),
-        ("retain_inner_results", |options| {
-            options.retain_inner_results = false
-        }),
-        ("history_limit", |options| options.history_limit = Some(0)),
-    ];
     for method in [
         Method::Slp,
         Method::Sqp,
@@ -139,7 +147,7 @@ fn retention_switches_keep_the_constrained_run() -> Result<()> {
         Method::AugmentedLagrangian,
         Method::Penalty,
     ] {
-        let (reference, reference_seen) = run(method, |_| {})?;
+        let (reference, reference_seen) = run(method, Switch::Reference)?;
         assert!(reference.n_iterations > 0, "{method:?}: {reference:#?}");
         assert_eq!(
             reference.history.len(),
@@ -181,9 +189,15 @@ fn retention_switches_keep_the_constrained_run() -> Result<()> {
                 assert!(diagnostics.negative_coefficients.is_some(), "{method:?}");
             }
         }
-        for (name, switch) in switches {
+        // Each method holds the retention switch of its own evidence.
+        let switches = if sequential {
+            [Switch::RetainDerivatives, Switch::HistoryLimit]
+        } else {
+            [Switch::RetainInnerResults, Switch::HistoryLimit]
+        };
+        for switch in switches {
             let (result, seen) = run(method, switch)?;
-            let case = format!("{method:?} {name}");
+            let case = format!("{method:?} {switch:?}");
             assert_eq!(result.point, reference.point, "{case}");
             assert_eq!(result.objective_value, reference.objective_value, "{case}");
             assert_eq!(result.status, reference.status, "{case}");
@@ -194,8 +208,8 @@ fn retention_switches_keep_the_constrained_run() -> Result<()> {
                 assert_eq!(record.iteration, expected.iteration, "{case}");
                 assert_eq!(record.point, expected.point, "{case}");
                 assert_eq!(record.objective_value, expected.objective_value, "{case}");
-                match name {
-                    "retain_derivatives" => {
+                match switch {
+                    Switch::RetainDerivatives => {
                         assert!(record.linearization.is_none(), "{case}");
                         if method == Method::Slp {
                             let program = record.program_result.as_ref().expect("elastic LP");
@@ -212,11 +226,13 @@ fn retention_switches_keep_the_constrained_run() -> Result<()> {
                             assert!(diagnostics.negative_coefficients.is_none(), "{case}");
                         }
                     }
-                    "retain_inner_results" => assert!(record.inner_result.is_none(), "{case}"),
-                    _ => {}
+                    Switch::RetainInnerResults => {
+                        assert!(record.inner_result.is_none(), "{case}")
+                    }
+                    Switch::Reference | Switch::HistoryLimit => {}
                 }
             }
-            if name == "history_limit" {
+            if switch == Switch::HistoryLimit {
                 assert!(result.history.is_empty(), "{case}");
             } else {
                 assert_eq!(result.history.len(), reference.history.len(), "{case}");
