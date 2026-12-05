@@ -53,6 +53,33 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `hessian_step` or `hessian_relative_points` without `method="modified-newton"`; the inner
   quasi-Newton options reject the Hessian keys. The `designoptrs.contracts` module adds the `QuasiNewtonOptions` and
   `ModifiedNewtonOptions` TypedDicts. Results do not change.
+- `ConstrainedOptions` keeps only the controls that all five constrained methods read:
+  `max_iterations`, `max_evaluations`, `gradient_step`, `jacobian_step`, `difference_scheme`,
+  `retain_history`, `history_stride`, and `history_limit`. Each method options type holds its other
+  controls. `PenaltyOptions`, `SlpOptions`, `SqpOptions`, and `MovingAsymptotesOptions` hold the
+  final-check controls `objective_tolerance`, `objective_relative_tolerance`, `stationarity`,
+  `typical_x`, `use_relative_step_size`, and `evaluation_batch_size`. `SlpOptions`, `SqpOptions`, and
+  `MovingAsymptotesOptions` hold `gradient_relative_points`, `jacobian_relative_points`,
+  `retain_derivative_records`, and `retain_derivatives`. `PenaltyOptions` and
+  `AugmentedLagrangianOptions` hold `inner_solver` and `retain_inner_results`.
+  `AugmentedLagrangianOptions` holds `stationarity_tolerance` and `complementarity_tolerance`. Its
+  `objective_tolerance` is renamed `convergence_callback_tolerance`: the method has no
+  objective-change stop, and the value only reaches a custom convergence callback. Defaults,
+  validation, and results do not change.
+- `SequentialOptions` is split into `SlpOptions` and `SqpOptions`. The SLP and SQP functions,
+  `PointSolver::Slp`, `PointSolver::Sqp`, and `SequentialCompensationOptimizer` take their own type.
+- New `SqpHessian` choice of `SqpOptions::hessian`. It replaces `use_bfgs`, `hessian_step`, and
+  `hessian_relative_points`: `FiniteDifferences { step, relative_points }` (the default, with
+  `DEFAULT_HESSIAN_STEP` and no offsets) or `DampedBfgs`.
+- The constrained options of Python `optimize_constrained` and `solve`, and of the bridge, follow
+  the new records. The `common` dict takes only `max_iterations`, `max_evaluations`, `gradient_step`,
+  `jacobian_step`, `retain_history`, `history_stride`, and `history_limit`. The other controls are
+  keys of the method dict. The SQP key `hessian` is one dict, `{"kind": "finite-differences",
+  "step": ..., "relative_points": ...}` or `{"kind": "damped-bfgs"}`. A key that the selected method
+  does not read raises `ValueError` (bridge: `InvalidInput`); before, SLP and SQP took each other's
+  keys and every method took every common key. `designoptrs.contracts` replaces `ConstrainedOptions`
+  and `SequentialOptions` with `PenaltyOptions`, `SlpOptions`, `SqpOptions`,
+  `FiniteDifferenceHessianOptions`, and `DampedBfgsHessianOptions`.
 - Family searches no longer trust an infeasibility claim of a caller `CommonDesignFinder`. A finder
   `CertifiedInfeasible` answer becomes the new `SearchOutcome::FinderInfeasible`. It still stops an
   assignment whose group is exactly the claimed subset, but by default it no longer prunes supersets,
@@ -77,10 +104,13 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `BayesianOptimizationResult::solver_status` always keeps the loop termination. A fresh final
   observation no longer copies `FinalFeasibilityFailed`, `FinalObjectiveThresholdFailed`, or
   `ObjectiveThreshold` into it.
-- `StationarityOptions` has no `verify` field. `ConstrainedOptions::stationarity` is an `Option`;
-  `None` skips the final stationarity check. The Python interface takes `"stationarity": None`.
-- SQP rejects `initial_inequality_multipliers` and `initial_equality_multipliers` with `use_bfgs`
-  or with `ConstrainedHessianModel::Objective`, which never read them.
+- `StationarityOptions` has no `verify` field. The `stationarity` field of the method options is an
+  `Option`; `None` skips the final stationarity check. The Python interface takes
+  `"stationarity": None`.
+- SQP rejects `initial_inequality_multipliers` and `initial_equality_multipliers` with
+  `SqpHessian::DampedBfgs` or with `ConstrainedHessianModel::Objective`, which never read them.
+- SQP rejects a `ConstrainedCallbacks::hessian` provider with `SqpHessian::DampedBfgs`, which never
+  calls it.
 - `BayesianIteration::acquisition_uncertainty_kind` has the new type
   `Option<AcquisitionUncertaintyKind>`, whose only value is `Latent`.
 - `BenchmarkDefinition::compensation_is_a_space` is renamed `a_space_mask`.

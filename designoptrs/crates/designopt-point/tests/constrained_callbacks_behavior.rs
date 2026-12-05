@@ -10,7 +10,7 @@ use designopt_point::constrained::{
     ConstrainedInnerResult, ConstrainedOptions, ConstraintJacobians, ConstraintResiduals,
     ConstraintTolerances, ContextConstraintJacobian, CustomInnerResult, FeasibleStartOptions,
     MmaSubproblem, MmaSubproblemContext, MmaSubproblemOptions, MmaSubproblemSelection,
-    NonlinearConstraints, PenaltyOptions, RowBatchConstraints, SequentialOptions,
+    NonlinearConstraints, PenaltyOptions, RowBatchConstraints, SlpOptions, SqpHessian, SqpOptions,
     augmented_lagrangian_with_callbacks, feasible_start_with_callbacks, mma_subproblem,
     penalty_barrier_with_callbacks, sequential_linear_programming_with_callbacks,
     sequential_quadratic_programming_with_callbacks,
@@ -81,7 +81,7 @@ fn analytic_contexts_drive_sqp_and_augmented_lagrangian_to_a_physical_solution()
                     array![0.0, 0.0].view(),
                     &bounds,
                     &mut constraints,
-                    &SequentialOptions::default(),
+                    &SqpOptions::default(),
                     &mut callbacks,
                     None,
                 )?
@@ -132,7 +132,7 @@ fn analytic_constraint_derivatives_leave_objective_probes_independent() -> Resul
         array![0.0].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         &mut ConstrainedCallbacks {
             jacobian: Some(&mut jacobian),
             ..Default::default()
@@ -171,7 +171,7 @@ fn custom_slp_policies_select_steps_without_bypassing_physical_verification() ->
         assert_eq!(state.tolerance, 0.123);
         true
     };
-    let options = SequentialOptions {
+    let options = SlpOptions {
         common: ConstrainedOptions {
             max_iterations: 1,
             ..Default::default()
@@ -239,7 +239,7 @@ fn caught_derivative_budget_errors_cannot_report_convergence() -> Result<()> {
                 })
             },
         );
-        let options = SequentialOptions {
+        let options = SqpOptions {
             common: ConstrainedOptions {
                 max_evaluations: Some(3),
 
@@ -318,7 +318,7 @@ fn custom_quadratic_success_requires_an_independently_feasible_model_step() -> R
         array![0.0].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         &mut ConstrainedCallbacks {
             quadratic_solver: Some(&mut solver),
             ..Default::default()
@@ -358,7 +358,7 @@ fn custom_quadratic_success_does_not_override_work_limits_or_stops() -> Result<(
             array![0.0].view(),
             &bounds,
             &mut constraints,
-            &SequentialOptions::default(),
+            &SqpOptions::default(),
             &mut ConstrainedCallbacks {
                 quadratic_solver: Some(&mut solver),
                 ..Default::default()
@@ -387,7 +387,7 @@ fn explicit_indefinite_curvature_is_safeguarded_before_the_convex_subproblem() -
         array![0.5].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         &mut ConstrainedCallbacks {
             gradient: Some(&mut gradient),
             hessian: Some(&mut hessian),
@@ -415,7 +415,7 @@ fn false_convergence_policy_does_not_become_an_automatic_success() -> Result<()>
         observed += 1;
         false
     };
-    let options = SequentialOptions {
+    let options = SqpOptions {
         common: ConstrainedOptions {
             max_iterations: 2,
             ..Default::default()
@@ -620,7 +620,7 @@ fn row_batch_callbacks_receive_each_sqp_stencil_in_one_call_per_channel() -> Res
     let limit = |x: ArrayView1<'_, f64>| {
         ConstraintResiduals::new(array![x[0] + x[1] - 1.0], Array1::zeros(0))
     };
-    let options = SequentialOptions::default();
+    let options = SqpOptions::default();
     let mut scalar = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(goal(x)) };
     let mut residual = |x: ArrayView1<'_, f64>| limit(x);
     let mut constraints =
@@ -666,22 +666,54 @@ fn row_batch_callbacks_receive_each_sqp_stencil_in_one_call_per_channel() -> Res
     Ok(())
 }
 
+/// SQP rejects a Hessian callback with BFGS, which never calls it.
+#[test]
+fn sqp_rejects_a_hessian_callback_with_bfgs() -> Result<()> {
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
+    for hessian_choice in [SqpHessian::DampedBfgs, SqpHessian::default()] {
+        let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] * x[0]);
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 2.0], array![]);
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        let mut hessian = |_x: ArrayView1<'_, f64>| Ok(array![[2.0]]);
+        let options = SqpOptions {
+            hessian: hessian_choice.clone(),
+            ..Default::default()
+        };
+        let result = sequential_quadratic_programming_with_callbacks(
+            &mut objective,
+            array![0.5].view(),
+            &bounds,
+            &mut constraints,
+            &options,
+            &mut ConstrainedCallbacks {
+                hessian: Some(&mut hessian),
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(result.is_ok(), hessian_choice != SqpHessian::DampedBfgs);
+    }
+    Ok(())
+}
+
 /// SQP rejects multiplier seeds with BFGS or with the objective Hessian, which never read them.
 #[test]
 fn sqp_rejects_multiplier_seeds_that_no_hessian_reads() -> Result<()> {
     let bounds = PointBounds::new(array![-1.0], array![1.0])?;
-    for (use_bfgs, hessian_model) in [
-        (true, ConstrainedHessianModel::Lagrangian),
-        (false, ConstrainedHessianModel::Objective),
-        (false, ConstrainedHessianModel::Lagrangian),
+    for (hessian, hessian_model) in [
+        (SqpHessian::DampedBfgs, ConstrainedHessianModel::Lagrangian),
+        (SqpHessian::default(), ConstrainedHessianModel::Objective),
+        (SqpHessian::default(), ConstrainedHessianModel::Lagrangian),
     ] {
         let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] * x[0]);
         let mut residuals =
             |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0]], array![]);
         let mut constraints =
             NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
-        let options = SequentialOptions {
-            use_bfgs,
+        let options = SqpOptions {
+            hessian: hessian.clone(),
             initial_inequality_multipliers: Some(array![1.0]),
             ..Default::default()
         };
@@ -698,8 +730,9 @@ fn sqp_rejects_multiplier_seeds_that_no_hessian_reads() -> Result<()> {
             &mut callbacks,
             None,
         );
-        let reads_seeds = !use_bfgs && hessian_model == ConstrainedHessianModel::Lagrangian;
-        assert_eq!(result.is_ok(), reads_seeds, "{use_bfgs} {hessian_model:?}");
+        let reads_seeds = hessian != SqpHessian::DampedBfgs
+            && hessian_model == ConstrainedHessianModel::Lagrangian;
+        assert_eq!(result.is_ok(), reads_seeds, "{hessian:?} {hessian_model:?}");
     }
     Ok(())
 }

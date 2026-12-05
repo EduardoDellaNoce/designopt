@@ -13,7 +13,7 @@ from designoptrs import (
     trust_region,
 )
 from designoptrs.contracts import (
-    ConstrainedCommonOptions, ConstrainedOptions, LocalOptions, ModifiedNewtonOptions, TrustRegionOptions,
+    ConstrainedCommonOptions, LocalOptions, ModifiedNewtonOptions, SqpOptions, TrustRegionOptions,
 )
 
 FloatArray = NDArray[np.float64]
@@ -82,27 +82,28 @@ class PointDerivativeControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "hessian_differences requires method=modified-newton"):
             optimize_gradient("quasi-newton", coupled, start, bounds, options=two_probe)
 
-    def test_constrained_derivative_controls_are_common_record_keys(self) -> None:
-        """The constrained derivative and retention controls are keys of the `common` record."""
-        common: ConstrainedCommonOptions = {
+    def test_constrained_derivative_controls_are_method_record_keys(self) -> None:
+        """The SQP derivative and retention controls are keys of the SQP record, not of the `common` record."""
+        sqp: SqpOptions = {
             "objective_relative_tolerance": 1e-9, "gradient_relative_points": [-1.0, 0.0, 1.0],
             "jacobian_relative_points": [-1.0, 0.0, 1.0], "typical_x": 1.0, "use_relative_step_size": True,
             "evaluation_batch_size": 2, "retain_derivative_records": True, "retain_derivatives": True,
-            "retain_inner_results": True,
         }
-        self.assertLessEqual(set(common), ConstrainedCommonOptions.__optional_keys__)
-        self.assertFalse(set(common) & ConstrainedOptions.__optional_keys__)
+        self.assertLessEqual(set(sqp), SqpOptions.__optional_keys__)
+        self.assertFalse(set(sqp) & ConstrainedCommonOptions.__optional_keys__)
 
-        def run(options: ConstrainedOptions) -> bool:
+        def run(options: SqpOptions) -> bool:
             """Run SQP on a one-constraint fixture and return its success flag."""
             result = optimize_constrained("sqp", lambda x: float((x[0] - 1.0) ** 2),
                 lambda x: ConstraintResiduals([x[0] - 0.5]), [0.0], DesignBox([-2.0], [2.0]),
                 inequality_tolerances=[1e-6], options=options)
             return result["success"]
 
-        self.assertTrue(run({"common": common}))
-        with self.assertRaisesRegex(ValueError, "retain_inner_results"):
+        self.assertTrue(run(sqp))
+        with self.assertRaisesRegex(ValueError, "unknown sqp option: retain_inner_results"):
             run({"retain_inner_results": True})  # type: ignore[typeddict-unknown-key]
+        with self.assertRaisesRegex(ValueError, "unknown constrained common option: typical_x"):
+            run({"common": {"typical_x": 1.0}})  # type: ignore[typeddict-unknown-key]
 
     def test_solver_results_report_the_new_evidence_keys(self) -> None:
         """Least squares, Nelder-Mead, and the simplex method report their evidence keys."""

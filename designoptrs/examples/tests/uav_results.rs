@@ -12,6 +12,7 @@ use designopt_examples::uav_figures::{
 };
 use designopt_examples::uav_product_family::UavStudyOptions;
 use designopt_examples::uav_results::{UavFigureData, settings_value};
+use designopt_point::constrained::SqpHessian;
 use serde_json::Value;
 
 /// Read one reference vector of this crate as JSON.
@@ -176,13 +177,13 @@ fn cost_figures_do_not_need_the_saved_designs() {
 fn settings_record_the_nested_seed_repair_controls() {
     let defaults = UavStudyOptions::default();
     let mut changed = defaults.clone();
-    changed.seed_repair.solver.use_bfgs = false;
+    changed.seed_repair.solver.hessian = SqpHessian::default();
     changed.seed_repair.line_search.sufficient_decrease_fraction = 0.25;
     let saved = settings_value(&defaults, false)["seed_repair"].clone();
-    assert_eq!(saved["solver"]["use_bfgs"], true);
+    assert_eq!(saved["solver"]["hessian"], "DampedBfgs");
     assert_eq!(saved["solver"]["common"]["max_iterations"], 60);
     assert_eq!(saved["line_search"]["sufficient_decrease_fraction"], 1e-4);
     let saved = settings_value(&changed, false)["seed_repair"].clone();
-    assert_eq!(saved["solver"]["use_bfgs"], false);
+    assert!(saved["solver"]["hessian"]["FiniteDifferences"].is_object());
     assert_eq!(saved["line_search"]["sufficient_decrease_fraction"], 0.25);
 }

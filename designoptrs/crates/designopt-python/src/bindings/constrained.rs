@@ -9,8 +9,8 @@ use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
     ConstrainedIteration, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
     FeasibleStartOptions, FeasibleStartResult, InnerDifferentialEvolution, MovingAsymptotesOptions,
-    NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions, SequentialOptions,
-    SqpCurvaturePolicy, StationarityOptions,
+    NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions, SlpOptions,
+    SqpCurvaturePolicy, SqpHessian, SqpOptions, StationarityOptions,
 };
 use designopt_point::gradient_methods::GradientMethodOptions;
 use designopt_point::merit::EvaluationOptions;
@@ -215,69 +215,25 @@ pub(super) fn apply_nonfinite_policy<'a>(
     }
 }
 
-/// Read the `common` options over the defaults of the selected constrained method.
-pub(super) fn common_options(
-    dictionary: Option<&Bound<'_, PyDict>>,
+/// Read the `common` dictionary over `options`, the common defaults of the selected method.
+///
+/// Keys: `max_iterations`, `max_evaluations`, `gradient_step`, `jacobian_step`, `retain_history`,
+/// `history_stride`, and `history_limit`. An omitted key keeps the method default. An unknown key raises
+/// `ValueError`.
+fn common_options(
+    dictionary: &Bound<'_, PyDict>,
     mut options: ConstrainedOptions,
 ) -> PyResult<ConstrainedOptions> {
-    let Some(dictionary) = dictionary else {
+    let Some(dictionary) = dictionary.get_item("common")? else {
         return Ok(options);
     };
-    options.inner_solver = inner_solver(dictionary, options.inner_solver)?;
-    for (key, value) in dictionary {
+    for (key, value) in dictionary.cast::<PyDict>()? {
         let name: String = key.extract()?;
         match name.as_str() {
-            "inner_solver" | "inner_options" => {}
             "max_iterations" => options.max_iterations = super::scalars::checked_extract(&value)?,
             "max_evaluations" => options.max_evaluations = super::scalars::checked_extract(&value)?,
-            "objective_tolerance" => {
-                options.objective_tolerance = super::scalars::checked_extract(&value)?
-            }
-            "stationarity" => {
-                options.stationarity = if value.is_none() {
-                    None
-                } else {
-                    Some(stationarity_options(value.cast::<PyDict>()?)?)
-                }
-            }
-            "objective_relative_tolerance" => {
-                options.objective_relative_tolerance = super::scalars::checked_extract(&value)?
-            }
             "gradient_step" => options.gradient_step = super::scalars::checked_extract(&value)?,
             "jacobian_step" => options.jacobian_step = super::scalars::checked_extract(&value)?,
-            "gradient_relative_points" => {
-                options.gradient_relative_points =
-                    super::optimization_utilities::relative_points(&value)?
-            }
-            "jacobian_relative_points" => {
-                options.jacobian_relative_points =
-                    super::optimization_utilities::relative_points(&value)?
-            }
-            "typical_x" => {
-                options.typical_x =
-                    super::optimization_utilities::coordinate_control(&value, "typical_x")?
-            }
-            "use_relative_step_size" => {
-                options.use_relative_step_size = super::scalars::checked_extract(&value)?
-            }
-            "evaluation_batch_size" => {
-                options.evaluation_batch_size = super::scalars::checked_extract(&value)?
-            }
-            "retain_derivative_records" => {
-                options.retain_derivative_records = super::scalars::checked_extract(&value)?
-            }
-            "retain_derivatives" => {
-                options.retain_derivatives = super::scalars::checked_extract(&value)?
-            }
-            "retain_inner_results" => {
-                options.retain_inner_results = super::scalars::checked_extract(&value)?
-            }
-            "stationarity_tolerance" => {
-                options.stationarity_tolerance = super::scalars::checked_extract(&value)?
-            }
-            "complementarity_tolerance" => {
-                options.complementarity_tolerance = super::scalars::checked_extract(&value)?
-            }
             "retain_history" => options.retain_history = super::scalars::checked_extract(&value)?,
             "history_stride" => options.history_stride = super::scalars::checked_extract(&value)?,
             "history_limit" => options.history_limit = super::scalars::checked_extract(&value)?,
@@ -289,6 +245,81 @@ pub(super) fn common_options(
         }
     }
     Ok(options)
+}
+
+/// Read one final-check key into `$options`, a method options record with the check fields.
+///
+/// The penalty, barrier, SLP, SQP, and MMA records hold these fields. The expression is `false` for another
+/// key.
+macro_rules! check_option {
+    ($options:expr, $name:expr, $value:expr) => {
+        match $name {
+            "objective_tolerance" => {
+                $options.objective_tolerance = super::scalars::checked_extract($value)?;
+                true
+            }
+            "objective_relative_tolerance" => {
+                $options.objective_relative_tolerance = super::scalars::checked_extract($value)?;
+                true
+            }
+            "stationarity" => {
+                $options.stationarity = if $value.is_none() {
+                    None
+                } else {
+                    Some(stationarity_options($value.cast::<PyDict>()?)?)
+                };
+                true
+            }
+            "typical_x" => {
+                $options.typical_x =
+                    super::optimization_utilities::coordinate_control($value, "typical_x")?;
+                true
+            }
+            "use_relative_step_size" => {
+                $options.use_relative_step_size = super::scalars::checked_extract($value)?;
+                true
+            }
+            "evaluation_batch_size" => {
+                $options.evaluation_batch_size = super::scalars::checked_extract($value)?;
+                true
+            }
+            _ => false,
+        }
+    };
+}
+
+/// Read one derivative-sweep key into `$options`, a method options record with the sweep fields.
+///
+/// The SLP, SQP, and MMA records hold these fields. The expression is `false` for another key.
+macro_rules! sweep_option {
+    ($options:expr, $name:expr, $value:expr) => {
+        match $name {
+            "gradient_relative_points" => {
+                $options.gradient_relative_points =
+                    super::optimization_utilities::relative_points($value)?;
+                true
+            }
+            "jacobian_relative_points" => {
+                $options.jacobian_relative_points =
+                    super::optimization_utilities::relative_points($value)?;
+                true
+            }
+            "retain_derivative_records" => {
+                $options.retain_derivative_records = super::scalars::checked_extract($value)?;
+                true
+            }
+            "retain_derivatives" => {
+                $options.retain_derivatives = super::scalars::checked_extract($value)?;
+                true
+            }
+            _ => false,
+        }
+    };
+}
+
+/// Return the `ValueError` of a key that the selected constrained method does not read.
+fn unknown_option(method: &str, name: &str) -> PyErr {
+    PyValueError::new_err(format!("unknown {method} option: {name}"))
 }
 
 /// Parse the options of the final stationarity check, a feasible-direction linear program (LP).
@@ -319,212 +350,184 @@ fn stationarity_options(dictionary: &Bound<'_, PyDict>) -> PyResult<Stationarity
     Ok(options)
 }
 
-/// Read one option of sequential linear programming (SLP) or sequential quadratic programming (SQP).
-fn sequential_option(
-    options: &mut SequentialOptions,
-    name: &str,
-    value: &Bound<'_, PyAny>,
-) -> PyResult<()> {
-    match name {
-        "hessian_step" => options.hessian_step = super::scalars::checked_extract(value)?,
-        "hessian_relative_points" => {
-            options.hessian_relative_points = super::optimization_utilities::relative_points(value)?
+/// Read the SQP Hessian choice: a dictionary with `kind` "finite-differences" (the default when omitted) or
+/// "damped-bfgs".
+///
+/// The finite-difference choice also takes `step` and `relative_points`; an omitted key keeps the native
+/// default. A key that the selected kind does not read raises `ValueError`.
+fn sqp_hessian(dictionary: &Bound<'_, PyDict>) -> PyResult<SqpHessian> {
+    let kind = match dictionary.get_item("kind")? {
+        Some(kind) => kind.extract::<String>()?,
+        None => "finite-differences".into(),
+    };
+    match designopt_core::choice!(kind.as_str(), ["finite-differences", "damped-bfgs"]) {
+        Some("finite-differences") => {
+            let mut hessian = SqpHessian::default();
+            let SqpHessian::FiniteDifferences {
+                step,
+                relative_points,
+            } = &mut hessian
+            else {
+                unreachable!("the default SQP Hessian uses finite differences")
+            };
+            for (key, value) in dictionary {
+                let name: String = key.extract()?;
+                match name.as_str() {
+                    "kind" => {}
+                    "step" => *step = super::scalars::checked_extract(&value)?,
+                    "relative_points" => {
+                        *relative_points = super::optimization_utilities::relative_points(&value)?
+                    }
+                    _ => {
+                        return Err(PyValueError::new_err(format!(
+                            "unknown finite-difference Hessian option: {name}"
+                        )));
+                    }
+                }
+            }
+            Ok(hessian)
         }
-        "move_limit" => options.move_limit = super::scalars::checked_extract(value)?,
-        "relative_move_limit" => {
-            options.relative_move_limit = super::scalars::checked_extract(value)?
+        Some("damped-bfgs") => {
+            for (key, _) in dictionary {
+                let name: String = key.extract()?;
+                if name != "kind" {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown damped-BFGS Hessian option: {name}"
+                    )));
+                }
+            }
+            Ok(SqpHessian::DampedBfgs)
         }
-        "move_limit_update" => options.move_limit_update = super::scalars::checked_extract(value)?,
-        "minimum_move_limit" => {
-            options.minimum_move_limit = super::scalars::checked_extract(value)?
-        }
-        "initial_penalty_weight" => {
-            options.initial_penalty_weight = super::scalars::checked_extract(value)?
-        }
-        "optimality_tolerance" => {
-            options.optimality_tolerance = super::scalars::checked_extract(value)?
-        }
-        // An omitted simplex key keeps the sequential default (tolerances 1e-6).
-        "simplex_options" => {
-            options.simplex_options = super::programming::simplex_options(
-                Some(value.cast::<PyDict>()?),
-                options.simplex_options.clone(),
-            )?
-        }
-        "use_bfgs" => options.use_bfgs = super::scalars::checked_extract(value)?,
-        "curvature_policy" => {
-            options.curvature_policy = match designopt_core::choice!(
-                value.extract::<String>()?.as_str(),
-                ["diagonal-shift", "strict"]
-            ) {
-                Some("diagonal-shift") => SqpCurvaturePolicy::DiagonalShift,
-                Some("strict") => SqpCurvaturePolicy::Strict,
-                _ => {
-                    return Err(PyValueError::new_err(
-                        "curvature_policy must be diagonal-shift or strict",
-                    ));
+        _ => Err(PyValueError::new_err(
+            "hessian kind must be finite-differences or damped-bfgs",
+        )),
+    }
+}
+
+/// Read the options of sequential linear programming (SLP) over `SlpOptions::default()`.
+///
+/// The dictionary has an optional `common` dictionary, the SLP keys, the final-check keys, and the
+/// derivative-sweep keys. An omitted key keeps the native default. An unknown key raises `ValueError`; the
+/// native method checks the values before any model call.
+pub(super) fn slp_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<SlpOptions> {
+    let mut options = SlpOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "common" => {}
+            "move_limit" => options.move_limit = super::scalars::checked_extract(value)?,
+            "relative_move_limit" => {
+                options.relative_move_limit = super::scalars::checked_extract(value)?
+            }
+            "move_limit_update" => {
+                options.move_limit_update = super::scalars::checked_extract(value)?
+            }
+            "minimum_move_limit" => {
+                options.minimum_move_limit = super::scalars::checked_extract(value)?
+            }
+            "initial_penalty_weight" => {
+                options.initial_penalty_weight = super::scalars::checked_extract(value)?
+            }
+            "optimality_tolerance" => {
+                options.optimality_tolerance = super::scalars::checked_extract(value)?
+            }
+            // An omitted simplex key keeps the SLP default (tolerances 1e-6).
+            "simplex_options" => {
+                options.simplex_options = super::programming::simplex_options(
+                    Some(value.cast::<PyDict>()?),
+                    options.simplex_options.clone(),
+                )?
+            }
+            other => {
+                if !(check_option!(options, other, value) || sweep_option!(options, other, value)) {
+                    return Err(unknown_option("slp", other));
                 }
             }
         }
-        "minimum_subproblem_curvature" => {
-            options.minimum_subproblem_curvature = super::scalars::checked_extract(value)?
-        }
-        "normalize_direction" => {
-            options.normalize_direction = super::scalars::checked_extract(value)?
-        }
-        "initial_inequality_multipliers" => {
-            options.initial_inequality_multipliers = if value.is_none() {
-                None
-            } else {
-                Some(value.extract::<RealArray1>()?.0)
-            }
-        }
-        "initial_equality_multipliers" => {
-            options.initial_equality_multipliers = if value.is_none() {
-                None
-            } else {
-                Some(value.extract::<RealArray1>()?.0)
-            }
-        }
-        "quadratic_program_options" => {
-            options.quadratic_program_options =
-                super::programming::active_set_options(Some(value.cast::<PyDict>()?))?
-        }
-        // The SQP merit search policy: `kind` "golden-section" (the default when omitted) or
-        // "backtracking-search" for Armijo, with the controls of that policy.
-        "line_search_options" => {
-            options.line_search_options = super::gradient::line_options(value.cast::<PyDict>()?)?
-        }
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "Unknown sequential option: {name}"
-            )));
-        }
     }
-    Ok(())
+    Ok(options)
 }
 
-/// Read one option of the method of moving asymptotes (MMA): curvature, artificial-variable, and asymptote
-/// controls.
-fn moving_option(
-    options: &mut MovingAsymptotesOptions,
-    name: &str,
-    value: &Bound<'_, PyAny>,
-) -> PyResult<()> {
-    match name {
-        "initial_asymptote_fraction" => {
-            options.initial_asymptote_fraction = super::scalars::checked_extract(value)?
-        }
-        "asymptote_update" => options.asymptote_update = super::scalars::checked_extract(value)?,
-        "asymptote_relaxation_exponent" => {
-            options.asymptote_relaxation_exponent = super::scalars::checked_extract(value)?
-        }
-        "move_limit_fraction" => {
-            options.move_limit_fraction = super::scalars::checked_extract(value)?
-        }
-        "asymptote_distance_bounds" => {
-            options.asymptote_distance_bounds = super::scalars::checked_extract(value)?
-        }
-        "raa0" => options.raa0 = super::scalars::checked_extract(value)?,
-        "artificial_linear_cost" => {
-            options.artificial_linear_cost = super::scalars::checked_extract(value)?
-        }
-        "artificial_quadratic_cost" => {
-            options.artificial_quadratic_cost = super::scalars::checked_extract(value)?
-        }
-        "subproblem_tolerance" => {
-            options.subproblem_tolerance = super::scalars::checked_extract(value)?
-        }
-        "subproblem_max_iterations" => {
-            options.subproblem_max_iterations = super::scalars::checked_extract(value)?
-        }
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "Unknown moving-asymptotes option: {name}"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Read one option of the augmented Lagrangian method: penalty and reuse controls.
-fn augmented_option(
-    options: &mut AugmentedLagrangianOptions,
-    name: &str,
-    value: &Bound<'_, PyAny>,
-) -> PyResult<()> {
-    match name {
-        "reuse_observations" => {
-            options.reuse_observations = super::scalars::checked_extract(value)?
-        }
-        "initial_penalty" => options.initial_penalty = super::scalars::checked_extract(value)?,
-        "maximum_penalty" => options.maximum_penalty = super::scalars::checked_extract(value)?,
-        "penalty_growth" => options.penalty_growth = super::scalars::checked_extract(value)?,
-        "required_progress" => options.required_progress = super::scalars::checked_extract(value)?,
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "unknown augmented-lagrangian option: {name}"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Return the optional `common` dictionary of a constrained options record.
-fn common_dictionary<'py>(dictionary: &Bound<'py, PyDict>) -> PyResult<Option<Bound<'py, PyDict>>> {
-    Ok(dictionary
-        .get_item("common")?
-        .map(|value| value.cast_into::<PyDict>())
-        .transpose()?)
-}
-
-/// Read the options of `sqp` or `slp` for `solve`, in the layout of `optimize_constrained`.
+/// Read the options of sequential quadratic programming (SQP) over `SqpOptions::default()`.
 ///
-/// The dictionary has an optional `common` dictionary and the sequential keys; an omitted key keeps the
-/// native default. An unknown key raises `ValueError`; the native method checks the values before any model
-/// call.
-pub(super) fn sequential_options(
-    dictionary: Option<&Bound<'_, PyDict>>,
-) -> PyResult<SequentialOptions> {
-    let mut options = SequentialOptions::default();
+/// The dictionary has an optional `common` dictionary, the SQP keys, the final-check keys, and the
+/// derivative-sweep keys. `hessian` is one dictionary (see `sqp_hessian`). An omitted key keeps the native
+/// default. An unknown key raises `ValueError`; the native method checks the values before any model call.
+pub(super) fn sqp_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<SqpOptions> {
+    let mut options = SqpOptions::default();
     let Some(dictionary) = dictionary else {
         return Ok(options);
     };
-    options.common = common_options(common_dictionary(dictionary)?.as_ref(), options.common)?;
+    options.common = common_options(dictionary, options.common)?;
     for (key, value) in dictionary {
         let name: String = key.extract()?;
-        if name != "common" {
-            sequential_option(&mut options, &name, &value)?;
+        let value = &value;
+        match name.as_str() {
+            "common" => {}
+            "hessian" => options.hessian = sqp_hessian(value.cast::<PyDict>()?)?,
+            "curvature_policy" => {
+                options.curvature_policy = match designopt_core::choice!(
+                    value.extract::<String>()?.as_str(),
+                    ["diagonal-shift", "strict"]
+                ) {
+                    Some("diagonal-shift") => SqpCurvaturePolicy::DiagonalShift,
+                    Some("strict") => SqpCurvaturePolicy::Strict,
+                    _ => {
+                        return Err(PyValueError::new_err(
+                            "curvature_policy must be diagonal-shift or strict",
+                        ));
+                    }
+                }
+            }
+            "minimum_subproblem_curvature" => {
+                options.minimum_subproblem_curvature = super::scalars::checked_extract(value)?
+            }
+            "normalize_direction" => {
+                options.normalize_direction = super::scalars::checked_extract(value)?
+            }
+            "initial_inequality_multipliers" => {
+                options.initial_inequality_multipliers = if value.is_none() {
+                    None
+                } else {
+                    Some(value.extract::<RealArray1>()?.0)
+                }
+            }
+            "initial_equality_multipliers" => {
+                options.initial_equality_multipliers = if value.is_none() {
+                    None
+                } else {
+                    Some(value.extract::<RealArray1>()?.0)
+                }
+            }
+            "quadratic_program_options" => {
+                options.quadratic_program_options =
+                    super::programming::active_set_options(Some(value.cast::<PyDict>()?))?
+            }
+            // The SQP merit search policy: `kind` "golden-section" (the default when omitted) or
+            // "backtracking-search" for Armijo, with the controls of that policy.
+            "line_search_options" => {
+                options.line_search_options =
+                    super::gradient::line_options(value.cast::<PyDict>()?)?
+            }
+            other => {
+                if !(check_option!(options, other, value) || sweep_option!(options, other, value)) {
+                    return Err(unknown_option("sqp", other));
+                }
+            }
         }
     }
     Ok(options)
 }
 
-/// Read the options of `augmented-lagrangian` for `solve`, in the layout of `optimize_constrained`.
+/// Read the options of the method of moving asymptotes (MMA) over `MovingAsymptotesOptions::default()`.
 ///
-/// The dictionary has an optional `common` dictionary and the keys `reuse_observations`, `initial_penalty`,
-/// `maximum_penalty`, `penalty_growth`, and `required_progress`. An unknown key raises `ValueError`.
-pub(super) fn augmented_options(
-    dictionary: Option<&Bound<'_, PyDict>>,
-) -> PyResult<AugmentedLagrangianOptions> {
-    let mut options = AugmentedLagrangianOptions::default();
-    let Some(dictionary) = dictionary else {
-        return Ok(options);
-    };
-    options.common = common_options(common_dictionary(dictionary)?.as_ref(), options.common)?;
-    for (key, value) in dictionary {
-        let name: String = key.extract()?;
-        if name != "common" {
-            augmented_option(&mut options, &name, &value)?;
-        }
-    }
-    Ok(options)
-}
-
-/// Read the options of `mma` for `solve`, in the layout of `optimize_constrained`.
-///
-/// The dictionary has an optional `common` dictionary and the moving-asymptotes keys. An unknown key raises
-/// `ValueError`.
+/// The dictionary has an optional `common` dictionary, the asymptote and subproblem keys, the final-check
+/// keys, and the derivative-sweep keys. An unknown key raises `ValueError`.
 pub(super) fn moving_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<MovingAsymptotesOptions> {
@@ -532,11 +535,157 @@ pub(super) fn moving_options(
     let Some(dictionary) = dictionary else {
         return Ok(options);
     };
-    options.common = common_options(common_dictionary(dictionary)?.as_ref(), options.common)?;
+    options.common = common_options(dictionary, options.common)?;
     for (key, value) in dictionary {
         let name: String = key.extract()?;
-        if name != "common" {
-            moving_option(&mut options, &name, &value)?;
+        let value = &value;
+        match name.as_str() {
+            "common" => {}
+            "initial_asymptote_fraction" => {
+                options.initial_asymptote_fraction = super::scalars::checked_extract(value)?
+            }
+            "asymptote_update" => {
+                options.asymptote_update = super::scalars::checked_extract(value)?
+            }
+            "asymptote_relaxation_exponent" => {
+                options.asymptote_relaxation_exponent = super::scalars::checked_extract(value)?
+            }
+            "move_limit_fraction" => {
+                options.move_limit_fraction = super::scalars::checked_extract(value)?
+            }
+            "asymptote_distance_bounds" => {
+                options.asymptote_distance_bounds = super::scalars::checked_extract(value)?
+            }
+            "raa0" => options.raa0 = super::scalars::checked_extract(value)?,
+            "artificial_linear_cost" => {
+                options.artificial_linear_cost = super::scalars::checked_extract(value)?
+            }
+            "artificial_quadratic_cost" => {
+                options.artificial_quadratic_cost = super::scalars::checked_extract(value)?
+            }
+            "subproblem_tolerance" => {
+                options.subproblem_tolerance = super::scalars::checked_extract(value)?
+            }
+            "subproblem_max_iterations" => {
+                options.subproblem_max_iterations = super::scalars::checked_extract(value)?
+            }
+            other => {
+                if !(check_option!(options, other, value) || sweep_option!(options, other, value)) {
+                    return Err(unknown_option("mma", other));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read the options of the augmented Lagrangian method over `AugmentedLagrangianOptions::default()`.
+///
+/// The dictionary has an optional `common` dictionary, the penalty and multiplier keys, the tolerances,
+/// `inner_solver` with `inner_options`, and the reuse and retention switches. An unknown key raises
+/// `ValueError`.
+pub(super) fn augmented_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<AugmentedLagrangianOptions> {
+    let mut options = AugmentedLagrangianOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    options.inner_solver = inner_solver(dictionary, options.inner_solver)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "common" | "inner_solver" | "inner_options" => {}
+            "initial_penalty" => options.initial_penalty = super::scalars::checked_extract(value)?,
+            "maximum_penalty" => options.maximum_penalty = super::scalars::checked_extract(value)?,
+            "penalty_growth" => options.penalty_growth = super::scalars::checked_extract(value)?,
+            "required_progress" => {
+                options.required_progress = super::scalars::checked_extract(value)?
+            }
+            "stationarity_tolerance" => {
+                options.stationarity_tolerance = super::scalars::checked_extract(value)?
+            }
+            "complementarity_tolerance" => {
+                options.complementarity_tolerance = super::scalars::checked_extract(value)?
+            }
+            "convergence_callback_tolerance" => {
+                options.convergence_callback_tolerance = super::scalars::checked_extract(value)?
+            }
+            "reuse_observations" => {
+                options.reuse_observations = super::scalars::checked_extract(value)?
+            }
+            "retain_inner_results" => {
+                options.retain_inner_results = super::scalars::checked_extract(value)?
+            }
+            other => return Err(unknown_option("augmented-lagrangian", other)),
+        }
+    }
+    Ok(options)
+}
+
+/// Read the options of the exterior penalty method or the barrier method over `PenaltyOptions::default()`.
+///
+/// `barrier` selects the mode. The dictionary has an optional `common` dictionary, the penalty-factor and
+/// gap keys, the transform of the selected mode, `equality_penalty_function`, `inner_solver` with
+/// `inner_options`, the reuse and retention switches, and the final-check keys. None for a transform keeps
+/// its native formula. An unknown key raises `ValueError`. A transform failure keeps its Python exception in
+/// `errors`.
+fn penalty_options(
+    barrier: bool,
+    dictionary: Option<&Bound<'_, PyDict>>,
+    errors: &Rc<RefCell<Option<PyErr>>>,
+) -> PyResult<PenaltyOptions> {
+    let mut options = PenaltyOptions {
+        mode: if barrier {
+            PenaltyMode::Barrier
+        } else {
+            PenaltyMode::Exterior
+        },
+        ..Default::default()
+    };
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    let method = if barrier { "barrier" } else { "penalty" };
+    options.common = common_options(dictionary, options.common)?;
+    options.inner_solver = inner_solver(dictionary, options.inner_solver)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "common" | "inner_solver" | "inner_options" => {}
+            "initial_penalty_factor" => {
+                options.initial_penalty_factor = super::scalars::checked_extract(value)?
+            }
+            "factor_reduction" => {
+                options.factor_reduction = super::scalars::checked_extract(value)?
+            }
+            "duality_gap_tolerance" => {
+                options.duality_gap_tolerance = super::scalars::checked_extract(value)?
+            }
+            "penalty_function" if !barrier => {
+                options.penalty_function = optional_penalty_function(value, errors)?
+            }
+            "barrier_function" if barrier => {
+                options.barrier_function = optional_penalty_function(value, errors)?
+            }
+            // The equality term of both modes; None keeps the squared residual.
+            "equality_penalty_function" => {
+                options.equality_penalty_function = optional_penalty_function(value, errors)?
+            }
+            "reuse_observations" => {
+                options.reuse_observations = super::scalars::checked_extract(value)?
+            }
+            "retain_inner_results" => {
+                options.retain_inner_results = super::scalars::checked_extract(value)?
+            }
+            other => {
+                if !check_option!(options, other, value) {
+                    return Err(unknown_option(method, other));
+                }
+            }
         }
     }
     Ok(options)
@@ -1068,8 +1217,9 @@ const CONSTRAINED_METHOD_NAMES: &[&str] = &[
 ///   of the first counted evaluation gets the tolerance 1e-6.
 /// - `nonfinite_policy`: "error" (default) or "reject". A positive-infinity objective or residual always
 ///   rejects the design.
-/// - `options`: a `common` dictionary of shared controls, plus the keys of the method. An omitted key keeps
-///   the default of the method.
+/// - `options`: a `common` dictionary of the controls that every method reads, plus the keys of the method.
+///   An omitted key keeps the default of the method. A key that the method does not read raises
+///   `ValueError`.
 /// - `progress(record)` receives each outer iteration; True stops the run.
 /// - `callbacks`: optional `gradient`, `jacobian`, `hessian`, `hessian_model` ("lagrangian" or "objective"),
 ///   `linear_solver`, `quadratic_solver`, `line_search`, `move_limits`, `convergence`,
@@ -1110,99 +1260,22 @@ fn optimize_constrained<'py>(
     let bounds = extract_point_bounds(bounds)?;
     let errors = Rc::new(RefCell::new(None));
     super::constrained_callbacks::validate_method_callbacks(method, callbacks)?;
-    let common_dictionary = options
-        .map(|dictionary| dictionary.get_item("common"))
-        .transpose()?
-        .flatten();
-    // Omitted common keys keep the native default of the selected method, for example 100 outer
-    // iterations for penalty and barrier, not the 50 of the generic `ConstrainedOptions`.
-    let common = common_options(
-        common_dictionary
-            .as_ref()
-            .map(|value| value.cast::<PyDict>())
-            .transpose()?,
-        match designopt_core::choice!(
-            method,
-            [
-                "slp",
-                "sqp",
-                "mma",
-                "augmented-lagrangian",
-                "penalty",
-                "barrier"
-            ]
-        ) {
-            Some("slp" | "sqp") => SequentialOptions::default().common,
-            Some("mma") => MovingAsymptotesOptions::default().common,
-            Some("augmented-lagrangian") => AugmentedLagrangianOptions::default().common,
-            Some("penalty" | "barrier") => PenaltyOptions::default().common,
-            _ => unreachable!("validated constrained method"),
-        },
-    )?;
-    let mut penalty = PenaltyOptions {
-        common: common.clone(),
-        mode: if method == "barrier" {
-            PenaltyMode::Barrier
-        } else {
-            PenaltyMode::Exterior
-        },
-        ..Default::default()
-    };
-    let mut augmented = AugmentedLagrangianOptions {
-        common: common.clone(),
-        ..Default::default()
-    };
-    let mut sequential = SequentialOptions {
-        common: common.clone(),
-        ..Default::default()
-    };
-    let mut moving = MovingAsymptotesOptions {
-        common,
-        ..Default::default()
-    };
-    if let Some(options) = options {
-        for (key, value) in options {
-            let name: String = key.extract()?;
-            match name.as_str() {
-                "common" => {}
-                "duality_gap_tolerance" if matches!(method, "penalty" | "barrier") => {
-                    penalty.duality_gap_tolerance = super::scalars::checked_extract(&value)?
-                }
-                // None keeps the native formula of each transform.
-                "penalty_function" if method == "penalty" => {
-                    penalty.penalty_function = optional_penalty_function(&value, &errors)?
-                }
-                "barrier_function" if method == "barrier" => {
-                    penalty.barrier_function = optional_penalty_function(&value, &errors)?
-                }
-                // The equality term of both methods; None keeps the squared residual.
-                "equality_penalty_function" if matches!(method, "penalty" | "barrier") => {
-                    penalty.equality_penalty_function = optional_penalty_function(&value, &errors)?
-                }
-                "initial_penalty_factor" if matches!(method, "penalty" | "barrier") => {
-                    penalty.initial_penalty_factor = super::scalars::checked_extract(&value)?
-                }
-                "factor_reduction" if matches!(method, "penalty" | "barrier") => {
-                    penalty.factor_reduction = super::scalars::checked_extract(&value)?
-                }
-                "reuse_observations" if matches!(method, "penalty" | "barrier") => {
-                    penalty.reuse_observations = super::scalars::checked_extract(&value)?
-                }
-                _ if method == "augmented-lagrangian" => {
-                    augmented_option(&mut augmented, &name, &value)?
-                }
-                _ if matches!(method, "slp" | "sqp") => {
-                    sequential_option(&mut sequential, &name, &value)?
-                }
-                _ if method == "mma" => moving_option(&mut moving, &name, &value)?,
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown {method} option: {name}"
-                    )));
-                }
-            }
-        }
+    // Each reader starts from the native default of the selected method and rejects a key that the method
+    // does not read.
+    enum MethodOptions {
+        AugmentedLagrangian(AugmentedLagrangianOptions),
+        Slp(SlpOptions),
+        Sqp(SqpOptions),
+        MovingAsymptotes(MovingAsymptotesOptions),
+        Penalty(PenaltyOptions),
     }
+    let settings = match method {
+        "augmented-lagrangian" => MethodOptions::AugmentedLagrangian(augmented_options(options)?),
+        "slp" => MethodOptions::Slp(slp_options(options)?),
+        "sqp" => MethodOptions::Sqp(sqp_options(options)?),
+        "mma" => MethodOptions::MovingAsymptotes(moving_options(options)?),
+        _ => MethodOptions::Penalty(penalty_options(method == "barrier", options, &errors)?),
+    };
     let mut scalar = super::point::PythonObjective {
         py,
         callable: &objective,
@@ -1254,54 +1327,58 @@ fn optimize_constrained<'py>(
         callbacks,
         &bounds,
         &errors,
-        |callbacks| {
-            if method == "augmented-lagrangian" {
+        |callbacks| match &settings {
+            MethodOptions::AugmentedLagrangian(options) => {
                 designopt_point::constrained::augmented_lagrangian_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
                     &bounds,
                     &mut constraints,
-                    &augmented,
+                    options,
                     callbacks,
                     progress,
                 )
-            } else if method == "slp" {
+            }
+            MethodOptions::Slp(options) => {
                 designopt_point::constrained::sequential_linear_programming_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
                     &bounds,
                     &mut constraints,
-                    &sequential,
+                    options,
                     callbacks,
                     progress,
                 )
-            } else if method == "sqp" {
+            }
+            MethodOptions::Sqp(options) => {
                 designopt_point::constrained::sequential_quadratic_programming_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
                     &bounds,
                     &mut constraints,
-                    &sequential,
+                    options,
                     callbacks,
                     progress,
                 )
-            } else if method == "mma" {
+            }
+            MethodOptions::MovingAsymptotes(options) => {
                 designopt_point::constrained::method_of_moving_asymptotes_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
                     &bounds,
                     &mut constraints,
-                    &moving,
+                    options,
                     callbacks,
                     progress,
                 )
-            } else {
+            }
+            MethodOptions::Penalty(options) => {
                 designopt_point::constrained::penalty_barrier_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
                     &bounds,
                     &mut constraints,
-                    &penalty,
+                    options,
                     callbacks,
                     progress,
                 )

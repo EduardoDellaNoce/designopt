@@ -5,7 +5,7 @@
 
 use designopt_core::{DesignBox, Result};
 use designopt_examples::beam_point::{BeamPointModel, BeamPointStudy, minimize_beam_mass};
-use designopt_point::constrained::{ConstrainedOptions, SequentialOptions};
+use designopt_point::constrained::{ConstrainedOptions, SqpOptions};
 use ndarray::array;
 
 /// Solve deflection-active, stress-active, and lower-bound-active studies against independent analytic height limits.
@@ -34,7 +34,7 @@ fn mapped_beam_minimum_matches_engineering_limits() -> Result<()> {
             study,
             &DesignBox::new(array![lower], array![0.12])?,
             0.10,
-            &SequentialOptions {
+            &SqpOptions {
                 common: ConstrainedOptions {
                     max_iterations: 60,
                     max_evaluations: Some(400),

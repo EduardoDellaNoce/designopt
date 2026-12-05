@@ -8,8 +8,8 @@ use std::path::Path;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::{
-    ConstrainedOptions, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
-    SequentialOptions, sequential_linear_programming,
+    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SlpOptions,
+    sequential_linear_programming,
 };
 use designopt_point::gradient_methods::{
     GradientCallbacks, LocalOptions, objective_change_within_tolerance, steepest_descent,
@@ -129,11 +129,8 @@ fn relative_objective_tolerance_two_stops_after_the_first_step() -> Result<()> {
             array![0.0].view(),
             &interval,
             &mut constraints,
-            &SequentialOptions {
-                common: ConstrainedOptions {
-                    objective_relative_tolerance: relative,
-                    ..Default::default()
-                },
+            &SlpOptions {
+                objective_relative_tolerance: relative,
                 ..Default::default()
             },
             None,

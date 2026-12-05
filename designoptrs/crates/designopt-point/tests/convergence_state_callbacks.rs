@@ -6,7 +6,7 @@
 use designopt_core::Result;
 use designopt_point::constrained::{
     ConstrainedCallbacks, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
-    SequentialOptions, sequential_linear_programming_with_callbacks,
+    SlpOptions, sequential_linear_programming_with_callbacks,
 };
 use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent};
 use designopt_point::{ConvergenceState, OptimizationStatus, PointBounds};
@@ -102,7 +102,7 @@ fn convergence_callbacks_receive_consecutive_designs() -> Result<()> {
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] + x[1] - 1.0], array![]);
     let mut constraints =
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
-    let options = SequentialOptions::default();
+    let options = SlpOptions::default();
     let start = array![0.0, 0.0];
     let result = sequential_linear_programming_with_callbacks(
         &mut objective,
@@ -136,7 +136,7 @@ fn convergence_callbacks_receive_consecutive_designs() -> Result<()> {
         });
         assert_eq!(&state.starting_point, point);
         assert_eq!(state.starting_objective_value, value);
-        assert_eq!(state.tolerance, options.common.objective_tolerance);
+        assert_eq!(state.tolerance, options.objective_tolerance);
     }
     let first = states.iter().find(|state| {
         state.stop

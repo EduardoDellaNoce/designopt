@@ -43,7 +43,7 @@ fn failed_elastic_models_report_numerical_error_with_original_evidence() -> Resu
             array![0.0].view(),
             &bounds,
             &mut constraints,
-            &SequentialOptions::default(),
+            &SlpOptions::default(),
             &mut ConstrainedCallbacks {
                 linear_solver: Some(&mut fail),
                 ..Default::default()
@@ -83,7 +83,7 @@ fn failed_elastic_model_keeps_the_last_accepted_step_and_remaining_budget() -> R
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 10.0], array![]);
     let mut constraints =
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
-    let options = SequentialOptions {
+    let options = SlpOptions {
         common: ConstrainedOptions {
             max_evaluations: Some(100),
             ..Default::default()
@@ -165,7 +165,7 @@ fn slp_solves_an_elastic_lp_whose_slope_rounds_above_the_penalty_weight() -> Res
         array![0.5, 0.5].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SlpOptions::default(),
         &mut ConstrainedCallbacks {
             jacobian: Some(&mut jacobian),
             ..Default::default()
@@ -197,7 +197,7 @@ fn slp_solves_an_elastic_lp_whose_bounded_elastic_cost_would_overflow() -> Resul
             equality: array![[1e300]],
         })
     };
-    let options = SequentialOptions {
+    let options = SlpOptions {
         // A bounded elastic column would have the scaled cost `1e10 * 2e300`, so these columns stay unbounded above.
         initial_penalty_weight: 1e10,
         ..Default::default()
@@ -235,7 +235,7 @@ fn slp_converges_when_small_lp_gains_add_up_past_the_simplex_certificate() -> Re
         array![0.0, 0.0].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SlpOptions::default(),
         None,
     )?;
     assert!(result.subproblem_failure.is_none(), "{result:#?}");

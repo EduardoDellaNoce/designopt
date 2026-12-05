@@ -9,7 +9,7 @@ use std::path::Path;
 use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, FeasibleStartOptions, NonlinearConstraints,
-    SequentialOptions,
+    SqpOptions,
 };
 use designopt_point::gradient_methods::{
     GradientCallbacks, GradientMethodHooks, GradientMethodOptions, LocalOptions,
@@ -138,7 +138,7 @@ fn evaluation_logging_leaves_the_design_and_counts_unchanged() {
             log_evaluations,
             ..Default::default()
         };
-        let solver = PointSolver::Sqp(SequentialOptions::default());
+        let solver = PointSolver::Sqp(SqpOptions::default());
         solve(&mut problem, SolverSelection::Native(&solver), &workflow).unwrap()
     };
     let plain = run(false);

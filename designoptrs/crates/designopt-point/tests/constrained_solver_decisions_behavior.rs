@@ -35,12 +35,12 @@ fn narrow_bounds_do_not_hide_feasible_descent() -> Result<()> {
     let options = PenaltyOptions {
         common: ConstrainedOptions {
             max_iterations: 2,
-            stationarity: Some(StationarityOptions {
-                tolerance: Some(1e-6),
-                ..Default::default()
-            }),
             ..Default::default()
         },
+        stationarity: Some(StationarityOptions {
+            tolerance: Some(1e-6),
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let result = penalty_barrier_with_callbacks(
@@ -104,9 +104,9 @@ fn barrier_continuation_waits_for_its_duality_gap() -> Result<()> {
             barrier_function,
             common: ConstrainedOptions {
                 max_iterations: 30,
-                stationarity: None,
                 ..Default::default()
             },
+            stationarity: None,
             ..Default::default()
         };
         let result = penalty_barrier_with_callbacks(
@@ -160,7 +160,7 @@ fn elastic_slp_restores_distant_equalities_and_stops_impossible_zero_steps() -> 
             array![0.0].view(),
             &bounds,
             &mut constraints,
-            &SequentialOptions::default(),
+            &SlpOptions::default(),
             None,
         )?;
         if impossible {
@@ -205,7 +205,7 @@ fn rejected_sqp_search_keeps_its_endpoint_and_row_weight() -> Result<()> {
         array![0.25].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         &mut ConstrainedCallbacks {
             line_search: Some(&mut reject),
             ..Default::default()
@@ -255,7 +255,7 @@ fn failed_sqp_models_retain_their_original_evidence() -> Result<()> {
             array![0.25].view(),
             &bounds,
             &mut constraints,
-            &SequentialOptions::default(),
+            &SqpOptions::default(),
             &mut ConstrainedCallbacks {
                 quadratic_solver: Some(&mut failed),
                 ..Default::default()
@@ -420,7 +420,7 @@ fn initial_channel_denial_preserves_only_the_applicable_partial_scalar() -> Resu
                 array![0.0].view(),
                 &bounds,
                 &mut constraints,
-                &SequentialOptions {
+                &SlpOptions {
                     common,
                     ..Default::default()
                 },
@@ -431,7 +431,7 @@ fn initial_channel_denial_preserves_only_the_applicable_partial_scalar() -> Resu
                 array![0.0].view(),
                 &bounds,
                 &mut constraints,
-                &SequentialOptions {
+                &SqpOptions {
                     common,
                     ..Default::default()
                 },
@@ -478,7 +478,7 @@ fn derivative_channel_batches_keep_charged_objectives_after_constraint_denial() 
             array![0.25].view(),
             &bounds,
             &mut constraints,
-            &SequentialOptions {
+            &SlpOptions {
                 common: ConstrainedOptions {
                     max_evaluations: Some(limit),
                     ..Default::default()

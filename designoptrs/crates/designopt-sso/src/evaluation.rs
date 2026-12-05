@@ -69,7 +69,7 @@
 
 use designopt_point::constrained::{
     ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
-    SequentialOptions, sequential_quadratic_programming,
+    SqpOptions, sequential_quadratic_programming,
 };
 use designopt_point::{OptimizationStatus, PointBounds};
 use std::{
@@ -1460,7 +1460,7 @@ pub struct CompensationSolverEvidence {
 /// endpoints have an overflowing difference.
 #[derive(Default)]
 pub struct SequentialCompensationOptimizer {
-    options: SequentialOptions,
+    options: SqpOptions,
     last_result: Option<ConstrainedOptimizationResult>,
 }
 
@@ -1469,8 +1469,8 @@ impl SequentialCompensationOptimizer {
     ///
     /// # Errors
     ///
-    /// The errors of [`SequentialOptions::validate`].
-    pub fn new(options: SequentialOptions) -> Result<Self> {
+    /// The errors of [`SqpOptions::validate`].
+    pub fn new(options: SqpOptions) -> Result<Self> {
         options.validate()?;
         Ok(Self {
             options,
@@ -1479,7 +1479,7 @@ impl SequentialCompensationOptimizer {
     }
 
     /// Return the exact native point-solver configuration without copying it.
-    pub fn options(&self) -> &SequentialOptions {
+    pub fn options(&self) -> &SqpOptions {
         &self.options
     }
 

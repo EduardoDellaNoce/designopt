@@ -22,7 +22,7 @@ use designopt_core::{
 };
 use designopt_point::constrained::{
     ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
-    SequentialOptions, sequential_quadratic_programming,
+    SqpOptions, sequential_quadratic_programming,
 };
 use ndarray::{Array1, ArrayView1, array};
 
@@ -346,7 +346,7 @@ pub fn minimize_beam_mass(
     study: BeamPointStudy,
     bounds: &DesignBox,
     initial_height: f64,
-    options: &SequentialOptions,
+    options: &SqpOptions,
     reuse_last_design: bool,
 ) -> Result<BeamPointResult> {
     if study.objective_column != 0 || bounds.dimension() != 1 || bounds.lower()[0] <= 0.0 {

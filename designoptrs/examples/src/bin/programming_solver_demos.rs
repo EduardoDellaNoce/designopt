@@ -49,7 +49,7 @@ use designopt_plotting::{
     point_optimization_results_svg,
 };
 use designopt_point::PointBounds;
-use designopt_point::constrained::ConstraintResiduals;
+use designopt_point::constrained::{ConstraintResiduals, SqpHessian};
 use designopt_point::trajectory::{GradientPolicy, summary_gradient};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use serde_json::json;
@@ -340,10 +340,10 @@ fn main() -> Result<()> {
 
     // Sequential quadratic programming: BFGS updates against the finite-difference Hessian.
     let mut sqp_runs = Vec::new();
-    for use_bfgs in [true, false] {
+    for hessian in [SqpHessian::DampedBfgs, SqpHessian::default()] {
         let outcome =
             sequential_quadratic_programming_demo(&SequentialQuadraticProgrammingDemoOptions {
-                use_bfgs,
+                hessian,
                 ..Default::default()
             })?;
         say!(out, "{}", outcome.problem_line);

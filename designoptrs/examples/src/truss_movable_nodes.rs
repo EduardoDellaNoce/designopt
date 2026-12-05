@@ -88,7 +88,7 @@ use designopt_plotting::{
     sso_metric_views, truss_structure_scene, truss_structure_with_regions_svg,
 };
 use designopt_point::accounting::EvaluationBudget;
-use designopt_point::constrained::{ConstrainedOptions, SequentialOptions};
+use designopt_point::constrained::{ConstrainedOptions, SqpOptions};
 use designopt_point::population::{GeneticAlgorithmOptions, PopulationOptions};
 use designopt_point::workflow::{
     MappedOptimizationResult, MappedOptions, PerformanceScoreOptions, PerformanceScorers,
@@ -613,8 +613,8 @@ impl MovableNodeOptimizationOptions {
     fn point_solver(&self) -> PointSolver {
         match self.solver {
             MovableNodeSolver::Sqp => {
-                let defaults = SequentialOptions::default();
-                PointSolver::Sqp(SequentialOptions {
+                let defaults = SqpOptions::default();
+                PointSolver::Sqp(SqpOptions {
                     common: ConstrainedOptions {
                         max_iterations: self
                             .max_iterations

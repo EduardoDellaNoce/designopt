@@ -29,7 +29,7 @@ use designopt_core::{
 };
 use designopt_point::constrained::{
     ConstrainedCallbacks, ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances,
-    DEFAULT_CONSTRAINT_TOLERANCE, NonlinearConstraints, SequentialOptions,
+    DEFAULT_CONSTRAINT_TOLERANCE, NonlinearConstraints, SqpHessian, SqpOptions,
     sequential_quadratic_programming_with_callbacks,
 };
 use designopt_point::line_search::{BacktrackingOptions, backtracking_search};
@@ -314,10 +314,10 @@ pub struct SeedRepair {
 /// Native sequential quadratic programming (SQP) controls for the scaled phase I repair.
 #[derive(Debug, Clone)]
 pub struct SeedRepairOptions {
-    /// Native solver settings. Default: [`SequentialOptions::default`] with 60 outer iterations
+    /// Native solver settings. Default: [`SqpOptions::default`] with 60 outer iterations
     /// and damped BFGS curvature. The repair ignores `line_search_options`, because
     /// `line_search` selects its steps.
-    pub solver: SequentialOptions,
+    pub solver: SqpOptions,
     /// Armijo backtracking controls for the merit search along each SQP direction.
     /// Default: [`BacktrackingOptions::default`] with sufficient-decrease fraction 1e-4.
     pub line_search: BacktrackingOptions,
@@ -340,9 +340,9 @@ pub struct SeedRepairOptions {
 impl Default for SeedRepairOptions {
     /// Return the defaults stated on each field.
     fn default() -> Self {
-        let mut solver = SequentialOptions::default();
+        let mut solver = SqpOptions::default();
         solver.common.max_iterations = 60;
-        solver.use_bfgs = true;
+        solver.hessian = SqpHessian::DampedBfgs;
         Self {
             solver,
             line_search: BacktrackingOptions {
