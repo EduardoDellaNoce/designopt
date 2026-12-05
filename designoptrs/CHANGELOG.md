@@ -18,8 +18,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   in place of `options={...}`. `heatmap_svg` and `ContourData.svg` take `color_label=`, and
   `box_history_svg` takes `coordinate_label=` and `coordinate_limits=`. A key in the wrong dict
   raises `ValueError`.
-- `box_history_svg` follows `figure.height`: the data area of each panel is `height / 3.96`
-  pixels, at least 60. The default figure is unchanged.
+- `box_history_svg` is `figure.height` tall: its panels share the height. Each data area keeps
+  at least 60 pixels, so a figure with many variables can be taller.
 - `candidate_slice_svg` applies `figure.max_points` to the drawn intervals or triangles and
   returns `InvalidInput` above it.
 - `solve_linear_program` keeps pivoting in Phase II until its optimality certificate (the
