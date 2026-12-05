@@ -17,8 +17,14 @@ from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray
-from designoptpy.point import LocalOptions, OptimizationProblem, objective_change_within_tolerance
-from designoptpy.point.line_search import backtracking_search
+from designoptpy.point import (
+    LocalOptions,
+    ModifiedNewtonOptions,
+    OptimizationProblem,
+    QuasiNewtonOptions,
+    objective_change_within_tolerance,
+)
+from designoptpy.point.line_search import GoldenSectionOptions, backtracking_search
 from designoptpy.point.methods.conjugate_gradient import (
     conjugate_gradient,
     fletcher_reeves_coefficient,
@@ -38,6 +44,15 @@ from designoptpy.point.results import (
     OptimizationResult,
     OptimizationStatus,
 )
+
+
+def _options_for(solver: Callable[..., OptimizationResult], **fields: object) -> LocalOptions:
+    """Return the options record of ``solver`` with ``fields``."""
+    if solver is quasi_newton:
+        return QuasiNewtonOptions(**fields)  # type: ignore[arg-type]
+    if solver is modified_newton:
+        return ModifiedNewtonOptions(**fields)  # type: ignore[arg-type]
+    return LocalOptions(**fields)  # type: ignore[arg-type]
 
 
 def _quarter_step(
@@ -107,8 +122,8 @@ def test_local_methods_reach_the_bounded_quadratic_minimum() -> None:
     cases: tuple[tuple[Callable[..., OptimizationResult], LocalOptions], ...] = (
         (steepest_descent, LocalOptions(max_iterations=8, objective_tolerance=1e-8)),
         (conjugate_gradient, LocalOptions(max_iterations=8, objective_tolerance=1e-8)),
-        (quasi_newton, LocalOptions(max_iterations=8, objective_tolerance=1e-8)),
-        (modified_newton, LocalOptions(max_iterations=8, objective_tolerance=1e-8)),
+        (quasi_newton, QuasiNewtonOptions(max_iterations=8, objective_tolerance=1e-8)),
+        (modified_newton, ModifiedNewtonOptions(max_iterations=8, objective_tolerance=1e-8)),
     )
     for optimizer, options in cases:
         result = optimizer(_shifted_bowl(), options=options)
@@ -169,7 +184,7 @@ def test_first_gradient_step_records_both_endpoints(
     """A gradient step records its start, gradient, direction, and endpoint."""
     result = solver(
         _bowl(),
-        options=LocalOptions(max_iterations=1),
+        options=_options_for(solver, max_iterations=1),
         gradient_function=_bowl_gradient,
         line_search=_quarter_step,
     )
@@ -186,7 +201,7 @@ def test_newton_step_uses_curvature_to_scale_the_direction() -> None:
     """Modified Newton scales the direction by curvature rather than using the gradient."""
     result = modified_newton(
         _bowl(),
-        options=LocalOptions(max_iterations=1),
+        options=ModifiedNewtonOptions(max_iterations=1),
         gradient_function=_bowl_gradient,
         hessian_function=_bowl_hessian,
         line_search=_quarter_step,
@@ -328,7 +343,7 @@ def test_bfgs_history_distinguishes_initialization_from_a_curvature_update() -> 
     )
     result = quasi_newton(
         problem,
-        options=LocalOptions(max_iterations=2),
+        options=QuasiNewtonOptions(max_iterations=2),
         line_search=_quarter_step,
         gradient_function=lambda objective, point: 2.0 * point,
     )
@@ -351,7 +366,7 @@ def test_bfgs_history_explains_a_skipped_zero_curvature_update() -> None:
     )
     result = quasi_newton(
         problem,
-        options=LocalOptions(max_iterations=2),
+        options=QuasiNewtonOptions(max_iterations=2),
         line_search=_quarter_step,
         gradient_function=lambda objective, point: np.ones_like(point),
     )
@@ -372,7 +387,7 @@ def test_bfgs_stops_at_an_analytic_stationary_endpoint() -> None:
     )
     result = quasi_newton(
         problem,
-        options=LocalOptions(max_iterations=2),
+        options=QuasiNewtonOptions(max_iterations=2),
         gradient_function=lambda objective, point: 2.0 * point,
         line_search=lambda objective, start, direction, maximum, **known: LineSearchResult(
             step_size=min(0.5, maximum),
@@ -399,7 +414,7 @@ def test_selected_bfgs_guard_changes_weak_curvature_steps() -> None:
     for tolerance in (1e-12, 1.1):
         result = quasi_newton(
             problem,
-            options=LocalOptions(max_iterations=2, curvature_tolerance=tolerance),
+            options=QuasiNewtonOptions(max_iterations=2, curvature_tolerance=tolerance),
             gradient_function=lambda objective, point: 0.01 * point,
             line_search=lambda *args, **known: LineSearchResult(
                 step_size=0.5,
@@ -422,7 +437,7 @@ def test_modified_newton_shifts_an_indefinite_hessian_into_a_descent_direction()
     )
     shifted = modified_newton(
         problem,
-        options=LocalOptions(max_iterations=1, normalize_direction=True),
+        options=ModifiedNewtonOptions(max_iterations=1, normalize_direction=True),
         hessian_function=lambda _objective, point: -np.eye(point.size),
     )
     # The Hessian -1 gets the shift 1e-3 - (-1) = 1.001, so the shifted curvature
@@ -444,14 +459,14 @@ def test_modified_newton_rejects_a_hessian_of_wrong_width_or_asymmetry() -> None
     with pytest.raises(ValueError, match="hessian_function"):
         modified_newton(
             problem,
-            options=LocalOptions(max_iterations=1),
+            options=ModifiedNewtonOptions(max_iterations=1),
             hessian_function=lambda _objective, _point: np.eye(2),
         )
     # The asymmetry 1 exceeds 1e-8 times the largest entry 2.
     with pytest.raises(ValueError, match="symmetric"):
         modified_newton(
             _bowl(),
-            options=LocalOptions(max_iterations=1),
+            options=ModifiedNewtonOptions(max_iterations=1),
             gradient_function=_bowl_gradient,
             hessian_function=lambda _objective, _point: np.array([[2.0, 1.0], [0.0, 2.0]]),
         )
@@ -468,7 +483,7 @@ def test_modified_newton_with_equal_steps_uses_the_selected_gradient_stencil() -
     for stencil, gradient in expected.items():
         result = modified_newton(
             problem,
-            options=LocalOptions(
+            options=ModifiedNewtonOptions(
                 first_derivative_stencil=stencil,
                 gradient_step=1e-4,
                 hessian_step=1e-4,
@@ -488,7 +503,9 @@ def test_positive_objective_scale_preserves_normalized_motion(scale: float) -> N
     # the small-scale cases at the start.
     result = quasi_newton(
         problem,
-        options=LocalOptions(max_iterations=1, normalize_direction=True, gradient_tolerance=0.0),
+        options=QuasiNewtonOptions(
+            max_iterations=1, normalize_direction=True, gradient_tolerance=0.0
+        ),
         gradient_function=lambda objective, point: 2.0 * scale * point,
         line_search=lambda objective, point, direction, maximum, **known: LineSearchResult(
             step_size=0.5, iterations=(), converged=True
@@ -511,7 +528,9 @@ def test_normalized_direction_has_unit_length_at_extreme_scales(scale: float) ->
     # A half-unit step along (-0.6, -0.8) moves (1, 1) to (0.7, 0.6).
     result = quasi_newton(
         problem,
-        options=LocalOptions(max_iterations=1, normalize_direction=True, gradient_tolerance=0.0),
+        options=QuasiNewtonOptions(
+            max_iterations=1, normalize_direction=True, gradient_tolerance=0.0
+        ),
         gradient_function=lambda objective, point: scale * np.array([3.0, 4.0]),
         line_search=lambda objective, point, direction, maximum, **known: LineSearchResult(
             step_size=0.5, iterations=(), converged=True
@@ -526,8 +545,8 @@ def test_normalized_direction_has_unit_length_at_extreme_scales(scale: float) ->
     [
         (steepest_descent, LocalOptions(normalize_direction=True)),
         (conjugate_gradient, LocalOptions(normalize_direction=True)),
-        (quasi_newton, LocalOptions(normalize_direction=True)),
-        (modified_newton, LocalOptions(normalize_direction=True)),
+        (quasi_newton, QuasiNewtonOptions(normalize_direction=True)),
+        (modified_newton, ModifiedNewtonOptions(normalize_direction=True)),
     ],
 )
 def test_accepted_unrepresentable_step_does_not_certify_convergence(
@@ -577,7 +596,7 @@ def test_rosenbrock_success_requires_a_small_projected_gradient(
     lower, upper = np.array([-2.0, -2.0]), np.array([2.0, 2.0])
     start = np.array([-1.2, 1.0])
     problem = OptimizationProblem.from_bounds(_rosenbrock, start, lower, upper)
-    options = LocalOptions(objective_tolerance=objective_tolerance)
+    options = _options_for(solver, objective_tolerance=objective_tolerance)
     result = solver(problem, options=options)
     point = result.point
     gradient = _rosenbrock_gradient(point)
@@ -602,7 +621,7 @@ def test_rejected_small_scale_step_does_not_certify_convergence() -> None:
     # gradient_tolerance=0 keeps the gradient 2e-200 from passing the stationarity test.
     result = quasi_newton(
         problem,
-        options=LocalOptions(normalize_direction=True, gradient_tolerance=0.0),
+        options=QuasiNewtonOptions(normalize_direction=True, gradient_tolerance=0.0),
         gradient_function=lambda objective, point: 2e-200 * point,
         line_search=lambda objective, point, direction, maximum, **known: LineSearchResult(
             step_size=0.0, iterations=(), converged=False
@@ -657,7 +676,7 @@ def test_stationary_and_bound_minima_stop_without_search(stationary: bool) -> No
 
     result = quasi_newton(
         problem,
-        options=LocalOptions(normalize_direction=True),
+        options=QuasiNewtonOptions(normalize_direction=True),
         line_search=unexpected_search,
         gradient_function=lambda objective, point: 2.0 * (point + shift),
     )
@@ -671,7 +690,7 @@ def test_stationary_and_bound_minima_stop_without_search(stationary: bool) -> No
     [
         (steepest_descent, LocalOptions(normalize_direction=True)),
         (conjugate_gradient, LocalOptions(normalize_direction=True)),
-        (modified_newton, LocalOptions(normalize_direction=True)),
+        (modified_newton, ModifiedNewtonOptions(normalize_direction=True)),
     ],
 )
 def test_gradient_methods_converge_without_a_step_at_a_stationary_start(
@@ -719,7 +738,7 @@ def test_newton_step_at_an_active_bound_solves_the_free_coordinate_system() -> N
     # gradient into y.
     result = modified_newton(
         problem,
-        options=LocalOptions(max_iterations=1),
+        options=ModifiedNewtonOptions(max_iterations=1),
         gradient_function=lambda objective, point: np.array(
             [2.0 * point[0] + point[1] + 2.0, point[0] + 2.0 * point[1]]
         ),
@@ -774,7 +793,8 @@ def test_sparse_history_keeps_its_own_starting_point(
     )
     # The analytic minimum is zero, but this finite run need not reach it.
     # Reconstruct each retained transition from its own origin and direction.
-    options = LocalOptions(
+    options = _options_for(
+        solver,
         max_iterations=5,
         history_stride=3,
         objective_tolerance=0.0,
@@ -949,6 +969,70 @@ def test_adaptive_initial_step_starts_from_the_previous_first_order_change() -> 
         / float(second.gradient @ second.search_direction)
     )
     assert second.line_search.iterations[1].step_size == pytest.approx(expected, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "method, options_type, initial_step",
+    [
+        (quasi_newton, QuasiNewtonOptions, 1.0),
+        (modified_newton, ModifiedNewtonOptions, 1.0),
+        (modified_newton, ModifiedNewtonOptions, 1e3),
+    ],
+)
+def test_newton_adaptive_initial_step_is_capped_at_the_initial_step(
+    method: Callable[..., GradientOptimizationResult],
+    options_type: type[QuasiNewtonOptions] | type[ModifiedNewtonOptions],
+    initial_step: float,
+) -> None:
+    """A Newton-type search starts at the adaptive first trial, at most initial_step."""
+    # The estimate is about 0.06 for quasi-Newton and about 200 for modified Newton, so the
+    # cases cover an estimate below the cap, at the cap, and below a larger cap.
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: 50.0 * (x[:, 0] ** 2 + 30.0 * x[:, 1] ** 2) + x[:, 0] ** 4,
+        initial_design=[2.0, 1.0],
+        lower=[-np.inf, -np.inf],
+        upper=[np.inf, np.inf],
+    )
+    options = options_type(
+        objective_tolerance=1e-12,
+        adaptive_initial_step=True,
+        retain_derivatives=True,
+        line_search=GoldenSectionOptions(initial_step=initial_step),
+    )
+    result = method(problem, options=options)
+    first, second = result.history[0], result.history[1]
+    assert second.line_search is not None
+    estimate = (
+        first.step_size
+        * float(first.gradient @ first.search_direction)
+        / float(second.gradient @ second.search_direction)
+    )
+    expected = min(estimate, initial_step)
+    assert second.line_search.iterations[1].step_size == pytest.approx(expected, rel=1e-12)
+
+
+def test_adaptive_initial_step_keeps_the_fixed_start_after_a_zero_slope() -> None:
+    """An underflowed zero slope keeps the fixed first trial instead of dividing by zero."""
+    # At x = 1e-80 the gradient 4 x**3 underflows to zero, so the slope of the fallback
+    # direction is zero.
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: x[:, 0] ** 4, initial_design=[1e-80], lower=[-np.inf], upper=[np.inf]
+    )
+    statuses = [
+        modified_newton(
+            problem,
+            options=ModifiedNewtonOptions(
+                max_iterations=3,
+                objective_tolerance=0.0,
+                gradient_tolerance=0.0,
+                adaptive_initial_step=adaptive,
+            ),
+            gradient_function=lambda _scalar, x: np.array([4.0 * x[0] ** 3]),
+            hessian_function=lambda _scalar, x: np.array([[12.0 * x[0] ** 2]]),
+        ).status
+        for adaptive in (False, True)
+    ]
+    assert statuses == [OptimizationStatus.NO_FEASIBLE_STEP] * 2
 
 
 _REALMAX = float(np.finfo(np.float64).max)

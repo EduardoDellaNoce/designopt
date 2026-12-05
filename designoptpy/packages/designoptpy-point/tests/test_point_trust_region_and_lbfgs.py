@@ -11,7 +11,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designoptpy.core.arrays import FloatArray
-from designoptpy.point import LocalOptions
+from designoptpy.point import ModifiedNewtonOptions
 from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
@@ -608,12 +608,14 @@ def test_hessian_from_gradient_differences_costs_no_objective_rows(method: str) 
 
     if method == "modified_newton":
         result = modified_newton(
-            problem, options=LocalOptions(hessian_from_gradient=True), gradient_function=gradient
+            problem,
+            options=ModifiedNewtonOptions(hessian_from_gradient=True),
+            gradient_function=gradient,
         )
         gradient_calls = calls
         exact = modified_newton(problem, gradient_function=gradient, hessian_function=exact_hessian)
         with pytest.raises(ValueError, match="hessian_from_gradient requires"):
-            modified_newton(problem, options=LocalOptions(hessian_from_gradient=True))
+            modified_newton(problem, options=ModifiedNewtonOptions(hessian_from_gradient=True))
     else:
         result = trust_region(
             problem,

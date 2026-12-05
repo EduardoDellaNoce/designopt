@@ -6,8 +6,8 @@
 use designopt_core::Result;
 use designopt_point::OptimizationStatus;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientMethod, LocalOptions, conjugate_gradient, modified_newton,
-    quasi_newton, steepest_descent,
+    GradientCallbacks, GradientMethod, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
+    conjugate_gradient, modified_newton, quasi_newton, steepest_descent,
 };
 use designopt_point::{PointBounds, RowBatchObjective};
 use ndarray::{ArrayView1, array};
@@ -55,14 +55,24 @@ fn native_gradient_methods_solve_a_bounded_quadratic() -> Result<()> {
                 callbacks,
                 None,
             )?,
-            GradientMethod::QuasiNewton => {
-                quasi_newton(&mut objective, initial.view(), &bounds, &options, callbacks)?
-            }
+            GradientMethod::QuasiNewton => quasi_newton(
+                &mut objective,
+                initial.view(),
+                &bounds,
+                &QuasiNewtonOptions {
+                    local: options.clone(),
+                    ..Default::default()
+                },
+                callbacks,
+            )?,
             GradientMethod::ModifiedNewton => modified_newton(
                 &mut objective,
                 initial.view(),
                 &bounds,
-                &options,
+                &ModifiedNewtonOptions {
+                    local: options.clone(),
+                    ..Default::default()
+                },
                 callbacks,
                 Some(&mut hessian),
             )?,
@@ -131,8 +141,11 @@ fn local_line_search_budget_keeps_the_last_accepted_design() -> Result<()> {
         Ok(x[0].powi(2))
     };
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0]]);
-    let options = LocalOptions {
-        max_evaluations: Some(2),
+    let options = QuasiNewtonOptions {
+        local: LocalOptions {
+            max_evaluations: Some(2),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let result = quasi_newton(
@@ -191,7 +204,7 @@ fn row_batch_objective_receives_each_gradient_stencil_in_one_call() -> Result<()
     let bowl =
         |x: ArrayView1<'_, f64>| (x[0] - 1.0).powi(2) + 2.0 * x[1].powi(2) + (x[2] + 0.5).powi(4);
     let mut scalar = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(bowl(x)) };
-    let options = LocalOptions::default();
+    let options = QuasiNewtonOptions::default();
     let expected = quasi_newton(
         &mut scalar,
         array![0.5, 0.5, 0.5].view(),

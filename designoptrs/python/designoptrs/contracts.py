@@ -747,7 +747,7 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     """Control physical verification, outer budgets, and a native bounded inner solver.
 
     inner_solver None keeps the inner solver of the method. inner_options needs a named inner_solver and matches it:
-    InnerDifferentialEvolutionOptions, LocalOptions (quasi-Newton), LimitedMemoryBfgsOptions, or PatternSearchOptions.
+    InnerDifferentialEvolutionOptions, QuasiNewtonOptions, LimitedMemoryBfgsOptions, or PatternSearchOptions.
     """
     max_iterations: int
     max_evaluations: int | None
@@ -756,7 +756,7 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     stationarity_tolerance: float
     complementarity_tolerance: float
     inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
-    inner_options: InnerDifferentialEvolutionOptions | LocalOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
+    inner_options: InnerDifferentialEvolutionOptions | QuasiNewtonOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
     retain_history: bool
     history_stride: int
     history_limit: int | None
@@ -1684,8 +1684,6 @@ class LocalOptions(TypedDict, total=False):
     objective_tolerance: float
     gradient_tolerance: float
     gradient_step: CoordinateControl
-    hessian_step: CoordinateControl
-    curvature_tolerance: float
     normalize_direction: bool
     line_search: LocalGoldenSectionOptions | LocalBacktrackingOptions
     retain_history: bool
@@ -1696,11 +1694,19 @@ class LocalOptions(TypedDict, total=False):
     typical_x: CoordinateControl
     objective_relative_tolerance: float
     gradient_relative_points: ArrayLike | None
-    hessian_relative_points: ArrayLike | None
     use_relative_step_size: bool
     evaluation_batch_size: int | None
     retain_derivative_records: bool
     evaluation: EvaluationOptions
+
+class QuasiNewtonOptions(LocalOptions, total=False):
+    """Add the BFGS curvature threshold that only the quasi-Newton method reads; another method raises ValueError for it."""
+    curvature_tolerance: float
+
+class ModifiedNewtonOptions(LocalOptions, total=False):
+    """Add the finite-difference Hessian controls that only the modified Newton method reads; another method raises ValueError for them."""
+    hessian_step: CoordinateControl
+    hessian_relative_points: ArrayLike | None
 
 class CustomLineSearchChoice(TypedDict):
     """Return the minimum native selection fields without claiming optional probe evidence."""
@@ -2608,7 +2614,7 @@ class BayesianSolverOptions(TypedDict, total=False):
 
 class GradientSolverOptions(TypedDict, total=False):
     """Options record of a gradient method in solve: the method options without evaluation, and the merit record."""
-    options: LocalOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
+    options: LocalOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
     evaluation: EvaluationOptions
 
 SolveOptions: TypeAlias = 'SequentialOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'

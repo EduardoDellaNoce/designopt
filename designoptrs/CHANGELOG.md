@@ -19,6 +19,17 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   the same `batch_across_pairs`. The window sets both options in Settings.
 - X-Ray workbooks read and write the `reuse_unchanged_projections` and `batch_across_pairs` rows
   of `Other Options`, which the reader rejected before.
+- `LocalOptions` keeps only the controls that all four local gradient methods read.
+  `QuasiNewtonOptions { local, curvature_tolerance }` and
+  `ModifiedNewtonOptions { local, hessian_step, hessian_relative_points, hessian_differences }`
+  hold the method-specific controls. `quasi_newton`, `modified_newton`, their
+  `_with_line_search` forms, and `ConstrainedInnerSolver::QuasiNewton` take their own type.
+  `gradient_method_with_constraints` takes a `GradientMethodOptions` in place of the method and
+  options. Python `optimize_gradient` and `solve` raise ValueError, and the bridge returns
+  `InvalidInput`, for `curvature_tolerance` without `method="quasi-newton"` and for
+  `hessian_step` or `hessian_relative_points` without `method="modified-newton"`; the inner
+  quasi-Newton options reject the Hessian keys. The `designoptrs.contracts` module adds the `QuasiNewtonOptions` and
+  `ModifiedNewtonOptions` TypedDicts. Results do not change.
 - `FigureShape::from_name` follows the choice-name rule, so `"Square"` selects `Square`, as
   `FigureColumn::from_name` does.
 - `truss_diagnostic_svg` numbers every drawn member in 3D, also a member without a finite

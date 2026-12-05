@@ -56,7 +56,7 @@ from designoptpy.point.methods._gradient import (
     _TrialRecorder,
     _validated_line_search,
 )
-from designoptpy.point.options import LocalOptions
+from designoptpy.point.options import LocalOptions, _check_options_type
 from designoptpy.point.problem import OptimizationProblem
 from designoptpy.point.results import (
     ConvergenceFunction,
@@ -108,9 +108,16 @@ def steepest_descent(
         Final design, status, counts, and the retained transitions. ``counts.gradient``
         includes the gradient of the stationarity pass. When the budget denies the initial
         evaluation, the result holds the initial design with a NaN objective.
+
+    Raises
+    ------
+    TypeError
+        ``options`` is not exactly a :class:`LocalOptions`, for example a
+        :class:`~designoptpy.point.ModifiedNewtonOptions`.
     """
 
     options = LocalOptions() if options is None else options
+    _check_options_type(options, LocalOptions)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     current = _single_initial_point(problem)
     initial_point = current.copy()
