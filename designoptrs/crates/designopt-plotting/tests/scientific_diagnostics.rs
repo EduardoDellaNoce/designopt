@@ -189,7 +189,7 @@ fn sampled_boundaries_retain_plane_positions_and_missing_cells() {
         &[0.0, 1.0, 2.0],
         &[0.0, 1.0],
         array![[2.0, f64::NAN]].view(),
-        "response (N)".into(),
+        "response (N)",
         &FigureOptions::default(),
         &AxesOptions::default(),
     )

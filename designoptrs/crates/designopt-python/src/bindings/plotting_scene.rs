@@ -473,6 +473,10 @@ fn rotation_gif_options(
 /// before any file work (`workers=0` included), and `OSError` when the file cannot be written; a failed
 /// export keeps an existing file at `path`.
 #[pyfunction(name="azimuth_rotation_gif",signature=(scene,camera,path,*,rotation=None,figure=None,axes=None,gif_options=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The scene, the camera, the path, and each option record are distinct Python inputs."
+)]
 fn py_azimuth_rotation_gif<'py>(
     py: Python<'py>,
     scene: &PyScene3d,

@@ -258,7 +258,7 @@ fn contour_figure(coordinates: &[f64], scores: &Array1<f64>) -> Result<SvgPlot> 
     )?;
     contour_svg(
         &data,
-        "score".into(),
+        "score",
         &FigureOptions {
             title: "Requirement score; the good/bad label uses both deficits".into(),
             ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
