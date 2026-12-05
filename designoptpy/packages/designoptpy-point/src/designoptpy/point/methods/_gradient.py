@@ -774,18 +774,16 @@ def _bounded_step_point(
 def _first_trial_options(
     options: GoldenSectionOptions,
     adaptive: bool,
-    previous: tuple[float, float] | None,
+    previous_value: float | None,
+    current_value: float,
     slope: float,
     *,
     newton_direction: bool = False,
 ) -> GoldenSectionOptions:
-    """Return the golden-section options, with a first trial from the previous step on request.
+    """Return the golden-section options, with a first trial from the previous decrease on request.
 
-    The adaptive first trial ``t0 = t_previous * slope_previous / slope`` keeps the first-order
-    objective change of the previous accepted step (Nocedal and Wright, Numerical Optimization,
-    section 3.5). The fixed ``initial_step`` stays without a previous step, or when the estimate
-    is not positive and finite. A Newton-type direction already has a natural unit step, so its
-    first trial is at most ``initial_step``.
+    ``LocalOptions.adaptive_initial_step`` states the rule. The fixed ``initial_step`` stays in
+    the first iteration, or when the estimate is not positive and finite.
 
     Parameters
     ----------
@@ -793,8 +791,10 @@ def _first_trial_options(
         Configured line-search options.
     adaptive : bool
         True applies the rule (``LocalOptions.adaptive_initial_step``).
-    previous : tuple[float, float] | None
-        Accepted step and slope ``gradient @ direction`` of the previous iteration, or None.
+    previous_value : float | None
+        Merit value at the start of the previous iteration, or None in the first iteration.
+    current_value : float
+        Merit value at the current design.
     slope : float
         Slope ``gradient @ direction`` of the current direction, negative for descent.
     newton_direction : bool, default=False
@@ -807,11 +807,12 @@ def _first_trial_options(
     """
     # A zero slope (for example after underflow) gives no estimate; Python float division by zero
     # raises instead of returning inf.
-    if not adaptive or previous is None or slope == 0.0 or not np.isfinite(slope):
+    if not adaptive or previous_value is None or slope == 0.0 or not np.isfinite(slope):
         return options
-    previous_step, previous_slope = previous
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-        estimate = previous_step * (previous_slope / slope)
+        estimate = float(
+            1.01 * 2.0 * (np.float64(current_value) - np.float64(previous_value)) / slope
+        )
     if not np.isfinite(estimate) or estimate <= 0.0:
         return options
     if newton_direction:

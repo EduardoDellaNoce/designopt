@@ -939,10 +939,10 @@ def test_custom_line_search_receives_the_known_start_value_and_slope() -> None:
     assert result.counts.objective == 1 + trials
 
 
-def test_adaptive_initial_step_starts_from_the_previous_first_order_change() -> None:
-    """The adaptive first trial of a later search follows the last step's slope."""
+def test_adaptive_initial_step_starts_from_the_previous_decrease() -> None:
+    """The adaptive first trial of a later search follows the last objective decrease."""
     # The steep quadratic makes the fixed unit first trial far too long. The adaptive first
-    # trial of search 2 is t_1 * (g_1 @ d_1) / (g_2 @ d_2); no step limit replaces it.
+    # trial of search 2 is 1.01 * 2 * (f_1 - f_0) / (g_2 @ d_2); no step limit replaces it.
     problem = OptimizationProblem.from_bounds(
         objective=lambda x: 50.0 * (x[:, 0] ** 2 + 30.0 * x[:, 1] ** 2),
         initial_design=[2.0, 1.0],
@@ -963,9 +963,11 @@ def test_adaptive_initial_step_starts_from_the_previous_first_order_change() -> 
     assert adaptive.counts.objective < fixed.counts.objective
     first, second = adaptive.history[0], adaptive.history[1]
     assert second.line_search is not None
+    initial_value = 50.0 * (2.0**2 + 30.0 * 1.0**2)
     expected = (
-        first.step_size
-        * float(first.gradient @ first.search_direction)
+        1.01
+        * 2.0
+        * (first.objective_value - initial_value)
         / float(second.gradient @ second.search_direction)
     )
     assert second.line_search.iterations[1].step_size == pytest.approx(expected, rel=1e-12)
@@ -1002,9 +1004,11 @@ def test_newton_adaptive_initial_step_is_capped_at_the_initial_step(
     result = method(problem, options=options)
     first, second = result.history[0], result.history[1]
     assert second.line_search is not None
+    initial_value = 50.0 * (2.0**2 + 30.0 * 1.0**2) + 2.0**4
     estimate = (
-        first.step_size
-        * float(first.gradient @ first.search_direction)
+        1.01
+        * 2.0
+        * (first.objective_value - initial_value)
         / float(second.gradient @ second.search_direction)
     )
     expected = min(estimate, initial_step)

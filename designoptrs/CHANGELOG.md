@@ -4,6 +4,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Modified Newton and trust region read their gradient from the Hessian samples only with the
+  central `gradient_stencil`. A forward stencil now runs its own forward gradient sweep.
 - `PlotOptions` is split into `FigureOptions` (title, size, item limit, text sizes, and markup)
   and `AxesOptions` (labels, limits, aspect, and scales). Views with one axes area take
   `figure, axes`. Views that lay out their own panels take only `figure`: the Bayesian, progress,

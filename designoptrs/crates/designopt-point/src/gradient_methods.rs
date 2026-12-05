@@ -92,9 +92,7 @@ pub struct LocalOptions {
     ///
     /// `Forward` halves the gradient rows but has O(h) truncation error. Set `gradient_step` to
     /// [`crate::DEFAULT_FORWARD_GRADIENT_STEP`] with it. The less accurate gradient can change the
-    /// path, the counts, and the status. Modified Newton can read its gradient from its Hessian
-    /// samples instead (see [`ModifiedNewtonOptions::hessian_step`]); this choice does not apply
-    /// there.
+    /// path, the counts, and the status.
     pub gradient_stencil: FirstDerivativeStencil,
     /// General stencil offsets of the numerical gradient. Default: `None` (use `gradient_stencil`).
     ///
@@ -268,8 +266,9 @@ pub struct ModifiedNewtonOptions {
     /// Positive finite Hessian step: relative, or absolute when `local.use_relative_step_size` is
     /// false. Default: [`DEFAULT_HESSIAN_STEP`].
     ///
-    /// Without derivative callbacks, with steps equal to `local.gradient_step` and offsets equal
-    /// to `local.gradient_relative_points`, the solver reads its gradient from the Hessian samples.
+    /// Without derivative callbacks, with the central `local.gradient_stencil`, steps equal to
+    /// `local.gradient_step`, and offsets equal to `local.gradient_relative_points`, the solver
+    /// reads its gradient from the Hessian samples. This saves the rows of a gradient sweep.
     pub hessian_step: CoordinateControl,
     /// General stencil offsets of the numerical Hessian. Default: `None` (nominal stencil).
     ///
@@ -1139,13 +1138,14 @@ fn local_solve_counted(
             "hessian_differences GradientDifferences requires a gradient callback".into(),
         ));
     }
-    // With equal steps, equal offsets, and no derivative callbacks, the Hessian samples also give
-    // the gradient. Nominal stencils run the axial stage before the stationarity test and the mixed
+    // With the central stencil, equal steps, equal offsets, and no derivative callbacks, the
+    // Hessian samples also give the gradient. Nominal stencils run the axial stage before the stationarity test and the mixed
     // stage after it. General offsets evaluate the complete core Hessian plan before the test.
     let shared_stencil = match newton {
         Some(newton) => {
             callbacks.gradient.is_none()
                 && hessian_callback.is_none()
+                && options.gradient_stencil == FirstDerivativeStencil::Central
                 && options.gradient_relative_points == newton.hessian_relative_points
                 && options
                     .gradient_step

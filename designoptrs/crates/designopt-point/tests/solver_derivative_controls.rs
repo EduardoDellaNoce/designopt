@@ -407,6 +407,37 @@ fn newton_reuse_shares_one_record() {
     }
 }
 
+/// Modified Newton with a forward gradient stencil runs its own gradient sweep.
+#[test]
+fn newton_forward_stencil_keeps_its_own_gradient_sweep() {
+    let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0]).unwrap();
+    let options = ModifiedNewtonOptions {
+        local: LocalOptions {
+            max_iterations: 1,
+            gradient_step: 1e-4.into(),
+            gradient_stencil: FirstDerivativeStencil::Forward,
+            retain_derivative_records: true,
+            ..Default::default()
+        },
+        hessian_step: 1e-4.into(),
+        ..Default::default()
+    };
+    let result = modified_newton(
+        &mut bowl,
+        array![0.0, 0.0].view(),
+        &bounds,
+        &options,
+        GradientCallbacks::default(),
+        None,
+    )
+    .unwrap();
+    let record = &result.history[0];
+    assert_ne!(
+        record.gradient_record.as_ref().unwrap().evaluation_points,
+        record.hessian_record.as_ref().unwrap().evaluation_points
+    );
+}
+
 /// Least-squares and constrained records keep the outputs of their sweeps.
 #[test]
 fn least_squares_and_constrained_records_keep_their_outputs() {
