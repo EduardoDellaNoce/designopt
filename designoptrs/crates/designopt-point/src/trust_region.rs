@@ -66,10 +66,7 @@ pub struct TrustRegionOptions {
     ///
     /// `Forward` halves the gradient rows but has O(h) truncation error. Set `gradient_step` to
     /// [`DEFAULT_FORWARD_GRADIENT_STEP`](crate::differentiation::DEFAULT_FORWARD_GRADIENT_STEP)
-    /// with it. The less accurate gradient can change the path,
-    /// the counts, and the status. With equal gradient and Hessian steps, no general offsets, and
-    /// no derivative callbacks, the gradient comes from the Hessian axial samples, so this choice
-    /// does not apply.
+    /// with it. The less accurate gradient can change the path, the counts, and the status.
     pub gradient_stencil: FirstDerivativeStencil,
     /// General stencil offsets of the numerical gradient, or `None` for `gradient_stencil`.
     /// Default: `None`.
@@ -370,8 +367,8 @@ pub struct TrustRegionResult {
 /// above `0.75` with a step of at least `0.9` times the radius doubles it, up to `maximum_radius`.
 /// The [module documentation](crate::trust_region) explains the trial model and the limits.
 ///
-/// With equal gradient and Hessian steps and no derivative callbacks, the axial Hessian samples give
-/// the gradient. The mixed Hessian samples then run only after the stationarity test fails.
+/// With the central gradient stencil, equal gradient and Hessian steps, no general offsets, and no
+/// derivative callbacks, the axial Hessian samples give the gradient. The mixed Hessian samples then run only after the stationarity test fails.
 ///
 /// # Errors
 ///
@@ -502,12 +499,14 @@ fn trust_region_counted(
             "hessian_differences GradientDifferences requires a gradient callback".into(),
         ));
     }
-    // With equal steps, nominal stencils, and no derivative callbacks, the Hessian axial samples
-    // also give the gradient. The axial stage runs before the stationarity test; the mixed stage
-    // runs after it. General offsets compute the gradient and the Hessian separately.
+    // With the central stencil, equal steps, nominal offsets, and no derivative callbacks, the
+    // Hessian axial samples also give the gradient. The axial stage runs before the stationarity
+    // test; the mixed stage runs after it. General offsets compute the gradient and the Hessian
+    // separately.
     let dimension = current.len();
     let shared_stencil = gradient_callback.is_none()
         && hessian_callback.is_none()
+        && options.gradient_stencil == FirstDerivativeStencil::Central
         && options.gradient_relative_points.is_none()
         && options.hessian_relative_points.is_none()
         && matches!(
