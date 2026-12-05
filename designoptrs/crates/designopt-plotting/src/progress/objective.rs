@@ -16,7 +16,7 @@ use crate::frame::{
 };
 use crate::style::{BLUE, NEUTRAL_COLOR, darker_color, hex, item_color};
 use crate::{
-    Axis, AxisScale, Canvas, Decor, HistoryLine, HistoryRenderer, PlotOptions, Result, SvgPlot,
+    Axis, AxisScale, Canvas, Decor, FigureOptions, HistoryLine, HistoryRenderer, Result, SvgPlot,
     invalid,
 };
 use ndarray::{ArrayView1, ArrayView2};
@@ -349,11 +349,10 @@ pub(crate) fn objective_scales(
 /// that later designs see. A population result records the best design of each generation, not
 /// the movement of one member.
 ///
-/// `frame: None` draws the static view; `frame: Some(k)` draws path row `k`. `plot.width` and
-/// `plot.height` set the size of one panel cell, `plot.max_points` bounds the drawn records, and a
-/// nonempty `plot.title` replaces the generated title. Each panel names, limits, and scales its own
-/// axes, so the axis labels and limits, `color_label`, and `equal_aspect` of `plot` have no effect.
-/// The [crate docs](crate) state the rules that all progress views share.
+/// `frame: None` draws the static view; `frame: Some(k)` draws path row `k`. `figure.width` and
+/// `figure.height` set the size of one panel cell, `figure.max_points` bounds the drawn records,
+/// and a nonempty `figure.title` replaces the generated title. Each panel names, limits, and scales
+/// its own axes. The [crate docs](crate) state the rules that all progress views share.
 ///
 /// # Panels
 ///
@@ -408,8 +407,8 @@ pub(crate) fn objective_scales(
 ///   not a finite ordered rectangle;
 /// - the names list has the wrong length;
 /// - `frame` is not below the path rows;
-/// - the drawn records exceed `plot.max_points`;
-/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear.
+/// - the drawn records exceed `figure.max_points`;
+/// - `figure` fails [`FigureOptions::validate`].
 ///
 /// The pair errors and the bound of 63 pairs depend only on the dimension and the options. They
 /// come before the checks of the bounds, the coordinates, and the populations, so a figure with
@@ -418,11 +417,10 @@ pub fn objective_progress_svg(
     data: &ObjectiveProgressData<'_>,
     frame: Option<usize>,
     options: &ObjectiveProgressOptions,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    plot.validate()?;
+    figure.validate()?;
     // Each panel chooses its own scales, so a caller scale would be an input without effect.
-    crate::frame::require_linear_scales(plot)?;
     options.validate()?;
     let (rows, n) = data.path.dim();
     if n < 2 {
@@ -489,14 +487,14 @@ pub fn objective_progress_svg(
         .map_or(0, |p| p.iter().map(|m| m.nrows()).max().unwrap_or(0));
     check_records(
         pairs.len() * (rows + population_size + 1) + rows,
-        plot.max_points,
+        figure.max_points,
     )?;
     let k = shown_frame(frame, data.frame_count())?;
     let animated = frame.is_some();
     let triangle = triangle_layout(n, options.selected_pairs.is_some(), pairs.len(), available);
     let ((grid_rows, grid_columns), pair_cells, objective_cell) = layout(n, &pairs, triangle);
-    let title = if !plot.title.is_empty() {
-        plot.title.clone()
+    let title = if !figure.title.is_empty() {
+        figure.title.clone()
     } else if animated {
         format!(
             "{}, iteration {}",
@@ -538,7 +536,7 @@ pub fn objective_progress_svg(
         names: &names,
         k,
         animated,
-        plot,
+        figure,
         marked: marked_rows(rows),
         scales,
         unavailable: data
@@ -555,9 +553,9 @@ pub fn objective_progress_svg(
         for &pair in &pairs {
             let (_, y, _, _) = pair_axes(&context, pair)?;
             widest =
-                widest.max(crate::frame::Ticks::new(y, 6, false).max_width(plot.axes_font_size));
+                widest.max(crate::frame::Ticks::new(y, 6, false).max_width(figure.axes_font_size));
         }
-        widest + 14.0 + (plot.label_font_size + 10.0) + 10.0
+        widest + 14.0 + (figure.label_font_size + 10.0) + 10.0
     } else {
         0.0
     };
@@ -606,8 +604,8 @@ pub fn objective_progress_svg(
         Some((entries, None))
     };
     let size = (
-        plot.width * objective_cell.columns as u32,
-        plot.height * objective_cell.rows as u32,
+        figure.width * objective_cell.columns as u32,
+        figure.height * objective_cell.rows as u32,
     );
     panels.push(Placed {
         plot: objective_panel(&context, size, objective_legend)?,
@@ -616,8 +614,8 @@ pub fn objective_progress_svg(
     });
     compose(
         &title,
-        plot.text(),
-        (plot.width, plot.height),
+        figure.text(),
+        (figure.width, figure.height),
         grid_rows,
         grid_columns,
         panels,
@@ -636,8 +634,8 @@ struct Context<'d, 'a> {
     k: usize,
     /// An animation frame is drawn.
     animated: bool,
-    /// Plot options of the figure.
-    plot: &'d PlotOptions,
+    /// Options of the figure.
+    figure: &'d FigureOptions,
     /// Path rows with a recorded-design marker.
     marked: Vec<usize>,
     /// Horizontal and vertical scales of the objective panel ([`objective_scales`]).
@@ -833,9 +831,9 @@ fn pair_panel(
         },
         if left { context.names[b].as_str() } else { "" },
     );
-    let panel = panel_options(
-        context.plot,
-        (context.plot.width, context.plot.height),
+    let (panel, panel_axes) = panel_options(
+        context.figure,
+        (context.figure.width, context.figure.height),
         labels,
         (Some((x.low, x.high)), Some((y.low, y.high))),
     );
@@ -850,7 +848,7 @@ fn pair_panel(
         left_margin: outer.map(|(_, _, margin)| margin),
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(&panel, x, y, &decor)?;
+    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     let own = data
         .contours
         .iter()
@@ -1022,11 +1020,16 @@ fn objective_panel(
         .map(|(_, &v)| v);
     let zero = (line == HistoryLine::Stem).then_some(0.0);
     let y = Axis::from_scaled_values(placed.chain(zero), None, y_scale).padded(0.04);
-    let mut panel = panel_options(context.plot, size, ("iteration", "objective"), (None, None));
-    panel.x_scale = x_scale;
-    panel.y_scale = y_scale;
-    panel.x_limits = Some((x_scale.unscaled(x.low), x_scale.unscaled(x.high)));
-    panel.y_limits = Some((y_scale.unscaled(y.low), y_scale.unscaled(y.high)));
+    let (panel, mut panel_axes) = panel_options(
+        context.figure,
+        size,
+        ("iteration", "objective"),
+        (None, None),
+    );
+    panel_axes.x_scale = x_scale;
+    panel_axes.y_scale = y_scale;
+    panel_axes.x_limits = Some((x_scale.unscaled(x.low), x_scale.unscaled(x.high)));
+    panel_axes.y_limits = Some((y_scale.unscaled(y.low), y_scale.unscaled(y.high)));
     // The triangle layout lists the pair entries, with the unavailable-value hatch, here.
     let names_unavailable = legend.is_some() && context.triangle && context.unavailable;
     let (entries, title) = legend.unwrap_or_default();
@@ -1042,7 +1045,7 @@ fn objective_panel(
         axis_scales: true,
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(&panel, x, y, &decor)?;
+    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     if names_unavailable {
         draw_unavailable_pattern(&mut canvas, None);
     }

@@ -176,7 +176,7 @@ impl FigureShape {
 /// Return the size `[width, height]` in pixels of a figure of `shape` in the width class `column`.
 ///
 /// Inputs: a shape and a width class. Output: two whole pixel counts, rounded to the nearest
-/// pixel, each at least the 240 by 200 pixel minimum of [`crate::PlotOptions::validate`]:
+/// pixel, each at least the 240 by 200 pixel minimum of [`crate::FigureOptions::validate`]:
 ///
 /// | Shape | `Full` | `Single` | Rule |
 /// | --- | --- | --- | --- |
@@ -185,7 +185,7 @@ impl FigureShape {
 /// | `Portrait` | 525 x 850 | 453 x 733 | width `w`, height `w φ`; above 850, height 850 and width `850 / φ` |
 ///
 /// `φ` is the [`GOLDEN_RATIO`]. At 100 pixels per inch, the full-width sizes are 6.4 x 3.955,
-/// 4.8 x 4.8, and 5.253 x 8.5 inches. [`crate::PlotOptions::default`] takes the full-width
+/// 4.8 x 4.8, and 5.253 x 8.5 inches. [`crate::FigureOptions::default`] takes the full-width
 /// landscape size.
 ///
 /// The golden ratio is the proportion whose long side relates to the short side as the sum of both

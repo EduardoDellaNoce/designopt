@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::{
-    AxisScale, ContourLevels, DesignHistoryData, DesignOptError, DesignVariableSummaryPlotOptions,
-    HistoryRenderer, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions, PlotOptions,
+    ContourLevels, DesignHistoryData, DesignOptError, DesignVariableSummaryPlotOptions,
+    FigureOptions, HistoryRenderer, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions,
     PointHistoryData, PointResultData, PointResultPlotOptions, ResultPanel,
     ScalarizedObjectiveData, ScalarizedObjectivePlotOptions, design_variable_summaries_svg,
     pareto_archive_svg, point_optimization_results_svg, scalarized_objectives_svg,
@@ -66,7 +66,7 @@ fn two_variable_dashboard_draws_history_contour_and_surface_panels() {
         gradient: None,
     };
     let style = PointResultPlotOptions::default();
-    let result = point_optimization_results_svg(&data, &style, &PlotOptions::default()).unwrap();
+    let result = point_optimization_results_svg(&data, &style, &FigureOptions::default()).unwrap();
     assert_eq!(
         result.panels,
         [
@@ -84,7 +84,7 @@ fn two_variable_dashboard_draws_history_contour_and_surface_panels() {
         make_normalized_design_variable_plots: true,
         ..PointResultPlotOptions::default()
     };
-    let result = point_optimization_results_svg(&data, &all, &PlotOptions::default()).unwrap();
+    let result = point_optimization_results_svg(&data, &all, &FigureOptions::default()).unwrap();
     assert_eq!(
         result.panels,
         [
@@ -106,7 +106,8 @@ fn two_variable_dashboard_draws_history_contour_and_surface_panels() {
         contour_levels: ContourLevels::Values(vec![0.5, 1.5]),
         ..PointResultPlotOptions::default()
     };
-    let result = point_optimization_results_svg(&data, &explicit, &PlotOptions::default()).unwrap();
+    let result =
+        point_optimization_results_svg(&data, &explicit, &FigureOptions::default()).unwrap();
     assert!(!result.figure.svg.contains("quantiles"));
 }
 
@@ -129,7 +130,7 @@ fn three_variable_dashboard_has_no_spatial_panels() {
     let result = point_optimization_results_svg(
         &data,
         &PointResultPlotOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     assert_eq!(
@@ -139,18 +140,14 @@ fn three_variable_dashboard_has_no_spatial_panels() {
     parse(&result.figure.svg);
 }
 
-/// Inconsistent histories, a missing or misplaced landscape, and a caller scale are input errors.
+/// Inconsistent histories and a missing or misplaced landscape are input errors.
 #[test]
 fn dashboard_rejects_inconsistent_history_and_missing_landscape() {
     let two = array![[0.8, 0.6], [0.4, 0.3], [0.1, 0.0]];
     let three = array![[0.8, 0.6, 0.1], [0.4, 0.3, 0.2], [0.1, 0.0, 0.3]];
     let (x, y) = ([-1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]);
     let field = quadratic(&x, &y);
-    let draw_with = |designs: &Array2<f64>,
-                     iterations: &[f64],
-                     objective: &[f64],
-                     with_grid: bool,
-                     plot: &PlotOptions| {
+    let draw = |designs: &Array2<f64>, iterations: &[f64], objective: &[f64], with_grid: bool| {
         let (lower, upper) = (vec![-1.0; designs.ncols()], vec![1.0; designs.ncols()]);
         let landscape = with_grid.then(|| LandscapeData {
             x: &x,
@@ -171,27 +168,17 @@ fn dashboard_rejects_inconsistent_history_and_missing_landscape() {
             landscape,
             gradient: None,
         };
-        point_optimization_results_svg(&data, &PointResultPlotOptions::default(), plot)
-    };
-    let draw = |designs: &Array2<f64>, iterations: &[f64], objective: &[f64], with_grid: bool| {
-        draw_with(
-            designs,
-            iterations,
-            objective,
-            with_grid,
-            &PlotOptions::default(),
+        point_optimization_results_svg(
+            &data,
+            &PointResultPlotOptions::default(),
+            &FigureOptions::default(),
         )
-    };
-    let logarithmic = PlotOptions {
-        y_scale: AxisScale::Log,
-        ..PlotOptions::default()
     };
     let results = [
         draw(&two, &[0.0, 1.0, 2.0], &[1.0, 0.5], true),
         draw(&two, &[0.0, 2.0, 2.0], &[1.0, 0.5, 0.2], true),
         draw(&two, &[0.0, 1.0, 2.0], &[1.0, 0.5, 0.2], false),
         draw(&three, &[0.0, 1.0, 2.0], &[1.0, 0.5, 0.2], true),
-        draw_with(&two, &[0.0, 1.0, 2.0], &[1.0, 0.5, 0.2], true, &logarithmic),
     ];
     for result in results {
         assert!(matches!(result, Err(DesignOptError::InvalidInput(_))));
@@ -218,7 +205,7 @@ fn missing_objective_values_are_skipped_and_counted() {
     let result = point_optimization_results_svg(
         &data,
         &PointResultPlotOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     assert!(result.figure.skipped >= 1);
@@ -249,7 +236,7 @@ fn wide_positive_objective_history_gets_a_logarithmic_axis() {
         let result = point_optimization_results_svg(
             &data,
             &PointResultPlotOptions::default(),
-            &PlotOptions::default(),
+            &FigureOptions::default(),
         )
         .unwrap();
         let svg = &result.figure.svg;
@@ -297,7 +284,7 @@ fn stem_and_logarithmic_renderers_keep_every_dashboard_panel() {
             line_type: renderer,
             ..PointResultPlotOptions::default()
         };
-        point_optimization_results_svg(&data, &style, &PlotOptions::default()).unwrap()
+        point_optimization_results_svg(&data, &style, &FigureOptions::default()).unwrap()
     };
     let expected = draw(HistoryRenderer::Line).panels;
     // With `semilogy`, the fixed ranges [0, 1.05] and [-1, 1] have no logarithmic position,
@@ -330,7 +317,7 @@ fn logarithmic_iteration_axis_omits_and_counts_the_initial_row() {
             line_type: renderer,
             ..PointResultPlotOptions::default()
         };
-        point_optimization_results_svg(&data, &style, &PlotOptions::default()).unwrap()
+        point_optimization_results_svg(&data, &style, &FigureOptions::default()).unwrap()
     };
     let (line, logarithmic) = (draw(HistoryRenderer::Line), draw(HistoryRenderer::SemilogX));
     assert_eq!(
@@ -372,7 +359,7 @@ fn pareto_archive_counts_archive_rows_and_skips_invalid_members() {
     let plot = pareto_archive_svg(
         &data,
         &ParetoArchivePlotOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     // Two archive markers and one ring in the objective panel, two archive markers in the design
@@ -386,7 +373,7 @@ fn pareto_archive_counts_archive_rows_and_skips_invalid_members() {
             line_type: HistoryRenderer::SemilogX,
             ..ParetoArchivePlotOptions::default()
         },
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     // The ring at f1 = 0 has no position on the logarithmic first-objective axis.
@@ -417,7 +404,7 @@ fn pareto_archive_rejects_one_objective_and_infinite_displayed_bounds() {
             upper_bounds: &[1.0, 1.0],
         },
         &ParetoArchivePlotOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     );
     assert!(matches!(one, Err(DesignOptError::InvalidInput(_))));
     let data = ParetoArchiveData {
@@ -431,7 +418,7 @@ fn pareto_archive_rejects_one_objective_and_infinite_displayed_bounds() {
         use_design_space_as_axis_limits: true,
         ..ParetoArchivePlotOptions::default()
     };
-    let rejected = pareto_archive_svg(&data, &bounded, &PlotOptions::default());
+    let rejected = pareto_archive_svg(&data, &bounded, &FigureOptions::default());
     assert!(matches!(
         rejected,
         Err(DesignOptError::InvalidInput(message))
@@ -440,7 +427,7 @@ fn pareto_archive_rejects_one_objective_and_infinite_displayed_bounds() {
     let fitted = pareto_archive_svg(
         &data,
         &ParetoArchivePlotOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     );
     assert!(fitted.is_ok());
 }
@@ -475,7 +462,7 @@ fn visibility_switches_hide_supplied_data() {
         ..PointResultPlotOptions::default()
     };
     let result =
-        point_optimization_results_svg(&data, &hidden_constraints, &PlotOptions::default())
+        point_optimization_results_svg(&data, &hidden_constraints, &FigureOptions::default())
             .unwrap();
     assert_eq!(
         result.panels,
@@ -496,7 +483,8 @@ fn visibility_switches_hide_supplied_data() {
         ..PointResultPlotOptions::default()
     };
     let result =
-        point_optimization_results_svg(&data, &constraints_only, &PlotOptions::default()).unwrap();
+        point_optimization_results_svg(&data, &constraints_only, &FigureOptions::default())
+            .unwrap();
     assert_eq!(
         result.panels,
         [
@@ -522,7 +510,7 @@ fn visibility_switches_hide_supplied_data() {
             show_population: false,
             ..ParetoArchivePlotOptions::default()
         },
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (4, 0));
@@ -557,7 +545,7 @@ fn pairwise_panels_follow_selected_pairs() {
             selected_pairs: pairs,
             ..PointResultPlotOptions::default()
         };
-        point_optimization_results_svg(&data, &style, &PlotOptions::default())
+        point_optimization_results_svg(&data, &style, &FigureOptions::default())
     };
     let selected = draw(true, Some(vec![[0, 2]])).unwrap();
     assert_eq!(
@@ -605,7 +593,7 @@ fn pairwise_panels_follow_selected_pairs() {
         ..PointResultPlotOptions::default()
     };
     assert!(matches!(
-        point_optimization_results_svg(&one_variable, &style, &PlotOptions::default()),
+        point_optimization_results_svg(&one_variable, &style, &FigureOptions::default()),
         Err(DesignOptError::InvalidInput(message))
             if message == "pairwise projections require at least two design variables"
     ));
@@ -634,7 +622,7 @@ fn history_tick_cap_labels_retained_iterations_and_rejects_values_below_two() {
             line_type: renderer,
             ..PointResultPlotOptions::default()
         };
-        point_optimization_results_svg(&data, &style, &PlotOptions::default())
+        point_optimization_results_svg(&data, &style, &FigureOptions::default())
     };
     let labels = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     let capped = draw(3, HistoryRenderer::Line).unwrap();
@@ -666,7 +654,7 @@ fn history_tick_cap_labels_retained_iterations_and_rejects_values_below_two() {
                 maximum_history_ticks: Some(cap),
                 ..DesignVariableSummaryPlotOptions::default()
             },
-            &PlotOptions::default(),
+            &FigureOptions::default(),
         );
         assert!(matches!(summaries, Err(DesignOptError::InvalidInput(_))));
     }
@@ -685,7 +673,7 @@ fn design_variable_summaries_return_one_figure_per_variable() {
     let figures = design_variable_summaries_svg(
         &history,
         &DesignVariableSummaryPlotOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     assert_eq!(figures.len(), 3);
@@ -707,7 +695,7 @@ fn design_variable_summaries_return_one_figure_per_variable() {
             line_type: HistoryRenderer::SemilogX,
             ..DesignVariableSummaryPlotOptions::default()
         },
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     assert!(logarithmic.iter().all(|figure| figure.skipped == 3));
@@ -745,10 +733,10 @@ fn summary_title_keeps_one_scale_for_value_and_difference_panels() {
             upper_bounds: &[10.0],
         },
         &DesignVariableSummaryPlotOptions::default(),
-        &PlotOptions {
+        &FigureOptions {
             height: 500,
             title: "Summary".into(),
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
     )
     .unwrap();
@@ -773,7 +761,7 @@ fn scalarized(
             scalar_objectives: scalars,
         },
         &ScalarizedObjectivePlotOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
 }
 

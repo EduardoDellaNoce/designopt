@@ -11,7 +11,7 @@ use super::{
 use crate::candidate::CandidateSliceData;
 use crate::frame::text_width;
 use crate::style::{BAD_COLOR, GOOD_COLOR};
-use crate::{Camera3d, PlotOptions, SsoPhase, scene3d_svg};
+use crate::{AxesOptions, Camera3d, FigureOptions, SsoPhase, scene3d_svg};
 use ndarray::Array2;
 
 /// The longest acceptability rule of a legend title (the rule of requirement space Omega3).
@@ -142,10 +142,10 @@ fn series_legend_lines_stay_inside_their_panels() {
         let figure = component_evolution_svg(
             &panel(d, SsoPhase::Exploration, &[Initial, Grown, Trimmed]),
             &series_legend(title.clone(), &all),
-            &PlotOptions {
+            &FigureOptions {
                 width,
                 height,
-                ..PlotOptions::default()
+                ..FigureOptions::default()
             },
         )
         .unwrap();
@@ -172,11 +172,12 @@ fn series_legend_lines_stay_inside_their_panels() {
     let figure = scene3d_svg(
         &scene,
         &camera,
-        &PlotOptions {
+        &FigureOptions {
             width: 380,
             height: 700,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )
     .unwrap();
     assert_inside(&figure.svg, 380.0, &expected[1..], "3D series");
@@ -188,10 +189,10 @@ fn single_figure_legend_lines_stay_inside_their_figures() {
     use RegionState::{BeforeTrim, Grown, Initial, Trimmed};
     let mut expected = class_labels();
     expected.push("region after trimming\n(trimming removed nothing visible)");
-    let size = |width: u32, height: u32| PlotOptions {
+    let size = |width: u32, height: u32| FigureOptions {
         width,
         height,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     let exploration = component_evolution_svg(
         &panel(2, SsoPhase::Exploration, &[Initial, Grown, Trimmed]),
@@ -221,6 +222,12 @@ fn single_figure_legend_lines_stay_inside_their_figures() {
         &single_legend(),
     )
     .unwrap();
-    let three = scene3d_svg(&scene, &Camera3d::default(), &size(800, 440)).unwrap();
+    let three = scene3d_svg(
+        &scene,
+        &Camera3d::default(),
+        &size(800, 440),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     assert_inside(&three.svg, 800.0, &expected, "3D");
 }

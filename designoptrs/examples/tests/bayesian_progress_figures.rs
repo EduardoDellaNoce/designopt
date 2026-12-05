@@ -12,7 +12,7 @@ use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_examples::bayesian_progress::{
     BayesianProgressFigure, BayesianProgressOptions, ObjectiveCurve, bayesian_progress_1d,
 };
-use designopt_plotting::{AxisScale, PlotOptions};
+use designopt_plotting::FigureOptions;
 use designopt_point::bayesian::{
     AcquisitionFunction, AcquisitionUncertaintyKind, BayesianIteration, BayesianOptimizationResult,
     GaussianProcessPrediction, SurrogateModel, UncertaintyKind,
@@ -235,7 +235,7 @@ fn stub_models_give_the_reference_frame_names_and_splits() -> Result<()> {
             Some(&mut objective),
             &mut AcquisitionFunction::default(),
             &five_points(ObjectiveCurve::Evaluate),
-            &PlotOptions::default(),
+            &FigureOptions::default(),
         )?;
         let what = case["name"].as_str().expect("name");
         assert_eq!(*calls.borrow(), [5], "{what}: one call with every grid row");
@@ -316,14 +316,14 @@ fn missing_models_are_input_errors() -> Result<()> {
     let base = stage_result(&[1, 2, 3], model.clone());
     let calls = RefCell::new(Vec::new());
     let mut objective = counting_objective(&calls);
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let mut cases: Vec<(
         &str,
         BayesianOptimizationResult,
         DesignBox,
         ObjectiveCurve,
         bool,
-        PlotOptions,
+        FigureOptions,
     )> = Vec::new();
     let mut changed = |what, change: fn(&mut BayesianOptimizationResult)| {
         let mut result = base.clone();
@@ -334,7 +334,7 @@ fn missing_models_are_input_errors() -> Result<()> {
             interval(),
             ObjectiveCurve::Evaluate,
             true,
-            PlotOptions::default(),
+            FigureOptions::default(),
         ));
     };
     changed("no initial model", |r| r.initial_surrogate = None);
@@ -354,15 +354,11 @@ fn missing_models_are_input_errors() -> Result<()> {
     let mut overflowing = base.clone();
     overflowing.evaluated_objectives[0] = -f64::MAX;
     overflowing.evaluated_objectives[1] = f64::MAX;
-    let logarithmic = PlotOptions {
-        y_scale: AxisScale::Log,
-        ..PlotOptions::default()
-    };
     // Too small for the title, the legend, and the axes.
-    let small = PlotOptions {
+    let small = FigureOptions {
         width: 240,
         height: 200,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     cases.extend([
         (
@@ -371,7 +367,7 @@ fn missing_models_are_input_errors() -> Result<()> {
             square,
             ObjectiveCurve::Evaluate,
             true,
-            PlotOptions::default(),
+            FigureOptions::default(),
         ),
         (
             "no objective",
@@ -379,7 +375,7 @@ fn missing_models_are_input_errors() -> Result<()> {
             interval(),
             ObjectiveCurve::Evaluate,
             false,
-            PlotOptions::default(),
+            FigureOptions::default(),
         ),
         (
             "unused objective",
@@ -387,15 +383,7 @@ fn missing_models_are_input_errors() -> Result<()> {
             interval(),
             ObjectiveCurve::Omit,
             true,
-            PlotOptions::default(),
-        ),
-        (
-            "logarithmic axis",
-            base.clone(),
-            interval(),
-            ObjectiveCurve::Evaluate,
-            true,
-            logarithmic,
+            FigureOptions::default(),
         ),
         (
             "small figure",
@@ -411,7 +399,7 @@ fn missing_models_are_input_errors() -> Result<()> {
             narrow,
             ObjectiveCurve::Evaluate,
             true,
-            PlotOptions::default(),
+            FigureOptions::default(),
         ),
         (
             "wide interval",
@@ -419,7 +407,7 @@ fn missing_models_are_input_errors() -> Result<()> {
             wide,
             ObjectiveCurve::Evaluate,
             true,
-            PlotOptions::default(),
+            FigureOptions::default(),
         ),
         (
             "objective range",
@@ -427,7 +415,7 @@ fn missing_models_are_input_errors() -> Result<()> {
             interval(),
             ObjectiveCurve::Omit,
             false,
-            PlotOptions::default(),
+            FigureOptions::default(),
         ),
     ]);
     for (what, result, bounds, curve, with_objective, plot) in &cases {
@@ -479,7 +467,7 @@ fn missing_models_are_input_errors() -> Result<()> {
 fn objective_curve_and_grid_cap_match_the_reference_vector() -> Result<()> {
     let vector = vector("G104-progress-controls.json");
     let bounds = interval();
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let unit: Rc<dyn SurrogateModel> = ConstantSurrogate::shared(0.0, 1.0);
     for case in vector["frame_names"].as_array().expect("frame_names") {
         let iterations: Vec<usize> =

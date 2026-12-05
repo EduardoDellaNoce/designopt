@@ -10,7 +10,7 @@ use super::{
 };
 use crate::frame::{ColorMap, Colorbar, text_width};
 use crate::style::{FigureColumn, FigureShape, GRID_DARK, item_color};
-use crate::{Axis, PlotOptions, TrussData, TrussPlotOptions, truss_diagnostic_svg};
+use crate::{AxesOptions, Axis, FigureOptions, TrussData, TrussPlotOptions, truss_diagnostic_svg};
 use ndarray::Array2;
 
 /// The axis names of the propeller views of the UAV example.
@@ -68,15 +68,16 @@ fn camera(azimuth: f64, elevation: f64, names: [&str; 3]) -> Camera3d {
 
 /// Return the SVG of [`corner_scene`] at the given size and angles, without a color key.
 fn plain_view(width: u32, height: u32, azimuth: f64, elevation: f64, names: [&str; 3]) -> String {
-    let options = PlotOptions {
+    let options = FigureOptions {
         width,
         height,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     render_scene(
         &corner_scene(),
         &camera(azimuth, elevation, names),
         &options,
+        &AxesOptions::default(),
         SceneRenderExtras::default(),
     )
     .unwrap()
@@ -108,12 +109,14 @@ fn truss_view(
     if let Some(title) = key_title {
         style.response_label = title.into();
     }
-    let options = PlotOptions {
+    let options = FigureOptions {
         width,
         height,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
-    truss_diagnostic_svg(&data, &style, &options).unwrap().svg
+    truss_diagnostic_svg(&data, &style, &options, &AxesOptions::default())
+        .unwrap()
+        .svg
 }
 
 /// Return the number written after ` name="` in `tag`.
@@ -263,10 +266,15 @@ fn assignment_view(names: [&str; 3]) -> String {
         title: "propeller, Box-shaped: groups [1, 2, 3, 4, 5]".into(),
         ..corner_scene()
     };
-    let options = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
-    scene3d_svg(&scene, &camera(35.0, 25.0, names), &options)
-        .unwrap()
-        .svg
+    let options = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+    scene3d_svg(
+        &scene,
+        &camera(35.0, 25.0, names),
+        &options,
+        &AxesOptions::default(),
+    )
+    .unwrap()
+    .svg
 }
 
 /// Return the saved figure size in pixels from the root `<svg>` element.
@@ -320,12 +328,12 @@ fn room_for_long_axis_names_never_enlarges_the_box() {
         data: Some((-1.0, 2.0)),
         bands: None,
     };
-    let narrow = PlotOptions {
+    let narrow = FigureOptions {
         width: 320,
         height: 480,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
-    let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+    let square = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full);
     let cases = [
         ("A", 35.0, 25.0, &narrow, None),
         ("B", 300.0, 70.0, &narrow, None),
@@ -341,6 +349,7 @@ fn room_for_long_axis_names_never_enlarges_the_box() {
                 &corner_scene(),
                 &camera(azimuth, elevation, names),
                 options,
+                &AxesOptions::default(),
                 extras,
             )
             .unwrap()

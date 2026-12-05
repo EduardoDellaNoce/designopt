@@ -7,9 +7,10 @@
 use designopt_core::DesignBox;
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
 use designopt_plotting::{
-    Camera3d, CandidatePlotOptions, CandidateSliceData, DesignOptError, EvolutionLegend,
-    EvolutionPanel, EvolutionRegion, EvolutionSampleClass, PlotOptions, RegionState, RegionStyle,
-    SsoPhase, candidate_slice, component_evolution_scene, component_evolution_svg, scene3d_svg,
+    AxesOptions, Camera3d, CandidatePlotOptions, CandidateSliceData, DesignOptError,
+    EvolutionLegend, EvolutionPanel, EvolutionRegion, EvolutionSampleClass, FigureOptions,
+    RegionState, RegionStyle, SsoPhase, candidate_slice, component_evolution_scene,
+    component_evolution_svg, scene3d_svg,
 };
 use ndarray::{Array2, ArrayView2, array};
 
@@ -100,10 +101,10 @@ fn two_coordinate_panel_names_its_states_and_classes() {
     let plot = component_evolution_svg(
         &panel(2),
         &legend(),
-        &PlotOptions {
+        &FigureOptions {
             width: 660,
             height: 660,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
     )
     .unwrap();
@@ -150,10 +151,10 @@ fn two_coordinate_panel_keeps_a_square_data_area() {
     let plot = component_evolution_svg(
         &panel(2),
         &legend(),
-        &PlotOptions {
+        &FigureOptions {
             width: 660,
             height: 660,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
     )
     .unwrap();
@@ -171,9 +172,14 @@ fn three_coordinate_scene_spans_the_design_space() {
         };
         let scene = component_evolution_scene(&three, &legend()).unwrap();
         assert_eq!(scene.axis_limits, Some([limits; 3]));
-        scene3d_svg(&scene, &Camera3d::default(), &PlotOptions::default())
-            .unwrap()
-            .svg
+        scene3d_svg(
+            &scene,
+            &Camera3d::default(),
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap()
+        .svg
     };
     let unit = render([0.0, 1.0]);
     let wide = render([-100.0, 100.0]);
@@ -185,17 +191,24 @@ fn three_coordinate_scene_spans_the_design_space() {
 #[test]
 fn three_coordinate_scene_writes_the_panel_title() {
     let scene = component_evolution_scene(&panel(3), &legend()).unwrap();
-    let plot = scene3d_svg(&scene, &Camera3d::default(), &PlotOptions::default()).unwrap();
+    let plot = scene3d_svg(
+        &scene,
+        &Camera3d::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     assert!(
         plot.svg
             .contains(">component 1, iteration k = 2, exploration</text>"),
         "the scene lacks the panel title"
     );
-    let both = PlotOptions {
+    let both = FigureOptions {
         title: "figure".into(),
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
-    let error = scene3d_svg(&scene, &Camera3d::default(), &both).unwrap_err();
+    let error =
+        scene3d_svg(&scene, &Camera3d::default(), &both, &AxesOptions::default()).unwrap_err();
     assert!(
         matches!(&error, DesignOptError::InvalidInput(message) if message.ends_with("not both")),
         "{error}"
@@ -208,10 +221,10 @@ fn one_coordinate_panel_draws_state_and_sample_rows() {
     let plot = component_evolution_svg(
         &panel(1),
         &legend(),
-        &PlotOptions {
+        &FigureOptions {
             width: 780,
             height: 490,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
     )
     .unwrap();
@@ -256,10 +269,10 @@ fn series_legend_names_the_region_before_trimming_once() {
     let plot = component_evolution_svg(
         &panel(2),
         &series,
-        &PlotOptions {
+        &FigureOptions {
             width: 660,
             height: 660,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
     )
     .unwrap();
@@ -281,7 +294,7 @@ fn series_legend_names_the_region_before_trimming_once() {
 #[test]
 fn three_coordinate_input_needs_the_scene_function() {
     let three = panel(3);
-    let error = component_evolution_svg(&three, &legend(), &PlotOptions::default()).unwrap_err();
+    let error = component_evolution_svg(&three, &legend(), &FigureOptions::default()).unwrap_err();
     assert!(
         matches!(&error, DesignOptError::InvalidInput(message) if message == "use component_evolution_scene for three coordinates"),
         "{error}"
@@ -291,20 +304,4 @@ fn three_coordinate_input_needs_the_scene_function() {
     assert!(scene.triangles.iter().any(|t| t.opacity == 0.2));
     assert!(scene.triangles.iter().any(|t| t.opacity == 0.32));
     assert_eq!(scene.points.len(), 4);
-}
-
-/// The region-evolution view rejects a scale that is not linear.
-#[test]
-fn evolution_view_rejects_a_scale_that_is_not_linear() {
-    let options = PlotOptions {
-        x_scale: designopt_plotting::AxisScale::SymmetricLog {
-            linear_threshold: 0.1,
-        },
-        ..PlotOptions::default()
-    };
-    let error = component_evolution_svg(&panel(2), &legend(), &options).unwrap_err();
-    assert!(
-        matches!(&error, DesignOptError::InvalidInput(message) if message.contains("linear axes only")),
-        "{error}"
-    );
 }

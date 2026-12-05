@@ -4,6 +4,21 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `PlotOptions` is split into `FigureOptions` (title, size, item limit, text sizes, and markup)
+  and `AxesOptions` (labels, limits, aspect, and scales). Views with one axes area take
+  `figure, axes`. Views that lay out their own panels take only `figure`: the Bayesian, progress,
+  population-stage, component-evolution, surrogate-calibration, box-history, and point-result
+  views.
+- `color_label` is a parameter of `heatmap_svg`, `truss_svg`, and `contour_svg`, the only views
+  with a color key.
+- `box_history_svg` takes `coordinate_label` and `coordinate_limits` for the shared horizontal
+  axis.
+- `PointResultPlotOptions`, `ParetoArchivePlotOptions`, and `ScalarizedObjectivePlotOptions` have
+  an `equal_aspect` field.
+- The Python plot functions take `figure={...}` and, for views with one axes area, `axes={...}`
+  in place of `options={...}`. `heatmap_svg` and `ContourData.svg` take `color_label=`, and
+  `box_history_svg` takes `coordinate_label=` and `coordinate_limits=`. A key in the wrong dict
+  raises `ValueError`.
 - `FigureShape::from_name` follows the choice-name rule, so `"Square"` selects `Square`, as
   `FigureColumn::from_name` does.
 - `truss_diagnostic_svg` numbers every drawn member in 3D, also a member without a finite

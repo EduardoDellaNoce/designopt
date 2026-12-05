@@ -47,7 +47,7 @@ use designopt_core::{
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
+    AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
 };
 use ndarray::{Array1, ArrayView1, Axis, Slice, concatenate};
 use rand::{Rng, SeedableRng};
@@ -476,11 +476,14 @@ fn lines_svg(
         &series,
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: title.into(),
+            ..FigureOptions::default()
+        },
+        &AxesOptions {
             x_label: "time".into(),
             y_label: y_label.into(),
-            ..Default::default()
+            ..AxesOptions::default()
         },
     )
 }

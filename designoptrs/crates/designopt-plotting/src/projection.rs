@@ -8,7 +8,7 @@ use crate::sso_frame::{AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, P
 use crate::style::{
     BAD_COLOR, BLUE, GOOD_COLOR, GUIDE_COLOR, MarkerShape, NEUTRAL_COLOR, darker_color,
 };
-use crate::{PlotOptions, Result, SvgPlot, invalid};
+use crate::{AxesOptions, FigureOptions, Result, SvgPlot, invalid};
 use ndarray::ArrayView2;
 
 /// Overrides of one marker layer; `None` keeps the layer default.
@@ -66,7 +66,7 @@ pub struct LineOptions {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextOptions {
     /// Font size in points, finite and positive. `None` keeps the axis-label size of the frame,
-    /// 15/16 of [`PlotOptions::label_font_size`] (15 pixels by default).
+    /// 15/16 of [`FigureOptions::label_font_size`] (15 pixels by default).
     pub font_size: Option<f64>,
     /// Text color. `None` keeps the figure text color.
     pub color: Option<[u8; 3]>,
@@ -76,8 +76,8 @@ pub struct TextOptions {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegendOptions {
     /// Font size of the entry texts in points, finite and positive. It replaces
-    /// [`PlotOptions::legend_font_size`], and a legend row is 1.5 times that size high. The entry
-    /// handles keep their size. `None` keeps `PlotOptions::legend_font_size` (14 pixels by
+    /// [`FigureOptions::legend_font_size`], and a legend row is 1.5 times that size high. The entry
+    /// handles keep their size. `None` keeps `FigureOptions::legend_font_size` (14 pixels by
     /// default).
     pub font_size: Option<f64>,
 }
@@ -88,7 +88,7 @@ pub struct LegendOptions {
 /// point is 100/72 pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectionStyle {
-    /// Horizontal and vertical axis labels. Default: `None`, which uses `PlotOptions::x_label` and
+    /// Horizontal and vertical axis labels. Default: `None`, which uses `AxesOptions::x_label` and
     /// `y_label`.
     pub axes_labels: Option<[String; 2]>,
     /// Color of each violated requirement by zero-based index; a later requirement takes the last
@@ -121,7 +121,7 @@ pub struct ProjectionStyle {
     pub box_options: LineOptions,
     /// Size and color of the two axis labels. Default: the axis-label text of the frame.
     pub axis_label_options: TextOptions,
-    /// Size of the legend entries. Default: the legend text of `PlotOptions`.
+    /// Size of the legend entries. Default: the legend text of `FigureOptions`.
     pub legend_options: LegendOptions,
 }
 
@@ -219,35 +219,37 @@ fn radius_of(area: f64) -> f64 {
 /// violation, so it draws no requirement mark. Default markers shrink above 400 rows (density
 /// factor `max(0.3, min(1, 400 / n))`), so a dense projection stays readable.
 ///
-/// `options` gives the title, the axis labels when `style.axes_labels` is `None`, the size, the
-/// text sizes and the text interpreter, the axis limits (default: the design-space bounds), and
-/// the row limit `max_points`. The legend above the axes names each drawn layer with its row
-/// count, such as "valid design (12)", then "box intervals" and "solution box" when drawn. Without
-/// entries, no legend is drawn. `plotted` counts each row with finite coordinates once, also when
-/// it carries several marks; `skipped` counts the rows with a nonfinite coordinate.
+/// `figure` gives the title, the size, the text sizes, the text interpreter, and the row limit
+/// `max_points`. `axes` gives the axis labels when `style.axes_labels` is `None` and the axis
+/// limits (default: the design-space bounds). The legend above the axes names each drawn layer with
+/// its row count, such as "valid design (12)", then "box intervals" and "solution box" when drawn.
+/// Without entries, no legend is drawn. `plotted` counts each row with finite coordinates once,
+/// also when it carries several marks; `skipped` counts the rows with a nonfinite coordinate.
 ///
 /// # Errors
 ///
 /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when:
 /// - `points` does not have two columns, or a label slice does not have one entry per row;
-/// - the rows exceed `options.max_points`;
+/// - the rows exceed `figure.max_points`;
 /// - a design or box bound is not finite, or a lower bound exceeds its upper bound;
 /// - `style.requirement_colors` is empty;
 /// - a label is too long or holds characters that XML forbids;
 /// - a marker size or area, a line width, or a text size is not finite and positive;
 /// - a marker edge width is not finite and nonnegative, or an opacity is outside `[0, 1]`;
 /// - dash entries are not finite and nonnegative with a positive sum;
-/// - `options` fail [`PlotOptions::validate`], or `options.x_scale` or `options.y_scale` is not
-///   linear;
+/// - `figure` fails [`FigureOptions::validate`], `axes` fails [`AxesOptions::validate`], or
+///   `axes.x_scale` or `axes.y_scale` is not linear;
 /// - the text sizes leave no data area inside the figure width, or make the figure taller than
 ///   4294967295 pixels.
 pub fn projection_svg(
     data: &ProjectionData<'_>,
     style: &ProjectionStyle,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
-    crate::frame::require_linear_scales(options)?;
+    figure.validate()?;
+    axes.validate()?;
+    crate::frame::require_linear_scales(axes)?;
     let n = data.points.nrows();
     if data.points.ncols() != 2
         || data.is_good.len() != n
@@ -259,7 +261,7 @@ pub fn projection_svg(
             "projection data needs two point columns and one label of each kind per row",
         ));
     }
-    if n > options.max_points {
+    if n > figure.max_points {
         return Err(invalid("projection rows exceed max_points"));
     }
     let ordered = |low: [f64; 2], high: [f64; 2]| {
@@ -437,12 +439,12 @@ pub fn projection_svg(
     ));
     let (x_label, y_label) = match &style.axes_labels {
         Some([x, y]) => (x.clone(), y.clone()),
-        None => (options.x_label.clone(), options.y_label.clone()),
+        None => (axes.x_label.clone(), axes.y_label.clone()),
     };
-    let (x0, x1) = options
+    let (x0, x1) = axes
         .x_limits
         .unwrap_or((data.design_lower[0], data.design_upper[0]));
-    let (y0, y1) = options
+    let (y0, y1) = axes
         .y_limits
         .unwrap_or((data.design_lower[1], data.design_upper[1]));
     let mut panel = Panel::new(
@@ -599,21 +601,21 @@ pub fn projection_svg(
     let plotted = finite.iter().filter(|&&f| f).count();
     // A legend size of the style replaces the legend size of the options; the legend rows keep
     // their height of 1.5 entry sizes.
-    let mut text = options.text();
+    let mut text = figure.text();
     if let Some(points) = style.legend_options.font_size {
         text.legend = points * PIXELS_PER_POINT;
     }
-    let figure = FigureSpec {
-        width: f64::from(options.width),
-        title: options.title.clone(),
+    let spec = FigureSpec {
+        width: f64::from(figure.width),
+        title: figure.title.clone(),
         legend,
         rows: vec![PanelRow::single(200.0, panel)],
         notes: Vec::new(),
         items: "rows",
         plotted,
         skipped: n - plotted,
-        fixed_height: Some(f64::from(options.height)),
+        fixed_height: Some(f64::from(figure.height)),
         text,
     };
-    crate::sso_frame::render(&figure)
+    crate::sso_frame::render(&spec)
 }

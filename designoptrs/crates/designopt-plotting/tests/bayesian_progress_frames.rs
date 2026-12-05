@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::{
-    AcquisitionZeroTest, AxisScale, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
-    BayesianFrame, BayesianHistory, BayesianHistoryRecord, DesignOptError, PlotOptions,
+    AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
+    BayesianFrame, BayesianHistory, BayesianHistoryRecord, DesignOptError, FigureOptions,
     bayesian_frame_svg, bayesian_history_svg,
 };
 use serde_json::Value;
@@ -137,7 +137,7 @@ fn path_of(svg: &str, class: &str) -> String {
 /// A pair omitted for a nonfinite coordinate does not set the vertical range of the prediction.
 #[test]
 fn omitted_pairs_do_not_set_the_prediction_range() {
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let options = BayesianFigureOptions {
         include_legend: false,
     };
@@ -163,10 +163,10 @@ fn omitted_pairs_do_not_set_the_prediction_range() {
     }
 }
 
-/// The initial frame and an iteration frame drawn with one `PlotOptions` have one size.
+/// The initial frame and an iteration frame drawn with one `FigureOptions` have one size.
 #[test]
 fn initial_and_iteration_frames_have_one_size() {
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let options = BayesianFigureOptions::default();
     let root = |svg: &str| svg[..svg.find('>').expect("SVG root")].to_string();
     let initial = bayesian_frame_svg(&small_frame(0.1, None), &options, &plot).unwrap();
@@ -181,7 +181,7 @@ fn initial_and_iteration_frames_have_one_size() {
 /// A band edge `mean ± 1.96 standard_deviation` that overflows is an input error.
 #[test]
 fn an_overflowing_band_is_an_input_error() {
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let options = BayesianFigureOptions::default();
     // 1.96 times 1e308 exceeds `f64::MAX`; 9e307 gives finite band edges of about ±1.76e308.
     let result = bayesian_frame_svg(&small_frame(1e308, None), &options, &plot);
@@ -198,7 +198,7 @@ fn an_overflowing_band_is_an_input_error() {
 /// The 95 % band, the zero decision, the acquisition limit, and the texts follow DesignOptPy.
 #[test]
 fn frame_band_and_acquisition_decisions_match_the_reference_vector() {
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     for case in vector("G103-bayesian-frames.json")["cases"]
         .as_array()
         .expect("cases")
@@ -337,7 +337,7 @@ fn history_points_and_gaps_match_the_reference_vector() {
         let svg = bayesian_history_svg(
             &history,
             &BayesianFigureOptions::default(),
-            &PlotOptions::default(),
+            &FigureOptions::default(),
         )
         .unwrap()
         .svg;
@@ -379,37 +379,11 @@ fn history_points_and_gaps_match_the_reference_vector() {
     }
 }
 
-/// The history view rejects a caller axis scale that is not linear, because it chooses its own.
-#[test]
-fn history_view_rejects_a_caller_axis_scale() {
-    let history = BayesianHistory {
-        initial_objective_value: Some(0.8),
-        records: vec![BayesianHistoryRecord {
-            iteration: 1,
-            objective_value: 0.5,
-            predicted_improvement: vec![0.3, 0.2],
-            acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
-        }],
-        n_iterations: 1,
-    };
-    let options = BayesianFigureOptions::default();
-    let logarithmic = PlotOptions {
-        y_scale: AxisScale::Log,
-        ..PlotOptions::default()
-    };
-    assert!(matches!(
-        bayesian_history_svg(&history, &options, &logarithmic),
-        Err(DesignOptError::InvalidInput(_))
-    ));
-    let plot = bayesian_history_svg(&history, &options, &PlotOptions::default()).unwrap();
-    assert_eq!((plot.plotted, plot.skipped), (3, 0));
-}
-
 /// Under modeled feasibility, the frame and history views name the plotted score by its kind.
 #[test]
 fn modeled_feasibility_texts_follow_the_score_kind() {
     use designopt_plotting::BayesianScoreKind;
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let options = BayesianFigureOptions::default();
     let mut weighted = small_frame(0.1, Some(vec![0.2, 0.4]));
     weighted.acquisition.acquisition_kind = BayesianScoreKind::FeasibilityWeighted;
@@ -455,9 +429,9 @@ fn modeled_feasibility_texts_follow_the_score_kind() {
     assert_eq!(series[0].1, vec![[2.0, 0.069]]);
     assert_eq!(series[1].0, BayesianScoreKind::Feasibility);
     assert_eq!(series[1].1, vec![[1.0, 0.463]]);
-    let history_plot = PlotOptions {
+    let history_plot = FigureOptions {
         height: 260,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     let svg = bayesian_history_svg(&history, &options, &history_plot)
         .unwrap()

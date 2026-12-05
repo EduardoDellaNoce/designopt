@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use designopt_plotting::{
-    Camera3d, DesignOptError, LinePattern, PlotOptions, SvgPlot, TrussData, TrussLineStyle,
-    TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
+    AxesOptions, Camera3d, DesignOptError, FigureOptions, LinePattern, SvgPlot, TrussData,
+    TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
 };
 use ndarray::{Array2, array};
 
@@ -96,7 +96,8 @@ fn layer_styles_override_shared_and_default_styles() {
         let plot = truss_diagnostic_svg(
             &fixture(&nodes, &displacement),
             &style,
-            &PlotOptions::default(),
+            &FigureOptions::default(),
+            &AxesOptions::default(),
         )
         .unwrap();
         let paths = elements(&plot, "path");
@@ -151,7 +152,8 @@ fn bar_number_style_sets_size_color_and_chip() {
         let plot = truss_diagnostic_svg(
             &fixture(&nodes, &displacement),
             &style,
-            &PlotOptions::default(),
+            &FigureOptions::default(),
+            &AxesOptions::default(),
         )
         .unwrap();
         let numbers: Vec<_> = elements(&plot, "text")
@@ -187,7 +189,13 @@ fn every_drawn_member_gets_its_number() {
     };
     for camera in [None, Some(Camera3d::default())] {
         style.camera = camera;
-        let plot = truss_diagnostic_svg(&data, &style, &PlotOptions::default()).unwrap();
+        let plot = truss_diagnostic_svg(
+            &data,
+            &style,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap();
         let numbers = elements(&plot, "text")
             .into_iter()
             .filter(|text| has(text, &[("font-size", "17")]))
@@ -215,7 +223,13 @@ fn unused_truss_styles_are_not_checked() {
         },
         ..TrussPlotOptions::default()
     };
-    let plot = truss_diagnostic_svg(&data, &style, &PlotOptions::default()).unwrap();
+    let plot = truss_diagnostic_svg(
+        &data,
+        &style,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     assert_eq!(plot.plotted, 2);
 }
 
@@ -244,7 +258,12 @@ fn invalid_truss_styles_are_input_errors() {
                 ..TrussPlotOptions::default()
             },
         ] {
-            let result = truss_diagnostic_svg(&data, &style, &PlotOptions::default());
+            let result = truss_diagnostic_svg(
+                &data,
+                &style,
+                &FigureOptions::default(),
+                &AxesOptions::default(),
+            );
             assert!(
                 matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == width_message),
                 "width {width}: {result:?}"
@@ -260,7 +279,12 @@ fn invalid_truss_styles_are_input_errors() {
             },
             ..TrussPlotOptions::default()
         };
-        let result = truss_diagnostic_svg(&data, &style, &PlotOptions::default());
+        let result = truss_diagnostic_svg(
+            &data,
+            &style,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        );
         assert!(
             matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == "truss label font size must lie in (0,64]"),
             "font size {size}: {result:?}"

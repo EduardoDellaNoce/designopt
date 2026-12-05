@@ -74,9 +74,9 @@ use designopt_examples::run_results::{
 use designopt_examples::{Capabilities, RunOptions, RunOutput, height_below_title, say};
 use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    BoxSceneStyle, Camera3d, CoordinateOrder, FieldLimits, LinePattern, PlotOptions, Scene3d,
-    SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SvgPlot, box_scene, diagnostic_svg,
-    ellipsoid_scene, scene3d_svg, svg_grid, svg_grid_with_title,
+    AxesOptions, BoxSceneStyle, Camera3d, CoordinateOrder, FieldLimits, FigureOptions, LinePattern,
+    Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SvgPlot, box_scene,
+    diagnostic_svg, ellipsoid_scene, scene3d_svg, svg_grid, svg_grid_with_title,
 };
 use designopt_sso::evaluation::{
     CalibrationEvidence, FastForwardEvaluator, MultiFidelityEvaluator, PredictionGroup,
@@ -1037,15 +1037,16 @@ fn boxes_figure(
         ..Default::default()
     };
     // A square figure: the grid title band takes its room inside the square, and the view gets the rest.
-    let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+    let square = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full);
     let height = height_below_title([square.width, square.height], square.title_font_size)?;
     let view = scene3d_svg(
         &scene,
         &camera,
-        &PlotOptions {
+        &FigureOptions {
             height,
             ..square.clone()
         },
+        &AxesOptions::default(),
     )?;
     svg_grid_with_title(
         &[view],
@@ -1099,14 +1100,17 @@ fn projections_figure(
             &series,
             &[],
             &[],
-            &PlotOptions {
-                x_label: format!("x{}", first + 1),
-                y_label: format!("x{}", second + 1),
+            &FigureOptions {
                 width: 480,
                 height: 480,
+                ..FigureOptions::default()
+            },
+            &AxesOptions {
+                x_label: format!("x{}", first + 1),
+                y_label: format!("x{}", second + 1),
                 x_limits: Some((-4.0, 4.0)),
                 y_limits: Some((-4.0, 4.0)),
-                ..Default::default()
+                ..AxesOptions::default()
             },
         )?);
     }

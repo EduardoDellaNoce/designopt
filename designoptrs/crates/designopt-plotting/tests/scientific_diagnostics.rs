@@ -41,10 +41,11 @@ fn near_level_isosurface_keeps_its_triangle_count() {
 /// Layered figures retain real coordinates, missing gaps, labels, and shared item limits.
 #[test]
 fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {
-    let options = PlotOptions {
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions {
         x_limits: Some((0.0, 20.0)),
         y_limits: Some((0.0, 10.0)),
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
     let series = Series2d {
         label: "mean < response".into(),
@@ -73,6 +74,7 @@ fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {
         std::slice::from_ref(&band),
         &refs,
         &options,
+        &options_axes,
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (4, 2));
@@ -97,10 +99,11 @@ fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {
             std::slice::from_ref(&series),
             &[band],
             &[],
-            &PlotOptions {
+            &FigureOptions {
                 max_points: 5,
                 ..options.clone()
-            }
+            },
+            &options_axes
         )
         .is_err()
     );
@@ -108,7 +111,16 @@ fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {
         points: vec![[2.0, 1.0], [1.0, f64::NAN]],
         ..series
     };
-    assert!(diagnostic_svg(std::slice::from_ref(&reverse), &[], &[], &options).is_err());
+    assert!(
+        diagnostic_svg(
+            std::slice::from_ref(&reverse),
+            &[],
+            &[],
+            &options,
+            &options_axes
+        )
+        .is_err()
+    );
     assert!(
         diagnostic_svg(
             &[Series2d {
@@ -118,7 +130,8 @@ fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {
             }],
             &[],
             &[],
-            &options
+            &options,
+            &options_axes
         )
         .is_ok()
     );
@@ -147,21 +160,22 @@ fn diagnostic_equal_aspect_option_sets_one_screen_scale() {
         style: SeriesStyle::Line(CoordinateOrder::StrictlyIncreasing),
         dashed: false,
     }];
-    let options = |equal_aspect: Option<bool>| PlotOptions {
+    let figure = FigureOptions::default();
+    let axes = |equal_aspect: Option<bool>| AxesOptions {
         x_limits: Some((0.0, 16.0)),
         y_limits: Some((0.0, 14.0)),
         equal_aspect,
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
-    let one_scale = diagnostic_svg(&series, &[], &[], &options(Some(true))).unwrap();
+    let one_scale = diagnostic_svg(&series, &[], &[], &figure, &axes(Some(true))).unwrap();
     // The margins settle over the layout passes, so the ratio holds within 1 %, not exactly.
     let (_, _, width, height) = data_clip(&one_scale.svg);
     assert!(
         ((width / height) / (16.0 / 14.0) - 1.0).abs() <= 0.01,
         "{width} by {height}"
     );
-    let independent = diagnostic_svg(&series, &[], &[], &options(Some(false))).unwrap();
-    let default = diagnostic_svg(&series, &[], &[], &options(None)).unwrap();
+    let independent = diagnostic_svg(&series, &[], &[], &figure, &axes(Some(false))).unwrap();
+    let default = diagnostic_svg(&series, &[], &[], &figure, &axes(None)).unwrap();
     assert_eq!(default.svg, independent.svg);
     let (_, _, width, height) = data_clip(&independent.svg);
     assert!(((width / height) / (16.0 / 14.0) - 1.0).abs() > 0.01);
@@ -175,10 +189,9 @@ fn sampled_boundaries_retain_plane_positions_and_missing_cells() {
         &[0.0, 1.0, 2.0],
         &[0.0, 1.0],
         array![[2.0, f64::NAN]].view(),
-        &PlotOptions {
-            color_label: "response (N)".into(),
-            ..PlotOptions::default()
-        },
+        "response (N)".into(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     assert_eq!((colored.plotted, colored.skipped), (1, 1));
@@ -207,7 +220,15 @@ fn sampled_boundaries_retain_plane_positions_and_missing_cells() {
             assert!((p[0] - 1.0).abs() < 1e-14);
         }
     }
-    check_xml(&contour_svg(&contour, &PlotOptions::default()).unwrap());
+    check_xml(
+        &contour_svg(
+            &contour,
+            "",
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap(),
+    );
     let missing = contours_2d(
         &[0.0, 2.0],
         &[0.0, 3.0],
@@ -235,7 +256,13 @@ fn sampled_boundaries_retain_plane_positions_and_missing_cells() {
         }
     }
     let scene = isosurface_scene(&surface, 0.6).unwrap();
-    let plot = scene3d_svg(&scene, &Camera3d::default(), &PlotOptions::default()).unwrap();
+    let plot = scene3d_svg(
+        &scene,
+        &Camera3d::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     assert_eq!(plot.plotted, surface.triangles.len());
     check_xml(&plot);
     assert!(
@@ -272,7 +299,8 @@ fn truss_response_diagram_retains_overlay_widths_and_member_counts() {
             response_label: "stress (Pa)".into(),
             ..TrussPlotOptions::default()
         },
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (1, 1));
@@ -289,8 +317,26 @@ fn truss_response_diagram_retains_overlay_widths_and_member_counts() {
     )
     .unwrap();
     assert_eq!(sphere.triangles.len(), 48);
-    check_xml(&scene3d_svg(&sphere, &Camera3d::default(), &PlotOptions::default()).unwrap());
-    check_xml(&ellipse_svg([0.0; 2], [1.0, 2.0], 30.0, 32, &PlotOptions::default()).unwrap());
+    check_xml(
+        &scene3d_svg(
+            &sphere,
+            &Camera3d::default(),
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap(),
+    );
+    check_xml(
+        &ellipse_svg(
+            [0.0; 2],
+            [1.0, 2.0],
+            30.0,
+            32,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap(),
+    );
 }
 
 /// Paired-data panels keep independent clipping and bounded total repeated sample records.
@@ -304,7 +350,8 @@ fn scatter_matrix_panels_have_independent_clip_paths() {
         None,
         None,
         true,
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (4, 2));
@@ -339,10 +386,11 @@ fn scatter_matrix_panels_have_independent_clip_paths() {
             None,
             None,
             true,
-            &PlotOptions {
+            &FigureOptions {
                 max_points: 5,
-                ..PlotOptions::default()
-            }
+                ..FigureOptions::default()
+            },
+            &AxesOptions::default(),
         )
         .is_err()
     );

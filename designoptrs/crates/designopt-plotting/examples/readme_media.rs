@@ -19,8 +19,8 @@ use std::path::PathBuf;
 
 use designopt_plotting::animation::{GifOptions, write_gif};
 use designopt_plotting::{
-    DesignOptError, FieldLimits, GradientProgressData, GradientProgressOptions, GradientStep,
-    LandscapeOptions, PlotOptions, Result, design_limits, gradient_progress_svg,
+    DesignOptError, FieldLimits, FigureOptions, GradientProgressData, GradientProgressOptions,
+    GradientStep, LandscapeOptions, Result, design_limits, gradient_progress_svg,
     objective_landscape,
 };
 use designopt_point::PointBounds;
@@ -94,7 +94,7 @@ fn main() -> Result<()> {
         contour: Some(&contour),
     };
     let options = GradientProgressOptions::default();
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../media/gradient_progress.gif");
     let folder = path.parent().expect("the media path has a parent folder");

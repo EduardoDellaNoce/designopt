@@ -82,8 +82,8 @@ use designopt_plotting::style::{
     BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, MarkerShape, item_color,
 };
 use designopt_plotting::{
-    LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, SsoMetricOptions,
-    SvgPlot, overlay_svg, sso_metric_views,
+    AxesOptions, FigureOptions, LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions,
+    SsoMetricOptions, SvgPlot, overlay_svg, sso_metric_views,
 };
 use designopt_sso::{
     BoxSsoOptions, PurityRegion, SsoTerminationReason, estimate_solution_space_purity,
@@ -406,12 +406,15 @@ fn solution_box_figure(
     overlay_svg(
         &layers,
         &OverlayOptions::default(),
-        &PlotOptions {
+        &FigureOptions {
             title: "Box solution space and analytic reference".into(),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        },
+        &AxesOptions {
             x_label: "F1 [N]".into(),
             y_label: "F2 [N]".into(),
             equal_aspect: Some(true),
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            ..AxesOptions::default()
         },
     )
 }

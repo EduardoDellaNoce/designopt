@@ -5,7 +5,7 @@
 
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
 use designopt_plotting::{
-    ClassLabels, PlotOptions, classifier_training_scene, classifier_training_svg,
+    AxesOptions, ClassLabels, FigureOptions, classifier_training_scene, classifier_training_svg,
 };
 use designopt_plotting::{
     CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions, RegressionMetricsView,
@@ -376,8 +376,14 @@ fn training_svg_names_groups_and_support_vectors() -> Result<()> {
         labels: &[false, true, true],
         positive_class: None,
     };
-    let options = PlotOptions::default();
-    let plot = classifier_training_svg(samples.view(), labels, Some(support.view()), &options)?;
+    let options = FigureOptions::default();
+    let plot = classifier_training_svg(
+        samples.view(),
+        labels,
+        Some(support.view()),
+        &options,
+        &AxesOptions::default(),
+    )?;
     parse(&plot.svg);
     assert_eq!((plot.plotted, plot.skipped), (3, 0));
     for text in [
@@ -388,7 +394,13 @@ fn training_svg_names_groups_and_support_vectors() -> Result<()> {
     ] {
         assert!(plot.svg.contains(text), "{text}");
     }
-    let plain = classifier_training_svg(samples.view(), labels, None, &options)?;
+    let plain = classifier_training_svg(
+        samples.view(),
+        labels,
+        None,
+        &options,
+        &AxesOptions::default(),
+    )?;
     assert!(!plain.svg.contains("support vector"));
     Ok(())
 }

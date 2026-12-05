@@ -7,7 +7,9 @@
 #![cfg(feature = "gif-export")]
 
 use designopt_plotting::animation::{GifOptions, write_gif};
-use designopt_plotting::{DesignOptError, PlotOptions, Result, SvgPlot, history_svg};
+use designopt_plotting::{
+    AxesOptions, DesignOptError, FigureOptions, Result, SvgPlot, history_svg,
+};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,12 +17,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Return frame `k` of a growing history at an explicit 640 x 480 pixels, not the default size.
 fn history_frame(k: usize) -> Result<SvgPlot> {
     let values: Vec<f64> = (0..=k).map(|i| (i as f64 * 0.7).sin()).collect();
-    let options = PlotOptions {
+    let options = FigureOptions {
         width: 640,
         height: 480,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
-    history_svg(&values, &options)
+    history_svg(&values, &options, &AxesOptions::default())
 }
 
 /// Decoded facts of a GIF file: frame count, frame delays, repeat rule, and size.

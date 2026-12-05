@@ -170,7 +170,7 @@ struct Ctx<'a> {
 ///
 /// `box_runs` hold box histories and `component_runs` component histories. Each run keeps one
 /// color, marker, and line pattern in every view (see [`SsoComparisonRun`]). The views use the
-/// default text sizes of [`crate::PlotOptions`] with the [`crate::TextInterpreter::Tex`] markup.
+/// default text sizes of [`crate::FigureOptions`] with the [`crate::TextInterpreter::Tex`] markup.
 ///
 /// # Views
 ///

@@ -26,9 +26,9 @@ use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
 use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
 use designopt_plotting::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
-    DesignOptError, FieldLimits, GradientProgressData, GradientProgressOptions, GradientStep,
-    LandscapeOptions, LineSearchTrace, LineSearchTrial, ObjectiveProgressData,
-    ObjectiveProgressOptions, PairContour, PlotOptions, PopulationFrame, PopulationProgressData,
+    DesignOptError, FieldLimits, FigureOptions, GradientProgressData, GradientProgressOptions,
+    GradientStep, LandscapeOptions, LineSearchTrace, LineSearchTrial, ObjectiveProgressData,
+    ObjectiveProgressOptions, PairContour, PopulationFrame, PopulationProgressData,
     PopulationProgressOptions, Result, check_landscape_budget, constraint_progress_svg,
     design_limits, gradient_progress_svg, line_search_progress_svg, objective_landscape,
     objective_progress_svg, population_progress_svg,
@@ -109,7 +109,7 @@ fn main() -> Result<()> {
     println!("Run folder: {}", output.display());
     let bounds = PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?;
     let start = array![-1.5, 1.5];
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let animation = AnimationOptions::default();
 
     // Background: the objective on a grid of the display limits of the bounds, evaluated once and

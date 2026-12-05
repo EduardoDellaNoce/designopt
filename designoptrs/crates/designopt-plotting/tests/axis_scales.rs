@@ -5,9 +5,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::{
-    AxisScale, CoordinateOrder, DesignOptError, HistoryLine, HistoryOrder, HistoryRenderer,
-    PlotOptions, ReferenceLine, Result, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
-    ellipse_svg, history_svg, history_xy_svg, scatter_svg,
+    AxesOptions, AxisScale, CoordinateOrder, DesignOptError, FigureOptions, HistoryLine,
+    HistoryOrder, HistoryRenderer, ReferenceLine, Result, Series2d, SeriesStyle, SvgPlot,
+    diagnostic_svg, ellipse_svg, history_svg, history_xy_svg, scatter_svg,
 };
 use ndarray::array;
 use serde_json::Value;
@@ -121,13 +121,14 @@ fn axis_positions_match_the_reference_vector() {
             style: SeriesStyle::Scatter,
             dashed: false,
         };
-        let options = PlotOptions {
+        let options = FigureOptions::default();
+        let options_axes = AxesOptions {
             x_limits: Some((0.0, 1.0)),
             y_limits: Some((limits[0], limits[1])),
             y_scale: scale,
-            ..PlotOptions::default()
+            ..AxesOptions::default()
         };
-        let plot = diagnostic_svg(&[series], &[], &[], &options).unwrap();
+        let plot = diagnostic_svg(&[series], &[], &[], &options, &options_axes).unwrap();
         assert_eq!((plot.plotted, plot.skipped), (values.len(), 0), "{case}");
         let figure = drawing(&plot);
         let (_, top, _, height) = figure.clip;
@@ -154,9 +155,10 @@ fn symmetric_logarithmic_axis_places_extreme_finite_values() {
         &[1e20, 1e100, 1e300],
         HistoryOrder::StrictlyIncreasing,
         HistoryLine::Straight,
-        &PlotOptions {
+        &FigureOptions::default(),
+        &AxesOptions {
             y_scale: scale,
-            ..PlotOptions::default()
+            ..AxesOptions::default()
         },
     )
     .unwrap();
@@ -186,19 +188,20 @@ fn symmetric_logarithmic_axis_places_extreme_finite_values() {
         style: SeriesStyle::Scatter,
         dashed: false,
     };
-    let limited = |limits: (f64, f64)| PlotOptions {
+    let limited = |limits: (f64, f64)| AxesOptions {
         x_limits: Some((0.0, 1.0)),
         y_limits: Some(limits),
         y_scale: scale,
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
-    let plot = diagnostic_svg(&[series], &[], &[], &limited((-1e300, 1e300))).unwrap();
+    let figure = FigureOptions::default();
+    let plot = diagnostic_svg(&[series], &[], &[], &figure, &limited((-1e300, 1e300))).unwrap();
     assert_eq!((plot.plotted, plot.skipped), (5, 0));
     assert!(!plot.svg.contains("NaN"));
-    let figure = drawing(&plot);
-    let (_, top, _, height) = figure.clip;
-    assert_eq!(figure.circles.len(), values.len());
-    for ((_, cy), value) in figure.circles.iter().zip(values) {
+    let drawn = drawing(&plot);
+    let (_, top, _, height) = drawn.clip;
+    assert_eq!(drawn.circles.len(), values.len());
+    for ((_, cy), value) in drawn.circles.iter().zip(values) {
         let fraction = (scaled(value) - scaled(-1e300)) / (scaled(1e300) - scaled(-1e300));
         let expected = top + height * (1.0 - fraction);
         assert!((cy - expected).abs() <= 0.01, "{value}: {cy} != {expected}");
@@ -212,7 +215,7 @@ fn symmetric_logarithmic_axis_places_extreme_finite_values() {
         style: SeriesStyle::Scatter,
         dashed: false,
     };
-    let plot = diagnostic_svg(&[narrow], &[], &[], &limited((2e299, 5e299))).unwrap();
+    let plot = diagnostic_svg(&[narrow], &[], &[], &figure, &limited((2e299, 5e299))).unwrap();
     assert_eq!((plot.plotted, plot.skipped), (1, 0));
     assert!(
         plot.svg
@@ -235,10 +238,11 @@ fn wide_value_rule_matches_the_reference_vector() {
 /// Logarithmic axes space decades equally and omit and count a zero coordinate.
 #[test]
 fn logarithmic_history_spaces_decades_equally_and_counts_nonpositive_records() {
-    let options = PlotOptions {
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions {
         x_scale: AxisScale::Log,
         y_scale: AxisScale::Log,
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
     let plot = history_xy_svg(
         &[0.0, 1.0, 10.0, 100.0],
@@ -246,6 +250,7 @@ fn logarithmic_history_spaces_decades_equally_and_counts_nonpositive_records() {
         HistoryOrder::StrictlyIncreasing,
         HistoryLine::Straight,
         &options,
+        &options_axes,
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (3, 1));
@@ -269,7 +274,8 @@ fn stem_history_draws_one_stem_per_finite_record() {
         &[1.0, -2.0, f64::NAN, 3.0],
         HistoryOrder::StrictlyIncreasing,
         HistoryLine::Stem,
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (3, 1));
@@ -327,47 +333,58 @@ fn stem_history_draws_one_stem_per_finite_record() {
 #[test]
 fn axis_scale_requests_that_cannot_be_drawn_are_rejected() {
     let rejected = |result: Result<SvgPlot>| matches!(result, Err(DesignOptError::InvalidInput(_)));
-    let log_y = PlotOptions {
+    let log_y = FigureOptions::default();
+    let log_y_axes = AxesOptions {
         y_scale: AxisScale::Log,
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
     let history = [1.0, 2.0];
     assert!(rejected(history_svg(
         &history,
-        &PlotOptions {
+        &log_y.clone(),
+        &AxesOptions {
             y_limits: Some((0.0, 1.0)),
-            ..log_y.clone()
+            ..log_y_axes.clone()
         }
     )));
     for linear_threshold in [0.0, f64::NAN] {
-        let options = PlotOptions {
+        let options = FigureOptions::default();
+        let options_axes = AxesOptions {
             y_scale: AxisScale::SymmetricLog { linear_threshold },
-            ..PlotOptions::default()
+            ..AxesOptions::default()
         };
-        assert!(rejected(history_svg(&history, &options)));
+        assert!(rejected(history_svg(&history, &options, &options_axes)));
     }
-    let equal = PlotOptions {
+    let equal = FigureOptions::default();
+    let equal_axes = AxesOptions {
         x_scale: AxisScale::Log,
         equal_aspect: Some(true),
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
-    assert!(rejected(history_svg(&history, &equal)));
+    assert!(rejected(history_svg(&history, &equal, &equal_axes)));
     let linear_only = |result: Result<SvgPlot>| matches!(result, Err(DesignOptError::InvalidInput(message)) if message.contains("linear axes only"));
     let points = array![[1.0, 1.0], [2.0, 3.0]];
-    assert!(linear_only(scatter_svg(points.view(), None, &log_y)));
+    assert!(linear_only(scatter_svg(
+        points.view(),
+        None,
+        &log_y,
+        &log_y_axes
+    )));
     assert!(linear_only(ellipse_svg(
         [1.0, 1.0],
         [0.5, 0.5],
         0.0,
         16,
-        &log_y
+        &log_y,
+        &log_y_axes
     )));
     assert!(rejected(history_xy_svg(
         &[1.0, 2.0],
         &[1.0, 2.0],
         HistoryOrder::StrictlyIncreasing,
         HistoryLine::Stem,
-        &log_y
+        &log_y,
+        &log_y_axes
     )));
     let series = Series2d {
         label: String::new(),
@@ -385,9 +402,10 @@ fn axis_scale_requests_that_cannot_be_drawn_are_rejected() {
         std::slice::from_ref(&series),
         &[],
         &[reference],
-        &log_y
+        &log_y,
+        &log_y_axes
     )));
-    assert!(diagnostic_svg(&[series], &[], &[], &log_y).is_ok());
+    assert!(diagnostic_svg(&[series], &[], &[], &log_y, &log_y_axes).is_ok());
 }
 
 /// History renderer and line names round-trip as in DesignOptPy and map to their shapes and scales.

@@ -5,7 +5,7 @@
 
 use crate::diagnostic::{DiagnosticExtras, LayerLines, Series2d, diagnostic_layout, label_check};
 use crate::field::{ContourData, ContourSegment, polylines};
-use crate::{LinePattern, PlotOptions, Result, SvgPlot, invalid};
+use crate::{AxesOptions, FigureOptions, LinePattern, Result, SvgPlot, invalid};
 
 /// One labeled set of contour segments, drawn as plain lines beneath the series of
 /// [`contour_overlay_svg`].
@@ -32,9 +32,9 @@ pub struct ContourLayer<'a> {
 ///
 /// `layers` are drawn in order (later layers on top, all beneath the series); an empty slice
 /// draws only the series. `series` follow the [`Series2d`] rules of [`crate::diagnostic_svg`].
-/// Every coordinate is in the units of the axis labels. The axes cover `options.x_limits` and
-/// `options.y_limits`, or else every layer point and finite series record with 4 % margins; the
-/// screen scale follows the spatial-view rule of [`PlotOptions::equal_aspect`]. The legend above
+/// Every coordinate is in the units of the axis labels. The axes cover `axes.x_limits` and
+/// `axes.y_limits`, or else every layer point and finite series record with 4 % margins; the
+/// screen scale follows the spatial-view rule of [`AxesOptions::equal_aspect`]. The legend above
 /// the axes lists the labeled layers as line keys in input order, then the labeled series. Each
 /// layer is one SVG `path` element in the exact layer color, with its label as a `title`. Omitted
 /// cells of the layer fields get a grey hatch and the legend entry "no finite value (N cells)".
@@ -48,21 +48,23 @@ pub struct ContourLayer<'a> {
 /// # Errors
 ///
 /// [`crate::DesignOptError::InvalidInput`] for:
-/// - invalid `options`, or a scale that is not linear;
+/// - invalid `figure` or `axes`, or a scale that is not linear;
 /// - more than 64 layers and series together;
 /// - a label longer than 4096 bytes or with invalid XML characters;
 /// - a `line_width` that is not finite in `(0, 32]`;
 /// - a nonfinite segment level or endpoint, or an omitted cell that is not a finite ordered
 ///   rectangle;
-/// - more segment endpoints, omitted cells, and series records in total than `options.max_points`;
+/// - more segment endpoints, omitted cells, and series records in total than `figure.max_points`;
 /// - the series errors of [`crate::diagnostic_svg`] (ordering rules, a legend that leaves no room
 ///   for the data).
 pub fn contour_overlay_svg(
     layers: &[ContourLayer<'_>],
     series: &[Series2d],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     if layers.len().saturating_add(series.len()) > 64 {
         return Err(invalid(
             "a contour overlay accepts at most 64 layers and series together",
@@ -103,7 +105,7 @@ pub fn contour_overlay_svg(
     total = series
         .iter()
         .fold(total, |sum, s| sum.saturating_add(s.points.len()));
-    if total > options.max_points {
+    if total > figure.max_points {
         return Err(invalid(
             "contour overlay endpoints, cells, and records exceed max_points",
         ));
@@ -122,10 +124,11 @@ pub fn contour_overlay_svg(
         series,
         &[],
         &[],
-        options,
+        figure,
+        axes,
         &DiagnosticExtras {
             layers: lines,
-            equal_aspect: crate::frame::spatial_equal_aspect(options),
+            equal_aspect: crate::frame::spatial_equal_aspect(axes),
             missing_cells: omitted,
             ..DiagnosticExtras::default()
         },

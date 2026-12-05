@@ -8,8 +8,8 @@ use crate::frame::number;
 use crate::frame::{Handle, LegendEntry};
 use crate::style::{GOOD_COLOR, NEUTRAL_COLOR, hex};
 use crate::{
-    Axis, Canvas, Decor, FieldLimits, Line3d, LinePattern, PlotOptions, Result, Scene3d,
-    SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d, invalid,
+    AxesOptions, Axis, Canvas, Decor, FieldLimits, FigureOptions, Line3d, LinePattern, Result,
+    Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d, invalid,
 };
 use designopt_core::DesignBox;
 use ndarray::{Array2, Array3, ArrayView2};
@@ -1104,21 +1104,23 @@ fn is_closed_surface<T: Ord + Copy>(faces: &[[T; 3]]) -> bool {
 /// intervals are thick green bars on one line, with end marks; the vertical axis carries no
 /// meaning and is not drawn. In 2D, filled triangles use their physical coordinates with one
 /// opaque light-green fill, so shared triangle edges leave no seams, and the region has a
-/// dark-green boundary. [`PlotOptions::equal_aspect`] states the screen-scale rule. Appearance
-/// comes from `options`; its `max_points` field does not limit the candidate geometry.
+/// dark-green boundary. [`AxesOptions::equal_aspect`] states the screen-scale rule.
+/// `figure.max_points` does not limit the candidate geometry.
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, `variable_names` that is not
-/// empty and does not name every design coordinate, a name over 4096 bytes or with a character
-/// that XML 1.0 forbids, a slice that does not have one or two displayed coordinates, or geometry
-/// that is not finite.
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, `variable_names` that
+/// is not empty and does not name every design coordinate, a name over 4096 bytes or with a
+/// character that XML 1.0 forbids, a slice that does not have one or two displayed coordinates,
+/// or geometry that is not finite.
 pub fn candidate_slice_svg(
     data: &CandidateSliceData,
     variable_names: &[String],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     if !variable_names.is_empty() && variable_names.len() != data.fixed_variables.len() {
         return Err(invalid(
             "candidate variable names must be empty or name every design coordinate",
@@ -1161,9 +1163,9 @@ pub fn candidate_slice_svg(
         (None, Some(bounds)) => Axis::from_values(bounds[displayed].into_iter(), None),
         (None, None) => Axis::from_values(coordinates.iter().map(|point| point[displayed]), None),
     };
-    let x = range(0, options.x_limits);
+    let x = range(0, axes.x_limits);
     let y = if k == 1 {
-        options.y_limits.map_or(
+        axes.y_limits.map_or(
             Axis {
                 low: -1.0,
                 high: 1.0,
@@ -1171,7 +1173,7 @@ pub fn candidate_slice_svg(
             |(low, high)| Axis { low, high },
         )
     } else {
-        range(1, options.y_limits)
+        range(1, axes.y_limits)
     };
     let fill = hex(region_fill());
     let mut legend = vec![LegendEntry {
@@ -1218,9 +1220,9 @@ pub fn candidate_slice_svg(
                 };
                 format!(
                     "{} = {}{}",
-                    options.text().markup(bare),
+                    figure.text().markup(bare),
                     number(value),
-                    unit.map(|u| format!(" {}", options.text().markup(&u)))
+                    unit.map(|u| format!(" {}", figure.text().markup(&u)))
                         .unwrap_or_default()
                 )
             }
@@ -1242,11 +1244,11 @@ pub fn candidate_slice_svg(
         // A one-dimensional slice needs only a strip.
         max_data_height: (k == 1).then_some(70.0),
         // Coordinates in one physical unit keep the shape of the region.
-        equal_aspect: k == 2 && crate::frame::spatial_equal_aspect(options),
+        equal_aspect: k == 2 && crate::frame::spatial_equal_aspect(axes),
         items: if k == 1 { "intervals" } else { "triangles" },
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     if let Some(bounds) = &envelope {
         let (left, bottom) = canvas.point(bounds[0][0], if k == 2 { bounds[1][0] } else { -0.6 });
         let (right, top) = canvas.point(bounds[0][1], if k == 2 { bounds[1][1] } else { 0.6 });
@@ -1307,8 +1309,7 @@ pub(crate) fn region_fill() -> [u8; 3] {
 /// translucent closed region skips its back faces when it is drawn. A valid queried envelope
 /// (`data.envelope`, three finite ordered intervals) adds its twelve box edges as dashed grey
 /// reference lines, named "queried envelope" in the legend, so the axes span the queried domain.
-/// `opacity` is in `[0, 1]`. Draw the scene with [`crate::scene3d_svg`] and its own
-/// [`PlotOptions`].
+/// `opacity` is in `[0, 1]`. Draw the scene with [`crate::scene3d_svg`].
 ///
 /// # Errors
 ///

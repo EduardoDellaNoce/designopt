@@ -41,8 +41,8 @@ use designopt_core::{
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, item_color};
 use designopt_plotting::{
-    Camera3d, CoordinateOrder, FieldLimits, PlotOptions, Point3d, SceneLegendEntry, SceneSymbol,
-    Series2d, SeriesStyle, diagnostic_svg, ellipsoid_scene, scene3d_svg,
+    AxesOptions, Camera3d, CoordinateOrder, FieldLimits, FigureOptions, Point3d, SceneLegendEntry,
+    SceneSymbol, Series2d, SeriesStyle, diagnostic_svg, ellipsoid_scene, scene3d_svg,
 };
 use ndarray::{Array1, ArrayView2, array};
 use rand::SeedableRng;
@@ -285,14 +285,17 @@ fn ellipse_svg(
         &series,
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: "Rotated ellipse: normalized squared radius ≤ 1 inside".into(),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        },
+        &AxesOptions {
             x_label: "x1".into(),
             y_label: "x2".into(),
             x_limits: Some((bounds.lower()[0], bounds.upper()[0])),
             y_limits: Some((bounds.lower()[1], bounds.upper()[1])),
             equal_aspect: Some(true),
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            ..AxesOptions::default()
         },
     )
 }
@@ -355,6 +358,7 @@ fn ellipsoid_svg(
             axis_labels: ["x1".into(), "x2".into(), "x3".into()],
             ..Camera3d::default()
         },
-        &PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full),
+        &FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full),
+        &AxesOptions::default(),
     )
 }

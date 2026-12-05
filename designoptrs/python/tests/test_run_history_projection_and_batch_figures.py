@@ -191,8 +191,8 @@ def projection_data() -> ProjectionData:
 class ProjectionStyleBehavior(unittest.TestCase):
     """Keep the projection style records complete, in points, and checked before drawing."""
 
-    def test_projection_style_sizes_are_points_and_override_the_plot_options(self) -> None:
-        """`projection_svg` style sizes are points and override the plot options."""
+    def test_projection_style_sizes_are_points_and_override_the_figure_options(self) -> None:
+        """`projection_svg` style sizes are points and override the figure options."""
         default = projection_svg(projection_data())
         self.assertEqual((default.plotted, default.skipped), (4, 0))
         self.assertIn("valid design (1)", default.svg)
@@ -201,7 +201,7 @@ class ProjectionStyleBehavior(unittest.TestCase):
         text: TextOptions = {"font_size": None}
         style: ProjectionStyle = {"interval_options": interval, "legend_options": legend, "axis_label_options": text,
                                   "valid_options": {"label": "", "shape": "square", "edge_width": None}}
-        styled = projection_svg(projection_data(), style=style, options={"legend_font_size": 10.0})
+        styled = projection_svg(projection_data(), style=style, figure={"legend_font_size": 10.0})
         # Both point sizes scale by the same factor: 1.8 points draw 2.50 pixels, and 18 points draw 25.
         self.assertIn('stroke-width="2.50"', styled.svg)
         self.assertRegex(styled.svg, r'font-size="25(\.0+)?"')
@@ -231,10 +231,10 @@ class ProjectionStyleBehavior(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             session.projection_svg_with_style(0, style)
         session.commit(session.compute_projections(seed=7))
-        plot = session.projection_svg_with_style(0, style, options={"width": 480, "height": 360})
+        plot = session.projection_svg_with_style(0, style, figure={"width": 480, "height": 360})
         self.assertIn('stroke-width="4.00"', plot.svg)
         self.assertEqual(plot.svg, session.projection_svg_with_style(0, json.loads(json.dumps(style)),
-                                                                     options={"width": 480, "height": 360}).svg)
+                                                                     figure={"width": 480, "height": 360}).svg)
         self.assertNotIn('stroke-width="4.00"', session.projection_svg_with_style(0, {}).svg)
         with self.assertRaisesRegex(ValueError, "projection index outside"):
             session.projection_svg_with_style(9, style)

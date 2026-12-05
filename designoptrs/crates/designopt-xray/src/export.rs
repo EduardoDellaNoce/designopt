@@ -13,8 +13,9 @@ use designopt_io::ZipLimits;
 use designopt_io::workbook::{CellValue, Sheet, WorkbookData, WorkbookLimits, encode_xlsx};
 use designopt_plotting::style::{BAD_COLOR, MarkerShape};
 use designopt_plotting::{
-    BoxOverlay, LegendOptions, LineOptions, MarkerOptions, PlotOptions, ProjectionData,
-    ProjectionStyle, SvgPlot, TextOptions, projection_svg, scatter_svg_colored_with_boxes,
+    AxesOptions, BoxOverlay, FigureOptions, LegendOptions, LineOptions, MarkerOptions,
+    ProjectionData, ProjectionStyle, SvgPlot, TextOptions, projection_svg,
+    scatter_svg_colored_with_boxes,
 };
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
@@ -169,8 +170,8 @@ impl XRaySession {
     ///
     /// Inputs: `projection_index`, a retained panel; `style`, the appearance of the projection
     /// figure (see [`designopt_plotting::ProjectionStyle`]; [`projection_style`] gives the colors,
-    /// texts, and display options of the configuration); `options`, the title, size, axis limits,
-    /// and row limit.
+    /// texts, and display options of the configuration); `figure`, the title, size, and row limit;
+    /// `axes`, the axis labels and limits.
     /// When `style.axes_labels` is `None`, the axes take the labels of the pair's variables, as
     /// [`XRaySession::projection_svg`] does. Without explicit limits, the axes span the
     /// design-space bounds of the pair.
@@ -190,7 +191,8 @@ impl XRaySession {
         &self,
         projection_index: usize,
         style: &ProjectionStyle,
-        options: &PlotOptions,
+        figure: &FigureOptions,
+        axes: &AxesOptions,
     ) -> Result<SvgPlot> {
         if !self.projections_current() {
             return Err(XRayError::StaleResult);
@@ -231,16 +233,16 @@ impl XRaySession {
             box_upper: [va.box_upper, vb.box_upper],
             physical_feasibility_required: !config.physical_quantities.is_empty(),
         };
-        let options = if style.axes_labels.is_none() {
-            PlotOptions {
+        let axes = if style.axes_labels.is_none() {
+            AxesOptions {
                 x_label: va.label(),
                 y_label: vb.label(),
-                ..options.clone()
+                ..axes.clone()
             }
         } else {
-            options.clone()
+            axes.clone()
         };
-        Ok(projection_svg(&data, style, &options)?)
+        Ok(projection_svg(&data, style, figure, &axes)?)
     }
 
     /// Encode current projections as a quoted CSV table with full designs, labels, deficits, and available raw measures.
@@ -969,7 +971,7 @@ fn projection_svg_of(
         label: String::new(),
         dashed: false,
     }];
-    let options = PlotOptions {
+    let figure = FigureOptions {
         title: format!(
             "{} × {} — {} evidence",
             va.label(),
@@ -980,21 +982,25 @@ fn projection_svg_of(
                 "sampled"
             }
         ),
-        x_label: va.label(),
-        y_label: vb.label(),
         width,
         height,
+        max_points: points.nrows().saturating_add(boxes.len()).max(1),
+        ..FigureOptions::default()
+    };
+    let axes = AxesOptions {
+        x_label: va.label(),
+        y_label: vb.label(),
         x_limits: Some((va.lower, va.upper)),
         y_limits: Some((vb.lower, vb.upper)),
-        max_points: points.nrows().saturating_add(boxes.len()).max(1),
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
     Ok(scatter_svg_colored_with_boxes(
         points.view(),
         &colors,
         &[],
         &boxes,
-        &options,
+        &figure,
+        &axes,
     )?)
 }
 

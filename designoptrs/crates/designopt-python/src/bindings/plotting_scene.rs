@@ -1,7 +1,7 @@
 //! Three-dimensional scenes, convex hull figures, azimuth rotations, and truss figures.
 
 use super::plotting::{
-    PyIsosurfaceData, PySvgPlot, check_keys, field_limits, plot_options, required,
+    PyIsosurfaceData, PySvgPlot, axes_options, check_keys, field_limits, figure_options, required,
 };
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, native_error};
@@ -236,17 +236,19 @@ impl PyScene3d {
     /// Draw the scene with parallel viewing rays and depth sorting.
     ///
     /// The visibility is a display approximation, not a geometric proof.
-    #[pyo3(signature=(*,camera=None,options=None))]
+    #[pyo3(signature=(*,camera=None,figure=None,axes=None))]
     fn svg(
         &self,
         camera: Option<&Bound<'_, PyDict>>,
-        options: Option<&Bound<'_, PyDict>>,
+        figure: Option<&Bound<'_, PyDict>>,
+        axes: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PySvgPlot> {
         Ok(PySvgPlot {
             inner: scene3d_svg(
                 &self.inner,
                 &camera_options(camera)?,
-                &plot_options(options)?,
+                &figure_options(figure)?,
+                &axes_options(axes)?,
             )
             .map_err(native_error)?,
         })
@@ -315,16 +317,22 @@ fn facet_matrix(value: &Bound<'_, PyAny>) -> PyResult<ndarray::Array2<usize>> {
 /// solid segment on equal axis scales. Output: `plotted` is the facet count and `skipped` is zero.
 /// Errors (`ValueError`): three or more coordinates (use `convex_hull_scene`), nonfinite points, no
 /// facet, a wrong facet width, an index outside the points, and more than `max_points / 2` facets.
-#[pyfunction(name="convex_hull_svg",signature=(points,facet_indices,*,options=None))]
+#[pyfunction(name="convex_hull_svg",signature=(points,facet_indices,*,figure=None,axes=None))]
 fn py_convex_hull_svg(
     points: RealArray2,
     facet_indices: &Bound<'_, PyAny>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let facets = facet_matrix(facet_indices)?;
     Ok(PySvgPlot {
-        inner: convex_hull_svg(points.as_array(), facets.view(), &plot_options(options)?)
-            .map_err(native_error)?,
+        inner: convex_hull_svg(
+            points.as_array(),
+            facets.view(),
+            &figure_options(figure)?,
+            &axes_options(axes)?,
+        )
+        .map_err(native_error)?,
     })
 }
 
@@ -387,25 +395,27 @@ fn py_azimuth_rotation_frame_count(rotation: Option<&Bound<'_, PyDict>>) -> PyRe
 ///
 /// Inputs: the scene, the start `camera` (keys of `Scene3d.svg`; None is the default camera),
 /// the frame index below `azimuth_rotation_frame_count(rotation)`, the turn `rotation` (keys of
-/// `azimuth_rotation_frame_count`), and the figure `options`. The azimuth of frame `k` of `n` is
+/// `azimuth_rotation_frame_count`), `figure`, and the `axes` limits. The azimuth of frame `k` of `n` is
 /// `start + 360 * k / n`, wrapped into [0, 360); the last frame stops one step before the start
 /// view. Every frame of one turn has the same scale and the same SVG size. Output:
 /// `{"index": k, "camera": {...}, "plot": SvgPlot}`. Errors (`ValueError`): invalid rotation,
 /// plot, or camera values, and a frame outside the turn.
-#[pyfunction(name="azimuth_rotation_frame",signature=(scene,camera,frame,*,rotation=None,options=None))]
+#[pyfunction(name="azimuth_rotation_frame",signature=(scene,camera,frame,*,rotation=None,figure=None,axes=None))]
 fn py_azimuth_rotation_frame<'py>(
     py: Python<'py>,
     scene: &PyScene3d,
     camera: Option<&Bound<'py, PyDict>>,
     #[pyo3(from_py_with = checked_extract)] frame: usize,
     rotation: Option<&Bound<'py, PyDict>>,
-    options: Option<&Bound<'py, PyDict>>,
+    figure: Option<&Bound<'py, PyDict>>,
+    axes: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let view = azimuth_rotation_frame(
         &scene.inner,
         &camera_options(camera)?,
         &rotation_options(rotation)?,
-        &plot_options(options)?,
+        &figure_options(figure)?,
+        &axes_options(axes)?,
         frame,
     )
     .map_err(native_error)?;
@@ -452,7 +462,7 @@ fn rotation_gif_options(
 /// Write one full azimuth turn of a scene as a looping GIF file.
 ///
 /// Inputs: the scene, the start `camera`, and the target `path` (its folder must exist), and the `rotation`
-/// and `options` of `azimuth_rotation_frame`. `gif_options` takes `loop` (repeats after the first play; 0
+/// `figure`, and `axes` of `azimuth_rotation_frame`. `gif_options` takes `loop` (repeats after the first play; 0
 /// repeats forever), `duration` (delay of every frame in milliseconds, or None for `round(1000 /
 /// frames_per_second)`), `comment`, and the `scale`, `quantization_speed`, and `workers` keys of `write_gif`
 /// (`workers` is the thread count, at least one; None or an omitted key uses every available thread).
@@ -462,21 +472,23 @@ fn rotation_gif_options(
 /// the thread count and memory does not grow with the frame count. Raises `ValueError` for invalid values
 /// before any file work (`workers=0` included), and `OSError` when the file cannot be written; a failed
 /// export keeps an existing file at `path`.
-#[pyfunction(name="azimuth_rotation_gif",signature=(scene,camera,path,*,rotation=None,options=None,gif_options=None))]
+#[pyfunction(name="azimuth_rotation_gif",signature=(scene,camera,path,*,rotation=None,figure=None,axes=None,gif_options=None))]
 fn py_azimuth_rotation_gif<'py>(
     py: Python<'py>,
     scene: &PyScene3d,
     camera: Option<&Bound<'py, PyDict>>,
     path: std::path::PathBuf,
     rotation: Option<&Bound<'py, PyDict>>,
-    options: Option<&Bound<'py, PyDict>>,
+    figure: Option<&Bound<'py, PyDict>>,
+    axes: Option<&Bound<'py, PyDict>>,
     gif_options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let summary = azimuth_rotation_gif(
         &scene.inner,
         &camera_options(camera)?,
         &rotation_options(rotation)?,
-        &plot_options(options)?,
+        &figure_options(figure)?,
+        &axes_options(axes)?,
         Some(&rotation_gif_options(gif_options)?),
         path,
     )
@@ -645,7 +657,7 @@ fn truss_structure_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Trus
 /// `plotted` counts the member segments of the displayed layers; `skipped` is 0. The figure runs no
 /// structural analysis. Errors (`ValueError`): invalid input, such as nothing to draw or a design
 /// of the wrong length, and an unknown key.
-#[pyfunction(name="truss_structure_svg",signature=(node_positions,connectivity,*,node_forces=None,prescribed_displacements=None,cross_section_areas=None,initial_design=None,initial_displacements=None,optimized_design=None,optimized_displacements=None,sample_designs=None,sample_displacements=None,style=None,options=None))]
+#[pyfunction(name="truss_structure_svg",signature=(node_positions,connectivity,*,node_forces=None,prescribed_displacements=None,cross_section_areas=None,initial_design=None,initial_displacements=None,optimized_design=None,optimized_displacements=None,sample_designs=None,sample_displacements=None,style=None,figure=None,axes=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The base structure, each optional design and displacement set, the style, and the options are distinct native fields."
@@ -663,7 +675,8 @@ fn py_truss_structure(
     sample_designs: Option<RealArray2>,
     sample_displacements: Option<super::RealArrayDyn>,
     style: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let connectivity = checked_extract::<Vec<[usize; 2]>>(connectivity)?;
     let sample_displacements = sample_displacements
@@ -700,7 +713,8 @@ fn py_truss_structure(
         inner: truss_structure_svg(
             &data,
             &truss_structure_options(style)?,
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
@@ -755,7 +769,7 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
 /// style shared by the undeformed and the deformed layer: `color`, `linewidth`, and `linestyle`),
 /// `undeformed_options` and `deformed_options` (they replace the shared fields per layer), and
 /// `bar_number_options` (`fontsize`, `color`, and `bbox`).
-#[pyfunction(name="truss_diagnostic_svg",signature=(node_positions,connectivity,*,cross_section_areas=None,element_response=None,node_displacements=None,style=None,options=None))]
+#[pyfunction(name="truss_diagnostic_svg",signature=(node_positions,connectivity,*,cross_section_areas=None,element_response=None,node_displacements=None,style=None,figure=None,axes=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Independent optional native structural evidence stays explicit at the public boundary."
@@ -767,7 +781,8 @@ fn py_truss(
     element_response: Option<RealArray1>,
     node_displacements: Option<RealArray2>,
     style: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let connectivity = checked_extract::<Vec<[usize; 2]>>(connectivity)?;
     let cross_section_areas = cross_section_areas.map(|v| v.0.to_vec());
@@ -780,8 +795,13 @@ fn py_truss(
         node_displacements: node_displacements.as_ref().map(|v| v.as_array()),
     };
     Ok(PySvgPlot {
-        inner: truss_diagnostic_svg(&data, &truss_options(style)?, &plot_options(options)?)
-            .map_err(native_error)?,
+        inner: truss_diagnostic_svg(
+            &data,
+            &truss_options(style)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
+        )
+        .map_err(native_error)?,
     })
 }
 

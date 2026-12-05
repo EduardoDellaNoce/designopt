@@ -58,8 +58,9 @@ use designopt_examples::sso_figures::{
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::style::{MarkerShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    CandidatePlotOptions, LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions,
-    SsoMetricOptions, SvgPlot, candidate_slice_svg, overlay_svg, sso_metric_views, svg_grid,
+    AxesOptions, CandidatePlotOptions, FigureOptions, LinePattern, OverlayGeometry, OverlayLayer,
+    OverlayOptions, SsoMetricOptions, SvgPlot, candidate_slice_svg, overlay_svg, sso_metric_views,
+    svg_grid,
 };
 use designopt_regions::{CandidateRegion, GeometryWorkPolicy, Region};
 use designopt_sso::PurityRegion;
@@ -415,15 +416,16 @@ fn components_figure(
         plots.push(candidate_slice_svg(
             &region_slice(region, Some(&envelope), step)?,
             &[],
-            &PlotOptions {
+            &FigureOptions {
                 title: title.into(),
+                height: PANEL_SIZE[1],
+                ..Default::default()
+            },
+            &AxesOptions {
                 x_label: x_label.into(),
                 y_label: y_label.into(),
                 equal_aspect: (component == 0).then_some(true),
-                // The tile grid keeps its panel size: the panel count sets the frame.
-                width: PANEL_SIZE[0],
-                height: PANEL_SIZE[1],
-                ..Default::default()
+                ..AxesOptions::default()
             },
         )?);
         let mut layers = Vec::new();
@@ -491,31 +493,46 @@ fn components_figure(
                 },
             });
         }
-        let options = if component == 0 {
-            PlotOptions {
-                title: "component 1: definition samples and analytic disk".into(),
-                x_label: "x1".into(),
-                y_label: "x3".into(),
-                equal_aspect: Some(true),
-                x_limits: Some((-5.0, 5.0)),
-                y_limits: Some((-5.0, 5.0)),
-                width: PANEL_SIZE[0],
-                height: PANEL_SIZE[1],
-                ..Default::default()
-            }
+        let (figure, axes) = if component == 0 {
+            (
+                FigureOptions {
+                    title: "component 1: definition samples and analytic disk".into(),
+                    width: PANEL_SIZE[0],
+                    height: PANEL_SIZE[1],
+                    ..Default::default()
+                },
+                AxesOptions {
+                    x_label: "x1".into(),
+                    y_label: "x3".into(),
+                    equal_aspect: Some(true),
+                    x_limits: Some((-5.0, 5.0)),
+                    y_limits: Some((-5.0, 5.0)),
+                    ..Default::default()
+                },
+            )
         } else {
-            PlotOptions {
-                title: "component 2: definition samples and analytic interval".into(),
-                x_label: "x2".into(),
-                y_label: "no meaning (one-variable component)".into(),
-                x_limits: Some((-5.0, 5.0)),
-                y_limits: Some((-1.0, 1.0)),
-                width: PANEL_SIZE[0],
-                height: PANEL_SIZE[1],
-                ..Default::default()
-            }
+            (
+                FigureOptions {
+                    title: "component 2: definition samples and analytic interval".into(),
+                    width: PANEL_SIZE[0],
+                    height: PANEL_SIZE[1],
+                    ..Default::default()
+                },
+                AxesOptions {
+                    x_label: "x2".into(),
+                    y_label: "no meaning (one-variable component)".into(),
+                    x_limits: Some((-5.0, 5.0)),
+                    y_limits: Some((-1.0, 1.0)),
+                    ..Default::default()
+                },
+            )
         };
-        plots.push(overlay_svg(&layers, &OverlayOptions::default(), &options)?);
+        plots.push(overlay_svg(
+            &layers,
+            &OverlayOptions::default(),
+            &figure,
+            &axes,
+        )?);
     }
     svg_grid(&plots, 2)
 }

@@ -9,7 +9,7 @@ use designopt_examples::population_stages::{PopulationStageFigureOptions, popula
 use designopt_plotting::animation::{AnimationOptions, FRAME_MANIFEST_FILE, write_frame_sequence};
 use designopt_plotting::output::write_gallery_index;
 use designopt_plotting::{
-    PlotOptions, PopulationStage, PopulationStageOptions, population_stage_data,
+    FigureOptions, PopulationStage, PopulationStageOptions, population_stage_data,
 };
 use designopt_point::population::{
     CovarianceMatrixAdaptationOptions, DifferentialEvolutionOptions, GeneticAlgorithmOptions,
@@ -74,10 +74,10 @@ fn seeded_population_runs_give_one_frame_per_retained_record() -> Result<()> {
         calls.set(calls.get() + 1);
         Ok(x.dot(&x))
     };
-    let plot = PlotOptions {
+    let plot = FigureOptions {
         width: 330,
         height: 300,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     for stage in [
         PopulationStage::DifferentialEvolution,
@@ -259,10 +259,10 @@ fn selected_pair_frames_form_a_frame_sequence() -> Result<()> {
     assert_eq!(view.frame_count(), 4);
     let data = population_stage_data(&view.history, Some(0), None, &view.options)?;
     assert_eq!((data.pairs, data.grid), (vec![[0, 2]], [2, 2]));
-    let plot = PlotOptions {
+    let plot = FigureOptions {
         width: 330,
         height: 300,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     let scratch = ScratchFolder::new("selected-pair");
     let name = "differential_evolution_progress";

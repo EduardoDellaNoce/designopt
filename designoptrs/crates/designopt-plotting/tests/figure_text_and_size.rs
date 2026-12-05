@@ -5,12 +5,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::{
-    Camera3d, ColorCategory, CoordinateOrder, DesignOptError, LengthUnit, Line3d, LinePattern,
-    MarkerOptions, ObjectiveProgressData, ObjectiveProgressOptions, PlotOptions,
-    PopulationStageHistory, PopulationStageOptions, PopulationStageRecord, ProjectionData,
-    ProjectionStyle, Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle,
-    TextInterpreter, box_history_svg, diagnostic_svg, history_svg, objective_progress_svg,
-    population_stage_svg, projection_svg, scatter_matrix_svg, scatter_svg_colored, scene3d_svg,
+    AxesOptions, Camera3d, ColorCategory, CoordinateOrder, DesignOptError, FigureOptions,
+    LengthUnit, Line3d, LinePattern, MarkerOptions, ObjectiveProgressData,
+    ObjectiveProgressOptions, PopulationStageHistory, PopulationStageOptions,
+    PopulationStageRecord, ProjectionData, ProjectionStyle, Scene3d, SceneLegendEntry, SceneSymbol,
+    Series2d, SeriesStyle, TextInterpreter, box_history_svg, diagnostic_svg, history_svg,
+    objective_progress_svg, population_stage_svg, projection_svg, scatter_matrix_svg,
+    scatter_svg_colored, scene3d_svg,
 };
 use ndarray::{Array1, Array2, array};
 use quick_xml::events::{BytesStart, Event};
@@ -127,20 +128,20 @@ fn reference_vector(name: &str) -> Value {
 }
 
 /// Return the options with the distinct test sizes: text 9, axes 10, label 11, title 13, legend 12.
-fn sized(title: &str) -> PlotOptions {
-    PlotOptions {
+fn sized(title: &str) -> FigureOptions {
+    FigureOptions {
         title: title.into(),
         text_font_size: 9.0,
         axes_font_size: 10.0,
         label_font_size: 11.0,
         title_font_size: 13.0,
         legend_font_size: 12.0,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     }
 }
 
 /// Return a diagnostic figure with a title, axis labels, and two curves, one with a missing value.
-fn curves(options: PlotOptions) -> designopt_plotting::SvgPlot {
+fn curves(options: FigureOptions) -> designopt_plotting::SvgPlot {
     let curve = |label: &str, points: Vec<[f64; 2]>, color| Series2d {
         label: label.into(),
         points,
@@ -160,12 +161,12 @@ fn curves(options: PlotOptions) -> designopt_plotting::SvgPlot {
             designopt_plotting::style::PURPLE,
         ),
     ];
-    let options = PlotOptions {
+    let axes = AxesOptions {
         x_label: "step".into(),
         y_label: "value".into(),
-        ..options
+        ..AxesOptions::default()
     };
-    diagnostic_svg(&series, &[], &[], &options).unwrap()
+    diagnostic_svg(&series, &[], &[], &options, &axes).unwrap()
 }
 
 /// Assert the sizes of the title, axis labels, tick labels, legend entries, and count note.
@@ -199,7 +200,15 @@ fn text_size_options_reach_each_text_category() {
 
     let samples = array![[0.0, 1.0, 2.0], [1.0, 0.5, 1.5], [2.0, 2.0, 0.5]];
     let names = ["a".to_string(), "b".to_string(), "c".to_string()];
-    let matrix = scatter_matrix_svg(samples.view(), &names, None, None, true, &sized("Matrix"));
+    let matrix = scatter_matrix_svg(
+        samples.view(),
+        &names,
+        None,
+        None,
+        true,
+        &sized("Matrix"),
+        &AxesOptions::default(),
+    );
     assert_eq!(size_of(&texts(&matrix.unwrap().svg), "Matrix"), Some(13.0));
 
     let scene = Scene3d {
@@ -211,7 +220,13 @@ fn text_size_options_reach_each_text_category() {
         }],
         ..Scene3d::default()
     };
-    let view = scene3d_svg(&scene, &Camera3d::default(), &sized("Scene")).unwrap();
+    let view = scene3d_svg(
+        &scene,
+        &Camera3d::default(),
+        &sized("Scene"),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     assert_eq!(size_of(&texts(&view.svg), "Scene"), Some(13.0));
 
     let points = array![[0.1, 0.2], [0.5, 0.6], [0.8, 0.3]];
@@ -227,7 +242,12 @@ fn text_size_options_reach_each_text_category() {
         box_upper: [0.7, 0.7],
         physical_feasibility_required: true,
     };
-    let projection = projection_svg(&data, &ProjectionStyle::default(), &sized("Projection"));
+    let projection = projection_svg(
+        &data,
+        &ProjectionStyle::default(),
+        &sized("Projection"),
+        &AxesOptions::default(),
+    );
     assert_eq!(
         size_of(&texts(&projection.unwrap().svg), "Projection"),
         Some(13.0)
@@ -292,9 +312,9 @@ fn text_size_options_reach_each_text_category() {
 /// The default options keep the former figure text sizes.
 #[test]
 fn default_text_sizes_keep_the_current_figure_text() {
-    let options = PlotOptions {
+    let options = FigureOptions {
         title: "Sizes".into(),
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     let drawn = texts(&curves(options).svg);
     assert_categories(&drawn, [12.0, 14.0, 16.0, 18.0, 14.0]);
@@ -304,12 +324,17 @@ fn default_text_sizes_keep_the_current_figure_text() {
 #[test]
 fn literal_interpreter_keeps_carets_as_text() {
     let label = |interpreter: TextInterpreter| {
-        let options = PlotOptions {
-            y_label: "volume (m^3)".into(),
+        let options = FigureOptions {
             interpreter,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         };
-        history_svg(&[1.0, 2.0, 3.0], &options).unwrap().svg
+        let options_axes = AxesOptions {
+            y_label: "volume (m^3)".into(),
+            ..AxesOptions::default()
+        };
+        history_svg(&[1.0, 2.0, 3.0], &options, &options_axes)
+            .unwrap()
+            .svg
     };
     assert!(
         label(TextInterpreter::Tex)
@@ -344,7 +369,7 @@ fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
         let units = LengthUnit::from_name(name).expect("a shared unit name");
         assert_eq!(units.as_str(), name);
         let value = |key: &str, i: usize| case[key][i].as_f64().expect("number");
-        let mut options = PlotOptions::default();
+        let mut options = FigureOptions::default();
         options
             .set_figure_size([value("size", 0), value("size", 1)], units)
             .unwrap();
@@ -363,13 +388,13 @@ fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
         ([f64::NAN, 4.0], LengthUnit::Inches),
         ([1e9, 4.0], LengthUnit::Inches),
     ] {
-        let mut options = PlotOptions::default();
+        let mut options = FigureOptions::default();
         let result = options.set_figure_size(size, units);
         assert!(
             matches!(result, Err(DesignOptError::InvalidInput(_))),
             "{size:?}"
         );
-        let unchanged = PlotOptions::default();
+        let unchanged = FigureOptions::default();
         assert_eq!(
             (options.width, options.height),
             (unchanged.width, unchanged.height)
@@ -381,10 +406,11 @@ fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
 #[test]
 fn empty_legend_labels_add_no_legend_entry() {
     // The distinct 13-pixel legend size identifies the legend entries.
-    let options = PlotOptions {
+    let options = FigureOptions {
         legend_font_size: 13.0,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
+    let options_axes = AxesOptions::default();
     let legend = |svg: &str| -> Vec<String> {
         texts(svg)
             .into_iter()
@@ -405,8 +431,14 @@ fn empty_legend_labels_add_no_legend_entry() {
             label: String::new(),
         },
     ];
-    let plot =
-        scatter_svg_colored(points.view(), &[good, other, other], &categories, &options).unwrap();
+    let plot = scatter_svg_colored(
+        points.view(),
+        &[good, other, other],
+        &categories,
+        &options,
+        &options_axes,
+    )
+    .unwrap();
     assert_eq!(legend(&plot.svg), vec!["good design (1)".to_string()]);
     assert_eq!(plot.plotted, 3);
 
@@ -424,7 +456,7 @@ fn empty_legend_labels_add_no_legend_entry() {
         }],
         ..Scene3d::default()
     };
-    let view = scene3d_svg(&scene, &Camera3d::default(), &options).unwrap();
+    let view = scene3d_svg(&scene, &Camera3d::default(), &options, &options_axes).unwrap();
     assert!(legend(&view.svg).is_empty());
 
     let rows = array![[0.1, 0.2], [0.5, 0.6]];
@@ -448,11 +480,15 @@ fn empty_legend_labels_add_no_legend_entry() {
         ..ProjectionStyle::default()
     };
     let labeled = legend(
-        &projection_svg(&data, &ProjectionStyle::default(), &options)
+        &projection_svg(&data, &ProjectionStyle::default(), &options, &options_axes)
             .unwrap()
             .svg,
     );
-    let without = legend(&projection_svg(&data, &unlabeled, &options).unwrap().svg);
+    let without = legend(
+        &projection_svg(&data, &unlabeled, &options, &options_axes)
+            .unwrap()
+            .svg,
+    );
     assert_eq!(without.len() + 1, labeled.len());
     assert!(without.iter().all(|text| !text.starts_with(" (")));
 }
@@ -460,7 +496,7 @@ fn empty_legend_labels_add_no_legend_entry() {
 /// Zero, negative, NaN, and infinite text sizes are input errors.
 #[test]
 fn invalid_text_sizes_are_rejected() {
-    let fields: [fn(&mut PlotOptions) -> &mut f64; 5] = [
+    let fields: [fn(&mut FigureOptions) -> &mut f64; 5] = [
         |o| &mut o.text_font_size,
         |o| &mut o.axes_font_size,
         |o| &mut o.label_font_size,
@@ -469,7 +505,7 @@ fn invalid_text_sizes_are_rejected() {
     ];
     for field in fields {
         for value in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            let mut options = PlotOptions::default();
+            let mut options = FigureOptions::default();
             *field(&mut options) = value;
             assert!(
                 matches!(options.validate(), Err(DesignOptError::InvalidInput(message)) if message == "font sizes must be finite and positive"),
@@ -485,15 +521,24 @@ fn histogram_captions_fit_above_the_data_area() {
     let samples = array![[0.0, 1.0], [1.0, 0.5], [2.0, 2.0], [0.5, 1.5]];
     let names = ["a".to_string(), "b".to_string()];
     for label in [16.0, 48.0] {
-        let options = PlotOptions {
+        let options = FigureOptions {
             width: 1200,
             height: 900,
             label_font_size: label,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         };
-        let svg = scatter_matrix_svg(samples.view(), &names, None, None, false, &options)
-            .unwrap()
-            .svg;
+        let options_axes = AxesOptions::default();
+        let svg = scatter_matrix_svg(
+            samples.view(),
+            &names,
+            None,
+            None,
+            false,
+            &options,
+            &options_axes,
+        )
+        .unwrap()
+        .svg;
         // Scatter panels first, one per matrix row (a against b in the first row, b against a in
         // the second), then the histograms of a and b on the diagonal.
         let panels = matrix_panels(&svg);
@@ -523,14 +568,23 @@ fn histogram_count_axis_follows_the_axis_text_sizes() {
     let names = ["a".to_string(), "b".to_string()];
     // Count numbers are 12/14 of the tick-label size, and the name "count" 12/16 of the label size.
     for (axes, label, expected) in [(14.0, 16.0, 12.0), (28.0, 32.0, 24.0)] {
-        let options = PlotOptions {
+        let options = FigureOptions {
             axes_font_size: axes,
             label_font_size: label,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         };
-        let svg = scatter_matrix_svg(samples.view(), &names, None, None, false, &options)
-            .unwrap()
-            .svg;
+        let options_axes = AxesOptions::default();
+        let svg = scatter_matrix_svg(
+            samples.view(),
+            &names,
+            None,
+            None,
+            false,
+            &options,
+            &options_axes,
+        )
+        .unwrap()
+        .svg;
         for (_, histogram) in &matrix_panels(&svg)[2..] {
             let muted: Vec<(f64, &str)> = histogram
                 .split("<text ")
@@ -571,26 +625,35 @@ fn text_sizes_that_cannot_fit_are_input_errors() {
         None,
         None,
         false,
-        &PlotOptions {
+        &FigureOptions {
             text_font_size: 1e10,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     );
     assert!(
         matches!(&matrix, Err(DesignOptError::InvalidInput(m)) if m == "scatter matrix exceeds 32768 pixels per side"),
         "{matrix:?}"
     );
 
-    let huge_title = PlotOptions {
+    let huge_title = FigureOptions {
         title: "Title".into(),
         title_font_size: 1e300,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     let (lower, upper) = (
         array![[0.0, 1.0], [0.5, 1.5]],
         array![[2.0, 3.0], [1.5, 2.5]],
     );
-    let boxes = box_history_svg(lower.view(), upper.view(), &names, None, &huge_title);
+    let boxes = box_history_svg(
+        lower.view(),
+        upper.view(),
+        &names,
+        None,
+        None,
+        None,
+        &huge_title,
+    );
     assert!(
         matches!(&boxes, Err(DesignOptError::InvalidInput(m)) if m == "box history exceeds 32768 pixels in height"),
         "{boxes:?}"
@@ -631,11 +694,13 @@ fn text_sizes_that_cannot_fit_are_input_errors() {
         physical_feasibility_required: true,
     };
     for axes in [1000.0, f64::MAX] {
-        let options = PlotOptions {
+        let options = FigureOptions {
             axes_font_size: axes,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         };
-        let projection = projection_svg(&data, &ProjectionStyle::default(), &options);
+        let options_axes = AxesOptions::default();
+        let projection =
+            projection_svg(&data, &ProjectionStyle::default(), &options, &options_axes);
         assert!(
             matches!(&projection, Err(DesignOptError::InvalidInput(m)) if m.starts_with("figure is too small for its text sizes")),
             "{axes}: {projection:?}"
@@ -675,13 +740,18 @@ fn projection_text_options_replace_the_plot_option_sizes() {
         axes_labels: Some(["first".into(), "second".into()]),
         ..ProjectionStyle::default()
     };
-    let options = PlotOptions {
+    let options = FigureOptions {
         label_font_size: 32.0,
         legend_font_size: 20.0,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
+    let options_axes = AxesOptions::default();
     // Axis labels are 15/16 of the label size; style sizes are points at 100/72 pixels per point.
-    let plain = texts(&projection_svg(&data, &labeled, &options).unwrap().svg);
+    let plain = texts(
+        &projection_svg(&data, &labeled, &options, &options_axes)
+            .unwrap()
+            .svg,
+    );
     assert_eq!(size_of(&plain, "first"), Some(30.0));
     assert_eq!(size_of(&plain, "second"), Some(30.0));
     assert_eq!(size_of(&plain, "valid design (2)"), Some(20.0));
@@ -695,13 +765,17 @@ fn projection_text_options_replace_the_plot_option_sizes() {
         },
         ..labeled
     };
-    let drawn = texts(&projection_svg(&data, &styled, &options).unwrap().svg);
+    let drawn = texts(
+        &projection_svg(&data, &styled, &options, &options_axes)
+            .unwrap()
+            .svg,
+    );
     assert_eq!(size_of(&drawn, "first"), Some(25.0));
     assert_eq!(size_of(&drawn, "second"), Some(25.0));
     assert_eq!(size_of(&drawn, "valid design (2)"), Some(16.67));
 }
 
-/// The Bayesian history view draws the text sizes of its plot options.
+/// The Bayesian history view draws the text sizes of its figure options.
 #[test]
 fn bayesian_history_text_follows_the_size_options() {
     use designopt_plotting::{
@@ -723,12 +797,12 @@ fn bayesian_history_text_follows_the_size_options() {
     // The panel title is 13/12 of the general text size.
     let title = "largest acquisition value among the candidates of each iteration";
     for (plot, [title_size, label_size, note_size]) in [
-        (PlotOptions::default(), [13.0, 16.0, 12.0]),
+        (FigureOptions::default(), [13.0, 16.0, 12.0]),
         (
-            PlotOptions {
+            FigureOptions {
                 text_font_size: 24.0,
                 label_font_size: 20.0,
-                ..PlotOptions::default()
+                ..FigureOptions::default()
             },
             [26.0, 20.0, 24.0],
         ),
@@ -793,9 +867,9 @@ fn progress_notes_follow_the_general_text_size() {
     // The scale note is 11/12 and the zoom caption 13/12 of the general text size.
     for (text_font_size, [scale_size, caption_size]) in [(12.0, [11.0, 13.0]), (24.0, [22.0, 26.0])]
     {
-        let plot = PlotOptions {
+        let plot = FigureOptions {
             text_font_size,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         };
         let figure = constraint_progress_svg(
             &constraint,
@@ -837,7 +911,7 @@ fn summary_stack_margins_follow_the_text_sizes() {
         lower_bounds: &[0.0],
         upper_bounds: &[10.0],
     };
-    let lefts = |plot: &PlotOptions| {
+    let lefts = |plot: &FigureOptions| {
         let figures = design_variable_summaries_svg(
             &history,
             &DesignVariableSummaryPlotOptions::default(),
@@ -846,11 +920,11 @@ fn summary_stack_margins_follow_the_text_sizes() {
         .unwrap();
         panel_data_lefts(&figures[0].svg)
     };
-    let standard = lefts(&PlotOptions::default());
-    let large = lefts(&PlotOptions {
+    let standard = lefts(&FigureOptions::default());
+    let large = lefts(&FigureOptions {
         axes_font_size: 28.0,
         label_font_size: 24.0,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     });
     assert_eq!(standard.len(), 3);
     assert_eq!(large.len(), 3);
@@ -884,11 +958,15 @@ fn truss_member_numbers_follow_the_general_text_size() {
             ..TrussStructureData::new(nodes.view(), &[[0, 1]])
         };
         for (text_font_size, expected) in [(12.0, 12.0), (20.0, 20.0)] {
-            let plot = PlotOptions {
+            let plot = FigureOptions {
                 text_font_size,
-                ..PlotOptions::default()
+                ..FigureOptions::default()
             };
-            let drawn = texts(&truss_structure_svg(&data, &style, &plot).unwrap().svg);
+            let drawn = texts(
+                &truss_structure_svg(&data, &style, &plot, &AxesOptions::default())
+                    .unwrap()
+                    .svg,
+            );
             assert_eq!(
                 size_of(&drawn, "1"),
                 Some(expected),
@@ -916,9 +994,9 @@ fn scalarized_color_key_follows_the_interpreter() {
         ..ScalarizedObjectivePlotOptions::default()
     };
     let draw = |interpreter: TextInterpreter| {
-        let options = PlotOptions {
+        let options = FigureOptions {
             interpreter,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         };
         scalarized_objectives_svg(&data, &style, &options)
             .unwrap()

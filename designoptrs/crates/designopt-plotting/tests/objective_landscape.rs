@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::{
-    DesignOptError, FieldLimits, LandscapeGrid, LandscapeOptions, PlotOptions, PointHistoryData,
+    DesignOptError, FieldLimits, FigureOptions, LandscapeGrid, LandscapeOptions, PointHistoryData,
     PointResultData, PointResultPlotOptions, PopulationFrame, PopulationProgressData,
     PopulationProgressOptions, ResultPanel, check_landscape_budget, design_limits,
     objective_landscape, point_optimization_results_svg, population_progress_svg,
@@ -415,7 +415,7 @@ fn prepared_landscape_feeds_the_dashboard_and_masks_unavailable_values() {
     let result = point_optimization_results_svg(
         &data,
         &PointResultPlotOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     assert!(result.panels.contains(&ResultPanel::Contour));
@@ -441,7 +441,7 @@ fn prepared_landscape_feeds_the_dashboard_and_masks_unavailable_values() {
         point_optimization_results_svg(
             &data,
             &PointResultPlotOptions::default(),
-            &PlotOptions::default()
+            &FigureOptions::default()
         ),
         Err(DesignOptError::InvalidInput(_))
     ));
@@ -470,7 +470,7 @@ fn large_finite_landscape_values_stay_available_in_the_dashboard() {
         point_optimization_results_svg(
             &data,
             &PointResultPlotOptions::default(),
-            &PlotOptions::default(),
+            &FigureOptions::default(),
         )
         .unwrap()
         .figure
@@ -514,7 +514,7 @@ fn population_progress_names_unavailable_objective_values() {
         &data,
         Some(0),
         &PopulationProgressOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     assert_eq!(class_groups(&plot.svg, "objective-unavailable"), 1);

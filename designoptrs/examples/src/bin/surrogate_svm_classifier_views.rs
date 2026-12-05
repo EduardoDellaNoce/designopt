@@ -47,9 +47,9 @@ use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{FigureColumn, FigureShape};
 use designopt_plotting::{
-    Camera3d, CandidatePlotOptions, CandidateSliceData, ClassLabels, PlotOptions, candidate_slice,
-    candidate_slice_scene, candidate_slice_svg, classifier_training_scene, classifier_training_svg,
-    scene3d_svg, svg_grid_with_title,
+    AxesOptions, Camera3d, CandidatePlotOptions, CandidateSliceData, ClassLabels, FigureOptions,
+    candidate_slice, candidate_slice_scene, candidate_slice_svg, classifier_training_scene,
+    classifier_training_svg, scene3d_svg, svg_grid_with_title,
 };
 use designopt_surrogate::{
     ClassifierModel, SvmClassifier, SvmClassifierOptions, train_svm_classifier,
@@ -272,21 +272,25 @@ fn main() -> Result<()> {
         // 2-D: the accepted region on a 201-by-201 grid (step 0.005) and the training data, side by side with the
         // ranges of the training envelope and one screen scale.
         let envelope_2d = training_envelope(designs_2d.view())?;
-        let panel_options = |title: &str| PlotOptions {
+        let panel_figure = |title: &str| FigureOptions {
             title: title.into(),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        };
+        let panel_axes = AxesOptions {
             x_label: "x1".into(),
             y_label: "x2".into(),
             x_limits: Some((envelope_2d.lower()[0], envelope_2d.upper()[0])),
             y_limits: Some((envelope_2d.lower()[1], envelope_2d.upper()[1])),
             equal_aspect: Some(true),
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            ..AxesOptions::default()
         };
         let slice_2d = decision_slice(&model_2d, &square, designs_2d.view(), 0.005)?;
         let names: Vec<String> = vec!["x1".into(), "x2".into()];
         let boundary = candidate_slice_svg(
             &slice_2d,
             &names,
-            &panel_options("SVM decision region in 2-D"),
+            &panel_figure("SVM decision region in 2-D"),
+            &panel_axes,
         )?;
         let training = classifier_training_svg(
             designs_2d.view(),
@@ -295,7 +299,8 @@ fn main() -> Result<()> {
                 positive_class: None,
             },
             model_2d.support_vectors().map(|vectors| vectors.view()),
-            &panel_options("SVM training data in 2-D"),
+            &panel_figure("SVM training data in 2-D"),
+            &panel_axes,
         )?;
         out.write_svg(
             "svm_classifier_2d.svg",
@@ -303,12 +308,12 @@ fn main() -> Result<()> {
                 &[boundary, training],
                 2,
                 "SVM classifier in 2-D",
-                PlotOptions::default().title_font_size,
+                FigureOptions::default().title_font_size,
             )?,
         )?;
 
         // 3-D: the accepted region on a 41-per-axis grid (step 0.025), with the training designs and the support
-        // vectors added to the same scene. The title goes into the plot options; the scene title stays empty.
+        // vectors added to the same scene. The title goes into the figure options; the scene title stays empty.
         let slice_3d = decision_slice(&model_3d, &cube, designs_3d.view(), 0.025)?;
         let mut scene = candidate_slice_scene(&slice_3d, 0.2)?;
         let training_scene = classifier_training_scene(
@@ -333,10 +338,11 @@ fn main() -> Result<()> {
             &scene3d_svg(
                 &scene,
                 &camera,
-                &PlotOptions {
+                &FigureOptions {
                     title: "SVM classifier in 3-D".into(),
-                    ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+                    ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
                 },
+                &AxesOptions::default(),
             )?,
         )?;
     }

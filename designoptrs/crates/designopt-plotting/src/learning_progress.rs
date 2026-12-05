@@ -23,8 +23,9 @@ use crate::surrogate_views::{
     panel_content,
 };
 use crate::{
-    Axis, Camera3d, Canvas, Decor, DesignOptError, FigureText, Line3d, LinePattern, PlotOptions,
-    Point3d, Result, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d, escape, invalid,
+    AxesOptions, Axis, Camera3d, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Line3d,
+    LinePattern, Point3d, Result, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d,
+    escape, invalid,
 };
 use designopt_core::DesignBox;
 use ndarray::{Array2, ArrayView1, ArrayView2, ArrayView3, Axis as ArrayAxis, Slice};
@@ -460,8 +461,8 @@ struct FigureSpec<'v> {
 /// `designs shown: N; omitted as nonfinite: 0`. `model_available` is false exactly for the
 /// observation-only figures; the function prints no warning.
 ///
-/// Text: the figures draw the default text sizes of [`PlotOptions`] (12-pixel notes, 14-pixel tick
-/// labels and legend entries, 16-pixel axis labels, 18-pixel titles) with the
+/// Text: the figures draw the default text sizes of [`FigureOptions`] (12-pixel notes, 14-pixel
+/// tick labels and legend entries, 16-pixel axis labels, 18-pixel titles) with the
 /// [`crate::TextInterpreter::Tex`] markup; [`ProgressPlotOptions`] has no text-size fields.
 ///
 /// # Errors
@@ -1505,15 +1506,18 @@ fn map_figure(
     measure: usize,
     options: &ProgressPlotOptions,
 ) -> Result<SvgPlot> {
-    let plot = PlotOptions {
+    let figure = FigureOptions {
         title: spec.title[0].clone(),
-        x_label: spec.names[0].clone(),
-        y_label: spec.names[1].clone(),
         width: options.width,
         height: options.height,
+        ..FigureOptions::default()
+    };
+    let axes = AxesOptions {
+        x_label: spec.names[0].clone(),
+        y_label: spec.names[1].clone(),
         x_limits: Some((spec.lower[0], spec.upper[0])),
         y_limits: Some((spec.lower[1], spec.upper[1])),
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
     let mut note: Vec<String> = spec.title[1..].iter().map(|line| escape(line)).collect();
     if spec.unpredictable {
@@ -1536,7 +1540,7 @@ fn map_figure(
         low: spec.lower[1],
         high: spec.upper[1],
     };
-    let mut canvas = Canvas::new(&plot, x, y, &decor)?;
+    let mut canvas = Canvas::new(&figure, &axes, x, y, &decor)?;
     let view = [
         [spec.lower[0], spec.lower[1]],
         [spec.upper[0], spec.upper[1]],
@@ -1608,7 +1612,7 @@ fn slice_figure(
     };
     // Layout: the first column holds the vertical tick labels and axis label; the bottom panels the
     // horizontal ones. The other panels leave these bands out, so every data area has one size.
-    // The figure draws the default text sizes of `PlotOptions` (`ProgressPlotOptions` has no
+    // The figure draws the default text sizes of `FigureOptions` (`ProgressPlotOptions` has no
     // text-size fields): the gutter holds the tick labels and the vertical label band.
     let text = FigureText::STANDARD;
     let gutter = (Ticks::new(y, SLICE_TICKS, false).max_width(text.axes)
@@ -1662,8 +1666,19 @@ fn slice_figure(
             number(edges[index]),
             number(edges[index + 1])
         );
-        let panel = PlotOptions {
+        let panel = FigureOptions {
             title: String::new(),
+            width: (if first { first_width } else { inner_width }) as u32,
+            height: (SLICE_TOP_BAND
+                + data_height
+                + if bottom {
+                    SLICE_BOTTOM_BAND
+                } else {
+                    SLICE_INNER_BAND
+                }) as u32,
+            ..FigureOptions::default()
+        };
+        let panel_axes = AxesOptions {
             x_label: if bottom {
                 spec.names[0].clone()
             } else {
@@ -1674,17 +1689,9 @@ fn slice_figure(
             } else {
                 String::new()
             },
-            width: (if first { first_width } else { inner_width }) as u32,
-            height: (SLICE_TOP_BAND
-                + data_height
-                + if bottom {
-                    SLICE_BOTTOM_BAND
-                } else {
-                    SLICE_INNER_BAND
-                }) as u32,
             x_limits: Some((x.low, x.high)),
             y_limits: Some((y.low, y.high)),
-            ..PlotOptions::default()
+            ..AxesOptions::default()
         };
         let decor = Decor {
             left_margin: Some(if first { gutter } else { INNER_LEFT }),
@@ -1697,7 +1704,7 @@ fn slice_figure(
             items: "designs",
             ..Decor::default()
         };
-        let mut canvas = Canvas::new(&panel, x, y, &decor)?;
+        let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
         let layers = MapLayers {
             view: [[x.low, y.low], [x.high, y.high]],
             shading,
@@ -1963,17 +1970,18 @@ fn volume_figure(
     // The primitive limit covers every primitive, so a valid input never fails after the
     // predictions; the design limit was checked before them.
     let primitives = scene.points.len() + scene.lines.len() + scene.triangles.len();
-    let plot_options = PlotOptions {
+    let figure = FigureOptions {
         width: options.width,
         height: options.height,
         max_points: primitives.max(1),
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     let shown = spec.designs.nrows() + spec.selected.nrows();
     let mut plot = render_scene(
         &scene,
         &camera,
-        &plot_options,
+        &figure,
+        &AxesOptions::default(),
         SceneRenderExtras {
             extra_note,
             count_note: Some(count_note("designs", shown, 0)),

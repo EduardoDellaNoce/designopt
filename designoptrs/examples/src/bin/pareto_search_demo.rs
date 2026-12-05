@@ -37,7 +37,7 @@ use designopt_examples::pareto_search_demo::{
 use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{
-    ParetoArchiveData, ParetoArchivePlotOptions, PlotOptions, pareto_archive_svg,
+    FigureOptions, ParetoArchiveData, ParetoArchivePlotOptions, pareto_archive_svg,
 };
 use ndarray::Array2;
 use serde_json::{Value, json};
@@ -197,10 +197,10 @@ fn main() -> Result<()> {
             },
             &ParetoArchivePlotOptions::default(),
             // The archive view keeps its panel size: the panel count sets the frame.
-            &PlotOptions {
+            &FigureOptions {
                 width: PANEL_SIZE[0],
                 height: PANEL_SIZE[1],
-                ..PlotOptions::default()
+                ..FigureOptions::default()
             },
         )?;
         out.write_svg("pareto_archive.svg", &archive)?;

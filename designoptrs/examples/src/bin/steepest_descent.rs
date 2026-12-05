@@ -28,8 +28,9 @@
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{
-    GradientArrow, HistoryLine, HistoryOrder, LandscapeData, PlotOptions, PointHistoryData,
-    PointResultData, PointResultPlotOptions, history_xy_svg, point_optimization_results_svg,
+    AxesOptions, FigureOptions, GradientArrow, HistoryLine, HistoryOrder, LandscapeData,
+    PointHistoryData, PointResultData, PointResultPlotOptions, history_xy_svg,
+    point_optimization_results_svg,
 };
 use designopt_point::differentiation::finite_difference_gradient;
 use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent};
@@ -142,11 +143,14 @@ fn main() -> Result<()> {
                 &values,
                 HistoryOrder::StrictlyIncreasing,
                 HistoryLine::Straight,
-                &PlotOptions {
+                &FigureOptions {
                     title: "Accepted objective history".into(),
+                    ..FigureOptions::default()
+                },
+                &AxesOptions {
                     x_label: "Iteration".into(),
                     y_label: "squared distance".into(),
-                    ..Default::default()
+                    ..AxesOptions::default()
                 },
             )?,
         )?;
@@ -212,10 +216,10 @@ fn main() -> Result<()> {
                 ..Default::default()
             },
             // The result dashboard keeps its panel size: the panel count sets the frame.
-            &PlotOptions {
+            &FigureOptions {
                 width: PANEL_SIZE[0],
                 height: PANEL_SIZE[1],
-                ..PlotOptions::default()
+                ..FigureOptions::default()
             },
         )?;
         out.write_svg("dashboard.svg", &dashboard.figure)?;

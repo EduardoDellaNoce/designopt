@@ -37,7 +37,7 @@ use std::fmt::Display;
 use designopt_core::{DesignBox, Result, format_general};
 use designopt_examples::bayesian_progress::{BayesianProgressOptions, bayesian_progress_1d};
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say, unit_disk};
-use designopt_plotting::PlotOptions;
+use designopt_plotting::FigureOptions;
 use designopt_point::bayesian::{AcquisitionFunction, BayesianOptions, bayesian_optimization};
 use designopt_point::nelder_mead::{NelderMeadOptions, nelder_mead};
 use designopt_point::population::PopulationProblem;
@@ -252,10 +252,10 @@ fn main() -> Result<()> {
             &mut AcquisitionFunction::default(),
             &BayesianProgressOptions::default(),
             // The progress frames keep their panel size: the panel count sets the frame.
-            &PlotOptions {
+            &FigureOptions {
                 width: PANEL_SIZE[0],
                 height: PANEL_SIZE[1],
-                ..PlotOptions::default()
+                ..FigureOptions::default()
             },
         )?;
         for (index, frame) in frames.iter().enumerate() {

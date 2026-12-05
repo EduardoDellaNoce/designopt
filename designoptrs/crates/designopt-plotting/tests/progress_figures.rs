@@ -5,12 +5,12 @@
 
 use designopt_plotting::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, DesignOptError,
-    GradientProgressData, GradientProgressOptions, GradientStep, HistoryRenderer, LineSearchTrace,
-    LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions, POPULATION_MATRIX_VARIABLES,
-    PlotOptions, PopulationFrame, PopulationProgressData, PopulationProgressOptions, SvgPlot,
-    constraint_progress_svg, design_limits, gradient_progress_svg, line_search_progress_svg,
-    objective_progress_pairs, objective_progress_svg, population_matrix_pairs,
-    population_progress_svg,
+    FigureOptions, GradientProgressData, GradientProgressOptions, GradientStep, HistoryRenderer,
+    LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions,
+    POPULATION_MATRIX_VARIABLES, PopulationFrame, PopulationProgressData,
+    PopulationProgressOptions, SvgPlot, constraint_progress_svg, design_limits,
+    gradient_progress_svg, line_search_progress_svg, objective_progress_pairs,
+    objective_progress_svg, population_matrix_pairs, population_progress_svg,
 };
 use ndarray::{Array1, Array2, array};
 use quick_xml::events::{BytesStart, Event};
@@ -214,7 +214,7 @@ fn gradient_progress_reveals_one_more_accepted_design_per_frame() {
         contour: None,
     };
     let options = GradientProgressOptions::default();
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let static_view = gradient_progress_svg(&data, None, &options, &plot).unwrap();
     assert_eq!(data.frame_count(), 3);
     for k in 0..3 {
@@ -243,7 +243,7 @@ fn gradient_progress_frames_keep_one_size_in_three_dimensions() {
         contour: None,
     };
     let options = GradientProgressOptions::default();
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let size = root_size(&gradient_progress_svg(&data, None, &options, &plot).unwrap());
     for k in 0..3 {
         let frame = gradient_progress_svg(&data, Some(k), &options, &plot).unwrap();
@@ -277,7 +277,7 @@ fn gradient_progress_rejects_unsupported_dimensions() {
             &data,
             None,
             &GradientProgressOptions::default(),
-            &PlotOptions::default(),
+            &FigureOptions::default(),
         );
         assert!(
             matches!(result, Err(DesignOptError::InvalidInput(_))),
@@ -311,7 +311,7 @@ fn gradient_progress_omits_and_counts_a_nonfinite_gradient() {
         &data,
         None,
         &GradientProgressOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     assert_eq!(plot.skipped, 1);
@@ -362,8 +362,9 @@ fn line_search_selection_matches_reference_vectors() {
             (steps[1] - number(&case["maximum_step"])).abs() <= 1e-15,
             "{name}"
         );
-        let root =
-            parse(&line_search_progress_svg(&trace, None, None, &PlotOptions::default()).unwrap());
+        let root = parse(
+            &line_search_progress_svg(&trace, None, None, &FigureOptions::default()).unwrap(),
+        );
         let mut expected: Vec<(String, usize)> = Vec::new();
         for category in case["categories"]
             .as_array()
@@ -419,7 +420,7 @@ fn line_search_frames_reveal_trials_in_order() {
     };
     for j in 0..4 {
         let plot =
-            line_search_progress_svg(&trace, None, Some(j), &PlotOptions::default()).unwrap();
+            line_search_progress_svg(&trace, None, Some(j), &FigureOptions::default()).unwrap();
         let root = parse(&plot);
         let markers = root.marks("trial-bracketing")
             + root.marks("trial-sectioning")
@@ -463,7 +464,7 @@ fn constraint_progress_marks_feasibility_in_every_panel() {
         &data,
         None,
         &ConstraintProgressOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     let root = parse(&plot);
@@ -479,7 +480,7 @@ fn constraint_progress_marks_feasibility_in_every_panel() {
             &data,
             Some(k),
             &ConstraintProgressOptions::default(),
-            &PlotOptions::default(),
+            &FigureOptions::default(),
         )
         .unwrap()
     });
@@ -556,7 +557,7 @@ fn objective_progress_pairs_match_reference_vectors() {
                 ..ObjectiveProgressOptions::default()
             };
             let plot =
-                objective_progress_svg(&data, None, &options, &PlotOptions::default()).unwrap();
+                objective_progress_svg(&data, None, &options, &FigureOptions::default()).unwrap();
             let title = case["title"].as_str().unwrap();
             assert!(parse(&plot).all_text().contains(title), "{name}");
             assert!(title.contains(case["title_note"].as_str().unwrap()));
@@ -611,7 +612,7 @@ fn objective_progress_rejects_too_many_pairs_before_reading_or_storing_them() {
             panel_budget,
             ..ObjectiveProgressOptions::default()
         };
-        match objective_progress_svg(&data, None, &options, &PlotOptions::default()) {
+        match objective_progress_svg(&data, None, &options, &FigureOptions::default()) {
             Err(DesignOptError::InvalidInput(message)) => {
                 assert!(message.contains(expected), "{message}")
             }
@@ -692,7 +693,7 @@ fn objective_progress_frames_reveal_designs_and_move_the_arrow() {
         contours: &[],
     };
     let options = ObjectiveProgressOptions::default();
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let size = root_size(&objective_progress_svg(&data, None, &options, &plot).unwrap());
     for k in 0..4 {
         let frame = objective_progress_svg(&data, Some(k), &options, &plot).unwrap();
@@ -770,7 +771,7 @@ fn constraint_progress_draws_wide_values_on_logarithmic_axes() {
         &data,
         None,
         &ConstraintProgressOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     let root = parse(&plot);
@@ -815,7 +816,7 @@ fn constraint_progress_rejects_a_violation_axis_beyond_the_floating_point_range(
         &data,
         None,
         &ConstraintProgressOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     );
     let Err(DesignOptError::InvalidInput(message)) = result else {
         panic!("an infinite violation axis limit must be rejected");
@@ -845,7 +846,7 @@ fn objective_progress_line_types_follow_the_designoptpy_renderers() {
             line_type,
             ..ObjectiveProgressOptions::default()
         };
-        objective_progress_svg(&data, None, &options, &PlotOptions::default()).unwrap()
+        objective_progress_svg(&data, None, &options, &FigureOptions::default()).unwrap()
     };
     let marker_centers = |root: &Node| -> Vec<f64> {
         let panel = root
@@ -958,8 +959,8 @@ fn population_matrix_pairs_match_reference_vectors() {
                 selected_variables: selection,
                 ..PopulationProgressOptions::default()
             };
-            let plot =
-                population_progress_svg(&data, Some(0), &options, &PlotOptions::default()).unwrap();
+            let plot = population_progress_svg(&data, Some(0), &options, &FigureOptions::default())
+                .unwrap();
             let title = parse(&plot)
                 .children
                 .iter()
@@ -990,7 +991,7 @@ fn population_progress_draws_current_and_next_members_per_panel() {
         &data,
         None,
         &PopulationProgressOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (24, 0));
@@ -1023,7 +1024,7 @@ fn population_progress_rejects_selection_beyond_the_panel_bound() {
         ..PopulationProgressOptions::default()
     };
     let Err(DesignOptError::InvalidInput(message)) =
-        population_progress_svg(&data, None, &options, &PlotOptions::default())
+        population_progress_svg(&data, None, &options, &FigureOptions::default())
     else {
         panic!("12 variables must be rejected");
     };

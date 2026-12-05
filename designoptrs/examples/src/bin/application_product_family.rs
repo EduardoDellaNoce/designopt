@@ -19,7 +19,7 @@
 
 use designopt_core::DesignBox;
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::{PlotOptions, intervals_svg};
+use designopt_plotting::{AxesOptions, FigureOptions, intervals_svg};
 use designopt_regions::{BoundingBoxRegion, CandidateRegion};
 use designopt_sso::family::{
     CommonDesignOptions, ContinuousSearchMethod, ContinuousSearchOptions, FamilyGeometry,
@@ -187,11 +187,14 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &intervals_svg(
                 &lower,
                 &upper,
-                &PlotOptions {
+                &FigureOptions {
                     title: "Permissible beam-height intervals".into(),
+                    ..FigureOptions::default()
+                },
+                &AxesOptions {
                     x_label: "Beam height [m]".into(),
                     y_label: "Variant".into(),
-                    ..Default::default()
+                    ..AxesOptions::default()
                 },
             )?,
         )?;

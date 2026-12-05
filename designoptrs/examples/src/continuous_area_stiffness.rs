@@ -46,9 +46,9 @@ use designopt_core::{
 };
 use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, PHASE_COLOR, PURPLE};
 use designopt_plotting::{
-    ComponentPlotOptions, CoordinateOrder, NamedPlot, PlotOptions, Series2d, SeriesStyle,
-    SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SvgPlot, component_regions_svg,
-    diagnostic_svg, sso_comparison_views, sso_metric_views,
+    AxesOptions, ComponentPlotOptions, CoordinateOrder, FigureOptions, NamedPlot, Series2d,
+    SeriesStyle, SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SvgPlot,
+    component_regions_svg, diagnostic_svg, sso_comparison_views, sso_metric_views,
 };
 use designopt_regions::{
     CandidateRegion, CornerRegionOptions, CornerTrimmingOptions, GeometryWorkPolicy,
@@ -1272,11 +1272,14 @@ pub fn normalized_measure_plots(runs: &[ContinuousAreaRun]) -> Result<MeasureFig
                 &series,
                 &[],
                 &[],
-                &PlotOptions {
+                &FigureOptions {
                     title: format!("Two-bar continuous truss, {divisions} divisions"),
+                    ..FigureOptions::default()
+                },
+                &AxesOptions {
                     x_label: "Number of evaluated samples per iteration".into(),
                     y_label: "log10 of normalized measure V/V_ds".into(),
-                    ..Default::default()
+                    ..AxesOptions::default()
                 },
             )?,
         ));
@@ -1315,11 +1318,14 @@ pub fn normalized_measure_plots(runs: &[ContinuousAreaRun]) -> Result<MeasureFig
         &series,
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: "Two-bar continuous truss, tendency over the divisions".into(),
+            ..FigureOptions::default()
+        },
+        &AxesOptions {
             x_label: "Number of divisions".into(),
             y_label: "log10 of normalized measure V/V_box".into(),
-            ..Default::default()
+            ..AxesOptions::default()
         },
     )?;
     Ok(MeasureFigures {
@@ -1458,16 +1464,19 @@ pub fn area_distribution_plot(
         &series,
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: format!(
                 "{}, divisions = {divisions}, {truss_count} sampled trusses",
                 search.method.label()
             ),
+            ..FigureOptions::default()
+        },
+        &AxesOptions {
             x_label: "Position along the truss, bar 1 then bar 2".into(),
             y_label: format!("Area scaled by 0.2/{}", area_bounds[1]),
             x_limits: Some((0.0, 1.0)),
             y_limits: Some((-0.02, 0.2)),
-            ..Default::default()
+            ..AxesOptions::default()
         },
     )?;
     Ok(Some(plot))
@@ -1636,11 +1645,12 @@ fn bar_region_figure(
         &slices,
         &vec![names; slices.len()],
         &style,
-        &PlotOptions {
+        &FigureOptions {
             width: crate::PANEL_SIZE[0],
             height: crate::PANEL_SIZE[1],
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )
 }
 

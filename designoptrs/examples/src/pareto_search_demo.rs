@@ -42,7 +42,7 @@ use designopt_plotting::style::{
     FigureColumn, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, item_color,
 };
 use designopt_plotting::{
-    CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
+    AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
 };
 use designopt_point::constrained::{ConstraintResiduals, NonlinearConstraints};
 use designopt_point::hypervolume::{HypervolumeTarget, pareto_hypervolume};
@@ -384,12 +384,15 @@ pub fn front_check_svg(demo: &ParetoDemoResult) -> Result<SvgPlot> {
         &series,
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: "Archive against the analytical front".into(),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        },
+        &AxesOptions {
             x_label: "f1".into(),
             y_label: "f2".into(),
             equal_aspect: Some(true),
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            ..AxesOptions::default()
         },
     )
 }

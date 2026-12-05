@@ -1,6 +1,6 @@
 //! Optimization progress views: objective, gradient, line-search, constraint, and population progress.
 
-use super::plotting::{PyContourData, PySvgPlot, check_keys, plot_options, required};
+use super::plotting::{PyContourData, PySvgPlot, check_keys, figure_options, required};
 use super::plotting_point_results::renderer_name;
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, native_error};
@@ -72,9 +72,8 @@ fn py_population_matrix_pairs(
 /// nonfinite values are skipped and counted), and the bounds. Optional `populations` gives the
 /// population of each path row. Optional `contours` holds `{"pair": [i, j], "contour":
 /// ContourData}` backgrounds of shown pairs. `line_type` ("line", "stairs", "stem", "semilogx", "semilogy",
-/// or "loglog") sets the objective panel; each panel chooses its own scales, so `options` must keep linear
-/// axes.
-#[pyfunction(name="objective_progress_svg",signature=(path,iterations,objective,lower,upper,*,populations=None,contours=None,frame=None,algorithm=None,selected_pairs=None,panel_budget=None,include_legend=true,include_arrow=true,arrow_scale=0.01,line_type="line",variable_names=None,use_design_space_as_axis_limits=true,background_label="objective",options=None))]
+/// or "loglog") sets the objective panel; each panel chooses its own scales.
+#[pyfunction(name="objective_progress_svg",signature=(path,iterations,objective,lower,upper,*,populations=None,contours=None,frame=None,algorithm=None,selected_pairs=None,panel_budget=None,include_legend=true,include_arrow=true,arrow_scale=0.01,line_type="line",variable_names=None,use_design_space_as_axis_limits=true,background_label="objective",figure=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The run arrays, the backgrounds, the frame, and each view option are distinct public keywords."
@@ -98,7 +97,7 @@ fn py_objective_progress(
     variable_names: Option<Vec<String>>,
     #[pyo3(from_py_with = checked_extract)] use_design_space_as_axis_limits: bool,
     background_label: &str,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let view_options = ObjectiveProgressOptions {
         algorithm,
@@ -141,7 +140,7 @@ fn py_objective_progress(
         contours: &pair_contours,
     };
     Ok(PySvgPlot {
-        inner: objective_progress_svg(&data, frame, &view_options, &plot_options(options)?)
+        inner: objective_progress_svg(&data, frame, &view_options, &figure_options(figure)?)
             .map_err(native_error)?,
     })
 }
@@ -162,7 +161,7 @@ struct StepArrays {
 /// nonfinite gradient or direction entry omits that arrow and counts it in `skipped`), the
 /// bounds, and an optional `contour` background (two variables only). `arrow_scale=None` draws
 /// each vector as long as the step; a finite value multiplies both stored vectors.
-#[pyfunction(name="gradient_progress_svg",signature=(initial_point,steps,lower,upper,*,contour=None,frame=None,optimization_method="Conjugate gradient",design_variable_names=None,arrow_scale=None,use_design_space_as_axis_limits=true,options=None))]
+#[pyfunction(name="gradient_progress_svg",signature=(initial_point,steps,lower,upper,*,contour=None,frame=None,optimization_method="Conjugate gradient",design_variable_names=None,arrow_scale=None,use_design_space_as_axis_limits=true,figure=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The run arrays, the background, the frame, and each view option are distinct public keywords."
@@ -178,7 +177,7 @@ fn py_gradient_progress(
     design_variable_names: Option<Vec<String>>,
     #[pyo3(from_py_with = checked_extract)] arrow_scale: Option<f64>,
     #[pyo3(from_py_with = checked_extract)] use_design_space_as_axis_limits: bool,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let mut copied = Vec::with_capacity(steps.len());
     for record in &steps {
@@ -224,7 +223,7 @@ fn py_gradient_progress(
         use_design_space_as_axis_limits,
     };
     Ok(PySvgPlot {
-        inner: gradient_progress_svg(&data, frame, &view_options, &plot_options(options)?)
+        inner: gradient_progress_svg(&data, frame, &view_options, &figure_options(figure)?)
             .map_err(native_error)?,
     })
 }
@@ -265,7 +264,7 @@ fn native_trials(trials: &[(f64, Option<f64>, String)]) -> Vec<LineSearchTrial<'
 /// the solver record, zero after a rejected search), `converged` (the completion test of the search), and
 /// `selected_objective_value` (the record objective). Optional `curve` holds at least two objective values at
 /// the steps of `line_search_curve_step_sizes(trials, search_step_size=..., discretization=len(curve))`.
-#[pyfunction(name="line_search_progress_svg",signature=(trials,*,iteration,search_step_size,design_step_size,converged,selected_objective_value,curve=None,frame=None,options=None))]
+#[pyfunction(name="line_search_progress_svg",signature=(trials,*,iteration,search_step_size,design_step_size,converged,selected_objective_value,curve=None,frame=None,figure=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The trials, the record fields, the curve, and the frame are distinct public keywords."
@@ -279,7 +278,7 @@ fn py_line_search_progress(
     #[pyo3(from_py_with = checked_extract)] selected_objective_value: f64,
     curve: Option<RealArray1>,
     #[pyo3(from_py_with = checked_extract)] frame: Option<usize>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let copied = line_search_trials(&trials)?;
     let native = native_trials(&copied);
@@ -293,7 +292,7 @@ fn py_line_search_progress(
     };
     let curve = curve.map(|values| values.0.to_vec());
     Ok(PySvgPlot {
-        inner: line_search_progress_svg(&trace, curve.as_deref(), frame, &plot_options(options)?)
+        inner: line_search_progress_svg(&trace, curve.as_deref(), frame, &figure_options(figure)?)
             .map_err(native_error)?,
     })
 }
@@ -344,7 +343,7 @@ struct SliceArrays {
 /// `tolerance` (shared feasibility tolerance), `contour`, and `constraints` (a mapping with grid
 /// nodes `x`, `y` and lists of residual grids `inequality` (`c(x) <= 0`) and `equality`
 /// (`h(x) = 0`)) draw the background of a two-variable run.
-#[pyfunction(name="constraint_progress_svg",signature=(path,iterations,objective,records,lower,upper,*,tolerance=None,contour=None,constraints=None,frame=None,optimization_method=None,design_variable_names=None,arrow_scale=0.01,include_legend=true,use_design_space_as_axis_limits=true,background_label="objective",options=None))]
+#[pyfunction(name="constraint_progress_svg",signature=(path,iterations,objective,records,lower,upper,*,tolerance=None,contour=None,constraints=None,frame=None,optimization_method=None,design_variable_names=None,arrow_scale=0.01,include_legend=true,use_design_space_as_axis_limits=true,background_label="objective",figure=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The run arrays, the backgrounds, the frame, and each view option are distinct public keywords."
@@ -366,7 +365,7 @@ fn py_constraint_progress(
     #[pyo3(from_py_with = checked_extract)] include_legend: bool,
     #[pyo3(from_py_with = checked_extract)] use_design_space_as_axis_limits: bool,
     background_label: &str,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let mut native_records = Vec::with_capacity(records.len());
     for record in &records {
@@ -438,7 +437,7 @@ fn py_constraint_progress(
         background_label: background_label.to_string(),
     };
     Ok(PySvgPlot {
-        inner: constraint_progress_svg(&data, frame, &view_options, &plot_options(options)?)
+        inner: constraint_progress_svg(&data, frame, &view_options, &figure_options(figure)?)
             .map_err(native_error)?,
     })
 }
@@ -450,7 +449,7 @@ fn py_constraint_progress(
 /// `initial_population` (at least one finite design row), and the bounds (at least two
 /// variables). `method` names the title. Optional `contour` is the landscape of a two-variable
 /// problem. `selected_variables` chooses at most 11 matrix variables in display order.
-#[pyfunction(name="population_progress_svg",signature=(frames,initial_population,lower,upper,*,method="Population",contour=None,frame=None,selected_variables=None,variable_names=None,include_legend=true,use_design_space_as_axis_limits=true,options=None))]
+#[pyfunction(name="population_progress_svg",signature=(frames,initial_population,lower,upper,*,method="Population",contour=None,frame=None,selected_variables=None,variable_names=None,include_legend=true,use_design_space_as_axis_limits=true,figure=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The generations, the bounds, the background, the frame, and each view option are distinct public keywords."
@@ -467,7 +466,7 @@ fn py_population_progress(
     variable_names: Option<Vec<String>>,
     #[pyo3(from_py_with = checked_extract)] include_legend: bool,
     #[pyo3(from_py_with = checked_extract)] use_design_space_as_axis_limits: bool,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let mut copied = Vec::with_capacity(frames.len());
     for record in &frames {
@@ -501,7 +500,7 @@ fn py_population_progress(
         use_design_space_as_axis_limits,
     };
     Ok(PySvgPlot {
-        inner: population_progress_svg(&data, frame, &view_options, &plot_options(options)?)
+        inner: population_progress_svg(&data, frame, &view_options, &figure_options(figure)?)
             .map_err(native_error)?,
     })
 }

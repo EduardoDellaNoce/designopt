@@ -49,9 +49,9 @@ use designopt_examples::sso_figures::box_run_history;
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say, unit_disk};
 use designopt_plotting::style::{FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    BoxSceneStyle, Camera3d, FieldLimits, LinePattern, PlotOptions, Point3d, ProjectionData,
-    ProjectionStyle, SceneLegendEntry, SceneSymbol, SsoMetricOptions, box_scene, ellipsoid_scene,
-    projection_svg, scatter_svg, scene3d_svg, sso_metric_views, svg_grid,
+    AxesOptions, BoxSceneStyle, Camera3d, FieldLimits, FigureOptions, LinePattern, Point3d,
+    ProjectionData, ProjectionStyle, SceneLegendEntry, SceneSymbol, SsoMetricOptions, box_scene,
+    ellipsoid_scene, projection_svg, scatter_svg, scene3d_svg, sso_metric_views, svg_grid,
 };
 use designopt_sso::{
     BoxSsoOptions, PurityRegion, RequirementSpace, estimate_solution_space_purity,
@@ -271,10 +271,11 @@ fn main() -> Result<()> {
         let plot = scatter_svg(
             validation.view(),
             Some(&labels.is_acceptable.to_vec()),
-            &PlotOptions {
+            &FigureOptions {
                 title: "Independent validation of the sampled solution box".into(),
-                ..Default::default()
+                ..FigureOptions::default()
             },
+            &AxesOptions::default(),
         )?;
         out.write_svg("box_validation.svg", &plot)?;
         out.write_svg(
@@ -416,9 +417,8 @@ fn sphere_scene(
             axis_labels: ["x1".into(), "x2".into(), "x3".into()],
             ..Default::default()
         },
-        &PlotOptions {
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
-        },
+        &FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full),
+        &AxesOptions::default(),
     )
 }
 
@@ -483,7 +483,7 @@ fn sphere_projections(
                 axes_labels: Some([format!("x{}", i + 1), format!("x{}", j + 1)]),
                 ..Default::default()
             },
-            &PlotOptions {
+            &FigureOptions {
                 title: format!(
                     "x{} drawn inside the returned box; {PROJECTION_SAMPLES} samples",
                     hidden + 1
@@ -493,6 +493,7 @@ fn sphere_projections(
                 height: PANEL_SIZE[1],
                 ..Default::default()
             },
+            &AxesOptions::default(),
         )?);
     }
     Ok((svg_grid(&plots, 3)?, good_counts))

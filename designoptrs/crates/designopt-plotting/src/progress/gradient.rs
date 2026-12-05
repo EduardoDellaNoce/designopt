@@ -14,7 +14,7 @@ use crate::field::ContourData;
 use crate::frame::{Handle, OpenShape, Shape, count_note, marker_svg, number, open_shape_svg};
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, darker_color, hex, item_color};
 use crate::{
-    Axis, Camera3d, Canvas, Decor, Label3d, Line3d, LinePattern, PlotOptions, Point3d, Result,
+    Axis, Camera3d, Canvas, Decor, FigureOptions, Label3d, Line3d, LinePattern, Point3d, Result,
     Scene3d, SvgPlot, invalid,
 };
 use ndarray::ArrayView1;
@@ -254,10 +254,9 @@ pub(crate) fn frame_geometry(
 /// nonzero gradient can remain at a bound-constrained optimum when the bounds block descent.
 ///
 /// `frame: None` draws the static view, which equals the last frame; `frame: Some(k)` draws step
-/// `k`. `plot.width` and `plot.height` set the size of each panel, `plot.max_points` bounds the
-/// drawn records, and a nonempty `plot.title` replaces the generated title. Each panel names and
-/// limits its own axes, so the axis labels and limits, `color_label`, and `equal_aspect` of `plot`
-/// have no effect. The [crate docs](crate) state the rules that all progress views share.
+/// `k`. `figure.width` and `figure.height` set the size of each panel, `figure.max_points` bounds
+/// the drawn records, and a nonempty `figure.title` replaces the generated title. Each panel names
+/// and limits its own axes. The [crate docs](crate) state the rules that all progress views share.
 ///
 /// # Panels
 ///
@@ -297,15 +296,15 @@ pub(crate) fn frame_geometry(
 /// - a design coordinate is not finite;
 /// - `options` fail [`GradientProgressOptions::validate`], or the names list has the wrong length;
 /// - `frame` is not below the step count;
-/// - the drawn records exceed `plot.max_points`;
-/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear.
+/// - the drawn records exceed `figure.max_points`;
+/// - `figure` fails [`FigureOptions::validate`].
 pub fn gradient_progress_svg(
     data: &GradientProgressData<'_>,
     frame: Option<usize>,
     options: &GradientProgressOptions,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    plot.validate()?;
+    figure.validate()?;
     options.validate()?;
     if data.steps.is_empty() {
         return Err(invalid("gradient progress needs at least one step"));
@@ -360,7 +359,7 @@ pub fn gradient_progress_svg(
         options.design_variable_names.as_deref(),
         "design_variable_names",
     )?;
-    check_records(4 + data.steps.len() + 1, plot.max_points)?;
+    check_records(4 + data.steps.len() + 1, figure.max_points)?;
     let k = shown_frame(frame, data.frame_count())?;
     let animated = frame.is_some();
     let full = full_limits(data, options.use_design_space_as_axis_limits)?;
@@ -373,36 +372,36 @@ pub fn gradient_progress_svg(
     let reserve_grey = shaded && geometries.iter().any(|g| g.beyond);
     let geometry = &geometries[k];
     let step = &data.steps[k];
-    let title = if plot.title.is_empty() {
+    let title = if figure.title.is_empty() {
         format!(
             "{}, iteration {}",
             options.optimization_method, step.iteration
         )
     } else {
-        plot.title.clone()
+        figure.title.clone()
     };
     let note = legend_title(step, options.arrow_scale, geometry, reserve_grey, shaded);
-    let size = (plot.width, plot.height);
+    let size = (figure.width, figure.height);
     let (left, right) = if n == 2 {
         (
             local_panel(
-                data, options, &names, geometry, k, &note, animated, plot, size,
+                data, options, &names, geometry, k, &note, animated, figure, size,
             )?,
             whole_panel(
-                data, options, &names, geometry, &spans, k, animated, plot, size,
+                data, options, &names, geometry, &spans, k, animated, figure, size,
             )?,
         )
     } else {
         (
             local_scene(
-                data, options, &names, geometry, k, &note, animated, plot, size,
+                data, options, &names, geometry, k, &note, animated, figure, size,
             )?,
-            whole_scene(data, &names, &full, k, animated, plot, size)?,
+            whole_scene(data, &names, &full, k, animated, figure, size)?,
         )
     };
     compose(
         &title,
-        plot.text(),
+        figure.text(),
         size,
         1,
         2,
@@ -471,7 +470,7 @@ fn final_label(animated: bool) -> String {
 /// Draw the left panel of a two-variable run: the local view of step `k`.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Data, options, names, frame geometry, frame, legend title, frame kind, plot options, and size are distinct panel inputs."
+    reason = "Data, options, names, frame geometry, frame, legend title, frame kind, figure options, and size are distinct panel inputs."
 )]
 fn local_panel(
     data: &GradientProgressData<'_>,
@@ -481,7 +480,7 @@ fn local_panel(
     k: usize,
     note: &str,
     animated: bool,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     size: (u32, u32),
 ) -> Result<SvgPlot> {
     let step = &data.steps[k];
@@ -491,8 +490,8 @@ fn local_panel(
             geometry.center[c] + geometry.half,
         )
     };
-    let panel = panel_options(
-        plot,
+    let (panel, panel_axes) = panel_options(
+        figure,
         size,
         (&names[0], &names[1]),
         (Some(limits(0)), Some(limits(1))),
@@ -558,7 +557,7 @@ fn local_panel(
         low: limits(1).0,
         high: limits(1).1,
     };
-    let mut canvas = Canvas::new(&panel, x, y, &decor)?;
+    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     if let Some(contour) = data.contour {
         // Grey marks the space outside the bounds, where the objective field ends.
         let (x0, y0) = (canvas.left, canvas.top);
@@ -708,7 +707,7 @@ fn landmark_label(stride: usize) -> String {
 /// Draw the right panel of a two-variable run: the whole design space through frame `k`.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Data, options, names, frame geometry, spans, frame, frame kind, plot options, and size are distinct panel inputs."
+    reason = "Data, options, names, frame geometry, spans, frame, frame kind, figure options, and size are distinct panel inputs."
 )]
 fn whole_panel(
     data: &GradientProgressData<'_>,
@@ -718,7 +717,7 @@ fn whole_panel(
     spans: &[f64],
     k: usize,
     animated: bool,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     size: (u32, u32),
 ) -> Result<SvgPlot> {
     let rows = data.steps.len() + 1;
@@ -739,8 +738,8 @@ fn whole_panel(
         };
         (range(&columns[0]), range(&columns[1]), None, false)
     };
-    let panel = panel_options(
-        plot,
+    let (panel, panel_axes) = panel_options(
+        figure,
         size,
         (&names[0], &names[1]),
         (Some(x_limits), Some(y_limits)),
@@ -803,7 +802,7 @@ fn whole_panel(
         ..Decor::default()
     };
     let axis = |(low, high): (f64, f64)| Axis { low, high };
-    let mut canvas = Canvas::new(&panel, axis(x_limits), axis(y_limits), &decor)?;
+    let mut canvas = Canvas::new(&panel, &panel_axes, axis(x_limits), axis(y_limits), &decor)?;
     if let Some(contour) = data.contour {
         draw_contour_background(&mut canvas, contour);
     }
@@ -929,7 +928,7 @@ fn position(values: ArrayView1<'_, f64>) -> [f64; 3] {
 /// Draw the left panel of a three-variable run: the local view of step `k` in its cubic window.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Data, options, names, frame geometry, frame, legend title, frame kind, plot options, and size are distinct panel inputs."
+    reason = "Data, options, names, frame geometry, frame, legend title, frame kind, figure options, and size are distinct panel inputs."
 )]
 fn local_scene(
     data: &GradientProgressData<'_>,
@@ -939,7 +938,7 @@ fn local_scene(
     k: usize,
     note: &str,
     animated: bool,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     size: (u32, u32),
 ) -> Result<SvgPlot> {
     let step = &data.steps[k];
@@ -1032,7 +1031,7 @@ fn local_scene(
         names,
         legend,
         &format!("\n{note}"),
-        plot,
+        figure,
         size,
         plotted,
         skipped,
@@ -1047,7 +1046,7 @@ fn whole_scene(
     full: &[(f64, f64)],
     k: usize,
     animated: bool,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     size: (u32, u32),
 ) -> Result<SvgPlot> {
     let rows = data.steps.len() + 1;
@@ -1103,20 +1102,20 @@ fn whole_scene(
             shape: Shape::Circle,
         },
     ));
-    render(&scene, names, legend, "", plot, size, revealed, 0)
+    render(&scene, names, legend, "", figure, size, revealed, 0)
 }
 
 /// Render one gradient scene with the default camera and the given legend, note, and counts.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Scene, names, legend, note, plot options, size, and both counts are distinct panel inputs."
+    reason = "Scene, names, legend, note, figure options, size, and both counts are distinct panel inputs."
 )]
 fn render(
     scene: &Scene3d,
     names: &[String],
     legend: Vec<crate::frame::LegendEntry>,
     note: &str,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     size: (u32, u32),
     plotted: usize,
     skipped: usize,
@@ -1125,11 +1124,12 @@ fn render(
         axis_labels: [names[0].clone(), names[1].clone(), names[2].clone()],
         ..Camera3d::default()
     };
-    let panel = panel_options(plot, size, ("", ""), (None, None));
+    let (panel, panel_axes) = panel_options(figure, size, ("", ""), (None, None));
     let mut svg = crate::scene::render_scene(
         scene,
         &camera,
         &panel,
+        &panel_axes,
         crate::scene::SceneRenderExtras {
             legend,
             extra_note: note.to_string(),

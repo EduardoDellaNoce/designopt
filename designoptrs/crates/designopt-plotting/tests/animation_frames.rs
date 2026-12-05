@@ -8,14 +8,16 @@ use designopt_plotting::animation::{
     AnimationOptions, FRAME_MANIFEST_FILE, FRAME_SEQUENCE_SCHEMA, write_frame_sequence,
 };
 use designopt_plotting::output::write_gallery_index;
-use designopt_plotting::{DesignOptError, PlotOptions, Result, SvgPlot, history_svg};
+use designopt_plotting::{
+    AxesOptions, DesignOptError, FigureOptions, Result, SvgPlot, history_svg,
+};
 use std::fs;
 use std::path::Path;
 
 /// Return frame `k` of a growing history: the first `k + 1` values of a decreasing sequence.
-fn history_frame(k: usize, options: &PlotOptions) -> Result<SvgPlot> {
+fn history_frame(k: usize, options: &FigureOptions) -> Result<SvgPlot> {
     let values: Vec<f64> = (0..=k).map(|i| 1.0 / (1.0 + i as f64)).collect();
-    history_svg(&values, options)
+    history_svg(&values, options, &AxesOptions::default())
 }
 
 /// Return the sorted file names of a folder.
@@ -32,7 +34,7 @@ fn names(folder: &Path) -> Vec<String> {
 #[test]
 fn frame_sequence_writes_numbered_frames_and_a_manifest() {
     let parent = tempfile::tempdir().unwrap();
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
     let sequence = write_frame_sequence(
         parent.path(),
         "history",
@@ -68,7 +70,7 @@ fn frame_sequence_writes_numbered_frames_and_a_manifest() {
 #[test]
 fn frame_sequence_writes_selected_frames_in_ascending_order() {
     let parent = tempfile::tempdir().unwrap();
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
     let mut calls = Vec::new();
     let sequence = write_frame_sequence(
         parent.path(),
@@ -107,7 +109,7 @@ fn frame_sequence_writes_selected_frames_in_ascending_order() {
 #[test]
 fn failed_frame_sequence_keeps_the_previous_frames() {
     let parent = tempfile::tempdir().unwrap();
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
     write_frame_sequence(parent.path(), "run", 5, &AnimationOptions::default(), |k| {
         history_frame(k, &options)
     })
@@ -147,7 +149,7 @@ fn failed_frame_sequence_keeps_the_previous_frames() {
 #[test]
 fn frame_sequence_rejects_invalid_options_before_rendering() {
     let parent = tempfile::tempdir().unwrap();
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
     let cases = [
         (
             AnimationOptions {
@@ -198,7 +200,7 @@ fn frame_sequence_rejects_invalid_options_before_rendering() {
 #[test]
 fn gallery_index_plays_a_frame_sequence_with_a_slider() {
     let parent = tempfile::tempdir().unwrap();
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
     write_frame_sequence(
         parent.path(),
         "history",
@@ -236,9 +238,9 @@ fn frame_sequence_rejects_frames_of_another_size() {
         4,
         &AnimationOptions::default(),
         |k| {
-            let options = PlotOptions {
+            let options = FigureOptions {
                 height: if k == 2 { 400 } else { 480 },
-                ..PlotOptions::default()
+                ..FigureOptions::default()
             };
             history_frame(k, &options)
         },

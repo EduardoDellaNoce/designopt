@@ -3,14 +3,12 @@
 
 //! Progress frames and the scalar history of a Bayesian optimization run.
 
-use crate::frame::{
-    Canvas, Decor, Handle, LegendEntry, Shape, marker_svg, marker_with_edge, require_linear_scales,
-};
+use crate::frame::{Canvas, Decor, Handle, LegendEntry, Shape, marker_svg, marker_with_edge};
 use crate::style::{
     BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, MUTED_TEXT, NEUTRAL_COLOR, TEXT, hex, item_color,
 };
 use crate::{
-    Axis, AxisScale, FigureText, PlotOptions, Result, SvgPlot, escape, invalid,
+    AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
     invalid_xml_character,
 };
 use std::fmt::Write;
@@ -115,7 +113,7 @@ impl BayesianScoreKind {
 designopt_core::assert_choice_names!(BayesianScoreKind);
 
 /// Legend switch of the Bayesian progress frames. Size, title, and item budget come from
-/// [`PlotOptions`].
+/// [`FigureOptions`].
 #[derive(Debug, Clone)]
 pub struct BayesianFigureOptions {
     /// True lists the entries of the upper panel above it (frame), or the line entries above the
@@ -327,19 +325,17 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// lower panel, on the same design axis, draws the acquisition as a purple filled curve on
 /// `[0, upper_limit()]` and a dotted line at each new design.
 ///
-/// `plot.width` by `plot.height` is the prediction panel; the acquisition panel below it has the
-/// same width and `1.6 / 3` of the height (at least 160 pixels). Between them, a band of two text
-/// lines holds the acquisition panel title in every frame, so the initial frame and the iteration
-/// frames of one `plot` have one size. Both panels share one left edge (18 % of the width, at
-/// least 90 pixels) and the design limits `[design[0], design[last]]`. The vertical range of the
-/// prediction panel covers the band, the mean, and the drawn objective-curve points and designs;
-/// an omitted point does not change it. `plot.title`, when not empty, replaces `frame.title`.
-/// `plot.max_points` bounds the grid points plus the objective-curve points plus the designs.
-/// `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and
-/// `plot.equal_aspect` are not used: the frame names and limits its own axes. The text sizes and
-/// the interpreter of `plot` apply: the acquisition title lines and notes are 13/12 of
-/// `plot.text_font_size` (13 pixels by default), and the vertical labels take
-/// `plot.label_font_size`.
+/// `figure.width` by `figure.height` is the prediction panel; the acquisition panel below it has
+/// the same width and `1.6 / 3` of the height (at least 160 pixels). Between them, a band of two
+/// text lines holds the acquisition panel title in every frame, so the initial frame and the
+/// iteration frames of one `figure` have one size. Both panels share one left edge (18 % of the
+/// width, at least 90 pixels) and the design limits `[design[0], design[last]]`. The vertical range
+/// of the prediction panel covers the band, the mean, and the drawn objective-curve points and
+/// designs; an omitted point does not change it. `figure.title`, when not empty, replaces
+/// `frame.title`. `figure.max_points` bounds the grid points plus the objective-curve points plus
+/// the designs. The frame names, limits, and scales its own axes. The acquisition title lines and
+/// notes are 13/12 of `figure.text_font_size` (13 pixels by default), and the vertical labels take
+/// `figure.label_font_size`.
 ///
 /// The legend (with `include_legend`) lists the prediction panel only: `95 % interval, mean ±
 /// 1.96 σ`, the objective label, `mean_label`, `earlier_label`, and `new design` (left out
@@ -369,15 +365,14 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// # Errors
 ///
 /// [`crate::DesignOptError::InvalidInput`] for:
-/// - invalid `plot` options, or a `plot.x_scale` or `plot.y_scale` that is not linear, because
-///   both panels draw linear axes;
+/// - invalid `figure` options;
 /// - a grid that is not at least two finite, strictly increasing values;
 /// - means, deviations, or acquisition values not aligned with the grid, nonfinite, or negative
 ///   (deviations and acquisition values);
 /// - a band edge `mean ± 1.96 standard_deviation` that overflows to an infinity;
 /// - a zero-test scale that is not finite and positive;
 /// - labels longer than 4096 bytes or with invalid XML characters;
-/// - more points than `plot.max_points`, or a figure too small for its title, legend, and axes.
+/// - more points than `figure.max_points`, or a figure too small for its title, legend, and axes.
 ///
 /// # Notes
 ///
@@ -391,9 +386,9 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 pub fn bayesian_frame_svg(
     frame: &BayesianFrame,
     options: &BayesianFigureOptions,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    plot.validate()?;
+    figure.validate()?;
     let design = &frame.design;
     let n = design.len();
     if n < 2 || design.iter().any(|v| !v.is_finite()) || design.windows(2).any(|w| w[0] >= w[1]) {
@@ -457,16 +452,16 @@ pub fn bayesian_frame_svg(
     }
     let curve_points = frame.objective_curve.as_ref().map_or(0, |c| c.points.len());
     let items = n + curve_points + frame.earlier_designs.len() + frame.new_designs.len();
-    if items > plot.max_points {
+    if items > figure.max_points {
         return Err(invalid(&format!(
-            "the Bayesian frame has {items} grid points, curve points, and designs, more than plot.max_points"
+            "the Bayesian frame has {items} grid points, curve points, and designs, more than figure.max_points"
         )));
     }
     let x_axis = Axis {
         low: design[0],
         high: design[n - 1],
     };
-    let width = plot.width as f64;
+    let width = figure.width as f64;
     let left = (0.18 * width).max(90.0);
 
     // Prediction panel: title and legend above, no horizontal tick labels (shared axis).
@@ -548,30 +543,22 @@ pub fn bayesian_frame_svg(
                 .filter(drawn)
                 .map(|p| p[1]),
         );
-    let upper_options = PlotOptions {
-        title: if plot.title.is_empty() {
+    let upper_options = FigureOptions {
+        title: if figure.title.is_empty() {
             frame.title.clone()
         } else {
-            plot.title.clone()
+            figure.title.clone()
         },
+        ..figure.clone()
+    };
+    let upper_axes = AxesOptions {
         x_label: String::new(),
         y_label: String::new(),
-        width: plot.width,
-        height: plot.height,
         x_limits: Some((x_axis.low, x_axis.high)),
         y_limits: None,
-        max_points: plot.max_points,
-        color_label: String::new(),
+        x_scale: AxisScale::Linear,
+        y_scale: AxisScale::Linear,
         equal_aspect: Some(false),
-        // The panels draw linear axes; the canvas rejects another scale of `plot`.
-        x_scale: plot.x_scale,
-        y_scale: plot.y_scale,
-        text_font_size: plot.text_font_size,
-        axes_font_size: plot.axes_font_size,
-        label_font_size: plot.label_font_size,
-        title_font_size: plot.title_font_size,
-        legend_font_size: plot.legend_font_size,
-        interpreter: plot.interpreter,
     };
     let upper_decor = Decor {
         legend,
@@ -582,6 +569,7 @@ pub fn bayesian_frame_svg(
     };
     let mut upper = Canvas::new(
         &upper_options,
+        &upper_axes,
         x_axis,
         Axis::from_values(y_values, None),
         &upper_decor,
@@ -674,26 +662,19 @@ pub fn bayesian_frame_svg(
     // Acquisition panel: title lines above it, the curve or a note inside it.
     let zero = acquisition.is_numerically_zero();
     let curve = acquisition.values.as_ref().filter(|_| !zero);
-    let lower_options = PlotOptions {
+    let lower_options = FigureOptions {
         title: String::new(),
+        height: (figure.height as f64 * 1.6 / 3.0).round().max(160.0) as u32,
+        ..figure.clone()
+    };
+    let lower_axes = AxesOptions {
         x_label: "x1".into(),
         y_label: String::new(),
-        width: plot.width,
-        height: (plot.height as f64 * 1.6 / 3.0).round().max(160.0) as u32,
         x_limits: Some((x_axis.low, x_axis.high)),
         y_limits: Some((0.0, acquisition.upper_limit())),
-        max_points: plot.max_points,
-        color_label: String::new(),
+        x_scale: AxisScale::Linear,
+        y_scale: AxisScale::Linear,
         equal_aspect: Some(false),
-        // The panels draw linear axes; the canvas rejects another scale of `plot`.
-        x_scale: plot.x_scale,
-        y_scale: plot.y_scale,
-        text_font_size: plot.text_font_size,
-        axes_font_size: plot.axes_font_size,
-        label_font_size: plot.label_font_size,
-        title_font_size: plot.title_font_size,
-        legend_font_size: plot.legend_font_size,
-        interpreter: plot.interpreter,
     };
     let lower_decor = Decor {
         y_tick_labels: curve.is_some(),
@@ -704,6 +685,7 @@ pub fn bayesian_frame_svg(
     };
     let mut lower = Canvas::new(
         &lower_options,
+        &lower_axes,
         x_axis,
         Axis {
             low: 0.0,
@@ -777,7 +759,7 @@ pub fn bayesian_frame_svg(
         Some(_) => Vec::new(),
     };
     if !note.is_empty() {
-        centered_note(&mut lower, &note, note_size(plot.text()));
+        centered_note(&mut lower, &note, note_size(figure.text()));
     }
     let lower = Panel::new(lower, score_label);
 
@@ -792,8 +774,8 @@ pub fn bayesian_frame_svg(
     // one-line title takes the line next to the acquisition panel.
     let svg = stacked_figure(
         &upper_options.title,
-        plot.width,
-        plot.text(),
+        figure.width,
+        figure.text(),
         left,
         upper,
         (&title_lines[..], TITLE_LINES),
@@ -1096,15 +1078,13 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 /// largest acquisition value of each iteration below, on one iteration axis.
 ///
 /// The history needs no model and no objective call, so it works for any design dimension. Each
-/// panel is `plot.width` by `plot.height`; about 640 by 260 pixels give the intended proportions.
-/// The lower panel title takes one text line between them. `plot.title`, when not empty, replaces
-/// the title `Bayesian optimization history, <k> of <n_iterations> iterations retained`, where `k`
-/// is the record count. `plot.max_points` bounds the points of both panels. `plot.x_label`,
-/// `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and `plot.equal_aspect`
-/// are not used: the view names, limits, and scales its own axes. The text sizes and the
-/// interpreter of `plot` apply: the lower panel title and the note are 13/12 of
-/// `plot.text_font_size` (13 pixels by default), and the vertical labels take
-/// `plot.label_font_size`.
+/// panel is `figure.width` by `figure.height`; about 640 by 260 pixels give the intended
+/// proportions. The lower panel title takes one text line between them. `figure.title`, when not
+/// empty, replaces the title `Bayesian optimization history, <k> of <n_iterations> iterations
+/// retained`, where `k` is the record count. `figure.max_points` bounds the points of both panels.
+/// The view names, limits, and scales its own axes. The lower panel title and the note are 13/12
+/// of `figure.text_font_size` (13 pixels by default), and the vertical labels take
+/// `figure.label_font_size`.
 ///
 /// The upper panel draws [`BayesianHistory::objective_points`] as a blue
 /// step line (each value holds until the next record) with circle markers, y label `best
@@ -1134,9 +1114,8 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `plot` options, a `plot.x_scale` or
-/// `plot.y_scale` that is not linear (the view chooses its panel scales itself), more points than
-/// `plot.max_points`, or a figure too small for its title, legend, and axes.
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` options, more points than
+/// `figure.max_points`, or a figure too small for its title, legend, and axes.
 ///
 /// # Notes
 ///
@@ -1148,10 +1127,9 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 pub fn bayesian_history_svg(
     history: &BayesianHistory,
     options: &BayesianFigureOptions,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    plot.validate()?;
-    require_linear_scales(plot)?;
+    figure.validate()?;
     let objective_points = history.objective_points();
     let acquisition_points = history.acquisition_points();
     let series = history.acquisition_series();
@@ -1160,14 +1138,14 @@ pub fn bayesian_history_svg(
         .iter()
         .any(|(kind, _)| *kind != BayesianScoreKind::Acquisition);
     let items = objective_points.len() + acquisition_points.len();
-    if items > plot.max_points {
+    if items > figure.max_points {
         return Err(invalid(&format!(
-            "the Bayesian history has {items} points, more than plot.max_points"
+            "the Bayesian history has {items} points, more than figure.max_points"
         )));
     }
     // One iteration axis for both panels, from iteration 0, with 4 % on each side.
     let x_axis = Axis::from_values(objective_points.iter().map(|p| p[0]), None).padded(0.04);
-    let left = (0.18 * plot.width as f64).max(90.0);
+    let left = (0.18 * figure.width as f64).max(90.0);
     let mut legend = Vec::new();
     if options.include_legend {
         let mut entries = vec![("best objective".to_string(), item_color(0), Shape::Circle)];
@@ -1196,25 +1174,18 @@ pub fn bayesian_history_svg(
             });
         }
     }
-    let panel_options = |title: String, x_label: &str, y_limits, y_scale| PlotOptions {
+    let panel_options = |title: String| FigureOptions {
         title,
+        ..figure.clone()
+    };
+    let panel_axes = |x_label: &str, y_limits, y_scale| AxesOptions {
         x_label: x_label.into(),
         y_label: String::new(),
-        width: plot.width,
-        height: plot.height,
         x_limits: Some((x_axis.low, x_axis.high)),
         y_limits,
-        max_points: plot.max_points,
-        color_label: String::new(),
-        equal_aspect: Some(false),
         x_scale: AxisScale::Linear,
         y_scale,
-        text_font_size: plot.text_font_size,
-        axes_font_size: plot.axes_font_size,
-        label_font_size: plot.label_font_size,
-        title_font_size: plot.title_font_size,
-        legend_font_size: plot.legend_font_size,
-        interpreter: plot.interpreter,
+        equal_aspect: Some(false),
     };
 
     // Best-objective panel: title and legend above, no horizontal tick labels (shared axis).
@@ -1223,18 +1194,20 @@ pub fn bayesian_history_svg(
     } else {
         AxisScale::Linear
     };
-    let title = if plot.title.is_empty() {
+    let title = if figure.title.is_empty() {
         format!(
             "Bayesian optimization history, {} of {} iterations retained",
             history.records.len(),
             history.n_iterations
         )
     } else {
-        plot.title.clone()
+        figure.title.clone()
     };
-    let upper_options = panel_options(title, "", None, y_scale);
+    let upper_options = panel_options(title);
+    let upper_axes = panel_axes("", None, y_scale);
     let mut upper = Canvas::new(
         &upper_options,
+        &upper_axes,
         x_axis,
         Axis::from_scaled_values(objective_points.iter().map(|p| p[1]), None, y_scale),
         &Decor {
@@ -1268,14 +1241,11 @@ pub fn bayesian_history_svg(
         _ if largest > 0.0 => largest,
         _ => 1.0,
     };
-    let lower_options = panel_options(
-        String::new(),
-        "iteration",
-        Some((0.0, top)),
-        AxisScale::Linear,
-    );
+    let lower_options = panel_options(String::new());
+    let lower_axes = panel_axes("iteration", Some((0.0, top)), AxisScale::Linear);
     let mut lower = Canvas::new(
         &lower_options,
+        &lower_axes,
         x_axis,
         Axis {
             low: 0.0,
@@ -1319,7 +1289,7 @@ pub fn bayesian_history_svg(
         centered_note(
             &mut lower,
             &["no retained acquisition iteration".to_string()],
-            note_size(plot.text()),
+            note_size(figure.text()),
         );
     }
     let (score_label, panel_title) = if modeled {
@@ -1348,8 +1318,8 @@ pub fn bayesian_history_svg(
     let lower = Panel::new(lower, vec!["largest".into(), score_label.into()]);
     let svg = stacked_figure(
         &upper_options.title,
-        plot.width,
-        plot.text(),
+        figure.width,
+        figure.text(),
         left,
         upper,
         (&panel_title[..], panel_title.len()),

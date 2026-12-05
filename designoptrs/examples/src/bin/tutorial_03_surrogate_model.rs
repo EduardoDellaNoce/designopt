@@ -59,9 +59,9 @@ use designopt_plotting::style::{
     BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, item_color,
 };
 use designopt_plotting::{
-    Camera3d, CoordinateOrder, FieldLimits, PlotOptions, Point3d, Scene3d, SceneLegendEntry,
-    SceneSymbol, Series2d, SeriesStyle, SvgPlot, diagnostic_svg, ellipsoid_scene, scene3d_svg,
-    svg_grid, svg_grid_with_title,
+    AxesOptions, Camera3d, CoordinateOrder, FieldLimits, FigureOptions, Point3d, Scene3d,
+    SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SvgPlot, diagnostic_svg, ellipsoid_scene,
+    scene3d_svg, svg_grid, svg_grid_with_title,
 };
 use designopt_surrogate::{
     BoundaryBandOptions, BoundaryBandSelection, IndividualLimitCadence, LearningSnapshotMode,
@@ -782,7 +782,7 @@ fn training_figure(
         .collect();
     // A square 3D view; a title wider than the figure is split into a grid title and the panel title, and the view
     // takes the square height less the grid title band.
-    let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+    let square = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full);
     let first_line =
         format!("Surrogate modeling: active learning, {evaluation_count} evaluated designs");
     let joined = format!("{first_line}; training data");
@@ -790,10 +790,11 @@ fn training_figure(
         return scene3d_svg(
             &scene,
             &camera(),
-            &PlotOptions {
+            &FigureOptions {
                 title: joined,
                 ..square
             },
+            &AxesOptions::default(),
         );
     }
     let title_size = square.title_font_size;
@@ -801,11 +802,12 @@ fn training_figure(
     let view = scene3d_svg(
         &scene,
         &camera(),
-        &PlotOptions {
+        &FigureOptions {
             title: "training data".into(),
             height,
             ..square
         },
+        &AxesOptions::default(),
     )?;
     svg_grid_with_title(&[view], 1, &first_line, title_size)
 }
@@ -886,20 +888,25 @@ fn error_figure(
             format_general(100.0 * record.error_rate, 6)
         );
         let joined = format!("{first_line}; {rate}");
-        let size = |title: String| PlotOptions {
+        let size = |title: String| FigureOptions {
             title,
             width: PANEL_WIDTH,
             height: 600,
             ..Default::default()
         };
         views.push(if fits_one_line(&joined, PANEL_WIDTH) {
-            scene3d_svg(&scene, &camera(), &size(joined))?
+            scene3d_svg(&scene, &camera(), &size(joined), &AxesOptions::default())?
         } else {
             svg_grid_with_title(
-                &[scene3d_svg(&scene, &camera(), &size(rate))?],
+                &[scene3d_svg(
+                    &scene,
+                    &camera(),
+                    &size(rate),
+                    &AxesOptions::default(),
+                )?],
                 1,
                 first_line,
-                PlotOptions::default().title_font_size,
+                FigureOptions::default().title_font_size,
             )?
         });
 
@@ -947,20 +954,23 @@ fn error_figure(
             &series,
             &[],
             &[],
-            &PlotOptions {
+            &FigureOptions {
                 title: format!(
                     "slice |x3| <= {}: {slice_count} of {} validation designs",
                     format_general(SLICE_HALF_WIDTH, 6),
                     record.sample_count
                 ),
-                x_label: "x1".into(),
-                y_label: "x2".into(),
                 width: PANEL_WIDTH,
                 height: 640,
+                ..FigureOptions::default()
+            },
+            &AxesOptions {
+                x_label: "x1".into(),
+                y_label: "x2".into(),
                 x_limits: Some((-DESIGN_BOUND, DESIGN_BOUND)),
                 y_limits: Some((-DESIGN_BOUND, DESIGN_BOUND)),
                 equal_aspect: Some(true),
-                ..Default::default()
+                ..AxesOptions::default()
             },
         )?);
     }

@@ -143,7 +143,13 @@ fn structure_figure_names_drawn_layers_in_the_legend() {
         show_legend: true,
         ..TrussStructureOptions::default()
     };
-    let plot = truss_structure_svg(&data, &style, &PlotOptions::default()).unwrap();
+    let plot = truss_structure_svg(
+        &data,
+        &style,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     check_xml(&plot);
     let expected = [
         "initial truss",
@@ -192,7 +198,13 @@ fn structure_switches_remove_wall_loads_axes_and_legend() {
         show_axes: true,
         ..TrussStructureOptions::default()
     };
-    let plot = truss_structure_svg(&data, &bare, &PlotOptions::default()).unwrap();
+    let plot = truss_structure_svg(
+        &data,
+        &bare,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     check_xml(&plot);
     assert!(!plot.svg.contains(wall));
     assert!(!plot.svg.contains(shaft));
@@ -203,7 +215,13 @@ fn structure_switches_remove_wall_loads_axes_and_legend() {
         show_legend: true,
         ..bare
     };
-    let plot = truss_structure_svg(&data, &supported, &PlotOptions::default()).unwrap();
+    let plot = truss_structure_svg(
+        &data,
+        &supported,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     check_xml(&plot);
     let pinned = "fill=\"#444444\" stroke=\"#444444\" stroke-width=\"1.4\"";
     // Two triangles at the supports and one in the legend key.
@@ -214,7 +232,8 @@ fn structure_switches_remove_wall_loads_axes_and_legend() {
     let plot = truss_structure_svg(
         &data,
         &TrussStructureOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     check_xml(&plot);
@@ -236,7 +255,8 @@ fn three_dimensional_structure_draws_wall_and_arrow_heads() {
     let plot = truss_structure_svg(
         &data,
         &TrussStructureOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     check_xml(&plot);
@@ -280,7 +300,13 @@ fn three_dimensional_member_numbers_keep_each_truss_style() {
         color: Some(designopt_plotting::style::BLUE),
         bbox: true,
     };
-    let plot = truss_structure_svg(&data, &style, &PlotOptions::default()).unwrap();
+    let plot = truss_structure_svg(
+        &data,
+        &style,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     check_xml(&plot);
     assert_eq!(
         plot.svg
@@ -309,20 +335,26 @@ fn unused_style_inputs_add_no_input_error() {
     let mut unused = TrussStructureOptions::default();
     unused.initial_options.deformed_options.linewidth = Some(0.0);
     unused.initial_options.bar_number_options.fontsize = Some(0.0);
-    let plot = truss_structure_svg(&data, &unused, &PlotOptions::default()).unwrap();
+    let plot = truss_structure_svg(
+        &data,
+        &unused,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     check_xml(&plot);
     let displaced = TrussStructureData {
         initial_displacements: Some(motion.view()),
         ..data
     };
     assert!(matches!(
-        truss_structure_svg(&displaced, &unused, &PlotOptions::default()),
+        truss_structure_svg(&displaced, &unused, &FigureOptions::default(), &AxesOptions::default()),
         Err(DesignOptError::InvalidInput(message)) if message.contains("line width")
     ));
     let mut numbered = unused.clone();
     numbered.initial_options.show_bar_numbers = true;
     assert!(matches!(
-        truss_structure_svg(&data, &numbered, &PlotOptions::default()),
+        truss_structure_svg(&data, &numbered, &FigureOptions::default(), &AxesOptions::default()),
         Err(DesignOptError::InvalidInput(message)) if message.contains("font size")
     ));
 }
@@ -337,15 +369,18 @@ fn structure_inputs_are_checked_before_drawing() {
         ..truss.data()
     };
     let style = TrussStructureOptions::default();
-    let options = PlotOptions::default();
-    assert!(truss_structure_svg(&valid, &style, &options).is_ok());
-    let rejected =
-        |data: &TrussStructureData<'_>, style: &TrussStructureOptions, options: &PlotOptions| {
-            matches!(
-                truss_structure_svg(data, style, options),
-                Err(DesignOptError::InvalidInput(_))
-            )
-        };
+    let options = FigureOptions::default();
+    let linear = AxesOptions::default();
+    assert!(truss_structure_svg(&valid, &style, &options, &linear).is_ok());
+    let rejected = |data: &TrussStructureData<'_>,
+                    style: &TrussStructureOptions,
+                    figure: &FigureOptions,
+                    axes: &AxesOptions| {
+        matches!(
+            truss_structure_svg(data, style, figure, axes),
+            Err(DesignOptError::InvalidInput(_))
+        )
+    };
     let zero_motion = Array2::zeros((4, 2));
     let nonfinite_motion = Array2::from_elem((4, 2), f64::NAN);
     let data_cases = [
@@ -371,7 +406,7 @@ fn structure_inputs_are_checked_before_drawing() {
         },
     ];
     for data in &data_cases {
-        assert!(rejected(data, &style, &options));
+        assert!(rejected(data, &style, &options, &linear));
     }
     let mut thin = TrussStructureOptions::default();
     thin.initial_options.truss_options.linewidth = Some(0.0);
@@ -395,19 +430,25 @@ fn structure_inputs_are_checked_before_drawing() {
         },
     ];
     for style in &style_cases {
-        assert!(rejected(&valid, style, &options));
+        assert!(rejected(&valid, style, &options, &linear));
     }
-    for options in [
-        PlotOptions {
-            x_scale: AxisScale::Log,
-            ..PlotOptions::default()
-        },
-        PlotOptions {
-            max_points: 3,
-            ..PlotOptions::default()
-        },
+    for (figure, axes) in [
+        (
+            FigureOptions::default(),
+            AxesOptions {
+                x_scale: AxisScale::Log,
+                ..AxesOptions::default()
+            },
+        ),
+        (
+            FigureOptions {
+                max_points: 3,
+                ..FigureOptions::default()
+            },
+            AxesOptions::default(),
+        ),
     ] {
-        assert!(rejected(&valid, &style, &options));
+        assert!(rejected(&valid, &style, &figure, &axes));
     }
     let nodes = array![[0.0, 0.0], [f64::NAN, f64::NAN]];
     let prescribed = array![[0.0, 0.0], [f64::NAN, f64::NAN]];
@@ -418,13 +459,13 @@ fn structure_inputs_are_checked_before_drawing() {
         optimized_design: Some(&[0.0, 0.0]),
         ..TrussStructureData::new(nodes.view(), &[[0, 1]])
     };
-    assert!(rejected(&collapsed, &style, &options));
+    assert!(rejected(&collapsed, &style, &options, &linear));
     // Without loads the same geometry is drawn; the wall falls back to a unit range.
     let unloaded = TrussStructureOptions {
         show_loads: false,
         ..style.clone()
     };
-    assert!(truss_structure_svg(&collapsed, &unloaded, &options).is_ok());
+    assert!(truss_structure_svg(&collapsed, &unloaded, &options, &linear).is_ok());
     let empty = Array3::<f64>::zeros((0, 4, 2));
     assert!(rejected(
         &TrussStructureData {
@@ -432,6 +473,7 @@ fn structure_inputs_are_checked_before_drawing() {
             ..valid
         },
         &style,
-        &options
+        &options,
+        &linear
     ));
 }

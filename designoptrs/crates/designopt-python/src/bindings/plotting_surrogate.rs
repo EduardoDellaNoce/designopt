@@ -1,7 +1,7 @@
 //! Bind the surrogate-model figures: model sections, top-down learning progress, cross-validation
 //! predictions, and classifier training data.
 
-use super::plotting::{PySvgPlot, check_keys, plot_options, required};
+use super::plotting::{PySvgPlot, axes_options, check_keys, figure_options, required};
 use super::plotting_population::optional;
 use super::plotting_scene::PyScene3d;
 use super::scalars::checked_extract;
@@ -595,7 +595,8 @@ fn with_class_labels<T>(
 ///   counts as its Python value, and a `bool` is not numeric. None selects True, the largest
 ///   number, or the last text in code-point order.
 /// - `support_vectors` (2D array of float or None): finite, with two columns.
-/// - `options` (dict or None): the shared plot options; linear axes only.
+/// - `figure` (dict or None): the figure options.
+/// - `axes` (dict or None): the axes options; linear axes only.
 ///
 /// Returns: an `SvgPlot`. `plotted` counts the training rows; `skipped` is 0.
 ///
@@ -604,20 +605,22 @@ fn with_class_labels<T>(
 ///   positive class of another kind ("positive_class must have the type of the labels").
 /// - `ValueError`: a label count other than the row count, a NaN label, or a positive class that
 ///   equals no label.
-#[pyfunction(name = "classifier_training_svg", signature = (samples, labels, *, positive_class=None, support_vectors=None, options=None))]
+#[pyfunction(name = "classifier_training_svg", signature = (samples, labels, *, positive_class=None, support_vectors=None, figure=None, axes=None))]
 fn py_classifier_training_svg(
     samples: RealArray2,
     labels: &Bound<'_, PyAny>,
     positive_class: Option<&Bound<'_, PyAny>>,
     support_vectors: Option<RealArray2>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let labels = label_arrays(labels, positive_class)?;
-    let plot = plot_options(options)?;
+    let figure = figure_options(figure)?;
+    let axes = axes_options(axes)?;
     let support = support_vectors.as_ref().map(|vectors| vectors.as_array());
     Ok(PySvgPlot {
         inner: with_class_labels(&labels, |labels| {
-            classifier_training_svg(samples.as_array(), labels, support, &plot)
+            classifier_training_svg(samples.as_array(), labels, support, &figure, &axes)
         })?,
     })
 }
@@ -628,7 +631,7 @@ fn py_classifier_training_svg(
 /// rejected rows (red crosses), with one legend entry per group. Render it with `Scene3d.svg`.
 ///
 /// Parameters and errors are as for `classifier_training_svg`, with three columns and without
-/// `options`.
+/// `figure` and `axes`.
 #[pyfunction(name = "classifier_training_scene", signature = (samples, labels, *, positive_class=None, support_vectors=None))]
 fn py_classifier_training_scene(
     samples: RealArray2,

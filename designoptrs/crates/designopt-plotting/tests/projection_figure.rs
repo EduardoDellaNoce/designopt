@@ -6,7 +6,8 @@
 
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, NEUTRAL_COLOR, PURPLE, darker_color};
 use designopt_plotting::{
-    DesignOptError, PlotOptions, ProjectionData, ProjectionStyle, SvgPlot, projection_svg,
+    AxesOptions, DesignOptError, FigureOptions, ProjectionData, ProjectionStyle, SvgPlot,
+    projection_svg,
 };
 use ndarray::{Array2, array};
 use std::path::Path;
@@ -52,7 +53,12 @@ fn draw(fixture: &Fixture, style: &ProjectionStyle) -> designopt_plotting::Resul
         box_upper: [0.7, 0.75],
         physical_feasibility_required: true,
     };
-    projection_svg(&data, style, &PlotOptions::default())
+    projection_svg(
+        &data,
+        style,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
 }
 
 /// The style of the fixture: two requirement colors, so requirement 2 takes the last one.
@@ -337,11 +343,13 @@ fn projection_rejects_a_scale_that_is_not_linear() {
         box_upper: [0.7, 0.75],
         physical_feasibility_required: true,
     };
-    let options = PlotOptions {
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions {
         y_scale: designopt_plotting::AxisScale::Log,
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
-    let error = projection_svg(&data, &ProjectionStyle::default(), &options).unwrap_err();
+    let error =
+        projection_svg(&data, &ProjectionStyle::default(), &options, &options_axes).unwrap_err();
     assert!(
         matches!(&error, DesignOptError::InvalidInput(message) if message.contains("linear axes only")),
         "{error}"
