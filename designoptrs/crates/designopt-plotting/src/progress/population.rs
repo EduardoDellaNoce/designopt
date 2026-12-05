@@ -13,7 +13,7 @@ use crate::field::ContourData;
 use crate::frame::{Handle, LegendEntry, Shape, marker_with_edge, open_marker_svg, text_width};
 use crate::population_stages::{ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
 use crate::style::{BLUE, MEMBER_EDGE_COLOR};
-use crate::{Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, invalid};
+use crate::{Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, invalid};
 use ndarray::{ArrayView1, ArrayView2};
 
 /// Number of variables of the population matrix without a selection: the view shows the first
@@ -214,10 +214,10 @@ struct PanelPlan {
 /// orientation of the shown panel.
 ///
 /// `frame: None` draws the static view of the last generation; `frame: Some(k)` draws generation
-/// `k`. `plot.width` and `plot.height` set the size of one panel cell, `plot.max_points` bounds the
-/// drawn members, and a nonempty `plot.title` replaces the generated title. Each panel names and
-/// limits its own axes, so the axis labels and limits, `color_label`, and `equal_aspect` of `plot`
-/// have no effect. The [crate docs](crate) state the rules that all progress views share.
+/// `k`. `figure.width` and `figure.height` set the size of one panel cell, `figure.max_points`
+/// bounds the drawn members, and a nonempty `figure.title` replaces the generated title. Each panel
+/// names and limits its own axes. The [crate docs](crate) state the rules that all progress views
+/// share.
 ///
 /// # Panels
 ///
@@ -252,7 +252,7 @@ struct PanelPlan {
 /// # Errors
 ///
 /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput), in this order, when:
-/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear;
+/// - `figure` fails [`FigureOptions::validate`];
 /// - `options` fail [`PopulationProgressOptions::validate`];
 /// - the selection has more than 11 variables (checked before any data is read);
 /// - the selection fails [`population_matrix_pairs`];
@@ -261,16 +261,15 @@ struct PanelPlan {
 ///   population has another width;
 /// - a contour is given without two variables, or it cannot be drawn;
 /// - the names list has the wrong length;
-/// - the drawn members exceed `plot.max_points`;
+/// - the drawn members exceed `figure.max_points`;
 /// - `frame` is not below the generation count.
 pub fn population_progress_svg(
     data: &PopulationProgressData<'_>,
     frame: Option<usize>,
     options: &PopulationProgressOptions,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    plot.validate()?;
-    crate::frame::require_linear_scales(plot)?;
+    figure.validate()?;
     options.validate()?;
     // The panel bound needs only the selection length, so a large selection costs no work.
     if let Some(selection) = &options.selected_variables
@@ -297,7 +296,7 @@ pub fn population_progress_svg(
         .map(|f| f.current.nrows() + f.next.nrows())
         .max()
         .unwrap_or(0);
-    check_records(panel_count.saturating_mul(members), plot.max_points)?;
+    check_records(panel_count.saturating_mul(members), figure.max_points)?;
     let k = shown_frame(frame, data.frame_count())?;
     let shown = &data.frames[k];
     let note = title_note(
@@ -305,7 +304,7 @@ pub fn population_progress_svg(
         variables.len(),
         options.selected_variables.is_some(),
     );
-    let title = if plot.title.is_empty() {
+    let title = if figure.title.is_empty() {
         format!(
             "{}, iteration {}, population size {}{note}",
             data.method,
@@ -313,7 +312,7 @@ pub fn population_progress_svg(
             shown.next.nrows()
         )
     } else {
-        plot.title.clone()
+        figure.title.clone()
     };
     let matrix = variables.len() - 1;
     let mut plans = panel_plans(data, &variables, dimension, options)?;
@@ -323,8 +322,8 @@ pub fn population_progress_svg(
     {
         caption = wrap_caption(
             &line,
-            plot.width as f64 * matrix as f64 - 24.0,
-            title_note_size(plot.text()),
+            figure.width as f64 * matrix as f64 - 24.0,
+            title_note_size(figure.text()),
         );
     }
     let area = marker_area(data.initial_population.nrows());
@@ -337,7 +336,7 @@ pub fn population_progress_svg(
     // One left margin for every panel of a matrix aligns its vertical axes: the margin of
     // `Canvas::new` with the widest tick labels (at the tick-label size) and the band of the
     // vertical label (the label size plus 10 pixels).
-    let text = plot.text();
+    let text = figure.text();
     let gutter = (matrix > 1).then(|| {
         plans
             .iter()
@@ -391,7 +390,7 @@ pub fn population_progress_svg(
             radii,
             outer: gutter.map(|margin| (plan.cell[0] + 1 == matrix, plan.cell[1] == 0, margin)),
         }
-        .draw(plot)?;
+        .draw(figure)?;
         panels.push(Placed {
             plot: drawn,
             row: plan.cell[0],
@@ -401,8 +400,8 @@ pub fn population_progress_svg(
     compose_with_notes(
         &title,
         &caption,
-        plot.text(),
-        (plot.width, plot.height),
+        figure.text(),
+        (figure.width, figure.height),
         matrix,
         matrix,
         panels,
@@ -615,8 +614,8 @@ struct PanelDraw<'p, 'a> {
 }
 
 impl PanelDraw<'_, '_> {
-    /// Draw the panel with the size and resource limit of `plot`.
-    fn draw(self, plot: &PlotOptions) -> Result<SvgPlot> {
+    /// Draw the panel with the size and resource limit of `figure`.
+    fn draw(self, figure: &FigureOptions) -> Result<SvgPlot> {
         let plan = self.plan;
         let [a, b] = plan.pair;
         let (bottom, left) = self.outer.map_or((true, true), |(b, l, _)| (b, l));
@@ -624,9 +623,9 @@ impl PanelDraw<'_, '_> {
             if bottom { self.names[a].as_str() } else { "" },
             if left { self.names[b].as_str() } else { "" },
         );
-        let panel = panel_options(
-            plot,
-            (plot.width, plot.height),
+        let (panel, panel_axes) = panel_options(
+            figure,
+            (figure.width, figure.height),
             labels,
             (Some(plan.x), Some(plan.y)),
         );
@@ -640,7 +639,7 @@ impl PanelDraw<'_, '_> {
             ..Decor::default()
         };
         let axis = |(low, high): (f64, f64)| Axis { low, high };
-        let mut canvas = Canvas::new(&panel, axis(plan.x), axis(plan.y), &decor)?;
+        let mut canvas = Canvas::new(&panel, &panel_axes, axis(plan.x), axis(plan.y), &decor)?;
         if self.names_unavailable {
             draw_unavailable_pattern(&mut canvas, self.contour);
         }

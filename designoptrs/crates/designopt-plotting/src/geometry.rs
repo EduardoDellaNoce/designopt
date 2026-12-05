@@ -6,8 +6,8 @@
 use crate::diagnostic::{DiagnosticExtras, diagnostic_layout};
 use crate::style::BLUE;
 use crate::{
-    CoordinateOrder, FieldLimits, Line3d, LinePattern, PlotOptions, Result, Scene3d, Series2d,
-    SeriesStyle, SvgPlot, Triangle3d, invalid,
+    AxesOptions, CoordinateOrder, FieldLimits, FigureOptions, Line3d, LinePattern, Result, Scene3d,
+    Series2d, SeriesStyle, SvgPlot, Triangle3d, invalid,
 };
 use ndarray::{Array2, ArrayView1, ArrayView2};
 
@@ -150,22 +150,24 @@ pub fn box_scene(
 ///
 /// # Errors
 ///
-/// `InvalidInput` for the errors of [`PlotOptions::validate`], nonfinite geometry, fewer than eight
-/// segments or `segments >= options.max_points`, coordinates that overflow, and the layout errors
-/// of the crate.
+/// `InvalidInput` for the errors of [`FigureOptions::validate`] or [`AxesOptions::validate`],
+/// nonfinite geometry, fewer than eight segments or `segments >= figure.max_points`, coordinates
+/// that overflow, and the layout errors of the crate.
 pub fn ellipse_svg(
     center: [f64; 2],
     radii: [f64; 2],
     rotation_degrees: f64,
     segments: usize,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     if center.iter().any(|v| !v.is_finite())
         || radii.iter().any(|v| !v.is_finite() || *v < 0.0)
         || !rotation_degrees.is_finite()
         || segments < 8
-        || segments >= options.max_points
+        || segments >= figure.max_points
     {
         return Err(invalid(
             "ellipse needs finite geometry and eight to max_points-1 segments",
@@ -194,7 +196,8 @@ pub fn ellipse_svg(
         }],
         &[],
         &[],
-        options,
+        figure,
+        axes,
         &DiagnosticExtras {
             equal_aspect: true,
             // One closed curve, however many chords: a full-weight line.
@@ -240,30 +243,33 @@ fn hull_facet_count(
 /// with a marker at each end. The vertical axis carries no data, so it spans `[-1, 1]` unless
 /// `y_limits` is given, and the two axes keep their own scales. Two coordinates: each facet (an
 /// edge) is one separate solid segment, so the facet order cannot create diagonal chords. Both axes
-/// use one scale, whatever `PlotOptions::equal_aspect` says. The line is 1.8 pixels wide in
+/// use one scale, whatever `AxesOptions::equal_aspect` says. The line is 1.8 pixels wide in
 /// [`crate::style::BLUE`], which carries no good or bad meaning. No legend entry is drawn.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for invalid options, nonfinite points, no facet, a facet width other than the
-/// coordinate count, an index outside the points, more than `max_points / 2` facets, or three or
-/// more coordinates (use [`convex_hull_scene`]).
+/// `InvalidInput` for invalid `figure` or `axes`, nonfinite points, no facet, a facet width other
+/// than the coordinate count, an index outside the points, more than `max_points / 2` facets, or
+/// three or more coordinates (use [`convex_hull_scene`]).
 pub fn convex_hull_svg(
     points: ArrayView2<'_, f64>,
     facet_indices: ArrayView2<'_, usize>,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     if points.ncols() >= 3 {
         return Err(invalid(
             "convex_hull_svg draws one or two coordinates; use convex_hull_scene for three",
         ));
     }
     let facets = hull_facet_count(points, facet_indices)?;
-    if facets > options.max_points / 2 {
+    if facets > figure.max_points / 2 {
         return Err(invalid("hull facets exceed the plot point limit"));
     }
-    let mut expanded = options.clone();
+    let mut expanded = figure.clone();
+    let mut expanded_axes = axes.clone();
     let mut extras = DiagnosticExtras {
         line_width: Some(1.8),
         items: "records",
@@ -278,7 +284,7 @@ pub fn convex_hull_svg(
                 (low.min(value), high.max(value))
             });
         // The vertical axis carries no data unit, so it keeps a fixed range and its own scale.
-        expanded.y_limits = options.y_limits.or(Some((-1.0, 1.0)));
+        expanded_axes.y_limits = axes.y_limits.or(Some((-1.0, 1.0)));
         Series2d {
             label: String::new(),
             points: vec![[low, 0.0], [high, 0.0]],
@@ -296,7 +302,7 @@ pub fn convex_hull_svg(
             }
             records.push([f64::NAN, f64::NAN]);
         }
-        expanded.max_points = options
+        expanded.max_points = figure
             .max_points
             .checked_add(facets)
             .ok_or_else(|| invalid("hull size overflow"))?;
@@ -309,7 +315,7 @@ pub fn convex_hull_svg(
             dashed: false,
         }
     };
-    let mut plot = diagnostic_layout(&[series], &[], &[], &expanded, &extras)?;
+    let mut plot = diagnostic_layout(&[series], &[], &[], &expanded, &expanded_axes, &extras)?;
     // The layout counts endpoint records and separators. The figure reports facets instead.
     plot.svg = plot.svg.replace(
         &crate::frame::count_note("records", plot.plotted, plot.skipped),
@@ -465,7 +471,8 @@ impl ComponentProductMesh {
 /// ```
 /// use designopt_plotting::style::item_color;
 /// use designopt_plotting::{
-///     Camera3d, PlotOptions, component_product_mesh, convex_hull_scene, scene3d_svg,
+///     AxesOptions, Camera3d, FigureOptions, component_product_mesh, convex_hull_scene,
+///     scene3d_svg,
 /// };
 /// use ndarray::array;
 ///
@@ -489,7 +496,12 @@ impl ComponentProductMesh {
 ///         triangle.color = item_color(0);
 ///         triangle.opacity = 0.2;
 ///     }
-///     let plot = scene3d_svg(&scene, &Camera3d::default(), &PlotOptions::default())?;
+///     let plot = scene3d_svg(
+///         &scene,
+///         &Camera3d::default(),
+///         &FigureOptions::default(),
+///         &AxesOptions::default(),
+///     )?;
 ///     assert_eq!(scene.triangles.len(), 12);
 ///     assert!(plot.svg.starts_with("<svg"));
 /// }

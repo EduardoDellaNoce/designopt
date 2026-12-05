@@ -26,7 +26,7 @@ use designopt_examples::{
     bead::{bead_curve_time, bead_polyline_time, solve_cycloid},
     say,
 };
-use designopt_plotting::{PlotOptions, scatter_svg};
+use designopt_plotting::{AxesOptions, FigureOptions, scatter_svg};
 use designopt_point::{PatternSearchOptions, pattern_search};
 use ndarray::{Array1, Array2, ArrayView1, array};
 
@@ -148,25 +148,29 @@ fn main() -> Result<()> {
                 heights[row]
             }
         });
-        let options = PlotOptions {
+        let options = FigureOptions {
             title: "Optimized linear functional curve".into(),
+            ..FigureOptions::default()
+        };
+        let options_axes = AxesOptions {
             x_label: "Horizontal distance [m]".into(),
             y_label: "Height [m]".into(),
-            ..Default::default()
+            ..AxesOptions::default()
         };
         out.write_svg(
             "bead_optimized.svg",
-            &scatter_svg(optimized.view(), None, &options)?,
+            &scatter_svg(optimized.view(), None, &options, &options_axes)?,
         )?;
         out.write_svg(
             "bead_cycloid.svg",
             &scatter_svg(
                 reference.sample(513)?.view(),
                 None,
-                &PlotOptions {
+                &FigureOptions {
                     title: "Analytic frictionless cycloid reference".into(),
                     ..options
                 },
+                &options_axes,
             )?,
         )?;
     }

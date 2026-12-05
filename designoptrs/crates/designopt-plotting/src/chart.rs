@@ -2,7 +2,9 @@
 
 use crate::frame::{ColorMap, Colorbar, Handle, LegendEntry, Shape, marker_svg, scatter_marker};
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, hex};
-use crate::{Axis, AxisScale, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{
+    AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid,
+};
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
@@ -41,9 +43,10 @@ pub fn scatter_svg_colored(
     points: ArrayView2<'_, f64>,
     colors: &[[u8; 3]],
     categories: &[ColorCategory],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    scatter_svg_colored_with_boxes(points, colors, categories, &[], options)
+    scatter_svg_colored_with_boxes(points, colors, categories, &[], figure, axes)
 }
 
 /// Draw colored two-column samples and closed rectangle overlays with shared linear axes.
@@ -63,23 +66,25 @@ pub fn scatter_svg_colored(
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`; `points` without two columns,
-/// `colors` without one color per row, or more rows or overlays than `options.max_points`; more
-/// than 64 categories, two categories with one color, or a row color that no category lists (when
-/// categories are given); a category or overlay label over 4096 bytes or with a character that
-/// XML 1.0 forbids; and overlay bounds that are not finite and ordered.
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`; `points` without two
+/// columns, `colors` without one color per row, or more rows or overlays than `figure.max_points`;
+/// more than 64 categories, two categories with one color, or a row color that no category lists
+/// (when categories are given); a category or overlay label over 4096 bytes or with a character
+/// that XML 1.0 forbids; and overlay bounds that are not finite and ordered.
 pub fn scatter_svg_colored_with_boxes(
     points: ArrayView2<'_, f64>,
     colors: &[[u8; 3]],
     categories: &[ColorCategory],
     boxes: &[BoxOverlay],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     if points.ncols() != 2
-        || points.nrows() > options.max_points
+        || points.nrows() > figure.max_points
         || colors.len() != points.nrows()
-        || boxes.len() > options.max_points
+        || boxes.len() > figure.max_points
     {
         return Err(invalid(
             "colored scatter requires two columns, one color per row, and bounded item counts",
@@ -129,14 +134,14 @@ pub fn scatter_svg_colored_with_boxes(
             .iter()
             .map(|v| v.1)
             .chain(boxes.iter().flat_map(|b| [b.lower[0], b.upper[0]])),
-        options.x_limits,
+        axes.x_limits,
     );
     let y = Axis::from_values(
         finite
             .iter()
             .map(|v| v.2)
             .chain(boxes.iter().flat_map(|b| [b.lower[1], b.upper[1]])),
-        options.y_limits,
+        axes.y_limits,
     );
     // The bad (red) category keeps a second cue, a cross, so it survives grayscale. Named
     // categories also differ by marker shape.
@@ -178,7 +183,7 @@ pub fn scatter_svg_colored_with_boxes(
     let decor = Decor {
         legend,
         items: "samples",
-        equal_aspect: crate::frame::spatial_equal_aspect(options),
+        equal_aspect: crate::frame::spatial_equal_aspect(axes),
         ..Decor::default()
     };
     // The legend markers copy the size and opacity of the plotted markers.
@@ -186,7 +191,7 @@ pub fn scatter_svg_colored_with_boxes(
         legend_marker: Some(scatter_marker(finite.len())),
         ..decor
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     let (radius, opacity) = scatter_marker(finite.len());
     let mut samples = String::new();
     for &(index, x, y) in &finite {
@@ -247,28 +252,36 @@ pub fn scatter_svg_colored_with_boxes(
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, `points` without two columns,
-/// `labels` without one label per row, or more rows than `options.max_points`.
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, `points` without two
+/// columns, `labels` without one label per row, or more rows than `figure.max_points`.
 ///
 /// # Examples
 ///
 /// ```
-/// use designopt_plotting::{PlotOptions, scatter_svg};
+/// use designopt_plotting::{AxesOptions, FigureOptions, scatter_svg};
 /// use ndarray::array;
 ///
 /// let points = array![[0.0, 1.0], [1.0, 2.0], [f64::NAN, 3.0]];
-/// let plot = scatter_svg(points.view(), Some(&[true, false, false]), &PlotOptions::default())?;
+/// let labels = [true, false, false];
+/// let plot = scatter_svg(
+///     points.view(),
+///     Some(&labels),
+///     &FigureOptions::default(),
+///     &AxesOptions::default(),
+/// )?;
 /// assert_eq!((plot.plotted, plot.skipped), (2, 1));
 /// # Ok::<(), designopt_plotting::DesignOptError>(())
 /// ```
 pub fn scatter_svg(
     points: ArrayView2<'_, f64>,
     labels: Option<&[bool]>,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     if points.ncols() != 2
-        || points.nrows() > options.max_points
+        || points.nrows() > figure.max_points
         || labels.is_some_and(|values| values.len() != points.nrows())
     {
         return Err(invalid(
@@ -282,12 +295,12 @@ pub fn scatter_svg(
         .filter(|(_, row)| row.iter().all(|v| v.is_finite()))
         .map(|(i, row)| (i, row[0], row[1]))
         .collect();
-    let x = Axis::from_values(finite.iter().map(|v| v.1), options.x_limits);
-    let y = Axis::from_values(finite.iter().map(|v| v.2), options.y_limits);
+    let x = Axis::from_values(finite.iter().map(|v| v.1), axes.x_limits);
+    let y = Axis::from_values(finite.iter().map(|v| v.2), axes.y_limits);
     // Coordinates in one physical unit keep the shape of the sampled region.
     let mut decor = Decor {
         items: "samples",
-        equal_aspect: crate::frame::spatial_equal_aspect(options),
+        equal_aspect: crate::frame::spatial_equal_aspect(axes),
         ..Decor::default()
     };
     if let Some(values) = labels {
@@ -314,7 +327,7 @@ pub fn scatter_svg(
         legend_marker: Some(scatter_marker(finite.len())),
         ..decor
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     let (radius, opacity) = scatter_marker(finite.len());
     for &(index, x, y) in &finite {
         let (px, py) = canvas.point(x, y);
@@ -345,11 +358,13 @@ pub(crate) fn scatter_panel(
     good: Option<&[bool]>,
     inside: Option<&[bool]>,
     rect: Option<[[f64; 2]; 2]>,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
     margins: [f64; 2],
     tick_labels: [bool; 2],
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     let finite: Vec<_> = points
         .rows()
         .into_iter()
@@ -357,8 +372,8 @@ pub(crate) fn scatter_panel(
         .filter(|(_, row)| row.iter().all(|v| v.is_finite()))
         .map(|(i, row)| (i, row[0], row[1]))
         .collect();
-    let x = Axis::from_values(finite.iter().map(|v| v.1), options.x_limits);
-    let y = Axis::from_values(finite.iter().map(|v| v.2), options.y_limits);
+    let x = Axis::from_values(finite.iter().map(|v| v.1), axes.x_limits);
+    let y = Axis::from_values(finite.iter().map(|v| v.2), axes.y_limits);
     let decor = Decor {
         left_margin: Some(margins[0]),
         top_band: Some(margins[1]),
@@ -369,7 +384,7 @@ pub(crate) fn scatter_panel(
         tick_count: Some(4),
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     // Matrix panels are small: markers are a fifth smaller than in a full scatter.
     let (radius, opacity) = scatter_marker(finite.len());
     let radius = radius * 0.8;
@@ -463,15 +478,15 @@ designopt_core::assert_choice_names!(HistoryLine);
 
 /// A history renderer: how a history joins its records, and which axes are logarithmic.
 ///
-/// `Line`, `Stairs`, and `Stem` join records with [`HistoryLine::Straight`],
-/// [`HistoryLine::Step`], and [`HistoryLine::Stem`] on linear axes. `SemilogX`, `SemilogY`, and
-/// `LogLog` are straight lines on base-10 logarithmic axes: the horizontal axis, the vertical
-/// axis, or both. A caller with a renderer passes `renderer.line()` to [`history_xy_svg`] and
-/// sets [`PlotOptions::x_scale`] and [`PlotOptions::y_scale`] from `x_scale()` and `y_scale()`. A
-/// view that applies the wide-range rule to `Line` and `Stairs` calls [`AxisScale::log_if_wide`]
-/// itself. In Matplotlib, `semilogx`, `semilogy`, and `loglog` are plotting functions that combine
-/// a straight line with logarithmic axes. Here the line shape and the axis scales are separate
-/// choices, so each renderer is a pair of them.
+/// `Line`, `Stairs`, and `Stem` join records with [`HistoryLine::Straight`], [`HistoryLine::Step`],
+/// and [`HistoryLine::Stem`] on linear axes. `SemilogX`, `SemilogY`, and `LogLog` are straight
+/// lines on base-10 logarithmic axes: the horizontal axis, the vertical axis, or both. A caller
+/// with a renderer passes `renderer.line()` to [`history_xy_svg`] and sets
+/// [`crate::AxesOptions::x_scale`] and [`crate::AxesOptions::y_scale`] from `x_scale()` and
+/// `y_scale()`. A view that applies the wide-range rule to `Line` and `Stairs` calls
+/// [`AxisScale::log_if_wide`] itself. In Matplotlib, `semilogx`, `semilogy`, and `loglog` are
+/// plotting functions that combine a straight line with logarithmic axes. Here the line shape and
+/// the axis scales are separate choices, so each renderer is a pair of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HistoryRenderer {
     /// Straight segments on linear axes. This is the default.
@@ -559,9 +574,9 @@ designopt_core::assert_choice_names!(HistoryRenderer);
 /// horizontal bounds keep all finite coordinates, including records with missing values.
 /// Coordinates keep their supplied units and spacing; no sorting, renumbering, or filling occurs.
 /// Up to 40 finite records get a marker each; denser histories show a thinner line only. Set
-/// `options.x_label` to name the chosen coordinate. The plot does not certify solver convergence.
+/// `axes.x_label` to name the chosen coordinate. The plot does not certify solver convergence.
 ///
-/// `options.x_scale` and `options.y_scale` select the [`AxisScale`]. On a logarithmic axis, a
+/// `axes.x_scale` and `axes.y_scale` select the [`AxisScale`]. On a logarithmic axis, a
 /// record whose coordinate or value is zero or negative has no position: it is omitted as a
 /// nonfinite record is (it breaks the line and gets no marker, stem, or gap mark), counted in
 /// `skipped`, and named in the count note ("omitted as nonpositive on a log axis"). A record
@@ -577,18 +592,21 @@ designopt_core::assert_choice_names!(HistoryRenderer);
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options` ([`PlotOptions::validate`]),
-/// `coordinates` and `values` of different lengths or longer than `options.max_points`,
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`
+/// ([`FigureOptions::validate`], [`AxesOptions::validate`]),
+/// `coordinates` and `values` of different lengths or longer than `figure.max_points`,
 /// coordinates that violate `order`, and [`HistoryLine::Stem`] with a logarithmic vertical axis.
 pub fn history_xy_svg(
     coordinates: &[f64],
     values: &[f64],
     order: HistoryOrder,
     line: HistoryLine,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
-    if coordinates.len() != values.len() || coordinates.len() > options.max_points {
+    figure.validate()?;
+    axes.validate()?;
+    if coordinates.len() != values.len() || coordinates.len() > figure.max_points {
         return Err(invalid(
             "explicit history requires matching bounded coordinate and value lengths",
         ));
@@ -611,33 +629,29 @@ pub fn history_xy_svg(
         }
         previous = Some(coordinate);
     }
-    if line == HistoryLine::Stem && options.y_scale == AxisScale::Log {
+    if line == HistoryLine::Stem && axes.y_scale == AxisScale::Log {
         return Err(invalid(
             "stem lines need a vertical axis that contains zero: use a linear or symmetric logarithmic vertical axis",
         ));
     }
-    let x = Axis::from_scaled_values(
-        coordinates.iter().copied(),
-        options.x_limits,
-        options.x_scale,
-    );
+    let x = Axis::from_scaled_values(coordinates.iter().copied(), axes.x_limits, axes.x_scale);
     // Vertical bounds use the records whose coordinate the horizontal axis can show. A stem
     // starts at zero, so its automatic range includes zero, as the baseline does in Matplotlib.
     let shown = coordinates
         .iter()
         .zip(values)
-        .filter(|(coordinate, _)| has_position(options.x_scale, **coordinate))
+        .filter(|(coordinate, _)| has_position(axes.x_scale, **coordinate))
         .map(|(_, &value)| value);
     let zero = (line == HistoryLine::Stem).then_some(0.0);
-    let y = Axis::from_scaled_values(shown.chain(zero), options.y_limits, options.y_scale);
-    let mut decor = history_decor(coordinates.iter().copied(), values, options.x_scale);
+    let y = Axis::from_scaled_values(shown.chain(zero), axes.y_limits, axes.y_scale);
+    let mut decor = history_decor(coordinates.iter().copied(), values, axes.x_scale);
     let mut notes = Vec::new();
     if line == HistoryLine::Step {
         notes.push("step line: each value holds until the next record".to_string());
     }
-    notes.extend(options.scale_notes());
+    notes.extend(axes.scale_notes());
     decor.note = notes.join("; ");
-    let canvas = Canvas::new(options, x, y, &decor)?;
+    let canvas = Canvas::new(figure, axes, x, y, &decor)?;
     Ok(draw_history(
         canvas,
         coordinates.iter().copied(),
@@ -656,31 +670,33 @@ pub fn history_xy_svg(
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options` ([`PlotOptions::validate`]) or
-/// a history longer than `options.max_points`.
-pub fn history_svg(values: &[f64], options: &PlotOptions) -> Result<SvgPlot> {
-    options.validate()?;
-    if values.len() > options.max_points {
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`
+/// ([`FigureOptions::validate`], [`AxesOptions::validate`]) or
+/// a history longer than `figure.max_points`.
+pub fn history_svg(values: &[f64], figure: &FigureOptions, axes: &AxesOptions) -> Result<SvgPlot> {
+    figure.validate()?;
+    axes.validate()?;
+    if values.len() > figure.max_points {
         return Err(invalid("history exceeds its item limit"));
     }
     let x = Axis::from_scaled_values(
         (0..values.len()).map(|i| i as f64),
-        options.x_limits,
-        options.x_scale,
+        axes.x_limits,
+        axes.x_scale,
     );
     let indices = || (0..values.len()).map(|index| index as f64);
     let shown = indices()
         .zip(values)
-        .filter(|(index, _)| has_position(options.x_scale, *index))
+        .filter(|(index, _)| has_position(axes.x_scale, *index))
         .map(|(_, &value)| value);
-    let y = Axis::from_scaled_values(shown, options.y_limits, options.y_scale);
+    let y = Axis::from_scaled_values(shown, axes.y_limits, axes.y_scale);
     // Record numbers are integers.
     let decor = Decor {
         integer_x: true,
-        note: options.scale_notes().join("; "),
-        ..history_decor(indices(), values, options.x_scale)
+        note: axes.scale_notes().join("; "),
+        ..history_decor(indices(), values, axes.x_scale)
     };
-    let canvas = Canvas::new(options, x, y, &decor)?;
+    let canvas = Canvas::new(figure, axes, x, y, &decor)?;
     Ok(draw_history(
         canvas,
         indices(),
@@ -706,12 +722,18 @@ pub(crate) fn has_position(scale: AxisScale, value: f64) -> bool {
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, `lower` and `upper` of
-/// different lengths or longer than `options.max_points`, or a finite lower bound above its
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, `lower` and `upper` of
+/// different lengths or longer than `figure.max_points`, or a finite lower bound above its
 /// finite upper bound.
-pub fn intervals_svg(lower: &[f64], upper: &[f64], options: &PlotOptions) -> Result<SvgPlot> {
-    options.validate()?;
-    if lower.len() != upper.len() || lower.len() > options.max_points {
+pub fn intervals_svg(
+    lower: &[f64],
+    upper: &[f64],
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+) -> Result<SvgPlot> {
+    figure.validate()?;
+    axes.validate()?;
+    if lower.len() != upper.len() || lower.len() > figure.max_points {
         return Err(invalid("interval arrays require matching bounded lengths"));
     }
     for (&low, &high) in lower.iter().zip(upper) {
@@ -726,14 +748,14 @@ pub fn intervals_svg(lower: &[f64], upper: &[f64], options: &PlotOptions) -> Res
         .filter(|&(_, (&low, &high))| low.is_finite() && high.is_finite())
         .map(|(i, (&low, &high))| (i, low, high))
         .collect();
-    let x = Axis::from_values(valid.iter().flat_map(|v| [v.1, v.2]), options.x_limits);
-    let x = if options.x_limits.is_none() {
+    let x = Axis::from_values(valid.iter().flat_map(|v| [v.1, v.2]), axes.x_limits);
+    let x = if axes.x_limits.is_none() {
         x.padded(0.04)
     } else {
         x
     };
     // Interval i owns the one-based row i + 1; half a row of space keeps the outer rows whole.
-    let y = options.y_limits.map_or(
+    let y = axes.y_limits.map_or(
         Axis {
             low: 0.4,
             high: lower.len().max(1) as f64 + 0.6,
@@ -760,7 +782,7 @@ pub fn intervals_svg(lower: &[f64], upper: &[f64], options: &PlotOptions) -> Res
         items: "intervals",
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     let row_height = canvas.height / (y.high - y.low);
     let (width, cap) = if valid.len() > 40 {
         (1.4, (row_height * 0.3).clamp(1.5, 5.0))
@@ -816,16 +838,18 @@ pub fn intervals_svg(lower: &[f64], upper: &[f64], options: &PlotOptions) -> Res
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, matrices of different shapes or
-/// without two columns, more rows than `options.max_points`, or a finite box whose lower bound
-/// exceeds its upper bound.
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, matrices of different
+/// shapes or without two columns, more rows than `figure.max_points`, or a finite box whose lower
+/// bound exceeds its upper bound.
 pub fn boxes_svg(
     lower: ArrayView2<'_, f64>,
     upper: ArrayView2<'_, f64>,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
-    if lower.dim() != upper.dim() || lower.ncols() != 2 || lower.nrows() > options.max_points {
+    figure.validate()?;
+    axes.validate()?;
+    if lower.dim() != upper.dim() || lower.ncols() != 2 || lower.nrows() > figure.max_points {
         return Err(invalid(
             "boxes require matching bounded two-column matrices",
         ));
@@ -840,8 +864,8 @@ pub fn boxes_svg(
         }
         valid.push((row, low[0], low[1], high[0], high[1]));
     }
-    let x = Axis::from_values(valid.iter().flat_map(|v| [v.1, v.3]), options.x_limits);
-    let y = Axis::from_values(valid.iter().flat_map(|v| [v.2, v.4]), options.y_limits);
+    let x = Axis::from_values(valid.iter().flat_map(|v| [v.1, v.3]), axes.x_limits);
+    let y = Axis::from_values(valid.iter().flat_map(|v| [v.2, v.4]), axes.y_limits);
     // More than four boxes take their one-based input row as color, light (first) to dark (last).
     let ordered = valid.len() > 4;
     let rows = Axis {
@@ -856,7 +880,7 @@ pub fn boxes_svg(
     let points = valid.iter().filter(|v| v.1 == v.3 && v.2 == v.4).count();
     let mut decor = Decor {
         items: "boxes",
-        equal_aspect: crate::frame::spatial_equal_aspect(options),
+        equal_aspect: crate::frame::spatial_equal_aspect(axes),
         ..Decor::default()
     };
     if ordered {
@@ -901,7 +925,7 @@ pub fn boxes_svg(
             },
         });
     }
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     let width = if valid.len() > 10 { 1.2 } else { 1.6 };
     for &(row, x1, y1, x2, y2) in &valid {
         let color = if ordered {
@@ -952,30 +976,35 @@ pub fn boxes_svg(
 /// Draw one colored rectangular cell per finite sampled scalar, with a numerical color key.
 ///
 /// `x_edges` and `y_edges` are cell boundaries; `values` has `y_edges.len() - 1` rows and
-/// `x_edges.len() - 1` columns (`[y, x]` indexing). `options.color_label` names the scalar and
-/// its units on the key ("cell value" when empty). Finite values of one sign use a light-to-dark
-/// blue ramp over their range. Values of both signs use a diverging map (blue negative, grey
-/// zero, ochre positive) with zero at the grey center, so the sign stays readable. Nonfinite cells
-/// get a grey hatch, are named in the legend, and are counted. An all-missing field has no key. A
-/// constant finite field uses a padded key range. Cells show supplied samples, with no
-/// interpolation or guarantee between samples.
+/// `x_edges.len() - 1` columns (`[y, x]` indexing). `color_label` names the scalar and its units on
+/// the key, such as "axial force (kN)"; empty text gives "cell value". Finite values of one sign
+/// use a light-to-dark blue ramp over their range. Values of both signs use a diverging map (blue
+/// negative, grey zero, ochre positive) with zero at the grey center, so the sign stays readable.
+/// Nonfinite cells get a grey hatch, are named in the legend, and are counted. An all-missing field
+/// has no key. A constant finite field uses a padded key range. Cells show supplied samples, with
+/// no interpolation or guarantee between samples.
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, fewer than two edges on an
-/// axis, `values` of another shape, more cells than `options.max_points`, or edges that are not
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, a `color_label` over
+/// 4096 bytes or with a character that XML 1.0 forbids, fewer than two edges on an axis, `values`
+/// of another shape, more cells than `figure.max_points`, or edges that are not
 /// finite and strictly increasing.
 pub fn heatmap_svg(
     x_edges: &[f64],
     y_edges: &[f64],
     values: ArrayView2<'_, f64>,
-    options: &PlotOptions,
+    color_label: &str,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
+    crate::validate_label(color_label)?;
     if x_edges.len() < 2
         || y_edges.len() < 2
         || values.dim() != (y_edges.len() - 1, x_edges.len() - 1)
-        || values.len() > options.max_points
+        || values.len() > figure.max_points
     {
         return Err(invalid(
             "heatmap requires matching edge and cell dimensions within its limit",
@@ -988,22 +1017,22 @@ pub fn heatmap_svg(
             ));
         }
     }
-    let x = Axis::from_values(x_edges.iter().copied(), options.x_limits);
-    let y = Axis::from_values(y_edges.iter().copied(), options.y_limits);
+    let x = Axis::from_values(x_edges.iter().copied(), axes.x_limits);
+    let y = Axis::from_values(y_edges.iter().copied(), axes.y_limits);
     let (z, map) = crate::frame::scalar_key(values.iter().copied(), None);
     let finite = values.iter().filter(|v| v.is_finite()).count();
     let missing = values.len() - finite;
     // Cells in one physical unit on both axes keep their shape.
     let mut decor = Decor {
         pad: false,
-        equal_aspect: crate::frame::spatial_equal_aspect(options),
+        equal_aspect: crate::frame::spatial_equal_aspect(axes),
         items: "cells",
         ..Decor::default()
     };
     if finite > 0 {
         decor.colorbar = Some(Colorbar {
             axis: z,
-            label: crate::frame::color_label(options, "cell value"),
+            label: crate::frame::color_label(figure, color_label, "cell value"),
             map,
             integer: false,
             data: crate::frame::data_range(values.iter().copied()),
@@ -1023,7 +1052,7 @@ pub fn heatmap_svg(
             },
         });
     }
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     // Missing cells get a grey hatch, so they read neither as low values nor as background.
     missing_pattern(&mut canvas.svg);
     for ((row, col), &value) in values.indexed_iter() {
@@ -1051,7 +1080,7 @@ pub fn heatmap_svg(
 }
 
 /// Return the frame decorations of a history: a legend entry for unavailable values, if any, and
-/// the axis scales of the options.
+/// the axis scale of the horizontal axis.
 /// A record with a finite coordinate and a nonfinite value is unavailable; it is marked with a
 /// open grey triangle on the horizontal axis, outside the data area, so the reader sees where the
 /// line breaks and cannot read the marker as a value. A coordinate that the horizontal axis of

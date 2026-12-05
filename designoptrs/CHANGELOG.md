@@ -4,6 +4,24 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `PlotOptions` is split into `FigureOptions` (title, size, item limit, text sizes, and markup)
+  and `AxesOptions` (labels, limits, aspect, and scales). Views with one axes area take
+  `figure, axes`. Views that lay out their own panels take only `figure`: the Bayesian, progress,
+  population-stage, component-evolution, surrogate-calibration, box-history, and point-result
+  views.
+- `color_label` is a parameter of `heatmap_svg`, `truss_svg`, and `contour_svg` only.
+- `box_history_svg` takes `coordinate_label` and `coordinate_limits` for the shared horizontal
+  axis.
+- `PointResultPlotOptions`, `ParetoArchivePlotOptions`, and `ScalarizedObjectivePlotOptions` have
+  an `equal_aspect` field.
+- The Python plot functions take `figure={...}` and, for views with one axes area, `axes={...}`
+  in place of `options={...}`. `heatmap_svg` and `ContourData.svg` take `color_label=`, and
+  `box_history_svg` takes `coordinate_label=` and `coordinate_limits=`. A key in the wrong dict
+  raises `ValueError`.
+- `box_history_svg` follows `figure.height`: the data area of each panel is `height / 3.96`
+  pixels, at least 60. The default figure is unchanged.
+- `candidate_slice_svg` applies `figure.max_points` to the drawn intervals or triangles and
+  returns `InvalidInput` above it.
 - `solve_linear_program` keeps pivoting in Phase II until its optimality certificate (the
   weak-duality gap and the multiplier residuals) passes. When no column is material but the
   certificate fails, it enters the column with the largest attainable gain, within the pivot budget.

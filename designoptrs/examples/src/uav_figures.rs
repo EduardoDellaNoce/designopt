@@ -64,11 +64,11 @@ use crate::applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
-    BoxSceneStyle, Camera3d, CoordinateOrder, HistogramBins, HistogramMarker, Line3d, LinePattern,
-    NamedPlot, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, Point3d, ReferenceLine,
-    Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SsoMetricOptions, SvgPlot,
-    Triangle3d, box_scene, diagnostic_svg, histogram_svg, overlay_svg, scene3d_svg,
-    sso_metric_views, svg_grid_with_title,
+    AxesOptions, BoxSceneStyle, Camera3d, CoordinateOrder, FigureOptions, HistogramBins,
+    HistogramMarker, Line3d, LinePattern, NamedPlot, OverlayGeometry, OverlayLayer, OverlayOptions,
+    Point3d, ReferenceLine, Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle,
+    SsoMetricOptions, SvgPlot, Triangle3d, box_scene, diagnostic_svg, histogram_svg, overlay_svg,
+    scene3d_svg, sso_metric_views, svg_grid_with_title,
 };
 use designopt_regions::{CandidateRegion, Region};
 use designopt_sso::family::FamilyOptimizationResult;
@@ -690,7 +690,7 @@ pub struct UavFigureOptions {
     /// size that makes any figure or panel larger than 8192 pixels per side (the panel limit of a
     /// figure grid), so no figure fails in the middle of a run. Below 384 x 320, a run-distribution
     /// panel is narrower than 240 or lower than 200 pixels, the panel minimum of
-    /// `PlotOptions::validate`. The two limits apply separately, so the rule stays simple.
+    /// `FigureOptions::validate`. The two limits apply separately, so the rule stays simple.
     ///
     /// PNG copies ([`RunOptions::figure_formats`](crate::RunOptions::figure_formats) with `Png`)
     /// accept the same range. A composed figure whose PNG copy would exceed the raster limits of
@@ -771,21 +771,21 @@ impl UavFigureOptions {
         })
     }
 
-    /// Return the plot options of a figure or panel whose default size is `size`: the size and the text sizes of
+    /// Return the figure options of a figure or panel whose default size is `size`: the size and the text sizes of
     /// [`UavFigureOptions::figure_size`].
     ///
-    /// Output: `PlotOptions::default()` with the size of [`UavFigureOptions::scaled_size`] and each of the five text
+    /// Output: `FigureOptions::default()` with the size of [`UavFigureOptions::scaled_size`] and each of the five text
     /// sizes (12, 14, 16, 18, and 14 pixels by default) multiplied by the text scale `s = min(W / 640, H / 396)`, or
     /// 1 without `figure_size`. Every figure of the module takes its size and text from here, so the size rule and
     /// the text rule exist once. A grid title takes the `title_font_size` of its panels.
-    fn plot_options(&self, size: [u32; 2]) -> PlotOptions {
+    fn figure_options(&self, size: [u32; 2]) -> FigureOptions {
         let scale = self.figure_size.map_or(1.0, |[width, height]| {
             (f64::from(width) / f64::from(COST_FIGURE[0]))
                 .min(f64::from(height) / f64::from(COST_FIGURE[1]))
         });
         let [width, height] = self.scaled_size(size);
-        let standard = PlotOptions::default();
-        PlotOptions {
+        let standard = FigureOptions::default();
+        FigureOptions {
             width,
             height,
             text_font_size: scale * standard.text_font_size,
@@ -1089,7 +1089,8 @@ fn solution_space_figure(
             tiles.push(scene3d_svg(
                 &scene,
                 &camera,
-                &options.plot_options(tile_size),
+                &options.figure_options(tile_size),
+                &AxesOptions::default(),
             )?);
         } else {
             let mut layers = Vec::new();
@@ -1192,11 +1193,14 @@ fn solution_space_figure(
             tiles.push(overlay_svg(
                 &layers,
                 &OverlayOptions::default(),
-                &PlotOptions {
+                &FigureOptions {
                     title,
+                    ..options.figure_options(tile_size)
+                },
+                &AxesOptions {
                     x_label: labels[0].into(),
                     y_label: labels[1].into(),
-                    ..options.plot_options(tile_size)
+                    ..AxesOptions::default()
                 },
             )?);
         }
@@ -1209,7 +1213,7 @@ fn solution_space_figure(
             index + 1,
             component_name(component)
         ),
-        options.plot_options(tile_size).title_font_size,
+        options.figure_options(tile_size).title_font_size,
     )
 }
 
@@ -1297,11 +1301,14 @@ fn cost_figure(
         &OverlayOptions {
             integer_x_ticks: true,
         },
-        &PlotOptions {
+        &FigureOptions {
             title,
+            ..options.figure_options(COST_FIGURE)
+        },
+        &AxesOptions {
             x_label: "Number of component designs".into(),
             y_label: "Cost [$]".into(),
-            ..options.plot_options(COST_FIGURE)
+            ..AxesOptions::default()
         },
     )
 }
@@ -1492,7 +1499,12 @@ fn assignment_figure(
             axis_labels: [labels[0], labels[1], labels[2]].map(String::from),
             ..Default::default()
         };
-        return scene3d_svg(&scene, &camera, &options.plot_options(ASSIGNMENT_FIGURE));
+        return scene3d_svg(
+            &scene,
+            &camera,
+            &options.figure_options(ASSIGNMENT_FIGURE),
+            &AxesOptions::default(),
+        );
     }
     let mut layers = Vec::new();
     for (product, &group) in assignment.groups.iter().enumerate() {
@@ -1608,11 +1620,14 @@ fn assignment_figure(
     overlay_svg(
         &layers,
         &OverlayOptions::default(),
-        &PlotOptions {
+        &FigureOptions {
             title,
+            ..options.figure_options(ASSIGNMENT_FIGURE)
+        },
+        &AxesOptions {
             x_label: labels[0].into(),
             y_label: labels[1].into(),
-            ..options.plot_options(ASSIGNMENT_FIGURE)
+            ..AxesOptions::default()
         },
     )
 }
@@ -1632,10 +1647,11 @@ fn run_distribution_figure(
     component: QuadrotorComponent,
     options: &UavFigureOptions,
 ) -> Result<SvgPlot> {
-    let panel = |x_label: &str| PlotOptions {
+    let figure = options.figure_options(RUN_PANEL);
+    let axes = |x_label: &str| AxesOptions {
         x_label: x_label.into(),
         y_label: "Number of runs".into(),
-        ..options.plot_options(RUN_PANEL)
+        ..AxesOptions::default()
     };
     let median = |summary: Option<f64>| {
         summary
@@ -1674,13 +1690,15 @@ fn run_distribution_figure(
             &costs,
             HistogramBins::Auto,
             &cost_markers,
-            &panel("Final cost [$]"),
+            &figure,
+            &axes("Final cost [$]"),
         )?,
         histogram_svg(
             &counts,
             HistogramBins::Integers,
             &[],
-            &panel("Finite-cost assignments"),
+            &figure,
+            &axes("Finite-cost assignments"),
         )?,
     ];
     if options.metaheuristic_runtime {
@@ -1688,7 +1706,8 @@ fn run_distribution_figure(
             &study.runtimes,
             HistogramBins::Auto,
             &time_markers,
-            &panel("Runtime [s]"),
+            &figure,
+            &axes("Runtime [s]"),
         )?);
     }
     let runs = study.costs.len();
@@ -1700,7 +1719,7 @@ fn run_distribution_figure(
             component_name(component),
             runs.saturating_sub(study.finite_runs)
         ),
-        options.plot_options(RUN_PANEL).title_font_size,
+        options.figure_options(RUN_PANEL).title_font_size,
     )
 }
 
@@ -1749,11 +1768,14 @@ fn work_count_figure(series: &EvaluationSeries, options: &UavFigureOptions) -> R
         }],
         &[],
         &references,
-        &PlotOptions {
+        &FigureOptions {
             title: format!("Compensation evaluations per iteration ({subtotal})"),
+            ..options.figure_options(WORK_COUNT_FIGURE)
+        },
+        &AxesOptions {
             x_label: "Iteration".into(),
             y_label: "Base-model evaluations".into(),
-            ..options.plot_options(WORK_COUNT_FIGURE)
+            ..AxesOptions::default()
         },
     )
 }

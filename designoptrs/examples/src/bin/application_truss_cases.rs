@@ -42,9 +42,9 @@ use std::str::FromStr;
 use designopt_core::{DesignOptError, Result, format_general};
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, RunOutput, say};
 use designopt_plotting::{
-    Camera3d, PlotOptions, SvgPlot, TrussData, TrussDeformationOptions, TrussPlotOptions,
-    TrussStructureData, TrussStructureOptions, svg_grid_with_title, truss_diagnostic_svg,
-    truss_structure_svg,
+    AxesOptions, Camera3d, FigureOptions, SvgPlot, TrussData, TrussDeformationOptions,
+    TrussPlotOptions, TrussStructureData, TrussStructureOptions, svg_grid_with_title,
+    truss_diagnostic_svg, truss_structure_svg,
 };
 use designopt_truss::{
     TrussModel, TrussResult, analyze_truss, prescribed_displacements_from_mask, truss_strain,
@@ -492,12 +492,15 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         ..Camera3d::default()
     });
     // The truss panels keep their size: a truss drawing is drawn to scale.
-    let panel_options = |title: &str| PlotOptions {
+    let panel_figure = |title: &str| FigureOptions {
         title: title.into(),
-        x_label: "x (mm)".into(),
-        y_label: "y (mm)".into(),
         width: PANEL_SIZE[0],
         height: PANEL_SIZE[1],
+        ..Default::default()
+    };
+    let panel_axes = AxesOptions {
+        x_label: "x (mm)".into(),
+        y_label: "y (mm)".into(),
         ..Default::default()
     };
     let prescribed = prescribed_displacements_from_mask(data.fixed.view());
@@ -521,7 +524,8 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
             camera: camera.clone(),
             ..Default::default()
         },
-        &panel_options("Deformation"),
+        &panel_figure("Deformation"),
+        &panel_axes,
     )?;
     let response = |values: &Array1<f64>, label: &str, title: &str| {
         truss_diagnostic_svg(
@@ -541,7 +545,8 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
                 camera: camera.clone(),
                 ..Default::default()
             },
-            &panel_options(title),
+            &panel_figure(title),
+            &panel_axes,
         )
     };
     let strain = response(
@@ -554,6 +559,6 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         &[deformation, strain, stress],
         3,
         data.title,
-        PlotOptions::default().title_font_size,
+        FigureOptions::default().title_font_size,
     )
 }

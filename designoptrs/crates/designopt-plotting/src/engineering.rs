@@ -4,7 +4,7 @@ use crate::frame::{
     ColorMap, Colorbar, Handle, LegendEntry, Shape, marker_svg, number, scalar_key, scatter_marker,
 };
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex};
-use crate::{Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{AxesOptions, Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
@@ -20,20 +20,23 @@ use std::fmt::Write;
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, objective columns that are equal
-/// or out of range, `ranks` without one rank per row, or more rows than `options.max_points`.
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, objective columns that
+/// are equal or out of range, `ranks` without one rank per row, or more rows than
+/// `figure.max_points`.
 pub fn population_svg(
     objectives: ArrayView2<'_, f64>,
     x_objective: usize,
     y_objective: usize,
     ranks: Option<&[usize]>,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     if x_objective >= objectives.ncols()
         || y_objective >= objectives.ncols()
         || x_objective == y_objective
-        || objectives.nrows() > options.max_points
+        || objectives.nrows() > figure.max_points
         || ranks.is_some_and(|r| r.len() != objectives.nrows())
     {
         return Err(invalid(
@@ -49,8 +52,8 @@ pub fn population_svg(
             (x.is_finite() && y.is_finite()).then_some((i, x, y))
         })
         .collect();
-    let x = Axis::from_values(points.iter().map(|p| p.1), options.x_limits);
-    let y = Axis::from_values(points.iter().map(|p| p.2), options.y_limits);
+    let x = Axis::from_values(points.iter().map(|p| p.1), axes.x_limits);
+    let y = Axis::from_values(points.iter().map(|p| p.2), axes.y_limits);
     let maximum_rank = ranks
         .and_then(|r| r.iter().max().copied())
         .unwrap_or(1)
@@ -108,7 +111,7 @@ pub fn population_svg(
         legend_marker: Some(scatter_marker(points.len())),
         ..decor
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     let (radius, opacity) = scatter_marker(points.len());
     for &(index, x, y) in &points {
         let (px, py) = canvas.point(x, y);
@@ -162,17 +165,19 @@ fn rank_shape(rank: usize) -> Shape {
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, arrays of different lengths or
-/// longer than `options.max_points`, or a negative finite standard deviation.
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, arrays of different
+/// lengths or longer than `figure.max_points`, or a negative finite standard deviation.
 pub fn surrogate_svg(
     observed: &[f64],
     predicted: &[f64],
     standard_deviation: Option<&[f64]>,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     if observed.len() != predicted.len()
-        || observed.len() > options.max_points
+        || observed.len() > figure.max_points
         || standard_deviation.is_some_and(|s| s.len() != observed.len())
     {
         return Err(invalid("surrogate arrays require matching bounded lengths"));
@@ -199,10 +204,10 @@ pub fn surrogate_svg(
         points.iter().flat_map(|p| [p.0, p.1 - p.2, p.1 + p.2]),
         None,
     );
-    let x = options
+    let x = axes
         .x_limits
         .map_or(shared, |(low, high)| Axis { low, high });
-    let y = options
+    let y = axes
         .y_limits
         .map_or(shared, |(low, high)| Axis { low, high });
     let mut legend = vec![if standard_deviation.is_some() {
@@ -233,10 +238,10 @@ pub fn surrogate_svg(
         note: escape(&surrogate_note(
             &points,
             standard_deviation.is_some(),
-            crate::frame::label_unit(&options.y_label),
+            crate::frame::label_unit(&axes.y_label),
         )),
         legend,
-        equal_aspect: options.equal_aspect.unwrap_or(true),
+        equal_aspect: axes.equal_aspect.unwrap_or(true),
         items: "samples",
         ..Decor::default()
     };
@@ -245,7 +250,7 @@ pub fn surrogate_svg(
         legend_marker: Some(scatter_marker(points.len())),
         ..decor
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     let (x, y) = (canvas.x, canvas.y);
     let low = x.low.max(y.low);
     let high = x.high.min(y.high);
@@ -372,11 +377,13 @@ pub fn surrogate_residual_svg(
     observed: &[f64],
     predicted: &[f64],
     standard_deviation: Option<&[f64]>,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     if observed.len() != predicted.len()
-        || observed.len() > options.max_points
+        || observed.len() > figure.max_points
         || standard_deviation.is_some_and(|s| s.len() != observed.len())
     {
         return Err(invalid("surrogate arrays require matching bounded lengths"));
@@ -400,12 +407,12 @@ pub fn surrogate_residual_svg(
             .then_some((x, y, sigma))
         })
         .collect();
-    let x = Axis::from_values(points.iter().map(|p| p.0), options.x_limits);
+    let x = Axis::from_values(points.iter().map(|p| p.0), axes.x_limits);
     let reach = points
         .iter()
         .map(|p| (p.1 - p.0).abs() + p.2)
         .fold(0.0, f64::max);
-    let y = match options.y_limits {
+    let y = match axes.y_limits {
         Some((low, high)) => Axis { low, high },
         None if reach > 0.0 => Axis {
             low: -reach,
@@ -444,7 +451,7 @@ pub fn surrogate_residual_svg(
         note: escape(&surrogate_note(
             &points,
             standard_deviation.is_some(),
-            crate::frame::label_unit(&options.y_label),
+            crate::frame::label_unit(&axes.y_label),
         )),
         items: "samples",
         ..Decor::default()
@@ -454,7 +461,7 @@ pub fn surrogate_residual_svg(
         legend_marker: Some(scatter_marker(points.len())),
         ..decor
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     let (x0, zero) = canvas.point(canvas.x.low, 0.0);
     let (x1, _) = canvas.point(canvas.x.high, 0.0);
     write!(
@@ -496,40 +503,50 @@ pub fn surrogate_residual_svg(
     Ok(canvas.finish(points.len(), observed.len() - points.len()))
 }
 
-/// Project a truss onto two coordinate columns and draw indexed members.
+/// Project a truss onto the two coordinate columns `projection` and draw indexed members.
 ///
 /// Each member holds two distinct zero-based node indices. Optional `member_values` color the
-/// members; a nonfinite value omits its member and counts in `skipped`. Values with both signs
-/// use a diverging map centered at zero (blue negative, ochre positive); one-signed values use a
-/// light-to-dark blue ramp. A color key named by `options.color_label` gives the scale. Optional
-/// `displacement` rows match the nodes; `deformation_scale` multiplies them before projection,
-/// and the undeformed members stay visible as dashed grey lines. Up to 40 nodes get node markers;
-/// denser trusses show members only. Both screen axes use one scale, so the drawn geometry keeps
-/// its shape; the figure keeps its requested size, and a wide structure gets a lower data area
-/// centered in the figure. The figure draws supplied geometry; it does no structural analysis.
+/// members; a nonfinite value omits its member and counts in `skipped`. Values with both signs use
+/// a diverging map centered at zero (blue negative, ochre positive); one-signed values use a
+/// light-to-dark blue ramp. A color key gives the scale; `color_label` names it with its units,
+/// such as "axial force (kN)", and empty text gives "member value". Optional `displacement` rows
+/// match the nodes; `deformation_scale` multiplies them before projection, and the undeformed
+/// members stay visible as dashed grey lines. Up to 40 nodes get node markers; denser trusses show
+/// members only. Both screen axes use one scale, so the drawn geometry keeps its shape; the figure
+/// keeps its requested size, and a wide structure gets a lower data area centered in the figure.
+/// The figure draws supplied geometry; it does no structural analysis.
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, more nodes or members than
-/// `options.max_points`, projection axes that are equal or out of range, a nonfinite node or
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, a `color_label` over
+/// 4096 bytes or with a character that XML 1.0 forbids, more nodes or members than
+/// `figure.max_points`, projection columns that are equal or out of range, a nonfinite node or
 /// displacement, a nonfinite `deformation_scale`, `member_values` without one value per member,
 /// `displacement` of another shape than `nodes`, a member index that is out of range or repeats
 /// its node, or deformed coordinates that overflow.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The geometry, member values, displacement, color key, figure, and axes are distinct inputs."
+)]
 pub fn truss_svg(
     nodes: ArrayView2<'_, f64>,
     members: &[[usize; 2]],
-    axes: [usize; 2],
+    projection: [usize; 2],
     member_values: Option<&[f64]>,
     displacement: Option<ArrayView2<'_, f64>>,
     deformation_scale: f64,
-    options: &PlotOptions,
+    color_label: &str,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
-    if nodes.nrows() > options.max_points
-        || members.len() > options.max_points
-        || axes[0] >= nodes.ncols()
-        || axes[1] >= nodes.ncols()
-        || axes[0] == axes[1]
+    figure.validate()?;
+    axes.validate()?;
+    crate::validate_label(color_label)?;
+    if nodes.nrows() > figure.max_points
+        || members.len() > figure.max_points
+        || projection[0] >= nodes.ncols()
+        || projection[1] >= nodes.ncols()
+        || projection[0] == projection[1]
         || nodes.iter().any(|v| !v.is_finite())
         || !deformation_scale.is_finite()
         || member_values.is_some_and(|v| v.len() != members.len())
@@ -548,14 +565,14 @@ pub fn truss_svg(
         ));
     }
     let original: Vec<(f64, f64)> = (0..nodes.nrows())
-        .map(|row| (nodes[[row, axes[0]]], nodes[[row, axes[1]]]))
+        .map(|row| (nodes[[row, projection[0]]], nodes[[row, projection[1]]]))
         .collect();
     let mut projected = Vec::with_capacity(nodes.nrows());
     for row in 0..nodes.nrows() {
-        let x = nodes[[row, axes[0]]]
-            + displacement.map_or(0.0, |d| deformation_scale * d[[row, axes[0]]]);
-        let y = nodes[[row, axes[1]]]
-            + displacement.map_or(0.0, |d| deformation_scale * d[[row, axes[1]]]);
+        let x = nodes[[row, projection[0]]]
+            + displacement.map_or(0.0, |d| deformation_scale * d[[row, projection[0]]]);
+        let y = nodes[[row, projection[1]]]
+            + displacement.map_or(0.0, |d| deformation_scale * d[[row, projection[1]]]);
         if !x.is_finite() || !y.is_finite() {
             return Err(invalid("deformed truss coordinates overflowed"));
         }
@@ -568,8 +585,8 @@ pub fn truss_svg(
             .iter()
             .chain(if deformed { original.iter() } else { [].iter() })
     };
-    let x = Axis::from_values(shown().map(|p| p.0), options.x_limits);
-    let y = Axis::from_values(shown().map(|p| p.1), options.y_limits);
+    let x = Axis::from_values(shown().map(|p| p.0), axes.x_limits);
+    let y = Axis::from_values(shown().map(|p| p.1), axes.y_limits);
     let values = member_values.unwrap_or(&[]);
     let (z, map) = scalar_key(values.iter().copied(), None);
     let mut decor = Decor {
@@ -611,14 +628,14 @@ pub fn truss_svg(
     if values.iter().any(|v| v.is_finite()) {
         decor.colorbar = Some(Colorbar {
             axis: z,
-            label: crate::frame::color_label(options, "member value"),
+            label: crate::frame::color_label(figure, color_label, "member value"),
             map,
             integer: false,
             data: crate::frame::data_range(values.iter().copied()),
             bands: None,
         });
     }
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     if deformed {
         let mut reference = String::new();
         for pair in members {
@@ -730,7 +747,7 @@ fn standard_normal_quantile(p: f64) -> f64 {
 
 /// Draw the coverage calibration curve of a surrogate with Gaussian predictive uncertainty.
 ///
-/// Nonfinite samples are omitted and counted. `options.title` names the figure; the axis labels
+/// Nonfinite samples are omitted and counted. `figure.title` names the figure; the axis labels
 /// are fixed. For a nominal coverage `p`, the central interval of a Gaussian prediction is the
 /// mean ± z·σ, with z the standard normal quantile of (1 + p)/2. The blue step curve shows, for
 /// every `p` from 0 % to 100 %, the share of observations inside their own interval. It is exact:
@@ -749,8 +766,8 @@ fn standard_normal_quantile(p: f64) -> f64 {
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, arrays of different lengths or
-/// longer than `options.max_points`, or a negative finite standard deviation.
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure`, arrays of different lengths or
+/// longer than `figure.max_points`, or a negative finite standard deviation.
 ///
 /// # Notes
 ///
@@ -763,12 +780,12 @@ pub fn surrogate_calibration_svg(
     observed: &[f64],
     predicted: &[f64],
     standard_deviation: &[f64],
-    options: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
     if observed.len() != predicted.len()
         || observed.len() != standard_deviation.len()
-        || observed.len() > options.max_points
+        || observed.len() > figure.max_points
     {
         return Err(invalid(
             "calibration requires matching bounded observed, predicted, and deviation lengths",
@@ -845,17 +862,20 @@ pub fn surrogate_calibration_svg(
             })
             .collect()
     };
-    let panel = PlotOptions {
+    let panel = FigureOptions {
+        // The caller's limit admitted the samples above; the drawn records (step curve, band,
+        // identity line, and marks) get their own limit.
+        max_points: figure
+            .max_points
+            .max(curve.len() + band.len() + marked.len() + 2),
+        ..figure.clone()
+    };
+    let axes = AxesOptions {
         x_label: "nominal coverage of the central interval (%)".into(),
         y_label: "observed coverage (%)".into(),
         x_limits: Some((0.0, 100.0)),
         y_limits: Some((0.0, 100.0)),
-        // The caller's limit admitted the samples above; the drawn records (step curve, band,
-        // identity line, and marks) get their own limit.
-        max_points: options
-            .max_points
-            .max(curve.len() + band.len() + marked.len() + 2),
-        ..options.clone()
+        ..AxesOptions::default()
     };
     let series = [
         crate::Series2d {
@@ -904,7 +924,8 @@ pub fn surrogate_calibration_svg(
         )),
         ..crate::diagnostic::DiagnosticExtras::default()
     };
-    let mut plot = crate::diagnostic::diagnostic_layout(&series, &bands, &[], &panel, &extras)?;
+    let mut plot =
+        crate::diagnostic::diagnostic_layout(&series, &bands, &[], &panel, &axes, &extras)?;
     // The footer counts observations, the data of this view, instead of drawn coverage levels.
     plot.svg = plot.svg.replace(
         &crate::frame::count_note("coverage levels", plot.plotted, plot.skipped),

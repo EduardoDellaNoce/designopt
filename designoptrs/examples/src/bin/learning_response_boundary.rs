@@ -26,7 +26,7 @@
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{FigureColumn, FigureShape};
-use designopt_plotting::{PlotOptions, surrogate_svg};
+use designopt_plotting::{AxesOptions, FigureOptions, surrogate_svg};
 use designopt_surrogate::{
     GaussianProcessOptions, GaussianProcessSurrogate, LearningRunOptions, LimitCandidateStrategy,
     PredictionModel, ResponseLimits, regression_metrics, train_active,
@@ -144,10 +144,11 @@ fn main() -> Result<()> {
                 &observed,
                 &predicted,
                 deviation.as_deref(),
-                &PlotOptions {
+                &FigureOptions {
                     title: "Response validation after sequential learning".into(),
-                    ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+                    ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
                 },
+                &AxesOptions::default(),
             )?,
         )?;
     }

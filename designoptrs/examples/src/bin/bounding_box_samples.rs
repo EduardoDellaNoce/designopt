@@ -47,7 +47,9 @@ use designopt_plotting::style::{
     BAD_COLOR, BLUE, CYAN, FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, PURPLE,
     darker_color, is_light_color,
 };
-use designopt_plotting::{BoxOverlay, ColorCategory, PlotOptions, scatter_svg_colored_with_boxes};
+use designopt_plotting::{
+    AxesOptions, BoxOverlay, ColorCategory, FigureOptions, scatter_svg_colored_with_boxes,
+};
 use designopt_regions::{BoundingBoxRegion, CandidateRegion};
 use ndarray::{Array1, Array2, Axis, array, concatenate};
 use rand::{Rng, SeedableRng};
@@ -323,12 +325,15 @@ fn boxes_svg(
         &colors,
         &categories,
         &overlays,
-        &PlotOptions {
+        &FigureOptions {
             title: "Strict and relaxed bounding boxes".into(),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        },
+        &AxesOptions {
             x_label: "x1".into(),
             y_label: "x2".into(),
             equal_aspect: Some(true),
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            ..AxesOptions::default()
         },
     )
 }

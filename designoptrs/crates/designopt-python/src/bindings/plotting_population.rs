@@ -1,6 +1,6 @@
 //! Population stage views of differential evolution, the genetic algorithm, and particle swarm.
 
-use super::plotting::{PySvgPlot, check_keys, plot_options, required};
+use super::plotting::{PySvgPlot, check_keys, figure_options, required};
 use super::plotting_point_results::default_or_names;
 use super::scalars::checked_extract;
 use super::{BooleanArray1, RealArray1, RealArray2, native_error};
@@ -489,26 +489,26 @@ fn py_population_stage_data<'py>(
 /// The view has four stage panels per coordinate pair for differential evolution and the genetic algorithm,
 /// or one swarm panel per pair for particle swarm.
 ///
-/// Inputs: as `population_stage_data`, plus `options` (the plot options: size, title, item limit, and
-/// text sizes; the panels draw linear axes only). `frame=None` draws the static view of the last
+/// Inputs: as `population_stage_data`, plus `figure` (size, title, item limit, and text sizes; the
+/// panels draw linear axes only). `frame=None` draws the static view of the last
 /// record with the zoom to the designs; `frame=k` draws animation frame `k` with bound limits, so
 /// every frame of one history has the same size for `write_frame_sequence` and `write_gif`.
 /// Output: `plotted` counts the finite design markers and `skipped` the markers with a nonfinite
 /// coordinate. Errors (`ValueError`): the input and layout errors of `population_stage_data`.
-#[pyfunction(name = "population_stage_svg", signature = (history, *, frame=None, contour=None, style=None, options=None))]
+#[pyfunction(name = "population_stage_svg", signature = (history, *, frame=None, contour=None, style=None, figure=None))]
 fn py_population_stage_svg(
     history: &Bound<'_, PyDict>,
     #[pyo3(from_py_with = checked_extract)] frame: Option<usize>,
     contour: Option<&Bound<'_, PyDict>>,
     style: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let arrays = stage_history(history)?;
     let grid = objective_grid(contour)?;
     let style = stage_options(style)?;
-    let plot = plot_options(options)?;
+    let figure = figure_options(figure)?;
     Ok(PySvgPlot {
-        inner: population_stage_svg(&arrays.view(), frame, grid.as_ref(), &style, &plot)
+        inner: population_stage_svg(&arrays.view(), frame, grid.as_ref(), &style, &figure)
             .map_err(native_error)?,
     })
 }

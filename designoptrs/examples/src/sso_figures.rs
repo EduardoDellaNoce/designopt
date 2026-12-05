@@ -39,11 +39,11 @@
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
 use designopt_plotting::{
-    Camera3d, CandidatePlotOptions, CandidateSliceData, EvolutionLegend, EvolutionPanel,
-    EvolutionRegion, EvolutionSampleClass, FieldLimits, GrowthTarget, NamedPlot, PlotOptions,
-    RegionState, RegionStyle, SsoBoxBounds, SsoPhase, SsoRunHistory, SsoRunKind, SsoStage,
-    StageTimeSeries, candidate_slice, component_evolution_legend_height, component_evolution_scene,
-    component_evolution_svg, contours_2d, scene3d_svg, svg_grid,
+    AxesOptions, Camera3d, CandidatePlotOptions, CandidateSliceData, EvolutionLegend,
+    EvolutionPanel, EvolutionRegion, EvolutionSampleClass, FieldLimits, FigureOptions,
+    GrowthTarget, NamedPlot, RegionState, RegionStyle, SsoBoxBounds, SsoPhase, SsoRunHistory,
+    SsoRunKind, SsoStage, StageTimeSeries, candidate_slice, component_evolution_legend_height,
+    component_evolution_scene, component_evolution_svg, contours_2d, scene3d_svg, svg_grid,
 };
 use designopt_regions::{CandidateRegion, Region};
 use designopt_sso::batch::{
@@ -1373,7 +1373,7 @@ pub fn component_evolution(
                             // rows, as the renderer lays them out, so its data area keeps the size
                             // of the other panels. The height is zero without a legend.
                             let extra = component_evolution_legend_height(panel, &legend, &base)?;
-                            let grown = PlotOptions {
+                            let grown = FigureOptions {
                                 height: base.height + extra.ceil() as u32,
                                 ..base
                             };
@@ -1390,7 +1390,12 @@ pub fn component_evolution(
                             // The scene carries the panel title, which the renderer writes as
                             // the plot title.
                             let scene = component_evolution_scene(panel, &legend)?;
-                            scene3d_svg(&scene, &camera(&labels), &size(380, 350 + extra))?
+                            scene3d_svg(
+                                &scene,
+                                &camera(&labels),
+                                &size(380, 350 + extra),
+                                &AxesOptions::default(),
+                            )?
                         }
                     });
                 }
@@ -1411,22 +1416,22 @@ pub fn component_evolution(
     Ok(figures)
 }
 
-/// Return plot options of a size in pixels.
-fn size(width: u32, height: u32) -> PlotOptions {
-    PlotOptions {
+/// Return figure options of a size in pixels.
+fn size(width: u32, height: u32) -> FigureOptions {
+    FigureOptions {
         width,
         height,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     }
 }
 
-/// Raise plot options to the smallest size the plotting crate accepts.
+/// Raise figure options to the smallest size the plotting crate accepts.
 trait MinimumSize {
     /// Return the options with at least 240 by 200 pixels.
     fn with_min(self) -> Self;
 }
 
-impl MinimumSize for PlotOptions {
+impl MinimumSize for FigureOptions {
     fn with_min(mut self) -> Self {
         self.width = self.width.max(240);
         self.height = self.height.max(200);
@@ -1470,6 +1475,7 @@ fn draw_separate(
                 &scene,
                 &camera(&panel.axis_labels),
                 &size(if wide { 800 } else { 500 }, 440),
+                &AxesOptions::default(),
             )?;
             if !options.slice_panels {
                 return Ok(view);

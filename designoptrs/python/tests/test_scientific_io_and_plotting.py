@@ -140,7 +140,7 @@ class ScientificIoAndPlottingBehavior(unittest.TestCase):
         for triangle in surface.triangles:
             np.testing.assert_allclose(np.asarray(triangle["points"])[:, 0], 0.5)
         plots = [plot, contour.svg(), isosurface_scene(surface).svg(),
-            heatmap_svg([0.0, 1.0], [0.0, 1.0], [[float("nan")]], options={"color_label": "stress [Pa]"}),
+            heatmap_svg([0.0, 1.0], [0.0, 1.0], [[float("nan")]], color_label="stress [Pa]"),
             ellipsoid_scene([0.0, 0.0, 0.0], np.eye(3), latitude=3, longitude=4).svg(),
             truss_diagnostic_svg([[0.0, 0.0], [1.0, 0.0]], [[0, 1]], cross_section_areas=[1.0], element_response=[2.0])]
         for rendered in plots + [svg_grid(plots, 2)]:

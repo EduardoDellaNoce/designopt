@@ -87,7 +87,13 @@ fn closed_region_scene_skips_and_counts_back_faces() {
     let faces = slice.faces.len();
     let scene = candidate_slice_scene(&slice, 0.25).unwrap();
     assert!(scene.triangles.iter().all(|t| t.closed_surface));
-    let plot = scene3d_svg(&scene, &Camera3d::default(), &PlotOptions::default()).unwrap();
+    let plot = scene3d_svg(
+        &scene,
+        &Camera3d::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     let hidden = plot.hidden_back_faces;
     assert!(hidden > 0 && hidden < faces, "{hidden} of {faces}");
     assert_eq!((plot.plotted, plot.skipped), (faces + 12, 0), "counts");
@@ -111,7 +117,13 @@ fn closed_region_scene_skips_and_counts_back_faces() {
     for triangle in &mut open.triangles {
         triangle.closed_surface = false;
     }
-    let plot = scene3d_svg(&open, &Camera3d::default(), &PlotOptions::default()).unwrap();
+    let plot = scene3d_svg(
+        &open,
+        &Camera3d::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     assert_eq!(plot.hidden_back_faces, 0);
     assert_eq!((plot.plotted, plot.skipped), (faces + 12, 0));
     assert_eq!(plot.svg.matches("<path color=\"").count(), faces);
@@ -157,7 +169,13 @@ fn collapsed_region_is_unmarked_and_draws_every_face() {
             elevation: 90.0,
             ..Camera3d::default()
         };
-        let plot = scene3d_svg(&scene, &camera, &PlotOptions::default()).unwrap();
+        let plot = scene3d_svg(
+            &scene,
+            &camera,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap();
         assert_eq!(plot.hidden_back_faces, 0, "s = {s:e}");
         assert_eq!(
             plot.svg.matches("<path color=\"").count(),

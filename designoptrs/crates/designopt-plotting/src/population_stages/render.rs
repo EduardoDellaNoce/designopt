@@ -16,10 +16,12 @@ use crate::style::{
     BACKGROUND, BACKGROUND_COLOR, FIELD_LINE_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR,
     MEMBER_EDGE_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
 };
-use crate::{Axis, FigureText, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{
+    AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
+};
 use std::fmt::Write;
 
-/// Text sizes of a population stage view, in pixels, from the categories of [`PlotOptions`]:
+/// Text sizes of a population stage view, in pixels, from the categories of [`FigureOptions`]:
 /// title lines 15/18 of the title size, stage headings 15/16 of the label size (panel captions),
 /// legend entries the legend size, and ring names, stack notes, and footnotes the general text
 /// size. At the default sizes these are 15, 15, 14, and 12 pixels.
@@ -76,19 +78,18 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// the stages, the traced decision, the projections, and the static zoom.
 ///
 /// Inputs: `history`, `frame`, `contour`, and `options` as for
-/// [`population_stage_data`](super::population_stage_data), and `plot`:
-/// - `plot.width` and `plot.height` are the size of each panel in pixels; about 330 by 300 gives
-///   balanced panels. A panel with one screen scale on both axes keeps this size; its data area
-///   is centered in the panel.
-/// - `plot.max_points` bounds the total design markers of the figure.
-/// - `plot.title`, when not empty, replaces the first title line (method, pair note, iteration,
+/// [`population_stage_data`](super::population_stage_data), and `figure`:
+/// - `figure.width` and `figure.height` are the size of each panel in pixels; about 330 by 300
+///   gives balanced panels. A panel with one screen scale on both axes keeps this size; its data
+///   area is centered in the panel.
+/// - `figure.max_points` bounds the total design markers of the figure.
+/// - `figure.title`, when not empty, replaces the first title line (method, pair note, iteration,
 ///   and population size). The connector, highlight, and zoom lines stay, because they explain
 ///   marks in the panels.
-/// - `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and
-///   `plot.equal_aspect` are not used: the view names, limits, and scales its own panels.
-/// - The text sizes of `plot` apply: title lines are 15/18 of `title_font_size`, stage headings
+/// - The view names, limits, and scales its own panels.
+/// - The text sizes of `figure` apply: title lines are 15/18 of `title_font_size`, stage headings
 ///   15/16 of `label_font_size`, legend entries `legend_font_size`, and ring names, stack notes,
-///   and footnotes `text_font_size`; the panels take every size of `plot`.
+///   and footnotes `text_font_size`; the panels take every size of `figure`.
 ///
 /// Output: the figure, its `plotted` design markers (finite positions of the marker layers, also
 /// those clipped by a zoom window), and its `skipped` markers with a nonfinite coordinate. The
@@ -115,7 +116,7 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// the layout depends on the history and the options only: the bound limits, the legend slots,
 /// the title height of the longest title of all records, and a reserved line for the note
 /// `faded legend entries: not drawn in this frame`, which a frame with faded entries shows. Pass
-/// `|k| population_stage_svg(&history, Some(k), contour, &options, &plot)` to
+/// `|k| population_stage_svg(&history, Some(k), contour, &options, &figure)` to
 /// [`write_frame_sequence`](crate::animation::write_frame_sequence) to write an animation.
 ///
 /// Limits: texts are plain text, not math text (`x1`, `×`). The contour background has lines
@@ -125,17 +126,17 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// # Errors
 ///
 /// `InvalidInput` for the errors of [`population_stage_data`](super::population_stage_data),
-/// invalid `plot` options, a `plot.x_scale` or `plot.y_scale` that is not linear, more design
-/// markers than `plot.max_points`, and a figure wider or taller than 32768 pixels.
+/// invalid `figure` options, more design markers than `figure.max_points`, and a figure wider or
+/// taller than 32768 pixels.
 pub fn population_stage_svg(
     history: &PopulationStageHistory<'_>,
     frame: Option<usize>,
     contour: Option<&ObjectiveGrid>,
     options: &PopulationStageOptions,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    plot.validate()?;
-    let sizes = StageText::of(plot.text());
+    figure.validate()?;
+    let sizes = StageText::of(figure.text());
     let view = build(history, frame, contour, options)?;
     let data = &view.data;
     let markers: usize = data
@@ -144,13 +145,13 @@ pub fn population_stage_svg(
         .flat_map(|p| &p.layers)
         .map(|l| l.points.len())
         .sum();
-    if markers > plot.max_points {
+    if markers > figure.max_points {
         return Err(invalid(&format!(
-            "the population stage view has {markers} design markers, more than plot.max_points"
+            "the population stage view has {markers} design markers, more than figure.max_points"
         )));
     }
     let columns = data.grid[1];
-    let figure_width = plot.width as f64 * columns as f64;
+    let figure_width = figure.width as f64 * columns as f64;
     if figure_width > 32768.0 {
         return Err(invalid(
             "the population stage view exceeds 32768 pixels per side",
@@ -159,8 +160,8 @@ pub fn population_stage_svg(
     let text_room = figure_width - 24.0;
     // Title lines, broken at spaces to fit the figure width.
     let head = |lines: &mut Vec<String>| {
-        if !plot.title.is_empty() {
-            lines[0] = plot.title.clone();
+        if !figure.title.is_empty() {
+            lines[0] = figure.title.clone();
         }
     };
     let mut lines = data.title.clone();
@@ -195,7 +196,14 @@ pub fn population_stage_svg(
     let mut drawn = Vec::with_capacity(data.panels.len());
     let (mut plotted, mut skipped) = (0usize, 0usize);
     for index in 0..data.panels.len() {
-        let panel = draw_panel(&view, index, contour_lines.as_deref(), options, plot, sizes)?;
+        let panel = draw_panel(
+            &view,
+            index,
+            contour_lines.as_deref(),
+            options,
+            figure,
+            sizes,
+        )?;
         plotted += panel.plotted;
         skipped += panel.skipped;
         drawn.push(panel);
@@ -291,7 +299,7 @@ pub fn population_stage_svg(
     }
     for (index, (panel, body)) in data.panels.iter().zip(&drawn).enumerate() {
         let r = panel.cell / columns;
-        let x = (panel.cell % columns) as f64 * plot.width as f64;
+        let x = (panel.cell % columns) as f64 * figure.width as f64;
         if let Some(heading) = &panel.heading {
             let top = row_top[r] - band(r);
             write!(
@@ -321,8 +329,8 @@ pub fn population_stage_svg(
             index,
             x,
             row_top[r],
-            (plot.width, body.height as u32),
-            (plot.width, body.height as u32),
+            (figure.width, body.height as u32),
+            (figure.width, body.height as u32),
         );
     }
     y += 6.0;
@@ -703,34 +711,26 @@ fn draw_panel(
     index: usize,
     contour: Option<&[[[f64; 2]; 2]]>,
     options: &PopulationStageOptions,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     sizes: StageText,
 ) -> Result<DrawnPanel> {
     let panel = &view.data.panels[index];
     let styles = &view.layer_styles[index];
     let [a, b] = panel.pair;
     let zoomed = view.data.zoomed_variables.contains(&a) || view.data.zoomed_variables.contains(&b);
-    let panel_options = PlotOptions {
+    // The panels show the size, the text sizes, and the markup rule of the figure.
+    let panel_options = FigureOptions {
         title: String::new(),
+        ..figure.clone()
+    };
+    let panel_axes = AxesOptions {
         x_label: view.names[a].clone(),
         y_label: view.names[b].clone(),
-        width: plot.width,
-        height: plot.height,
         x_limits: Some(panel.x_limits),
         y_limits: Some(panel.y_limits),
-        max_points: plot.max_points,
-        color_label: String::new(),
+        x_scale: AxisScale::Linear,
+        y_scale: AxisScale::Linear,
         equal_aspect: Some(panel.equal_aspect),
-        // The panels draw linear axes; the canvas rejects another scale of `plot`.
-        x_scale: plot.x_scale,
-        y_scale: plot.y_scale,
-        // The panels show the text sizes and the markup rule of the figure.
-        text_font_size: plot.text_font_size,
-        axes_font_size: plot.axes_font_size,
-        label_font_size: plot.label_font_size,
-        title_font_size: plot.title_font_size,
-        legend_font_size: plot.legend_font_size,
-        interpreter: plot.interpreter,
     };
     let decor = Decor {
         equal_aspect: panel.equal_aspect,
@@ -742,6 +742,7 @@ fn draw_panel(
     };
     let mut canvas = Canvas::new(
         &panel_options,
+        &panel_axes,
         Axis {
             low: panel.x_limits.0,
             high: panel.x_limits.1,

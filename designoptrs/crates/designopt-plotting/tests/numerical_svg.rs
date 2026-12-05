@@ -1,8 +1,8 @@
 //! SVG behavior checks without windows or a browser.
 
 use designopt_plotting::{
-    BoxOverlay, HistoryLine, HistoryOrder, PlotOptions, SvgPlot, boxes_svg, heatmap_svg,
-    history_svg, history_xy_svg, intervals_svg, population_svg, scatter_svg,
+    AxesOptions, BoxOverlay, FigureOptions, HistoryLine, HistoryOrder, SvgPlot, boxes_svg,
+    heatmap_svg, history_svg, history_xy_svg, intervals_svg, population_svg, scatter_svg,
     scatter_svg_colored_with_boxes, surrogate_svg, truss_svg,
 };
 use ndarray::array;
@@ -34,34 +34,61 @@ fn colored_projection_retains_categories_overlays_and_missing_counts() {
         label: String::new(),
         dashed: false,
     }];
-    let options = PlotOptions {
+    let options = FigureOptions {
         title: "x < y & \"quoted\"".into(),
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
-    let plot =
-        scatter_svg_colored_with_boxes(points.view(), &colors, &[], &bounds, &options).unwrap();
+    let options_axes = AxesOptions::default();
+    let plot = scatter_svg_colored_with_boxes(
+        points.view(),
+        &colors,
+        &[],
+        &bounds,
+        &options,
+        &options_axes,
+    )
+    .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (2, 1));
     assert!(plot.svg.contains("#808080"));
     assert!(plot.svg.contains("#ff6400"));
     assert!(plot.svg.contains("#0a141e"));
     assert!(plot.svg.contains("x &lt; y &amp; &quot;quoted&quot;"));
     check_svg(&plot);
-    assert!(scatter_svg(points.view(), Some(&[true]), &options).is_err());
+    assert!(scatter_svg(points.view(), Some(&[true]), &options, &options_axes).is_err());
 }
 
 /// History gaps remain gaps. Extreme finite coordinates produce a finite SVG.
 #[test]
 fn history_gaps_and_extreme_axes_remain_truthful() {
-    let plot = history_svg(&[1., f64::NAN, 3., 4.], &PlotOptions::default()).unwrap();
+    let plot = history_svg(
+        &[1., f64::NAN, 3., 4.],
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (3, 1));
     let (_, path) = history_display(&plot);
     assert_eq!(path.matches('M').count(), 2);
     assert_eq!(path.matches('L').count(), 1);
     check_svg(&plot);
     let points = array![[-f64::MAX, -f64::MAX], [f64::MAX, f64::MAX]];
-    check_svg(&scatter_svg(points.view(), None, &PlotOptions::default()).unwrap());
+    check_svg(
+        &scatter_svg(
+            points.view(),
+            None,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap(),
+    );
     let empty = array![[f64::NAN, f64::INFINITY]];
-    let plot = scatter_svg(empty.view(), None, &PlotOptions::default()).unwrap();
+    let plot = scatter_svg(
+        empty.view(),
+        None,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (0, 1));
     check_svg(&plot);
 }
@@ -102,9 +129,10 @@ fn history_display(plot: &SvgPlot) -> (Vec<f64>, String) {
 /// Nonuniform coordinates retain their relative positions, range, and missing-record line gaps.
 #[test]
 fn explicit_history_retains_spacing_range_and_missing_gaps() {
-    let options = PlotOptions {
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions {
         x_label: "Iteration".into(),
-        ..Default::default()
+        ..AxesOptions::default()
     };
     let coordinates = [1.0, 10.0, 20.0];
     let complete = history_xy_svg(
@@ -113,6 +141,7 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         HistoryOrder::StrictlyIncreasing,
         HistoryLine::Straight,
         &options,
+        &options_axes,
     )
     .unwrap();
     let (positions, _) = history_display(&complete);
@@ -126,6 +155,7 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         HistoryOrder::StrictlyIncreasing,
         HistoryLine::Straight,
         &options,
+        &options_axes,
     )
     .unwrap();
     let (remaining, line) = history_display(&missing_middle);
@@ -141,6 +171,7 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         HistoryOrder::StrictlyIncreasing,
         HistoryLine::Straight,
         &options,
+        &options_axes,
     )
     .unwrap();
     // Equal screen positions show that the horizontal range still includes coordinate 1.
@@ -153,6 +184,7 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         HistoryOrder::StrictlyIncreasing,
         HistoryLine::Straight,
         &options,
+        &options_axes,
     )
     .unwrap();
     assert_eq!(
@@ -168,7 +200,8 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
 /// Ordering, matching lengths, and item bounds remain explicit across missing records and repeated coordinates.
 #[test]
 fn explicit_history_enforces_order_and_input_bounds() {
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions::default();
     assert_eq!(HistoryOrder::default(), HistoryOrder::StrictlyIncreasing);
     assert!(
         history_xy_svg(
@@ -176,7 +209,8 @@ fn explicit_history_enforces_order_and_input_bounds() {
             &[100., 200., 300.],
             HistoryOrder::StrictlyIncreasing,
             HistoryLine::Straight,
-            &options
+            &options,
+            &options_axes
         )
         .is_err()
     );
@@ -186,6 +220,7 @@ fn explicit_history_enforces_order_and_input_bounds() {
         HistoryOrder::Nondecreasing,
         HistoryLine::Straight,
         &options,
+        &options_axes,
     )
     .unwrap();
     let positions = history_display(&repeated).0;
@@ -197,7 +232,8 @@ fn explicit_history_enforces_order_and_input_bounds() {
             &[100., f64::NAN, 300.],
             HistoryOrder::Nondecreasing,
             HistoryLine::Straight,
-            &options
+            &options,
+            &options_axes
         )
         .is_err()
     );
@@ -207,7 +243,8 @@ fn explicit_history_enforces_order_and_input_bounds() {
             &[100., 200., 300.],
             HistoryOrder::Nondecreasing,
             HistoryLine::Straight,
-            &options
+            &options,
+            &options_axes
         )
         .is_err()
     );
@@ -217,7 +254,8 @@ fn explicit_history_enforces_order_and_input_bounds() {
             &[100.],
             HistoryOrder::StrictlyIncreasing,
             HistoryLine::Straight,
-            &options
+            &options,
+            &options_axes
         )
         .is_err()
     );
@@ -227,10 +265,11 @@ fn explicit_history_enforces_order_and_input_bounds() {
             &[100., 200., 300.],
             HistoryOrder::StrictlyIncreasing,
             HistoryLine::Straight,
-            &PlotOptions {
+            &FigureOptions {
                 max_points: 2,
                 ..options.clone()
-            }
+            },
+            &options_axes
         )
         .is_err()
     );
@@ -240,6 +279,7 @@ fn explicit_history_enforces_order_and_input_bounds() {
         HistoryOrder::StrictlyIncreasing,
         HistoryLine::Straight,
         &options,
+        &options_axes,
     )
     .unwrap();
     assert_eq!((empty.plotted, empty.skipped), (0, 0));
@@ -249,13 +289,15 @@ fn explicit_history_enforces_order_and_input_bounds() {
 /// Render generic box, grid, population, surrogate, and truss fixtures, with shape failures rejected.
 #[test]
 fn numerical_exports_accept_small_generic_inputs_and_reject_bad_shapes() {
-    let options = PlotOptions::default();
-    check_svg(&intervals_svg(&[0., 1.], &[0., 2.], &options).unwrap());
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions::default();
+    check_svg(&intervals_svg(&[0., 1.], &[0., 2.], &options, &options_axes).unwrap());
     check_svg(
         &boxes_svg(
             array![[0., 0.], [1., 1.]].view(),
             array![[0., 0.], [2., 3.]].view(),
             &options,
+            &options_axes,
         )
         .unwrap(),
     );
@@ -263,7 +305,9 @@ fn numerical_exports_accept_small_generic_inputs_and_reject_bad_shapes() {
         &[0., 1., 2.],
         &[0., 1.],
         array![[0., f64::NAN]].view(),
+        "",
         &options,
+        &options_axes,
     )
     .unwrap();
     assert_eq!((grid.plotted, grid.skipped), (1, 1));
@@ -275,10 +319,20 @@ fn numerical_exports_accept_small_generic_inputs_and_reject_bad_shapes() {
             1,
             Some(&[0, 1]),
             &options,
+            &options_axes,
         )
         .unwrap(),
     );
-    check_svg(&surrogate_svg(&[0., 1.], &[0.1, 1.1], Some(&[0.2, 0.1]), &options).unwrap());
+    check_svg(
+        &surrogate_svg(
+            &[0., 1.],
+            &[0.1, 1.1],
+            Some(&[0.2, 0.1]),
+            &options,
+            &options_axes,
+        )
+        .unwrap(),
+    );
     let nodes = array![[0., 0.], [1., 0.], [0., 1.]];
     check_svg(
         &truss_svg(
@@ -288,27 +342,60 @@ fn numerical_exports_accept_small_generic_inputs_and_reject_bad_shapes() {
             Some(&[-1., 2.]),
             None,
             1.,
+            "",
             &options,
+            &options_axes,
         )
         .unwrap(),
     );
-    assert!(truss_svg(nodes.view(), &[[0, 99]], [0, 1], None, None, 1., &options).is_err());
-    assert!(heatmap_svg(&[0., 0.], &[0., 1.], array![[1.]].view(), &options).is_err());
-    assert!(intervals_svg(&[2.], &[1.], &options).is_err());
-    assert!(surrogate_svg(&[0.], &[0.], Some(&[-1.]), &options).is_err());
+    assert!(
+        truss_svg(
+            nodes.view(),
+            &[[0, 99]],
+            [0, 1],
+            None,
+            None,
+            1.,
+            "",
+            &options,
+            &options_axes
+        )
+        .is_err()
+    );
+    assert!(
+        heatmap_svg(
+            &[0., 0.],
+            &[0., 1.],
+            array![[1.]].view(),
+            "",
+            &options,
+            &options_axes
+        )
+        .is_err()
+    );
+    assert!(intervals_svg(&[2.], &[1.], &options, &options_axes).is_err());
+    assert!(surrogate_svg(&[0.], &[0.], Some(&[-1.]), &options, &options_axes).is_err());
 }
 
 /// Axis spans that floating-point numbers resolve poorly still produce a finite SVG.
 #[test]
 fn nearly_unresolvable_axes_still_finish() {
-    let options = PlotOptions {
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions {
         x_limits: Some((1e16, 1e16 + 4.0)),
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
-    check_svg(&history_svg(&[1.0, 2.0], &options).unwrap());
+    check_svg(&history_svg(&[1.0, 2.0], &options, &options_axes).unwrap());
     check_svg(
-        &designopt_plotting::ellipse_svg([0.0; 2], [5e-323; 2], 0.0, 8, &PlotOptions::default())
-            .unwrap(),
+        &designopt_plotting::ellipse_svg(
+            [0.0; 2],
+            [5e-323; 2],
+            0.0,
+            8,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap(),
     );
 }
 
@@ -329,28 +416,45 @@ fn colored_scatter_names_every_category_with_its_count() {
             label: "bad design".into(),
         },
     ];
-    let options = PlotOptions::default();
-    let plot =
-        scatter_svg_colored_with_boxes(points.view(), &colors, &categories, &[], &options).unwrap();
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions::default();
+    let plot = scatter_svg_colored_with_boxes(
+        points.view(),
+        &colors,
+        &categories,
+        &[],
+        &options,
+        &options_axes,
+    )
+    .unwrap();
     check_svg(&plot);
     assert!(plot.svg.contains(">good design (2)<"));
     assert!(plot.svg.contains(">bad design (1)<"));
     assert!(
-        scatter_svg_colored_with_boxes(points.view(), &colors, &categories[..1], &[], &options)
-            .is_err()
+        scatter_svg_colored_with_boxes(
+            points.view(),
+            &colors,
+            &categories[..1],
+            &[],
+            &options,
+            &options_axes
+        )
+        .is_err()
     );
 }
 
 /// A step history holds each value until the next record.
 #[test]
 fn step_history_holds_values_until_the_next_record() {
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions::default();
     let plot = history_xy_svg(
         &[0., 10., 20.],
         &[3., 2., 1.],
         HistoryOrder::StrictlyIncreasing,
         HistoryLine::Step,
         &options,
+        &options_axes,
     )
     .unwrap();
     check_svg(&plot);
@@ -387,7 +491,8 @@ fn diverging_keys_keep_zero_grey_on_lopsided_ranges() {
             response_limits: Some((-1e16, 1.0)),
             ..TrussPlotOptions::default()
         },
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     check_svg(&plot);
@@ -396,7 +501,9 @@ fn diverging_keys_keep_zero_grey_on_lopsided_ranges() {
         &[0., 1., 2., 3.],
         &[0., 1.],
         array![[-0.2, 0.0, 3.0]].view(),
-        &PlotOptions::default(),
+        "",
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     assert!(
@@ -413,12 +520,87 @@ fn box_history_counts_bound_pairs_and_rejects_reversed_bounds() {
     let lower = array![[0., 1.], [0.5, f64::NAN], [1., 2.]];
     let upper = array![[4., 5.], [3.5, 4.], [3., 3.]];
     let names = ["x1 (mm)".to_string(), "x2 (mm)".to_string()];
-    let options = PlotOptions::default();
-    let plot = box_history_svg(lower.view(), upper.view(), &names, None, &options).unwrap();
+    let options = FigureOptions::default();
+    let plot = box_history_svg(
+        lower.view(),
+        upper.view(),
+        &names,
+        None,
+        None,
+        None,
+        &options,
+    )
+    .unwrap();
     check_svg(&plot);
     assert_eq!((plot.plotted, plot.skipped), (5, 1));
     let reversed = array![[5., 1.], [0.5, 1.], [1., 2.]];
-    assert!(box_history_svg(reversed.view(), upper.view(), &names, None, &options).is_err());
+    assert!(
+        box_history_svg(
+            reversed.view(),
+            upper.view(),
+            &names,
+            None,
+            None,
+            None,
+            &options
+        )
+        .is_err()
+    );
+}
+
+/// A taller `figure.height` gives taller box-history panels.
+#[test]
+fn box_history_panels_follow_the_figure_height() {
+    use designopt_plotting::box_history_svg;
+    let lower = array![[0., 1.], [1., 2.]];
+    let upper = array![[4., 5.], [3., 3.]];
+    let names = ["x1".to_string(), "x2".to_string()];
+    let root_height = |height: u32| {
+        let figure = FigureOptions {
+            height,
+            ..FigureOptions::default()
+        };
+        let plot = box_history_svg(
+            lower.view(),
+            upper.view(),
+            &names,
+            None,
+            None,
+            None,
+            &figure,
+        )
+        .unwrap();
+        let root = &plot.svg[plot.svg.find("<svg").unwrap()..];
+        let start = root.find(" height=\"").unwrap() + 9;
+        let end = start + root[start..].find('"').unwrap();
+        root[start..end].parse::<f64>().unwrap()
+    };
+    assert!(root_height(792) > root_height(FigureOptions::default().height));
+}
+
+/// A candidate slice with more intervals than `figure.max_points` is an input error.
+#[test]
+fn candidate_slice_geometry_respects_max_points() {
+    use designopt_plotting::{CandidateSliceData, candidate_slice_svg};
+    let data = CandidateSliceData {
+        dimensions: vec![0],
+        envelope: vec![[0.0, 10.0]],
+        fixed_variables: vec![0.0],
+        intervals: vec![[1.0, 2.0], [4.0, 5.0], [7.0, 8.0]],
+        ..CandidateSliceData::default()
+    };
+    let draw = |max_points: usize| {
+        let figure = FigureOptions {
+            max_points,
+            ..FigureOptions::default()
+        };
+        candidate_slice_svg(&data, &[], &figure, &AxesOptions::default())
+    };
+    assert_eq!(draw(3).unwrap().plotted, 3);
+    assert!(matches!(
+        draw(2),
+        Err(designopt_plotting::DesignOptError::InvalidInput(message)) if message.contains("max_points")
+    ));
 }
 
 /// A residual plot states its error and coverage and counts nonfinite samples as omitted.
@@ -429,7 +611,8 @@ fn surrogate_residuals_report_error_and_coverage() {
         &[1., 2., 3., f64::NAN],
         &[1.5, 2., 2.5, 1.],
         Some(&[1., 1., 0.1, 1.]),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     check_svg(&plot);
@@ -453,7 +636,8 @@ fn classified_scatter_matrix_names_classes_and_box() {
     let good = [true, false, true];
     let low = [0.0, 0.0];
     let high = [0.6, 0.6];
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions::default();
     let plot = scatter_matrix_svg(
         samples.view(),
         &names,
@@ -461,6 +645,7 @@ fn classified_scatter_matrix_names_classes_and_box() {
         Some((&low, &high)),
         false,
         &options,
+        &options_axes,
     )
     .unwrap();
     check_svg(&plot);
@@ -478,7 +663,8 @@ fn classified_scatter_matrix_names_classes_and_box() {
             Some(&good),
             Some((&reversed, &high)),
             false,
-            &options
+            &options,
+            &options_axes
         )
         .is_err()
     );
@@ -488,7 +674,7 @@ fn classified_scatter_matrix_names_classes_and_box() {
 #[test]
 fn calibration_curve_counts_observations_and_rejects_bad_deviations() {
     use designopt_plotting::surrogate_calibration_svg;
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
     let plot = surrogate_calibration_svg(
         &[1., 2., 3., f64::NAN],
         &[1.5, 2., 2.5, 1.],
@@ -528,7 +714,8 @@ fn short_diverging_key_keeps_zero_label() {
             node_displacements: None,
         },
         &TrussPlotOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     check_svg(&plot);
@@ -544,10 +731,11 @@ fn short_diverging_key_keeps_zero_label() {
 #[test]
 fn calibration_one_sigma_share_matches_the_surrogate_note() {
     use designopt_plotting::surrogate_calibration_svg;
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions::default();
     let plot = surrogate_calibration_svg(&[0.0], &[1.0], &[1.0], &options).unwrap();
     assert!(plot.svg.contains("68.3 (±1σ) → 100 %"));
-    let parity = surrogate_svg(&[0.0], &[1.0], Some(&[1.0]), &options).unwrap();
+    let parity = surrogate_svg(&[0.0], &[1.0], Some(&[1.0]), &options, &options_axes).unwrap();
     assert!(
         parity
             .svg
@@ -558,9 +746,24 @@ fn calibration_one_sigma_share_matches_the_surrogate_note() {
 /// The surrogate note states a finite error and mean residual for extreme residuals.
 #[test]
 fn surrogate_note_survives_extreme_residuals() {
-    let options = PlotOptions::default();
-    let huge = surrogate_svg(&[-1e308, 0., 0., 0.], &[1e308, 0., 0., 0.], None, &options).unwrap();
-    let tiny = surrogate_svg(&[1e308, 0.], &[1e308, 1e-100], None, &options).unwrap();
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions::default();
+    let huge = surrogate_svg(
+        &[-1e308, 0., 0., 0.],
+        &[1e308, 0., 0., 0.],
+        None,
+        &options,
+        &options_axes,
+    )
+    .unwrap();
+    let tiny = surrogate_svg(
+        &[1e308, 0.],
+        &[1e308, 1e-100],
+        None,
+        &options,
+        &options_axes,
+    )
+    .unwrap();
     // sqrt((2e308)^2 / 4) = 1e308; sqrt((1e-100)^2 / 2) = 7.07e-101 and mean 5e-101.
     assert!(huge.svg.contains("root-mean-square error 1×10^308"));
     assert!(tiny.svg.contains("root-mean-square error 7.07×10^−101"));
@@ -616,7 +819,8 @@ fn diverging_key_gradient_matches_the_member_colors() {
             response_limits: Some((-1.0, 3.0)),
             ..TrussPlotOptions::default()
         },
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     let gradient = plot.svg.split("<linearGradient").nth(1).unwrap();

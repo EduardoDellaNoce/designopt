@@ -5573,22 +5573,12 @@ HistoryLineName: TypeAlias = Literal['line', 'stairs', 'stem']
 HistoryRendererName: TypeAlias = Literal['line', 'stairs', 'stem', 'semilogx', 'semilogy', 'loglog']
 LinePatternName: TypeAlias = Literal['solid', 'dashed', 'dotted']
 
-class PlotOptions(TypedDict, total=False):
-    """Set the native figure size, text sizes in pixels, axis scales, markup, and item limit."""
+class FigureOptions(TypedDict, total=False):
+    """Set the native figure title, size, text sizes in pixels, markup, and item limit."""
     title: str
-    x_label: str
-    y_label: str
     width: int
     height: int
-    x_limits: tuple[float, float] | None
-    y_limits: tuple[float, float] | None
     max_points: int
-    color_label: str
-    equal_aspect: bool | None
-    x_scale: AxisScaleName
-    y_scale: AxisScaleName
-    x_linear_threshold: float
-    y_linear_threshold: float
     text_font_size: float
     axes_font_size: float
     label_font_size: float
@@ -5597,6 +5587,18 @@ class PlotOptions(TypedDict, total=False):
     interpreter: TextInterpreterName
     figure_size: tuple[float, float]
     figure_size_units: LengthUnitName
+
+class AxesOptions(TypedDict, total=False):
+    """Set the labels, limits, aspect, and scales of one native axes area."""
+    x_label: str
+    y_label: str
+    x_limits: tuple[float, float] | None
+    y_limits: tuple[float, float] | None
+    equal_aspect: bool | None
+    x_scale: AxisScaleName
+    y_scale: AxisScaleName
+    x_linear_threshold: float
+    y_linear_threshold: float
 
 class ColorCategory(TypedDict):
     """Name of one caller-defined sample color, for the legend of a colored scatter."""
@@ -5735,6 +5737,7 @@ class PointResultPlotOptions(TypedDict, total=False):
     pairwise_projections: bool
     selected_pairs: Sequence[Sequence[int]] | None
     maximum_history_ticks: int | None
+    equal_aspect: bool | None
 
 class PointResultLandscape(TypedDict, total=False):
     """Hold the grid nodes, objective grid, and residual grids of a two-variable dashboard."""
@@ -5769,6 +5772,7 @@ class ParetoArchivePlotOptions(TypedDict, total=False):
     show_population: bool
     line_type: HistoryRendererName
     use_design_space_as_axis_limits: bool
+    equal_aspect: bool | None
 
 class ScalarizedObjectivePlotOptions(TypedDict, total=False):
     """Set the names, renderer, and objective ranges of the scalarized-objective views."""
@@ -5776,6 +5780,7 @@ class ScalarizedObjectivePlotOptions(TypedDict, total=False):
     scalar_name: str
     line_type: HistoryRendererName
     fit_objective_axis_limits: bool
+    equal_aspect: bool | None
 
 class DesignVariableSummaryPlotOptions(TypedDict, total=False):
     """Set the names, axis rule, renderer, and iteration ticks of the per-variable summaries."""
@@ -6789,7 +6794,7 @@ class TextOptions(TypedDict, total=False):
     color: Color | None
 
 class LegendOptions(TypedDict, total=False):
-    """Override the size in points of the projection legend entries; None keeps the legend size of the plot options."""
+    """Override the size in points of the projection legend entries; None keeps the legend size of the figure options."""
     font_size: float | None
 
 class ProjectionStyle(TypedDict, total=False):

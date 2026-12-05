@@ -6,8 +6,8 @@
 
 use designopt_plotting::style::BLUE;
 use designopt_plotting::{
-    CoordinateOrder, DesignOptError, FigureExporter, FigureFormat, PlotOptions, Series2d,
-    SeriesStyle, diagnostic_svg, svg_grid,
+    AxesOptions, CoordinateOrder, DesignOptError, FigureExporter, FigureFormat, FigureOptions,
+    Series2d, SeriesStyle, diagnostic_svg, svg_grid,
 };
 
 /// The exporter writes a PNG of the figure size times the scale, and format names follow the build.
@@ -23,12 +23,13 @@ fn exporter_writes_a_png_of_the_figure() {
         }],
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: "Export check".into(),
             width: 400,
             height: 300,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )
     .unwrap();
     let folder = tempfile::tempdir().unwrap();

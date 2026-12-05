@@ -37,7 +37,7 @@ use designopt_core::{
 };
 use designopt_examples::product_family_demos::{checked_count, scientific};
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
-use designopt_plotting::{PlotOptions, surrogate_svg, svg_grid};
+use designopt_plotting::{AxesOptions, FigureOptions, surrogate_svg, svg_grid};
 use designopt_surrogate::{LinearOptions, LinearSurrogate, PredictionModel, TrainableModel};
 use ndarray::{Array1, Array2, Axis, array};
 use rand::{Rng, SeedableRng};
@@ -304,17 +304,20 @@ fn main() -> Result<()> {
                 &observed,
                 &responses,
                 None,
-                &PlotOptions {
+                &FigureOptions {
                     title: format!(
                         "output {}: RMS residual {}",
                         output + 1,
                         scientific(*residual, 1)
                     ),
-                    x_label: format!("observed output {}", output + 1),
-                    y_label: format!("mapping response {}", output + 1),
                     width: PANEL_SIZE[0],
                     height: PANEL_SIZE[1],
-                    ..Default::default()
+                    ..FigureOptions::default()
+                },
+                &AxesOptions {
+                    x_label: format!("observed output {}", output + 1),
+                    y_label: format!("mapping response {}", output + 1),
+                    ..AxesOptions::default()
                 },
             )?);
         }

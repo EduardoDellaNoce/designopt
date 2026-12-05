@@ -6,8 +6,8 @@
 use designopt_plotting::style::MarkerShape;
 use designopt_plotting::style::{BLUE, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
-    AxisScale, LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions,
-    overlay_svg, svg_grid, svg_grid_with_title,
+    AxesOptions, AxisScale, FigureOptions, LinePattern, OverlayGeometry, OverlayLayer,
+    OverlayOptions, overlay_svg, svg_grid, svg_grid_with_title,
 };
 
 /// Parse an SVG document completely and fail on malformed XML.
@@ -73,12 +73,19 @@ fn layers() -> Vec<OverlayLayer> {
 /// An overlay draws its geometry, counts omissions, and keeps legend-only entries.
 #[test]
 fn overlay_draws_polygons_lines_and_markers_and_counts_omissions() {
-    let options = PlotOptions {
+    let options = FigureOptions::default();
+    let options_axes = AxesOptions {
         x_label: "Mass [g]".into(),
         y_label: "Size [inch]".into(),
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
-    let plot = overlay_svg(&layers(), &OverlayOptions::default(), &options).unwrap();
+    let plot = overlay_svg(
+        &layers(),
+        &OverlayOptions::default(),
+        &options,
+        &options_axes,
+    )
+    .unwrap();
     parse(&plot.svg);
     // 4 square vertices, 4 finite polyline points, and 2 finite markers; one NaN point and one
     // infinite marker are skipped.
@@ -105,15 +112,24 @@ fn overlay_draws_polygons_lines_and_markers_and_counts_omissions() {
         outline: None,
         line_width: 1.4,
     };
-    let plot = overlay_svg(&broken, &OverlayOptions::default(), &options).unwrap();
+    let plot = overlay_svg(&broken, &OverlayOptions::default(), &options, &options_axes).unwrap();
     // A polygon with a nonfinite vertex is omitted whole, so its 3 vertices count as skipped.
     assert_eq!((plot.plotted, plot.skipped), (6, 5));
 
-    let logarithmic = PlotOptions {
+    let logarithmic = options.clone();
+    let logarithmic_axes = AxesOptions {
         x_scale: AxisScale::Log,
-        ..options.clone()
+        ..options_axes.clone()
     };
-    assert!(overlay_svg(&layers(), &OverlayOptions::default(), &logarithmic).is_err());
+    assert!(
+        overlay_svg(
+            &layers(),
+            &OverlayOptions::default(),
+            &logarithmic,
+            &logarithmic_axes
+        )
+        .is_err()
+    );
     let mut opaque = layers();
     opaque[0].geometry = OverlayGeometry::Polygon {
         vertices: vec![[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
@@ -121,18 +137,25 @@ fn overlay_draws_polygons_lines_and_markers_and_counts_omissions() {
         outline: None,
         line_width: 1.4,
     };
-    assert!(overlay_svg(&opaque, &OverlayOptions::default(), &options).is_err());
+    assert!(overlay_svg(&opaque, &OverlayOptions::default(), &options, &options_axes).is_err());
 }
 
 /// A titled grid draws its title once above the composed panels and keeps every panel.
 #[test]
 fn svg_grid_with_title_adds_one_title() {
-    let options = PlotOptions {
+    let options = FigureOptions {
         width: 420,
         height: 360,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
-    let panel = overlay_svg(&layers(), &OverlayOptions::default(), &options).unwrap();
+    let options_axes = AxesOptions::default();
+    let panel = overlay_svg(
+        &layers(),
+        &OverlayOptions::default(),
+        &options,
+        &options_axes,
+    )
+    .unwrap();
     let panels = [panel.clone(), panel];
     let title = "Component 1: motor solution spaces";
     let titled = svg_grid_with_title(&panels, 2, title, 18.0).unwrap();

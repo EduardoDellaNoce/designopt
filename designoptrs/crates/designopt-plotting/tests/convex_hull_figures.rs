@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_plotting::{PlotOptions, convex_hull_scene, convex_hull_svg};
+use designopt_plotting::{AxesOptions, FigureOptions, convex_hull_scene, convex_hull_svg};
 use ndarray::array;
 
 /// Parse an SVG document completely and fail on malformed XML.
@@ -22,7 +22,13 @@ fn convex_hull_svg_draws_one_segment_per_edge() {
     let square = array![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     // The edges are out of boundary order, so joined edges would draw diagonal chords.
     let edges = array![[0_usize, 1], [2, 3], [1, 2], [3, 0]];
-    let plot = convex_hull_svg(square.view(), edges.view(), &PlotOptions::default()).unwrap();
+    let plot = convex_hull_svg(
+        square.view(),
+        edges.view(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (4, 0));
     parse(&plot.svg);
     assert!(
@@ -41,7 +47,13 @@ fn convex_hull_svg_draws_one_segment_per_edge() {
 
     let line = array![[3.0], [1.0], [2.0]];
     let endpoints = array![[1_usize], [0]];
-    let plot = convex_hull_svg(line.view(), endpoints.view(), &PlotOptions::default()).unwrap();
+    let plot = convex_hull_svg(
+        line.view(),
+        endpoints.view(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (2, 0));
     parse(&plot.svg);
 }
@@ -79,7 +91,8 @@ fn hull_figures_reject_an_index_outside_the_points() {
         convex_hull_svg(
             square.view(),
             array![[0_usize, 4]].view(),
-            &PlotOptions::default()
+            &FigureOptions::default(),
+            &AxesOptions::default()
         )
         .is_err()
     );

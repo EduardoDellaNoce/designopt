@@ -5,8 +5,8 @@
 
 use designopt_plotting::style::{BLUE, CYAN, FIELD_LINE_COLOR, NEUTRAL_COLOR, darker_color};
 use designopt_plotting::{
-    ContourData, ContourLayer, ContourSegment, CoordinateOrder, LinePattern, PlotOptions, Series2d,
-    SeriesStyle, contour_overlay_svg,
+    AxesOptions, ContourData, ContourLayer, ContourSegment, CoordinateOrder, FigureOptions,
+    LinePattern, Series2d, SeriesStyle, contour_overlay_svg,
 };
 
 /// Parse an SVG document completely and fail on malformed XML.
@@ -48,7 +48,13 @@ fn contour_overlay_draws_layers_beneath_series_and_counts_only_series() {
         style: SeriesStyle::LineAndMarkers(CoordinateOrder::AsProvided),
         dashed: false,
     }];
-    let plot = contour_overlay_svg(&layers, &series, &PlotOptions::default()).unwrap();
+    let plot = contour_overlay_svg(
+        &layers,
+        &series,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     parse(&plot.svg);
     assert_eq!((plot.plotted, plot.skipped), (4, 0));
     assert!(
@@ -98,7 +104,13 @@ fn contour_overlay_draws_layers_in_the_exact_caller_color() {
         style: SeriesStyle::Line(CoordinateOrder::AsProvided),
         dashed: false,
     }];
-    let plot = contour_overlay_svg(&layers, &series, &PlotOptions::default()).unwrap();
+    let plot = contour_overlay_svg(
+        &layers,
+        &series,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     parse(&plot.svg);
     let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
     assert_eq!(

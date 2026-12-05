@@ -67,7 +67,8 @@ use designopt_core::{DesignBox, DesignEvaluation, DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg, svg_grid,
+    AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
+    svg_grid,
 };
 use designopt_sso::{
     BoxOptimizationResult, BoxSsoCallbacks, BoxSsoOptions, GrowthAdaptation, OptimizationPhase,
@@ -387,29 +388,35 @@ fn draw_alternatives(runs: &[AlternativeRun]) -> Result<SvgPlot> {
         &rates,
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: "Exploration growth rates".into(),
-            x_label: "exploration iteration".into(),
-            y_label: "growth rate".into(),
             width: 520,
             height: 460,
-            ..Default::default()
+            ..FigureOptions::default()
+        },
+        &AxesOptions {
+            x_label: "exploration iteration".into(),
+            y_label: "growth rate".into(),
+            ..AxesOptions::default()
         },
     )?;
     let boxes_panel = diagnostic_svg(
         &boxes,
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: "Returned boxes".into(),
+            width: 520,
+            height: 460,
+            ..FigureOptions::default()
+        },
+        &AxesOptions {
             x_label: "x1".into(),
             y_label: "x2".into(),
             x_limits: Some((-1.2, 1.2)),
             y_limits: Some((-0.75, 0.75)),
             equal_aspect: Some(true),
-            width: 520,
-            height: 460,
-            ..Default::default()
+            ..AxesOptions::default()
         },
     )?;
     svg_grid(&[rates_panel, boxes_panel], 2)

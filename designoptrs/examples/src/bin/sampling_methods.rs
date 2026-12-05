@@ -51,7 +51,7 @@ use designopt_core::{
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
+    AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rand::SeedableRng;
@@ -437,14 +437,17 @@ fn region_svg(region: &RegionSamples) -> Result<SvgPlot> {
         &series,
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: format!("Sampling methods: region {}", region.name),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        },
+        &AxesOptions {
             x_label: "x1".into(),
             y_label: "x2".into(),
             x_limits: Some((lower[0], upper[0])),
             y_limits: Some((lower[1], upper[1])),
             equal_aspect: Some(true),
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            ..AxesOptions::default()
         },
     )
 }

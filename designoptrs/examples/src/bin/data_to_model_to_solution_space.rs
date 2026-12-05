@@ -83,9 +83,9 @@ use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_io::model_data::read_workbook_model_data;
 use designopt_io::workbook::WorkbookLimits;
 use designopt_plotting::{
-    CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions, MarkerOptions,
-    PlotOptions, ProjectionStyle, RegressionMetricsView, SectionPlotOptions, SectionPrediction,
-    cross_validation_svg, scatter_matrix_svg, surrogate_sections_svg, svg_grid,
+    AxesOptions, CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions,
+    FigureOptions, MarkerOptions, ProjectionStyle, RegressionMetricsView, SectionPlotOptions,
+    SectionPrediction, cross_validation_svg, scatter_matrix_svg, surrogate_sections_svg, svg_grid,
 };
 use designopt_point::EvaluationBudget;
 use designopt_point::workflow::{
@@ -803,10 +803,11 @@ fn main() -> LessonResult<()> {
                 None,
                 None,
                 true,
-                &PlotOptions {
+                &FigureOptions {
                     title: "Data scatter".into(),
-                    ..Default::default()
+                    ..FigureOptions::default()
                 },
+                &AxesOptions::default(),
             )?,
         )?;
         // One panel per measure and fold, titled with the fold R-squared and RMSE.
@@ -880,13 +881,20 @@ fn main() -> LessonResult<()> {
                 ..projection_style(session.domain.config())?
             };
             // A row of projection panels keeps its panel size: the panel count sets the frame.
-            let panel = PlotOptions {
+            let panel = FigureOptions {
                 width: PANEL_SIZE[0],
                 height: PANEL_SIZE[1],
-                ..PlotOptions::default()
+                ..FigureOptions::default()
             };
             let panels = (0..config.desired_pairs.len())
-                .map(|index| session.projection_svg_with_style(index, &style, &panel))
+                .map(|index| {
+                    session.projection_svg_with_style(
+                        index,
+                        &style,
+                        &panel,
+                        &AxesOptions::default(),
+                    )
+                })
                 .collect::<designopt_xray::Result<Vec<_>>>()?;
             let columns = panels.len().min(config.maximum_number_of_plots_per_row);
             out.write_svg("solution_box_projections.svg", &svg_grid(&panels, columns)?)?;

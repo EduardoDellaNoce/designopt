@@ -84,7 +84,7 @@ use designopt_examples::sso_figures::region_slice;
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{BAD_COLOR, BLUE, GOOD_COLOR, darker_color};
 use designopt_plotting::{
-    EvolutionLegend, EvolutionPanel, EvolutionRegion, EvolutionSampleClass, PlotOptions,
+    EvolutionLegend, EvolutionPanel, EvolutionRegion, EvolutionSampleClass, FigureOptions,
     RegionState, RegionStyle, SsoPhase, SvgPlot, component_evolution_legend_height,
     component_evolution_svg, svg_grid,
 };
@@ -963,10 +963,10 @@ fn stage_figure(
     })
     .map(|(class, _)| class)
     .collect();
-    let base = PlotOptions {
+    let base = FigureOptions {
         width: 380,
         height: 360,
-        ..Default::default()
+        ..FigureOptions::default()
     };
     let mut panels = Vec::new();
     for (index, stage) in stages.iter().enumerate() {
@@ -1016,7 +1016,7 @@ fn stage_figure(
         // The panel that carries the legend grows by the height of its legend rows, so its data area keeps the
         // size of the other panels. The height is zero without a legend.
         let extra = component_evolution_legend_height(&panel, &legend, &base)?;
-        let options = PlotOptions {
+        let options = FigureOptions {
             height: base.height + extra.ceil() as u32,
             ..base.clone()
         };

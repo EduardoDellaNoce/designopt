@@ -24,7 +24,7 @@ use designopt_examples::truss_movable_nodes::{
 };
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions};
 use designopt_plotting::{
-    AzimuthRotationOptions, Camera3d, Line3d, LinePattern, PlotOptions, Scene3d,
+    AxesOptions, AzimuthRotationOptions, Camera3d, FigureOptions, Line3d, LinePattern, Scene3d,
     azimuth_rotation_frame,
 };
 use designopt_truss::{
@@ -504,7 +504,8 @@ fn view_angles_match_the_reference_vector() {
             &scene,
             &Camera3d::default(),
             &options,
-            &PlotOptions::default(),
+            &FigureOptions::default(),
+            &AxesOptions::default(),
             frame,
         )
         .unwrap();

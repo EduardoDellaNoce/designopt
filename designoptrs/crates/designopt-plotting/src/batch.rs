@@ -824,7 +824,7 @@ fn curve_marks(
 /// (raw without one). The last measure, last purity, and total evaluations are the values of the
 /// last iteration; a nonfinite last value is unavailable, not replaced by an earlier value. Case
 /// IDs are drawn as typed (see [`identifier`]). The views draw the default text sizes of
-/// [`crate::PlotOptions`] with the [`crate::TextInterpreter::Tex`] markup.
+/// [`crate::FigureOptions`] with the [`crate::TextInterpreter::Tex`] markup.
 ///
 /// The result is `PerformanceComparison-Evaluations`, then `PerformanceComparison-Cost` when the
 /// finite totals of the runs (the box run does not count) take more than one distinct value, then
@@ -1862,7 +1862,7 @@ fn final_view(
 /// Draw the one-option sensitivity view of one selection.
 ///
 /// Each `measure` is divided by `scale.normalization`. The view draws the default text sizes of
-/// [`crate::PlotOptions`] with the [`crate::TextInterpreter::Tex`] markup.
+/// [`crate::FigureOptions`] with the [`crate::TextInterpreter::Tex`] markup.
 ///
 /// The result is one figure with three stacked panels that share the option value as horizontal
 /// coordinate: the last measure, the total evaluations (`0` to `1.15 max(1, largest finite

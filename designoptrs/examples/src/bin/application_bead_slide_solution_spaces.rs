@@ -48,7 +48,7 @@ use designopt_plotting::style::{
     BLUE, CYAN, FigureColumn, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, PURPLE,
 };
 use designopt_plotting::{
-    BoxSceneStyle, Camera3d, CoordinateOrder, NamedPlot, PlotOptions, ReferenceLine,
+    AxesOptions, BoxSceneStyle, Camera3d, CoordinateOrder, FigureOptions, NamedPlot, ReferenceLine,
     SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SsoComparisonOptions, SsoComparisonRun,
     SsoMetricOptions, SvgPlot, Triangle3d, box_scene, diagnostic_svg, scene3d_svg,
     sso_comparison_views, sso_metric_views, svg_grid_with_title,
@@ -240,12 +240,15 @@ fn curve_figure(study: &BeadSlideStudy, with_box: bool) -> Result<SvgPlot> {
             label: "end height".into(),
             color: PHASE_COLOR,
         }],
-        &PlotOptions {
+        &FigureOptions {
             title,
+            ..FigureOptions::default()
+        },
+        &AxesOptions {
             x_label: "horizontal distance x (m)".into(),
             y_label: "height h (m)".into(),
             x_limits: Some((0.0, study.options.horizontal_distance)),
-            ..Default::default()
+            ..AxesOptions::default()
         },
     )
 }
@@ -309,12 +312,12 @@ fn component_figure<'a>(study: &'a BeadSlideStudy, index: usize) -> Result<SvgPl
     );
     // Two or three heights: a square figure. Its view holds one short title line, so the component name goes into a
     // grid title band inside the square, and the measures stay the view title.
-    let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+    let square = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full);
     let (name, measures) = title
         .split_once(": ")
         .map_or((title.as_str(), ""), |(name, measures)| (name, measures));
-    let below_name = || -> Result<PlotOptions> {
-        Ok(PlotOptions {
+    let below_name = || -> Result<FigureOptions> {
+        Ok(FigureOptions {
             title: measures.into(),
             height: height_below_title([square.width, square.height], square.title_font_size)?,
             ..square.clone()
@@ -346,12 +349,15 @@ fn component_figure<'a>(study: &'a BeadSlideStudy, index: usize) -> Result<SvgPl
                 &series,
                 &[],
                 &[],
-                &PlotOptions {
+                &FigureOptions {
                     title,
+                    ..FigureOptions::default()
+                },
+                &AxesOptions {
                     x_label: labels[0].clone(),
                     y_label: "row: 0 box, 1 planar trimming, 2 corner removal".into(),
                     y_limits: Some((-0.5, 2.5)),
-                    ..Default::default()
+                    ..AxesOptions::default()
                 },
             )
         }
@@ -381,10 +387,11 @@ fn component_figure<'a>(study: &'a BeadSlideStudy, index: usize) -> Result<SvgPl
                 &series,
                 &[],
                 &[],
-                &PlotOptions {
+                &below_name()?,
+                &AxesOptions {
                     x_label: labels[0].clone(),
                     y_label: labels[1].clone(),
-                    ..below_name()?
+                    ..AxesOptions::default()
                 },
             )?;
             svg_grid_with_title(&[view], 1, name, square.title_font_size)
@@ -433,6 +440,7 @@ fn component_figure<'a>(study: &'a BeadSlideStudy, index: usize) -> Result<SvgPl
                     ..Default::default()
                 },
                 &below_name()?,
+                &AxesOptions::default(),
             )?;
             svg_grid_with_title(&[view], 1, name, square.title_font_size)
         }

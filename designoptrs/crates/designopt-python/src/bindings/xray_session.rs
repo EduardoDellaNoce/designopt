@@ -1444,25 +1444,28 @@ impl PyXRaySession {
     /// - `style` (dict): a `ProjectionStyle` mapping, such as `projection_style()`, or `{}` for the
     ///   default style. With `style["axes_labels"]` None, the axes take the labels of the variables
     ///   of the pair.
-    /// - `options` (dict or None): the plot options. Without explicit limits, the axes span the
+    /// - `figure` (dict or None): the figure options. Default None.
+    /// - `axes` (dict or None): the axes options. Without explicit limits, the axes span the
     ///   design-space bounds of the pair. Default None.
     ///
     /// Returns an `SvgPlot`.
     ///
     /// Raises `RuntimeError` without current projections, and `ValueError` for an invalid panel
     /// index, style, or plot option.
-    #[pyo3(signature = (projection_index, style, *, options=None))]
+    #[pyo3(signature = (projection_index, style, *, figure=None, axes=None))]
     fn projection_svg_with_style(
         &self,
         #[pyo3(from_py_with = super::scalars::checked_extract)] projection_index: usize,
         style: &Bound<'_, PyDict>,
-        options: Option<&Bound<'_, PyDict>>,
+        figure: Option<&Bound<'_, PyDict>>,
+        axes: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<super::plotting::PySvgPlot> {
         let style = super::plotting_sso::projection_style_from_python(Some(style))?;
-        let options = super::plotting::plot_options(options)?;
+        let figure = super::plotting::figure_options(figure)?;
+        let axes = super::plotting::axes_options(axes)?;
         let svg = self
             .inner
-            .projection_svg_with_style(projection_index, &style, &options);
+            .projection_svg_with_style(projection_index, &style, &figure, &axes);
         take_error(&self.errors)?;
         Ok(super::plotting::PySvgPlot {
             inner: svg.map_err(xray_error)?,

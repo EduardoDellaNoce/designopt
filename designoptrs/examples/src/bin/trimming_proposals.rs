@@ -74,9 +74,9 @@ use designopt_core::{
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{BAD_COLOR, BLUE, GOOD_COLOR, MarkerShape, NEUTRAL_COLOR, PURPLE};
 use designopt_plotting::{
-    BoxSceneStyle, Camera3d, LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions,
-    PlotOptions, Point3d, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, box_scene, overlay_svg,
-    scene3d_svg, svg_grid,
+    AxesOptions, BoxSceneStyle, Camera3d, FigureOptions, LinePattern, OverlayGeometry,
+    OverlayLayer, OverlayOptions, Point3d, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot,
+    box_scene, overlay_svg, scene3d_svg, svg_grid,
 };
 use designopt_regions::{
     CornerCut, CornerTrimmingOptions, PlanarCut, PlanarTrimmingOptions, RegionCut, RegionError,
@@ -611,16 +611,19 @@ fn panel_2d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> R
     overlay_svg(
         &layers,
         &OverlayOptions::default(),
-        &PlotOptions {
+        &FigureOptions {
             title: panel_title(cut, index)?,
+            width: 420,
+            height: 520,
+            ..FigureOptions::default()
+        },
+        &AxesOptions {
             x_label: "x1".into(),
             y_label: "x2".into(),
             x_limits: Some((0.0, 1.0)),
             y_limits: Some((0.0, 1.0)),
             equal_aspect: Some(true),
-            width: 420,
-            height: 520,
-            ..Default::default()
+            ..AxesOptions::default()
         },
     )
 }
@@ -729,12 +732,13 @@ fn panel_3d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> R
             axis_labels: ["x1".into(), "x2".into(), "x3".into()],
             ..Default::default()
         },
-        &PlotOptions {
+        &FigureOptions {
             title: panel_title(cut, index)?,
             width: 400,
             height: 560,
-            ..Default::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )
 }
 

@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::style::{FigureColumn, FigureShape, GOLDEN_RATIO, figure_size, item_color};
-use designopt_plotting::{Camera3d, PlotOptions, Point3d, Scene3d, scene3d_svg};
+use designopt_plotting::{AxesOptions, Camera3d, FigureOptions, Point3d, Scene3d, scene3d_svg};
 
 /// Return the number written after ` name="` in `tag`.
 fn attribute(tag: &str, name: &str) -> f64 {
@@ -54,12 +54,14 @@ fn side_view(depth: f64, width: u32, height: u32) -> String {
         normalize_axes: false,
         axis_labels: ["x", "y", "z"].map(String::from),
     };
-    let options = PlotOptions {
+    let options = FigureOptions {
         width,
         height,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
-    scene3d_svg(&scene, &camera, &options).unwrap().svg
+    scene3d_svg(&scene, &camera, &options, &AxesOptions::default())
+        .unwrap()
+        .svg
 }
 
 /// An equal-scale view with wide content keeps its requested size and centers its data area.
@@ -131,12 +133,12 @@ fn shape_names_and_the_default_size_agree() {
     assert_eq!(FigureShape::from_name("golden"), None);
     // The choice-name rule folds ASCII case, as for the column names.
     assert_eq!(FigureShape::from_name("Square"), Some(FigureShape::Square));
-    let default = PlotOptions::default();
+    let default = FigureOptions::default();
     assert_eq!(
         [default.width, default.height],
         figure_size(FigureShape::Landscape, FigureColumn::Full)
     );
-    let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+    let square = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full);
     assert_eq!([square.width, square.height], [480, 480]);
     square.validate().unwrap();
 }

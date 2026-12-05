@@ -62,7 +62,8 @@ use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{BLUE, NEUTRAL_COLOR, PURPLE};
 use designopt_plotting::{
-    CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg, svg_grid,
+    AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
+    svg_grid,
 };
 use designopt_regions::{
     AnalyticalScoreProvider, CandidateRegion, Region, RegionDescriptor, RegionError, RegionResult,
@@ -456,15 +457,18 @@ fn draw_comparison(comparison: &ProductSamplingComparison) -> Result<SvgPlot> {
             },
         ]
     };
-    let options = |title: String, x_label: &str, y_label: &str| PlotOptions {
+    let figure = |title: String| FigureOptions {
         title,
+        width: 480,
+        height: 500,
+        ..Default::default()
+    };
+    let axes = |x_label: &str, y_label: &str| AxesOptions {
         x_label: x_label.into(),
         y_label: y_label.into(),
         x_limits: Some((0.0, 1.0)),
         y_limits: Some((0.0, 1.0)),
         equal_aspect: Some(true),
-        width: 480,
-        height: 500,
         ..Default::default()
     };
     let mut disk = vec![Series2d {
@@ -495,20 +499,18 @@ fn draw_comparison(comparison: &ProductSamplingComparison) -> Result<SvgPlot> {
         &disk,
         &[],
         &[],
-        &options("Component 0: disk".into(), "x1", "x2"),
+        &figure("Component 0: disk".into()),
+        &axes("x1", "x2"),
     )?;
     let product_panel = diagnostic_svg(
         &product,
         &[],
         &[],
-        &options(
-            format!(
-                "Components 1 and 2: membership tests {} vs {}",
-                comparison.individual_membership_tests, comparison.all_feasible_membership_tests
-            ),
-            "x3",
-            "x4",
-        ),
+        &figure(format!(
+            "Components 1 and 2: membership tests {} vs {}",
+            comparison.individual_membership_tests, comparison.all_feasible_membership_tests
+        )),
+        &axes("x3", "x4"),
     )?;
     svg_grid(&[disk_panel, product_panel], 2)
 }

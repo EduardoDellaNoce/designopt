@@ -43,9 +43,9 @@
 use designopt_core::{DesignBox, DesignOptError, Result, sample_latin_hypercube};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::{
-    CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions, PlotOptions,
-    RegressionMetricsView, SectionPlotOptions, SectionPrediction, cross_validation_svg,
-    scatter_matrix_svg, surrogate_sections_svg,
+    AxesOptions, CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions,
+    FigureOptions, RegressionMetricsView, SectionPlotOptions, SectionPrediction,
+    cross_validation_svg, scatter_matrix_svg, surrogate_sections_svg,
 };
 use designopt_surrogate::{
     CrossValidationOptions, LinearOptions, LinearSurrogate, PredictionModel, RegressionMetrics,
@@ -236,10 +236,11 @@ fn main() -> Result<()> {
             None,
             None,
             true,
-            &PlotOptions {
+            &FigureOptions {
                 title: "Data scatter".into(),
-                ..Default::default()
+                ..FigureOptions::default()
             },
+            &AxesOptions::default(),
         )?;
         out.write_svg("data_scatter.svg", &scatter)?;
 

@@ -62,8 +62,8 @@ use designopt_examples::sso_figures::box_run_history;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{BLUE, FigureColumn, FigureShape, NEUTRAL_COLOR};
 use designopt_plotting::{
-    CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SsoMetricOptions, diagnostic_svg,
-    sso_metric_views,
+    AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SsoMetricOptions,
+    diagnostic_svg, sso_metric_views,
 };
 use designopt_sso::{BoxSsoOptions, LeannessPolicy, RequirementSpace, optimize_box};
 use ndarray::{ArrayView2, array};
@@ -387,14 +387,17 @@ fn main() -> Result<()> {
             &series,
             &[],
             &[],
-            &PlotOptions {
+            &FigureOptions {
                 title: format!("{}: box requirement space", rule.as_str()),
+                ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            },
+            &AxesOptions {
                 x_label: "x1".into(),
                 y_label: "x2".into(),
                 x_limits: Some((DESIGN_SPACE.0[0], DESIGN_SPACE.1[0])),
                 y_limits: Some((DESIGN_SPACE.0[1], DESIGN_SPACE.1[1])),
                 equal_aspect: Some(true),
-                ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+                ..AxesOptions::default()
             },
         )?;
         out.write_svg("ellipses_and_box.svg", &plot)?;

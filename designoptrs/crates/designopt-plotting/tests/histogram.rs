@@ -6,7 +6,8 @@
 use std::path::Path;
 
 use designopt_plotting::{
-    DesignOptError, HistogramBins, HistogramMarker, PlotOptions, histogram_counts, histogram_svg,
+    AxesOptions, DesignOptError, FigureOptions, HistogramBins, HistogramMarker, histogram_counts,
+    histogram_svg,
 };
 
 /// Read one reference-vector file of this crate as JSON.
@@ -65,7 +66,8 @@ fn histogram_without_finite_values_shows_a_note() {
         &[f64::NAN, f64::INFINITY],
         HistogramBins::Auto,
         &[],
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (0, 2));
@@ -87,7 +89,8 @@ fn histogram_without_finite_values_shows_a_note() {
             label: "Median".into(),
             dashed: true,
         }],
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (3, 1));
@@ -113,7 +116,13 @@ fn histogram_rejects_bins_without_distinct_edges() {
         );
     }
     assert!(matches!(
-        histogram_svg(&[1e16], HistogramBins::Auto, &[], &PlotOptions::default()),
+        histogram_svg(
+            &[1e16],
+            HistogramBins::Auto,
+            &[],
+            &FigureOptions::default(),
+            &AxesOptions::default()
+        ),
         Err(DesignOptError::InvalidInput(_))
     ));
     for (values, bins) in [

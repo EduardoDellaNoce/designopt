@@ -14,7 +14,7 @@
 //!     BayesianProgressOptions, bayesian_history, bayesian_progress_1d,
 //! };
 //! use designopt_plotting::output::create_run_folder;
-//! use designopt_plotting::{BayesianFigureOptions, PlotOptions, bayesian_history_svg};
+//! use designopt_plotting::{BayesianFigureOptions, FigureOptions, bayesian_history_svg};
 //! use designopt_point::bayesian::{AcquisitionFunction, BayesianOptions, bayesian_optimization};
 //! use designopt_point::population::PopulationProblem;
 //! use ndarray::{ArrayView1, array};
@@ -40,13 +40,13 @@
 //!     Some(&mut objective),
 //!     &mut AcquisitionFunction::default(),
 //!     &BayesianProgressOptions::default(),
-//!     &PlotOptions::default(),
+//!     &FigureOptions::default(),
 //! )?;
 //! let folder = create_run_folder("RESULTS", "bayesian_progress")?;
 //! for figure in &figures {
 //!     figure.plot.write(folder.join(format!("{}.svg", figure.name)))?;
 //! }
-//! let history_plot = PlotOptions { height: 260, ..PlotOptions::default() };
+//! let history_plot = FigureOptions { height: 260, ..FigureOptions::default() };
 //! bayesian_history_svg(&bayesian_history(&result), &BayesianFigureOptions::default(), &history_plot)?
 //!     .write(folder.join("bayesian_history.svg"))?;
 //! # Ok::<(), designopt_core::DesignOptError>(())
@@ -79,8 +79,8 @@ use std::rc::Rc;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_plotting::{
     AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
-    BayesianFrame, BayesianHistory, BayesianHistoryRecord, BayesianScoreKind, PlotOptions, SvgPlot,
-    bayesian_frame_svg,
+    BayesianFrame, BayesianHistory, BayesianHistoryRecord, BayesianScoreKind, FigureOptions,
+    SvgPlot, bayesian_frame_svg,
 };
 use designopt_point::Objective;
 use designopt_point::bayesian::{
@@ -107,7 +107,7 @@ pub enum ObjectiveCurve {
     Supplied(Array2<f64>),
 }
 
-/// Controls of [`bayesian_progress_1d`]. Size, title, and item budget come from [`PlotOptions`].
+/// Controls of [`bayesian_progress_1d`]. Size, title, and item budget come from [`FigureOptions`].
 #[derive(Debug, Clone)]
 pub struct BayesianProgressOptions {
     /// Grid points of every drawn curve, evenly spaced from the lower to the upper bound, both
@@ -225,7 +225,7 @@ pub struct BayesianProgressFigure {
 /// # Errors
 ///
 /// - `InvalidInput`: the errors of [`BayesianProgressOptions::validate`] and of
-///   `PlotOptions::validate`; another dimension than one; a fixed design variable; objective values
+///   `FigureOptions::validate`; another dimension than one; a fixed design variable; objective values
 ///   without one value per evaluated row; `Evaluate` without an objective, or an objective with
 ///   another curve source; missing or empty `initial_points`; a missing model or feasibility model of
 ///   a drawn frame (the message names `BayesianOptions::retain_surrogates`); a frame with more grid
@@ -242,7 +242,7 @@ pub fn bayesian_progress_1d(
     objective: Option<&mut dyn Objective>,
     acquisition_function: &mut AcquisitionFunction<'_>,
     options: &BayesianProgressOptions,
-    plot: &PlotOptions,
+    plot: &FigureOptions,
 ) -> Result<Vec<BayesianProgressFigure>> {
     options.validate()?;
     plot.validate()?;
@@ -744,7 +744,7 @@ fn drawn(
     name: String,
     frame: BayesianFrame,
     options: &BayesianProgressOptions,
-    plot: &PlotOptions,
+    plot: &FigureOptions,
 ) -> Result<BayesianProgressFigure> {
     let svg = bayesian_frame_svg(&frame, &options.figure, plot)?;
     Ok(BayesianProgressFigure {

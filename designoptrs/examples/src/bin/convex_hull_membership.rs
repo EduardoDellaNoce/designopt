@@ -34,7 +34,9 @@
 use designopt_core::format_general;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, item_color};
-use designopt_plotting::{CoordinateOrder, PlotOptions, Series2d, SeriesStyle, diagnostic_svg};
+use designopt_plotting::{
+    AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, diagnostic_svg,
+};
 use designopt_regions::{
     FacePointPreference, FacetMembershipOptions, GeometryStatus, GeometryWorkPolicy,
     InwardHullFacets, LinearProgrammingMembershipOptions, RegionError, compute_convex_hull,
@@ -263,12 +265,15 @@ fn membership_svg(
         &series,
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: "Facet-normal membership of four queries".into(),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        },
+        &AxesOptions {
             x_label: "x1".into(),
             y_label: "x2".into(),
             equal_aspect: Some(true),
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            ..AxesOptions::default()
         },
     )
 }

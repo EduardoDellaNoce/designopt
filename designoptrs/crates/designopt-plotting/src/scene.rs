@@ -7,7 +7,9 @@ use crate::diagnostic::{label_check, rgb};
 use crate::field::IsosurfaceData;
 use crate::frame::{Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, text_width};
 use crate::style::{AXIS, BAD_COLOR, darker_color};
-use crate::{Axis, Canvas, Decor, FigureText, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{
+    AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
+};
 use std::fmt::Write;
 
 /// Camera orientation and axis scaling for a three-dimensional scene.
@@ -158,7 +160,7 @@ pub struct Scene3d {
     /// geometry changes. `None` fits the box to the finite primitives.
     pub axis_limits: Option<[[f64; 2]; 3]>,
     /// Optional title of the scene, such as the panel title of an evolution figure; empty draws
-    /// none. [`scene3d_svg`] writes it as the plot title, so `PlotOptions::title` must then be
+    /// none. [`scene3d_svg`] writes it as the plot title, so `FigureOptions::title` must then be
     /// empty.
     pub title: String,
 }
@@ -325,7 +327,7 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// members. Painter sorting is a display approximation: intersecting triangles can occlude
 /// imperfectly, and the figure proves no hidden-surface order or numerical feasibility.
 ///
-/// The figure is always `options.width` by `options.height` pixels, and the projected scene is
+/// The figure is always `figure.width` by `figure.height` pixels, and the projected scene is
 /// centered in the room that the title, notes, and legend leave. Thin grey edges draw the bounding
 /// box of the data, extended to [`Scene3d::axis_limits`] when given. Each axis with a nonzero
 /// extent carries tick values and its name from `camera.axis_labels` on one box edge: the lowest
@@ -333,17 +335,17 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// name can sit on either side, depending on the azimuth. An axis name moves outward until it
 /// clears the tick labels and the other names. When the box text does not fit in the figure, the
 /// view is laid out again, up to three times: names break on two lines, a vertical axis name turns
-/// to read upward, and the box shrinks. The box never grows. Explicit `options.x_limits` or
-/// `options.y_limits` keep the first layout. A note below the title states the camera.
+/// to read upward, and the box shrinks. The box never grows. Explicit `axes.x_limits` or
+/// `axes.y_limits` keep the first layout. A note below the title states the camera.
 ///
 /// Triangles are shaded by their angle to the viewing direction (Lambert shading with the light at
 /// the viewer), so curved surfaces read as 3D. Points in [`BAD_COLOR`] are drawn as crosses.
 /// Labels sit on white chips and are drawn last; a label that would overlap an earlier one is left
 /// out, and a note at the lower right counts these. A surface key of `scene.legend` takes the mean
-/// opacity of the triangles in its color. Labels and notes take `options.text_font_size`, tick
+/// opacity of the triangles in its color. Labels and notes take `figure.text_font_size`, tick
 /// numbers `axes_font_size`, axis names `label_font_size`, and the title `title_font_size`;
-/// `options.interpreter` sets the markup of the axis names. The plot title is [`Scene3d::title`] or
-/// `options.title`.
+/// `figure.interpreter` sets the markup of the axis names. The plot title is [`Scene3d::title`] or
+/// `figure.title`.
 ///
 /// # Translucent surfaces and back-face culling
 ///
@@ -367,15 +369,21 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// # Errors
 ///
 /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when:
-/// - both `scene.title` and `options.title` are set, or `options` fail [`PlotOptions::validate`];
+/// - both `scene.title` and `figure.title` are set, or `figure` or `axes` fail
+///   [`FigureOptions::validate`] or [`AxesOptions::validate`];
 /// - a camera angle is not finite, or the elevation is outside `[-90, 90]`;
 /// - an axis name, label text, or legend label is too long or holds characters that XML forbids;
-/// - the points, segments, triangles, and labels together exceed `options.max_points`;
+/// - the points, segments, triangles, and labels together exceed `figure.max_points`;
 /// - a marker radius or line width is outside `(0, 32]`, or a triangle opacity is outside `[0, 1]`;
 /// - `scene.legend` has more than 64 entries;
 /// - `scene.axis_limits` are not finite and ordered.
-pub fn scene3d_svg(scene: &Scene3d, camera: &Camera3d, options: &PlotOptions) -> Result<SvgPlot> {
-    render_scene(scene, camera, options, SceneRenderExtras::default())
+pub fn scene3d_svg(
+    scene: &Scene3d,
+    camera: &Camera3d,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+) -> Result<SvgPlot> {
+    render_scene(scene, camera, figure, axes, SceneRenderExtras::default())
 }
 
 /// One full turn of the camera around the vertical z axis at a constant elevation.
@@ -516,11 +524,11 @@ pub struct AzimuthRotationFrame {
 /// Render frame `frame` of one full azimuth turn of a scene, with the scale and size that every
 /// frame of the turn shares.
 ///
-/// The frame is drawn as [`scene3d_svg`] draws one view. `camera` starts the turn unless
-/// `rotation` replaces its angles, and every frame keeps its `normalize_axes` and `axis_labels`.
-/// The frame camera has the azimuth of the schedule of [`AzimuthRotationOptions`], wrapped into
-/// `[0, 360)`. A whole turn is a loop over `0..rotation.frame_count()?`, or a frame writer that
-/// calls `|k| Ok(azimuth_rotation_frame(&scene, &camera, &rotation, &options, k)?.plot)` once per
+/// The frame is drawn as [`scene3d_svg`] draws one view. `camera` starts the turn unless `rotation`
+/// replaces its angles, and every frame keeps its `normalize_axes` and `axis_labels`. The frame
+/// camera has the azimuth of the schedule of [`AzimuthRotationOptions`], wrapped into `[0, 360)`. A
+/// whole turn is a loop over `0..rotation.frame_count()?`, or a frame writer that calls
+/// `|k| Ok(azimuth_rotation_frame(&scene, &camera, &rotation, &figure, &axes, k)?.plot)` once per
 /// frame. The function keeps nothing between calls, so memory does not depend on the frame count,
 /// and the borrowed scene and camera stay unchanged.
 ///
@@ -531,25 +539,27 @@ pub struct AzimuthRotationFrame {
 /// text. So every frame of one turn has the same width and height, as a GIF or a frame slider
 /// needs. A frame is not laid out again for the box text, because the scale would then change
 /// between frames, so a long axis name beside the box can pass the figure edge. Explicit
-/// `options.x_limits` and `options.y_limits` replace the window in every frame. An empty scene
+/// `axes.x_limits` and `axes.y_limits` replace the window in every frame. An empty scene
 /// gives frames with the empty-scene axes of [`scene3d_svg`].
 ///
 /// # Errors
 ///
-/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput), before rendering, in
-/// this order: the errors of [`AzimuthRotationOptions::validate`] and of
-/// [`PlotOptions::validate`]; a start azimuth from `camera` that is not finite, or a start
+/// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput), before rendering, in this
+/// order: the errors of [`AzimuthRotationOptions::validate`] and of [`FigureOptions::validate`] or
+/// [`AxesOptions::validate`]; a start azimuth from `camera` that is not finite, or a start
 /// elevation outside `[-90, 90]`; and `frame` not below the frame count. The errors of
 /// [`scene3d_svg`] follow.
 pub fn azimuth_rotation_frame(
     scene: &Scene3d,
     camera: &Camera3d,
     rotation: &AzimuthRotationOptions,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
     frame: usize,
 ) -> Result<AzimuthRotationFrame> {
     let count = rotation.frame_count()?;
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     let (start, elevation) = match rotation.camera_position {
         Some([x, y, z]) => (y.atan2(x).to_degrees(), z.atan2(x.hypot(y)).to_degrees()),
         None => (
@@ -582,7 +592,8 @@ pub fn azimuth_rotation_frame(
     let plot = render_scene(
         scene,
         &frame_camera,
-        options,
+        figure,
+        axes,
         SceneRenderExtras {
             turn_frame: true,
             ..SceneRenderExtras::default()
@@ -620,9 +631,10 @@ pub fn azimuth_rotation_frame(
 /// # Errors
 ///
 /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput), before any file work, in
-/// this order: the errors of [`AzimuthRotationOptions::validate`], [`PlotOptions::validate`], and
-/// [`crate::animation::GifOptions::validate`]; a resolved delay above 655350 milliseconds (the
-/// 16-bit GIF field, reached below about 0.0015 frames per second); and a missing parent folder.
+/// this order: the errors of [`AzimuthRotationOptions::validate`], [`FigureOptions::validate`],
+/// [`AxesOptions::validate`], and [`crate::animation::GifOptions::validate`]; a resolved delay
+/// above 655350 milliseconds (the 16-bit GIF field, reached below about 0.0015 frames per second);
+/// and a missing parent folder.
 /// Then the errors of [`azimuth_rotation_frame`] and the raster, size, and file errors of the GIF
 /// writer follow. A failed export keeps the previous file at `path` and removes its temporary
 /// file.
@@ -632,7 +644,7 @@ pub fn azimuth_rotation_frame(
 /// ```no_run
 /// use designopt_plotting::animation::GifOptions;
 /// use designopt_plotting::{
-///     AzimuthRotationOptions, Camera3d, Line3d, LinePattern, PlotOptions, Scene3d,
+///     AxesOptions, AzimuthRotationOptions, Camera3d, FigureOptions, Line3d, LinePattern, Scene3d,
 ///     azimuth_rotation_gif,
 /// };
 ///
@@ -651,7 +663,8 @@ pub fn azimuth_rotation_frame(
 ///     &scene,
 ///     &Camera3d::default(),
 ///     &rotation,
-///     &PlotOptions::default(),
+///     &FigureOptions::default(),
+///     &AxesOptions::default(),
 ///     Some(&gif),
 ///     "rotation.gif",
 /// )?;
@@ -663,14 +676,16 @@ pub fn azimuth_rotation_gif(
     scene: &Scene3d,
     camera: &Camera3d,
     rotation: &AzimuthRotationOptions,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
     gif: Option<&crate::animation::GifOptions>,
     path: impl AsRef<std::path::Path>,
 ) -> Result<crate::animation::GifSummary> {
     // The writer checks the GIF options and the resolved delay before it opens its temporary file;
     // these two checks would otherwise run only in the first frame, after that file exists.
     let frame_count = rotation.frame_count()?;
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     let defaults;
     let gif = match gif {
         Some(gif) => gif,
@@ -684,7 +699,7 @@ pub fn azimuth_rotation_gif(
         frame_count,
         rotation.frames_per_second,
         gif,
-        |frame| Ok(azimuth_rotation_frame(scene, camera, rotation, options, frame)?.plot),
+        |frame| Ok(azimuth_rotation_frame(scene, camera, rotation, figure, axes, frame)?.plot),
     )
 }
 
@@ -708,7 +723,7 @@ pub(crate) struct SceneRenderExtras {
     /// note of the scene primitives.
     pub(crate) count_note: Option<String>,
     /// Font size of the scene labels in pixels, finite within (0,64]. The label overlap test
-    /// uses it. Default: `None`, which is [`PlotOptions::text_font_size`], the size of annotation
+    /// uses it. Default: `None`, which is [`FigureOptions::text_font_size`], the size of annotation
     /// chips (12 pixels by default).
     pub(crate) label_font_size: Option<f64>,
     /// Text color of the scene labels. A light color is drawn with its channels scaled by 0.6.
@@ -787,7 +802,8 @@ impl Default for SceneRenderExtras {
 pub(crate) fn render_scene(
     scene: &Scene3d,
     camera: &Camera3d,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
     extras: SceneRenderExtras,
 ) -> Result<SvgPlot> {
     let SceneRenderExtras {
@@ -805,23 +821,24 @@ pub(crate) fn render_scene(
     } = extras;
     // The scene title is the plot title. A figure has one title line, so only one of the two
     // titles may be set.
-    if !scene.title.is_empty() && !options.title.is_empty() {
+    if !scene.title.is_empty() && !figure.title.is_empty() {
         return Err(invalid(
-            "set the plot title in Scene3d::title or in PlotOptions::title, not both",
+            "set the plot title in Scene3d::title or in FigureOptions::title, not both",
         ));
     }
     let titled;
-    let options = if scene.title.is_empty() {
-        options
+    let figure = if scene.title.is_empty() {
+        figure
     } else {
-        titled = PlotOptions {
+        titled = FigureOptions {
             title: scene.title.clone(),
-            ..options.clone()
+            ..figure.clone()
         };
         &titled
     };
-    options.validate()?;
-    let label_font_size = label_font_size.unwrap_or(options.text_font_size);
+    figure.validate()?;
+    axes.validate()?;
+    let label_font_size = label_font_size.unwrap_or(figure.text_font_size);
     if !camera.azimuth.is_finite() || !camera.elevation.is_finite() || camera.elevation.abs() > 90.0
     {
         return Err(invalid(
@@ -838,7 +855,7 @@ pub(crate) fn render_scene(
         .and_then(|n| n.checked_add(scene.triangles.len()))
         .and_then(|n| n.checked_add(scene.labels.len()))
         .ok_or_else(|| invalid("scene primitive count overflow"))?;
-    if count > options.max_points {
+    if count > figure.max_points {
         return Err(invalid("scene exceeds primitive limit"));
     }
     for p in &scene.points {
@@ -965,7 +982,7 @@ pub(crate) fn render_scene(
         )
         .collect();
     // The box covers the supplied axis limits and the data.
-    let axes: [Axis; 3] = std::array::from_fn(|i| {
+    let cube_axes: [Axis; 3] = std::array::from_fn(|i| {
         extent(
             vertices
                 .iter()
@@ -973,19 +990,19 @@ pub(crate) fn render_scene(
                 .chain(scene.axis_limits.iter().flat_map(|limits| limits[i])),
         )
     });
-    let scale = axes
+    let scale = cube_axes
         .iter()
         .flat_map(|a| [a.low.abs(), a.high.abs()])
         .fold(f64::MIN_POSITIVE, f64::max);
-    let center = axes.map(|a| a.low / scale * 0.5 + a.high / scale * 0.5);
+    let center = cube_axes.map(|a| a.low / scale * 0.5 + a.high / scale * 0.5);
     let rotation = rotation(camera);
     let project = |p: [f64; 3]| {
         let scaled = std::array::from_fn(|i| {
             if camera.normalize_axes {
-                if axes[i].low == axes[i].high {
+                if cube_axes[i].low == cube_axes[i].high {
                     0.0
                 } else {
-                    axes[i].fraction(p[i]) - 0.5
+                    cube_axes[i].fraction(p[i]) - 0.5
                 }
             } else {
                 p[i] / scale - center[i]
@@ -1001,9 +1018,9 @@ pub(crate) fn render_scene(
             .map(|c| {
                 std::array::from_fn(|i| {
                     if c >> i & 1 == 1 {
-                        axes[i].high
+                        cube_axes[i].high
                     } else {
-                        axes[i].low
+                        cube_axes[i].low
                     }
                 })
             })
@@ -1019,7 +1036,7 @@ pub(crate) fn render_scene(
     // from the center in every view, and no projected point leaves `[-radius, radius]`.
     let fitted = |coordinate: usize| {
         if turn_frame {
-            let radius = axes
+            let radius = cube_axes
                 .iter()
                 .map(|a| {
                     let half = if camera.normalize_axes {
@@ -1039,11 +1056,11 @@ pub(crate) fn render_scene(
             extent(projected.iter().map(|p| p[coordinate]))
         }
     };
-    let mut x = options
+    let mut x = axes
         .x_limits
         .map(|(low, high)| Axis { low, high })
         .unwrap_or_else(|| fitted(0));
-    let mut y = options
+    let mut y = axes
         .y_limits
         .map(|(low, high)| Axis { low, high })
         .unwrap_or_else(|| fitted(1));
@@ -1053,22 +1070,22 @@ pub(crate) fn render_scene(
     // gaps (58 pixels at the default sizes), and the top one axis name (16 pixels). These are
     // text heights: beside the box the text is horizontal and can need more room, which the
     // layout checks after it draws the box (see `fit_box_text` below).
-    let side = options.axes_font_size + options.label_font_size + 28.0;
-    let top = options.label_font_size;
+    let side = figure.axes_font_size + figure.label_font_size + 28.0;
+    let top = figure.label_font_size;
     if span > 0.0 {
         let available_width =
-            options.width as f64 - 80.0 - if colorbar.is_some() { 110.0 } else { 0.0 };
-        let available_height = (options.height as f64 - 160.0).max(100.0);
+            figure.width as f64 - 80.0 - if colorbar.is_some() { 110.0 } else { 0.0 };
+        let available_height = (figure.height as f64 - 160.0).max(100.0);
         let per_pixel = ((x.high - x.low) / (available_width - 2.0 * side).max(80.0))
             .max((y.high - y.low) / (available_height - (side + top)).max(60.0));
         let (room, top_room) = (side * per_pixel, top * per_pixel);
-        if options.x_limits.is_none() {
+        if axes.x_limits.is_none() {
             x = Axis {
                 low: x.low - room,
                 high: x.high + room,
             };
         }
-        if options.y_limits.is_none() {
+        if axes.y_limits.is_none() {
             y = Axis {
                 low: y.low - room,
                 high: y.high + top_room,
@@ -1142,14 +1159,14 @@ pub(crate) fn render_scene(
         left_margin: Some(SCENE_MARGIN),
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     // The box axes lie under the data, outside the clipped data group, so labels stay whole.
     if box_axes {
         // `names` is the form of the axis names (see `NameForm`).
         let box_axes_on = |canvas: &Canvas, names: NameForm| {
             draw_box_axes(
                 canvas.text,
-                &axes,
+                &cube_axes,
                 camera,
                 names,
                 &|p: [f64; 3]| {
@@ -1169,7 +1186,7 @@ pub(crate) fn render_scene(
         // and checked again at its final scale, with the edges that it draws; after three new
         // layouts the last one stays. Explicit limits and the shared scale of a turn frame keep
         // the first layout.
-        if !turn_frame && options.x_limits.is_none() && options.y_limits.is_none() {
+        if !turn_frame && axes.x_limits.is_none() && axes.y_limits.is_none() {
             let key = decor.colorbar.is_some();
             // The data height of the first layout. A new layout keeps it, so the data area and
             // the color key keep the size that they have without the new layout.
@@ -1177,7 +1194,7 @@ pub(crate) fn render_scene(
             let fit_box_text = |canvas: &Canvas, drawn: &BoxText| {
                 // The widest data area: the canvas centers a narrower one between its margins.
                 let widest = canvas.width + 2.0 * (canvas.left - SCENE_MARGIN);
-                let right_margin = options.width as f64 - SCENE_MARGIN - widest;
+                let right_margin = figure.width as f64 - SCENE_MARGIN - widest;
                 // The text fits when it keeps `TEXT_EDGE` pixels inside the left and right
                 // figure edges, stays inside the data area on the side of a color key, lies
                 // between the top and the bottom of the figure, and no axis name crosses a tick
@@ -1186,7 +1203,7 @@ pub(crate) fn render_scene(
                 let right_limit = if key {
                     canvas.left + canvas.width
                 } else {
-                    options.width as f64 - TEXT_EDGE
+                    figure.width as f64 - TEXT_EDGE
                 };
                 let inside = drawn.bounds.is_none_or(|[left, right, top, bottom]| {
                     left >= TEXT_EDGE - 1e-6
@@ -1213,7 +1230,7 @@ pub(crate) fn render_scene(
                 let measure = |scale: f64, names: NameForm| {
                     draw_box_axes(
                         canvas.text,
-                        &axes,
+                        &cube_axes,
                         camera,
                         names,
                         &|p: [f64; 3]| {
@@ -1332,7 +1349,7 @@ pub(crate) fn render_scene(
                 let Some((x, y, form)) = fit_box_text(&canvas, &drawn) else {
                     break;
                 };
-                canvas = Canvas::new(options, x, y, &decor)?;
+                canvas = Canvas::new(figure, axes, x, y, &decor)?;
                 names = form;
                 drawn = box_axes_on(&canvas, names);
             }
@@ -1636,9 +1653,9 @@ pub(crate) fn render_scene(
         write!(
             canvas.svg,
             "</g><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{}\" text-anchor=\"end\" fill=\"{}\">labels left out because they overlap: {hidden}</text><g>",
-            options.width as f64 - 8.0,
+            figure.width as f64 - 8.0,
             canvas.figure_height - 7.0,
-            options.text_font_size,
+            figure.text_font_size,
             crate::style::MUTED_TEXT
         )
         .unwrap();

@@ -47,7 +47,7 @@ use designopt_examples::progress_views::{objective_replay, population_frames, sa
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, RunOutput, say};
 use designopt_plotting::animation::AnimationOptions;
 use designopt_plotting::{
-    FieldLimits, LandscapeOptions, ObjectiveProgressOptions, PairContour, PlotOptions,
+    FieldLimits, FigureOptions, LandscapeOptions, ObjectiveProgressOptions, PairContour,
     PopulationProgressData, PopulationProgressOptions, objective_landscape, objective_progress_svg,
     population_progress_svg,
 };
@@ -311,10 +311,10 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         // The progress views keep their panel size: the panel count sets the frame.
         let [width, height] = PANEL_SIZE;
-        let plot = PlotOptions {
+        let plot = FigureOptions {
             width,
             height,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         };
         let animation = AnimationOptions {
             slider_label: "generation".into(),
