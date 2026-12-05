@@ -23,6 +23,45 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   pixels, at least 60. The default figure is unchanged.
 - `candidate_slice_svg` applies `figure.max_points` to the drawn intervals or triangles and
   returns `InvalidInput` above it.
+- `solve_linear_program` keeps pivoting in Phase II until its optimality certificate (the
+  weak-duality gap and the multiplier residuals) passes. When no column is material but the
+  certificate fails, it enters the column with the largest attainable gain, within the pivot budget.
+  SLP and the simplex no longer report `NumericalError` when small LP gains add up past the
+  certificate tolerance. Programs whose certificate passed keep the same pivots and results.
+- New `XRayConfig::batch_across_pairs` option (default false), from DesignOptPy: a projection run
+  draws every pair first and calls the model with batches of `batch_size` rows that span pairs, so
+  the calls drop to `ceil(drawn pairs * samples_per_pair / batch_size)`. The samples and labels do
+  not change, and the run is serial. The Python `XRayDomain` takes `batch_across_pairs`.
+- New `XRayConfig::reuse_unchanged_projections` option (default false), from DesignOptPy. It
+  replaces `XRayApp::set_reuse_unchanged_projections`: `reusable_pairs` and
+  `compute_projections_reusing` copy no pair while it is false, and they copy only from a run with
+  the same `batch_across_pairs`. The window sets both options in Settings.
+- X-Ray workbooks read and write the `reuse_unchanged_projections` and `batch_across_pairs` rows
+  of `Other Options`, which the reader rejected before.
+- `LocalOptions` keeps only the controls that all four local gradient methods read.
+  `QuasiNewtonOptions { local, curvature_tolerance }` and
+  `ModifiedNewtonOptions { local, hessian_step, hessian_relative_points, hessian_differences }`
+  hold the method-specific controls. `quasi_newton`, `modified_newton`, their
+  `_with_line_search` forms, and `ConstrainedInnerSolver::QuasiNewton` take their own type.
+  `gradient_method_with_constraints` takes a `GradientMethodOptions` in place of the method and
+  options. Python `optimize_gradient` and `solve` raise ValueError, and the bridge returns
+  `InvalidInput`, for `curvature_tolerance` without `method="quasi-newton"` and for
+  `hessian_step` or `hessian_relative_points` without `method="modified-newton"`; the inner
+  quasi-Newton options reject the Hessian keys. The `designoptrs.contracts` module adds the `QuasiNewtonOptions` and
+  `ModifiedNewtonOptions` TypedDicts. Results do not change.
+- Family searches no longer trust an infeasibility claim of a caller `CommonDesignFinder`. A finder
+  `CertifiedInfeasible` answer becomes the new `SearchOutcome::FinderInfeasible`. It still stops an
+  assignment whose group is exactly the claimed subset, but by default it no longer prunes supersets,
+  removes a clique edge, or counts as a failed commonality pattern.
+- New option `trust_finder_infeasibility` (default `false`) of `GroupingOptions` and
+  `FamilyOptimizationOptions` restores superset pruning from finder claims. A superset pruned this way
+  has the outcome `FinderInfeasible` and the reason `CommonDesignReason::FinderInfeasibleSubset`. The
+  Python, C++, and Julia interfaces take it as the `trust_finder_infeasibility` key of the grouping and
+  family options, and a finder can also answer `"finder-infeasible"`.
+- `RandomGroupingOptions` replaces its `work` record with `retain_history`, the one grouping control
+  that random grouping reads. The `random_options` key `work` becomes `retain_history`.
+- `FamilyFinalStatus` has the new value `FinderInfeasible` (`"finder-infeasible"`), and an assignment
+  stopped by a finder claim has the evidence reason `SubproblemStopReason::FinderInfeasibleGroup`.
 - `FigureShape::from_name` follows the choice-name rule, so `"Square"` selects `Square`, as
   `FigureColumn::from_name` does.
 - `truss_diagnostic_svg` numbers every drawn member in 3D, also a member without a finite

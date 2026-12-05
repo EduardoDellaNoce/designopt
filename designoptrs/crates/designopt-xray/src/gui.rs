@@ -22,7 +22,7 @@
 //! | Quantities of Interest | Per performance quantity: violation text, active status, limits, and violation color. Physical feasibility quantities always apply. |
 //! | Values from Plot | The selected sample: its class, full design, responses with limits, and physical feasibility. A click on a value copies its exact text. |
 //! | Post-processing | The optimization result with its stopping reason and work counts, the diagnostic archive, **Save figures and data**, and **Save inputs as workbook**. |
-//! | Settings | Model, sampler, batch size, time limit, monitor, projection pairs (normal or matrix view), and optimization work. **Apply** validates them together. |
+//! | Settings | Model, sampler, batch size, batches across pairs, reuse after box edits, time limit, monitor, projection pairs (normal or matrix view), and optimization work. **Apply** validates them together. |
 //!
 //! Commands: **Update Plot** (`U`) evaluates the current inputs. **Optimize** (`O`) runs box SSO, or the trim of
 //! stored rows, and then updates the projections of the new box. **Cancel** (`Escape`) requests that a running job
@@ -1617,9 +1617,6 @@ pub struct XRayApp {
     /// Update Plot relabels the shown model samples when only activation, labels, or (for a model
     /// that declares limit-independent measures) limits changed. Default: false.
     relabel_retained_samples: bool,
-    /// Update Plot copies the shown model projections whose sampling box did not change after a
-    /// box-bound edit, and evaluates only the other pairs. Default: false.
-    reuse_unchanged_projections: bool,
     /// The save that a separate thread writes, or `None` when no save runs.
     export: Option<ExportJob>,
     displayed_panels: usize,
@@ -1743,7 +1740,6 @@ impl XRayApp {
             input_path: String::new(),
             diagnostic_path: "optimization.xray.zip".into(),
             relabel_retained_samples: false,
-            reuse_unchanged_projections: false,
             export: None,
             displayed_panels: 0,
             displayed_samples: 0,
@@ -1814,19 +1810,6 @@ impl XRayApp {
     /// the relabel; any other edit still draws new samples (see [`relabel_projections`](crate::relabel_projections)).
     pub fn set_relabel_retained_samples(&mut self, relabel: bool) {
         self.relabel_retained_samples = relabel;
-    }
-    /// Choose whether Update Plot copies the shown model projections whose sampling box did not
-    /// change after an edit of box bounds only, and draws and evaluates only the other pairs.
-    ///
-    /// Default: false, so Update Plot draws and evaluates every pair. With true, a pair that shows
-    /// every edited variable keeps its earlier samples and labels, and the status names the copied
-    /// pairs (see [`compute_projections_reusing`](crate::compute_projections_reusing)). Turning it on
-    /// declares that the model responses do
-    /// not depend on the box bounds; the model receives the whole configuration, so it could read
-    /// them. The new pairs draw other values of the seeded stream than a full update, so the plots
-    /// differ from a full update with the same seed. A reusing update runs serially.
-    pub fn set_reuse_unchanged_projections(&mut self, reuse: bool) {
-        self.reuse_unchanged_projections = reuse;
     }
     /// Choose the number of threads that evaluate the model over the projection pairs of Update Plot.
     ///
@@ -3717,13 +3700,6 @@ impl XRayApp {
                 "A field applies its value on Enter, on Tab, or when you click elsewhere. Escape discards the text. Moving a bound does not run the model.",
             );
         }
-        if !self.is_stored() {
-            ui.checkbox(
-                &mut self.reuse_unchanged_projections,
-                "Update Plot keeps the projections whose sampling box did not change",
-            )
-            .on_hover_text("After an edit of box bounds only, a projection that shows every edited variable keeps its earlier samples and labels, and only the other projections call the model. Use it only for a model whose responses do not depend on the box bounds. The new samples then differ from a full update with the same seed. Off by default.");
-        }
         let variables = self.session.domain.config().variables.clone();
         // `draggable_lines_color` colors the box fields and slider ranges as it colors the box in the plots.
         let box_color = field_box_color(&self.session.domain.config().display);
@@ -5010,6 +4986,8 @@ impl XRayApp {
         if !self.is_stored() {
             let options = |o: &XRayConfig| serde_json::to_value(&o.optimization_options).ok();
             changed |= draft.batch_size != live.batch_size
+                || draft.batch_across_pairs != live.batch_across_pairs
+                || draft.reuse_unchanged_projections != live.reuse_unchanged_projections
                 || draft.reuse_samples_of_equivalent_pairs
                     != live.reuse_samples_of_equivalent_pairs
                 || draft.projection_sampling.id != live.projection_sampling.id
@@ -5038,7 +5016,7 @@ impl XRayApp {
             );
         });
     }
-    /// Draw the model, sampler, batch size, and time-limit fields of a model source.
+    /// Draw the model, sampler, batch, reuse, and time-limit fields of a model source.
     fn model_and_sampler_fields(&mut self, ui: &mut egui::Ui) {
         section(ui, "Model and sampling", |ui| {
             // An unbounded field width would widen the grid, and with it the side panel.
@@ -5098,6 +5076,14 @@ impl XRayApp {
                 drag_value(ui, egui::DragValue::new(batch).range(1..=1_000_000)).on_hover_text(
                     "Rows per model call. The batch size changes the work, not the results.",
                 );
+                ui.end_row();
+                ui.label("Batches across pairs");
+                ui.checkbox(&mut self.draft.batch_across_pairs, "")
+                    .on_hover_text("Draw the samples of every pair first, then call the model with batches that span pairs, so the model calls drop to the total rows divided by the batch size. Use it for a model with a large fixed cost per call. The samples and labels do not change, the pairs complete only after the last batch, and the update runs on one thread. Off by default.");
+                ui.end_row();
+                ui.label("Reuse after box edits");
+                ui.checkbox(&mut self.draft.reuse_unchanged_projections, "")
+                .on_hover_text("Update Plot keeps the projections whose sampling box did not change. After an edit of box bounds only, a projection that shows every edited variable keeps its earlier samples and labels, and only the other projections call the model. Use it only for a model whose responses do not depend on the box bounds. The new samples then differ from a full update with the same seed. Off by default.");
                 ui.end_row();
                 ui.label("Job time limit [s]");
                 let seconds = &mut self.draft.limits.maximum_wall_time_seconds;
@@ -5398,6 +5384,8 @@ impl XRayApp {
         if !self.is_stored() {
             config.reuse_samples_of_equivalent_pairs = self.draft.reuse_samples_of_equivalent_pairs;
             config.batch_size = self.draft.batch_size;
+            config.batch_across_pairs = self.draft.batch_across_pairs;
+            config.reuse_unchanged_projections = self.draft.reuse_unchanged_projections;
             config.projection_sampling = self.draft.projection_sampling.clone();
             config.projection_sampling.options = serde_json::from_str(&self.sampling_options)
                 .map_err(|error| {
@@ -5826,8 +5814,9 @@ impl XRayApp {
         Ok(true)
     }
     /// Start a projection job that copies the shown model projections whose sampling box did not
-    /// change, when the option is on and only box bounds changed. Return true when the job started.
-    /// False means that Update Plot draws and evaluates every pair: the option is off, the shown
+    /// change, when [`XRayConfig::reuse_unchanged_projections`] is true and only box bounds changed.
+    /// Return true when the job started. False means that Update Plot draws and evaluates every pair:
+    /// the option is off, the shown
     /// projections are current, the edit admits no copy (see `reusable_pairs`), or no pair shows
     /// every edited variable.
     fn start_reuse(&mut self, seed: u64) -> Result<bool> {
@@ -5835,7 +5824,7 @@ impl XRayApp {
             return Ok(false);
         };
         let domain = &self.session.domain;
-        if !self.reuse_unchanged_projections
+        if !domain.config().reuse_unchanged_projections
             || domain.config().sample_data.is_some()
             || self.session.projections_current()
         {

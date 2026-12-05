@@ -15,9 +15,9 @@ from numpy.testing import assert_allclose
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point import (
-    LocalOptions,
     NonlinearConstraints,
     OptimizationProblem,
+    QuasiNewtonOptions,
     quasi_newton,
     sequential_linear_programming,
     sequential_quadratic_programming,
@@ -537,7 +537,7 @@ def test_rank_two_inverse_update_equals_the_product_form() -> None:
         upper=[3.0, 3.0],
     )
     runs = [
-        quasi_newton(problem, options=LocalOptions(inverse_update_form=form))
+        quasi_newton(problem, options=QuasiNewtonOptions(inverse_update_form=form))
         for form in ("product", "rank-two")
     ]
     assert all(run.success for run in runs)

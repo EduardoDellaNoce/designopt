@@ -10,7 +10,8 @@ use designopt_point::constrained::{
 };
 use designopt_point::differentiation::{FirstDerivativeStencil, HessianDifferences};
 use designopt_point::gradient_methods::{
-    GradientCallbacks, LocalOptions, modified_newton, quasi_newton, steepest_descent,
+    GradientCallbacks, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions, modified_newton,
+    quasi_newton, steepest_descent,
 };
 use designopt_point::least_squares::{GaussNewtonOptions, LeastSquaresOptions, gauss_newton};
 use designopt_point::{OptimizationStatus, PointBounds, RowBatchObjective};
@@ -99,10 +100,13 @@ fn quartic(x: ArrayView1<'_, f64>) -> Result<f64> {
 fn general_gradient_stencil_drives_quasi_newton_to_the_minimum() {
     let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0]).unwrap();
     let five = array![-2.0, -1.0, 0.0, 1.0, 2.0];
-    let options = LocalOptions {
-        gradient_relative_points: Some(five.clone()),
-        use_relative_step_size: false,
-        gradient_step: 1e-3.into(),
+    let options = QuasiNewtonOptions {
+        local: LocalOptions {
+            gradient_relative_points: Some(five.clone()),
+            use_relative_step_size: false,
+            gradient_step: 1e-3.into(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let result = quasi_newton(
@@ -119,7 +123,7 @@ fn general_gradient_stencil_drives_quasi_newton_to_the_minimum() {
     let options = LocalOptions {
         max_iterations: 1,
         gradient_step: 0.1.into(),
-        ..options
+        ..options.local
     };
     let result = steepest_descent(
         &mut quartic,
@@ -225,16 +229,7 @@ fn derivative_option_conflicts_are_rejected_before_model_work() {
             ..Default::default()
         },
         LocalOptions {
-            hessian_relative_points: Some(array![0.0, 1.0]),
-            ..Default::default()
-        },
-        LocalOptions {
             gradient_relative_points: Some(array![0.0, 0.0, 1.0]),
-            ..Default::default()
-        },
-        LocalOptions {
-            hessian_relative_points: Some(array![-1.0, 0.0, 1.0]),
-            hessian_differences: HessianDifferences::ObjectiveTwoProbe,
             ..Default::default()
         },
         LocalOptions {
@@ -243,6 +238,20 @@ fn derivative_option_conflicts_are_rejected_before_model_work() {
         },
     ];
     for options in &local {
+        assert!(invalid(options.validate()));
+    }
+    let newton = [
+        ModifiedNewtonOptions {
+            hessian_relative_points: Some(array![0.0, 1.0]),
+            ..Default::default()
+        },
+        ModifiedNewtonOptions {
+            hessian_relative_points: Some(array![-1.0, 0.0, 1.0]),
+            hessian_differences: HessianDifferences::ObjectiveTwoProbe,
+            ..Default::default()
+        },
+    ];
+    for options in &newton {
         assert!(invalid(options.validate()));
     }
     assert!(invalid(
@@ -347,13 +356,16 @@ fn derivative_records_hold_the_probes_of_each_iteration() {
 fn newton_reuse_shares_one_record() {
     let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0]).unwrap();
     for offsets in [None, Some(array![-2.0, -1.0, 0.0, 1.0, 2.0])] {
-        let options = LocalOptions {
-            max_iterations: 1,
-            gradient_step: 1e-4.into(),
+        let options = ModifiedNewtonOptions {
+            local: LocalOptions {
+                max_iterations: 1,
+                gradient_step: 1e-4.into(),
+                gradient_relative_points: offsets.clone(),
+                retain_derivative_records: true,
+                ..Default::default()
+            },
             hessian_step: 1e-4.into(),
-            gradient_relative_points: offsets.clone(),
             hessian_relative_points: offsets,
-            retain_derivative_records: true,
             ..Default::default()
         };
         let result = modified_newton(

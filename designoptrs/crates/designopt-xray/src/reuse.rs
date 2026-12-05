@@ -61,17 +61,23 @@ impl ReuseRecord {
 ///
 /// The call cannot check the model. Copying a pair is valid only when the model responses do not
 /// depend on the box bounds. The evaluator receives the whole configuration, so a model could read
-/// them. A caller that uses this function declares that its model does not.
+/// them. [`XRayConfig::reuse_unchanged_projections`] declares that the model does not.
 ///
 /// # Errors
 ///
-/// `InvalidInput` that names the reason that no pair can be copied: stored observations, another
-/// domain, a relabeled result, changed declared evaluator or sampler inputs, a changed batch size,
-/// an edit of any input other than the box bounds, or no box-bound edit at all. The errors of the
-/// input observers.
+/// `InvalidInput` that names the reason that no pair can be copied:
+/// `reuse_unchanged_projections` is false, stored observations, another domain, a relabeled
+/// result, changed declared evaluator or sampler inputs, a changed batch size or
+/// `batch_across_pairs`, an edit of any input other than the box bounds, or no box-bound edit at
+/// all. The errors of the input observers.
 pub fn reusable_pairs(domain: &XRayDomain, previous: &ProjectionResult) -> Result<Vec<bool>> {
     let config = domain.config();
     let retained = &previous.configuration;
+    if !config.reuse_unchanged_projections {
+        return Err(invalid(
+            "reuse_unchanged_projections is off; Update Plot draws new samples",
+        ));
+    }
     if config.sample_data.is_some() || retained.sample_data.is_some() {
         return Err(invalid(
             "stored projections evaluate no model; Update Plot selects the stored rows again",
@@ -94,9 +100,11 @@ pub fn reusable_pairs(domain: &XRayDomain, previous: &ProjectionResult) -> Resul
             "the declared evaluator or sampler inputs changed since the samples were drawn",
         ));
     }
-    if retained.batch_size != config.batch_size {
+    if retained.batch_size != config.batch_size
+        || retained.batch_across_pairs != config.batch_across_pairs
+    {
         return Err(invalid(
-            "the evaluation batch size changed since the samples were drawn",
+            "the evaluation batches changed since the samples were drawn",
         ));
     }
     if without_box(retained, None)? != without_box(config, None)? {
@@ -152,8 +160,9 @@ pub fn reusable_pairs(domain: &XRayDomain, previous: &ProjectionResult) -> Resul
 /// [`XRayWorker::set_workers`](crate::XRayWorker::set_workers) does not apply.
 ///
 /// Requirement: the model responses must not depend on the box bounds. The call cannot check
-/// this, because the evaluator receives the whole configuration. Calling this function declares
-/// it. With the Worst marker criterion, the copied labels equal those that the same draw gives for
+/// this, because the evaluator receives the whole configuration.
+/// [`XRayConfig::reuse_unchanged_projections`] declares it, and without it no pair is copied.
+/// With the Worst marker criterion, the copied labels equal those that the same draw gives for
 /// the current inputs, because every other input of the labels is unchanged.
 ///
 /// # Errors
@@ -216,7 +225,7 @@ fn reuse_record(previous: &ProjectionResult, copied: &[bool]) -> ReuseRecord {
     ReuseRecord { sources }
 }
 
-/// Check a reuse record against its result and return the number of copied pairs.
+/// Check a reuse record against its result and return, for each pair, whether it is copied.
 ///
 /// Each copied pair must be a pair that draws its own samples, listed once. Its run must be a model
 /// run whose configuration differs from the configuration of the result at most in the box bounds
@@ -227,7 +236,7 @@ pub(crate) fn check_reuse_record(
     record: &ReuseRecord,
     result: &ProjectionResult,
     sources: &[Option<usize>],
-) -> Result<usize> {
+) -> Result<Vec<bool>> {
     let config = &result.configuration;
     let disagrees =
         || invalid("projection reuse record disagrees with its producing configuration");
@@ -236,7 +245,6 @@ pub(crate) fn check_reuse_record(
     }
     let pairs = config.projection_pairs();
     let mut listed = vec![false; sources.len()];
-    let mut count = 0;
     for source in &record.sources {
         let origin: XRayConfig = serde_json::from_str(&source.numerical_configuration)
             .map_err(|error| invalid(&format!("invalid reuse source configuration: {error}")))?;
@@ -248,13 +256,12 @@ pub(crate) fn check_reuse_record(
                 return Err(disagrees());
             }
             listed[pair] = true;
-            count += 1;
             if without_box(&origin, Some(pairs[pair]))? != without_box(config, Some(pairs[pair]))? {
                 return Err(disagrees());
             }
         }
     }
-    Ok(count)
+    Ok(listed)
 }
 
 /// Return the numerical configuration text of `config` with the box bounds of some variables set

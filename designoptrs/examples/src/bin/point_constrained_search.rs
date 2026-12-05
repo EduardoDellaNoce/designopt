@@ -92,7 +92,7 @@ use designopt_point::constrained::{
     NonlinearConstraints, PenaltyMode, PenaltyOptions, SequentialOptions, augmented_lagrangian,
     penalty_barrier, sequential_linear_programming, sequential_quadratic_programming,
 };
-use designopt_point::gradient_methods::LocalOptions;
+use designopt_point::gradient_methods::{LocalOptions, QuasiNewtonOptions};
 use designopt_point::programming::SimplexOptions;
 use designopt_point::{CoordinateControl, PointBounds};
 use ndarray::{Array1, ArrayView1, array};
@@ -272,10 +272,13 @@ fn main() -> Result<()> {
         ..SequentialOptions::default()
     };
     // The absolute inner step keeps the barrier stencil inside the constraint (theory item 6).
-    let inner = ConstrainedInnerSolver::QuasiNewton(LocalOptions {
-        max_iterations,
-        gradient_step: CoordinateControl::Scalar(INNER_GRADIENT_STEP),
-        use_relative_step_size: false,
+    let inner = ConstrainedInnerSolver::QuasiNewton(QuasiNewtonOptions {
+        local: LocalOptions {
+            max_iterations,
+            gradient_step: CoordinateControl::Scalar(INNER_GRADIENT_STEP),
+            use_relative_step_size: false,
+            ..Default::default()
+        },
         ..Default::default()
     });
     let penalty_options = PenaltyOptions {
@@ -293,9 +296,12 @@ fn main() -> Result<()> {
     let augmented_options = AugmentedLagrangianOptions {
         common: ConstrainedOptions {
             max_iterations,
-            inner_solver: Some(ConstrainedInnerSolver::QuasiNewton(LocalOptions {
-                max_iterations,
-                objective_tolerance: INNER_OBJECTIVE_TOLERANCE,
+            inner_solver: Some(ConstrainedInnerSolver::QuasiNewton(QuasiNewtonOptions {
+                local: LocalOptions {
+                    max_iterations,
+                    objective_tolerance: INNER_OBJECTIVE_TOLERANCE,
+                    ..Default::default()
+                },
                 ..Default::default()
             })),
             ..AugmentedLagrangianOptions::default().common

@@ -9,8 +9,8 @@ use designopt_point::differentiation::{
     finite_difference_gradient_and_hessian, finite_difference_hessian, projected_gradient_norm,
 };
 use designopt_point::gradient_methods::{
-    GradientCallbacks, LocalOptions, conjugate_gradient_with_line_search,
-    modified_newton_with_line_search,
+    GradientCallbacks, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
+    conjugate_gradient_with_line_search, modified_newton_with_line_search,
 };
 use designopt_point::least_squares::{GaussNewtonOptions, LeastSquaresOptions, gauss_newton};
 use designopt_point::line_search::{
@@ -234,7 +234,7 @@ fn shifted_newton_records_its_shift_before_a_requested_stop() -> Result<()> {
         &mut objective,
         array![0.5].view(),
         &bounds,
-        &LocalOptions::default(),
+        &ModifiedNewtonOptions::default(),
         GradientCallbacks {
             gradient: Some(&mut gradient),
             progress: Some(&mut stop),
@@ -315,8 +315,11 @@ fn quasi_newton_uses_the_free_hessian_model_after_a_bound_becomes_active() -> Re
         &mut objective,
         array![1.0, 2.0].view(),
         &bounds,
-        &LocalOptions {
-            objective_tolerance: 0.0,
+        &QuasiNewtonOptions {
+            local: LocalOptions {
+                objective_tolerance: 0.0,
+                ..Default::default()
+            },
             ..Default::default()
         },
         GradientCallbacks {

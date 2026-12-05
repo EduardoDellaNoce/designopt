@@ -107,6 +107,8 @@ pub enum SubproblemStopReason {
     EvaluationBudget,
     /// A group of this assignment is certified infeasible.
     CertifiedInfeasibleGroup,
+    /// A group of this assignment is finder infeasible ([`SearchOutcome::FinderInfeasible`]).
+    FinderInfeasibleGroup,
     /// The search found no design for a group. This does not prove infeasibility.
     SearchMissGroup,
 }

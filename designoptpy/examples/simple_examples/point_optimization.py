@@ -59,7 +59,7 @@ from designoptpy.point.benchmarks import rosenbrock
 from designoptpy.point.methods.genetic_algorithm import GeneticAlgorithmOptions
 from designoptpy.point.methods.pattern_search import PatternSearchOptions
 from designoptpy.point.methods.quasi_newton import quasi_newton
-from designoptpy.point.options import FeasibleStartOptions, LocalOptions
+from designoptpy.point.options import FeasibleStartOptions, QuasiNewtonOptions
 from designoptpy.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
 from designoptpy.point.results import OptimizationResult, SequentialOptimizationResult
 from designoptpy.point.workflow_dispatch import solve
@@ -221,13 +221,13 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
 
 
 def run(
-    *, options: LocalOptions | None = None, results_folder: str | Path | None = "RESULTS"
+    *, options: QuasiNewtonOptions | None = None, results_folder: str | Path | None = "RESULTS"
 ) -> OptimizationResult:
     """Minimize bounded Rosenbrock with quasi-Newton and print the final local-search outcome.
 
     Parameters
     ----------
-    options : LocalOptions, optional
+    options : QuasiNewtonOptions, optional
         Local-search settings. Omitted allows 100 iterations with the solver's other defaults.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/point_optimization/<timestamp>`` run folder. A
@@ -253,7 +253,7 @@ def run(
             name="Rosenbrock",
         )
         result = quasi_newton(
-            problem, options=LocalOptions(max_iterations=100) if options is None else options
+            problem, options=QuasiNewtonOptions(max_iterations=100) if options is None else options
         )
         print(result.status.value, result.point, result.objective_value, result.counts.objective)
     return result

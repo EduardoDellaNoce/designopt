@@ -9,7 +9,9 @@ use designopt_core::{DesignOptError, Result};
 use designopt_point::differentiation::{
     CoordinateControl, finite_difference_gradient, finite_difference_jacobian,
 };
-use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, modified_newton};
+use designopt_point::gradient_methods::{
+    GradientCallbacks, LocalOptions, ModifiedNewtonOptions, modified_newton,
+};
 use designopt_point::least_squares::{
     LeastSquaresOptions, LevenbergMarquardtOptions, levenberg_marquardt,
 };
@@ -152,8 +154,11 @@ fn gradient_differences_form_the_hessian_from_gradient_calls() -> Result<()> {
             2.0 * x[2] + x[0]
         ])
     };
-    let options = LocalOptions {
-        max_iterations: 1,
+    let options = ModifiedNewtonOptions {
+        local: LocalOptions {
+            max_iterations: 1,
+            ..Default::default()
+        },
         hessian_differences: HessianDifferences::GradientDifferences,
         ..Default::default()
     };

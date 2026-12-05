@@ -747,7 +747,7 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     """Control physical verification, outer budgets, and a native bounded inner solver.
 
     inner_solver None keeps the inner solver of the method. inner_options needs a named inner_solver and matches it:
-    InnerDifferentialEvolutionOptions, LocalOptions (quasi-Newton), LimitedMemoryBfgsOptions, or PatternSearchOptions.
+    InnerDifferentialEvolutionOptions, QuasiNewtonOptions, LimitedMemoryBfgsOptions, or PatternSearchOptions.
     """
     max_iterations: int
     max_evaluations: int | None
@@ -756,7 +756,7 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     stationarity_tolerance: float
     complementarity_tolerance: float
     inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
-    inner_options: InnerDifferentialEvolutionOptions | LocalOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
+    inner_options: InnerDifferentialEvolutionOptions | QuasiNewtonOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
     retain_history: bool
     history_stride: int
     history_limit: int | None
@@ -1684,8 +1684,6 @@ class LocalOptions(TypedDict, total=False):
     objective_tolerance: float
     gradient_tolerance: float
     gradient_step: CoordinateControl
-    hessian_step: CoordinateControl
-    curvature_tolerance: float
     normalize_direction: bool
     line_search: LocalGoldenSectionOptions | LocalBacktrackingOptions
     retain_history: bool
@@ -1696,11 +1694,19 @@ class LocalOptions(TypedDict, total=False):
     typical_x: CoordinateControl
     objective_relative_tolerance: float
     gradient_relative_points: ArrayLike | None
-    hessian_relative_points: ArrayLike | None
     use_relative_step_size: bool
     evaluation_batch_size: int | None
     retain_derivative_records: bool
     evaluation: EvaluationOptions
+
+class QuasiNewtonOptions(LocalOptions, total=False):
+    """Add the BFGS curvature threshold that only the quasi-Newton method reads; another method raises ValueError for it."""
+    curvature_tolerance: float
+
+class ModifiedNewtonOptions(LocalOptions, total=False):
+    """Add the finite-difference Hessian controls that only the modified Newton method reads; another method raises ValueError for them."""
+    hessian_step: CoordinateControl
+    hessian_relative_points: ArrayLike | None
 
 class CustomLineSearchChoice(TypedDict):
     """Return the minimum native selection fields without claiming optional probe evidence."""
@@ -2608,7 +2614,7 @@ class BayesianSolverOptions(TypedDict, total=False):
 
 class GradientSolverOptions(TypedDict, total=False):
     """Options record of a gradient method in solve: the method options without evaluation, and the merit record."""
-    options: LocalOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
+    options: LocalOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
     evaluation: EvaluationOptions
 
 SolveOptions: TypeAlias = 'SequentialOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
@@ -3521,8 +3527,8 @@ class TrimmingProposal(TypedDict):
     removal: BooleanArray
     cut: PlanarCutTag | CornerCutTag
 FamilyTermination: TypeAlias = Literal['complete', 'assignment-limit', 'pattern-limit', 'common-design-limit', 'evaluation-limit', 'cancelled', 'witness-found', 'sampling-exhausted']
-SearchOutcome: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-miss']
-FamilyFinalStatus: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-miss', 'empty-family']
+SearchOutcome: TypeAlias = Literal['feasible', 'certified-infeasible', 'finder-infeasible', 'search-miss']
+FamilyFinalStatus: TypeAlias = Literal['feasible', 'certified-infeasible', 'finder-infeasible', 'search-miss', 'empty-family']
 VariantScoreCallback: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
 
 class GeneticAssignmentSearch(TypedDict):
@@ -3613,12 +3619,13 @@ class GroupingOptions(TypedDict, total=False):
     evaluation_budget: int | None
     auto_repeat_search_maximum_variants: int
     auto_depth_level_maximum_variants: int
+    trust_finder_infeasibility: bool
 
 class RandomGroupingOptions(TypedDict, total=False):
     """Options of random grouping."""
     number_samples: int
     maximum_sampling_attempts: int
-    work: GroupingOptions
+    retain_history: bool
     sample_ranking: SampleRanking
     feasibility_tolerance: float
 
@@ -3651,6 +3658,7 @@ class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOpti
     variant_score_policy: DeficitScoringOptions
     variant_score_weights: ArrayLike | None
     reuse_evaluated_costs: bool
+    trust_finder_infeasibility: bool
     assignment_streams: AssignmentStreams
 
 class FamilyDiagnostics(TypedDict):
@@ -3775,7 +3783,7 @@ class FamilyOptimizationCandidate(TypedDict):
     evidence: SubproblemEvidence
 
 class FamilyOptimizationResult(TypedDict):
-    """Family search result; without a feasible assignment the genetic final_status is certified-infeasible only when every processed entry is."""
+    """Family search result; without a feasible assignment the genetic final_status is certified-infeasible only when every processed entry is, and finder-infeasible when every processed entry is certified or finder infeasible and one is finder infeasible."""
     best: FamilyOptimizationCandidate | None
     candidates: list[FamilyOptimizationCandidate] | None
     traversal_complete: bool
@@ -6414,7 +6422,7 @@ class RestrictedAssignmentEnumeration(TypedDict):
     visited_states: int
 
 class CommonDesignFinderReport(TypedDict, total=False):
-    """Report a subset search; native code independently checks every claimed witness."""
+    """Report a subset search; native code checks every claimed witness and reports certified-infeasible as finder-infeasible."""
     outcome: Required[SearchOutcome]
     design: ArrayLike | None
     score: float | None
@@ -6535,9 +6543,9 @@ class FamilyOptimizerWithOptions(Protocol[_KeywordOptionT_contra]):
         """Return a candidate report, or exchange finite in-bound query batches for actual native trial evidence."""
         ...
 
-CommonDesignReason: TypeAlias = Literal['no-regions', 'disjoint-bounds', 'score-search-disabled', 'cancelled', 'existing-design', 'score-search-proposal', 'score-search-start', 'score-search-miss', 'evaluation-budget', 'certified-infeasible-subset', 'sampled-witness', 'configured-finder', 'linear-program', 'linear-program-certificate']
+CommonDesignReason: TypeAlias = Literal['no-regions', 'disjoint-bounds', 'score-search-disabled', 'cancelled', 'existing-design', 'score-search-proposal', 'score-search-start', 'score-search-miss', 'evaluation-budget', 'certified-infeasible-subset', 'finder-infeasible-subset', 'sampled-witness', 'configured-finder', 'linear-program', 'linear-program-certificate']
 CliqueMethod: TypeAlias = Literal['auto', 'repeat-search', 'depth-level', 'pure-backtracking']
-SubproblemStopReason: TypeAlias = Literal['cancelled', 'evaluation-budget', 'certified-infeasible-group', 'search-miss-group']
+SubproblemStopReason: TypeAlias = Literal['cancelled', 'evaluation-budget', 'certified-infeasible-group', 'finder-infeasible-group', 'search-miss-group']
 
 # Region geometry, point hulls, evaluator metadata, and surrogate controls.
 

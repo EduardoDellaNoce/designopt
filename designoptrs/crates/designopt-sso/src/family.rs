@@ -13,7 +13,7 @@
 //! - A *witness* is a finite design that passes the independent check of the section
 //!   [Verification](#verification).
 //! - A *search miss* ends a search without a witness and without a proof of emptiness. It proves
-//!   nothing, so a superset of a missed subset stays eligible. [`SearchOutcome`] names the three results.
+//!   nothing, so a superset of a missed subset stays eligible. [`SearchOutcome`] names the four results.
 //!
 //! The number of partitions grows as the Bell numbers ([`compute_bell_number`]), so complete traversals
 //! are practical only for small families. Use the lazy iterators ([`AssignmentIter`],
@@ -76,7 +76,8 @@
 //!
 //! Each grouping or family call keeps a memo of conclusive subsets. A verified witness or a certified
 //! emptiness is reused. A certified empty subset also rejects every superset, because a superset of an
-//! empty intersection is empty.
+//! empty intersection is empty. An infeasibility claim of a caller finder is not checked, so by default it
+//! decides only its own subset ([`SearchOutcome::FinderInfeasible`]).
 //!
 //! Random grouping ([`random_compatible_groups`]) samples the proposal envelope and counts which regions
 //! accept each row after the domain and physical filters. The pattern with the largest coverage wins.
@@ -92,7 +93,7 @@
 //! coordinates per group, in group-label order. The packed width depends on the assignment, so the
 //! linear rows of the packed design are given per assignment ([`PreparedFamilyAssignment`]).
 //!
-//! A certified infeasible group skips the cost solve. Only a verified finite-cost design can become the
+//! A certified infeasible or finder-infeasible group skips the cost solve. Only a verified finite-cost design can become the
 //! best candidate. The evaluation budget counts requested entries, memo answers included, so it admits a
 //! fixed prefix of the traversal. A complete traversal does not prove a continuous global optimum.
 
@@ -909,7 +910,7 @@ pub enum FamilyTermination {
 /// from a saved record without them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FamilyDiagnostics {
-    /// Processed assignments, including assignments with a certified infeasible group.
+    /// Processed assignments, including assignments with an infeasible group.
     pub assignment_evaluations: usize,
     /// Subset queries, including cache hits, or sampled pattern-selection batches in random grouping.
     pub pattern_checks: usize,
@@ -942,7 +943,8 @@ pub struct FamilyDiagnostics {
     /// Reused subset or assignment answers within the current operation: conclusive answers, and
     /// search misses when `reuse_search_misses` is enabled. A reused miss counts here, not in `search_misses`.
     pub cache_hits: usize,
-    /// Certified failed subsets that pruned a containing query.
+    /// Stored failed subsets that pruned a containing query: certified ones, and finder-infeasible ones with
+    /// `trust_finder_infeasibility`.
     pub failed_superset_prunes: usize,
     /// Failed complete-group searches that caused clique backtracking.
     pub backtracking_steps: usize,
@@ -1587,10 +1589,18 @@ fn pack_pattern_values(
 pub enum SearchOutcome {
     /// A finite design passed every check of the section [Verification](crate::family#verification).
     Feasible,
-    /// A proof shows that no common design exists: an empty exact box intersection, a checked
-    /// linear-program certificate, or a certified infeasible subset. A caller finder
-    /// ([`CommonDesignFinder`]) can also return it; the grouping does not check that claim.
+    /// A proof of the library shows that no common design exists: an empty exact box intersection, a
+    /// checked linear-program certificate, or a certified infeasible subset. Every superset is
+    /// infeasible too, so the family searches prune it.
     CertifiedInfeasible,
+    /// A caller finder ([`CommonDesignFinder`]) claimed that no common design exists, or a trusted claim
+    /// pruned the group. The family searches cannot check the claim, so they relabel a finder
+    /// `CertifiedInfeasible` answer to this outcome. It is the conclusive answer of its exact subset: an
+    /// assignment with that group gets no cost, and the finder is not called again for the subset. Other
+    /// subsets use it only with `trust_finder_infeasibility` ([`GroupingOptions`],
+    /// [`FamilyOptimizationOptions`]); without it, they treat the claim as a search miss. The built-in
+    /// search never returns it.
+    FinderInfeasible,
     /// The finite search found no verified design. This proves nothing, so supersets stay eligible.
     SearchMiss,
 }

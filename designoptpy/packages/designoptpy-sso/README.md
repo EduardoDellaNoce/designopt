@@ -83,7 +83,7 @@ Box or component SSO over the A-space then finds ranges of early decisions that 
 **Product families.** The variants of a family can share a component design only when one design lies in the solution space of every member: a witness.
 A point-based method must choose the sharing of all `n_c` components together: `B(n_p)**n_c` commonality patterns, where `B` is the Bell number and `n_p` the number of variants.
 Solution spaces decouple the components, so each component is decided alone: `n_c * B(n_p)` patterns.
-A common-design search ends in one of three outcomes (`SearchOutcome`): a verified witness, a proof of infeasibility, or a search miss, which proves nothing.
+The built-in common-design search ends in one of three outcomes (`SearchOutcome`): a verified witness, a proof of infeasibility, or a search miss, which proves nothing.
 
 ```python
 from designoptpy.core.geometry import Box

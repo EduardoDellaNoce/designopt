@@ -13,7 +13,7 @@ use designopt_point::constrained::{
     SequentialOptions, augmented_lagrangian, feasible_start, method_of_moving_asymptotes,
     penalty_barrier, sequential_linear_programming, sequential_quadratic_programming,
 };
-use designopt_point::gradient_methods::LocalOptions;
+use designopt_point::gradient_methods::QuasiNewtonOptions;
 use ndarray::{ArrayView1, array};
 
 /// Enforce an equality and active inequality while retaining the original objective scalar.
@@ -582,7 +582,9 @@ fn custom_equality_penalty_changes_the_subproblem_and_its_multiplier() -> Result
             equality_penalty_function: equality,
             common: ConstrainedOptions {
                 max_iterations: 1,
-                inner_solver: Some(ConstrainedInnerSolver::QuasiNewton(LocalOptions::default())),
+                inner_solver: Some(ConstrainedInnerSolver::QuasiNewton(
+                    QuasiNewtonOptions::default(),
+                )),
                 ..Default::default()
             },
             ..Default::default()

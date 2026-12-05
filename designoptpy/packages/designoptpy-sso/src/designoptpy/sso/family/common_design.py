@@ -75,6 +75,8 @@ again, also the witnesses of a caller-supplied :class:`CommonDesignFinder`, and 
 conclusive answers until the call ends. Nothing is reused across calls. A subset that contains a
 certified-infeasible subset is also certified infeasible, because a design shared by every member
 would also be shared by the smaller subset. A search miss is not conclusive, so it prunes nothing.
+An infeasibility claim of a finder is not checked, so by default it decides only its own subset
+(see ``SearchOutcome.FINDER_INFEASIBLE``).
 
 Examples
 --------
@@ -642,9 +644,10 @@ class CommonDesignFinder(Protocol):
     The finder receives the regions of one variant subset and returns a :class:`CommonDesignResult`.
     Any object with this call signature qualifies (structural typing). The workflow checks a claimed
     witness again: the common bounds, the membership in every region, and a membership-signed
-    default cumulative score at most zero. It raises ``ValueError`` when the check fails. It does
-    not check a ``CERTIFIED_INFEASIBLE`` outcome: it trusts it and prunes every group that contains
-    these members. A ``SEARCH_MISS`` prunes nothing.
+    default cumulative score at most zero. It raises ``ValueError`` when the check fails. It cannot
+    check a ``CERTIFIED_INFEASIBLE`` outcome, so it relabels it ``FINDER_INFEASIBLE``; a
+    ``FINDER_INFEASIBLE`` outcome is kept. :class:`~designoptpy.sso.family.SearchOutcome` states
+    what that outcome decides. A ``SEARCH_MISS`` prunes nothing.
     """
 
     def __call__(self, regions: Sequence[RegionQuery]) -> CommonDesignResult:
@@ -1592,9 +1595,10 @@ class _SubsetSearch:
     """Answer common-design queries for subsets of one fixed region collection within one call.
 
     A query names variant indices. The search returns a conclusive answer stored earlier in the
-    call, rejects a subset that contains a certified-infeasible subset, or runs the configured
-    search. It verifies a claimed witness before it stores it. The memo starts empty with every
-    call. An optional evaluation budget counts actual searches only; stored answers are free.
+    call, rejects a subset that contains a failed subset of the memo, or runs the configured search.
+    A finder ``CERTIFIED_INFEASIBLE`` answer becomes ``FINDER_INFEASIBLE``. It verifies a claimed
+    witness before it stores it. The memo starts empty with every call. An optional evaluation
+    budget counts actual searches only; stored answers are free.
 
     A search miss is not conclusive, so the memo does not store it. Two records outside the memo
     keep misses, so that they never prune a group or appear in ``subset_results``:
@@ -1659,6 +1663,7 @@ class _SubsetSearch:
         common_design: CommonDesignOptions | CommonDesignFinder | None,
         *,
         reuse_search_misses: bool = False,
+        trust_finder_infeasibility: bool = False,
     ) -> _SubsetSearch:
         """Resolve the ``common_design`` argument of a family workflow.
 
@@ -1674,6 +1679,8 @@ class _SubsetSearch:
             Options, a finder, or None.
         reuse_search_misses : bool, default=False, keyword-only
             Whether a repeated query of a missed subset reuses the stored miss.
+        trust_finder_infeasibility : bool, default=False, keyword-only
+            Whether a finder-infeasible subset prunes its supersets.
 
         Returns
         -------
@@ -1684,7 +1691,7 @@ class _SubsetSearch:
         ------
         TypeError
             ``common_design`` has none of the three forms, a region is invalid, or
-            ``reuse_search_misses`` is not a bool.
+            ``reuse_search_misses`` or ``trust_finder_infeasibility`` is not a bool.
         ValueError
             The region dimensions differ, or the ``variant_score_policy`` of the options has neither
             a scalar weight nor one weight per product variant.
@@ -1700,13 +1707,19 @@ class _SubsetSearch:
             raise TypeError("common_design must be CommonDesignOptions, a finder, or None")
         if not isinstance(reuse_search_misses, bool):
             raise TypeError("reuse_search_misses must be a boolean")
+        if not isinstance(trust_finder_infeasibility, bool):
+            raise TypeError("trust_finder_infeasibility must be a boolean")
         if regions:
             _validate_regions(regions)
         if options is not None:
             # A grouping or family call takes one weight per product variant.
             _check_variant_weight_width(options.variant_score_policy, len(regions))
         return cls(
-            tuple(regions), _SearchMemo(), options, finder, reuse_search_misses=reuse_search_misses
+            tuple(regions),
+            _SearchMemo(trust_finder_infeasibility=trust_finder_infeasibility),
+            options,
+            finder,
+            reuse_search_misses=reuse_search_misses,
         )
 
     def group_bounds(self, members: tuple[int, ...]) -> tuple[FloatArray, FloatArray] | None:
@@ -1747,7 +1760,9 @@ class _SubsetSearch:
         """Return a verified common-design result for one variant subset.
 
         A stored conclusive answer returns without a new search. A subset that contains a
-        certified-infeasible subset is certified infeasible. A search miss is not stored in the
+        failed subset of the memo gets its outcome (see
+        :meth:`~designoptpy.sso.family.search_state._SearchMemo.failed_superset_outcome`). A
+        search miss is not stored in the
         memo, so a later query searches again, with the stored linear-program test of the miss. With
         ``reuse_search_misses``, a later query returns the stored miss and counts as a cache hit.
         Each actual search that ends as a miss adds one to ``SearchDiagnostics.search_misses``, also
@@ -1761,7 +1776,8 @@ class _SubsetSearch:
         Returns
         -------
         CommonDesignResult
-            A verified witness with its common bounds, a certified infeasibility, or a search miss.
+            A verified witness with its common bounds, a certified or finder infeasibility, or a
+            search miss.
 
         Raises
         ------
@@ -1777,7 +1793,8 @@ class _SubsetSearch:
         stored = memo.get_common_design(members)
         if stored is not None:
             return stored
-        if memo.is_failed_superset(members):
+        pruned = memo.failed_superset_outcome(members)
+        if pruned is SearchOutcome.CERTIFIED_INFEASIBLE:
             result = CommonDesignResult(
                 False,
                 None,
@@ -1786,6 +1803,17 @@ class _SubsetSearch:
                 outcome=SearchOutcome.CERTIFIED_INFEASIBLE,
                 reason="certified-infeasible-subset",
                 certificate="contains-certified-infeasible-subset",
+            )
+            memo.store_common_design(members, result)
+            return result
+        if pruned is SearchOutcome.FINDER_INFEASIBLE:
+            result = CommonDesignResult(
+                False,
+                None,
+                np.inf,
+                0,
+                outcome=SearchOutcome.FINDER_INFEASIBLE,
+                reason="finder-infeasible-subset",
             )
             memo.store_common_design(members, result)
             return result
@@ -1804,6 +1832,9 @@ class _SubsetSearch:
             )
         else:
             result = self.finder(selected)
+            # The workflow cannot check an infeasibility claim of a finder, so it is no proof.
+            if result.certified_infeasible:
+                result = replace(result, outcome=SearchOutcome.FINDER_INFEASIBLE)
         memo.diagnostics.common_design_evaluations += 1
         memo.diagnostics.design_point_evaluations += result.evaluations
         memo.diagnostics.pooled_rows += result.pooled_rows

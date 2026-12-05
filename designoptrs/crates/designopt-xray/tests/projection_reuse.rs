@@ -12,11 +12,13 @@ use designopt_xray::{
 use ndarray::ArrayView2;
 use std::sync::Arc;
 
-/// Return the demo configuration (pairs [0, 1], [0, 2], [1, 2]) with small panels and three evaluator batches per pair.
+/// Return the demo configuration (pairs [0, 1], [0, 2], [1, 2]) with small panels, three evaluator batches per pair,
+/// and projection reuse on.
 fn small_demo() -> XRayConfig {
     let mut config = demo::configuration().unwrap();
     config.samples_per_pair = 48;
     config.batch_size = 20;
+    config.reuse_unchanged_projections = true;
     config
 }
 
@@ -136,7 +138,8 @@ fn box_edit_keeps_the_pairs_that_show_every_edited_variable() {
     );
 }
 
-/// An edit of any input other than the box bounds refuses reuse with a reason.
+/// Reuse needs its option and the same evaluator batches, and an edit of any input other than the box bounds refuses
+/// it, each with a reason.
 #[test]
 fn reuse_refuses_an_edit_other_than_the_box_bounds() {
     let mut session = XRaySession::new(XRayDomain::new(small_demo()).unwrap());
@@ -152,6 +155,22 @@ fn reuse_refuses_an_edit_other_than_the_box_bounds() {
     .unwrap();
     session.commit_projections(first).unwrap();
     edit_box(&mut session, 0, 0.1);
+    let refusal = |session: &mut XRaySession, edit: fn(&mut XRayConfig)| {
+        let mut config = session.domain.config().clone();
+        edit(&mut config);
+        session.domain.replace_config(config).unwrap();
+        let error = reusable_pairs(&session.domain, session.projection_result().unwrap());
+        let mut config = session.domain.config().clone();
+        edit(&mut config);
+        session.domain.replace_config(config).unwrap();
+        error.unwrap_err().to_string()
+    };
+    let flip_reuse: fn(&mut XRayConfig) =
+        |config| config.reuse_unchanged_projections = !config.reuse_unchanged_projections;
+    assert!(refusal(&mut session, flip_reuse).contains("reuse_unchanged_projections is off"));
+    let flip_batches: fn(&mut XRayConfig) =
+        |config| config.batch_across_pairs = !config.batch_across_pairs;
+    assert!(refusal(&mut session, flip_batches).contains("evaluation batches changed"));
     let mut config = session.domain.config().clone();
     config.parameters[0].value = 2.0;
     session.domain.replace_config(config).unwrap();

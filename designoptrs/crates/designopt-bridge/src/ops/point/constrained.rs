@@ -8,7 +8,7 @@ use crate::{
 use designopt_point::PatternSearchOptions;
 use designopt_point::constrained::*;
 use designopt_point::differentiation::CoordinateControl;
-use designopt_point::gradient_methods::LocalOptions;
+use designopt_point::gradient_methods::QuasiNewtonOptions;
 use ndarray::{Array1, ArrayView1};
 use std::rc::Rc;
 value_record!(CustomInnerResult {
@@ -457,11 +457,14 @@ fn differential_evolution_inner(
 
 /// Overlay local gradient controls onto the quasi-Newton inner defaults of 300 iterations and tolerance 1e-12.
 ///
-/// Input: the method default and a record with the `LocalOptions` keys of the standalone
+/// Input: the method default and a record with the quasi-Newton keys of the standalone
 /// `optimize_gradient` options (without its `evaluation` key).
 /// Output: the native inner settings. An omitted key keeps the method default, so the inner solve
 /// keeps its tighter limits and its disabled records unless the record sets them.
-fn quasi_newton_inner(mut settings: LocalOptions, value: &Value) -> BridgeResult<LocalOptions> {
+fn quasi_newton_inner(
+    mut settings: QuasiNewtonOptions,
+    value: &Value,
+) -> BridgeResult<QuasiNewtonOptions> {
     for (name, value) in Args::options(
         value,
         "inner quasi-Newton",
@@ -472,10 +475,8 @@ fn quasi_newton_inner(mut settings: LocalOptions, value: &Value) -> BridgeResult
             "objective_relative_tolerance",
             "gradient_tolerance",
             "gradient_step",
-            "hessian_step",
             "typical_x",
             "gradient_relative_points",
-            "hessian_relative_points",
             "use_relative_step_size",
             "evaluation_batch_size",
             "retain_derivative_records",
@@ -490,33 +491,35 @@ fn quasi_newton_inner(mut settings: LocalOptions, value: &Value) -> BridgeResult
         ],
     )? {
         match name.as_str() {
-            "max_iterations" => settings.max_iterations = FromValue::read(value)?,
-            "max_evaluations" => settings.max_evaluations = FromValue::read(value)?,
-            "objective_tolerance" => settings.objective_tolerance = FromValue::read(value)?,
+            "max_iterations" => settings.local.max_iterations = FromValue::read(value)?,
+            "max_evaluations" => settings.local.max_evaluations = FromValue::read(value)?,
+            "objective_tolerance" => settings.local.objective_tolerance = FromValue::read(value)?,
             "objective_relative_tolerance" => {
-                settings.objective_relative_tolerance = FromValue::read(value)?
+                settings.local.objective_relative_tolerance = FromValue::read(value)?
             }
-            "gradient_tolerance" => settings.gradient_tolerance = FromValue::read(value)?,
-            "gradient_step" => settings.gradient_step = FromValue::read(value)?,
-            "hessian_step" => settings.hessian_step = FromValue::read(value)?,
-            "typical_x" => settings.typical_x = FromValue::read(value)?,
+            "gradient_tolerance" => settings.local.gradient_tolerance = FromValue::read(value)?,
+            "gradient_step" => settings.local.gradient_step = FromValue::read(value)?,
+            "typical_x" => settings.local.typical_x = FromValue::read(value)?,
             "gradient_relative_points" => {
-                settings.gradient_relative_points = FromValue::read(value)?
+                settings.local.gradient_relative_points = FromValue::read(value)?
             }
-            "hessian_relative_points" => settings.hessian_relative_points = FromValue::read(value)?,
-            "use_relative_step_size" => settings.use_relative_step_size = FromValue::read(value)?,
-            "evaluation_batch_size" => settings.evaluation_batch_size = FromValue::read(value)?,
+            "use_relative_step_size" => {
+                settings.local.use_relative_step_size = FromValue::read(value)?
+            }
+            "evaluation_batch_size" => {
+                settings.local.evaluation_batch_size = FromValue::read(value)?
+            }
             "retain_derivative_records" => {
-                settings.retain_derivative_records = FromValue::read(value)?
+                settings.local.retain_derivative_records = FromValue::read(value)?
             }
             "curvature_tolerance" => settings.curvature_tolerance = FromValue::read(value)?,
-            "normalize_direction" => settings.normalize_direction = FromValue::read(value)?,
-            "line_search" => settings.line_search = FromValue::read(value)?,
-            "retain_history" => settings.retain_history = FromValue::read(value)?,
-            "retain_derivatives" => settings.retain_derivatives = FromValue::read(value)?,
-            "retain_line_search" => settings.retain_line_search = FromValue::read(value)?,
-            "history_stride" => settings.history_stride = FromValue::read(value)?,
-            "history_limit" => settings.history_limit = FromValue::read(value)?,
+            "normalize_direction" => settings.local.normalize_direction = FromValue::read(value)?,
+            "line_search" => settings.local.line_search = FromValue::read(value)?,
+            "retain_history" => settings.local.retain_history = FromValue::read(value)?,
+            "retain_derivatives" => settings.local.retain_derivatives = FromValue::read(value)?,
+            "retain_line_search" => settings.local.retain_line_search = FromValue::read(value)?,
+            "history_stride" => settings.local.history_stride = FromValue::read(value)?,
+            "history_limit" => settings.local.history_limit = FromValue::read(value)?,
             _ => unreachable!("validated quasi-Newton control"),
         }
     }
@@ -1106,7 +1109,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the LocalOptions keys of the optimize_gradient options (not evaluation) over the inner defaults. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
+        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the quasi-newton keys of the optimize_gradient options (not evaluation) over the inner defaults. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
         solve,
     );
     add(

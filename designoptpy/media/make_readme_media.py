@@ -23,8 +23,8 @@ from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR
 from designoptpy.point import (
     Bounds,
     DifferentialEvolutionOptions,
-    LocalOptions,
     OptimizationProblem,
+    QuasiNewtonOptions,
     solve,
 )
 from designoptpy.point.plotting import (
@@ -78,7 +78,7 @@ def quasi_newton_gif() -> None:
         initial_design=np.array([[-1.5, 2.0]]),
         bounds=Bounds([-2.0, -1.0], [2.0, 3.0]),
     )
-    result = solve(problem, "quasi-newton", options=LocalOptions())
+    result = solve(problem, "quasi-newton", options=QuasiNewtonOptions())
     controller = plot_point_gradient_progress(
         result,
         optimization_method="Quasi-Newton (BFGS)",

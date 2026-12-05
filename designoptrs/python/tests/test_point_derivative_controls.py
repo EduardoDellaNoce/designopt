@@ -11,7 +11,7 @@ from designoptrs import (
     ConstraintResiduals, DesignBox, LinearProgram, brute_force_sampling, find_feasible_start, nelder_mead,
     optimize_constrained, optimize_gradient, optimize_least_squares, optimize_population, solve_linear_program,
 )
-from designoptrs.contracts import ConstrainedCommonOptions, ConstrainedOptions, LocalOptions
+from designoptrs.contracts import ConstrainedCommonOptions, ConstrainedOptions, LocalOptions, ModifiedNewtonOptions
 
 FloatArray = NDArray[np.float64]
 
@@ -44,6 +44,17 @@ class PointDerivativeControls(unittest.TestCase):
         # The five-point stencil evaluates more rows per gradient than the default three-point stencil.
         self.assertGreater(result["counts"]["objective_batches"], default["counts"]["objective_batches"])
         np.testing.assert_allclose(result["point"], default["point"], atol=1e-3)
+
+    def test_method_options_require_the_method_that_reads_them(self) -> None:
+        """A Newton key works with modified Newton and raises ValueError with another method."""
+        bounds = DesignBox([-3.0, -3.0], [3.0, 3.0])
+        newton: ModifiedNewtonOptions = {"max_iterations": 3, "hessian_step": 1e-3}
+        result = optimize_gradient("modified-newton", bowl, [0.0, 0.0], bounds, options=newton)
+        self.assertEqual(result["method"], "modified-newton")
+        with self.assertRaisesRegex(ValueError, "hessian_step requires method=modified-newton"):
+            optimize_gradient("quasi-newton", bowl, [0.0, 0.0], bounds, options=newton)
+        with self.assertRaisesRegex(ValueError, "curvature_tolerance requires method=quasi-newton"):
+            optimize_gradient("steepest-descent", bowl, [0.0, 0.0], bounds, options={"curvature_tolerance": 1e-10})
 
     def test_constrained_derivative_controls_are_common_record_keys(self) -> None:
         """The constrained derivative and retention controls are keys of the `common` record."""

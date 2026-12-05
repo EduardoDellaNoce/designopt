@@ -213,6 +213,7 @@ from designoptpy.sso.family import (
     AssignmentScheme,
     AssignmentVectorization,
     CliqueGroupingResult,
+    CliqueSearchOptions,
     CommonalityValidationResult,
     CommonDesignFinder,
     CommonDesignOptions,
@@ -1679,9 +1680,8 @@ def assembled_group_designs(
 
     The function has the signature of :class:`~designoptpy.sso.family.BoundedOptimizer`. With
     ``separable_group_searches``, the start of an assignment already joins the searched design
-    of each of its groups, so no joint search follows. The function ignores the bounds and the
-    constraints: the family workflow checks the start against them and the regions, and
-    recomputes its cost.
+    of each of its groups, so no joint search follows. The family workflow checks the start
+    against the bounds, the constraints, and the regions, and recomputes its cost.
 
     Parameters
     ----------
@@ -1690,9 +1690,9 @@ def assembled_group_designs(
     initial_design : ndarray of shape (d,)
         Assembled group designs, one block per group.
     lower_bounds, upper_bounds : ndarray of shape (d,)
-        Bounds of the assignment; unused here, because the family check applies them.
+        Not used by this optimizer.
     constraint, equality_constraint : callable or None
-        Residuals of one design; unused here, because the family check applies them.
+        Not used by this optimizer.
 
     Returns
     -------
@@ -1864,7 +1864,10 @@ def memoized_common_design(options: CommonDesignOptions) -> CommonDesignFinder:
     store keeps the regions, so no identity can be reused while the store lives. A stored
     search miss stays a search miss and prunes nothing. The workflow still checks each
     witness, and it adds the evaluations of each returned result, so its counters keep their
-    values. Only the elapsed times fall.
+    values. Only the elapsed times fall. The workflow cannot check an infeasibility result of a
+    finder, so it reports it as ``finder-infeasible``. This finder returns the proofs of the
+    library search, so the workflows that receive it set ``trust_finder_infeasibility``: the
+    proofs then prune supersets as they do without the finder.
     """
     answers: dict[tuple[int, ...], tuple[tuple[RegionQuery, ...], CommonDesignResult]] = {}
 
@@ -1982,6 +1985,8 @@ def component_family_search(
             common_design=common_design_options(problem, name, settings, with_constraint=True)
             if finders is None
             else finders[name],
+            # A memoizing finder returns library proofs (see memoized_common_design).
+            trust_finder_infeasibility=True,
         )
         assignments: tuple[AssignmentScheme, ...] = ()
         bounds: list[tuple[FloatArray, FloatArray]] = []
@@ -2672,6 +2677,8 @@ def commonality_heuristic(
             common_design=common_design_options(problem, name, settings, with_constraint=True)
             if finders is None
             else finders[name],
+            # A memoizing finder returns library proofs (see memoized_common_design).
+            options=CliqueSearchOptions(trust_finder_infeasibility=True),
         )
         for name, regions in zip(COMPONENT_NAMES, regions_by_component, strict=True)
     )
@@ -3061,6 +3068,8 @@ def metaheuristic_study(
             constraint_function=hull_constraint(name, data_folder=settings.feasibility_data_folder),
             common_design=common_design,
             feasibility_tolerance=settings.constraint_tolerance,
+            # A memoizing finder returns library proofs (see memoized_common_design).
+            trust_finder_infeasibility=True,
             run_started=functools.partial(_print_run_start, name, number_runs),
         )
         elapsed = np.array([run.diagnostics.elapsed_seconds for run in runs], dtype=np.float64)

@@ -324,8 +324,8 @@ impl XRayWorker {
     /// [`compute_projections_reusing`](crate::compute_projections_reusing)).
     ///
     /// Inputs: the domain, the registry, the retained model projections of this domain, and the
-    /// seed of the new draws. Starting this job declares that the model responses do not depend on
-    /// the box bounds. The calling thread checks the edit with
+    /// seed of the new draws. [`XRayConfig::reuse_unchanged_projections`](crate::XRayConfig::reuse_unchanged_projections)
+    /// declares that the model responses do not depend on the box bounds. The calling thread checks the edit with
     /// [`reusable_pairs`](crate::reusable_pairs) first, so an inadmissible edit fails here, and no job starts. The
     /// job runs serially, for every worker count. The worker also runs the record checks of
     /// [`XRaySession::commit_projections`](crate::XRaySession::commit_projections) on the result.

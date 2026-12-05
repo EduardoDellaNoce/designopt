@@ -230,12 +230,12 @@ _SOLVERS = (
     SolverSpec(
         "quasi-newton",
         "designoptpy.point.methods.quasi_newton.quasi_newton",
-        "designoptpy.point.options.LocalOptions",
+        "designoptpy.point.options.QuasiNewtonOptions",
     ),
     SolverSpec(
         "modified-newton",
         "designoptpy.point.methods.modified_newton.modified_newton",
-        "designoptpy.point.options.LocalOptions",
+        "designoptpy.point.options.ModifiedNewtonOptions",
     ),
     SolverSpec(
         "genetic-algorithm",

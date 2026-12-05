@@ -26,8 +26,8 @@ Each iteration needs a Hessian: from ``hessian_function``, from differences of
 ``gradient_function``, or from bound-aware finite differences of the objective. A
 finite-difference Hessian costs ``O(n**2)`` objective rows for n variables, so the method suits
 problems with few variables or cheap derivatives. The probes of the Hessian stencil also give the
-three-point gradient; :class:`~designoptpy.point.LocalOptions` (``hessian_step``) states when the
-solver reuses it.
+three-point gradient; :class:`~designoptpy.point.ModifiedNewtonOptions` (``hessian_step``) states
+when the solver reuses it.
 
 The bound handling, the stationarity test, the stop rule, and the descent fallback are shared
 with the other gradient methods; :mod:`designoptpy.point.methods` explains them.
@@ -70,6 +70,7 @@ from designoptpy.point.methods._gradient import (
     _bounded_step_point,
     _budget_message,
     _evaluate_design,
+    _first_trial_options,
     _gradient,
     _gradient_difference_hessian,
     _has_converged,
@@ -82,7 +83,7 @@ from designoptpy.point.methods._gradient import (
     _TrialRecorder,
     _validated_line_search,
 )
-from designoptpy.point.options import LocalOptions
+from designoptpy.point.options import ModifiedNewtonOptions, _check_options_type
 from designoptpy.point.problem import OptimizationProblem
 from designoptpy.point.results import (
     ConvergenceFunction,
@@ -107,14 +108,14 @@ class NewtonIteration(GradientIteration):
     ----------
     hessian : FloatArray
         Symmetric Hessian of the evaluator scalar at ``starting_point`` before the shift, shape
-        (n_variables, n_variables). Shape (0, 0) when ``LocalOptions.retain_derivatives`` is
-        False.
+        (n_variables, n_variables). Shape (0, 0) when
+        ``ModifiedNewtonOptions.retain_derivatives`` is False.
     hessian_shift : float
         Multiple of the identity added to the free-coordinate Hessian block, at least 0. Zero
         when that block is positive definite.
     hessian_record : DerivativeResult | None
         Finite-difference record of ``hessian`` with
-        ``LocalOptions.retain_derivative_records=True``; otherwise None, also for a
+        ``ModifiedNewtonOptions.retain_derivative_records=True``; otherwise None, also for a
         ``hessian_function`` or ``hessian_from_gradient`` Hessian. Its ``values[0, 0]`` equals
         ``hessian``, and its ``gradient_values[0, 0]`` holds the gradient of the same stencil.
         When the Hessian sweep also supplies the gradient, ``gradient_record`` is this object.
@@ -185,7 +186,7 @@ def _cholesky_with_added_identity(matrix: FloatArray) -> tuple[FloatArray, float
     raise ValueError("No finite multiple of the identity makes the Hessian positive definite.")
 
 
-def _same_derivative_steps(options: LocalOptions, size: int) -> bool:
+def _same_derivative_steps(options: ModifiedNewtonOptions, size: int) -> bool:
     """Return True when ``gradient_step`` and ``hessian_step`` are equal per coordinate.
 
     The Hessian stencil gives the same gradient as the gradient stencil only for equal steps;
@@ -193,7 +194,7 @@ def _same_derivative_steps(options: LocalOptions, size: int) -> bool:
 
     Parameters
     ----------
-    options : LocalOptions
+    options : ModifiedNewtonOptions
         Solver controls.
     size : int
         Number of design variables.
@@ -212,7 +213,7 @@ def _same_derivative_steps(options: LocalOptions, size: int) -> bool:
 def modified_newton(
     problem: OptimizationProblem,
     *,
-    options: LocalOptions | None = None,
+    options: ModifiedNewtonOptions | None = None,
     line_search: LineSearch | None = None,
     gradient_function: GradientFunction | None = None,
     hessian_function: HessianFunction | None = None,
@@ -228,8 +229,8 @@ def modified_newton(
     ----------
     problem : OptimizationProblem
         Continuous problem with one initial design. Bounds can be finite or outward infinite.
-    options : LocalOptions | None
-        Solver controls; None uses the :class:`LocalOptions` defaults.
+    options : ModifiedNewtonOptions | None
+        Solver controls; None uses the :class:`ModifiedNewtonOptions` defaults.
     line_search : LineSearch | None
         Optional search callback (:class:`LineSearch`). None uses golden-section search with
         ``options.line_search``.
@@ -256,6 +257,8 @@ def modified_newton(
 
     Raises
     ------
+    TypeError
+        ``options`` is not exactly a :class:`ModifiedNewtonOptions`.
     ValueError
         The Hessian has another shape, a value that is not finite, or an asymmetry above
         ``1e-8 * max|H|``. No finite identity shift makes the free-coordinate block positive
@@ -263,7 +266,8 @@ def modified_newton(
         together with ``hessian_function``.
     """
 
-    options = LocalOptions() if options is None else options
+    options = ModifiedNewtonOptions() if options is None else options
+    _check_options_type(options, ModifiedNewtonOptions)
     if options.hessian_from_gradient and (
         gradient_function is None or hessian_function is not None
     ):
@@ -278,6 +282,8 @@ def modified_newton(
     current_record: ObjectiveEvaluation | None = None
     history: list[NewtonIteration] = []
     completed_iterations = 0
+    # Accepted step and slope of the previous iteration, for the adaptive first trial.
+    previous_trial: tuple[float, float] | None = None
     gradient_evaluations = 0
     hessian_evaluations = 0
     status = OptimizationStatus.MAX_ITERATIONS
@@ -426,13 +432,20 @@ def modified_newton(
             direction = _normalize_if_requested(direction, options.normalize_direction)
             maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
             trials = _TrialRecorder(evaluator, options.retain_evaluations)
+            slope = float(gradient @ direction)
             search = (
                 golden_section_search(
                     trials,
                     current,
                     direction,
                     maximum_step,
-                    options=options.line_search,
+                    options=_first_trial_options(
+                        options.line_search,
+                        options.adaptive_initial_step,
+                        previous_trial,
+                        slope,
+                        newton_direction=True,
+                    ),
                     starting_value=current_value,
                     bounds=problem.bounds,
                 )
@@ -443,7 +456,7 @@ def modified_newton(
                     direction,
                     maximum_step,
                     starting_value=current_value,
-                    directional_derivative=float(gradient @ direction),
+                    directional_derivative=slope,
                 )
             )
             search = _validated_line_search(search, maximum_step)
@@ -489,6 +502,8 @@ def modified_newton(
             )
             _retain_history(history, options.history_stride, options.history_limit)
             completed_iterations = iteration
+            if step_size > 0.0:
+                previous_trial = (step_size, slope)
             current, current_value, current_record = next_point, next_value, next_record
             if not unchanged:
                 final_norm = None

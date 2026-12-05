@@ -81,7 +81,7 @@ use crate::evaluation::{
 };
 use crate::gradient_methods::{
     ConvergenceCallback, GradientCallbacks, GradientOptimizationResult, LocalOptions,
-    objective_change_within_tolerance, quasi_newton_counted,
+    QuasiNewtonOptions, objective_change_within_tolerance, quasi_newton_counted,
 };
 use crate::limited_memory_bfgs::limited_memory_bfgs_counted;
 use crate::line_search::{FINITE_MERIT_LIMIT, LineSearch, REJECTED_MERIT};
@@ -1016,7 +1016,7 @@ pub enum ConstrainedInnerSolver {
     /// Population search for finite merit values, including nonsmooth models. It needs finite bounds.
     DifferentialEvolution(InnerDifferentialEvolution),
     /// Dense BFGS steps with a line search for smooth merit values. It accepts infinite bounds.
-    QuasiNewton(LocalOptions),
+    QuasiNewton(QuasiNewtonOptions),
     /// Projected limited-memory Broyden-Fletcher-Goldfarb-Shanno steps for smooth merit values.
     LimitedMemoryBfgs(LimitedMemoryBfgsOptions),
     /// Coordinate polling for finite merit values, including nonsmooth models.
@@ -1034,12 +1034,15 @@ impl ConstrainedInnerSolver {
     /// Return the augmented Lagrangian default: quasi-Newton with 300 iterations
     /// and an absolute objective change tolerance of 1e-12. Inner history is not retained.
     pub fn augmented_lagrangian_default() -> Self {
-        Self::QuasiNewton(LocalOptions {
-            max_iterations: 300,
-            objective_tolerance: 1e-12,
-            retain_history: false,
-            retain_derivatives: false,
-            retain_line_search: false,
+        Self::QuasiNewton(QuasiNewtonOptions {
+            local: LocalOptions {
+                max_iterations: 300,
+                objective_tolerance: 1e-12,
+                retain_history: false,
+                retain_derivatives: false,
+                retain_line_search: false,
+                ..Default::default()
+            },
             ..Default::default()
         })
     }
@@ -1069,7 +1072,7 @@ impl ConstrainedInnerSolver {
     fn merit_row_limit(&self) -> Option<usize> {
         match self {
             Self::DifferentialEvolution(_) => None,
-            Self::QuasiNewton(o) => o.max_evaluations,
+            Self::QuasiNewton(o) => o.local.max_evaluations,
             Self::LimitedMemoryBfgs(o) => o.max_evaluations,
             Self::PatternSearch(o) => o.max_evaluations,
         }
@@ -1078,7 +1081,7 @@ impl ConstrainedInnerSolver {
     /// Return the relative derivative step of a gradient-based solver, or None for a direct search.
     fn gradient_step_mut(&mut self) -> Option<&mut CoordinateControl> {
         match self {
-            Self::QuasiNewton(o) => Some(&mut o.gradient_step),
+            Self::QuasiNewton(o) => Some(&mut o.local.gradient_step),
             Self::LimitedMemoryBfgs(o) => Some(&mut o.gradient_step),
             Self::DifferentialEvolution(_) | Self::PatternSearch(_) => None,
         }

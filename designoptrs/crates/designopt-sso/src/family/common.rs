@@ -801,6 +801,9 @@ pub enum CommonDesignReason {
     EvaluationBudget,
     /// The subset contains a subset already certified infeasible.
     CertifiedInfeasibleSubset,
+    /// The subset contains a finder-infeasible subset and no certified infeasible subset, and
+    /// `trust_finder_infeasibility` is set.
+    FinderInfeasibleSubset,
     /// A sampled witness met the requirements of every region.
     SampledWitness,
     /// A caller-supplied finder returned this answer.

@@ -166,10 +166,6 @@ def parse_xray_workbook(
 ) -> tuple[XRayDomain, XRaySession]:
     """Read a Box X-Ray ``.xlsx`` or ``.ods`` workbook into a validated domain and its session.
 
-    Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (its workbook rejects the
-    ``reuse_unchanged_projections`` and ``batch_across_pairs`` option rows). This contract can
-    change in DesignOptPy alone.
-
     The function validates the complete workbook before it changes a supplied object, so a rejected
     workbook changes nothing. A supplied domain keeps its object identity, and its fields take the
     workbook values. A supplied session is reset and keeps its save directory. The optional ``io``

@@ -83,7 +83,9 @@ from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import (
     LocalOptions,
+    ModifiedNewtonOptions,
     OptimizationProblem,
+    QuasiNewtonOptions,
     conjugate_gradient,
     fletcher_reeves_coefficient,
     modified_newton,
@@ -193,7 +195,10 @@ def run(
         raise ValueError("feasibility_tolerance must be finite and nonnegative.")
     if not callable(conjugacy_coefficient_function):
         raise TypeError("conjugacy_coefficient_function must be callable.")
+    # Quasi-Newton and modified Newton take subclasses of LocalOptions with their own fields.
     options = LocalOptions(max_iterations=max_iterations)
+    quasi_newton_options = QuasiNewtonOptions(max_iterations=max_iterations)
+    modified_newton_options = ModifiedNewtonOptions(max_iterations=max_iterations)
     lesson = PointLesson(
         name="Rosenbrock valley, bounds only",
         problem=OptimizationProblem.from_bounds(
@@ -234,8 +239,8 @@ def run(
                     conjugacy_coefficient_function=conjugacy_coefficient_function,
                 ),
             ),
-            ("Quasi-Newton", quasi_newton(problem, options=options)),
-            ("Modified Newton", modified_newton(problem, options=options)),
+            ("Quasi-Newton", quasi_newton(problem, options=quasi_newton_options)),
+            ("Modified Newton", modified_newton(problem, options=modified_newton_options)),
         )
         summaries = tuple(
             summarize_point_result(

@@ -220,6 +220,38 @@ def test_simplex_does_not_discard_a_small_unbounded_improving_direction() -> Non
     assert not result.success
 
 
+def test_simplex_keeps_an_unblocked_column_material_under_a_subnormal_objective() -> None:
+    """An unblocked improving column stays material when the gain tolerance overflows."""
+    # The direction [1, 1] lowers the objective without a limit, so no optimum exists.
+    result = simplex(
+        [-1e-309, 1e-309 - 5e-324],
+        0.0,
+        [[1.0, -1.0]],
+        [1.0],
+        None,
+        None,
+        [0.0, 0.0],
+        [np.inf, np.inf],
+    )
+    assert result.status is not OptimizationStatus.OPTIMAL
+
+
+def test_simplex_certificate_pivot_budget_end_reaches_the_final_check() -> None:
+    """A budget that ends after a certificate pivot lets the final check decide the status."""
+    result = simplex(
+        [-7.5e-11, -7.5e-11, 1.0],
+        0.0,
+        [[1e-5, -1.0, 0.0]],
+        [1e-5],
+        None,
+        None,
+        [0.0] * 3,
+        [1.0] * 3,
+        options=SimplexOptions(max_iterations=1),
+    )
+    assert result.status is OptimizationStatus.NUMERICAL_ERROR
+
+
 @pytest.mark.parametrize(
     ("linear", "expected_point"),
     [([-1.0, 1e12], [1.0, 0.0]), ([1e12, -1.0], [0.0, 1.0])],

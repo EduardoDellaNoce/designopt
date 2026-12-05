@@ -4,6 +4,33 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `simplex` keeps pivoting until its dual certificate passes. When no column is material but the
+  certificate fails, it enters the column with the largest attainable gain, within the pivot budget.
+  SLP and the simplex no longer report NUMERICAL_ERROR when several small LP gains add up past the
+  certificate tolerance. Programs whose certificate passed keep the same pivots and results.
+- The `reuse_unchanged_projections` and `batch_across_pairs` rows of an X-Ray workbook now also
+  read in DesignOptRs, so `parse_xray_workbook` has no Not yet in DesignOptRs marker.
+- `LocalOptions` keeps only the controls that all four local gradient methods read.
+  `QuasiNewtonOptions` adds `curvature_tolerance` and `inverse_update_form`.
+  `ModifiedNewtonOptions` adds `hessian_step`, `hessian_relative_points`,
+  `two_probe_mixed_derivatives`, and `hessian_from_gradient`. `quasi_newton`,
+  `modified_newton`, and `AugmentedLagrangianOptions.inner_options` take their own type;
+  `steepest_descent` and `conjugate_gradient` take exactly `LocalOptions`. A wrong type raises
+  TypeError. Results do not change.
+- `quasi_newton` and `modified_newton` read `adaptive_initial_step`, as DesignOptRs does. With
+  True, each golden-section search after the first starts at the adaptive first trial, capped at
+  `line_search.initial_step`. The default False keeps the results.
+- Family workflows no longer trust an infeasibility claim of a caller `CommonDesignFinder`. A
+  finder `CERTIFIED_INFEASIBLE` result becomes the new outcome `SearchOutcome.FINDER_INFEASIBLE`.
+  It still stops an assignment whose group is exactly the claimed subset, but by default it no
+  longer prunes supersets, removes a clique edge, or counts as a failed commonality pattern.
+- New option `trust_finder_infeasibility` (default False) of `CliqueSearchOptions`,
+  `validate_component_commonality`, and the three `optimize_component_product_family_*`
+  functions restores superset pruning from finder claims. A superset pruned this way has the
+  outcome `FINDER_INFEASIBLE` and the reason `"finder-infeasible-subset"`.
+- `MetaheuristicFamilyResult.final_status` has the new value `"finder-infeasible"`, and an
+  assignment stopped by a finder claim has the evidence reason `"finder-infeasible-group"`.
+
 - `activate_graphics_object` is renamed `request_redraw`, which states what it does.
 - `save_figure` returns each path once when a format repeats, as `save_print_figure` does.
 - `plot_population_progress` raises ValueError for `animate=True` without retained generation
