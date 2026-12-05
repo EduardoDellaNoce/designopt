@@ -89,8 +89,9 @@ use designopt_examples::run_results::{matrix, number, numbers, optional_number, 
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerSolver, ConstrainedOptions, ConstraintResiduals,
-    NonlinearConstraints, PenaltyMode, PenaltyOptions, SlpOptions, SqpOptions, augmented_lagrangian,
-    penalty_barrier, sequential_linear_programming, sequential_quadratic_programming,
+    NonlinearConstraints, PenaltyMode, PenaltyOptions, SlpOptions, SqpOptions,
+    augmented_lagrangian, penalty_barrier, sequential_linear_programming,
+    sequential_quadratic_programming,
 };
 use designopt_point::gradient_methods::{LocalOptions, QuasiNewtonOptions};
 use designopt_point::programming::SimplexOptions;

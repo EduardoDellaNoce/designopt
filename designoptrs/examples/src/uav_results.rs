@@ -29,7 +29,9 @@ use crate::applications::QuadrotorComponent;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_plotting::{GrowthTarget, SsoPhase, SsoRunHistory, SsoRunKind, StageTimeSeries};
 use designopt_point::CoordinateControl;
-use designopt_point::constrained::{ConstrainedOptions, SqpHessian, SqpOptions, StationarityOptions};
+use designopt_point::constrained::{
+    ConstrainedOptions, SqpHessian, SqpOptions, StationarityOptions,
+};
 use designopt_point::line_search::{BacktrackingOptions, GoldenSectionOptions, LineSearchOptions};
 use designopt_point::programming::{ActiveSetOptions, SimplexOptions};
 use designopt_sso::family::{CommonalityValidationResult, FamilyOptimizationResult};
