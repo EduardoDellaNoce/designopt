@@ -10,10 +10,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   hold the method-specific controls. `quasi_newton`, `modified_newton`, their
   `_with_line_search` forms, and `ConstrainedInnerSolver::QuasiNewton` take their own type.
   `gradient_method_with_constraints` takes a `GradientMethodOptions` in place of the method and
-  options. Python `optimize_gradient`, `solve`, and the bridge raise ValueError for
-  `curvature_tolerance` without `method="quasi-newton"` and for `hessian_step` or
-  `hessian_relative_points` without `method="modified-newton"`; the inner quasi-Newton options
-  reject the Hessian keys. The `designoptrs.contracts` module adds the `QuasiNewtonOptions` and
+  options. Python `optimize_gradient` and `solve` raise ValueError, and the bridge returns
+  `InvalidInput`, for `curvature_tolerance` without `method="quasi-newton"` and for
+  `hessian_step` or `hessian_relative_points` without `method="modified-newton"`; the inner
+  quasi-Newton options reject the Hessian keys. The `designoptrs.contracts` module adds the `QuasiNewtonOptions` and
   `ModifiedNewtonOptions` TypedDicts. Results do not change.
 - `FigureShape::from_name` follows the choice-name rule, so `"Square"` selects `Square`, as
   `FigureColumn::from_name` does.
