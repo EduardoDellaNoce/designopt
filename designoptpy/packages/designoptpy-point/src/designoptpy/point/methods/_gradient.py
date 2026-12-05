@@ -805,7 +805,9 @@ def _first_trial_options(
     GoldenSectionOptions
         ``options`` itself, or a copy with ``initial_step = t0``.
     """
-    if not adaptive or previous is None:
+    # A zero slope (for example after underflow) gives no estimate; Python float division by zero
+    # raises instead of returning inf.
+    if not adaptive or previous is None or slope == 0.0 or not np.isfinite(slope):
         return options
     previous_step, previous_slope = previous
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):

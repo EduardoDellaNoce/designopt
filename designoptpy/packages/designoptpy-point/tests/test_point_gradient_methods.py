@@ -24,7 +24,7 @@ from designoptpy.point import (
     QuasiNewtonOptions,
     objective_change_within_tolerance,
 )
-from designoptpy.point.line_search import backtracking_search
+from designoptpy.point.line_search import GoldenSectionOptions, backtracking_search
 from designoptpy.point.methods.conjugate_gradient import (
     conjugate_gradient,
     fletcher_reeves_coefficient,
@@ -972,15 +972,21 @@ def test_adaptive_initial_step_starts_from_the_previous_first_order_change() -> 
 
 
 @pytest.mark.parametrize(
-    "method, options_type",
-    [(quasi_newton, QuasiNewtonOptions), (modified_newton, ModifiedNewtonOptions)],
+    "method, options_type, initial_step",
+    [
+        (quasi_newton, QuasiNewtonOptions, 1.0),
+        (modified_newton, ModifiedNewtonOptions, 1.0),
+        (modified_newton, ModifiedNewtonOptions, 1e3),
+    ],
 )
 def test_newton_adaptive_initial_step_is_capped_at_the_initial_step(
     method: Callable[..., GradientOptimizationResult],
     options_type: type[QuasiNewtonOptions] | type[ModifiedNewtonOptions],
+    initial_step: float,
 ) -> None:
     """A Newton-type search starts at the adaptive first trial, at most initial_step."""
-    # Quasi-Newton gets an estimate below 1 here, and modified Newton gets one above 1.
+    # The estimate is about 0.06 for quasi-Newton and about 200 for modified Newton, so the
+    # cases cover an estimate below the cap, at the cap, and below a larger cap.
     problem = OptimizationProblem.from_bounds(
         objective=lambda x: 50.0 * (x[:, 0] ** 2 + 30.0 * x[:, 1] ** 2) + x[:, 0] ** 4,
         initial_design=[2.0, 1.0],
@@ -988,7 +994,10 @@ def test_newton_adaptive_initial_step_is_capped_at_the_initial_step(
         upper=[np.inf, np.inf],
     )
     options = options_type(
-        objective_tolerance=1e-12, adaptive_initial_step=True, retain_derivatives=True
+        objective_tolerance=1e-12,
+        adaptive_initial_step=True,
+        retain_derivatives=True,
+        line_search=GoldenSectionOptions(initial_step=initial_step),
     )
     result = method(problem, options=options)
     first, second = result.history[0], result.history[1]
@@ -998,8 +1007,32 @@ def test_newton_adaptive_initial_step_is_capped_at_the_initial_step(
         * float(first.gradient @ first.search_direction)
         / float(second.gradient @ second.search_direction)
     )
-    expected = min(estimate, options.line_search.initial_step)
+    expected = min(estimate, initial_step)
     assert second.line_search.iterations[1].step_size == pytest.approx(expected, rel=1e-12)
+
+
+def test_adaptive_initial_step_keeps_the_fixed_start_after_a_zero_slope() -> None:
+    """An underflowed zero slope keeps the fixed first trial instead of dividing by zero."""
+    # At x = 1e-80 the gradient 4 x**3 underflows to zero, so the slope of the fallback
+    # direction is zero.
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: x[:, 0] ** 4, initial_design=[1e-80], lower=[-np.inf], upper=[np.inf]
+    )
+    statuses = [
+        modified_newton(
+            problem,
+            options=ModifiedNewtonOptions(
+                max_iterations=3,
+                objective_tolerance=0.0,
+                gradient_tolerance=0.0,
+                adaptive_initial_step=adaptive,
+            ),
+            gradient_function=lambda _scalar, x: np.array([4.0 * x[0] ** 3]),
+            hessian_function=lambda _scalar, x: np.array([[12.0 * x[0] ** 2]]),
+        ).status
+        for adaptive in (False, True)
+    ]
+    assert statuses == [OptimizationStatus.NO_FEASIBLE_STEP] * 2
 
 
 _REALMAX = float(np.finfo(np.float64).max)
