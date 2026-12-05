@@ -626,3 +626,91 @@ fn restricted_search_of_zero_variants_returns_the_empty_partition() -> Result<()
     }
     Ok(())
 }
+
+/// An untrusted finder claim on a pair stays unresolved for supersets; a trusted one prunes them.
+#[test]
+fn finder_infeasible_pair_decides_supersets_only_when_trusted()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let boxes = [
+        BoundingBoxRegion::new(interval_box(0.0, 1.0)?)?,
+        BoundingBoxRegion::new(interval_box(0.0, 1.0)?)?,
+        BoundingBoxRegion::new(interval_box(0.0, 1.0)?)?,
+    ];
+    let regions = boxes
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect::<Vec<_>>();
+    for trust in [false, true] {
+        let triples = std::cell::Cell::new(0_usize);
+        // Claim the pair (0, 1) infeasible; witness every other subset at 0.5.
+        let mut finder = |selected: &[&dyn CandidateRegion]| {
+            if selected.len() == 3 {
+                triples.set(triples.get() + 1);
+            }
+            let claimed = selected.len() == 2
+                && std::ptr::addr_eq(selected[0], regions[0])
+                && std::ptr::addr_eq(selected[1], regions[1]);
+            Ok(CommonDesignResult {
+                outcome: if claimed {
+                    SearchOutcome::CertifiedInfeasible
+                } else {
+                    SearchOutcome::Feasible
+                },
+                design: (!claimed).then(|| array![0.5]),
+                score: Some(-1.0),
+                bounds: None,
+                termination: FamilyTermination::Complete,
+                diagnostics: FamilyDiagnostics::default(),
+                search: None,
+                adapter_output: None,
+                evidence: None,
+                reason: CommonDesignReason::ConfiguredFinder,
+                linear_program: None,
+            })
+        };
+        let mut execution = GroupingExecution {
+            finder: Some(&mut finder),
+            ..Default::default()
+        };
+        let options = GroupingOptions {
+            trust_finder_infeasibility: trust,
+            ..GroupingOptions::default()
+        };
+        let common = CommonDesignOptions::default();
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        let validation = validate_component_commonality(
+            &regions,
+            None,
+            &common,
+            &options,
+            &mut rng,
+            &mut execution,
+            None,
+        )?;
+        let pair = vec![vec![true, true, false]];
+        assert!(validation.subset_results.iter().any(|subset| {
+            subset.members == [0, 1] && subset.result.outcome == SearchOutcome::FinderInfeasible
+        }));
+        let grouping = clique_compatible_groups(
+            &regions,
+            CliqueSelectionMethod::RepeatSearch,
+            &common,
+            &options,
+            &mut rng,
+            &mut execution,
+            None,
+        )?;
+        if trust {
+            assert_eq!(validation.failed_patterns, pair);
+            assert_eq!(validation.number_pruned, 1);
+            assert_eq!(triples.get(), 0);
+            assert_eq!(grouping.assignment.number_of_groups(), 2);
+        } else {
+            assert_eq!(validation.unresolved_patterns, pair);
+            assert!(validation.failed_patterns.is_empty());
+            assert_eq!(triples.get(), 2);
+            assert_eq!(grouping.assignment.groups(), &[0, 0, 0]);
+        }
+    }
+    Ok(())
+}

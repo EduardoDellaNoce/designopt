@@ -185,6 +185,7 @@ fn grouping_options(dictionary: Option<&Value>) -> BridgeResult<GroupingOptions>
                     options.auto_depth_level_maximum_variants = read(value)?
                 }
                 "retain_history" => options.retain_history = read(value)?,
+                "trust_finder_infeasibility" => options.trust_finder_infeasibility = read(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!(
                         "unknown grouping_options option: {name}"
@@ -282,6 +283,7 @@ fn family_options(dictionary: Option<&Value>) -> BridgeResult<FamilyOptimization
                 "variant_score_weights" => options.variant_score_weights = scalar_vector(value)?,
                 "retain_candidates" => options.retain_candidates = read(value)?,
                 "reuse_evaluated_costs" => options.reuse_evaluated_costs = read(value)?,
+                "trust_finder_infeasibility" => options.trust_finder_infeasibility = read(value)?,
                 "assignment_streams" => options.assignment_streams = assignment_streams(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!(
@@ -646,9 +648,15 @@ fn selected_objects(
 
 /// Canonical names of `finder outcome`, matched under the choice-name rule of
 /// `designopt_core::choice_names`.
-const FINDER_OUTCOME_NAMES: &[&str] = &["feasible", "certified-infeasible", "search-miss"];
+const FINDER_OUTCOME_NAMES: &[&str] = &[
+    "feasible",
+    "certified-infeasible",
+    "finder-infeasible",
+    "search-miss",
+];
 
-/// Copy a configured finder answer. Native code independently verifies every claimed witness and certificate.
+/// Copy a configured finder answer. Native code independently verifies every claimed witness. It cannot
+/// check an infeasibility claim, so it treats `certified-infeasible` as `finder-infeasible`.
 fn finder(
     callback: &Value,
     selected: &[&dyn CandidateRegion],
@@ -669,6 +677,7 @@ fn finder(
         ) {
             Some("feasible") => SearchOutcome::Feasible,
             Some("certified-infeasible") => SearchOutcome::CertifiedInfeasible,
+            Some("finder-infeasible") => SearchOutcome::FinderInfeasible,
             Some("search-miss") => SearchOutcome::SearchMiss,
             _ => {
                 return Err(BridgeError::invalid(
