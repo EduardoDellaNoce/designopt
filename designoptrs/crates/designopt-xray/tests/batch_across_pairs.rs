@@ -99,6 +99,8 @@ fn batches_across_pairs_cut_evaluator_calls_and_keep_every_row() {
 fn batches_across_pairs_stay_serial_and_admit_reuse() {
     let mut config = small_demo(true);
     config.reuse_unchanged_projections = true;
+    // Batches of 25 rows give pair [0, 2] the chunks [9, 7], so a wrong first row shows.
+    config.batch_size = 25;
     let mut session = XRaySession::new(XRayDomain::new(config).unwrap());
     let (serial, _) = run(&session.domain);
     let mut calls = 0;
@@ -137,8 +139,8 @@ fn batches_across_pairs_stay_serial_and_admit_reuse() {
     assert_eq!(reused.reused.as_ref().unwrap().copied_pairs(), 2);
     assert_eq!((calls, reused.evaluation_batches), (1, 1));
     // The copied pair [0, 2] keeps the chunks of its batched run.
-    assert_eq!(reused.projections[1].arrays().chunk_lengths, vec![8, 8]);
-    // A pair starts at a multiple of 16 rows, so the chunks [12, 4] cannot come from a run.
+    assert_eq!(reused.projections[1].arrays().chunk_lengths, vec![9, 7]);
+    // Pair [0, 2] starts at row 0 or 16 of its run, so the chunks [12, 4] cannot come from a run.
     let mut unreachable = reused.clone();
     let PanelRows::Sampled(arrays) = &mut unreachable.projections[1].rows else {
         panic!("a model projection owns its arrays");

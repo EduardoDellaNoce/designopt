@@ -818,8 +818,12 @@ fn validate_model_panels(
     // starts its own batches. A copied pair was stacked in its own run at an unknown place, and a
     // pair that reuses the samples of an equivalent pair starts where its source starts.
     let mut first_rows: Vec<Option<usize>> = Vec::with_capacity(pairs.len());
+    // The drawn pairs before each pair. A copied pair had at most this many evaluated pairs
+    // before it in its own run, because a reusing run keeps the pairs and their order.
+    let mut drawn_before: Vec<usize> = Vec::with_capacity(pairs.len());
     let mut evaluated = 0usize;
     for (panel, source) in sources.iter().enumerate() {
+        drawn_before.push(sources[..panel].iter().filter(|s| s.is_none()).count());
         let first = match source {
             Some(source) => first_rows[*source],
             None if copied[panel] => None,
@@ -889,20 +893,26 @@ fn validate_model_panels(
             a.physical_measure.as_deref().map(Array2::ncols),
             &a.numeric_channels,
         )?;
-        let first_row = first_rows[panel].unwrap_or_else(|| {
-            // A copied pair: the first chunk shows where the pair started in its batch.
-            match a.chunk_lengths.first() {
-                Some(&first) if config.batch_across_pairs && first < config.batch_size.min(n) => {
-                    config.batch_size - first
-                }
-                _ => 0,
+        // A copied pair accepts the chunks of any first row that its own run could reach.
+        let chunks = match first_rows[panel] {
+            Some(first_row) => Some(chunk_lengths(first_row, n, config.batch_size)),
+            None => {
+                let positions = if config.batch_across_pairs {
+                    drawn_before[panel]
+                } else {
+                    0
+                };
+                (0..=positions)
+                    .map(|position| chunk_lengths(position * n, n, config.batch_size))
+                    .find(|chunks| *chunks == a.chunk_lengths)
             }
-        });
-        let chunks = chunk_lengths(first_row, n, config.batch_size);
-        // A pair starts at a multiple of `n` rows of its run's stack, so its offset in a batch is a
-        // multiple of gcd(n, batch_size). Another offset is not reachable.
-        if !first_row.is_multiple_of(greatest_common_divisor(n, config.batch_size))
-            || layout != expected_plan.numeric_channel_layout
+        };
+        let Some(chunks) = chunks else {
+            return Err(XRayError::InvalidInput(
+                "a copied projection has batch chunks that its run cannot produce".into(),
+            ));
+        };
+        if layout != expected_plan.numeric_channel_layout
             || a.numeric_channels.values().any(|channel| channel.rows != n)
             || a.chunk_lengths != chunks
             || a.batch_metadata.len() != chunks.len()
@@ -970,14 +980,6 @@ fn validate_model_panels(
         }
     }
     Ok(())
-}
-
-/// Return the greatest common divisor of two counts; `a` when `b` is zero.
-fn greatest_common_divisor(mut a: usize, mut b: usize) -> usize {
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a
 }
 
 /// Return the row counts of the batches that cut the rows `first_row..first_row + rows` of a
