@@ -133,7 +133,7 @@ def steepest_descent(
     # Projected-gradient norm at the current design; None after a move without a new gradient.
     final_norm: float | None = None
     stagnant = False
-    # Accepted step and slope of the previous iteration, for the adaptive first trial.
+    # Merit value at the start of the previous iteration, for the adaptive first trial.
     previous_value: float | None = None
     try:
         current_value, current_record = _evaluate_design(

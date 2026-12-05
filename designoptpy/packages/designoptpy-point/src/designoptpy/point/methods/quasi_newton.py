@@ -194,7 +194,7 @@ def quasi_newton(
     inverse_hessian = np.eye(problem.bounds.dimension)
     previous_gradient: FloatArray | None = None
     previous_point: FloatArray | None = None
-    # Accepted step and slope of the previous iteration, for the adaptive first trial.
+    # Merit value at the start of the previous iteration, for the adaptive first trial.
     previous_value: float | None = None
     history: list[QuasiNewtonIteration] = []
     completed_iterations = 0

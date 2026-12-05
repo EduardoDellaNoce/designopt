@@ -282,7 +282,7 @@ def modified_newton(
     current_record: ObjectiveEvaluation | None = None
     history: list[NewtonIteration] = []
     completed_iterations = 0
-    # Accepted step and slope of the previous iteration, for the adaptive first trial.
+    # Merit value at the start of the previous iteration, for the adaptive first trial.
     previous_value: float | None = None
     gradient_evaluations = 0
     hessian_evaluations = 0

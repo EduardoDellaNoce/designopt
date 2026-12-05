@@ -351,10 +351,12 @@ class LocalOptions(ImmutableArrayRecord):
         Options of the golden-section line search.
     adaptive_initial_step : bool, default=False
         False starts every golden-section search at ``line_search.initial_step``. True starts each
-        search after the first at ``t0 = 1.01 * 2 * (f_k - f_(k-1)) / slope``: the minimizer of
-        the quadratic that interpolates the previous and current objective values and the current
-        slope (Nocedal and Wright, section 3.5). The factor 1.01 lets a Newton-type search still
-        try its unit step. A search then needs about ``log2(initial_step / accepted_step)`` fewer
+        search after the first at ``t0 = 1.01 * 2 * (f_k - f_(k-1)) / slope``, where ``f_k`` is
+        the merit at the current design, ``f_(k-1)`` the merit at the previous one, and ``slope``
+        the directional derivative of the merit along the new direction. It is the minimizer of a
+        quadratic model along the new direction whose decrease equals the previous decrease
+        (Nocedal and Wright, section 3.5). The factor 1.01 lets a Newton-type search still try
+        its unit step. A search then needs about ``log2(initial_step / accepted_step)`` fewer
         contraction rows when the fixed start is too long. Quasi-Newton and modified Newton
         directions reach the model minimum at step one, so their ``t0`` is at most
         ``initial_step``. Tradeoff: the sampled steps, the bracket, and the selected step change,
