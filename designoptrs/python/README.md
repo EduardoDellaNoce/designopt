@@ -70,7 +70,7 @@ The box comes from finite samples. It does not certify that every design inside 
 | Any point solver by name | `solve` | One call with best-feasible selection, refinement, and feasible-start recovery around the chosen solver. |
 | Derivative-free local search | `pattern_search`, `nelder_mead` | Nonsmooth or noisy objectives with few variables. |
 | Global search | `optimize_population`, `covariance_matrix_adaptation` | Multimodal objectives that are cheap to evaluate. |
-| Nonlinear constraints | `optimize_constrained` | Penalty, barrier, or augmented Lagrangian methods on inequality and equality residuals. |
+| Nonlinear constraints | `optimize_constrained` | Inequality and equality residuals. The penalty, barrier, augmented Lagrangian, sequential linear programming (SLP), sequential quadratic programming (SQP), and method of moving asymptotes (MMA) methods are available. |
 | Linear and quadratic programs | `solve_linear_program`, `solve_quadratic_program` | Known linear or convex quadratic structure. The result keeps the optimality evidence. |
 | Least squares | `optimize_least_squares` | Fit a model to data through a residual vector. |
 | Expensive objectives | `bayesian_optimization` | Few evaluations are affordable. A Gaussian-process surrogate selects each next design. |

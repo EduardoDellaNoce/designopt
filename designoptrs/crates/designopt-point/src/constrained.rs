@@ -1455,6 +1455,28 @@ pub enum DifferenceScheme {
     OneSided,
 }
 
+impl DifferenceScheme {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Central, Self::OneSided];
+
+    /// Return the interface name: `central` or `one-sided`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Central => "central",
+            Self::OneSided => "one-sided",
+        }
+    }
+
+    /// Parse a name under the rule of [`designopt_core::choice_names`]; return `None` for an
+    /// unknown name. No aliases exist.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| designopt_core::choice_names::choice_name_matches(name, choice.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(DifferenceScheme);
+
 /// Options that every constrained method reads: work limits, first-derivative steps, and history
 /// controls.
 ///
@@ -3773,7 +3795,10 @@ fn start_gradient_scale(
             calls,
             initial,
             bounds,
-            &controls.sweep(&step, None, false),
+            &step,
+            controls.typical_x,
+            controls.use_relative_step_size,
+            controls.evaluation_batch_size,
             callbacks,
         )?
         else {
@@ -3789,14 +3814,17 @@ fn start_gradient_scale(
 
 /// Estimate only the objective gradient, reusing its known center and selected provider.
 ///
-/// The numerical gradient uses the nominal central stencil with `controls` (step, step mode,
-/// `typical_x`, and row cap; the offsets and the record switch are unused here, and the callers
-/// pass None and false).
+/// The numerical gradient uses the nominal central stencil with `step`, `typical_x`, the step mode,
+/// and the row cap of one counted batch. It keeps no finite-difference record.
+#[allow(clippy::too_many_arguments)]
 fn objective_gradient_at(
     calls: &mut ModelCalls<'_, '_>,
     value: &ModelPoint,
     bounds: &PointBounds,
-    controls: &DerivativeControls<'_>,
+    step: &CoordinateControl,
+    typical_x: &CoordinateControl,
+    use_relative_step_size: bool,
+    evaluation_batch_size: Option<usize>,
     callbacks: &mut ConstrainedCallbacks<'_>,
 ) -> Result<Option<Array1<f64>>> {
     if let Some(provider) = callbacks.gradient.as_deref_mut() {
@@ -3817,12 +3845,20 @@ fn objective_gradient_at(
         return Ok(result);
     }
     let base = Array1::from_vec(vec![value.objective]);
+    let controls = DerivativeControls {
+        step,
+        typical_x,
+        use_relative_step_size,
+        relative_points: None,
+        evaluation_batch_size,
+        retain_record: false,
+    };
     // This gradient scales convergence thresholds, so it keeps the central stencil.
     let result = numeric_rows(
         &value.point,
         &base,
         bounds,
-        controls,
+        &controls,
         DifferenceScheme::Central,
         |points| {
             calls
@@ -4472,11 +4508,7 @@ fn augmented_lagrangian_impl(
         let step = CoordinateControl::Scalar(controls.gradient_step);
         let one = CoordinateControl::Scalar(1.0);
         if let Some(g) = objective_gradient_at(
-            &mut calls,
-            initial,
-            bounds,
-            &DerivativeControls::nominal(&step, &one),
-            callbacks,
+            &mut calls, initial, bounds, &step, &one, true, None, callbacks,
         )? {
             threshold *= projected_gradient_norm(&initial.point, &g, bounds).max(1.0);
         } else {

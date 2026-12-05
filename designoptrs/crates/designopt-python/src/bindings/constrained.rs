@@ -8,9 +8,9 @@ use designopt_point::PatternSearchOptions;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
     ConstrainedIteration, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
-    FeasibleStartOptions, FeasibleStartResult, InnerDifferentialEvolution, MovingAsymptotesOptions,
-    NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions, SlpOptions,
-    SqpCurvaturePolicy, SqpHessian, SqpOptions, StationarityOptions,
+    DifferenceScheme, FeasibleStartOptions, FeasibleStartResult, InnerDifferentialEvolution,
+    MovingAsymptotesOptions, NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions,
+    SlpOptions, SqpCurvaturePolicy, SqpHessian, SqpOptions, StationarityOptions,
 };
 use designopt_point::gradient_methods::GradientMethodOptions;
 use designopt_point::merit::EvaluationOptions;
@@ -217,9 +217,9 @@ pub(super) fn apply_nonfinite_policy<'a>(
 
 /// Read the `common` dictionary over `options`, the common defaults of the selected method.
 ///
-/// Keys: `max_iterations`, `max_evaluations`, `gradient_step`, `jacobian_step`, `retain_history`,
-/// `history_stride`, and `history_limit`. An omitted key keeps the method default. An unknown key raises
-/// `ValueError`.
+/// Keys: `max_iterations`, `max_evaluations`, `gradient_step`, `jacobian_step`, `difference_scheme`
+/// (`central` or `one-sided`), `retain_history`, `history_stride`, and `history_limit`. An omitted key
+/// keeps the method default. An unknown key or `difference_scheme` name raises `ValueError`.
 fn common_options(
     dictionary: &Bound<'_, PyDict>,
     mut options: ConstrainedOptions,
@@ -234,6 +234,17 @@ fn common_options(
             "max_evaluations" => options.max_evaluations = super::scalars::checked_extract(&value)?,
             "gradient_step" => options.gradient_step = super::scalars::checked_extract(&value)?,
             "jacobian_step" => options.jacobian_step = super::scalars::checked_extract(&value)?,
+            "difference_scheme" => {
+                let name: String = value.extract()?;
+                options.difference_scheme =
+                    DifferenceScheme::from_name(&name).ok_or_else(|| {
+                        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                            "difference_scheme",
+                            &name,
+                            &DifferenceScheme::ALL.map(DifferenceScheme::as_str),
+                        ))
+                    })?;
+            }
             "retain_history" => options.retain_history = super::scalars::checked_extract(&value)?,
             "history_stride" => options.history_stride = super::scalars::checked_extract(&value)?,
             "history_limit" => options.history_limit = super::scalars::checked_extract(&value)?,

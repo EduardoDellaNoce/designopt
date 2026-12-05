@@ -92,7 +92,7 @@ where
 }
 
 /// Configure expansion, contraction, golden-section refinement, and guarded interpolation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GoldenSectionOptions {
     /// Positive separate iteration limit for bracketing and sectioning. Default: `20`.
     pub max_iterations: usize,
@@ -159,7 +159,7 @@ impl GoldenSectionOptions {
 }
 
 /// Configure Armijo sufficient decrease along a supplied finite descent direction.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BacktrackingOptions {
     /// Sufficient-decrease fraction in `(0, 1)` of the linear model decrease. Default: `0.3`.
     pub sufficient_decrease_fraction: f64,
@@ -223,7 +223,7 @@ impl BacktrackingOptions {
 }
 
 /// Select a local scalar line-search policy. Default: golden section with its default options.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LineSearchOptions {
     /// Bracket a local minimum, reduce the interval, then try quadratic interpolation.
     GoldenSection(GoldenSectionOptions),

@@ -1317,8 +1317,8 @@ pub fn settings_value(options: &UavStudyOptions, custom_catalogue: bool) -> Valu
 /// Rust variant name (`difference_scheme`, `curvature_policy`, `pivot_rule`, `tangent_basis`, and `hessian` for
 /// `DampedBfgs`); `typical_x` is its number or its list. A choice with a record is an object whose one key names the
 /// variant and holds its controls: `line_search_options` (`GoldenSection` or `Armijo`) and `hessian`
-/// (`FiniteDifferences`). The repair does not read `line_search_options`, because the `line_search` record selects the
-/// steps. The record keeps it, so it holds every effective control.
+/// (`FiniteDifferences`). The repair requires the default `line_search_options`, because the `line_search` record
+/// selects the steps. The record keeps it, so it holds every effective control.
 ///
 /// Each encoder destructures its record without a rest pattern, so a new option field is a compile error here until
 /// the record holds it.

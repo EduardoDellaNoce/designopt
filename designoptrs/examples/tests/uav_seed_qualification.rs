@@ -5,9 +5,10 @@
 
 use designopt_core::{DesignBox, DesignEvaluation, DesignOptError, Result};
 use designopt_examples::uav_seed_search::{
-    SeedRepair, UavSeedEvaluation, UavSeedEvaluator, UavSeedRepair, UavSeedSearchOptions,
-    UavSeedStarts, bridged_deficits, uav_seed_search,
+    SeedRepair, SeedRepairOptions, UavSeedEvaluation, UavSeedEvaluator, UavSeedRepair,
+    UavSeedSearchOptions, UavSeedStarts, bridged_deficits, repair_seed, uav_seed_search,
 };
+use designopt_point::line_search::{BacktrackingOptions, LineSearchOptions};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 
 /// Return requirements x0<=0.5 and x1<=0.5 with thrust/weight two and an inactive middle margin.
@@ -185,4 +186,15 @@ fn default_phase_one_repair_qualifies_a_failed_half_square_start() {
     assert!(repair.model_evaluations > 0);
     assert!(repair.solver_result.as_ref().unwrap().n_iterations <= 60);
     assert_eq!(result.qualification_evaluations, 2);
+}
+
+/// The repair rejects solver line-search options that its own Armijo search would ignore.
+#[test]
+fn repair_rejects_a_changed_solver_line_search() {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let mut options = SeedRepairOptions::default();
+    options.solver.line_search_options = LineSearchOptions::Armijo(BacktrackingOptions::default());
+    let error =
+        repair_seed(&mut half_square, array![0.8, 0.9].view(), &bounds, &options).unwrap_err();
+    assert!(error.to_string().contains("line_search_options"), "{error}");
 }

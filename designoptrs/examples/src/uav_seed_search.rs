@@ -32,7 +32,7 @@ use designopt_point::constrained::{
     DEFAULT_CONSTRAINT_TOLERANCE, NonlinearConstraints, SqpHessian, SqpOptions,
     sequential_quadratic_programming_with_callbacks,
 };
-use designopt_point::line_search::{BacktrackingOptions, backtracking_search};
+use designopt_point::line_search::{BacktrackingOptions, LineSearchOptions, backtracking_search};
 use designopt_point::{LineSearchResult, Objective, PointBounds};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 
@@ -315,8 +315,8 @@ pub struct SeedRepair {
 #[derive(Debug, Clone)]
 pub struct SeedRepairOptions {
     /// Native solver settings. Default: [`SqpOptions::default`] with 60 outer iterations
-    /// and damped BFGS curvature. The repair ignores `line_search_options`, because
-    /// `line_search` selects its steps.
+    /// and damped BFGS curvature. `line_search_options` must keep its default, because
+    /// `line_search` selects the steps.
     pub solver: SqpOptions,
     /// Armijo backtracking controls for the merit search along each SQP direction.
     /// Default: [`BacktrackingOptions::default`] with sufficient-decrease fraction 1e-4.
@@ -366,9 +366,10 @@ impl Default for SeedRepairOptions {
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a design box without positive finite widths, invalid solver options, or a
-/// start that is not finite or has another length than the box; `Evaluation` when the evaluator
-/// returns another row count or a NaN residual; the errors of the evaluator and of the solver.
+/// `InvalidInput` for a design box without positive finite widths, invalid solver options, a
+/// changed `solver.line_search_options`, or a start that is not finite or has another length than
+/// the box; `Evaluation` when the evaluator returns another row count or a NaN residual; the errors
+/// of the evaluator and of the solver.
 ///
 /// # Notes
 ///
@@ -386,6 +387,12 @@ pub fn repair_seed(
 ) -> Result<SeedRepair> {
     validate_bounds(bounds)?;
     options.solver.validate()?;
+    if options.solver.line_search_options != LineSearchOptions::default() {
+        return Err(DesignOptError::InvalidInput(
+            "repair solver line_search_options must keep its default; set line_search instead"
+                .into(),
+        ));
+    }
     if start.len() != bounds.dimension() || start.iter().any(|value| !value.is_finite()) {
         return Err(DesignOptError::InvalidInput(
             "repair start must be a finite vector with one value per bound".into(),

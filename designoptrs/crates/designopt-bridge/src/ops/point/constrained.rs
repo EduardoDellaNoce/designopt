@@ -665,6 +665,20 @@ impl FromValue for ConstraintResiduals {
         }
     }
 }
+impl FromValue for DifferenceScheme {
+    /// Read the `difference_scheme` name under the choice-name rule of `designopt_core::choice_names`.
+    /// An unknown name fails with the canonical names.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "difference_scheme",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
 impl FromValue for SqpCurvaturePolicy {
     fn read(value: &Value) -> BridgeResult<Self> {
         match designopt_core::choice!(value.as_text()?, ["diagonal-shift", "strict"]) {
@@ -921,8 +935,9 @@ fn inner(
 /// Read a `common` record over `options`, the common defaults of the selected method.
 ///
 /// Input: a record with a subset of `max_iterations`, `max_evaluations`, `gradient_step`,
-/// `jacobian_step`, `retain_history`, `history_stride`, and `history_limit`. An omitted key keeps
-/// the method default. Errors: an unknown key and a wrong kind.
+/// `jacobian_step`, `difference_scheme` (`central` or `one-sided`), `retain_history`,
+/// `history_stride`, and `history_limit`. An omitted key keeps the method default. Errors: an
+/// unknown key, a wrong kind, and an unknown `difference_scheme` name.
 fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<ConstrainedOptions> {
     for (name, value) in Args::options(
         value,
@@ -932,6 +947,7 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
             "max_evaluations",
             "gradient_step",
             "jacobian_step",
+            "difference_scheme",
             "retain_history",
             "history_stride",
             "history_limit",
@@ -942,6 +958,7 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
             "max_evaluations" => options.max_evaluations = Option::<usize>::read(value)?,
             "gradient_step" => options.gradient_step = f64::read(value)?,
             "jacobian_step" => options.jacobian_step = f64::read(value)?,
+            "difference_scheme" => options.difference_scheme = DifferenceScheme::read(value)?,
             "retain_history" => options.retain_history = bool::read(value)?,
             "history_stride" => options.history_stride = usize::read(value)?,
             "history_limit" => options.history_limit = Option::<usize>::read(value)?,
@@ -1322,7 +1339,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the quasi-newton keys of the optimize_gradient options (not evaluation) over the inner defaults. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
+        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the quasi-newton keys of the optimize_gradient options (not evaluation) over the inner defaults. common.difference_scheme selects the iteration stencil: central (default) or one-sided, which halves the probe rows with O(h) error and keeps the steps, so iterates and statuses can change (see the native DifferenceScheme). Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
         solve,
     );
     add(

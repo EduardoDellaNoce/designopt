@@ -4,6 +4,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `DifferenceScheme` has `as_str`, `from_name`, and `ALL`.
+- The UAV example `repair_seed` returns `InvalidInput` when `SeedRepairOptions::solver` has a
+  changed `line_search_options`. The repair selects its steps with `line_search`.
+- `GoldenSectionOptions`, `BacktrackingOptions`, and `LineSearchOptions` implement `PartialEq`.
 - Modified Newton and trust region read their gradient from the Hessian samples only with the
   central `gradient_stencil`. A forward stencil now runs its own forward gradient sweep.
 - The Python, C, C++, and Julia interfaces take a `hessian_differences` option for modified
@@ -73,7 +77,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `DEFAULT_HESSIAN_STEP` and no offsets) or `DampedBfgs`.
 - The constrained options of Python `optimize_constrained` and `solve`, and of the bridge, follow
   the new records. The `common` dict takes only `max_iterations`, `max_evaluations`, `gradient_step`,
-  `jacobian_step`, `retain_history`, `history_stride`, and `history_limit`. The other controls are
+  `jacobian_step`, `difference_scheme` (`"central"` or `"one-sided"`), `retain_history`,
+  `history_stride`, and `history_limit`. The other controls are
   keys of the method dict. The SQP key `hessian` is one dict, `{"kind": "finite-differences",
   "step": ..., "relative_points": ...}` or `{"kind": "damped-bfgs"}`. A key that the selected method
   does not read raises `ValueError` (bridge: `InvalidInput`); before, SLP and SQP took each other's

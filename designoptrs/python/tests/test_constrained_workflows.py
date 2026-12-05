@@ -221,6 +221,19 @@ class NativeConstrainedBehavior(unittest.TestCase):
             options={"common": {"gradient_step": 1e-7, "jacobian_step": 1e-5}, "hessian": {"step": 1e-3}})
         self.assertAlmostEqual(result["point"][0], 0.5, places=4)
 
+    def test_one_sided_difference_scheme_takes_fewer_iteration_rows(self) -> None:
+        """The `difference_scheme` common option selects the stencil, and an unknown name raises ValueError."""
+        def rows(scheme: str) -> int:
+            """Return the model rows of one SQP iteration with the named stencil."""
+            result = optimize_constrained("sqp", lambda x: float((x[0] - 1.0) ** 2),
+                lambda x: ConstraintResiduals([x[0] - 0.5]), [0.2], DesignBox([0.0], [2.0]),
+                inequality_tolerances=[1e-6], options={"common": {"max_iterations": 1, "difference_scheme": scheme}})
+            return result["counts"]["total"]
+
+        self.assertLess(rows("one-sided"), rows("central"))
+        with self.assertRaisesRegex(ValueError, "one-sided"):
+            rows("forward")
+
     def test_transformations_keep_physical_objectives_and_verified_endpoints(self) -> None:
         """Native penalty, barrier, and multiplier updates reach the known active-constraint optimum."""
         methods: tuple[ConstrainedMethod, ...] = ("penalty", "barrier", "augmented-lagrangian")
