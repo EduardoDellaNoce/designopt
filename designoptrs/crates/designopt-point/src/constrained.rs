@@ -659,7 +659,8 @@ pub struct ConstrainedCallbacks<'a> {
     /// For the augmented Lagrangian and penalty methods, `starting_point` is the design before the inner solve.
     pub convergence: Option<&'a mut ConvergenceCallback<'a>>,
     /// Optional convergence-hook tolerance, independent of physical first-order tolerances.
-    /// None supplies the `objective_tolerance` of the method options for the hook's final scalar argument.
+    /// None supplies the `objective_tolerance` of the method options, or the
+    /// `convergence_callback_tolerance` of the augmented Lagrangian, for the hook's final scalar argument.
     pub convergence_tolerance: Option<f64>,
     /// Transformed box optimizer for penalty, augmented Lagrangian, and feasible-start recovery.
     pub inner_optimizer: Option<&'a mut dyn ConstrainedInnerOptimizer>,
@@ -1847,7 +1848,7 @@ pub struct AugmentedLagrangianOptions {
     /// when `ConstrainedCallbacks::convergence_tolerance` is None. Default: `1e-6`.
     ///
     /// The stop rule of the method tests feasibility, stationarity, and complementarity.
-    pub objective_tolerance: f64,
+    pub convergence_callback_tolerance: f64,
     /// Inner optimizer of the subproblems. `None` (default) selects
     /// [`ConstrainedInnerSolver::augmented_lagrangian_default`].
     pub inner_solver: Option<ConstrainedInnerSolver>,
@@ -1877,7 +1878,7 @@ impl Default for AugmentedLagrangianOptions {
             required_progress: 0.25,
             stationarity_tolerance: 1e-5,
             complementarity_tolerance: 1e-6,
-            objective_tolerance: 1e-6,
+            convergence_callback_tolerance: 1e-6,
             inner_solver: None,
             reuse_observations: true,
             retain_inner_results: true,
@@ -1889,7 +1890,10 @@ impl AugmentedLagrangianOptions {
     /// Validate finite ordered penalty limits, growth, residual progress, tolerances, and common controls.
     pub fn validate(&self) -> Result<()> {
         self.common.validate()?;
-        nonnegative("objective_tolerance", self.objective_tolerance)?;
+        nonnegative(
+            "convergence_callback_tolerance",
+            self.convergence_callback_tolerance,
+        )?;
         nonnegative("stationarity_tolerance", self.stationarity_tolerance)?;
         nonnegative("complementarity_tolerance", self.complementarity_tolerance)?;
         if let Some(solver) = &self.inner_solver {
@@ -4613,7 +4617,7 @@ fn augmented_lagrangian_impl(
             old,
             current.as_ref().expect("accepted endpoint"),
             iteration,
-            options.objective_tolerance,
+            options.convergence_callback_tolerance,
             passed,
         ) {
             status = stop;

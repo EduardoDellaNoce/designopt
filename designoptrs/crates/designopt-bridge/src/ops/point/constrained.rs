@@ -289,7 +289,7 @@ impl FromValue for AugmentedLagrangianOptions {
                     "required_progress",
                     "stationarity_tolerance",
                     "complementarity_tolerance",
-                    "objective_tolerance",
+                    "convergence_callback_tolerance",
                     "inner_solver",
                     "inner_options",
                     "reuse_observations",
@@ -310,7 +310,9 @@ impl FromValue for AugmentedLagrangianOptions {
                 "complementarity_tolerance" => {
                     options.complementarity_tolerance = FromValue::read(value)?
                 }
-                "objective_tolerance" => options.objective_tolerance = FromValue::read(value)?,
+                "convergence_callback_tolerance" => {
+                    options.convergence_callback_tolerance = FromValue::read(value)?
+                }
                 "inner_solver" | "inner_options" => {}
                 "reuse_observations" => options.reuse_observations = FromValue::read(value)?,
                 "retain_inner_results" => options.retain_inner_results = FromValue::read(value)?,

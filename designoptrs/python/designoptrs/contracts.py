@@ -1732,7 +1732,7 @@ class AugmentedLagrangianOptions(TypedDict, total=False):
     required_progress: float
     stationarity_tolerance: float
     complementarity_tolerance: float
-    objective_tolerance: float
+    convergence_callback_tolerance: float
     inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
     inner_options: InnerDifferentialEvolutionOptions | QuasiNewtonOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
     reuse_observations: bool

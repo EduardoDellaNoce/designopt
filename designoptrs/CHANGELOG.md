@@ -57,8 +57,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `MovingAsymptotesOptions` hold `gradient_relative_points`, `jacobian_relative_points`,
   `retain_derivative_records`, and `retain_derivatives`. `PenaltyOptions` and
   `AugmentedLagrangianOptions` hold `inner_solver` and `retain_inner_results`.
-  `AugmentedLagrangianOptions` holds `stationarity_tolerance`, `complementarity_tolerance`, and
-  `objective_tolerance`. Defaults, validation, and results do not change.
+  `AugmentedLagrangianOptions` holds `stationarity_tolerance` and `complementarity_tolerance`. Its
+  `objective_tolerance` is renamed `convergence_callback_tolerance`: the method has no
+  objective-change stop, and the value only reaches a custom convergence callback. Defaults,
+  validation, and results do not change.
 - `SequentialOptions` is split into `SlpOptions` and `SqpOptions`. The SLP and SQP functions,
   `PointSolver::Slp`, `PointSolver::Sqp`, and `SequentialCompensationOptimizer` take their own type.
 - New `SqpHessian` choice of `SqpOptions::hessian`. It replaces `use_bfgs`, `hessian_step`, and

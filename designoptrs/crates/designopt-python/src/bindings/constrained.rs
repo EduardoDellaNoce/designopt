@@ -610,8 +610,8 @@ pub(super) fn augmented_options(
             "complementarity_tolerance" => {
                 options.complementarity_tolerance = super::scalars::checked_extract(value)?
             }
-            "objective_tolerance" => {
-                options.objective_tolerance = super::scalars::checked_extract(value)?
+            "convergence_callback_tolerance" => {
+                options.convergence_callback_tolerance = super::scalars::checked_extract(value)?
             }
             "reuse_observations" => {
                 options.reuse_observations = super::scalars::checked_extract(value)?
