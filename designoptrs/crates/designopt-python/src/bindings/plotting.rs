@@ -397,7 +397,7 @@ fn py_boxes(
 }
 /// Draw sampled cells shaped y-by-x with a numerical color key.
 ///
-/// `options["color_label"]` names the scalar and its units.
+/// `color_label` names the scalar and its units.
 #[pyfunction(name="heatmap_svg",signature=(x_edges,y_edges,values,*,color_label="",figure=None,axes=None))]
 fn py_heatmap(
     x_edges: RealArray1,

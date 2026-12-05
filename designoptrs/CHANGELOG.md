@@ -9,8 +9,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `figure, axes`. Views that lay out their own panels take only `figure`: the Bayesian, progress,
   population-stage, component-evolution, surrogate-calibration, box-history, and point-result
   views.
-- `color_label` is a parameter of `heatmap_svg`, `truss_svg`, and `contour_svg`, the only views
-  with a color key.
+- `color_label` is a parameter of `heatmap_svg`, `truss_svg`, and `contour_svg` only.
 - `box_history_svg` takes `coordinate_label` and `coordinate_limits` for the shared horizontal
   axis.
 - `PointResultPlotOptions`, `ParetoArchivePlotOptions`, and `ScalarizedObjectivePlotOptions` have

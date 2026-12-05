@@ -54,7 +54,7 @@ impl PyScene3d {
     /// optional `width`, and optional `pattern`: "solid" (default), "dashed", or "dotted". Optional
     /// `axis_limits` holds one finite ordered `[low, high]` range per coordinate; the box axes then span
     /// these ranges and every finite primitive. `None` fits the box to the primitives. A nonempty `title` is
-    /// drawn as the plot title, so `options["title"]` must then be empty when the scene is rendered.
+    /// drawn as the plot title, so `figure["title"]` must then be empty when the scene is rendered.
     #[new]
     #[pyo3(signature=(*,points=None,lines=None,triangles=None,labels=None,legend=None,axis_limits=None,title=String::new()), text_signature="(*, points=None, lines=None, triangles=None, labels=None, legend=None, axis_limits=None, title='')")]
     #[allow(
