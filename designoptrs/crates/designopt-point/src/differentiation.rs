@@ -161,6 +161,34 @@ pub enum HessianDifferences {
     GradientDifferences,
 }
 
+impl HessianDifferences {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 3] = [
+        Self::ObjectiveFourProbe,
+        Self::ObjectiveTwoProbe,
+        Self::GradientDifferences,
+    ];
+
+    /// Return the interface name: `objective-four-probe`, `objective-two-probe`, or
+    /// `gradient-differences`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ObjectiveFourProbe => "objective-four-probe",
+            Self::ObjectiveTwoProbe => "objective-two-probe",
+            Self::GradientDifferences => "gradient-differences",
+        }
+    }
+
+    /// Parse a name under the rule of [`designopt_core::choice_names`]; return `None` for an
+    /// unknown name. No aliases exist.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| designopt_core::choice_names::choice_name_matches(name, choice.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(HessianDifferences);
+
 /// Specify one numerical control for all coordinates, or a distinct control per coordinate.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CoordinateControl {

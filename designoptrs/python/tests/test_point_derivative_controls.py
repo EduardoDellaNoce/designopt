@@ -10,8 +10,11 @@ from numpy.typing import NDArray
 from designoptrs import (
     ConstraintResiduals, DesignBox, LinearProgram, brute_force_sampling, find_feasible_start, nelder_mead,
     optimize_constrained, optimize_gradient, optimize_least_squares, optimize_population, solve_linear_program,
+    trust_region,
 )
-from designoptrs.contracts import ConstrainedCommonOptions, ConstrainedOptions, LocalOptions, ModifiedNewtonOptions
+from designoptrs.contracts import (
+    ConstrainedCommonOptions, ConstrainedOptions, LocalOptions, ModifiedNewtonOptions, TrustRegionOptions,
+)
 
 FloatArray = NDArray[np.float64]
 
@@ -55,6 +58,29 @@ class PointDerivativeControls(unittest.TestCase):
             optimize_gradient("quasi-newton", bowl, [0.0, 0.0], bounds, options=newton)
         with self.assertRaisesRegex(ValueError, "curvature_tolerance requires method=quasi-newton"):
             optimize_gradient("steepest-descent", bowl, [0.0, 0.0], bounds, options={"curvature_tolerance": 1e-10})
+
+    def test_hessian_differences_reaches_modified_newton_and_trust_region(self) -> None:
+        """The two-probe Hessian choice evaluates fewer objective rows; a wrong name or method raises ValueError."""
+        bounds = DesignBox([-5.0, -5.0, -5.0], [5.0, 5.0, 5.0])
+
+        def coupled(point: FloatArray) -> float:
+            """Return a convex quadratic with mixed terms, so every Hessian pair needs mixed probes."""
+            return float(point @ np.array([[3.0, 1.0, 0.5], [1.0, 2.0, 0.2], [0.5, 0.2, 1.0]]) @ point
+                         - point.sum())
+
+        start = [0.5, -0.5, 0.25]
+        two_probe: ModifiedNewtonOptions = {"max_iterations": 1, "hessian_differences": "objective-two-probe"}
+        default = optimize_gradient("modified-newton", coupled, start, bounds, options={"max_iterations": 1})
+        reduced = optimize_gradient("modified-newton", coupled, start, bounds, options=two_probe)
+        self.assertLess(reduced["counts"]["objective"], default["counts"]["objective"])
+        region: TrustRegionOptions = {"max_iterations": 1, "hessian_differences": "objective-two-probe"}
+        trust_default = trust_region(coupled, start, bounds, options={"max_iterations": 1})
+        trust_reduced = trust_region(coupled, start, bounds, options=region)
+        self.assertLess(trust_reduced["counts"]["objective"], trust_default["counts"]["objective"])
+        with self.assertRaisesRegex(ValueError, "objective-four-probe.*objective-two-probe.*gradient-differences"):
+            trust_region(coupled, start, bounds, options={"hessian_differences": "three-probe"})  # type: ignore[typeddict-item]
+        with self.assertRaisesRegex(ValueError, "hessian_differences requires method=modified-newton"):
+            optimize_gradient("quasi-newton", coupled, start, bounds, options=two_probe)
 
     def test_constrained_derivative_controls_are_common_record_keys(self) -> None:
         """The constrained derivative and retention controls are keys of the `common` record."""

@@ -128,8 +128,8 @@ pub(super) fn default_method_options(method: &str) -> GradientMethodOptions {
 
 /// Overlay the options of one local gradient method onto the supplied defaults.
 ///
-/// The `LocalOptions` keys apply to every method. `hessian_step` and `hessian_relative_points`
-/// apply only to modified Newton and `curvature_tolerance` only to quasi-Newton; with another
+/// The `LocalOptions` keys apply to every method. `hessian_step`, `hessian_relative_points`, and
+/// `hessian_differences` apply only to modified Newton and `curvature_tolerance` only to quasi-Newton; with another
 /// method these keys raise `ValueError` that names the key, so no key is silently unused.
 /// An omitted `line_search` keeps golden section.
 pub(super) fn method_options_onto(
@@ -153,12 +153,16 @@ pub(super) fn method_options_onto(
                 options.hessian_relative_points =
                     super::optimization_utilities::relative_points(&value)?
             }
+            (GradientMethodOptions::ModifiedNewton(options), "hessian_differences") => {
+                options.hessian_differences =
+                    super::optimization_utilities::hessian_differences(&value)?
+            }
             (_, "curvature_tolerance") => {
                 return Err(PyValueError::new_err(
                     "curvature_tolerance requires method=quasi-newton",
                 ));
             }
-            (_, "hessian_step" | "hessian_relative_points") => {
+            (_, "hessian_step" | "hessian_relative_points" | "hessian_differences") => {
                 return Err(PyValueError::new_err(format!(
                     "{name} requires method=modified-newton"
                 )));
@@ -404,7 +408,9 @@ const LOCAL_GRADIENT_METHOD_NAMES: &[&str] = &[
 ///   "golden-section", the default, or "backtracking-search"), `retain_history`, `retain_derivatives`, and
 ///   `retain_line_search` True, `history_stride` 1, `history_limit` None, and `evaluation` (the merit, see
 ///   `constraints`). "quasi-newton" also reads `curvature_tolerance` 1e-12. "modified-newton" also reads
-///   `hessian_step` 1e-4 and `hessian_relative_points` None (the default stencil).
+///   `hessian_step` 1e-4, `hessian_relative_points` None (the default stencil), and `hessian_differences`
+///   "objective-four-probe" ("objective-two-probe" or "gradient-differences"; see the native
+///   `HessianDifferences`).
 /// - `gradient`, `hessian` ("modified-newton" only): return a finite array of matching shape, or a generator
 ///   that yields points inside the bounds, receives each counted objective value, and returns the array.
 /// - `convergence(state)`: receives a dict with `iteration`, `point`, `starting_point`, `objective_value`,

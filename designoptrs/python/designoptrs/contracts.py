@@ -1703,10 +1703,13 @@ class QuasiNewtonOptions(LocalOptions, total=False):
     """Add the BFGS curvature threshold that only the quasi-Newton method reads; another method raises ValueError for it."""
     curvature_tolerance: float
 
+HessianDifferences: TypeAlias = Literal['objective-four-probe', 'objective-two-probe', 'gradient-differences']
+
 class ModifiedNewtonOptions(LocalOptions, total=False):
     """Add the finite-difference Hessian controls that only the modified Newton method reads; another method raises ValueError for them."""
     hessian_step: CoordinateControl
     hessian_relative_points: ArrayLike | None
+    hessian_differences: HessianDifferences
 
 class CustomLineSearchChoice(TypedDict):
     """Return the minimum native selection fields without claiming optional probe evidence."""
@@ -2340,6 +2343,7 @@ class TrustRegionOptions(TypedDict, total=False):
     typical_x: CoordinateControl
     gradient_relative_points: ArrayLike | None
     hessian_relative_points: ArrayLike | None
+    hessian_differences: HessianDifferences
     use_relative_step_size: bool
     evaluation_batch_size: int | None
     retain_derivative_records: bool

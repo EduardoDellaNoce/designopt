@@ -207,7 +207,9 @@ fn optimize_least_squares<'py>(
 ///   differences inside the bounds estimate the derivatives.
 /// - `options`: `max_iterations` 100, `max_evaluations` None (it counts objective and constraint rows),
 ///   `gradient_tolerance` 1e-6, `gradient_step` 6.06e-6, `hessian_step` 1e-4, `typical_x` 1.0,
-///   `gradient_relative_points` and `hessian_relative_points` None, `use_relative_step_size` True,
+///   `gradient_relative_points` and `hessian_relative_points` None, `hessian_differences`
+///   "objective-four-probe" ("objective-two-probe" or "gradient-differences"; see the native
+///   `HessianDifferences`), `use_relative_step_size` True,
 ///   `evaluation_batch_size` None, `retain_derivative_records` False, `initial_radius` 1.0,
 ///   `maximum_radius` 100.0, `minimum_radius` 1e-12, `acceptance_threshold` 0.1, `cg_tolerance` 0.1,
 ///   `retain_history` and `retain_derivatives` True, `history_stride` 1, `history_limit` None, and
@@ -585,6 +587,10 @@ pub(super) fn trust_options(
                 "hessian_relative_points" => {
                     options.hessian_relative_points =
                         super::optimization_utilities::relative_points(&value)?
+                }
+                "hessian_differences" => {
+                    options.hessian_differences =
+                        super::optimization_utilities::hessian_differences(&value)?
                 }
                 "use_relative_step_size" => {
                     options.use_relative_step_size = super::scalars::checked_extract(&value)?
