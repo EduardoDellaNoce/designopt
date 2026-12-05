@@ -7,7 +7,7 @@ use designopt_core::Result;
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerSolver, ConstrainedIteration,
-    ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances,
+    ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals, ConstraintTolerances,
     MovingAsymptotesOptions, NonlinearConstraints, PenaltyOptions, SlpOptions, SqpOptions,
     augmented_lagrangian, method_of_moving_asymptotes, penalty_barrier,
     sequential_linear_programming, sequential_quadratic_programming,
@@ -56,9 +56,14 @@ fn run(
                 ConstraintTolerances::uniform(1, 0, 1e-6)?,
             )?;
             if method == Method::Mma {
-                let mut options = MovingAsymptotesOptions::default();
-                options.retain_derivatives = switch != Switch::RetainDerivatives;
-                options.common.history_limit = (switch == Switch::HistoryLimit).then_some(0);
+                let options = MovingAsymptotesOptions {
+                    retain_derivatives: switch != Switch::RetainDerivatives,
+                    common: ConstrainedOptions {
+                        history_limit: (switch == Switch::HistoryLimit).then_some(0),
+                        ..MovingAsymptotesOptions::default().common
+                    },
+                    ..Default::default()
+                };
                 method_of_moving_asymptotes(
                     &mut objective,
                     array![0.2, 0.2].view(),
@@ -68,9 +73,14 @@ fn run(
                     Some(&mut observe),
                 )?
             } else if method == Method::Slp {
-                let mut options = SlpOptions::default();
-                options.retain_derivatives = switch != Switch::RetainDerivatives;
-                options.common.history_limit = (switch == Switch::HistoryLimit).then_some(0);
+                let options = SlpOptions {
+                    retain_derivatives: switch != Switch::RetainDerivatives,
+                    common: ConstrainedOptions {
+                        history_limit: (switch == Switch::HistoryLimit).then_some(0),
+                        ..SlpOptions::default().common
+                    },
+                    ..Default::default()
+                };
                 sequential_linear_programming(
                     &mut objective,
                     array![0.0, 0.0].view(),
@@ -80,9 +90,14 @@ fn run(
                     Some(&mut observe),
                 )?
             } else {
-                let mut options = SqpOptions::default();
-                options.retain_derivatives = switch != Switch::RetainDerivatives;
-                options.common.history_limit = (switch == Switch::HistoryLimit).then_some(0);
+                let options = SqpOptions {
+                    retain_derivatives: switch != Switch::RetainDerivatives,
+                    common: ConstrainedOptions {
+                        history_limit: (switch == Switch::HistoryLimit).then_some(0),
+                        ..SqpOptions::default().common
+                    },
+                    ..Default::default()
+                };
                 sequential_quadratic_programming(
                     &mut objective,
                     array![0.0, 0.0].view(),
@@ -106,10 +121,15 @@ fn run(
                 QuasiNewtonOptions::default(),
             ));
             if method == Method::Penalty {
-                let mut options = PenaltyOptions::default();
-                options.inner_solver = inner;
-                options.retain_inner_results = switch != Switch::RetainInnerResults;
-                options.common.history_limit = (switch == Switch::HistoryLimit).then_some(0);
+                let options = PenaltyOptions {
+                    inner_solver: inner,
+                    retain_inner_results: switch != Switch::RetainInnerResults,
+                    common: ConstrainedOptions {
+                        history_limit: (switch == Switch::HistoryLimit).then_some(0),
+                        ..PenaltyOptions::default().common
+                    },
+                    ..Default::default()
+                };
                 penalty_barrier(
                     &mut objective,
                     array![0.0].view(),
@@ -119,10 +139,15 @@ fn run(
                     Some(&mut observe),
                 )?
             } else {
-                let mut options = AugmentedLagrangianOptions::default();
-                options.inner_solver = inner;
-                options.retain_inner_results = switch != Switch::RetainInnerResults;
-                options.common.history_limit = (switch == Switch::HistoryLimit).then_some(0);
+                let options = AugmentedLagrangianOptions {
+                    inner_solver: inner,
+                    retain_inner_results: switch != Switch::RetainInnerResults,
+                    common: ConstrainedOptions {
+                        history_limit: (switch == Switch::HistoryLimit).then_some(0),
+                        ..AugmentedLagrangianOptions::default().common
+                    },
+                    ..Default::default()
+                };
                 augmented_lagrangian(
                     &mut objective,
                     array![0.0].view(),

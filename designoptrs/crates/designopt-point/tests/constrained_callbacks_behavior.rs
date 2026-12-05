@@ -698,8 +698,8 @@ fn sqp_rejects_multiplier_seeds_that_no_hessian_reads() -> Result<()> {
             &mut callbacks,
             None,
         );
-        let reads_seeds =
-            hessian != SqpHessian::DampedBfgs && hessian_model == ConstrainedHessianModel::Lagrangian;
+        let reads_seeds = hessian != SqpHessian::DampedBfgs
+            && hessian_model == ConstrainedHessianModel::Lagrangian;
         assert_eq!(result.is_ok(), reads_seeds, "{hessian:?} {hessian_model:?}");
     }
     Ok(())

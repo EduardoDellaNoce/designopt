@@ -8,8 +8,8 @@ use std::path::Path;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::{
-    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
-    SlpOptions, sequential_linear_programming,
+    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SlpOptions,
+    sequential_linear_programming,
 };
 use designopt_point::gradient_methods::{
     GradientCallbacks, LocalOptions, objective_change_within_tolerance, steepest_descent,
