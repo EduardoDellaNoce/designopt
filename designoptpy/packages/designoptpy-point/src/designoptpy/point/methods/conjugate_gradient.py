@@ -242,7 +242,7 @@ def conjugate_gradient(
     final_norm: float | None = None
     stagnant = False
     # Accepted step and slope of the previous iteration, for the adaptive first trial.
-    previous_trial: tuple[float, float] | None = None
+    previous_value: float | None = None
     try:
         current_value, current_record = _evaluate_design(
             evaluator, current, options.retain_evaluations
@@ -327,7 +327,11 @@ def conjugate_gradient(
                     direction,
                     maximum_step,
                     options=_first_trial_options(
-                        options.line_search, options.adaptive_initial_step, previous_trial, slope
+                        options.line_search,
+                        options.adaptive_initial_step,
+                        previous_value,
+                        current_value,
+                        slope,
                     ),
                     starting_value=current_value,
                     bounds=problem.bounds,
@@ -385,8 +389,7 @@ def conjugate_gradient(
             )
             _retain_history(history, options.history_stride, options.history_limit)
             completed_iterations = iteration
-            if step_size > 0.0:
-                previous_trial = (step_size, slope)
+            previous_value = current_value
             # Keep the projected gradient, the blocked set, and the unnormalized direction.
             previous_projected_gradient = projected_gradient
             previous_blocked = blocked

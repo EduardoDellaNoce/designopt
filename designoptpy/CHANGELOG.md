@@ -20,6 +20,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - `quasi_newton` and `modified_newton` read `adaptive_initial_step`, as DesignOptRs does. With
   True, each golden-section search after the first starts at the adaptive first trial, capped at
   `line_search.initial_step`. The default False keeps the results.
+- With `adaptive_initial_step=True`, a later search starts at `1.01 * 2 * (f_k - f_(k-1)) / slope`
+  instead of `t_previous * slope_previous / slope`, as DesignOptRs does. Adaptive paths and counts
+  change.
 - Family workflows no longer trust an infeasibility claim of a caller `CommonDesignFinder`. A
   finder `CERTIFIED_INFEASIBLE` result becomes the new outcome `SearchOutcome.FINDER_INFEASIBLE`.
   It still stops an assignment whose group is exactly the claimed subset, but by default it no

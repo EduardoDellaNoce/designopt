@@ -195,7 +195,7 @@ def quasi_newton(
     previous_gradient: FloatArray | None = None
     previous_point: FloatArray | None = None
     # Accepted step and slope of the previous iteration, for the adaptive first trial.
-    previous_trial: tuple[float, float] | None = None
+    previous_value: float | None = None
     history: list[QuasiNewtonIteration] = []
     completed_iterations = 0
     gradient_evaluations = 0
@@ -285,7 +285,8 @@ def quasi_newton(
                     options=_first_trial_options(
                         options.line_search,
                         options.adaptive_initial_step,
-                        previous_trial,
+                        previous_value,
+                        current_value,
                         slope,
                         newton_direction=True,
                     ),
@@ -346,8 +347,7 @@ def quasi_newton(
             )
             _retain_history(history, options.history_stride, options.history_limit)
             completed_iterations = iteration
-            if step_size > 0.0:
-                previous_trial = (step_size, slope)
+            previous_value = current_value
             previous_point, previous_gradient = current, gradient
             current, current_value, current_record = next_point, next_value, next_record
             if not unchanged:
