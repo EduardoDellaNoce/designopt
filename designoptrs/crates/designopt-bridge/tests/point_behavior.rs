@@ -2128,3 +2128,43 @@ fn custom_inner_results_keep_the_surrogate_budget_statuses() {
         error.message
     );
 }
+
+/// The `difference_scheme` common key reaches the native stencil, and an unknown name fails.
+#[test]
+fn constrained_difference_scheme_selects_the_iteration_stencil() {
+    let registry = Registry::standard();
+    let total_rows = |scheme: &str| {
+        let options = record(vec![(
+            "common",
+            record(vec![
+                ("max_iterations", Value::UInt(1)),
+                ("difference_scheme", Value::Text(scheme.into())),
+            ]),
+        )]);
+        let output = constrained_square(
+            &registry,
+            "sqp",
+            Value::Callback(CallbackCell::new(LowerLimit)),
+            vec![("options", options)],
+        )
+        .unwrap_or_else(|error| panic!("{scheme}: {}", error.message));
+        required(required(&output, "counts"), "total")
+            .as_uint()
+            .unwrap()
+    };
+    assert!(total_rows("one-sided") < total_rows("central"));
+    let error = constrained_square(
+        &registry,
+        "sqp",
+        Value::Callback(CallbackCell::new(LowerLimit)),
+        vec![(
+            "options",
+            record(vec![(
+                "common",
+                record(vec![("difference_scheme", Value::Text("forward".into()))]),
+            )]),
+        )],
+    )
+    .unwrap_err();
+    assert!(error.message.contains("one-sided"), "{}", error.message);
+}

@@ -744,11 +744,17 @@ class InnerDifferentialEvolutionOptions(TypedDict, total=False):
     crossover: Literal['whole-vector', 'binomial']
 
 class ConstrainedCommonOptions(TypedDict, total=False):
-    """Control the outer budgets, the derivative steps, and the history of every constrained method."""
+    """Control the outer budgets, the derivative steps, and the history of every constrained method.
+
+    difference_scheme "one-sided" uses one probe per coordinate in the iteration sweeps, about half the
+    rows of "central" (the default). Its error is O(h) and it keeps the steps, so iterates, iteration
+    counts, and a status near a tolerance can change. See the native DifferenceScheme.
+    """
     max_iterations: int
     max_evaluations: int | None
     gradient_step: float
     jacobian_step: float
+    difference_scheme: Literal['central', 'one-sided']
     retain_history: bool
     history_stride: int
     history_limit: int | None
