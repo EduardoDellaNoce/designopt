@@ -899,7 +899,10 @@ fn validate_model_panels(
             }
         });
         let chunks = chunk_lengths(first_row, n, config.batch_size);
-        if layout != expected_plan.numeric_channel_layout
+        // A pair starts at a multiple of `n` rows of its run's stack, so its offset in a batch is a
+        // multiple of gcd(n, batch_size). Another offset is not reachable.
+        if !first_row.is_multiple_of(greatest_common_divisor(n, config.batch_size))
+            || layout != expected_plan.numeric_channel_layout
             || a.numeric_channels.values().any(|channel| channel.rows != n)
             || a.chunk_lengths != chunks
             || a.batch_metadata.len() != chunks.len()
@@ -967,6 +970,14 @@ fn validate_model_panels(
         }
     }
     Ok(())
+}
+
+/// Return the greatest common divisor of two counts; `a` when `b` is zero.
+fn greatest_common_divisor(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 /// Return the row counts of the batches that cut the rows `first_row..first_row + rows` of a

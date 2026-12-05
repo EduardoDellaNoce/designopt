@@ -6,9 +6,9 @@
 use designopt_core::parallel::WorkerCount;
 use designopt_xray::{
     BuiltinProjectionSampler, JobControl, MarkerCriterion, MeasuresEvaluator, NumericChannel,
-    ProjectionResult, Result, XRayConfig, XRayDomain, XRayEvaluation, XRayEvaluator, XRaySession,
-    compute_projections_in_parallel, compute_projections_reusing, compute_projections_with_sampler,
-    demo,
+    PanelRows, ProjectionResult, Result, XRayConfig, XRayDomain, XRayEvaluation, XRayEvaluator,
+    XRaySession, compute_projections_in_parallel, compute_projections_reusing,
+    compute_projections_with_sampler, demo, relabel_scope,
 };
 use ndarray::ArrayView2;
 
@@ -138,5 +138,22 @@ fn batches_across_pairs_stay_serial_and_admit_reuse() {
     assert_eq!((calls, reused.evaluation_batches), (1, 1));
     // The copied pair [0, 2] keeps the chunks of its batched run.
     assert_eq!(reused.projections[1].arrays().chunk_lengths, vec![8, 8]);
+    // A pair starts at a multiple of 16 rows, so the chunks [12, 4] cannot come from a run.
+    let mut unreachable = reused.clone();
+    let PanelRows::Sampled(arrays) = &mut unreachable.projections[1].rows else {
+        panic!("a model projection owns its arrays");
+    };
+    arrays.chunk_lengths = vec![12, 4];
+    assert!(session.commit_projections(unreachable).is_err());
     session.commit_projections(reused).unwrap();
+}
+
+/// A relabel refuses retained projections whose batch mode differs, because their batch records belong to it.
+#[test]
+fn relabel_refuses_a_changed_batch_mode() {
+    let mut domain = XRayDomain::new(small_demo(false)).unwrap();
+    let (previous, _) = run(&domain);
+    domain.replace_config(small_demo(true)).unwrap();
+    let error = relabel_scope(&domain, &previous, true).unwrap_err();
+    assert!(error.to_string().contains("batch_across_pairs"), "{error}");
 }
