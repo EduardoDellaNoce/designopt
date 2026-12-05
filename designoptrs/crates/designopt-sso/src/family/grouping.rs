@@ -861,9 +861,8 @@ pub struct RandomGroupingOptions {
     /// Absolute allowance, finite and nonnegative, of the physical inequalities.
     /// Default: [`DEFAULT_FEASIBILITY_TOLERANCE`].
     pub feasibility_tolerance: f64,
-    /// Grouping controls. The call validates them, but reads only `retain_history`.
-    /// Default: [`GroupingOptions::default`].
-    pub work: GroupingOptions,
+    /// Keep the record of each accepted group in [`GroupingResult::history`]. Default: `false`.
+    pub retain_history: bool,
 }
 
 impl Default for RandomGroupingOptions {
@@ -874,7 +873,7 @@ impl Default for RandomGroupingOptions {
             maximum_sampling_attempts: 5,
             sample_ranking: SampleRanking::WorstCase,
             feasibility_tolerance: DEFAULT_FEASIBILITY_TOLERANCE,
-            work: GroupingOptions::default(),
+            retain_history: false,
         }
     }
 }
@@ -920,7 +919,6 @@ pub fn random_compatible_groups<R: Rng>(
     mut cancellation: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<GroupingResult> {
     validate_feasibility_tolerance(options.feasibility_tolerance)?;
-    options.work.validate()?;
     if options.number_samples == 0 || options.maximum_sampling_attempts == 0 {
         return Err(DesignOptError::InvalidInput(
             "random grouping sample and attempt counts must be positive".into(),
@@ -1123,7 +1121,7 @@ pub fn random_compatible_groups<R: Rng>(
         accepted,
         termination,
         diagnostics,
-        options.work.retain_history,
+        options.retain_history,
         Vec::new(),
     )?;
     result.proposal_support_complete = Some(

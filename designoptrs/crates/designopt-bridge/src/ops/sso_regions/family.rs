@@ -207,7 +207,7 @@ fn random_options(dictionary: Option<&Value>) -> BridgeResult<RandomGroupingOpti
                 "maximum_sampling_attempts" => options.maximum_sampling_attempts = read(value)?,
                 "sample_ranking" => options.sample_ranking = ranking(value)?,
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
-                "work" => options.work = grouping_options(Some(value))?,
+                "retain_history" => options.retain_history = read(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!(
                         "unknown random_options option: {name}"

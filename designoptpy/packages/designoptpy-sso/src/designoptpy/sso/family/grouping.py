@@ -25,8 +25,8 @@ weights of its members. Within one call, a memo stores conclusive answers: a rep
 query costs no new search, and a superset of a certified-infeasible subset needs no search.
 Nothing is reused across calls, so a changed problem never meets an obsolete answer. An
 infeasibility claim of a finder (``SearchOutcome.FINDER_INFEASIBLE``) counts as a search miss
-for every other subset, unless ``trust_finder_infeasibility`` is set; it then counts as a
-certified infeasibility.
+for every other subset, unless ``trust_finder_infeasibility`` is set; it then prunes supersets
+as a certified infeasibility does, and keeps its own outcome.
 
 Clique grouping. The compatibility graph has one node per variant. The search tests every pair
 once. A witnessed pair gets a witnessed edge. A search miss gets an unresolved edge, because a

@@ -3619,7 +3619,7 @@ class RandomGroupingOptions(TypedDict, total=False):
     """Options of random grouping."""
     number_samples: int
     maximum_sampling_attempts: int
-    work: GroupingOptions
+    retain_history: bool
     sample_ranking: SampleRanking
     feasibility_tolerance: float
 

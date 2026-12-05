@@ -402,7 +402,7 @@ fn random_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<RandomGrou
                 }
                 "sample_ranking" => options.sample_ranking = ranking(&value)?,
                 "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
-                "work" => options.work = grouping_options(Some(value.cast::<PyDict>()?))?,
+                "retain_history" => options.retain_history = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown random_options option: {name}"

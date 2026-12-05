@@ -13,9 +13,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   has the outcome `FinderInfeasible` and the reason `CommonDesignReason::FinderInfeasibleSubset`. The
   Python, C++, and Julia interfaces take it as the `trust_finder_infeasibility` key of the grouping and
   family options, and a finder can also answer `"finder-infeasible"`.
+- `RandomGroupingOptions` replaces its `work` record with `retain_history`, the one grouping control
+  that random grouping reads. The `random_options` key `work` becomes `retain_history`.
 - `FamilyFinalStatus` has the new value `FinderInfeasible` (`"finder-infeasible"`), and an assignment
   stopped by a finder claim has the evidence reason `SubproblemStopReason::FinderInfeasibleGroup`.
-
 - `FigureShape::from_name` follows the choice-name rule, so `"Square"` selects `Square`, as
   `FigureColumn::from_name` does.
 - `truss_diagnostic_svg` numbers every drawn member in 3D, also a member without a finite
