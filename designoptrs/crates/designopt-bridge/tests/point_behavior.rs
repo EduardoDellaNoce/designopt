@@ -709,6 +709,58 @@ fn newton_option_requires_the_modified_newton_method() {
     );
 }
 
+/// `hessian_differences` reaches modified Newton and trust region, and an unknown name lists the choices.
+#[test]
+fn hessian_differences_reaches_the_newton_type_solvers() {
+    let registry = Registry::standard();
+    let run = |operation: &str, method: Option<&str>, name: &str| {
+        let objective = CallbackCell::new(Objective {
+            calls: Rc::new(Cell::new(0)),
+            fail: false,
+        });
+        let options = record(vec![("hessian_differences", Value::Text(name.into()))]);
+        let mut positional = method
+            .map(|method| vec![Value::Text(method.into())])
+            .unwrap_or_default();
+        positional.extend([
+            Value::Callback(objective),
+            vector(&[1.0]),
+            domain(&registry),
+        ]);
+        registry.call(
+            operation,
+            &arguments(positional, vec![("options", options)]),
+        )
+    };
+    for (operation, method) in [
+        ("optimize_gradient", Some("modified-newton")),
+        ("trust_region", None),
+    ] {
+        assert!(run(operation, method, "objective-two-probe").is_ok());
+        // The native solver needs a gradient callback for this choice, so the error proves the value arrived.
+        let error = run(operation, method, "gradient-differences").unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(error.message.contains("requires a gradient callback"));
+        let error = run(operation, method, "three-probe").unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert_eq!(
+            error.message,
+            "hessian_differences must be one of 'objective-four-probe', 'objective-two-probe', \
+             'gradient-differences'; got 'three-probe'"
+        );
+    }
+    let error = run(
+        "optimize_gradient",
+        Some("quasi-newton"),
+        "objective-two-probe",
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.message,
+        "hessian_differences requires method=modified-newton"
+    );
+}
+
 /// Residuals `[0.5 - x]` of the constraint `x >= 0.5`, returned in the plain `[inequality, equality]` form.
 struct LowerLimit;
 impl HostCallback for LowerLimit {

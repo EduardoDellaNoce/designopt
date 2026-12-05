@@ -2,7 +2,7 @@
 
 use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, ParamKind as K, Registry, Value};
-use designopt_point::differentiation::{Hessian, ObjectiveHessian};
+use designopt_point::differentiation::{Hessian, HessianDifferences, ObjectiveHessian};
 use designopt_point::gradient_methods::*;
 use designopt_point::line_search::LineSearch;
 use designopt_point::{ConvergenceState, Gradient, Objective, ObjectiveGradient};
@@ -72,8 +72,24 @@ const GRADIENT_METHOD_NAMES: &[&str] = &[
 const METHOD_KEYS: &[(&str, &str)] = &[
     ("hessian_step", "modified-newton"),
     ("hessian_relative_points", "modified-newton"),
+    ("hessian_differences", "modified-newton"),
     ("curvature_tolerance", "quasi-newton"),
 ];
+
+impl FromValue for HessianDifferences {
+    /// Read the `hessian_differences` name under the choice-name rule of `designopt_core::choice_names`.
+    /// An unknown name fails with the canonical names.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "hessian_differences",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
 
 /// Read the options record of one local gradient method.
 ///
@@ -130,6 +146,7 @@ pub(super) fn method_options(
                     "hessian_relative_points" => {
                         options.hessian_relative_points = FromValue::read(value)?
                     }
+                    "hessian_differences" => options.hessian_differences = FromValue::read(value)?,
                     _ => unreachable!("modified-Newton key of METHOD_KEYS"),
                 }
             }
@@ -378,7 +395,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("nonfinite_policy", K::Text, "error"),
             ]
         },
-        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call. convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints=None} and returns a Boolean stop request. Options include objective_relative_tolerance, gradient_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records. hessian_step and hessian_relative_points require method=modified-newton, and curvature_tolerance requires method=quasi-newton; another method rejects them. Iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals: feasible, success, status, and constraint_violation come from that qualification, and objective values report the merit. options.evaluation and tolerances without constraints fail.",
+        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call. convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints=None} and returns a Boolean stop request. Options include objective_relative_tolerance, gradient_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records. hessian_step, hessian_relative_points, and hessian_differences (objective-four-probe, objective-two-probe, or gradient-differences; see the native HessianDifferences) require method=modified-newton, and curvature_tolerance requires method=quasi-newton; another method rejects them. Iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals: feasible, success, status, and constraint_violation come from that qualification, and objective values report the merit. options.evaluation and tolerances without constraints fail.",
         solve,
     );
 }

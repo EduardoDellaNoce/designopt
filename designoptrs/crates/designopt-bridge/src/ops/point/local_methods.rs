@@ -156,7 +156,8 @@ option_record!(TrustRegionOptions, "TrustRegionOptions" { max_iterations, max_ev
     gradient_tolerance, gradient_step, hessian_step, typical_x, initial_radius, maximum_radius,
     minimum_radius, acceptance_threshold, cg_tolerance, retain_history, retain_derivatives,
     history_stride, history_limit,
-    gradient_relative_points, hessian_relative_points, use_relative_step_size, evaluation_batch_size, retain_derivative_records });
+    gradient_relative_points, hessian_relative_points, hessian_differences, use_relative_step_size,
+    evaluation_batch_size, retain_derivative_records });
 option_record!(NelderMeadOptions, "NelderMeadOptions" { max_iterations, max_evaluations,
     initial_step, point_tolerance, objective_tolerance, reflection, expansion, contraction,
     shrink, retain_history, retain_simplex, retain_trials, history_stride, history_limit,
@@ -405,7 +406,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("nonfinite_policy", K::Text, "error"),
             ]
         },
-        "Native truncated-CG trust-region optimization. Derivative scopes expose point.objective(vector)->real. Return actual counts, final radius, stationarity, and history. Options include gradient_relative_points, hessian_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records; iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals. options.evaluation and tolerances without constraints fail.",
+        "Native truncated-CG trust-region optimization. Derivative scopes expose point.objective(vector)->real. Return actual counts, final radius, stationarity, and history. Options include gradient_relative_points, hessian_relative_points, hessian_differences (objective-four-probe, objective-two-probe, or gradient-differences; see the native HessianDifferences), use_relative_step_size, evaluation_batch_size, and retain_derivative_records; iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals. options.evaluation and tolerances without constraints fail.",
         trust,
     );
     add(
