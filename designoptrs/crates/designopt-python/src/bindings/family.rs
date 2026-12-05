@@ -376,6 +376,9 @@ fn grouping_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Grouping
                     options.auto_depth_level_maximum_variants = checked_extract(&value)?
                 }
                 "retain_history" => options.retain_history = checked_extract(&value)?,
+                "trust_finder_infeasibility" => {
+                    options.trust_finder_infeasibility = checked_extract(&value)?
+                }
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown grouping_options option: {name}"
@@ -399,7 +402,7 @@ fn random_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<RandomGrou
                 }
                 "sample_ranking" => options.sample_ranking = ranking(&value)?,
                 "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
-                "work" => options.work = grouping_options(Some(value.cast::<PyDict>()?))?,
+                "retain_history" => options.retain_history = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown random_options option: {name}"
@@ -486,6 +489,9 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
                 }
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
                 "reuse_evaluated_costs" => options.reuse_evaluated_costs = checked_extract(&value)?,
+                "trust_finder_infeasibility" => {
+                    options.trust_finder_infeasibility = checked_extract(&value)?
+                }
                 "assignment_streams" => options.assignment_streams = assignment_streams(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
@@ -760,7 +766,8 @@ fn selected_objects<'py>(
     Ok(output)
 }
 
-/// Parse the answer of a custom finder; the native code checks every claimed witness.
+/// Parse the answer of a custom finder; the native code checks every claimed witness and reports a
+/// "certified-infeasible" claim as "finder-infeasible".
 fn finder_value(
     py: Python<'_>,
     callback: &Bound<'_, PyAny>,
@@ -780,6 +787,7 @@ fn finder_value(
         {
             "feasible" => SearchOutcome::Feasible,
             "certified-infeasible" => SearchOutcome::CertifiedInfeasible,
+            "finder-infeasible" => SearchOutcome::FinderInfeasible,
             "search-miss" => SearchOutcome::SearchMiss,
             _ => return Err(PyValueError::new_err("invalid finder outcome")),
         };

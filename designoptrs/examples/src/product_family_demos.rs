@@ -481,6 +481,7 @@ pub fn subproblem_stop_reason_name(reason: SubproblemStopReason) -> &'static str
         SubproblemStopReason::Cancelled => "cancelled",
         SubproblemStopReason::EvaluationBudget => "evaluation-budget",
         SubproblemStopReason::CertifiedInfeasibleGroup => "certified-infeasible-group",
+        SubproblemStopReason::FinderInfeasibleGroup => "finder-infeasible-group",
         SubproblemStopReason::SearchMissGroup => "search-miss-group",
     }
 }

@@ -198,3 +198,58 @@ fn final_status_follows_the_reported_design() {
         Some(FamilyFinalStatus::CertifiedInfeasible)
     );
 }
+
+/// A genetic search whose every entry stops at a finder infeasibility claim reports `FinderInfeasible`.
+#[test]
+fn genetic_final_status_names_an_unchecked_finder_claim() {
+    let region =
+        PlanarRegion::new(DesignBox::new(array![0.0], array![1.0]).unwrap(), vec![]).unwrap();
+    let regions: [&dyn CandidateRegion; 1] = [&region];
+    let mut claim = |_: &[&dyn CandidateRegion]| {
+        Ok(CommonDesignResult {
+            outcome: SearchOutcome::CertifiedInfeasible,
+            design: None,
+            score: None,
+            bounds: None,
+            termination: FamilyTermination::Complete,
+            diagnostics: FamilyDiagnostics::default(),
+            search: None,
+            adapter_output: None,
+            evidence: None,
+            reason: CommonDesignReason::ConfiguredFinder,
+            linear_program: None,
+        })
+    };
+    let mut execution = FamilyExecution {
+        common: GroupingExecution {
+            finder: Some(&mut claim),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let result = optimize_product_family_with_execution(
+        FamilyGeometry::Components { regions: &regions },
+        None,
+        &FamilyOptimizationOptions {
+            assignment_search: small_genetic(),
+            ..FamilyOptimizationOptions::default()
+        },
+        &mut ChaCha8Rng::seed_from_u64(9),
+        |design, _| Ok(design.sum()),
+        None,
+        None,
+        &mut execution,
+    )
+    .unwrap();
+    assert!(result.best.is_none());
+    assert_eq!(
+        result.final_status,
+        Some(FamilyFinalStatus::FinderInfeasible)
+    );
+    assert!(
+        result
+            .assignment_results
+            .iter()
+            .all(|entry| entry.status == SearchOutcome::FinderInfeasible)
+    );
+}

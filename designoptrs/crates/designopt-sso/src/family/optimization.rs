@@ -299,6 +299,14 @@ pub struct FamilyOptimizationOptions {
     /// it reduces search thoroughness. A reused assignment counts as a cache hit and stays out of
     /// `assignment_results`.
     pub reuse_search_misses: bool,
+    /// Let an unchecked infeasibility claim of the caller finder of `execution.common`
+    /// ([`SearchOutcome::FinderInfeasible`]) also decide the groups that contain the claimed subset, as
+    /// [`GroupingOptions::trust_finder_infeasibility`]. Default: `false`.
+    ///
+    /// `false`: such a group is searched, and only an assignment with exactly the claimed group stops.
+    /// `true`: such a group gets `FinderInfeasible` without a search, so its assignment stops too. `true`
+    /// saves searches, but a wrong claim then removes feasible assignments.
+    pub trust_finder_infeasibility: bool,
     /// Reuse the coverage score, the membership, and the physical residuals of one group block during one
     /// assignment solve, when the solver asks again for the same block values. Default: `true`.
     ///
@@ -371,6 +379,7 @@ impl Default for FamilyOptimizationOptions {
             feasibility_tolerance: DEFAULT_FEASIBILITY_TOLERANCE,
             retain_candidates: true,
             reuse_search_misses: false,
+            trust_finder_infeasibility: false,
             reuse_group_evaluations: true,
             reuse_evaluated_costs: true,
             workers: WorkerCount::ONE,
@@ -630,9 +639,9 @@ pub struct FamilyExecution<'a> {
 pub struct AssignmentResult {
     /// The canonical assignment.
     pub assignment: AssignmentScheme,
-    /// Verified cost, or `None` for a certified infeasible assignment.
+    /// Verified cost, or `None` for an infeasible assignment.
     pub cost: Option<f64>,
-    /// `Feasible` or `CertifiedInfeasible`.
+    /// `Feasible`, `CertifiedInfeasible`, or `FinderInfeasible`.
     pub status: SearchOutcome,
 }
 
@@ -642,9 +651,10 @@ pub struct AssignmentResult {
 /// - `Custom`: the outcome of the selected assignment, from its last evaluation in the call
 ///   (`SearchMiss` when the call stopped before any evaluation of it).
 /// - `Genetic`: `Feasible` when `best` holds a verified candidate; `CertifiedInfeasible` when at least
-///   one entry was processed and every processed entry was certified infeasible; `SearchMiss` otherwise.
-///   The result reports the cheapest verified candidate, not the genetic selection, so this rule never
-///   claims more than the record shows.
+///   one entry was processed and every processed entry was certified infeasible; `FinderInfeasible` when
+///   every processed entry was certified or finder infeasible and at least one was finder infeasible;
+///   `SearchMiss` otherwise. The result reports the cheapest verified candidate, not the genetic
+///   selection, so this rule never claims more than the record shows.
 /// - `EmptyFamily`: component geometry with zero product variants. No model callback runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -653,6 +663,9 @@ pub enum FamilyFinalStatus {
     Feasible,
     /// The reported assignment is certified infeasible: a group has no common design.
     CertifiedInfeasible,
+    /// The reported assignment is infeasible by an unchecked finder claim
+    /// ([`SearchOutcome::FinderInfeasible`]), not by a proof of the library.
+    FinderInfeasible,
     /// The search found no verified design. This does not prove infeasibility.
     SearchMiss,
     /// The family has no product variant, so no assignment exists.
@@ -660,11 +673,13 @@ pub enum FamilyFinalStatus {
 }
 
 impl FamilyFinalStatus {
-    /// Return the hyphenated name: `feasible`, `certified-infeasible`, `search-miss`, or `empty-family`.
+    /// Return the hyphenated name: `feasible`, `certified-infeasible`, `finder-infeasible`, `search-miss`,
+    /// or `empty-family`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Feasible => "feasible",
             Self::CertifiedInfeasible => "certified-infeasible",
+            Self::FinderInfeasible => "finder-infeasible",
             Self::SearchMiss => "search-miss",
             Self::EmptyFamily => "empty-family",
         }
@@ -678,12 +693,14 @@ impl FamilyFinalStatus {
             [
                 "feasible",
                 "certified-infeasible",
+                "finder-infeasible",
                 "search-miss",
                 "empty-family"
             ]
         ) {
             Some("feasible") => Some(Self::Feasible),
             Some("certified-infeasible") => Some(Self::CertifiedInfeasible),
+            Some("finder-infeasible") => Some(Self::FinderInfeasible),
             Some("search-miss") => Some(Self::SearchMiss),
             Some("empty-family") => Some(Self::EmptyFamily),
             _ => None,
@@ -695,6 +712,7 @@ impl FamilyFinalStatus {
         match outcome {
             SearchOutcome::Feasible => Self::Feasible,
             SearchOutcome::CertifiedInfeasible => Self::CertifiedInfeasible,
+            SearchOutcome::FinderInfeasible => Self::FinderInfeasible,
             SearchOutcome::SearchMiss => Self::SearchMiss,
         }
     }
@@ -926,6 +944,7 @@ fn solve_assignment<R: Rng>(
                 let common = options.group_search_options();
                 let work = GroupingOptions {
                     reuse_search_misses: options.reuse_search_misses,
+                    trust_finder_infeasibility: options.trust_finder_infeasibility,
                     ..GroupingOptions::default()
                 };
                 for members in assignment.memberships() {
@@ -987,6 +1006,13 @@ fn solve_assignment<R: Rng>(
                         candidate.outcome = SearchOutcome::CertifiedInfeasible;
                         candidate.evidence = SubproblemEvidence::unavailable(
                             SubproblemStopReason::CertifiedInfeasibleGroup,
+                        );
+                        return Ok(candidate);
+                    }
+                    if common_result.outcome == SearchOutcome::FinderInfeasible {
+                        candidate.outcome = SearchOutcome::FinderInfeasible;
+                        candidate.evidence = SubproblemEvidence::unavailable(
+                            SubproblemStopReason::FinderInfeasibleGroup,
                         );
                         return Ok(candidate);
                     }
@@ -1471,7 +1497,7 @@ pub fn optimize_product_family<R: Rng>(
 /// the proposal with the raw values, in the order of [`RejectionReason`]. The proposal replaces the start
 /// only for a strictly lower cost. Without an accepted point, the entry is a search miss with cost `+inf`.
 /// The linear rows never certify infeasibility, so they can turn an assignment into a search miss, never
-/// into a certified infeasible one.
+/// into an infeasible one.
 ///
 /// `options.assignment_streams` selects the generator of each solve: `rng` for all solves in traversal
 /// order (the default), or one stream per requested entry. A `Genetic` or `Custom` search on component
@@ -1743,9 +1769,10 @@ fn run_family_search<R: Rng>(
     let mut result = new_family_result(options);
     let mut memo = SearchMemo::default();
     let mut candidates = options.retain_candidates.then(Vec::new);
-    // Evidence of the final status: the processed entries that were certified infeasible (genetic rule),
-    // and the outcome of the last evaluation of each assignment (custom rule).
+    // Evidence of the final status: the processed entries that were certified or finder infeasible
+    // (genetic rule), and the outcome of the last evaluation of each assignment (custom rule).
     let mut certified_entries = 0_usize;
+    let mut finder_entries = 0_usize;
     let mut last_outcomes = matches!(options.assignment_search, FamilyAssignmentSearch::Custom)
         .then(BTreeMap::<AssignmentScheme, SearchOutcome>::new);
     // The request closure below borrows `execution` for the solves, so the outer search leaves it first.
@@ -1798,8 +1825,10 @@ fn run_family_search<R: Rng>(
             candidate
         };
         account_entry(&mut result, &candidate)?;
-        if candidate.outcome == SearchOutcome::CertifiedInfeasible {
-            add_count(&mut certified_entries, 1)?;
+        match candidate.outcome {
+            SearchOutcome::CertifiedInfeasible => add_count(&mut certified_entries, 1)?,
+            SearchOutcome::FinderInfeasible => add_count(&mut finder_entries, 1)?,
+            SearchOutcome::Feasible | SearchOutcome::SearchMiss => {}
         }
         if let Some(outcomes) = last_outcomes.as_mut() {
             outcomes.insert(assignment.clone(), candidate.outcome);
@@ -2000,6 +2029,10 @@ fn run_family_search<R: Rng>(
             && certified_entries == result.processed_assignments
         {
             FamilyFinalStatus::CertifiedInfeasible
+        } else if finder_entries > 0
+            && certified_entries + finder_entries == result.processed_assignments
+        {
+            FamilyFinalStatus::FinderInfeasible
         } else {
             FamilyFinalStatus::SearchMiss
         }),

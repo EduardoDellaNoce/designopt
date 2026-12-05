@@ -19,9 +19,9 @@ within a call.
 
 Without supplied bounds, each group is prepared before the cost solve. Its bounds are its common
 bounds (the declared bounds and the membership boxes, see :func:`common_bounds`), and its start
-block is a common-design witness. A certified-infeasible group makes the assignment unavailable
-without a solve. A search miss proves nothing about a group, and the common bounds exclude no
-admissible shared design. The two routes treat a search miss differently:
+block is a common-design witness. A certified-infeasible or finder-infeasible group makes the
+assignment unavailable without a solve. A search miss proves nothing about a group, and the common
+bounds exclude no admissible shared design. The two routes treat a search miss differently:
 
 - :func:`optimize_component_product_family_exhaustive` solves every requested assignment. It
   starts a missed group at the midpoint of its common bounds, so an assignment can return a
@@ -118,6 +118,7 @@ from designoptpy.sso.family.search_adapters import (
 )
 from designoptpy.sso.family.search_state import (
     CERTIFIED_INFEASIBLE_GROUP_RESULT,
+    FINDER_INFEASIBLE_GROUP_RESULT,
     ExhaustiveFamilyResult,
     FamilyConstraint,
     FamilyCostFunction,
@@ -127,6 +128,7 @@ from designoptpy.sso.family.search_state import (
     MetaheuristicFamilyResult,
     PatternKey,
     SearchDiagnostics,
+    SearchOutcome,
     SubproblemEvidence,
     SubproblemResult,
     VariantConstraint,
@@ -258,6 +260,7 @@ def optimize_component_product_family_exhaustive(
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
     reuse_observations: bool = True,
     reuse_search_misses: bool = False,
+    trust_finder_infeasibility: bool = False,
     keep_solver_output: bool = True,
     keep_evidence: bool = True,
 ) -> ExhaustiveFamilyResult:
@@ -268,8 +271,8 @@ def optimize_component_product_family_exhaustive(
     1. The function reuses a conclusive result of an equivalent labeling from earlier in this
        call.
     2. Without supplied bounds, it prepares each group (see the module docstring). A
-       certified-infeasible group makes the assignment unavailable without a solve; a search
-       miss does not skip the cost solve.
+       certified-infeasible or finder-infeasible group makes the assignment unavailable without
+       a solve; a search miss does not skip the cost solve.
     3. It runs the continuous optimizer, then verifies the start and the proposal.
 
     Exhaustive means traversal of the requested assignments. It certifies neither a global
@@ -359,6 +362,13 @@ def optimize_component_product_family_exhaustive(
         retries and can find fewer witnesses. A reused miss counts in ``cache_hits``, so
         ``common_design_evaluations`` and ``design_point_evaluations`` fall. A miss never
         prunes a group and never enters ``subset_results``.
+    trust_finder_infeasibility : bool, default=False
+        Whether an unchecked infeasibility claim of a caller finder
+        (``SearchOutcome.FINDER_INFEASIBLE``) also decides the groups that contain the claimed
+        subset. False: such a group is searched; only an assignment with exactly the claimed
+        group stops. True: such a group gets ``FINDER_INFEASIBLE`` without a search, so its
+        assignment stops too. True saves searches, but a wrong claim then removes feasible
+        assignments.
     keep_solver_output : bool, default=True
         Whether each solved candidate keeps the raw optimizer output in ``output``. False
         stores ``None`` there, to save memory in a large enumeration. Results and statuses do
@@ -401,6 +411,7 @@ def optimize_component_product_family_exhaustive(
         feasibility_tolerance,
         reuse_observations,
         reuse_search_misses,
+        trust_finder_infeasibility,
         linear_inequalities=linear_inequalities,
         linear_equalities=linear_equalities,
     )
@@ -467,6 +478,7 @@ def optimize_component_product_family_metaheuristic(
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
     reuse_observations: bool = True,
     reuse_search_misses: bool = False,
+    trust_finder_infeasibility: bool = False,
 ) -> MetaheuristicFamilyResult:
     """Search assignments with an integer metaheuristic over shared-design subproblems.
 
@@ -539,6 +551,9 @@ def optimize_component_product_family_metaheuristic(
         stored miss of this call instead of a new search, as in
         :func:`optimize_component_product_family_exhaustive`. The proposal still costs
         infinity. Tradeoff: a stochastic ``score_optimizer`` or caller finder loses its retries.
+    trust_finder_infeasibility : bool, default=False
+        Whether a finder infeasibility claim also decides the groups that contain the claimed
+        subset, as in :func:`optimize_component_product_family_exhaustive`.
 
     Returns
     -------
@@ -568,6 +583,7 @@ def optimize_component_product_family_metaheuristic(
             feasibility_tolerance,
             reuse_observations,
             reuse_search_misses,
+            trust_finder_infeasibility,
         )
         # Without variants every key except the empty assignment is malformed; no solve follows,
         # so the column count is not checked.
@@ -592,6 +608,7 @@ def optimize_component_product_family_metaheuristic(
         feasibility_tolerance,
         reuse_observations,
         reuse_search_misses,
+        trust_finder_infeasibility,
         linear_inequalities=linear_inequalities,
         linear_equalities=linear_equalities,
     )
@@ -622,6 +639,7 @@ def optimize_component_product_family_metaheuristic_runs(
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
     reuse_observations: bool = True,
     reuse_search_misses: bool = False,
+    trust_finder_infeasibility: bool = False,
     run_started: Callable[[int], None] | None = None,
 ) -> tuple[MetaheuristicFamilyResult, ...]:
     """Repeat the metaheuristic search of one component family, one run per generator.
@@ -695,6 +713,9 @@ def optimize_component_product_family_metaheuristic_runs(
         Whether a later proposal of a run reuses a stored miss of the same run, as in
         :func:`optimize_component_product_family_metaheuristic`. A search miss is not a
         conclusive answer, so it never enters the store of solved assignments.
+    trust_finder_infeasibility : bool, default=False
+        Whether a finder infeasibility claim also decides the groups that contain the claimed
+        subset, as in :func:`optimize_component_product_family_exhaustive`.
     run_started : Callable[[int], None] | None, default=None
         Function called with the zero-based run index before each run starts, so a caller
         can report each run as it occurs. ``None`` reports nothing.
@@ -741,6 +762,7 @@ def optimize_component_product_family_metaheuristic_runs(
             feasibility_tolerance,
             reuse_observations,
             reuse_search_misses,
+            trust_finder_infeasibility,
         )
         # Without variants every key except the empty assignment is malformed; no solve follows,
         # so the column count is not checked.
@@ -756,7 +778,9 @@ def optimize_component_product_family_metaheuristic_runs(
             # As for a nonempty run, the run time starts after the progress callback.
             empty_results.append(_empty_family_result(started=perf_counter()))
         return tuple(empty_results)
-    shared: dict[PatternKey, SubproblemResult] | None = {} if share_solved_assignments else None
+    shared: dict[PatternKey, tuple[SubproblemResult, SearchOutcome]] | None = (
+        {} if share_solved_assignments else None
+    )
 
     def start_run() -> _ComponentFamilyProblem:
         """Return a new problem of one run with an empty memo and the store of this call."""
@@ -775,6 +799,7 @@ def optimize_component_product_family_metaheuristic_runs(
             feasibility_tolerance,
             reuse_observations,
             reuse_search_misses,
+            trust_finder_infeasibility,
             linear_inequalities=linear_inequalities,
             linear_equalities=linear_equalities,
         )
@@ -897,14 +922,19 @@ def _metaheuristic_run(
     memo = problem.search.memo
     if started is not None:
         memo.diagnostics.elapsed_seconds = perf_counter() - started
-    # The memo stores conclusive answers only: a design, or a certified-infeasible group. A
-    # selected assignment without a design that the memo does not hold is a search miss.
+    # The memo stores conclusive answers only: a design, or an infeasible group with its outcome.
+    # A selected assignment without a design that the memo does not hold is a search miss.
     stored = memo.subproblems.get(assignment.groups)
     final_status: FamilyFinalStatus
     if selected.design is not None:
         final_status = "feasible"
     elif stored is not None and stored.design is None:
-        final_status = "certified-infeasible"
+        outcome = memo.subproblem_outcomes[assignment.groups]
+        final_status = (
+            "finder-infeasible"
+            if outcome is SearchOutcome.FINDER_INFEASIBLE
+            else "certified-infeasible"
+        )
     else:
         final_status = "search-miss"
     return MetaheuristicFamilyResult(
@@ -956,6 +986,7 @@ def _family_subset_search(
     feasibility_tolerance: float,
     reuse_observations: bool,
     reuse_search_misses: bool,
+    trust_finder_infeasibility: bool,
 ) -> tuple[_SubsetSearch, float, bool, DeficitScoringPolicy | None]:
     """Check the region-free settings of a family call and start its witness search.
 
@@ -997,6 +1028,8 @@ def _family_subset_search(
         :func:`optimize_component_product_family_exhaustive`.
     reuse_search_misses : bool
         Whether repeated queries of a missed group reuse the stored miss.
+    trust_finder_infeasibility : bool
+        Whether a finder-infeasible group prunes the groups that contain it.
 
     Returns
     -------
@@ -1052,7 +1085,12 @@ def _family_subset_search(
             feasibility_tolerance=tolerance,
             reuse_observations=settings.reuse_observations and reuse,
         )
-    search = _SubsetSearch.start(regions, common_design, reuse_search_misses=reuse_search_misses)
+    search = _SubsetSearch.start(
+        regions,
+        common_design,
+        reuse_search_misses=reuse_search_misses,
+        trust_finder_infeasibility=trust_finder_infeasibility,
+    )
     return search, tolerance, reuse, policy
 
 
@@ -1080,7 +1118,7 @@ class _ComponentFamilyProblem:
     reuse_observations: bool
     keep_solver_output: bool = True
     keep_evidence: bool = True
-    shared_subproblems: dict[PatternKey, SubproblemResult] | None = None
+    shared_subproblems: dict[PatternKey, tuple[SubproblemResult, SearchOutcome]] | None = None
     linear_inequalities: dict[AssignmentScheme, LinearRows] | None = None
     linear_equalities: dict[AssignmentScheme, LinearRows] | None = None
 
@@ -1101,6 +1139,7 @@ class _ComponentFamilyProblem:
         feasibility_tolerance: float,
         reuse_observations: bool,
         reuse_search_misses: bool,
+        trust_finder_infeasibility: bool,
         *,
         linear_inequalities: AssignmentLinearRows | None = None,
         linear_equalities: AssignmentLinearRows | None = None,
@@ -1142,6 +1181,8 @@ class _ComponentFamilyProblem:
             :func:`optimize_component_product_family_exhaustive`.
         reuse_search_misses : bool
             Whether repeated queries of a missed group reuse the stored miss.
+        trust_finder_infeasibility : bool
+            Whether a finder-infeasible group prunes the groups that contain it.
         linear_inequalities, linear_equalities : Mapping[AssignmentScheme, tuple] | None
             Linear rows of the packed design per canonical assignment, or ``None``; see
             :func:`optimize_component_product_family_exhaustive`.
@@ -1171,6 +1212,7 @@ class _ComponentFamilyProblem:
             feasibility_tolerance,
             reuse_observations,
             reuse_search_misses,
+            trust_finder_infeasibility,
         )
         dimension = regions[0].bounds.dimension
         inequalities = _assignment_linear_rows(
@@ -1232,8 +1274,8 @@ class _ComponentFamilyProblem:
         -------
         SubproblemResult
             Verified design and its finite cost with the verification evidence. The result has
-            ``design=None`` and ``cost=inf`` when a group is certified infeasible, a search miss
-            ends the preparation, or no checked point passes.
+            ``design=None`` and ``cost=inf`` when a group is certified or finder infeasible, a
+            search miss ends the preparation, or no checked point passes.
 
         Raises
         ------
@@ -1259,8 +1301,9 @@ class _ComponentFamilyProblem:
             # cancellation request, the request takes the path of an independent run instead, so
             # a group search that this run has not stored returns its cancelled search miss.
             memo.diagnostics.cache_hits += 1
-            memo.store_subproblem(assignment, shared[assignment.groups])
-            return shared[assignment.groups]
+            result, outcome = shared[assignment.groups]
+            memo.store_subproblem(assignment, result, outcome)
+            return result
         memo.diagnostics.assignment_evaluations += 1
         if prepared_bounds is None:
             lower_parts: list[FloatArray] = []
@@ -1275,7 +1318,15 @@ class _ComponentFamilyProblem:
                         keep_solver_output=self.keep_solver_output,
                         keep_evidence=self.keep_evidence,
                     )
-                    self._store(assignment, result)
+                    self._store(assignment, result, SearchOutcome.CERTIFIED_INFEASIBLE)
+                    return result
+                if common.finder_infeasible:
+                    result = _retained(
+                        FINDER_INFEASIBLE_GROUP_RESULT,
+                        keep_solver_output=self.keep_solver_output,
+                        keep_evidence=self.keep_evidence,
+                    )
+                    self._store(assignment, result, SearchOutcome.FINDER_INFEASIBLE)
                     return result
                 if common.design is None or not common.feasible:
                     if not solve_after_search_miss:
@@ -1355,14 +1406,16 @@ class _ComponentFamilyProblem:
             keep_evidence=self.keep_evidence,
         )
         if result.design is not None:
-            self._store(assignment, result)
+            self._store(assignment, result, SearchOutcome.FEASIBLE)
         return result
 
-    def _store(self, assignment: AssignmentScheme, result: SubproblemResult) -> None:
+    def _store(
+        self, assignment: AssignmentScheme, result: SubproblemResult, outcome: SearchOutcome
+    ) -> None:
         """Store a conclusive assignment result in the memo and, if present, the shared store."""
-        self.search.memo.store_subproblem(assignment, result)
+        self.search.memo.store_subproblem(assignment, result, outcome)
         if self.shared_subproblems is not None:
-            self.shared_subproblems[assignment.groups] = result
+            self.shared_subproblems[assignment.groups] = (result, outcome)
 
     def _inequality(
         self,
