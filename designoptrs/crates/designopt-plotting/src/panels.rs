@@ -694,8 +694,9 @@ pub fn scatter_matrix_svg(
 /// numbers. `coordinate_label` names the coordinate; `None` gives "box number".
 /// `coordinate_limits` are finite, strictly increasing limits of the shared horizontal axis, which
 /// clip; `None` gives the range of the coordinates with 2 % margins. `figure.title` titles the
-/// figure, and `figure.width` sets its width. `figure.height` is not used: each data area is at
-/// most 100 pixels tall, and the figure is as tall as its panels. `figure.max_points` bounds the
+/// figure, and `figure.width` sets its width. `figure.height` sets the data-area height of each
+/// panel: at most `height / 3.96` pixels (100 at the default 396), and at least 60. The figure is
+/// as tall as its panels, so it grows with the number of variables. `figure.max_points` bounds the
 /// total number of bounds.
 ///
 /// Output: one stacked panel per variable, sharing the horizontal range, aligned at one left
@@ -801,6 +802,8 @@ pub fn box_history_svg(
         Some(_) => crate::Axis::from_values(x.iter().copied(), coordinate_limits),
         None => crate::Axis::from_values(x.iter().copied(), None).padded(0.02),
     };
+    // The figure height scales the data area of every panel; the default 396 gives 100 pixels.
+    let data_height = 100.0 * f64::from(figure.height) / 396.0;
     // Draw the panels first: each is as tall as its capped data area and its axes need.
     let (mut shown, mut omitted, mut fixed) = (0usize, 0usize, 0usize);
     let mut panels = Vec::with_capacity(variables);
@@ -843,7 +846,8 @@ pub fn box_history_svg(
         let panel = FigureOptions {
             title: String::new(),
             width,
-            height: 400,
+            // Room above the data-area cap, so the cap alone sets the data height.
+            height: 400.max((data_height + 300.0).ceil() as u32),
             max_points: figure.max_points.max(3 * rows + zero.len()),
             ..figure.clone()
         };
@@ -885,7 +889,7 @@ pub fn box_history_svg(
                 // The subtitle of the figure names the mark, so a panel needs no legend row.
                 gap_legend: false,
                 left_margin: Some(gutter),
-                max_data_height: Some(100.0),
+                max_data_height: Some(data_height),
                 // Box numbers are integers; supplied coordinates can be any numbers.
                 integer_x: coordinates.is_none(),
                 // The panels share the horizontal axis: only the bottom panel labels its ticks.

@@ -548,6 +548,36 @@ fn box_history_counts_bound_pairs_and_rejects_reversed_bounds() {
     );
 }
 
+/// A taller `figure.height` gives taller box-history panels.
+#[test]
+fn box_history_panels_follow_the_figure_height() {
+    use designopt_plotting::box_history_svg;
+    let lower = array![[0., 1.], [1., 2.]];
+    let upper = array![[4., 5.], [3., 3.]];
+    let names = ["x1".to_string(), "x2".to_string()];
+    let root_height = |height: u32| {
+        let figure = FigureOptions {
+            height,
+            ..FigureOptions::default()
+        };
+        let plot = box_history_svg(
+            lower.view(),
+            upper.view(),
+            &names,
+            None,
+            None,
+            None,
+            &figure,
+        )
+        .unwrap();
+        let root = &plot.svg[plot.svg.find("<svg").unwrap()..];
+        let start = root.find(" height=\"").unwrap() + 9;
+        let end = start + root[start..].find('"').unwrap();
+        root[start..end].parse::<f64>().unwrap()
+    };
+    assert!(root_height(792) > root_height(FigureOptions::default().height));
+}
+
 /// A residual plot states its error and coverage and counts nonfinite samples as omitted.
 #[test]
 fn surrogate_residuals_report_error_and_coverage() {

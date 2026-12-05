@@ -19,6 +19,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   in place of `options={...}`. `heatmap_svg` and `ContourData.svg` take `color_label=`, and
   `box_history_svg` takes `coordinate_label=` and `coordinate_limits=`. A key in the wrong dict
   raises `ValueError`.
+- `box_history_svg` follows `figure.height`: the data area of each panel is `height / 3.96`
+  pixels, at least 60. The default figure is unchanged.
 - `FigureShape::from_name` follows the choice-name rule, so `"Square"` selects `Square`, as
   `FigureColumn::from_name` does.
 - `truss_diagnostic_svg` numbers every drawn member in 3D, also a member without a finite
