@@ -705,7 +705,7 @@ fn newton_option_requires_the_modified_newton_method() {
     assert_eq!(error.kind, ErrorKind::InvalidInput);
     assert_eq!(
         error.message,
-        "invalid input: hessian_step requires method=modified-newton"
+        "hessian_step requires method=modified-newton"
     );
 }
 
