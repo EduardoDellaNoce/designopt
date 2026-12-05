@@ -694,10 +694,10 @@ pub fn scatter_matrix_svg(
 /// numbers. `coordinate_label` names the coordinate; `None` gives "box number".
 /// `coordinate_limits` are finite, strictly increasing limits of the shared horizontal axis, which
 /// clip; `None` gives the range of the coordinates with 2 % margins. `figure.title` titles the
-/// figure, and `figure.width` sets its width. `figure.height` sets the data-area height of each
-/// panel: at most `height / 3.96` pixels (100 at the default 396), and at least 60. The figure is
-/// as tall as its panels, so it grows with the number of variables. `figure.max_points` bounds the
-/// total number of bounds.
+/// figure, and `figure.width` and `figure.height` set its size. The data areas of the panels share
+/// the height that the title, legend, axes, and count note leave. Each data area keeps at least
+/// 60 pixels; with many variables, the figure is then taller than `figure.height`.
+/// `figure.max_points` bounds the total number of bounds.
 ///
 /// Output: one stacked panel per variable, sharing the horizontal range, aligned at one left
 /// margin. Up to ten boxes, lower bounds are circles and upper bounds squares, and a pair of equal
@@ -802,37 +802,47 @@ pub fn box_history_svg(
         Some(_) => crate::Axis::from_values(x.iter().copied(), coordinate_limits),
         None => crate::Axis::from_values(x.iter().copied(), None).padded(0.02),
     };
-    // The figure height scales the data area of every panel; the default 396 gives 100 pixels.
-    let data_height = 100.0 * f64::from(figure.height) / 396.0;
-    // Draw the panels first: each is as tall as its capped data area and its axes need.
-    let (mut shown, mut omitted, mut fixed) = (0usize, 0usize, 0usize);
-    let mut panels = Vec::with_capacity(variables);
-    for j in 0..variables {
+    // Each panel draws the bounds of one variable: (coordinate, lower, upper) per box, with a
+    // nonfinite pair as a gap.
+    let records: Vec<Vec<[f64; 3]>> = (0..variables)
+        .map(|j| {
+            (0..rows)
+                .map(|row| {
+                    let (low, high) = (lower[[row, j]], upper[[row, j]]);
+                    if low.is_finite() && high.is_finite() {
+                        [x[row], low, high]
+                    } else {
+                        [x[row], f64::NAN, f64::NAN]
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    // With markers, a bound pair of zero width would show its square over its circle; a diamond
+    // marks it instead, as `intervals_svg` marks a fixed value.
+    let zeros: Vec<Vec<[f64; 2]>> = records
+        .iter()
+        .map(|column| {
+            column
+                .iter()
+                .filter(|r| rows <= 10 && r[1].is_finite() && r[1] == r[2])
+                .map(|r| [r[0], r[1]])
+                .collect()
+        })
+        .collect();
+    let shown: usize = records
+        .iter()
+        .map(|column| column.iter().filter(|r| r[1].is_finite()).count())
+        .sum();
+    let omitted = rows * variables - shown;
+    let fixed: usize = zeros.iter().map(Vec::len).sum();
+    // Draw panel `j` with a data area `data_height` pixels high. Return its SVG content and its
+    // height: the data area plus the bands of its axes.
+    let draw_panel = |j: usize, data_height: u32| -> Result<(String, u32)> {
         let last = j + 1 == variables;
-        let records: Vec<[f64; 3]> = (0..rows)
-            .map(|row| {
-                let (low, high) = (lower[[row, j]], upper[[row, j]]);
-                if low.is_finite() && high.is_finite() {
-                    [x[row], low, high]
-                } else {
-                    [x[row], f64::NAN, f64::NAN]
-                }
-            })
-            .collect();
-        let finite = records.iter().filter(|r| r[1].is_finite()).count();
-        shown += finite;
-        omitted += rows - finite;
-        // With markers, a bound pair of zero width would show its square over its circle; a
-        // diamond marks it instead, as `intervals_svg` marks a fixed value.
-        let zero: Vec<[f64; 2]> = records
-            .iter()
-            .filter(|r| rows <= 10 && r[1].is_finite() && r[1] == r[2])
-            .map(|r| [r[0], r[1]])
-            .collect();
-        fixed += zero.len();
         let line = |column: usize| Series2d {
             label: String::new(),
-            points: records.iter().map(|r| [r[0], r[column]]).collect(),
+            points: records[j].iter().map(|r| [r[0], r[column]]).collect(),
             color: crate::style::BLUE,
             // Up to ten boxes get a marker at each box, so the lines do not suggest values
             // between boxes.
@@ -847,8 +857,8 @@ pub fn box_history_svg(
             title: String::new(),
             width,
             // Room above the data-area cap, so the cap alone sets the data height.
-            height: 400.max((data_height + 300.0).ceil() as u32),
-            max_points: figure.max_points.max(3 * rows + zero.len()),
+            height: 400.max(data_height.saturating_add(300)),
+            max_points: figure.max_points.max(3 * rows + zeros[j].len()),
             ..figure.clone()
         };
         let panel_axes = AxesOptions {
@@ -859,11 +869,11 @@ pub fn box_history_svg(
             ..AxesOptions::default()
         };
         let mut series = vec![line(1), line(2)];
-        if !zero.is_empty() {
+        if !zeros[j].is_empty() {
             // The third series takes the diamond marker.
             series.push(Series2d {
                 label: String::new(),
-                points: zero,
+                points: zeros[j].clone(),
                 color: crate::style::BLUE,
                 style: crate::SeriesStyle::Scatter,
                 dashed: false,
@@ -873,7 +883,7 @@ pub fn box_history_svg(
             &series,
             &[crate::Band2d {
                 label: String::new(),
-                values: records.clone(),
+                values: records[j].clone(),
                 color: crate::style::BLUE,
                 order: crate::CoordinateOrder::StrictlyIncreasing,
             }],
@@ -889,7 +899,7 @@ pub fn box_history_svg(
                 // The subtitle of the figure names the mark, so a panel needs no legend row.
                 gap_legend: false,
                 left_margin: Some(gutter),
-                max_data_height: Some(data_height),
+                max_data_height: Some(f64::from(data_height)),
                 // Box numbers are integers; supplied coordinates can be any numbers.
                 integer_x: coordinates.is_none(),
                 // The panels share the horizontal axis: only the bottom panel labels its ticks.
@@ -908,8 +918,8 @@ pub fn box_history_svg(
         // panels drop it.
         let panel_height =
             dimension(&body[..end], "height")?.saturating_sub((text.text + 6.0).round() as u32);
-        panels.push((body[end + 1..body.len() - 6].to_string(), panel_height));
-    }
+        Ok((body[end + 1..body.len() - 6].to_string(), panel_height))
+    };
     // One legend above the panels names the interval, the bound markers, and the mark of an
     // unavailable bound pair, with its count, as the other figures do.
     let blue = crate::style::BLUE;
@@ -955,13 +965,37 @@ pub fn box_history_svg(
     });
     let legend_rows = crate::frame::legend_rows(&legend, width as f64 - 40.0, text.legend);
     let header = title_band + crate::frame::legend_height(&legend, &legend_rows, text.legend) + 8.0;
-    let stacked: usize = panels.iter().map(|p| p.1 as usize).sum();
-    // The footer holds the count note: 26 pixels for 12-pixel text. The height stays a number
-    // until it passes the size check, so a huge title or legend size gives the size error.
-    let height = stacked as f64 + header.trunc() + (text.text + 14.0).round();
+    // The footer holds the count note: 26 pixels for 12-pixel text.
+    let footer = (text.text + 14.0).round();
+    // The panels fill `figure.height`. The axes bands of a panel do not change with its data
+    // height, so one trial drawing measures them. The data areas then share the remaining room;
+    // the first panels take the few pixels left by the equal division. A data area keeps at
+    // least 60 pixels; then the figure is taller than `figure.height`.
+    let trial = 100;
+    let mut bands = 0.0;
+    for j in 0..variables {
+        bands += f64::from(draw_panel(j, trial)?.1 - trial);
+    }
+    let room = f64::from(figure.height) - header.trunc() - footer - bands;
+    let share = (room / variables as f64).floor();
+    let (data_height, extra) = if share >= 60.0 {
+        (share, (room - share * variables as f64) as usize)
+    } else {
+        (60.0, 0)
+    };
+    // The height stays a number until it passes the size check, so a huge title or legend size
+    // gives the size error.
+    let height = header.trunc() + footer + bands + data_height * variables as f64 + extra as f64;
     if height > 32768.0 {
         return Err(invalid("box history exceeds 32768 pixels in height"));
     }
+    let panels = (0..variables)
+        .map(|j| draw_panel(j, data_height as u32 + u32::from(j < extra)))
+        .collect::<Result<Vec<_>>>()?;
+    debug_assert_eq!(
+        height,
+        header.trunc() + footer + panels.iter().map(|p| f64::from(p.1)).sum::<f64>()
+    );
     let height = height as usize;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">",

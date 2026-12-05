@@ -548,14 +548,14 @@ fn box_history_counts_bound_pairs_and_rejects_reversed_bounds() {
     );
 }
 
-/// A taller `figure.height` gives taller box-history panels.
+/// A box history is `figure.height` tall until its panels reach the 60-pixel data minimum.
 #[test]
-fn box_history_panels_follow_the_figure_height() {
+fn box_history_fills_the_figure_height() {
     use designopt_plotting::box_history_svg;
-    let lower = array![[0., 1.], [1., 2.]];
-    let upper = array![[4., 5.], [3., 3.]];
-    let names = ["x1".to_string(), "x2".to_string()];
-    let root_height = |height: u32| {
+    let root_height = |variables: usize, height: u32| {
+        let lower = ndarray::Array2::from_shape_fn((2, variables), |(row, _)| row as f64);
+        let upper = lower.mapv(|value| value + 3.0);
+        let names: Vec<String> = (1..=variables).map(|j| format!("x{j}")).collect();
         let figure = FigureOptions {
             height,
             ..FigureOptions::default()
@@ -573,9 +573,12 @@ fn box_history_panels_follow_the_figure_height() {
         let root = &plot.svg[plot.svg.find("<svg").unwrap()..];
         let start = root.find(" height=\"").unwrap() + 9;
         let end = start + root[start..].find('"').unwrap();
-        root[start..end].parse::<f64>().unwrap()
+        root[start..end].parse::<u32>().unwrap()
     };
-    assert!(root_height(792) > root_height(FigureOptions::default().height));
+    for (variables, height) in [(1, 396), (2, 396), (3, 397), (5, 801)] {
+        assert_eq!(root_height(variables, height), height);
+    }
+    assert!(root_height(12, 396) > 396);
 }
 
 /// A candidate slice with more intervals than `figure.max_points` is an input error.
