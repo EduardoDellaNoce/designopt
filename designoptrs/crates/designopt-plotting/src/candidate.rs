@@ -1105,14 +1105,14 @@ fn is_closed_surface<T: Ord + Copy>(faces: &[[T; 3]]) -> bool {
 /// meaning and is not drawn. In 2D, filled triangles use their physical coordinates with one
 /// opaque light-green fill, so shared triangle edges leave no seams, and the region has a
 /// dark-green boundary. [`AxesOptions::equal_aspect`] states the screen-scale rule.
-/// `figure.max_points` does not limit the candidate geometry.
 ///
 /// # Errors
 ///
 /// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, `variable_names` that
 /// is not empty and does not name every design coordinate, a name over 4096 bytes or with a
 /// character that XML 1.0 forbids, a slice that does not have one or two displayed coordinates,
-/// or geometry that is not finite.
+/// more intervals (1D) or filled triangles (2D) than `figure.max_points`, or geometry that is not
+/// finite.
 pub fn candidate_slice_svg(
     data: &CandidateSliceData,
     variable_names: &[String],
@@ -1140,6 +1140,9 @@ pub fn candidate_slice_svg(
     } else {
         data.filled_triangles.len()
     };
+    if count > figure.max_points {
+        return Err(invalid("candidate slice geometry exceeds max_points"));
+    }
     let coordinates: Vec<[f64; 2]> = if k == 1 {
         data.intervals
             .iter()

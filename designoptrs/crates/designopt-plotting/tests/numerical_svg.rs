@@ -578,6 +578,31 @@ fn box_history_panels_follow_the_figure_height() {
     assert!(root_height(792) > root_height(FigureOptions::default().height));
 }
 
+/// A candidate slice with more intervals than `figure.max_points` is an input error.
+#[test]
+fn candidate_slice_geometry_respects_max_points() {
+    use designopt_plotting::{CandidateSliceData, candidate_slice_svg};
+    let data = CandidateSliceData {
+        dimensions: vec![0],
+        envelope: vec![[0.0, 10.0]],
+        fixed_variables: vec![0.0],
+        intervals: vec![[1.0, 2.0], [4.0, 5.0], [7.0, 8.0]],
+        ..CandidateSliceData::default()
+    };
+    let draw = |max_points: usize| {
+        let figure = FigureOptions {
+            max_points,
+            ..FigureOptions::default()
+        };
+        candidate_slice_svg(&data, &[], &figure, &AxesOptions::default())
+    };
+    assert_eq!(draw(3).unwrap().plotted, 3);
+    assert!(matches!(
+        draw(2),
+        Err(designopt_plotting::DesignOptError::InvalidInput(message)) if message.contains("max_points")
+    ));
+}
+
 /// A residual plot states its error and coverage and counts nonfinite samples as omitted.
 #[test]
 fn surrogate_residuals_report_error_and_coverage() {

@@ -21,6 +21,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   raises `ValueError`.
 - `box_history_svg` follows `figure.height`: the data area of each panel is `height / 3.96`
   pixels, at least 60. The default figure is unchanged.
+- `candidate_slice_svg` applies `figure.max_points` to the drawn intervals or triangles and
+  returns `InvalidInput` above it.
 - `FigureShape::from_name` follows the choice-name rule, so `"Square"` selects `Square`, as
   `FigureColumn::from_name` does.
 - `truss_diagnostic_svg` numbers every drawn member in 3D, also a member without a finite
