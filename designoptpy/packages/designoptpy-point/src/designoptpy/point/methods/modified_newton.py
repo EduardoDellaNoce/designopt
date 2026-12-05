@@ -70,6 +70,7 @@ from designoptpy.point.methods._gradient import (
     _bounded_step_point,
     _budget_message,
     _evaluate_design,
+    _first_trial_options,
     _gradient,
     _gradient_difference_hessian,
     _has_converged,
@@ -281,6 +282,8 @@ def modified_newton(
     current_record: ObjectiveEvaluation | None = None
     history: list[NewtonIteration] = []
     completed_iterations = 0
+    # Accepted step and slope of the previous iteration, for the adaptive first trial.
+    previous_trial: tuple[float, float] | None = None
     gradient_evaluations = 0
     hessian_evaluations = 0
     status = OptimizationStatus.MAX_ITERATIONS
@@ -429,13 +432,20 @@ def modified_newton(
             direction = _normalize_if_requested(direction, options.normalize_direction)
             maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
             trials = _TrialRecorder(evaluator, options.retain_evaluations)
+            slope = float(gradient @ direction)
             search = (
                 golden_section_search(
                     trials,
                     current,
                     direction,
                     maximum_step,
-                    options=options.line_search,
+                    options=_first_trial_options(
+                        options.line_search,
+                        options.adaptive_initial_step,
+                        previous_trial,
+                        slope,
+                        newton_direction=True,
+                    ),
                     starting_value=current_value,
                     bounds=problem.bounds,
                 )
@@ -446,7 +456,7 @@ def modified_newton(
                     direction,
                     maximum_step,
                     starting_value=current_value,
-                    directional_derivative=float(gradient @ direction),
+                    directional_derivative=slope,
                 )
             )
             search = _validated_line_search(search, maximum_step)
@@ -492,6 +502,8 @@ def modified_newton(
             )
             _retain_history(history, options.history_stride, options.history_limit)
             completed_iterations = iteration
+            if step_size > 0.0:
+                previous_trial = (step_size, slope)
             current, current_value, current_record = next_point, next_value, next_record
             if not unchanged:
                 final_norm = None

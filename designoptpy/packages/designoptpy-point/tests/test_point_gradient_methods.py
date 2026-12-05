@@ -971,6 +971,37 @@ def test_adaptive_initial_step_starts_from_the_previous_first_order_change() -> 
     assert second.line_search.iterations[1].step_size == pytest.approx(expected, rel=1e-12)
 
 
+@pytest.mark.parametrize(
+    "method, options_type",
+    [(quasi_newton, QuasiNewtonOptions), (modified_newton, ModifiedNewtonOptions)],
+)
+def test_newton_adaptive_initial_step_is_capped_at_the_initial_step(
+    method: Callable[..., GradientOptimizationResult],
+    options_type: type[QuasiNewtonOptions] | type[ModifiedNewtonOptions],
+) -> None:
+    """A Newton-type search starts at the adaptive first trial, at most initial_step."""
+    # Quasi-Newton gets an estimate below 1 here, and modified Newton gets one above 1.
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: 50.0 * (x[:, 0] ** 2 + 30.0 * x[:, 1] ** 2) + x[:, 0] ** 4,
+        initial_design=[2.0, 1.0],
+        lower=[-np.inf, -np.inf],
+        upper=[np.inf, np.inf],
+    )
+    options = options_type(
+        objective_tolerance=1e-12, adaptive_initial_step=True, retain_derivatives=True
+    )
+    result = method(problem, options=options)
+    first, second = result.history[0], result.history[1]
+    assert second.line_search is not None
+    estimate = (
+        first.step_size
+        * float(first.gradient @ first.search_direction)
+        / float(second.gradient @ second.search_direction)
+    )
+    expected = min(estimate, options.line_search.initial_step)
+    assert second.line_search.iterations[1].step_size == pytest.approx(expected, rel=1e-12)
+
+
 _REALMAX = float(np.finfo(np.float64).max)
 
 # (previous, current, absolute tolerance, relative tolerance, expected decision)

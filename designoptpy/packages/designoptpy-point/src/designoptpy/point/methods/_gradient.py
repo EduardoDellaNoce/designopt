@@ -776,13 +776,16 @@ def _first_trial_options(
     adaptive: bool,
     previous: tuple[float, float] | None,
     slope: float,
+    *,
+    newton_direction: bool = False,
 ) -> GoldenSectionOptions:
     """Return the golden-section options, with a first trial from the previous step on request.
 
     The adaptive first trial ``t0 = t_previous * slope_previous / slope`` keeps the first-order
     objective change of the previous accepted step (Nocedal and Wright, Numerical Optimization,
     section 3.5). The fixed ``initial_step`` stays without a previous step, or when the estimate
-    is not positive and finite.
+    is not positive and finite. A Newton-type direction already has a natural unit step, so its
+    first trial is at most ``initial_step``.
 
     Parameters
     ----------
@@ -794,6 +797,8 @@ def _first_trial_options(
         Accepted step and slope ``gradient @ direction`` of the previous iteration, or None.
     slope : float
         Slope ``gradient @ direction`` of the current direction, negative for descent.
+    newton_direction : bool, default=False
+        True caps ``t0`` at ``initial_step``, for quasi-Newton and modified Newton directions.
 
     Returns
     -------
@@ -807,6 +812,8 @@ def _first_trial_options(
         estimate = previous_step * (previous_slope / slope)
     if not np.isfinite(estimate) or estimate <= 0.0:
         return options
+    if newton_direction:
+        estimate = min(estimate, options.initial_step)
     return replace(options, initial_step=float(estimate))
 
 

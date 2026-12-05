@@ -11,6 +11,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   `modified_newton`, and `AugmentedLagrangianOptions.inner_options` take their own type;
   `steepest_descent` and `conjugate_gradient` take exactly `LocalOptions`. A wrong type raises
   TypeError. Results do not change.
+- `quasi_newton` and `modified_newton` read `adaptive_initial_step`, as DesignOptRs does. With
+  True, each golden-section search after the first starts at the adaptive first trial, capped at
+  `line_search.initial_step`. The default False keeps the results.
 - `activate_graphics_object` is renamed `request_redraw`, which states what it does.
 - `save_figure` returns each path once when a format repeats, as `save_print_figure` does.
 - `plot_population_progress` raises ValueError for `animate=True` without retained generation

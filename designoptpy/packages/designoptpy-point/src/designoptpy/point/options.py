@@ -350,16 +350,15 @@ class LocalOptions(ImmutableArrayRecord):
     line_search : GoldenSectionOptions, default=GoldenSectionOptions()
         Options of the golden-section line search.
     adaptive_initial_step : bool, default=False
-        False starts every golden-section search of steepest descent and conjugate gradient at
-        ``line_search.initial_step``. True starts each search after the first at
-        ``t0 = t_previous * slope_previous / slope``, which keeps the first-order objective change
-        of the previous accepted step (Nocedal and Wright, section 3.5). A search then needs about
-        ``log2(initial_step / accepted_step)`` fewer contraction rows when the fixed start is too
-        long. Quasi-Newton and modified Newton keep the unit start, because their directions reach
-        the model minimum at step one. Tradeoff: the sampled steps, the bracket, and the selected
-        step change, so the path, the counts, and possibly the status change; on a line with several
-        minima a shorter start can select a nearer minimum, and a start that is too short costs
-        expansion rows.
+        False starts every golden-section search at ``line_search.initial_step``. True starts each
+        search after the first at ``t0 = t_previous * slope_previous / slope``, which keeps the
+        first-order objective change of the previous accepted step (Nocedal and Wright, section
+        3.5). A search then needs about ``log2(initial_step / accepted_step)`` fewer contraction
+        rows when the fixed start is too long. Quasi-Newton and modified Newton directions reach
+        the model minimum at step one, so their ``t0`` is at most ``initial_step``. Tradeoff: the
+        sampled steps, the bracket, and the selected step change, so the path, the counts, and
+        possibly the status change; on a line with several minima a shorter start can select a
+        nearer minimum, and a start that is too short costs expansion rows.
     evaluation : EvaluationOptions, default=EvaluationOptions()
         Scalarization and constraint merit terms.
     stop_callback : StopCallback | None, default=None
