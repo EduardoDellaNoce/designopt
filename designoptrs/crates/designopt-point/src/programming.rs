@@ -79,8 +79,9 @@
 //! has no material column and this certificate fails, a certificate pivot enters the column with
 //! the largest positive attainable gain (reduced cost times its largest ratio-test step), under
 //! both pivot rules, and the phase continues. The phase stops when the certificate passes, when
-//! no column has a positive gain, or when the pivot budget runs out; the last two keep the failed
-//! check. A basis whose certificate passes gets no certificate pivot.
+//! no column has a positive gain, or when the pivot budget runs out after a failed certificate. In
+//! each case the endpoint checks decide the status, also when the pivots exposed a material
+//! column. A basis whose certificate passes gets no certificate pivot.
 //!
 //! **Guarded and plain tableaus.** The solve first runs a guarded tableau. It differs from the
 //! textbook (plain) tableau in step 3 and in two guards that keep rounding out of the pivot
@@ -2215,7 +2216,8 @@ fn pivot(tableau: &mut Tableau, leaving: usize, entering: usize) -> bool {
 /// Inputs are a canonical tableau, the positive relative `tolerance`, and the tableau value of one objective unit.
 /// A cost is material when it exceeds `tolerance` times the largest reduced-cost magnitude.
 /// A smaller cost is material when the largest step of the ratio test changes the objective by more than
-/// `tolerance * max(objective_unit, abs(objective))`. An unblocked column has unlimited gain, so it is always material.
+/// `tolerance * max(objective_unit, abs(objective))`. An unblocked column is always material, also when an
+/// overflowing `objective_unit` makes the gain tolerance infinite.
 /// The relative test ignores rounding-level costs. The gain test keeps a small slope over a wide range.
 /// The largest step uses the rows that the ratio test can select, so an entry at or below [`pivot_floor`] does not block.
 /// `pivot_tolerance` is the floor share of the tableau rules ([`TableauRules::pivot_tolerance`]).
@@ -2239,23 +2241,25 @@ fn improving_columns(
     let mut improving = Vec::new();
     for j in (0..rhs_column).filter(|&j| nonbasic[j]) {
         let cost = tableau.rows[(objective_row, j)];
-        // An unblocked column has an infinite gain, which exceeds every tolerance.
-        if cost > threshold
-            || (cost > 0.0 && attainable_gain(tableau, j, pivot_tolerance) > gain_tolerance)
-        {
+        if cost > threshold {
             improving.push(j);
+        } else if cost > 0.0 {
+            let step = maximum_step(tableau, j, pivot_tolerance);
+            if !step.is_finite() || cost * step > gain_tolerance {
+                improving.push(j);
+            }
         }
     }
     improving
 }
 
-/// Return the objective decrease of a full ratio-test step along one nonbasic column with a positive reduced cost.
+/// Return the largest ratio-test step along one nonbasic column.
 ///
 /// Inputs are the column and the floor share `pivot_tolerance` of the tableau rules.
-/// The largest step is the smallest `max(rhs, 0) / coefficient` over the entries above the [`pivot_floor`] of the
-/// column, the rows that the ratio test can select. Output is the reduced cost times that step: nonnegative, and
-/// infinite when no row blocks the column.
-fn attainable_gain(tableau: &Tableau, column: usize, pivot_tolerance: f64) -> f64 {
+/// The step is the smallest `max(rhs, 0) / coefficient` over the entries above the [`pivot_floor`] of the
+/// column, the rows that the ratio test can select. Output is nonnegative, and infinite when no row blocks the
+/// column. The attainable gain of a column with a positive reduced cost is that cost times this step.
+fn maximum_step(tableau: &Tableau, column: usize, pivot_tolerance: f64) -> f64 {
     let objective_row = tableau.basis.len();
     let rhs_column = tableau.rows.ncols() - 1;
     let floor = pivot_floor(tableau, column, pivot_tolerance);
@@ -2266,7 +2270,7 @@ fn attainable_gain(tableau: &Tableau, column: usize, pivot_tolerance: f64) -> f6
             maximum_step = maximum_step.min(tableau.rows[(i, rhs_column)].max(0.0) / coefficient);
         }
     }
-    tableau.rows[(objective_row, column)] * maximum_step
+    maximum_step
 }
 
 /// Return the nonbasic column with the largest positive attainable gain, for a certificate pivot ([`simplex_phase`]).
@@ -2280,7 +2284,7 @@ fn largest_gain_column(tableau: &Tableau, pivot_tolerance: f64) -> Option<usize>
         if tableau.basis.contains(&j) || tableau.rows[(objective_row, j)] <= 0.0 {
             continue;
         }
-        let gain = attainable_gain(tableau, j, pivot_tolerance);
+        let gain = tableau.rows[(objective_row, j)] * maximum_step(tableau, j, pivot_tolerance);
         if gain > best.map_or(0.0, |(_, largest)| largest) {
             best = Some((j, gain));
         }
@@ -2379,7 +2383,9 @@ fn ratio_test(
 ///
 /// A Phase II certificate pivot ([module docs](self#two-phase-simplex)) enters [`largest_gain_column`] when no column
 /// is material and [`simplex_certificate_passes`] is false. Without a positive gain or a pivot left, the phase ends
-/// `Stationary`, so the endpoint checks report the failed certificate, and a guarded run still gets its plain run.
+/// `Stationary`, so the endpoint checks decide the status, and a guarded run still gets its plain run. After the
+/// first certificate pivot, the budget also ends the phase `Stationary`, never `Limit`, even when the pivots exposed a
+/// material column.
 /// A certificate pivot never proposes a ray: a column without a blocking row is always material.
 ///
 /// Phase I never returns a ray. Its artificial sum has the lower limit zero, so in exact arithmetic every column with
@@ -2398,6 +2404,7 @@ fn simplex_phase(
     objective_unit: f64,
 ) -> PhaseEnd {
     let pivot_tolerance = run.rules.pivot_tolerance();
+    let mut certificate_continuation = false;
     loop {
         let mut improving = improving_columns(
             tableau,
@@ -2406,6 +2413,7 @@ fn simplex_phase(
             pivot_tolerance,
         );
         if improving.is_empty() && phase == 2 && !simplex_certificate_passes(tableau, run) {
+            certificate_continuation = true;
             match largest_gain_column(tableau, pivot_tolerance) {
                 Some(j) if run.pivots < run.options.max_iterations => improving.push(j),
                 _ => return PhaseEnd::Stationary,
@@ -2416,7 +2424,11 @@ fn simplex_phase(
                 return PhaseEnd::Stationary;
             };
             if run.pivots >= run.options.max_iterations {
-                return PhaseEnd::Limit;
+                return if certificate_continuation {
+                    PhaseEnd::Stationary
+                } else {
+                    PhaseEnd::Limit
+                };
             }
             let objective_row = tableau.basis.len();
             let entering = match run.options.pivot_rule {

@@ -48,7 +48,8 @@ bounds the sum of all remaining gains. Several immaterial gains can therefore ad
 certificate tolerance. When Phase II has no material column and the certificate fails, a
 certificate pivot enters the column with the largest positive attainable gain, under both rules,
 and the phase continues. The phase stops when the certificate passes, when no column has a
-positive gain, or when the pivot budget runs out. The last two keep the failed certificate.
+positive gain, or when the pivot budget runs out after a failed certificate. In each case the
+final certificate check decides the status, also when the pivots exposed a material column.
 A tableau whose certificate passes gets no certificate pivot.
 
 Free coordinates
@@ -1826,16 +1827,18 @@ def _improving_columns(
     improving = nonbasic & (costs > threshold)
     candidates = np.flatnonzero(nonbasic & (costs > 0.0) & ~improving)
     if candidates.size:
-        # An unblocked column has an infinite gain, which exceeds every tolerance.
-        improving[candidates] = _attainable_gains(tableau, basis, candidates) > gain_tolerance
+        # An unblocked column is material even when an overflowing tolerance is infinite.
+        steps = _maximum_steps(tableau, basis, candidates)
+        improving[candidates] = ~np.isfinite(steps) | (costs[candidates] * steps > gain_tolerance)
     return np.flatnonzero(improving)
 
 
-def _attainable_gains(tableau: FloatArray, basis: IntArray, columns: IntArray) -> FloatArray:
-    """Return the objective decrease of a full ratio-test step along each positive-cost column.
+def _maximum_steps(tableau: FloatArray, basis: IntArray, columns: IntArray) -> FloatArray:
+    """Return the largest ratio-test step along each column.
 
     The largest step of a column is the smallest ``max(rhs, 0) / coefficient`` over its positive
-    coefficients, and infinity when no row blocks it. The gain is the reduced cost times that step.
+    coefficients, and infinity when no row blocks it. The attainable gain of a column with a
+    positive reduced cost is that cost times this step.
 
     Parameters
     ----------
@@ -1849,15 +1852,15 @@ def _attainable_gains(tableau: FloatArray, basis: IntArray, columns: IntArray) -
     Returns
     -------
     FloatArray
-        Nonnegative gain per column, shape (n_columns,); infinite for an unblocked column.
+        Nonnegative step per column, shape (n_columns,); infinite for an unblocked column.
     """
     coefficients = tableau[: basis.size, columns]
     positive = coefficients > 0.0
     steps = np.full(coefficients.shape, np.inf)
     rhs = np.broadcast_to(np.maximum(tableau[: basis.size, -1], 0.0)[:, None], steps.shape)
     np.divide(rhs, coefficients, out=steps, where=positive)
-    gains: FloatArray = tableau[-1, columns] * np.min(steps, axis=0, initial=np.inf)
-    return gains
+    maximum_steps: FloatArray = np.min(steps, axis=0, initial=np.inf)
+    return maximum_steps
 
 
 def _largest_gain_column(tableau: FloatArray, basis: IntArray) -> IntArray:
@@ -1881,7 +1884,7 @@ def _largest_gain_column(tableau: FloatArray, basis: IntArray) -> IntArray:
     candidates = np.flatnonzero(nonbasic & (costs > 0.0))
     if not candidates.size:
         return candidates
-    gains = _attainable_gains(tableau, basis, candidates)
+    gains = costs[candidates] * _maximum_steps(tableau, basis, candidates)
     best = int(np.argmax(gains))
     return candidates[best : best + 1] if gains[best] > 0.0 else candidates[:0]
 
@@ -1926,24 +1929,33 @@ def _solve_tableau(
     # A bounded deque drops the oldest snapshot, so the phase holds at most the cap at any time.
     pivots: deque[_TableauPivot] = deque(maxlen=options.history_limit)
     pivot_count = 0
+    # After the first certificate pivot, the budget ends the phase as a stop: the caller's
+    # certificate check, not the material columns that the pivot exposed, decides the status.
+    certificate_continuation = False
     # Design-variable columns precede slack and artificial-variable columns.
     # Retain all columns in snapshots. Select design columns for the public result.
     while True:
         improving = _improving_columns(current, current_basis, options.tolerance, objective_unit)
-        if not improving.size:
-            # Certificate pivot: immaterial gains of several columns can add up past the
-            # certificate tolerance. Without a gain or a pivot left, the caller reports the failure.
-            if certificate_fails is not None and certificate_fails(current, current_basis):
-                improving = _largest_gain_column(current, current_basis)
-            if not improving.size or pivot_count >= options.max_iterations:
-                return _TableauSolve(
-                    current,
-                    tuple(pivots),
-                    pivot_count,
-                    OptimizationStatus.OPTIMAL,
-                    "An optimal simplex tableau was reached.",
-                    current_basis,
-                )
+        # Certificate pivot: immaterial gains of several columns can add up past the
+        # certificate tolerance. Without a gain or a pivot left, the caller reports the failure.
+        if (
+            not improving.size
+            and certificate_fails is not None
+            and certificate_fails(current, current_basis)
+        ):
+            improving = _largest_gain_column(current, current_basis)
+            certificate_continuation = True
+        if not improving.size or (
+            certificate_continuation and pivot_count >= options.max_iterations
+        ):
+            return _TableauSolve(
+                current,
+                tuple(pivots),
+                pivot_count,
+                OptimizationStatus.OPTIMAL,
+                "An optimal simplex tableau was reached.",
+                current_basis,
+            )
         if pivot_count >= options.max_iterations:
             return _TableauSolve(
                 current,

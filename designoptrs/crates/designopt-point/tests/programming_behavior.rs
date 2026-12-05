@@ -1738,3 +1738,50 @@ fn simplex_multipliers_at_extreme_scales_are_finite_or_unavailable() {
     assert!(!result.inequality_multipliers[0].is_finite(), "{result:#?}");
     assert!(!result.success, "{result:#?}");
 }
+
+/// An unblocked improving column stays material when the objective scale overflows the gain tolerance.
+#[test]
+fn simplex_keeps_an_unblocked_column_material_under_a_subnormal_objective() {
+    // The direction `[1, 1]` lowers the objective without a limit, so no optimum exists.
+    let mut program = LinearProgram::new(
+        array![-1e-309, 1e-309 - 5e-324],
+        ProgramBounds::new(array![0.0, 0.0], array![f64::INFINITY, f64::INFINITY]).unwrap(),
+    )
+    .unwrap();
+    program.constraints = LinearConstraints::new(
+        array![[1.0, -1.0]],
+        array![1.0],
+        ndarray::Array2::zeros((0, 2)),
+        array![],
+    )
+    .unwrap();
+    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    assert_ne!(result.status, OptimizationStatus::Optimal, "{result:?}");
+}
+
+/// A budget that ends after a certificate pivot lets the endpoint checks decide the status.
+#[test]
+fn simplex_certificate_pivot_budget_end_reaches_the_endpoint_checks() {
+    let mut program = LinearProgram::new(
+        array![-7.5e-11, -7.5e-11, 1.0],
+        ProgramBounds::new(Array1::zeros(3), Array1::ones(3)).unwrap(),
+    )
+    .unwrap();
+    program.constraints = LinearConstraints::new(
+        array![[1e-5, -1.0, 0.0]],
+        array![1e-5],
+        ndarray::Array2::zeros((0, 3)),
+        array![],
+    )
+    .unwrap();
+    let options = SimplexOptions {
+        max_iterations: 1,
+        ..SimplexOptions::default()
+    };
+    let result = solve_linear_program(&program, &options).unwrap();
+    assert_eq!(
+        result.status,
+        OptimizationStatus::NumericalError,
+        "{result:?}"
+    );
+}
