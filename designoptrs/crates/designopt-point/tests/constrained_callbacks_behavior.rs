@@ -666,6 +666,38 @@ fn row_batch_callbacks_receive_each_sqp_stencil_in_one_call_per_channel() -> Res
     Ok(())
 }
 
+/// SQP rejects a Hessian callback with BFGS, which never calls it.
+#[test]
+fn sqp_rejects_a_hessian_callback_with_bfgs() -> Result<()> {
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
+    for hessian_choice in [SqpHessian::DampedBfgs, SqpHessian::default()] {
+        let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] * x[0]);
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 2.0], array![]);
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        let mut hessian = |_x: ArrayView1<'_, f64>| Ok(array![[2.0]]);
+        let options = SqpOptions {
+            hessian: hessian_choice.clone(),
+            ..Default::default()
+        };
+        let result = sequential_quadratic_programming_with_callbacks(
+            &mut objective,
+            array![0.5].view(),
+            &bounds,
+            &mut constraints,
+            &options,
+            &mut ConstrainedCallbacks {
+                hessian: Some(&mut hessian),
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(result.is_ok(), hessian_choice != SqpHessian::DampedBfgs);
+    }
+    Ok(())
+}
+
 /// SQP rejects multiplier seeds with BFGS or with the objective Hessian, which never read them.
 #[test]
 fn sqp_rejects_multiplier_seeds_that_no_hessian_reads() -> Result<()> {

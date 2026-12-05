@@ -102,6 +102,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `"stationarity": None`.
 - SQP rejects `initial_inequality_multipliers` and `initial_equality_multipliers` with
   `SqpHessian::DampedBfgs` or with `ConstrainedHessianModel::Objective`, which never read them.
+- SQP rejects a `ConstrainedCallbacks::hessian` provider with `SqpHessian::DampedBfgs`, which never
+  calls it.
 - `BayesianIteration::acquisition_uncertainty_kind` has the new type
   `Option<AcquisitionUncertaintyKind>`, whose only value is `Latent`.
 - `BenchmarkDefinition::compensation_is_a_space` is renamed `a_space_mask`.

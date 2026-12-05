@@ -636,7 +636,8 @@ pub struct ConstrainedCallbacks<'a> {
     pub gradient: Option<&'a mut dyn Gradient>,
     /// Physical inequality and equality Jacobians, including optional counted residual context.
     pub jacobian: Option<&'a mut dyn ConstraintJacobian>,
-    /// Explicit SQP Hessian. It replaces [`SqpHessian::FiniteDifferences`].
+    /// Explicit SQP Hessian. It replaces [`SqpHessian::FiniteDifferences`]. SQP rejects it with
+    /// [`SqpHessian::DampedBfgs`], which never calls it.
     pub hessian: Option<&'a mut dyn Hessian>,
     /// Actual scalar differentiated by the explicit SQP Hessian provider.
     pub hessian_model: ConstrainedHessianModel,
@@ -5262,7 +5263,7 @@ impl SlpOptions {
 /// Select the curvature source of the SQP step model.
 ///
 /// A `ConstrainedCallbacks::hessian` provider replaces `FiniteDifferences`. `DampedBfgs` builds its
-/// matrix from gradient differences and does not call the provider.
+/// matrix from gradient differences, so SQP rejects a provider with it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SqpHessian {
     /// Estimate the objective or Lagrangian Hessian at each iterate with finite differences.
@@ -7090,6 +7091,11 @@ fn sqp_impl(
     {
         return Err(DesignOptError::InvalidInput(
             "initial multipliers need the finite-difference Hessian choice and the Lagrangian Hessian model".into(),
+        ));
+    }
+    if callbacks.hessian.is_some() && options.hessian == SqpHessian::DampedBfgs {
+        return Err(DesignOptError::InvalidInput(
+            "a Hessian callback needs the finite-difference Hessian choice".into(),
         ));
     }
     let controls = &options.common;
