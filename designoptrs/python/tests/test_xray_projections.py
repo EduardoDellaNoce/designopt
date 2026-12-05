@@ -26,6 +26,30 @@ class NativeXRayBehavior(unittest.TestCase):
         names = [variable["name"] for variable in json.loads(domain.configuration_json)["variables"]]
         self.assertEqual(names, ["x1", "x2"])
 
+    def test_batch_across_pairs_reaches_the_native_run(self) -> None:
+        """Batches across pairs cut the evaluator calls and keep the samples and labels."""
+        box = DesignBox([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+        results = {}
+        calls = {}
+        for batch in (False, True):
+            domain = XRayDomain(box, box, ["p"], samples_per_pair=4, batch_size=12, batch_across_pairs=batch)
+            count = 0
+
+            def evaluator(samples: FloatArray) -> DesignEvaluation:
+                """Return the first coordinate minus one half and count the calls."""
+                nonlocal count
+                count += 1
+                return DesignEvaluation(samples[:, :1] - 0.5)
+
+            results[batch] = compute_xray_projections(domain, evaluator, seed=3, maximum_seconds=5.0)
+            calls[batch] = count
+            self.assertIs(json.loads(results[batch]["configuration_json"])["batch_across_pairs"], batch)
+        # Three pairs of four samples need three calls one pair at a time, and one call of 12 rows across pairs.
+        self.assertEqual(calls, {False: 3, True: 1})
+        for old, new in zip(results[False]["projections"], results[True]["projections"], strict=True):
+            np.testing.assert_array_equal(new["samples"], old["samples"])
+            np.testing.assert_array_equal(new["is_good_performance"], old["is_good_performance"])
+
     def test_projection_preserves_channels_work_and_inactive_model_rejection(self) -> None:
         """Activation changes labels while raw margins and positive-infinity rejection stay visible."""
         outer = DesignBox([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])

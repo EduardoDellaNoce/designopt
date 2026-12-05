@@ -193,6 +193,10 @@ pub(super) fn xray_error(error: XRayError) -> PyErr {
 ///   unordered pair.
 /// - `samples_per_pair` (int): model rows per projection. Default 3000.
 /// - `batch_size` (int): maximum rows per evaluator call. Default 10000.
+/// - `batch_across_pairs` (bool): draw every pair first and call the evaluator with batches of
+///   `batch_size` rows that span pairs, so the calls drop to ceil(drawn pairs * samples_per_pair /
+///   batch_size). The evaluator must give each row a result that depends only on that row. The
+///   samples and labels do not change; the run is serial. Default False.
 /// - `requirement_space` (str): "Omega0", "Omega1", "Omega2" (default), or "Omega3"; it decides the
 ///   acceptable and useful labels.
 /// - `evaluator_id`, `evaluator_version` (str): the model identity in the producing configuration.
@@ -211,7 +215,7 @@ pub(super) struct PyXRayDomain {
 impl PyXRayDomain {
     /// Build the domain.
     #[new]
-    #[pyo3(signature = (design_space, solution_box, performance_quantities, *, physical_quantities=None, desired_pairs=None, samples_per_pair=3000, batch_size=10000, requirement_space="Omega2", evaluator_id="python-callback", evaluator_version="1"))]
+    #[pyo3(signature = (design_space, solution_box, performance_quantities, *, physical_quantities=None, desired_pairs=None, samples_per_pair=3000, batch_size=10000, batch_across_pairs=false, requirement_space="Omega2", evaluator_id="python-callback", evaluator_version="1"))]
     #[allow(
         clippy::too_many_arguments,
         reason = "A checked study snapshot separates geometry, schema, work, and model identity."
@@ -226,6 +230,7 @@ impl PyXRayDomain {
         >,
         #[pyo3(from_py_with = super::scalars::checked_extract)] samples_per_pair: usize,
         #[pyo3(from_py_with = super::scalars::checked_extract)] batch_size: usize,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] batch_across_pairs: bool,
         requirement_space: &str,
         evaluator_id: &str,
         evaluator_version: &str,
@@ -269,6 +274,7 @@ impl PyXRayDomain {
         config.samples_per_pair = samples_per_pair;
         config.evaluator_version = evaluator_version.into();
         config.batch_size = batch_size;
+        config.batch_across_pairs = batch_across_pairs;
         config.requirement_space = {
             let choice = requirement_space;
             RequirementSpace::from_name(choice).ok_or_else(|| {

@@ -8,6 +8,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   certificate fails, it enters the column with the largest attainable gain, within the pivot budget.
   SLP and the simplex no longer report NUMERICAL_ERROR when several small LP gains add up past the
   certificate tolerance. Programs whose certificate passed keep the same pivots and results.
+- The `reuse_unchanged_projections` and `batch_across_pairs` rows of an X-Ray workbook now also
+  read in DesignOptRs, so `parse_xray_workbook` has no Not yet in DesignOptRs marker.
 - `activate_graphics_object` is renamed `request_redraw`, which states what it does.
 - `save_figure` returns each path once when a format repeats, as `save_print_figure` does.
 - `plot_population_progress` raises ValueError for `animate=True` without retained generation

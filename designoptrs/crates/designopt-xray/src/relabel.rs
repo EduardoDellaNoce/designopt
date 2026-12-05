@@ -70,7 +70,7 @@ pub struct RelabelRecord {
 /// `InvalidInput` that names the reason that no relabel applies: stored observations, another
 /// domain, copied pairs of a reusing run (see
 /// [`compute_projections_reusing`](crate::compute_projections_reusing)), changed declared
-/// evaluator or sampler inputs, a changed batch size, missing raw measures, or a change of any
+/// evaluator or sampler inputs, a changed batch size or `batch_across_pairs`, missing raw measures, or a change of any
 /// other result-affecting input, such as a bound, a pair, or a parameter. The errors of the input
 /// observers.
 pub fn relabel_scope(
@@ -101,9 +101,12 @@ pub fn relabel_scope(
             "the declared evaluator or sampler inputs changed since the samples were drawn",
         ));
     }
-    if previous.configuration.batch_size != config.batch_size {
+    // The retained batch records belong to the batch settings of their run.
+    if previous.configuration.batch_size != config.batch_size
+        || previous.configuration.batch_across_pairs != config.batch_across_pairs
+    {
         return Err(invalid(
-            "the evaluation batch size changed since the samples were drawn",
+            "the evaluation batch size or batch_across_pairs changed since the samples were drawn",
         ));
     }
     // The retained deficits belong to the configuration of `previous`, so the edits are
