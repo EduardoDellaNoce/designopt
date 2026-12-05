@@ -744,51 +744,40 @@ class InnerDifferentialEvolutionOptions(TypedDict, total=False):
     crossover: Literal['whole-vector', 'binomial']
 
 class ConstrainedCommonOptions(TypedDict, total=False):
-    """Control physical verification, outer budgets, and a native bounded inner solver.
-
-    inner_solver None keeps the inner solver of the method. inner_options needs a named inner_solver and matches it:
-    InnerDifferentialEvolutionOptions, QuasiNewtonOptions, LimitedMemoryBfgsOptions, or PatternSearchOptions.
-    """
+    """Control the outer budgets, the derivative steps, and the history of every constrained method."""
     max_iterations: int
     max_evaluations: int | None
     gradient_step: float
     jacobian_step: float
-    stationarity_tolerance: float
-    complementarity_tolerance: float
-    inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
-    inner_options: InnerDifferentialEvolutionOptions | QuasiNewtonOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
     retain_history: bool
     history_stride: int
     history_limit: int | None
-    objective_tolerance: float
-    stationarity: StationarityOptions | None
-    objective_relative_tolerance: float
-    gradient_relative_points: ArrayLike | None
-    jacobian_relative_points: ArrayLike | None
-    typical_x: CoordinateControl
-    use_relative_step_size: bool
-    evaluation_batch_size: int | None
-    retain_derivative_records: bool
-    retain_derivatives: bool
-    retain_inner_results: bool
 
-class ConstrainedOptions(TypedDict, total=False):
-    """Override common controls and parameters for the explicitly selected transformation.
+class PenaltyOptions(TypedDict, total=False):
+    """Options of the exterior penalty method and the barrier method.
 
-    None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula.
+    penalty_function applies only to method "penalty", and barrier_function only to method "barrier".
+    None for a transform keeps the native formula. inner_solver None selects differential evolution.
+    inner_options needs a named inner_solver and matches it: InnerDifferentialEvolutionOptions,
+    QuasiNewtonOptions, LimitedMemoryBfgsOptions, or PatternSearchOptions.
     """
     common: ConstrainedCommonOptions
     initial_penalty_factor: float
     factor_reduction: float
-    initial_penalty: float
-    maximum_penalty: float
-    penalty_growth: float
-    required_progress: float
     duality_gap_tolerance: float
     penalty_function: Callable[[FloatArray], ArrayLike] | None
     barrier_function: Callable[[FloatArray], ArrayLike] | None
-    reuse_observations: bool
     equality_penalty_function: Callable[[FloatArray], ArrayLike] | None
+    inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
+    inner_options: InnerDifferentialEvolutionOptions | QuasiNewtonOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
+    reuse_observations: bool
+    retain_inner_results: bool
+    objective_tolerance: float
+    objective_relative_tolerance: float
+    stationarity: StationarityOptions | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
 
 class MovingAsymptotesDiagnostics(TypedDict):
     'Describe a retained native reciprocal approximation when available.'
@@ -1732,17 +1721,25 @@ CustomLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLi
 OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected', 'max_model_fits', 'max_acquisition_rows']
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
-    """Options of the Powell-Hestenes-Rockafellar augmented Lagrangian method."""
+    """Options of the Powell-Hestenes-Rockafellar augmented Lagrangian method.
+
+    inner_solver None selects quasi-Newton. inner_options follows the rule of PenaltyOptions.
+    """
     common: ConstrainedCommonOptions
     initial_penalty: float
     maximum_penalty: float
     penalty_growth: float
     required_progress: float
+    stationarity_tolerance: float
+    complementarity_tolerance: float
+    objective_tolerance: float
+    inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
+    inner_options: InnerDifferentialEvolutionOptions | QuasiNewtonOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
     reuse_observations: bool
+    retain_inner_results: bool
 
-class SequentialOptions(TypedDict, total=False):
-    """Control elastic linear models or curvature-checked quadratic models and scalar searches."""
-    hessian_step: float
+class SlpOptions(TypedDict, total=False):
+    """Options of sequential linear programming: elastic linear models inside adaptive move limits."""
     common: ConstrainedCommonOptions
     move_limit: float
     relative_move_limit: bool
@@ -1751,7 +1748,31 @@ class SequentialOptions(TypedDict, total=False):
     initial_penalty_weight: float
     optimality_tolerance: float
     simplex_options: SimplexOptions
-    use_bfgs: bool
+    objective_tolerance: float
+    objective_relative_tolerance: float
+    stationarity: StationarityOptions | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_derivative_records: bool
+    retain_derivatives: bool
+
+class FiniteDifferenceHessianOptions(TypedDict, total=False):
+    """Select the finite-difference SQP Hessian; omitted kind selects this choice."""
+    kind: Literal['finite-differences']
+    step: float
+    relative_points: ArrayLike | None
+
+class DampedBfgsHessianOptions(TypedDict):
+    """Select the damped BFGS SQP Hessian, built from gradient differences."""
+    kind: Literal['damped-bfgs']
+
+class SqpOptions(TypedDict, total=False):
+    """Options of sequential quadratic programming: curvature-checked quadratic models and merit searches."""
+    common: ConstrainedCommonOptions
+    hessian: FiniteDifferenceHessianOptions | DampedBfgsHessianOptions
     curvature_policy: Literal['diagonal-shift', 'strict']
     minimum_subproblem_curvature: float
     normalize_direction: bool
@@ -1759,7 +1780,16 @@ class SequentialOptions(TypedDict, total=False):
     initial_equality_multipliers: ArrayLike | None
     quadratic_program_options: ActiveSetOptions
     line_search_options: LocalGoldenSectionOptions | LocalBacktrackingOptions
-    hessian_relative_points: ArrayLike | None
+    objective_tolerance: float
+    objective_relative_tolerance: float
+    stationarity: StationarityOptions | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_derivative_records: bool
+    retain_derivatives: bool
 
 class MovingAsymptotesOptions(TypedDict, total=False):
     """Control reciprocal approximations, pole adaptation, and artificial-variable subproblem solves."""
@@ -1774,6 +1804,16 @@ class MovingAsymptotesOptions(TypedDict, total=False):
     artificial_quadratic_cost: float
     subproblem_tolerance: float
     subproblem_max_iterations: int
+    objective_tolerance: float
+    objective_relative_tolerance: float
+    stationarity: StationarityOptions | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_derivative_records: bool
+    retain_derivatives: bool
 
 class FeasibleStartOptions(TypedDict, total=False):
     """Options of `find_feasible_start`: residual-only recovery, optionally of a strictly interior inequality start."""
@@ -2617,7 +2657,7 @@ class GradientSolverOptions(TypedDict, total=False):
     options: LocalOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
     evaluation: EvaluationOptions
 
-SolveOptions: TypeAlias = 'SequentialOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
+SolveOptions: TypeAlias = 'SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
 
 class ObjectiveLog(TypedDict):
     """Retained objective calls of solve: one design matrix and one value vector per call, in call order."""

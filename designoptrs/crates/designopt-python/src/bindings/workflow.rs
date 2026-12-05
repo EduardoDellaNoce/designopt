@@ -134,8 +134,8 @@ pub(super) fn point_solver(
     let population = ["options", "feasibility", "seed"];
     let gradient = ["options", "evaluation"];
     Ok(match designopt_core::choice!(name, SOLVER_NAMES) {
-        Some("sqp") => PointSolver::Sqp(super::constrained::sequential_options(options)?),
-        Some("slp") => PointSolver::Slp(super::constrained::sequential_options(options)?),
+        Some("sqp") => PointSolver::Sqp(super::constrained::sqp_options(options)?),
+        Some("slp") => PointSolver::Slp(super::constrained::slp_options(options)?),
         Some("augmented-lagrangian") => {
             PointSolver::AugmentedLagrangian(super::constrained::augmented_options(options)?)
         }

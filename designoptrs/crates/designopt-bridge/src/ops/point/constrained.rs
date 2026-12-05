@@ -196,43 +196,157 @@ impl FromValue for StationarityOptions {
         Ok(options)
     }
 }
-option_record!(AugmentedLagrangianOptions, "augmented-lagrangian" { common, initial_penalty, maximum_penalty, penalty_growth, required_progress, reuse_observations });
-impl FromValue for SequentialOptions {
-    /// Read the SLP and SQP controls over `SequentialOptions::default()`.
+/// Final-check keys of the penalty, barrier, SLP, SQP, and MMA records.
+const CHECK_KEYS: &[&str] = &[
+    "objective_tolerance",
+    "objective_relative_tolerance",
+    "stationarity",
+    "typical_x",
+    "use_relative_step_size",
+    "evaluation_batch_size",
+];
+/// Derivative-sweep keys of the SLP, SQP, and MMA records.
+const SWEEP_KEYS: &[&str] = &[
+    "gradient_relative_points",
+    "jacobian_relative_points",
+    "retain_derivative_records",
+    "retain_derivatives",
+];
+
+/// Return the allowed keys of one method record: `common`, the method keys, and the shared key groups.
+fn method_keys(own: &[&'static str], groups: &[&[&'static str]]) -> Vec<&'static str> {
+    let mut keys = vec!["common"];
+    keys.extend_from_slice(own);
+    for group in groups {
+        keys.extend_from_slice(group);
+    }
+    keys
+}
+
+impl FromValue for SqpHessian {
+    /// Read the SQP Hessian choice. An omitted `kind` selects finite differences.
     ///
-    /// A supplied `simplex_options` record starts from the sequential simplex default (feasibility and
-    /// optimality tolerances 1e-6), not from the generic `SimplexOptions::default()` (1e-10), so an
-    /// omitted simplex key keeps the method default. The `common` record starts from the generic
-    /// constrained defaults here; `solve` and `point_solver` read it again with `method_common`.
+    /// Input: `{"kind": "finite-differences", "step": ..., "relative_points": ...}` or
+    /// `{"kind": "damped-bfgs"}`. An omitted `step` or `relative_points` keeps the native default.
+    /// Errors: an unknown kind and a key that the selected kind does not read.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let kind = value
+            .field("kind")?
+            .map(Value::as_text)
+            .transpose()?
+            .unwrap_or("finite-differences");
+        match designopt_core::choice!(kind, ["finite-differences", "damped-bfgs"]) {
+            Some("finite-differences") => {
+                let mut hessian = Self::default();
+                let Self::FiniteDifferences {
+                    step,
+                    relative_points,
+                } = &mut hessian
+                else {
+                    unreachable!("the default SQP Hessian uses finite differences")
+                };
+                for (name, value) in Args::options(
+                    value,
+                    "finite-difference Hessian",
+                    &["kind", "step", "relative_points"],
+                )? {
+                    match name.as_str() {
+                        "kind" => {}
+                        "step" => *step = f64::read(value)?,
+                        "relative_points" => *relative_points = FromValue::read(value)?,
+                        _ => unreachable!("validated Hessian control"),
+                    }
+                }
+                Ok(hessian)
+            }
+            Some("damped-bfgs") => {
+                Args::options(value, "damped-BFGS Hessian", &["kind"])?;
+                Ok(Self::DampedBfgs)
+            }
+            _ => Err(BridgeError::invalid(
+                "hessian.kind must be finite-differences or damped-bfgs",
+            )),
+        }
+    }
+}
+
+impl FromValue for AugmentedLagrangianOptions {
+    /// Read the augmented Lagrangian controls over `AugmentedLagrangianOptions::default()`.
+    ///
+    /// `common` starts from the common defaults of the method (gradient and Jacobian steps 1e-6).
+    /// `inner_solver` and `inner_options` follow the inner-solver rule of `inner`.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let mut options = Self::default();
+        options.inner_solver = inner(value, options.inner_solver)?;
+        for (name, value) in Args::options(
+            value,
+            "augmented-lagrangian",
+            &method_keys(
+                &[
+                    "initial_penalty",
+                    "maximum_penalty",
+                    "penalty_growth",
+                    "required_progress",
+                    "stationarity_tolerance",
+                    "complementarity_tolerance",
+                    "objective_tolerance",
+                    "inner_solver",
+                    "inner_options",
+                    "reuse_observations",
+                    "retain_inner_results",
+                ],
+                &[],
+            ),
+        )? {
+            match name.as_str() {
+                "common" => options.common = common(value, options.common)?,
+                "initial_penalty" => options.initial_penalty = FromValue::read(value)?,
+                "maximum_penalty" => options.maximum_penalty = FromValue::read(value)?,
+                "penalty_growth" => options.penalty_growth = FromValue::read(value)?,
+                "required_progress" => options.required_progress = FromValue::read(value)?,
+                "stationarity_tolerance" => {
+                    options.stationarity_tolerance = FromValue::read(value)?
+                }
+                "complementarity_tolerance" => {
+                    options.complementarity_tolerance = FromValue::read(value)?
+                }
+                "objective_tolerance" => options.objective_tolerance = FromValue::read(value)?,
+                "inner_solver" | "inner_options" => {}
+                "reuse_observations" => options.reuse_observations = FromValue::read(value)?,
+                "retain_inner_results" => options.retain_inner_results = FromValue::read(value)?,
+                _ => unreachable!("validated augmented Lagrangian option"),
+            }
+        }
+        Ok(options)
+    }
+}
+
+impl FromValue for SlpOptions {
+    /// Read the SLP controls over `SlpOptions::default()`.
+    ///
+    /// `common` starts from the common defaults of the method (100 outer iterations). A supplied
+    /// `simplex_options` record starts from the SLP simplex default (feasibility and optimality
+    /// tolerances 1e-6), not from the generic `SimplexOptions::default()` (1e-10).
     fn read(value: &Value) -> BridgeResult<Self> {
         let mut options = Self::default();
         for (name, value) in Args::options(
             value,
-            "sequential",
-            &[
-                "common",
-                "hessian_step",
-                "move_limit",
-                "relative_move_limit",
-                "move_limit_update",
-                "minimum_move_limit",
-                "initial_penalty_weight",
-                "optimality_tolerance",
-                "simplex_options",
-                "use_bfgs",
-                "curvature_policy",
-                "minimum_subproblem_curvature",
-                "normalize_direction",
-                "initial_inequality_multipliers",
-                "initial_equality_multipliers",
-                "quadratic_program_options",
-                "line_search_options",
-                "hessian_relative_points",
-            ],
+            "slp",
+            &method_keys(
+                &[
+                    "move_limit",
+                    "relative_move_limit",
+                    "move_limit_update",
+                    "minimum_move_limit",
+                    "initial_penalty_weight",
+                    "optimality_tolerance",
+                    "simplex_options",
+                ],
+                &[CHECK_KEYS, SWEEP_KEYS],
+            ),
         )? {
             match name.as_str() {
-                "common" => options.common = FromValue::read(value)?,
-                "hessian_step" => options.hessian_step = FromValue::read(value)?,
+                "common" => options.common = common(value, options.common)?,
                 "move_limit" => options.move_limit = FromValue::read(value)?,
                 "relative_move_limit" => options.relative_move_limit = FromValue::read(value)?,
                 "move_limit_update" => options.move_limit_update = FromValue::read(value)?,
@@ -244,7 +358,60 @@ impl FromValue for SequentialOptions {
                 "simplex_options" => {
                     options.simplex_options = overlay(&options.simplex_options, value)?
                 }
-                "use_bfgs" => options.use_bfgs = FromValue::read(value)?,
+                "objective_tolerance" => options.objective_tolerance = FromValue::read(value)?,
+                "objective_relative_tolerance" => {
+                    options.objective_relative_tolerance = FromValue::read(value)?
+                }
+                "stationarity" => options.stationarity = FromValue::read(value)?,
+                "typical_x" => options.typical_x = FromValue::read(value)?,
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = FromValue::read(value)?
+                }
+                "evaluation_batch_size" => options.evaluation_batch_size = FromValue::read(value)?,
+                "gradient_relative_points" => {
+                    options.gradient_relative_points = FromValue::read(value)?
+                }
+                "jacobian_relative_points" => {
+                    options.jacobian_relative_points = FromValue::read(value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = FromValue::read(value)?
+                }
+                "retain_derivatives" => options.retain_derivatives = FromValue::read(value)?,
+                _ => unreachable!("validated SLP option"),
+            }
+        }
+        Ok(options)
+    }
+}
+
+impl FromValue for SqpOptions {
+    /// Read the SQP controls over `SqpOptions::default()`.
+    ///
+    /// `common` starts from the common defaults of the method (100 outer iterations). `hessian` is
+    /// one record; the `SqpHessian` reader states its keys.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let mut options = Self::default();
+        for (name, value) in Args::options(
+            value,
+            "sqp",
+            &method_keys(
+                &[
+                    "hessian",
+                    "curvature_policy",
+                    "minimum_subproblem_curvature",
+                    "normalize_direction",
+                    "initial_inequality_multipliers",
+                    "initial_equality_multipliers",
+                    "quadratic_program_options",
+                    "line_search_options",
+                ],
+                &[CHECK_KEYS, SWEEP_KEYS],
+            ),
+        )? {
+            match name.as_str() {
+                "common" => options.common = common(value, options.common)?,
+                "hessian" => options.hessian = FromValue::read(value)?,
                 "curvature_policy" => options.curvature_policy = FromValue::read(value)?,
                 "minimum_subproblem_curvature" => {
                     options.minimum_subproblem_curvature = FromValue::read(value)?
@@ -260,18 +427,186 @@ impl FromValue for SequentialOptions {
                     options.quadratic_program_options = FromValue::read(value)?
                 }
                 "line_search_options" => options.line_search_options = FromValue::read(value)?,
-                "hessian_relative_points" => {
-                    options.hessian_relative_points = FromValue::read(value)?
+                "objective_tolerance" => options.objective_tolerance = FromValue::read(value)?,
+                "objective_relative_tolerance" => {
+                    options.objective_relative_tolerance = FromValue::read(value)?
                 }
-                _ => unreachable!("validated sequential option"),
+                "stationarity" => options.stationarity = FromValue::read(value)?,
+                "typical_x" => options.typical_x = FromValue::read(value)?,
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = FromValue::read(value)?
+                }
+                "evaluation_batch_size" => options.evaluation_batch_size = FromValue::read(value)?,
+                "gradient_relative_points" => {
+                    options.gradient_relative_points = FromValue::read(value)?
+                }
+                "jacobian_relative_points" => {
+                    options.jacobian_relative_points = FromValue::read(value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = FromValue::read(value)?
+                }
+                "retain_derivatives" => options.retain_derivatives = FromValue::read(value)?,
+                _ => unreachable!("validated SQP option"),
             }
         }
         Ok(options)
     }
 }
-option_record!(MovingAsymptotesOptions, "mma" { common, initial_asymptote_fraction,
-    asymptote_update, asymptote_relaxation_exponent, move_limit_fraction, asymptote_distance_bounds,
-    raa0, artificial_linear_cost, artificial_quadratic_cost, subproblem_tolerance, subproblem_max_iterations });
+
+impl FromValue for MovingAsymptotesOptions {
+    /// Read the MMA controls over `MovingAsymptotesOptions::default()`.
+    ///
+    /// `common` starts from the common defaults of the method (1000 outer iterations).
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let mut options = Self::default();
+        for (name, value) in Args::options(
+            value,
+            "mma",
+            &method_keys(
+                &[
+                    "initial_asymptote_fraction",
+                    "asymptote_update",
+                    "asymptote_relaxation_exponent",
+                    "move_limit_fraction",
+                    "asymptote_distance_bounds",
+                    "raa0",
+                    "artificial_linear_cost",
+                    "artificial_quadratic_cost",
+                    "subproblem_tolerance",
+                    "subproblem_max_iterations",
+                ],
+                &[CHECK_KEYS, SWEEP_KEYS],
+            ),
+        )? {
+            match name.as_str() {
+                "common" => options.common = common(value, options.common)?,
+                "initial_asymptote_fraction" => {
+                    options.initial_asymptote_fraction = FromValue::read(value)?
+                }
+                "asymptote_update" => options.asymptote_update = FromValue::read(value)?,
+                "asymptote_relaxation_exponent" => {
+                    options.asymptote_relaxation_exponent = FromValue::read(value)?
+                }
+                "move_limit_fraction" => options.move_limit_fraction = FromValue::read(value)?,
+                "asymptote_distance_bounds" => {
+                    options.asymptote_distance_bounds = FromValue::read(value)?
+                }
+                "raa0" => options.raa0 = FromValue::read(value)?,
+                "artificial_linear_cost" => {
+                    options.artificial_linear_cost = FromValue::read(value)?
+                }
+                "artificial_quadratic_cost" => {
+                    options.artificial_quadratic_cost = FromValue::read(value)?
+                }
+                "subproblem_tolerance" => options.subproblem_tolerance = FromValue::read(value)?,
+                "subproblem_max_iterations" => {
+                    options.subproblem_max_iterations = FromValue::read(value)?
+                }
+                "objective_tolerance" => options.objective_tolerance = FromValue::read(value)?,
+                "objective_relative_tolerance" => {
+                    options.objective_relative_tolerance = FromValue::read(value)?
+                }
+                "stationarity" => options.stationarity = FromValue::read(value)?,
+                "typical_x" => options.typical_x = FromValue::read(value)?,
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = FromValue::read(value)?
+                }
+                "evaluation_batch_size" => options.evaluation_batch_size = FromValue::read(value)?,
+                "gradient_relative_points" => {
+                    options.gradient_relative_points = FromValue::read(value)?
+                }
+                "jacobian_relative_points" => {
+                    options.jacobian_relative_points = FromValue::read(value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = FromValue::read(value)?
+                }
+                "retain_derivatives" => options.retain_derivatives = FromValue::read(value)?,
+                _ => unreachable!("validated MMA option"),
+            }
+        }
+        Ok(options)
+    }
+}
+
+/// Read the penalty or barrier controls over `PenaltyOptions::default()`.
+///
+/// Input: `barrier` selects the mode, and `value` is the method record. `common` starts from the
+/// common defaults of the method (100 outer iterations). A host callback in `penalty_function`
+/// (penalty only), `barrier_function` (barrier only), or `equality_penalty_function` replaces the
+/// native formula; None keeps the native squared penalty, natural-log barrier `-log(-c)`, and
+/// squared equality penalty. Errors: a key that the selected mode does not read.
+fn penalty_options(
+    barrier: bool,
+    value: &Value,
+    callbacks: &Rc<Callbacks>,
+) -> BridgeResult<PenaltyOptions> {
+    let mut options = PenaltyOptions {
+        mode: if barrier {
+            PenaltyMode::Barrier
+        } else {
+            PenaltyMode::Exterior
+        },
+        ..Default::default()
+    };
+    options.inner_solver = inner(value, options.inner_solver)?;
+    let host_function = |value: &Value| {
+        (!matches!(value, Value::None))
+            .then(|| transform(value, callbacks))
+            .transpose()
+    };
+    let mode_function = if barrier {
+        "barrier_function"
+    } else {
+        "penalty_function"
+    };
+    for (name, value) in Args::options(
+        value,
+        if barrier { "barrier" } else { "penalty" },
+        &method_keys(
+            &[
+                "initial_penalty_factor",
+                "factor_reduction",
+                "duality_gap_tolerance",
+                mode_function,
+                "equality_penalty_function",
+                "inner_solver",
+                "inner_options",
+                "reuse_observations",
+                "retain_inner_results",
+            ],
+            &[CHECK_KEYS],
+        ),
+    )? {
+        match name.as_str() {
+            "common" => options.common = common(value, options.common)?,
+            "initial_penalty_factor" => options.initial_penalty_factor = f64::read(value)?,
+            "factor_reduction" => options.factor_reduction = f64::read(value)?,
+            "duality_gap_tolerance" => options.duality_gap_tolerance = f64::read(value)?,
+            "penalty_function" => options.penalty_function = host_function(value)?,
+            "barrier_function" => options.barrier_function = host_function(value)?,
+            "equality_penalty_function" => {
+                options.equality_penalty_function = host_function(value)?
+            }
+            "inner_solver" | "inner_options" => {}
+            "reuse_observations" => options.reuse_observations = bool::read(value)?,
+            "retain_inner_results" => options.retain_inner_results = bool::read(value)?,
+            "objective_tolerance" => options.objective_tolerance = f64::read(value)?,
+            "objective_relative_tolerance" => {
+                options.objective_relative_tolerance = f64::read(value)?
+            }
+            "stationarity" => options.stationarity = FromValue::read(value)?,
+            "typical_x" => options.typical_x = CoordinateControl::read(value)?,
+            "use_relative_step_size" => options.use_relative_step_size = bool::read(value)?,
+            "evaluation_batch_size" => {
+                options.evaluation_batch_size = Option::<usize>::read(value)?
+            }
+            _ => unreachable!("validated penalty option"),
+        }
+    }
+    Ok(options)
+}
 
 impl ToValue for ConstraintResiduals {
     /// Own native signed physical residual vectors as a checked-class object.
@@ -326,11 +661,6 @@ impl FromValue for ConstraintResiduals {
                 .as_object()?
                 .with::<Self, _>(|state| Ok(state.clone())),
         }
-    }
-}
-impl FromValue for ConstrainedOptions {
-    fn read(value: &Value) -> BridgeResult<Self> {
-        common(value, Self::default())
     }
 }
 impl FromValue for SqpCurvaturePolicy {
@@ -586,64 +916,30 @@ fn inner(
     Ok(solver)
 }
 
-/// Override common controls while retaining the selected method's native defaults.
+/// Read a `common` record over `options`, the common defaults of the selected method.
+///
+/// Input: a record with a subset of `max_iterations`, `max_evaluations`, `gradient_step`,
+/// `jacobian_step`, `retain_history`, `history_stride`, and `history_limit`. An omitted key keeps
+/// the method default. Errors: an unknown key and a wrong kind.
 fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<ConstrainedOptions> {
-    options.inner_solver = inner(value, options.inner_solver)?;
     for (name, value) in Args::options(
         value,
         "constrained common",
         &[
-            "inner_solver",
-            "inner_options",
             "max_iterations",
             "max_evaluations",
-            "objective_tolerance",
-            "stationarity",
             "gradient_step",
             "jacobian_step",
-            "stationarity_tolerance",
-            "complementarity_tolerance",
             "retain_history",
             "history_stride",
             "history_limit",
-            "objective_relative_tolerance",
-            "gradient_relative_points",
-            "jacobian_relative_points",
-            "typical_x",
-            "use_relative_step_size",
-            "evaluation_batch_size",
-            "retain_derivative_records",
-            "retain_derivatives",
-            "retain_inner_results",
         ],
     )? {
         match name.as_str() {
-            "inner_solver" | "inner_options" => {}
             "max_iterations" => options.max_iterations = usize::read(value)?,
             "max_evaluations" => options.max_evaluations = Option::<usize>::read(value)?,
-            "objective_tolerance" => options.objective_tolerance = f64::read(value)?,
-            "objective_relative_tolerance" => {
-                options.objective_relative_tolerance = f64::read(value)?
-            }
-            "gradient_relative_points" => {
-                options.gradient_relative_points = Option::<Array1<f64>>::read(value)?
-            }
-            "jacobian_relative_points" => {
-                options.jacobian_relative_points = Option::<Array1<f64>>::read(value)?
-            }
-            "typical_x" => options.typical_x = CoordinateControl::read(value)?,
-            "use_relative_step_size" => options.use_relative_step_size = bool::read(value)?,
-            "evaluation_batch_size" => {
-                options.evaluation_batch_size = Option::<usize>::read(value)?
-            }
-            "retain_derivative_records" => options.retain_derivative_records = bool::read(value)?,
-            "retain_derivatives" => options.retain_derivatives = bool::read(value)?,
-            "retain_inner_results" => options.retain_inner_results = bool::read(value)?,
-            "stationarity" => options.stationarity = Option::<StationarityOptions>::read(value)?,
             "gradient_step" => options.gradient_step = f64::read(value)?,
             "jacobian_step" => options.jacobian_step = f64::read(value)?,
-            "stationarity_tolerance" => options.stationarity_tolerance = f64::read(value)?,
-            "complementarity_tolerance" => options.complementarity_tolerance = f64::read(value)?,
             "retain_history" => options.retain_history = bool::read(value)?,
             "history_stride" => options.history_stride = usize::read(value)?,
             "history_limit" => options.history_limit = Option::<usize>::read(value)?,
@@ -651,28 +947,6 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
         }
     }
     Ok(options)
-}
-
-/// Read the `common` record of a constrained method's options over that method's own common defaults.
-///
-/// Inputs: the method options record (None when omitted) and `base`, the `common` field of the
-/// method's native default. Output: `base` with the supplied common keys. An omitted key keeps the
-/// method default, for example 100 outer iterations for penalty, barrier, SQP, and SLP, 1000 for
-/// MMA, and the 1e-6 gradient and Jacobian steps of the augmented Lagrangian method. The plain
-/// `ConstrainedOptions` reader starts from the generic defaults instead (50 iterations and the
-/// default steps).
-pub(super) fn method_common(
-    record: Option<&Value>,
-    base: ConstrainedOptions,
-) -> BridgeResult<ConstrainedOptions> {
-    match record
-        .map(|record| record.field("common"))
-        .transpose()?
-        .flatten()
-    {
-        Some(value) => common(value, base),
-        None => Ok(base),
-    }
 }
 
 /// Validate physical residual families and own them as one combined callback result.
@@ -719,86 +993,29 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("options")
         .cloned()
         .unwrap_or_else(|| Value::Record(vec![]));
-    // Omitted common keys keep the native default of the selected method, for example 100 outer
-    // iterations for penalty and barrier, not the 50 of the generic `ConstrainedOptions`.
-    let common_base = match designopt_core::choice!(
-        method,
-        [
-            "slp",
-            "sqp",
-            "mma",
-            "augmented-lagrangian",
-            "penalty",
-            "barrier"
-        ]
-    ) {
-        Some("slp" | "sqp") => SequentialOptions::default().common,
-        Some("mma") => MovingAsymptotesOptions::default().common,
-        Some("augmented-lagrangian") => AugmentedLagrangianOptions::default().common,
-        Some("penalty" | "barrier") => PenaltyOptions::default().common,
-        _ => unreachable!("validated constrained method"),
-    };
-    let common = method_common(Some(&settings_value), common_base)?;
     let callbacks = Rc::new(Callbacks::new(context));
-    let mut augmented = if method == "augmented-lagrangian" {
-        AugmentedLagrangianOptions::read(&settings_value)?
-    } else {
-        AugmentedLagrangianOptions::default()
-    };
-    augmented.common = common.clone();
-    let mut sequential = if matches!(method, "slp" | "sqp") {
-        SequentialOptions::read(&settings_value)?
-    } else {
-        SequentialOptions::default()
-    };
-    sequential.common = common.clone();
-    let mut moving = if method == "mma" {
-        MovingAsymptotesOptions::read(&settings_value)?
-    } else {
-        MovingAsymptotesOptions::default()
-    };
-    moving.common = common.clone();
-    let mut penalty = PenaltyOptions {
-        common,
-        mode: match designopt_core::choice!(method, ["barrier"]) {
-            Some("barrier") => PenaltyMode::Barrier,
-            _ => PenaltyMode::Exterior,
-        },
-        ..Default::default()
-    };
-    if matches!(method, "penalty" | "barrier") {
-        // A host callback replaces the native formula. None keeps the native default: the squared
-        // exterior penalty, the natural-log barrier `-log(-c)`, and the squared equality penalty.
-        let host_function = |value: &Value| {
-            (!matches!(value, Value::None))
-                .then(|| transform(value, &callbacks))
-                .transpose()
-        };
-        for (name, value) in settings_value.as_record()? {
-            match name.as_str() {
-                "common" => {}
-                "duality_gap_tolerance" => penalty.duality_gap_tolerance = f64::read(value)?,
-                "initial_penalty_factor" => penalty.initial_penalty_factor = f64::read(value)?,
-                "factor_reduction" => penalty.factor_reduction = f64::read(value)?,
-                "reuse_observations" => penalty.reuse_observations = bool::read(value)?,
-                "penalty_function" if method == "penalty" => {
-                    penalty.penalty_function = host_function(value)?
-                }
-                "barrier_function" if method != "penalty" => {
-                    penalty.barrier_function = host_function(value)?
-                }
-                // Both methods transform the equality residual row.
-                "equality_penalty_function" => {
-                    penalty.equality_penalty_function = host_function(value)?
-                }
-                _ => {
-                    return Err(BridgeError::invalid(format!(
-                        "unknown {method} option: {name}"
-                    )));
-                }
-            }
-        }
+    // Each reader starts from the native default of the selected method and rejects a key that
+    // the method does not read.
+    enum MethodOptions {
+        AugmentedLagrangian(AugmentedLagrangianOptions),
+        Slp(SlpOptions),
+        Sqp(SqpOptions),
+        MovingAsymptotes(MovingAsymptotesOptions),
+        Penalty(PenaltyOptions),
     }
+    let settings = match method {
+        "augmented-lagrangian" => {
+            MethodOptions::AugmentedLagrangian(AugmentedLagrangianOptions::read(&settings_value)?)
+        }
+        "slp" => MethodOptions::Slp(SlpOptions::read(&settings_value)?),
+        "sqp" => MethodOptions::Sqp(SqpOptions::read(&settings_value)?),
+        "mma" => MethodOptions::MovingAsymptotes(MovingAsymptotesOptions::read(&settings_value)?),
+        _ => MethodOptions::Penalty(penalty_options(
+            method == "barrier",
+            &settings_value,
+            &callbacks,
+        )?),
+    };
     let objective = args.callback("objective")?;
     let constraint = args.callback("constraints")?;
     let progress = args
@@ -825,55 +1042,49 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         args.optional("callbacks"),
         &domain,
         &callbacks,
-        |hooks| match designopt_core::choice!(method, ["augmented-lagrangian", "slp", "sqp", "mma"])
-        {
-            Some("augmented-lagrangian") => augmented_lagrangian_with_callbacks(
+        |hooks| match &settings {
+            MethodOptions::AugmentedLagrangian(options) => augmented_lagrangian_with_callbacks(
                 &mut scalar,
                 initial.view(),
                 &domain,
                 &mut nonlinear,
-                &augmented,
+                options,
                 hooks,
                 progress,
             ),
-            Some("slp" | "sqp") => {
-                if method == "slp" {
-                    sequential_linear_programming_with_callbacks(
-                        &mut scalar,
-                        initial.view(),
-                        &domain,
-                        &mut nonlinear,
-                        &sequential,
-                        hooks,
-                        progress,
-                    )
-                } else {
-                    sequential_quadratic_programming_with_callbacks(
-                        &mut scalar,
-                        initial.view(),
-                        &domain,
-                        &mut nonlinear,
-                        &sequential,
-                        hooks,
-                        progress,
-                    )
-                }
-            }
-            Some("mma") => method_of_moving_asymptotes_with_callbacks(
+            MethodOptions::Slp(options) => sequential_linear_programming_with_callbacks(
                 &mut scalar,
                 initial.view(),
                 &domain,
                 &mut nonlinear,
-                &moving,
+                options,
                 hooks,
                 progress,
             ),
-            _ => penalty_barrier_with_callbacks(
+            MethodOptions::Sqp(options) => sequential_quadratic_programming_with_callbacks(
                 &mut scalar,
                 initial.view(),
                 &domain,
                 &mut nonlinear,
-                &penalty,
+                options,
+                hooks,
+                progress,
+            ),
+            MethodOptions::MovingAsymptotes(options) => method_of_moving_asymptotes_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                options,
+                hooks,
+                progress,
+            ),
+            MethodOptions::Penalty(options) => penalty_barrier_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                options,
                 hooks,
                 progress,
             ),

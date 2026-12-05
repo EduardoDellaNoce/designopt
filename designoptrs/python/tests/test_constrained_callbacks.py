@@ -12,7 +12,7 @@ from designoptrs import (
     solve_linear_program, solve_quadratic_program,
 )
 from designoptrs.contracts import (
-    ActiveSetOptions, ConstrainedCallbacks, ConstrainedMethod, ConstrainedOptions,
+    ActiveSetOptions, ConstrainedCallbacks, ConstrainedMethod, PenaltyOptions,
     ConstrainedOptimizationResult, ConvergenceState, CustomInnerSelection, CustomLineSearchSelection,
     FloatArray, InfeasibilityCandidate, OptimizationStatus, ProgramResult, SimplexOptions,
 )
@@ -65,8 +65,8 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
 
             result = optimize_constrained("barrier", lambda x: float(0.1 * (x[0] - 2.0) ** 2),
                 lambda x: ConstraintResiduals([x[0] - 1.0]), [0.0], DesignBox([0.0], [3.0]),
-                inequality_tolerances=[1e-6], options={**barrier_options, "common": {"max_iterations": 30,
-                    "stationarity": None}}, callbacks={"inner_optimizer": frozen})
+                inequality_tolerances=[1e-6], options={**barrier_options, "common": {"max_iterations": 30},
+                    "stationarity": None}, callbacks={"inner_optimizer": frozen})
             self.assertEqual(result["status"], "converged")
             self.assertEqual(result["n_iterations"], 21)
             self.assertAlmostEqual(merits[0], first)
@@ -167,7 +167,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             lambda point: ConstraintResiduals([point[0] - 0.5]), [0.0], DesignBox([-2.0], [2.0]),
             inequality_tolerances=[1e-6], callbacks={"linear_solver": linear},
             options={"simplex_options": {"retain_history": True},
-                     "common": {"stationarity": {"simplex_options": {"max_iterations": 100}}}})
+                     "stationarity": {"simplex_options": {"max_iterations": 100}}})
         self.assertTrue(received)
         for options in received:
             # SLP sets only retain_history, so it keeps the sequential tolerances 1e-6, not 1e-10.
@@ -220,8 +220,8 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             ("barrier", "barrier_function"), ("barrier", "equality_penalty_function"))
         for method, key in cases:
             with self.subTest(method=method, key=key):
-                common: ConstrainedOptions = {"common": {"inner_solver": "limited-memory-bfgs", "max_iterations": 5}}
-                explicit = cast(ConstrainedOptions, {**common, key: None})
+                common: PenaltyOptions = {"common": {"max_iterations": 5}, "inner_solver": "limited-memory-bfgs"}
+                explicit = cast(PenaltyOptions, {**common, key: None})
                 runs = [optimize_constrained(method, lambda point: float((point[0] - 1.0) ** 2),
                     lambda point: ConstraintResiduals([point[0] - 0.5], [point[1]]), [0.0, 0.1],
                     DesignBox([-2.0, -2.0], [2.0, 2.0]), inequality_tolerances=[1e-6], equality_tolerances=[1e-6],

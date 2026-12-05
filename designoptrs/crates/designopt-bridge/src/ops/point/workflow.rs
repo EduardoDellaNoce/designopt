@@ -1,6 +1,5 @@
 //! The `solve` workflow and the mapped quantity workflows of the point family.
 
-use super::constrained::method_common;
 use super::support::*;
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallbackRef, ParamKind as K, Registry, Value,
@@ -9,7 +8,7 @@ use designopt_core::{BadScorePolicy, BottomUpMapping, DesignEvaluation, GoodScor
 use designopt_core::{DesignEvaluator, MappingResponse};
 use designopt_point::bayesian::BayesianOptions;
 use designopt_point::constrained::{
-    AugmentedLagrangianOptions, MovingAsymptotesOptions, SequentialOptions,
+    AugmentedLagrangianOptions, MovingAsymptotesOptions, SlpOptions, SqpOptions,
 };
 use designopt_point::gradient_methods::GradientMethodOptions;
 use designopt_point::nelder_mead::NelderMeadOptions;
@@ -230,24 +229,13 @@ pub(super) fn point_solver(
     let population = ["options", "feasibility", "seed"];
     Ok(match designopt_core::choice!(name, SOLVER_NAMES) {
         // A supplied `common` record of a constrained method starts from that method's common defaults.
-        Some("sqp" | "slp") => {
-            let mut options = record_or_default::<SequentialOptions>(record)?;
-            options.common = method_common(record, SequentialOptions::default().common)?;
-            if name == "sqp" {
-                PointSolver::Sqp(options)
-            } else {
-                PointSolver::Slp(options)
-            }
-        }
-        Some("augmented-lagrangian") => {
-            let mut options = record_or_default::<AugmentedLagrangianOptions>(record)?;
-            options.common = method_common(record, AugmentedLagrangianOptions::default().common)?;
-            PointSolver::AugmentedLagrangian(options)
-        }
+        Some("sqp") => PointSolver::Sqp(record_or_default::<SqpOptions>(record)?),
+        Some("slp") => PointSolver::Slp(record_or_default::<SlpOptions>(record)?),
+        Some("augmented-lagrangian") => PointSolver::AugmentedLagrangian(record_or_default::<
+            AugmentedLagrangianOptions,
+        >(record)?),
         Some("mma") => {
-            let mut options = record_or_default::<MovingAsymptotesOptions>(record)?;
-            options.common = method_common(record, MovingAsymptotesOptions::default().common)?;
-            PointSolver::MovingAsymptotes(options)
+            PointSolver::MovingAsymptotes(record_or_default::<MovingAsymptotesOptions>(record)?)
         }
         Some("pattern-search") => PointSolver::PatternSearch(record_or_default::<
             ConstrainedPatternSearchOptions,
