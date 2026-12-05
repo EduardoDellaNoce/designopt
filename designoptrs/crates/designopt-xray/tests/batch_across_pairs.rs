@@ -147,6 +147,14 @@ fn batches_across_pairs_stay_serial_and_admit_reuse() {
     };
     arrays.chunk_lengths = vec![12, 4];
     assert!(session.commit_projections(unreachable).is_err());
+    // Pair [1, 0] takes the samples of the copied pair [0, 1], so it must keep its chunks [16].
+    let mut unreachable = reused.clone();
+    let PanelRows::Sampled(arrays) = &mut unreachable.projections[3].rows else {
+        panic!("a model projection owns its arrays");
+    };
+    arrays.chunk_lengths = vec![9, 7];
+    arrays.batch_metadata = std::sync::Arc::new(vec![arrays.batch_metadata[0].clone(); 2]);
+    assert!(session.commit_projections(unreachable).is_err());
     session.commit_projections(reused).unwrap();
 }
 

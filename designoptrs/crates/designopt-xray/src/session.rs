@@ -841,7 +841,7 @@ fn validate_model_panels(
     for (panel, (p, &pair)) in result.projections.iter().zip(pairs).enumerate() {
         let a = model_arrays(p)?;
         // A reused projection holds the rows of its source, with its own axis order: the same
-        // samples, deficits, raw measures, and retained numeric channels.
+        // samples, deficits, raw measures, retained numeric channels, and batch chunks.
         if let Some(source) = sources[panel] {
             let original = model_arrays(&result.projections[source])?;
             if p.pair != pair
@@ -850,6 +850,7 @@ fn validate_model_panels(
                 || !shared_or_equal(&a.physical_deficit, &original.physical_deficit)
                 || !optional_shared_or_equal(&a.performance_measure, &original.performance_measure)
                 || !optional_shared_or_equal(&a.physical_measure, &original.physical_measure)
+                || a.chunk_lengths != original.chunk_lengths
                 || !shared_or_equal(&a.numeric_channels, &original.numeric_channels)
                 || !shared_or_equal(&a.violated_requirement, &original.violated_requirement)
             {
@@ -893,7 +894,9 @@ fn validate_model_panels(
             a.physical_measure.as_deref().map(Array2::ncols),
             &a.numeric_channels,
         )?;
-        // A copied pair accepts the chunks of any first row that its own run could reach.
+        // A copied pair needs the chunks of a first row k * n, with k at most its drawn
+        // predecessors. This check is necessary, not exact: the record does not keep which
+        // earlier pairs its own run evaluated.
         let chunks = match first_rows[panel] {
             Some(first_row) => Some(chunk_lengths(first_row, n, config.batch_size)),
             None => {
