@@ -4,6 +4,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `simplex` keeps pivoting until its dual certificate passes. When no column is material but the
+  certificate fails, it enters the column with the largest attainable gain, within the pivot budget.
+  SLP and the simplex no longer report NUMERICAL_ERROR when several small LP gains add up past the
+  certificate tolerance. Programs whose certificate passed keep the same pivots and results.
 - `activate_graphics_object` is renamed `request_redraw`, which states what it does.
 - `save_figure` returns each path once when a format repeats, as `save_print_figure` does.
 - `plot_population_progress` raises ValueError for `animate=True` without retained generation

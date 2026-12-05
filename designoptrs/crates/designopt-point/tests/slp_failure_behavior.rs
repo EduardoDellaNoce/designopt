@@ -220,3 +220,29 @@ fn slp_solves_an_elastic_lp_whose_bounded_elastic_cost_would_overflow() -> Resul
     assert_eq!(result.point, array![0.0]);
     Ok(())
 }
+
+/// Default SLP converges when its inner LP stops on two immaterial gains that fail the dual certificate.
+#[test]
+fn slp_converges_when_small_lp_gains_add_up_past_the_simplex_certificate() -> Result<()> {
+    let bounds = PointBounds::new(array![-1.0, -1.0], array![1.0, 1.0])?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 0.3).powi(2) + (x[1] - 0.3).powi(2));
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+    let result = sequential_linear_programming(
+        &mut objective,
+        array![0.0, 0.0].view(),
+        &bounds,
+        &mut constraints,
+        &SequentialOptions::default(),
+        None,
+    )?;
+    assert!(result.subproblem_failure.is_none(), "{result:#?}");
+    assert_eq!(result.status, OptimizationStatus::Converged, "{result:#?}");
+    assert!(
+        (result.point[0] - 0.3).abs() <= 1e-3 && (result.point[1] - 0.3).abs() <= 1e-3,
+        "{result:#?}"
+    );
+    Ok(())
+}

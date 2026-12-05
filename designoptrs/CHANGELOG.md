@@ -4,6 +4,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `solve_linear_program` keeps pivoting in Phase II until its optimality certificate (the
+  weak-duality gap and the multiplier residuals) passes. When no column is material but the
+  certificate fails, it enters the column with the largest attainable gain, within the pivot budget.
+  SLP and the simplex no longer report `NumericalError` when small LP gains add up past the
+  certificate tolerance. Programs whose certificate passed keep the same pivots and results.
 - `FigureShape::from_name` follows the choice-name rule, so `"Square"` selects `Square`, as
   `FigureColumn::from_name` does.
 - `truss_diagnostic_svg` numbers every drawn member in 3D, also a member without a finite
