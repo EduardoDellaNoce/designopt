@@ -10,10 +10,10 @@ use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerSolver, ConstrainedOptions, ConstraintResiduals,
     ConstraintTolerances, FeasibleStartOptions, InnerDifferentialEvolution,
     MovingAsymptotesOptions, NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions,
-    SequentialOptions, augmented_lagrangian, feasible_start, method_of_moving_asymptotes,
+    SlpOptions, SqpOptions, augmented_lagrangian, feasible_start, method_of_moving_asymptotes,
     penalty_barrier, sequential_linear_programming, sequential_quadratic_programming,
 };
-use designopt_point::gradient_methods::LocalOptions;
+use designopt_point::gradient_methods::QuasiNewtonOptions;
 use ndarray::{ArrayView1, array};
 
 /// Enforce an equality and active inequality while retaining the original objective scalar.
@@ -99,7 +99,7 @@ fn sqp_step_at_an_active_bound_reaches_the_known_minimum() -> Result<()> {
         array![1.0, 5.0, 5.0, 1.0].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         None,
     )?;
     assert!(result.success, "{:?}", result.status);
@@ -128,7 +128,7 @@ fn sqp_keeps_its_curvature_when_a_hessian_probe_is_rejected() -> Result<()> {
         array![1.5 - 1e-6].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         None,
     )?;
     assert!(result.success, "{:?}, {:?}", result.status, result.point);
@@ -293,14 +293,13 @@ fn sequential_models_reach_a_known_mixed_constraint_solution() -> Result<()> {
         let mut constraints =
             NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(2, 1, 1e-6)?)?
                 .with_rejection();
-        let options = SequentialOptions::default();
         let result = if quadratic {
             sequential_quadratic_programming(
                 &mut objective,
                 array![0.0, 0.0].view(),
                 &bounds,
                 &mut constraints,
-                &options,
+                &SqpOptions::default(),
                 None,
             )?
         } else {
@@ -309,7 +308,7 @@ fn sequential_models_reach_a_known_mixed_constraint_solution() -> Result<()> {
                 array![0.0, 0.0].view(),
                 &bounds,
                 &mut constraints,
-                &options,
+                &SlpOptions::default(),
                 None,
             )?
         };
@@ -442,15 +441,12 @@ fn default_inner_solvers_follow_the_reference_methods() -> Result<()> {
         let mut constraints =
             NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
         let options = PenaltyOptions {
-            common: ConstrainedOptions {
-                inner_solver: Some(ConstrainedInnerSolver::DifferentialEvolution(
-                    InnerDifferentialEvolution {
-                        seed,
-                        ..Default::default()
-                    },
-                )),
-                ..Default::default()
-            },
+            inner_solver: Some(ConstrainedInnerSolver::DifferentialEvolution(
+                InnerDifferentialEvolution {
+                    seed,
+                    ..Default::default()
+                },
+            )),
             ..Default::default()
         };
         penalty_barrier(
@@ -505,7 +501,7 @@ fn omitted_tolerance_counts_every_residual_call() -> Result<()> {
                 ..Default::default()
             };
             let result = if method == "sqp" {
-                let options = SequentialOptions {
+                let options = SqpOptions {
                     common,
                     ..Default::default()
                 };
@@ -550,7 +546,7 @@ fn omitted_tolerance_counts_every_residual_call() -> Result<()> {
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
     let mut constraints =
         NonlinearConstraints::with_optional_tolerances(&mut residuals, None, None)?;
-    let options = SequentialOptions {
+    let options = SqpOptions {
         initial_inequality_multipliers: Some(array![1.0, 1.0]),
         ..Default::default()
     };
@@ -582,9 +578,11 @@ fn custom_equality_penalty_changes_the_subproblem_and_its_multiplier() -> Result
             equality_penalty_function: equality,
             common: ConstrainedOptions {
                 max_iterations: 1,
-                inner_solver: Some(ConstrainedInnerSolver::QuasiNewton(LocalOptions::default())),
                 ..Default::default()
             },
+            inner_solver: Some(ConstrainedInnerSolver::QuasiNewton(
+                QuasiNewtonOptions::default(),
+            )),
             ..Default::default()
         };
         penalty_barrier(

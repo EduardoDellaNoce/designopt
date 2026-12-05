@@ -46,8 +46,8 @@ class NativeEngineeringBehavior(unittest.TestCase):
         estimate = analyze_truss(model, condition_method="hager-higham-estimate")
         self.assertEqual(exact["condition_method"], "exact")
         self.assertEqual(estimate["condition_method"], "hager-higham-estimate")
-        self.assertLessEqual(1.0, estimate["conditioning_estimate"])
-        self.assertLessEqual(estimate["conditioning_estimate"], exact["conditioning_estimate"] * (1.0 + 1e-12))
+        self.assertLessEqual(1.0, estimate["condition_number"])
+        self.assertLessEqual(estimate["condition_number"], exact["condition_number"] * (1.0 + 1e-12))
         np.testing.assert_array_equal(estimate["displacements"], exact["displacements"])
         with self.assertRaises(ValueError):
             analyze_truss(model, condition_method="estimate")

@@ -707,7 +707,7 @@ pub(crate) struct FigureSpec {
     /// [`Panel::min_height`] of its panels (so a figure whose text leaves less room is taller than
     /// this height). `None` keeps the row heights.
     pub(crate) fixed_height: Option<f64>,
-    /// Text sizes and interpreter of the figure. Views with [`crate::PlotOptions`] fill it from
+    /// Text sizes and interpreter of the figure. Views with [`crate::FigureOptions`] fill it from
     /// their options; the SSO run-history views use [`FigureText::STANDARD`].
     pub(crate) text: FigureText,
 }
@@ -1174,7 +1174,7 @@ fn total_height(figure: &FigureSpec) -> f64 {
 /// Errors (`InvalidInput`, before any SVG is written): "figure is too small for its text sizes:
 /// increase the width or reduce the text sizes" when the text bands and margins leave a data area
 /// outside the figure width, or make the layout nonfinite or taller than 4294967295 pixels (the
-/// largest [`crate::PlotOptions`] height). A data area keeps at least 20 pixels of width, so tick
+/// largest [`crate::FigureOptions`] height). A data area keeps at least 20 pixels of width, so tick
 /// and axis labels wider than their panel would otherwise push it past the right edge.
 ///
 /// Every row gets at least the [`Panel::min_height`] of its panels, such as the height of a stack

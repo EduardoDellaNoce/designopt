@@ -54,3 +54,21 @@ def test_security_entry_point_fails_on_any_finding(
     sample = tmp_path / "sample.py"
     sample.write_text(source, encoding="utf-8")
     assert run_security_checks.main([str(sample)]) == expected
+
+
+def test_default_scope_covers_development_member_sources_but_not_their_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A development member without ``src`` adds its import-root folders, not its tests."""
+    examples = tmp_path / "examples"
+    (examples / "lessons").mkdir(parents=True)
+    (examples / "tests").mkdir()
+    (examples / "pyproject.toml").write_text(
+        '[project]\nname = "examples"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (examples / "lessons" / "lesson.py").write_text("", encoding="utf-8")
+    (examples / "tests" / "test_lesson.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(run_security_checks, "PYTHON_ROOT", tmp_path)
+    scope = run_security_checks.workspace_scope()
+    assert examples.resolve() / "lessons" in scope
+    assert not any(path.is_relative_to(examples.resolve() / "tests") for path in scope)

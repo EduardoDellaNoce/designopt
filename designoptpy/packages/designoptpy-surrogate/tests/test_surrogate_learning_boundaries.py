@@ -562,9 +562,10 @@ def test_records_store_the_canonical_measure_choice() -> None:
     predicate = ClassificationPredicate("physicalfeasibility", np.array([0.0]), np.array([1.0]))
     assert predicate.measure_choice == "physical-feasibility"
     assert BayesianUncertaintyOptions(measure_choice=2).measure_choice == 2
-    names = "'performance', 'solution', 'physical-feasibility', 1, or 2"
-    with pytest.raises(ValueError, match=names):
-        BayesianUncertaintyOptions(measure_choice="feasibility")
+    names = "'performance', 'physical-feasibility', 1, or 2"
+    for unknown in ("feasibility", "solution"):
+        with pytest.raises(ValueError, match=names):
+            BayesianUncertaintyOptions(measure_choice=unknown)
 
 
 def test_retain_trace_control_requires_a_bool() -> None:

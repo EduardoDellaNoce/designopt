@@ -56,6 +56,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
 from designoptpy.point._accounting import account_evaluations
@@ -78,7 +79,7 @@ from designoptpy.point.methods._gradient import (
     _TrialRecorder,
     _validated_line_search,
 )
-from designoptpy.point.options import LocalOptions
+from designoptpy.point.options import LocalOptions, _check_options_type
 from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import (
     ConvergenceFunction,
@@ -133,7 +134,7 @@ def _scaled_norm(vector: FloatArray) -> float:
     return scale * float(np.linalg.norm(vector / scale))
 
 
-def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: object) -> float:
+def fletcher_reeves_coefficient(current_gradient: ArrayLike, previous_gradient: ArrayLike) -> float:
     """Return the Fletcher--Reeves coefficient ``(||g_k|| / ||g_(k-1)||)**2``.
 
     The coefficient is a dimensionless ratio, so it does not depend on the objective scale, and
@@ -142,9 +143,9 @@ def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: obj
 
     Parameters
     ----------
-    current_gradient : object
+    current_gradient : ArrayLike
         Gradient vector at the current iterate; the solver passes the projected gradient.
-    previous_gradient : object
+    previous_gradient : ArrayLike
         Gradient vector at the previous iterate, same length.
 
     Returns
@@ -210,9 +211,16 @@ def conjugate_gradient(
         records. ``counts.gradient`` includes the gradient of the stationarity pass. When the
         budget denies the initial evaluation, the result holds the initial design with a NaN
         objective.
+
+    Raises
+    ------
+    TypeError
+        ``options`` is not exactly a :class:`LocalOptions`, for example a
+        :class:`~designoptpy.point.ModifiedNewtonOptions`.
     """
 
     options = LocalOptions() if options is None else options
+    _check_options_type(options, LocalOptions)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     current = _single_initial_point(problem)
     initial_point = current.copy()
@@ -233,8 +241,8 @@ def conjugate_gradient(
     # Projected-gradient norm at the current design; None after a move without a new gradient.
     final_norm: float | None = None
     stagnant = False
-    # Accepted step and slope of the previous iteration, for the adaptive first trial.
-    previous_trial: tuple[float, float] | None = None
+    # Merit value at the start of the previous iteration, for the adaptive first trial.
+    previous_value: float | None = None
     try:
         current_value, current_record = _evaluate_design(
             evaluator, current, options.retain_evaluations
@@ -319,7 +327,11 @@ def conjugate_gradient(
                     direction,
                     maximum_step,
                     options=_first_trial_options(
-                        options.line_search, options.adaptive_initial_step, previous_trial, slope
+                        options.line_search,
+                        options.adaptive_initial_step,
+                        previous_value,
+                        current_value,
+                        slope,
                     ),
                     starting_value=current_value,
                     bounds=problem.bounds,
@@ -377,8 +389,7 @@ def conjugate_gradient(
             )
             _retain_history(history, options.history_stride, options.history_limit)
             completed_iterations = iteration
-            if step_size > 0.0:
-                previous_trial = (step_size, slope)
+            previous_value = current_value
             # Keep the projected gradient, the blocked set, and the unnormalized direction.
             previous_projected_gradient = projected_gradient
             previous_blocked = blocked

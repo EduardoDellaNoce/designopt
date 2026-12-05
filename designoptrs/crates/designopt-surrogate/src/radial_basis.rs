@@ -172,9 +172,8 @@ impl TrainableModel for RadialBasisSurrogate {
     /// leaves the model unchanged.
     ///
     /// The certified Cholesky solve of a Gaussian or inverse multiquadric basis without a tail is faster for
-    /// well-conditioned systems: 5 to 7 times for 200 to 800 Gaussian centers in five to eight variables, in a
-    /// release measurement. An ill-conditioned system uses the SVD after one extra factorization, about 13 percent
-    /// more time at 100 centers.
+    /// well-conditioned systems. An ill-conditioned system uses the SVD after one extra factorization, so it takes
+    /// more time.
     ///
     /// # Errors
     ///

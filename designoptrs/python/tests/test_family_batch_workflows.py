@@ -16,11 +16,11 @@ from designoptrs import (
     AssignmentScheme, BatchCaseLimits, CaseLimitsWarning, CandidateRegion, DesignBox, DesignEvaluation, assignment_schemes,
     descriptive_statistics, find_common_design, group_intervals, iter_assignment_schemes,
     optimize_product_family, optimize_product_family_runs, paired_difference_statistics, read_box_batch_cases,
-    read_component_batch_cases, run_box_batch, write_batch_cases,
+    read_component_batch_cases, run_box_batch, validate_component_commonality, write_batch_cases,
 )
 
 from designoptrs.contracts import (
-    BoxBatchCase, BoxSsoOptions, FamilyOptimizationCandidate, FamilyOptimizationOptions, FamilyOptimizerReport,
+    BoxBatchCase, BoxSsoOptions, CommonDesignFinderReport, FamilyOptimizationCandidate, FamilyOptimizationOptions, FamilyOptimizerReport,
     FamilyOptimizerRequest, FamilyTrial,
 )
 
@@ -64,6 +64,25 @@ class FamilyBatchBehavior(unittest.TestCase):
         self.assertEqual(result["score"], np.inf)
         self.assertIsNone(result["bounds"])
         self.assertEqual(result["diagnostics"]["scored_rows"], 0)
+
+    def test_finder_infeasibility_prunes_supersets_only_when_trusted(self) -> None:
+        """A finder claim reads back as finder-infeasible and fails its pattern only when trusted."""
+        regions = [CandidateRegion.box_region(DesignBox([0.0], [1.0])) for _ in range(3)]
+
+        def finder(selected: list[CandidateRegion]) -> CommonDesignFinderReport:
+            """Claim the pair (0, 1) infeasible; witness every other subset at 0.5."""
+            if len(selected) == 2 and selected[0] is regions[0] and selected[1] is regions[1]:
+                return {"outcome": "certified-infeasible"}
+            return {"outcome": "feasible", "design": [0.5], "score": -1.0}
+
+        for trust, failed, unresolved in ((False, 0, 1), (True, 1, 0)):
+            result = validate_component_commonality(
+                regions, finder=finder, options={"trust_finder_infeasibility": trust}
+            )
+            self.assertEqual(len(result["failed_patterns"]), failed)
+            self.assertEqual(len(result["unresolved_patterns"]), unresolved)
+            pair = [entry for entry in result["subset_results"] if entry["members"] == [0, 1]]
+            self.assertEqual(pair[0]["result"]["outcome"], "finder-infeasible")
 
     def test_family_assignment_limit_retains_verified_incumbent_and_truthful_traversal(self) -> None:
         """One explicit assignment can find a feasible design while the full assignment traversal remains incomplete."""

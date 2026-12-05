@@ -719,22 +719,16 @@ fn py_recover_linear<'py>(
 /// The certificates concern the recovered model. They do not prove that the callbacks are affine.
 ///
 /// Parameters:
-/// - `objective`, `lower`, `upper`, `constraints`, `options`: as for `recover_linear_program`.
-/// - `initial_point` (1D array of float): finite, one value per variable, inside the bounds. It is
-///   checked but not used as a simplex start.
+/// - `objective`, `lower`, `upper`, `constraints`, `options`: as for `recover_linear_program`. The
+///   simplex method needs no start design.
 /// - `solver_options` (dict or None): the options of `solve_linear_program`.
 ///
 /// Returns: a dictionary with the recovery records, the optional `solver_result` (None after a
 /// failed validation), and the total time.
-#[pyfunction(name = "solve_linear_program_callbacks", signature = (objective, initial_point, lower, upper, *, constraints=None, options=None, solver_options=None))]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Recovery and certificate solver controls remain separate public inputs."
-)]
+#[pyfunction(name = "solve_linear_program_callbacks", signature = (objective, lower, upper, *, constraints=None, options=None, solver_options=None))]
 fn py_solve_linear<'py>(
     py: Python<'py>,
     objective: Bound<'py, PyAny>,
-    initial_point: RealArray1,
     lower: RealArray1,
     upper: RealArray1,
     constraints: Option<Bound<'py, PyAny>>,
@@ -765,7 +759,6 @@ fn py_solve_linear<'py>(
         } else {
             None
         },
-        initial_point.as_array(),
         &bounds,
         &options,
         &solver_options,

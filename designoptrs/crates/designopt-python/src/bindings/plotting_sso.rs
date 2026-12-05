@@ -1,7 +1,9 @@
 //! Bind the stochastic solution space optimization (SSO) run views, evolution figures, box scene,
 //! and projection figure.
 
-use super::plotting::{PyCandidateSliceData, PySvgPlot, check_keys, plot_options, required};
+use super::plotting::{
+    PyCandidateSliceData, PySvgPlot, axes_options, check_keys, figure_options, required,
+};
 use super::plotting_scene::PyScene3d;
 use super::scalars::checked_extract;
 use super::{BooleanArray1, RealArray1, RealArray2, native_error};
@@ -572,8 +574,8 @@ fn evolution_legend(legend: Option<&Bound<'_, PyDict>>) -> PyResult<EvolutionLeg
 /// - `legend` (dict or None): None draws no legend. Keys: `show` (default False), `title` (a line
 ///   break starts a new line), `states` (region state names, or None to name the drawn states), and
 ///   `classes` (sample class names, or None to name the drawn classes).
-/// - `options` (dict or None): the shared plot options (figure size, record limit, text sizes, and
-///   markup). The panel gives the axis labels and limits.
+/// - `figure` (dict or None): the figure options (size, record limit, text sizes, and markup). The
+///   panel gives the axis labels and limits.
 ///
 /// Returns: an `SvgPlot`. `plotted` counts the finite sample rows and `skipped` the others.
 ///
@@ -581,17 +583,17 @@ fn evolution_legend(legend: Option<&Bound<'_, PyDict>>) -> PyResult<EvolutionLeg
 /// - `ValueError`: three coordinates (use `component_evolution_scene`), mismatched coordinate
 ///   counts or row alignment, an unknown key or name, more records than the record limit, or an
 ///   invalid plot option.
-#[pyfunction(name="component_evolution_svg",signature=(panel,*,legend=None,options=None))]
+#[pyfunction(name="component_evolution_svg",signature=(panel,*,legend=None,figure=None))]
 fn py_component_evolution_svg(
     panel: &Bound<'_, PyDict>,
     legend: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     Ok(PySvgPlot {
         inner: component_evolution_svg(
             &evolution_panel(panel)?,
             &evolution_legend(legend)?,
-            &plot_options(options)?,
+            &figure_options(figure)?,
         )
         .map_err(native_error)?,
     })
@@ -884,9 +886,9 @@ pub(super) fn projection_style_to_python<'py>(
 ///     in points).
 ///
 ///   Sizes are typographic points, drawn at 100/72 pixels each.
-/// - `options` (dict or None): the shared plot options (title, axis labels when
-///   `style["axes_labels"]` is None, size, limits, record limit, and text sizes). The style text
-///   sizes replace the axis-label and legend sizes of `options`.
+/// - `figure` (dict or None): the figure options (title, size, record limit, and text sizes). The
+///   style text sizes replace the axis-label and legend sizes of `figure`.
+/// - `axes` (dict or None): the axis labels when `style["axes_labels"]` is None, and the limits.
 ///
 /// Returns: an `SvgPlot`. `plotted` counts the rows with finite coordinates once, and `skipped`
 /// counts the others.
@@ -895,11 +897,12 @@ pub(super) fn projection_style_to_python<'py>(
 /// - `ValueError`: misaligned rows, invalid bounds, an invalid style or plot option, or an unknown
 ///   style key ("unknown projection style option", "unknown marker option", "unknown line option",
 ///   "unknown text option", or "unknown legend option", each followed by the name).
-#[pyfunction(name="projection_svg",signature=(data,*,style=None,options=None))]
+#[pyfunction(name="projection_svg",signature=(data,*,style=None,figure=None,axes=None))]
 fn py_projection_svg(
     data: &Bound<'_, PyDict>,
     style: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     check_keys(
         data,
@@ -944,7 +947,8 @@ fn py_projection_svg(
         inner: projection_svg(
             &native,
             &projection_style_from_python(style)?,
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })

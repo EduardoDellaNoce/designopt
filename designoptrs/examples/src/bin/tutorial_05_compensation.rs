@@ -57,9 +57,10 @@ use designopt_plotting::style::{
     FigureColumn, FigureShape, MarkerShape, NEUTRAL_COLOR, item_color,
 };
 use designopt_plotting::{
-    LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, overlay_svg,
+    AxesOptions, FigureOptions, LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions,
+    overlay_svg,
 };
-use designopt_point::constrained::{ConstrainedOptions, SequentialOptions};
+use designopt_point::constrained::{ConstrainedOptions, SqpOptions};
 use designopt_sso::evaluation::{
     CompensationEvaluator, CompensationOptions, CompensationRetention, CompensationSpace,
     SequentialCompensationOptimizer,
@@ -199,7 +200,7 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let optimizer = match WITNESS_MAXIMUM_ITERATIONS {
-        Some(max_iterations) => SequentialCompensationOptimizer::new(SequentialOptions {
+        Some(max_iterations) => SequentialCompensationOptimizer::new(SqpOptions {
             common: ConstrainedOptions {
                 max_iterations,
                 ..Default::default()
@@ -534,14 +535,17 @@ fn a_space_figure(
     overlay_svg(
         &layers,
         &OverlayOptions::default(),
-        &PlotOptions {
+        &FigureOptions {
             title: "Radius-5 sphere: A-space boxes and projected full-design boxes".into(),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        },
+        &AxesOptions {
             x_label: "x1 (A-space)".into(),
             y_label: "x2 (A-space)".into(),
             equal_aspect: Some(true),
             x_limits: Some((-6.0, 6.0)),
             y_limits: Some((-6.0, 6.0)),
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            ..AxesOptions::default()
         },
     )
 }

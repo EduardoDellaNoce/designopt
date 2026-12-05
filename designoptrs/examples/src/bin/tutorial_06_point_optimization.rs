@@ -67,8 +67,8 @@ use designopt_examples::run_results::{
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    Camera3d, FieldLimits, PlotOptions, Point3d, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot,
-    ellipsoid_scene, scene3d_svg,
+    AxesOptions, Camera3d, FieldLimits, FigureOptions, Point3d, Scene3d, SceneLegendEntry,
+    SceneSymbol, SvgPlot, ellipsoid_scene, scene3d_svg,
 };
 use designopt_point::EvaluationBudget;
 use designopt_point::workflow::{
@@ -454,7 +454,8 @@ fn candidates_figure(
             axis_labels: ["x1".into(), "x2".into(), "x3".into()],
             ..Default::default()
         },
-        &PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full),
+        &FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full),
+        &AxesOptions::default(),
     )
 }
 

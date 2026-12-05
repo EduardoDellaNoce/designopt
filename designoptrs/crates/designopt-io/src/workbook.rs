@@ -58,8 +58,11 @@
 //!    character data; no `--` in a comment; and only XML 1.0 characters. Names use the character classes of
 //!    XML 1.0 (fourth edition) Appendix B. Namespace prefixes are not resolved, so `a:b:c` is one name. The
 //!    declared encoding is `UTF-8` in any letter case. A part of ASCII bytes only may also declare an
-//!    ASCII-compatible encoding that Python 3.13 knows, such as `US-ASCII` or `ISO-8859-1`, because such a part
-//!    reads as the same text in every such encoding.
+//!    ASCII-compatible encoding, because such a part reads as the same text in each of them: ASCII, Latin-1, the
+//!    ISO-8859, Windows, DOS, Mac, and KOI8 code pages, the seven-bit ISO-2022-JP encodings, and their common
+//!    aliases, such as `US-ASCII`, `ISO-8859-1`, `latin1`, or `windows-1252`. The name is compared in lowercase,
+//!    with each run of characters other than ASCII letters, digits, and `.` read as one `_` and dropped at the
+//!    ends. Other names, such as `latin01`, are errors.
 //! 3. Sheets. Each `table:table` element of `content.xml` is one sheet, in document order, named by
 //!    `table:name`. A sheet without a name or with an empty name, two sheets with one name, a table inside a
 //!    table, more than `max_sheets` sheets, and a file without a sheet are errors.
@@ -97,11 +100,19 @@
 //! date or time `DateTime` (the ISO text), and nonempty text `Text` (with the marker rule). A blank cell, an
 //! empty text, and a formula without a saved result give `Empty`. OpenDocument has no error value type, so a
 //! program that saves an error result writes it with the extension attribute `calcext:value-type="error"`.
-//! An occupied cell with this attribute gives `Error` at each repeated position, with the parser value in the
-//! text form of Python `str`: text as it is (also empty text), a number such as `1.0` or `1e+16`, a Boolean as
-//! `True` or `False`, and a date or time such as `2024-01-02 03:04:05` for `2024-01-02T03:04:05` or `03:04:05`
-//! for `PT03H04M05S`. An error position that the parser leaves out, in a
-//! row that it returns, gives `Error("")`, so an error cell never reads as blank.
+//! An occupied cell with this attribute gives `Error` at each repeated position, with the parser value as text:
+//! - text as it is, also empty text;
+//! - a number in the shortest decimal digits that read back as the same `f64`: zero and magnitudes from `1e-4`
+//!   to below `1e16` in fixed point with at least one decimal, such as `1.0`, and other magnitudes with an
+//!   exponent that has a sign and at least two digits, such as `1e+16`; NaN and the infinities as `nan`, `inf`,
+//!   and `-inf`;
+//! - a Boolean as `True` or `False`;
+//! - a date or time as `YYYY-MM-DD HH:MM:SS`, such as `2024-01-02 03:04:05` for `2024-01-02T03:04:05`, or as
+//!   `HH:MM:SS`, such as `03:04:05` for `PT03H04M05S`, with `.ffffff` microseconds when they are not zero. A
+//!   date or time text that does not parse stays as it is.
+//!
+//! An error position that the parser leaves out, in a row that it returns, gives `Error("")`, so an error cell
+//! never reads as blank.
 
 use crate::bounded_zip::{ZipLimits, checked_zip, read_bounded};
 use crate::opendocument;

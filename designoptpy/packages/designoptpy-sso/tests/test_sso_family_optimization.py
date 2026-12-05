@@ -932,13 +932,14 @@ def test_reported_infinite_cost_does_not_reject_a_valid_proposal() -> None:
     assert result.best.optimization.evidence.source == "candidate"
 
 
-def test_certified_pair_prunes_a_containing_group_within_one_call() -> None:
-    """A certified-infeasible pair prunes every containing group without a new search."""
+@pytest.mark.parametrize("trust", [False, True])
+def test_finder_infeasible_pair_prunes_a_containing_group_only_when_trusted(trust: bool) -> None:
+    """A finder infeasibility claim stops its own group; it prunes supersets only when trusted."""
     regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3))
     searched: list[int] = []
 
     def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
-        """Certify every pair infeasible; witness every other group at 0.5."""
+        """Claim every pair infeasible; witness every other group at 0.5."""
         searched.append(len(selected))
         if len(selected) == 2:
             return CommonDesignResult(
@@ -947,27 +948,31 @@ def test_certified_pair_prunes_a_containing_group_within_one_call() -> None:
                 np.inf,
                 1,
                 outcome=SearchOutcome.CERTIFIED_INFEASIBLE,
-                certificate="test-proof",
+                certificate="unchecked-claim",
             )
         return CommonDesignResult(True, np.array([0.5]), -1.0, 1)
 
-    # The finder certifies the pair {0, 1} for (0, 0, 1). For (0, 0, 0), the memo of the
-    # call proves the triple infeasible, so the finder never sees it.
     result = optimize_component_product_family_exhaustive(
         lambda design, assignment: 0.0,
         regions,
         optimizer=midpoint_optimizer,
         assignment_schemes=(AssignmentScheme((0, 0, 1)), AssignmentScheme((0, 0, 0))),
         common_design=finder,
+        trust_finder_infeasibility=trust,
     )
-    assert 3 not in searched
-    for candidate in result.candidates:
-        assert candidate.optimization.design is None
-        assert np.isposinf(candidate.optimization.cost)
-        assert candidate.optimization.evidence is not None
-        assert candidate.optimization.evidence.reason == "certified-infeasible-group"
-    with pytest.raises(ValueError, match="feasible"):
-        _ = result.best
+    pair, triple = result.candidates
+    assert pair.optimization.evidence is not None
+    assert pair.optimization.evidence.reason == "finder-infeasible-group"
+    stored = {entry.members: entry.result for entry in result.subset_results}
+    assert stored[(0, 1)].outcome is SearchOutcome.FINDER_INFEASIBLE
+    if trust:
+        assert 3 not in searched
+        assert triple.optimization.evidence is not None
+        assert triple.optimization.evidence.reason == "finder-infeasible-group"
+        assert stored[(0, 1, 2)].reason == "finder-infeasible-subset"
+    else:
+        assert 3 in searched
+        np.testing.assert_allclose(triple.optimization.design, [0.5])
 
 
 def test_witness_search_miss_still_reaches_the_cost_solver() -> None:
@@ -1516,7 +1521,7 @@ def test_metaheuristic_returns_an_empty_family_result_without_model_calls() -> N
 
 
 def test_metaheuristic_final_status_names_the_selected_outcome() -> None:
-    """The final status names the selected outcome: feasible, certified infeasible, or a miss."""
+    """The final status names the selected outcome: feasible, an infeasibility, or a miss."""
 
     def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
         """Return the squared norm of the packed design."""
@@ -1551,6 +1556,19 @@ def test_metaheuristic_final_status_names_the_selected_outcome() -> None:
     assert (
         AssignmentResult(AssignmentScheme((0, 0)), np.inf, SearchOutcome.CERTIFIED_INFEASIBLE)
         in certified.assignment_results
+    )
+    # A finder claim on the shared group is stored as an unchecked infeasibility.
+    claimed = optimize_component_product_family_metaheuristic(
+        cost,
+        overlapping,
+        metaheuristic=shared,
+        common_design=lambda regions: CommonDesignResult(
+            False, None, np.inf, 0, outcome=SearchOutcome.CERTIFIED_INFEASIBLE
+        ),
+    )
+    assert claimed.final_status == "finder-infeasible"
+    assert claimed.assignment_results == (
+        AssignmentResult(AssignmentScheme((0, 0)), np.inf, SearchOutcome.FINDER_INFEASIBLE),
     )
     # A finder that always misses leaves search misses, which the memo does not store.
     missed = optimize_component_product_family_metaheuristic(

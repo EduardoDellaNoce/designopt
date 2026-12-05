@@ -14,7 +14,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designoptpy.core.arrays import FloatArray
-from designoptpy.point import LocalOptions, solve
+from designoptpy.point import QuasiNewtonOptions, solve
 from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
 from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designoptpy.point.problem import (
@@ -194,7 +194,7 @@ def test_pickled_solve_result_keeps_its_merit() -> None:
     problem = OptimizationProblem(_two_objectives, [[0.8]], Bounds([-2.0], [2.0]))
     # The result stores the evaluation policy, so module-level callbacks survive pickle.
     evaluation = EvaluationOptions(scalarizer=_weighted_sum)
-    result = solve(problem, "quasi-newton", options=LocalOptions(evaluation=evaluation))
+    result = solve(problem, "quasi-newton", options=QuasiNewtonOptions(evaluation=evaluation))
     restored = pickle.loads(pickle.dumps(result))
     assert isinstance(restored, OptimizationResult)
     grid = np.linspace(-1.0, 1.0, 5).reshape(-1, 1)

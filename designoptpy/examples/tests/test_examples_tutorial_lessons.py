@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
@@ -88,6 +89,37 @@ def test_box_lesson_returns_disk_and_sphere_boxes_and_saves_their_figures(tmp_pa
     assert_array_equal(
         np.asarray(projection["good_counts"]) + np.asarray(projection["bad_counts"]), [300] * 3
     )
+
+
+def test_box_lesson_disk_figure_names_the_disk_validation_count() -> None:
+    """The disk figure states the disk validation count, not the sphere ``validation_samples``."""
+    before = set(plt.get_fignums())
+    try:
+        box_lesson(
+            sphere_search_options=BoxSsoOptions(
+                number_samples=20,
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=1,
+            ),
+            projection_samples=10,
+            validation_samples=500,
+            results_folder=None,
+            show_figures=False,
+            keep_figures=True,
+        )
+        notes = [
+            text.get_text()
+            for number in set(plt.get_fignums()) - before
+            for axes in plt.figure(number).axes
+            for text in axes.texts
+            if text.get_text().startswith("purity:")
+        ]
+    finally:
+        for number in set(plt.get_fignums()) - before:
+            plt.close(number)
+    assert notes == [
+        "purity: share of good designs among 10,000\nnew uniform samples in the returned box"
+    ]
 
 
 def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box(tmp_path: Path) -> None:

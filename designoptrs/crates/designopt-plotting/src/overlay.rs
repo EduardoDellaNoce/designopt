@@ -6,7 +6,9 @@
 use crate::diagnostic::label_check;
 use crate::frame::{GlyphPaint, Handle, LegendEntry, glyph_svg, line_color};
 use crate::style::{MarkerShape, darker_color, hex, is_light_color};
-use crate::{Axis, Canvas, Decor, LinePattern, PlotOptions, Result, SvgPlot, invalid};
+use crate::{
+    AxesOptions, Axis, Canvas, Decor, FigureOptions, LinePattern, Result, SvgPlot, invalid,
+};
 use std::fmt::Write;
 
 /// One layer of a 2D geometry overlay.
@@ -124,9 +126,9 @@ fn finite(point: &[f64; 2]) -> bool {
 /// Layers are drawn in input order, so later layers lie on top. Dash lengths scale with the line
 /// width, so a dashed or dotted line keeps its look at every width.
 ///
-/// Inputs: `layers` in drawing order; `overlay` the overlay settings; `options` the size, texts,
-/// limits, and item limit. Every coordinate is in the units of the axis labels.
-/// `options.interpreter` applies to the title, the axis labels, and the legend labels.
+/// Inputs: `layers` in drawing order; `overlay` the overlay settings; `figure` the size, texts, and
+/// item limit; `axes` the axis labels and limits. Every coordinate is in the units of the axis
+/// labels. `figure.interpreter` applies to the title, the axis labels, and the legend labels.
 ///
 /// Output: an [`SvgPlot`]. `plotted` counts the drawn finite points and vertices; `skipped` counts
 /// the omitted ones. A polygon with any nonfinite vertex is omitted whole, and all its vertices
@@ -134,28 +136,30 @@ fn finite(point: &[f64; 2]) -> bool {
 ///
 /// Automatic axes cover every drawn finite coordinate, with 4 % margins; explicit limits clip. The
 /// axes use one screen scale when both axis labels end with the same unit in parentheses, or when
-/// `options.equal_aspect` asks for it. The legend above the axes has one entry per labeled layer,
+/// `axes.equal_aspect` asks for it. The legend above the axes has one entry per labeled layer,
 /// in input order. Its key shows the geometry: a patch with the fill and outline of a polygon, a
 /// line with the pattern of a polyline, or the glyph of a marker layer.
 ///
 /// # Errors
 ///
 /// `InvalidInput` for:
-/// - the errors of [`PlotOptions::validate`];
+/// - the errors of [`FigureOptions::validate`] or [`AxesOptions::validate`];
 /// - a scale that is not linear;
 /// - a `fill_opacity` outside `[0, 1]`;
 /// - a `line_width` or `size` that is not finite in `(0, 32]`;
 /// - more than 64 labeled layers;
-/// - more points and vertices in total than `options.max_points`;
+/// - more points and vertices in total than `figure.max_points`;
 /// - a label longer than 4096 bytes or with invalid XML characters;
 /// - the layout errors of the crate, such as a legend that leaves less than 60 pixels of data
 ///   height.
 pub fn overlay_svg(
     layers: &[OverlayLayer],
     overlay: &OverlayOptions,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     let mut total = 0usize;
     let mut labeled = 0usize;
     for layer in layers {
@@ -188,7 +192,7 @@ pub fn overlay_svg(
     if labeled > 64 {
         return Err(invalid("an overlay accepts at most 64 labeled layers"));
     }
-    if total > options.max_points {
+    if total > figure.max_points {
         return Err(invalid("overlay points exceed max_points"));
     }
     // A layer is drawn from its finite points; a polygon with a nonfinite vertex is omitted whole.
@@ -207,9 +211,9 @@ pub fn overlay_svg(
         }
     };
     let coordinates: Vec<[f64; 2]> = layers.iter().flat_map(drawn).collect();
-    let x = Axis::from_values(coordinates.iter().map(|p| p[0]), options.x_limits);
-    let y = Axis::from_values(coordinates.iter().map(|p| p[1]), options.y_limits);
-    let text = options.text();
+    let x = Axis::from_values(coordinates.iter().map(|p| p[0]), axes.x_limits);
+    let y = Axis::from_values(coordinates.iter().map(|p| p[1]), axes.y_limits);
+    let text = figure.text();
     let legend = layers
         .iter()
         .filter(|layer| !layer.label.is_empty())
@@ -246,11 +250,11 @@ pub fn overlay_svg(
     let decor = Decor {
         legend,
         items: "points",
-        equal_aspect: crate::frame::spatial_equal_aspect(options),
+        equal_aspect: crate::frame::spatial_equal_aspect(axes),
         integer_x: overlay.integer_x_ticks,
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     let mut plotted = 0usize;
     let mut skipped = 0usize;
     for layer in layers {

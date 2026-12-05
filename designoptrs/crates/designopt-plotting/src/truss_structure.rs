@@ -12,9 +12,9 @@ use crate::scene::{SceneLabelStyle, SceneRenderExtras, SceneSupport, render_scen
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, ITEM_COLORS, NEUTRAL_COLOR, PHASE_COLOR, hex};
 use crate::truss_diagnostic::dash_attribute;
 use crate::{
-    Axis, Camera3d, CandidateSliceData, Canvas, Decor, Label3d, Line3d, LinePattern, PlotOptions,
-    Point3d, Result, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle,
-    TrussTextStyle, escape, invalid,
+    AxesOptions, Axis, Camera3d, CandidateSliceData, Canvas, Decor, FigureOptions, Label3d, Line3d,
+    LinePattern, Point3d, Result, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d,
+    TrussLineStyle, TrussTextStyle, escape, invalid,
 };
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, Axis as ArrayAxis};
 use std::fmt::Write;
@@ -361,9 +361,9 @@ impl Default for TrussStructureOptions {
 ///
 /// # Figure
 ///
-/// Two-column nodes give Cartesian axes with one screen scale for every `options.equal_aspect`.
+/// Two-column nodes give Cartesian axes with one screen scale for every `axes.equal_aspect`.
 /// The automatic ranges include every drawn coordinate (both layers of each truss, the wall ends,
-/// the arrow ends) plus 3 % of the largest coordinate span on each side; `options.x_limits` and
+/// the arrow ends) plus 3 % of the largest coordinate span on each side; `axes.x_limits` and
 /// `y_limits` replace them. The paint order is: wall; the reference layers of the samples, the
 /// initial truss, and the optimized truss; supports; loads; the displayed layers with their node
 /// markers, in the same truss order; member numbers. So supports and arrows never hide a displayed
@@ -388,7 +388,7 @@ impl Default for TrussStructureOptions {
 /// # Errors
 ///
 /// Returns `InvalidInput`, and no figure, for:
-/// - invalid `options`, or an axis scale that is not linear;
+/// - invalid `figure` or `axes`, or an axis scale that is not linear;
 /// - `data` outside the domains of [`TrussStructureData`]: node rows without two or three
 ///   columns, without a row, or with an infinite entry; no member, or a member with equal or
 ///   out-of-range ends; loads, prescribed displacements, or areas of another shape or outside
@@ -402,7 +402,7 @@ impl Default for TrussStructureOptions {
 /// - nothing to draw: no design, and a base with movable coordinates;
 /// - a nonfinite `wall_position`, a negative or nonfinite `wall_margin_fraction`, or a
 ///   `load_length` that is not positive and finite;
-/// - more drawn primitives than `options.max_points`;
+/// - more drawn primitives than `figure.max_points`;
 /// - deformed coordinates, or (with `show_wall`) a wall extent, outside the floating-point range;
 /// - with `show_loads` and a nonzero load, a default arrow length of zero because all nodes
 ///   coincide (set `load_length`).
@@ -411,7 +411,7 @@ impl Default for TrussStructureOptions {
 ///
 /// ```
 /// use designopt_plotting::{
-///     PlotOptions, TrussStructureData, TrussStructureOptions, truss_structure_svg,
+///     AxesOptions, FigureOptions, TrussStructureData, TrussStructureOptions, truss_structure_svg,
 /// };
 /// use ndarray::array;
 ///
@@ -434,16 +434,18 @@ impl Default for TrussStructureOptions {
 ///     show_legend: true,
 ///     ..TrussStructureOptions::default()
 /// };
-/// let plot = truss_structure_svg(&data, &style, &PlotOptions::default())?;
+/// let (figure, axes) = (FigureOptions::default(), AxesOptions::default());
+/// let plot = truss_structure_svg(&data, &style, &figure, &axes)?;
 /// assert_eq!(plot.plotted, 4); // two trusses of two members each
 /// # Ok::<(), designopt_plotting::DesignOptError>(())
 /// ```
 pub fn truss_structure_svg(
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    truss_structure_with_regions_svg(data, style, &[], options)
+    truss_structure_with_regions_svg(data, style, &[], figure, axes)
 }
 
 /// Draw the structure figure of [`truss_structure_svg`] with solution space layers at the movable
@@ -480,7 +482,7 @@ pub fn truss_structure_svg(
 /// # Errors
 ///
 /// Returns `InvalidInput`, and no figure, for every error of [`truss_structure_svg`]. There, the
-/// primitive limit `options.max_points` also counts the slice triangles (2D) or faces (3D), and
+/// primitive limit `figure.max_points` also counts the slice triangles (2D) or faces (3D), and
 /// the box outlines (2D) or the twelve box edges (3D). With at least one layer, it also returns
 /// `InvalidInput` for:
 /// - a movable node row with both fixed and NaN coordinates;
@@ -494,22 +496,24 @@ pub fn truss_structure_with_regions_svg(
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
     layers: &[TrussRegionLayer],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
-    require_linear_scales(options)?;
+    figure.validate()?;
+    axes.validate()?;
+    require_linear_scales(axes)?;
     let dimension = data.node_positions.ncols();
     let plan = StructurePlan::new(
         data,
         style,
-        Some(options.max_points),
+        Some(figure.max_points),
         region_primitives(layers, dimension),
     )?;
     validate_layers(layers, data.node_positions)?;
     if plan.dimension == 2 {
-        draw_plane(&plan, data, style, layers, options)
+        draw_plane(&plan, data, style, layers, figure, axes)
     } else {
-        draw_spatial(&plan, data, style, layers, options)
+        draw_spatial(&plan, data, style, layers, figure, axes)
     }
 }
 
@@ -559,7 +563,7 @@ pub fn truss_structure_scene(
     }
     let plan = StructurePlan::new(data, style, None, 0)?;
     validate_layers(layers, data.node_positions)?;
-    let (mut scene, _) = spatial_scene(&plan, data, style, layers, &PlotOptions::default());
+    let (mut scene, _) = spatial_scene(&plan, data, style, layers, &FigureOptions::default());
     if style.show_legend {
         let mut legend: Vec<SceneLegendEntry> = legend_entries(&plan, data, wall_patch())
             .into_iter()
@@ -1439,7 +1443,8 @@ fn draw_plane(
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
     regions: &[TrussRegionLayer],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
     let members = data.connectivity.len();
     let layers: Vec<(Option<Layer<'_>>, Layer<'_>)> = plan
@@ -1478,7 +1483,7 @@ fn draw_plane(
             points.extend(slice.filled_triangles.iter().flatten().copied());
         }
     }
-    let (x, y) = frame_ranges(&points, options);
+    let (x, y) = frame_ranges(&points, axes);
     let legend = if style.show_legend {
         let mut legend = legend_entries(
             plan,
@@ -1505,7 +1510,7 @@ fn draw_plane(
         items: "members",
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     if let Some(extent) = &plan.wall {
         let (wx, y1) = canvas.point(style.wall_position, extent[0][0]);
         let (_, y2) = canvas.point(style.wall_position, extent[0][1]);
@@ -1587,7 +1592,7 @@ fn draw_plane(
             continue;
         }
         let text_style = &truss.options.bar_number_options;
-        let size = text_style.fontsize.unwrap_or(options.text_font_size);
+        let size = text_style.fontsize.unwrap_or(figure.text_font_size);
         let color = text_style.color.unwrap_or(NEUTRAL_COLOR);
         for (i, &[a, b]) in data.connectivity.iter().enumerate() {
             let c = front.coordinates;
@@ -1607,10 +1612,10 @@ fn draw_plane(
 
 /// Return the automatic or explicit 2D ranges of the drawn points.
 ///
-/// Inputs: the finite drawn points and the figure options. Output: the horizontal and vertical
+/// Inputs: the finite drawn points and the axes options. Output: the horizontal and vertical
 /// ranges. An automatic range spans the points plus 3 % of the largest coordinate span on each
 /// side; a margin that leaves the floating-point range is left out. Explicit limits replace it.
-fn frame_ranges(points: &[[f64; 2]], options: &PlotOptions) -> (Axis, Axis) {
+fn frame_ranges(points: &[[f64; 2]], axes: &AxesOptions) -> (Axis, Axis) {
     let bounds = |axis: usize| {
         points
             .iter()
@@ -1630,8 +1635,8 @@ fn frame_ranges(points: &[[f64; 2]], options: &PlotOptions) -> (Axis, Axis) {
         }
     };
     (
-        Axis::from_values(padded(x_low, x_high).into_iter(), options.x_limits),
-        Axis::from_values(padded(y_low, y_high).into_iter(), options.y_limits),
+        Axis::from_values(padded(x_low, x_high).into_iter(), axes.x_limits),
+        Axis::from_values(padded(y_low, y_high).into_iter(), axes.y_limits),
     )
 }
 
@@ -1734,7 +1739,7 @@ fn spatial_scene(
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
     regions: &[TrussRegionLayer],
-    options: &PlotOptions,
+    figure: &FigureOptions,
 ) -> (Scene3d, Vec<SceneLabelStyle>) {
     let members = data.connectivity.len();
     let point = |c: &Array2<f64>, node: usize| [c[[node, 0]], c[[node, 1]], c[[node, 2]]];
@@ -1765,7 +1770,7 @@ fn spatial_scene(
         if truss.options.show_bar_numbers {
             let text_style = &truss.options.bar_number_options;
             let label_style = SceneLabelStyle {
-                font_size: text_style.fontsize.unwrap_or(options.text_font_size),
+                font_size: text_style.fontsize.unwrap_or(figure.text_font_size),
                 color: text_style.color.unwrap_or(NEUTRAL_COLOR),
                 chip: text_style.bbox,
             };
@@ -1865,10 +1870,11 @@ fn draw_spatial(
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
     regions: &[TrussRegionLayer],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
     let members = data.connectivity.len();
-    let (mut scene, label_styles) = spatial_scene(plan, data, style, regions, options);
+    let (mut scene, label_styles) = spatial_scene(plan, data, style, regions, figure);
     let reference = plan.reference();
     let supports = plan
         .supports
@@ -1894,7 +1900,8 @@ fn draw_spatial(
     let mut plot = render_scene(
         &scene,
         &camera,
-        options,
+        figure,
+        axes,
         SceneRenderExtras {
             legend,
             count_note: Some(note),

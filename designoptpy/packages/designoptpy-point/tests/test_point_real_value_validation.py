@@ -54,7 +54,12 @@ from designoptpy.point.methods.sequential_quadratic_programming import (
     SqpOptions,
     sequential_quadratic_programming,
 )
-from designoptpy.point.options import FeasibleStartOptions, LocalOptions, PopulationOptions
+from designoptpy.point.options import (
+    FeasibleStartOptions,
+    LocalOptions,
+    ModifiedNewtonOptions,
+    PopulationOptions,
+)
 from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
@@ -295,7 +300,7 @@ def test_native_local_derivatives_reject_complex(
     with pytest.raises(ValueError, match=boundary):
         modified_newton(
             _problem(),
-            options=LocalOptions(max_iterations=1),
+            options=ModifiedNewtonOptions(max_iterations=1),
             **{boundary: lambda *args: value},
         )
 

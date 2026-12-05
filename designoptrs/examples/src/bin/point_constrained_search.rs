@@ -89,10 +89,11 @@ use designopt_examples::run_results::{matrix, number, numbers, optional_number, 
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerSolver, ConstrainedOptions, ConstraintResiduals,
-    NonlinearConstraints, PenaltyMode, PenaltyOptions, SequentialOptions, augmented_lagrangian,
-    penalty_barrier, sequential_linear_programming, sequential_quadratic_programming,
+    NonlinearConstraints, PenaltyMode, PenaltyOptions, SlpOptions, SqpOptions,
+    augmented_lagrangian, penalty_barrier, sequential_linear_programming,
+    sequential_quadratic_programming,
 };
-use designopt_point::gradient_methods::LocalOptions;
+use designopt_point::gradient_methods::{LocalOptions, QuasiNewtonOptions};
 use designopt_point::programming::SimplexOptions;
 use designopt_point::{CoordinateControl, PointBounds};
 use ndarray::{Array1, ArrayView1, array};
@@ -101,7 +102,7 @@ use serde_json::{Value, json};
 /// Finite, nonnegative tolerance of the independent check, in residual units.
 const FEASIBILITY_TOLERANCE: f64 = 1e-6;
 /// Positive simplex tolerance of the SLP subproblems: the feasibility and optimality tolerances of
-/// `SequentialOptions::simplex_options`.
+/// `SlpOptions::simplex_options`.
 const SIMPLEX_TOLERANCE: f64 = 1e-6;
 /// Positive absolute finite-difference step of the inner quasi-Newton searches of the penalty and
 /// barrier methods, with `use_relative_step_size: false`.
@@ -250,40 +251,43 @@ fn main() -> Result<()> {
     };
     let max_iterations = settings.max_iterations;
     // Every options record is built and checked before the run folder opens.
-    let slp_options = SequentialOptions {
+    let slp_options = SlpOptions {
         common: ConstrainedOptions {
             max_iterations,
-            ..SequentialOptions::default().common
+            ..SlpOptions::default().common
         },
         move_limit: settings.move_limit,
         relative_move_limit: settings.relative_move_limit,
         simplex_options: SimplexOptions {
             feasibility_tolerance: SIMPLEX_TOLERANCE,
             optimality_tolerance: SIMPLEX_TOLERANCE,
-            ..SequentialOptions::default().simplex_options
+            ..SlpOptions::default().simplex_options
         },
-        ..SequentialOptions::default()
+        ..SlpOptions::default()
     };
-    let sqp_options = SequentialOptions {
+    let sqp_options = SqpOptions {
         common: ConstrainedOptions {
             max_iterations,
-            ..SequentialOptions::default().common
+            ..SqpOptions::default().common
         },
-        ..SequentialOptions::default()
+        ..SqpOptions::default()
     };
     // The absolute inner step keeps the barrier stencil inside the constraint (theory item 6).
-    let inner = ConstrainedInnerSolver::QuasiNewton(LocalOptions {
-        max_iterations,
-        gradient_step: CoordinateControl::Scalar(INNER_GRADIENT_STEP),
-        use_relative_step_size: false,
+    let inner = ConstrainedInnerSolver::QuasiNewton(QuasiNewtonOptions {
+        local: LocalOptions {
+            max_iterations,
+            gradient_step: CoordinateControl::Scalar(INNER_GRADIENT_STEP),
+            use_relative_step_size: false,
+            ..Default::default()
+        },
         ..Default::default()
     });
     let penalty_options = PenaltyOptions {
         common: ConstrainedOptions {
             max_iterations,
-            inner_solver: Some(inner.clone()),
             ..PenaltyOptions::default().common
         },
+        inner_solver: Some(inner.clone()),
         ..PenaltyOptions::default()
     };
     let barrier_options = PenaltyOptions {
@@ -293,13 +297,16 @@ fn main() -> Result<()> {
     let augmented_options = AugmentedLagrangianOptions {
         common: ConstrainedOptions {
             max_iterations,
-            inner_solver: Some(ConstrainedInnerSolver::QuasiNewton(LocalOptions {
+            ..AugmentedLagrangianOptions::default().common
+        },
+        inner_solver: Some(ConstrainedInnerSolver::QuasiNewton(QuasiNewtonOptions {
+            local: LocalOptions {
                 max_iterations,
                 objective_tolerance: INNER_OBJECTIVE_TOLERANCE,
                 ..Default::default()
-            })),
-            ..AugmentedLagrangianOptions::default().common
-        },
+            },
+            ..Default::default()
+        })),
         ..AugmentedLagrangianOptions::default()
     };
     slp_options.validate()?;

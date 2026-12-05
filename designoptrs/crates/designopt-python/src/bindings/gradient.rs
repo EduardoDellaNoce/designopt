@@ -5,10 +5,11 @@ use designopt_core::Result;
 use designopt_point::constrained::ConstraintCallback;
 use designopt_point::gradient_methods::{
     GradientCallbacks, GradientIteration, GradientMethod, GradientMethodHooks,
-    GradientOptimizationResult, LocalOptions, conjugate_gradient,
-    conjugate_gradient_with_line_search, gradient_method_with_constraints, modified_newton,
-    modified_newton_with_line_search, quasi_newton, quasi_newton_with_line_search,
-    steepest_descent, steepest_descent_with_line_search,
+    GradientMethodOptions, GradientOptimizationResult, LocalOptions, ModifiedNewtonOptions,
+    QuasiNewtonOptions, conjugate_gradient, conjugate_gradient_with_line_search,
+    gradient_method_with_constraints, modified_newton, modified_newton_with_line_search,
+    quasi_newton, quasi_newton_with_line_search, steepest_descent,
+    steepest_descent_with_line_search,
 };
 use designopt_point::line_search::{
     BacktrackingOptions, GoldenSectionOptions, LineSearch, LineSearchOptions,
@@ -26,6 +27,9 @@ use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// Canonical line-search kinds of [`line_options`].
+const LINE_SEARCH_KINDS: &[&str] = &["golden-section", "backtracking-search"];
+
 /// Read a line-search dictionary: `kind` ("golden-section" or "backtracking-search") and its controls.
 ///
 /// An omitted control keeps its default. An unknown key raises `ValueError`.
@@ -35,7 +39,7 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
         .map(|value| value.extract())
         .transpose()?
         .unwrap_or_else(|| "golden-section".into());
-    match designopt_core::choice!(kind.as_str(), ["golden-section", "backtracking_search"]) {
+    match designopt_core::choice!(kind.as_str(), LINE_SEARCH_KINDS) {
         Some("golden-section") => {
             let mut options = GoldenSectionOptions::default();
             for (key, value) in dictionary {
@@ -71,7 +75,7 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
             }
             Ok(LineSearchOptions::GoldenSection(options))
         }
-        Some("backtracking_search") => {
+        Some("backtracking-search") => {
             let mut options = BacktrackingOptions::default();
             for (key, value) in dictionary {
                 let name: String = key.extract()?;
@@ -103,98 +107,127 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
             Ok(LineSearchOptions::Armijo(options))
         }
         _ => Err(PyValueError::new_err(
-            "line_search.kind must be golden-section or backtracking_search",
+            designopt_core::choice_names::unknown_choice(
+                "line_search.kind",
+                &kind,
+                LINE_SEARCH_KINDS,
+            ),
         )),
     }
 }
 
-/// Read the local method options over the defaults; an omitted `line_search` keeps golden section.
-pub(super) fn local_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LocalOptions> {
-    local_options_onto(dictionary, LocalOptions::default())
+/// Return the default options of one canonical local gradient method name.
+pub(super) fn default_method_options(method: &str) -> GradientMethodOptions {
+    match method {
+        "steepest-descent" => GradientMethodOptions::SteepestDescent(LocalOptions::default()),
+        "conjugate-gradient" => GradientMethodOptions::ConjugateGradient(LocalOptions::default()),
+        "quasi-newton" => GradientMethodOptions::QuasiNewton(QuasiNewtonOptions::default()),
+        _ => GradientMethodOptions::ModifiedNewton(ModifiedNewtonOptions::default()),
+    }
 }
 
-/// Overlay local method controls onto the supplied defaults.
-pub(super) fn local_options_onto(
+/// Overlay the options of one local gradient method onto the supplied defaults.
+///
+/// The `LocalOptions` keys apply to every method. `hessian_step`, `hessian_relative_points`, and
+/// `hessian_differences` apply only to modified Newton and `curvature_tolerance` only to quasi-Newton; with another
+/// method these keys raise `ValueError` that names the key, so no key is silently unused.
+/// An omitted `line_search` keeps golden section.
+pub(super) fn method_options_onto(
     dictionary: Option<&Bound<'_, PyDict>>,
-    mut options: LocalOptions,
-) -> PyResult<LocalOptions> {
-    if let Some(dictionary) = dictionary {
-        for (key, value) in dictionary {
-            let name: String = key.extract()?;
-            match name.as_str() {
-                "max_iterations" => {
-                    options.max_iterations = super::scalars::checked_extract(&value)?
-                }
-                "max_evaluations" => {
-                    options.max_evaluations = super::scalars::checked_extract(&value)?
-                }
-                "objective_tolerance" => {
-                    options.objective_tolerance = super::scalars::checked_extract(&value)?
-                }
-                "objective_relative_tolerance" => {
-                    options.objective_relative_tolerance = super::scalars::checked_extract(&value)?
-                }
-                "gradient_relative_points" => {
-                    options.gradient_relative_points =
-                        super::optimization_utilities::relative_points(&value)?
-                }
-                "hessian_relative_points" => {
-                    options.hessian_relative_points =
-                        super::optimization_utilities::relative_points(&value)?
-                }
-                "use_relative_step_size" => {
-                    options.use_relative_step_size = super::scalars::checked_extract(&value)?
-                }
-                "evaluation_batch_size" => {
-                    options.evaluation_batch_size = super::scalars::checked_extract(&value)?
-                }
-                "retain_derivative_records" => {
-                    options.retain_derivative_records = super::scalars::checked_extract(&value)?
-                }
-                "gradient_tolerance" => {
-                    options.gradient_tolerance = super::scalars::checked_extract(&value)?
-                }
-                "gradient_step" => {
-                    options.gradient_step =
-                        super::optimization_utilities::coordinate_control(&value, "gradient_step")?
-                }
-                "hessian_step" => {
-                    options.hessian_step =
-                        super::optimization_utilities::coordinate_control(&value, "hessian_step")?
-                }
-                "typical_x" => {
-                    options.typical_x =
-                        super::optimization_utilities::coordinate_control(&value, "typical_x")?
-                }
-                "curvature_tolerance" => {
-                    options.curvature_tolerance = super::scalars::checked_extract(&value)?
-                }
-                "normalize_direction" => {
-                    options.normalize_direction = super::scalars::checked_extract(&value)?
-                }
-                "line_search" => options.line_search = line_options(value.cast::<PyDict>()?)?,
-                "retain_history" => {
-                    options.retain_history = super::scalars::checked_extract(&value)?
-                }
-                "retain_derivatives" => {
-                    options.retain_derivatives = super::scalars::checked_extract(&value)?
-                }
-                "retain_line_search" => {
-                    options.retain_line_search = super::scalars::checked_extract(&value)?
-                }
-                "history_stride" => {
-                    options.history_stride = super::scalars::checked_extract(&value)?
-                }
-                "history_limit" => options.history_limit = super::scalars::checked_extract(&value)?,
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown local gradient option: {name}"
-                    )));
-                }
+    mut options: GradientMethodOptions,
+) -> PyResult<GradientMethodOptions> {
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        match (&mut options, name.as_str()) {
+            (GradientMethodOptions::QuasiNewton(options), "curvature_tolerance") => {
+                options.curvature_tolerance = super::scalars::checked_extract(&value)?
             }
+            (GradientMethodOptions::ModifiedNewton(options), "hessian_step") => {
+                options.hessian_step =
+                    super::optimization_utilities::coordinate_control(&value, "hessian_step")?
+            }
+            (GradientMethodOptions::ModifiedNewton(options), "hessian_relative_points") => {
+                options.hessian_relative_points =
+                    super::optimization_utilities::relative_points(&value)?
+            }
+            (GradientMethodOptions::ModifiedNewton(options), "hessian_differences") => {
+                options.hessian_differences =
+                    super::optimization_utilities::hessian_differences(&value)?
+            }
+            (_, "curvature_tolerance") => {
+                return Err(PyValueError::new_err(
+                    "curvature_tolerance requires method=quasi-newton",
+                ));
+            }
+            (_, "hessian_step" | "hessian_relative_points" | "hessian_differences") => {
+                return Err(PyValueError::new_err(format!(
+                    "{name} requires method=modified-newton"
+                )));
+            }
+            (options, _) => local_option(options.local_mut(), &name, &value)?,
         }
     }
     Ok(options)
+}
+
+/// Read one option that every local gradient method reads.
+fn local_option(options: &mut LocalOptions, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    match name {
+        "max_iterations" => options.max_iterations = super::scalars::checked_extract(value)?,
+        "max_evaluations" => options.max_evaluations = super::scalars::checked_extract(value)?,
+        "objective_tolerance" => {
+            options.objective_tolerance = super::scalars::checked_extract(value)?
+        }
+        "objective_relative_tolerance" => {
+            options.objective_relative_tolerance = super::scalars::checked_extract(value)?
+        }
+        "gradient_relative_points" => {
+            options.gradient_relative_points =
+                super::optimization_utilities::relative_points(value)?
+        }
+        "use_relative_step_size" => {
+            options.use_relative_step_size = super::scalars::checked_extract(value)?
+        }
+        "evaluation_batch_size" => {
+            options.evaluation_batch_size = super::scalars::checked_extract(value)?
+        }
+        "retain_derivative_records" => {
+            options.retain_derivative_records = super::scalars::checked_extract(value)?
+        }
+        "gradient_tolerance" => {
+            options.gradient_tolerance = super::scalars::checked_extract(value)?
+        }
+        "gradient_step" => {
+            options.gradient_step =
+                super::optimization_utilities::coordinate_control(value, "gradient_step")?
+        }
+        "typical_x" => {
+            options.typical_x =
+                super::optimization_utilities::coordinate_control(value, "typical_x")?
+        }
+        "normalize_direction" => {
+            options.normalize_direction = super::scalars::checked_extract(value)?
+        }
+        "line_search" => options.line_search = line_options(value.cast::<PyDict>()?)?,
+        "retain_history" => options.retain_history = super::scalars::checked_extract(value)?,
+        "retain_derivatives" => {
+            options.retain_derivatives = super::scalars::checked_extract(value)?
+        }
+        "retain_line_search" => {
+            options.retain_line_search = super::scalars::checked_extract(value)?
+        }
+        "history_stride" => options.history_stride = super::scalars::checked_extract(value)?,
+        "history_limit" => options.history_limit = super::scalars::checked_extract(value)?,
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "unknown local gradient option: {name}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Copy a line-search result; the value of a proposal that was not evaluated stays None.
@@ -369,13 +402,15 @@ const LOCAL_GRADIENT_METHOD_NAMES: &[&str] = &[
 /// - `method`: "steepest-descent", "conjugate-gradient", "quasi-newton", or "modified-newton".
 /// - `options`: a dict over the defaults: `max_iterations` 100, `max_evaluations` None (it counts objective
 ///   and constraint rows), `objective_tolerance` 1e-6, `objective_relative_tolerance` 0.0,
-///   `gradient_tolerance` 1e-6, `gradient_step` 6.06e-6, `hessian_step` 1e-4, `typical_x` 1.0,
-///   `use_relative_step_size` True, `gradient_relative_points` and `hessian_relative_points` None (the
-///   default stencils), `evaluation_batch_size` None, `retain_derivative_records` False,
-///   `curvature_tolerance` 1e-12, `normalize_direction` False, `line_search` (a dict with `kind`
+///   `gradient_tolerance` 1e-6, `gradient_step` 6.06e-6, `typical_x` 1.0, `use_relative_step_size` True,
+///   `gradient_relative_points` None (the default stencil), `evaluation_batch_size` None,
+///   `retain_derivative_records` False, `normalize_direction` False, `line_search` (a dict with `kind`
 ///   "golden-section", the default, or "backtracking-search"), `retain_history`, `retain_derivatives`, and
 ///   `retain_line_search` True, `history_stride` 1, `history_limit` None, and `evaluation` (the merit, see
-///   `constraints`).
+///   `constraints`). "quasi-newton" also reads `curvature_tolerance` 1e-12. "modified-newton" also reads
+///   `hessian_step` 1e-4, `hessian_relative_points` None (the default stencil), and `hessian_differences`
+///   "objective-four-probe" ("objective-two-probe" or "gradient-differences"; see the native
+///   `HessianDifferences`).
 /// - `gradient`, `hessian` ("modified-newton" only): return a finite array of matching shape, or a generator
 ///   that yields points inside the bounds, receives each counted objective value, and returns the array.
 /// - `convergence(state)`: receives a dict with `iteration`, `point`, `starting_point`, `objective_value`,
@@ -394,8 +429,8 @@ const LOCAL_GRADIENT_METHOD_NAMES: &[&str] = &[
 ///   report the merit; `feasible`, `success`, `status`, and `constraint_violation` come from the residuals
 ///   and the optional `inequality_tolerances` and `equality_tolerances`.
 ///
-/// Raises `ValueError` for an unknown method or option, `hessian` or `conjugacy_coefficient` with another
-/// method, and tolerances or `evaluation` without `constraints`.
+/// Raises `ValueError` for an unknown method or option, a method-specific option, `hessian`, or
+/// `conjugacy_coefficient` with another method, and tolerances or `evaluation` without `constraints`.
 #[pyfunction(signature = (method, objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, convergence=None, progress=None, conjugacy_coefficient=None, line_search=None, vectorized=false, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -420,21 +455,18 @@ fn optimize_gradient<'py>(
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let selected = match designopt_core::choice!(method, LOCAL_GRADIENT_METHOD_NAMES) {
-        Some("steepest-descent") => GradientMethod::SteepestDescent,
-        Some("conjugate-gradient") => GradientMethod::ConjugateGradient,
-        Some("quasi-newton") => GradientMethod::QuasiNewton,
-        Some("modified-newton") => GradientMethod::ModifiedNewton,
-        _ => {
-            return Err(PyValueError::new_err(
-                designopt_core::choice_names::unknown_choice(
-                    "local gradient method",
-                    method,
-                    LOCAL_GRADIENT_METHOD_NAMES,
-                ),
-            ));
-        }
+    let Some(canonical) = designopt_core::choice!(method, LOCAL_GRADIENT_METHOD_NAMES) else {
+        return Err(PyValueError::new_err(
+            designopt_core::choice_names::unknown_choice(
+                "local gradient method",
+                method,
+                LOCAL_GRADIENT_METHOD_NAMES,
+            ),
+        ));
     };
+    let (options, evaluation) = super::constrained::split_evaluation(options)?;
+    let settings = method_options_onto(options.as_ref(), default_method_options(canonical))?;
+    let selected = settings.method();
     if hessian.is_some() && selected != GradientMethod::ModifiedNewton {
         return Err(PyValueError::new_err(
             "hessian requires method=modified-newton",
@@ -445,8 +477,6 @@ fn optimize_gradient<'py>(
             "conjugacy_coefficient requires method=conjugate-gradient",
         ));
     }
-    let (options, evaluation) = super::constrained::split_evaluation(options)?;
-    let settings = local_options(options.as_ref())?;
     let bounds = super::extract_point_bounds(bounds)?;
     let errors = Rc::new(RefCell::new(None));
     let mut scalar = super::point::PythonObjective {
@@ -594,12 +624,11 @@ fn optimize_gradient<'py>(
     };
     let result = if let Some(native_constraints) = native_constraints.as_mut() {
         gradient_method_with_constraints(
-            selected,
+            &settings,
             &mut scalar,
             initial_point.as_array(),
             &bounds,
             native_constraints,
-            &settings,
             &evaluation,
             callbacks,
             GradientMethodHooks {
@@ -621,41 +650,43 @@ fn optimize_gradient<'py>(
             },
         )
     } else if line_search.is_some() {
-        match selected {
-            GradientMethod::SteepestDescent => steepest_descent_with_line_search(
+        match &settings {
+            GradientMethodOptions::SteepestDescent(options) => steepest_descent_with_line_search(
                 &mut scalar,
                 initial_point.as_array(),
                 &bounds,
-                &settings,
+                options,
                 callbacks,
                 &mut custom_line,
             ),
-            GradientMethod::ConjugateGradient => conjugate_gradient_with_line_search(
+            GradientMethodOptions::ConjugateGradient(options) => {
+                conjugate_gradient_with_line_search(
+                    &mut scalar,
+                    initial_point.as_array(),
+                    &bounds,
+                    options,
+                    callbacks,
+                    if conjugacy_coefficient.is_some() {
+                        Some(&mut coefficient)
+                    } else {
+                        None
+                    },
+                    &mut custom_line,
+                )
+            }
+            GradientMethodOptions::QuasiNewton(options) => quasi_newton_with_line_search(
                 &mut scalar,
                 initial_point.as_array(),
                 &bounds,
-                &settings,
+                options,
                 callbacks,
-                if conjugacy_coefficient.is_some() {
-                    Some(&mut coefficient)
-                } else {
-                    None
-                },
                 &mut custom_line,
             ),
-            GradientMethod::QuasiNewton => quasi_newton_with_line_search(
+            GradientMethodOptions::ModifiedNewton(options) => modified_newton_with_line_search(
                 &mut scalar,
                 initial_point.as_array(),
                 &bounds,
-                &settings,
-                callbacks,
-                &mut custom_line,
-            ),
-            GradientMethod::ModifiedNewton => modified_newton_with_line_search(
-                &mut scalar,
-                initial_point.as_array(),
-                &bounds,
-                &settings,
+                options,
                 callbacks,
                 if hessian.is_some() {
                     Some(&mut second_derivative as &mut dyn Hessian)
@@ -666,19 +697,19 @@ fn optimize_gradient<'py>(
             ),
         }
     } else {
-        match selected {
-            GradientMethod::SteepestDescent => steepest_descent(
+        match &settings {
+            GradientMethodOptions::SteepestDescent(options) => steepest_descent(
                 &mut scalar,
                 initial_point.as_array(),
                 &bounds,
-                &settings,
+                options,
                 callbacks,
             ),
-            GradientMethod::ConjugateGradient => conjugate_gradient(
+            GradientMethodOptions::ConjugateGradient(options) => conjugate_gradient(
                 &mut scalar,
                 initial_point.as_array(),
                 &bounds,
-                &settings,
+                options,
                 callbacks,
                 if conjugacy_coefficient.is_some() {
                     Some(&mut coefficient)
@@ -686,18 +717,18 @@ fn optimize_gradient<'py>(
                     None
                 },
             ),
-            GradientMethod::QuasiNewton => quasi_newton(
+            GradientMethodOptions::QuasiNewton(options) => quasi_newton(
                 &mut scalar,
                 initial_point.as_array(),
                 &bounds,
-                &settings,
+                options,
                 callbacks,
             ),
-            GradientMethod::ModifiedNewton => modified_newton(
+            GradientMethodOptions::ModifiedNewton(options) => modified_newton(
                 &mut scalar,
                 initial_point.as_array(),
                 &bounds,
-                &settings,
+                options,
                 callbacks,
                 if hessian.is_some() {
                     Some(&mut second_derivative as &mut dyn Hessian)

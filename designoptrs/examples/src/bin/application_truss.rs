@@ -17,7 +17,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
-use designopt_plotting::{PlotOptions, truss_svg};
+use designopt_plotting::{AxesOptions, FigureOptions, truss_svg};
 use designopt_truss::{
     TrussAnalysisOptions, TrussModel, analyze_truss_with_options, prepare_truss_geometry,
     two_bar_definition,
@@ -80,11 +80,14 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         result.displacements
     );
     say!(out, "Support reactions [N]:\n{}", result.reactions);
+    let condition_number = result
+        .condition_number
+        .map_or_else(|| "unavailable".to_string(), |value| format!("{value:.3e}"));
     say!(
         out,
-        "Equilibrium backward error: {:.3e}; condition estimate: {:.3e}; conditioning warning: {}",
+        "Equilibrium backward error: {:.3e}; condition number: {}; conditioning warning: {}",
         result.equilibrium_backward_error,
-        result.conditioning_estimate,
+        condition_number,
         result.conditioning_warning
     );
     say!(
@@ -111,13 +114,17 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(result.displacements.view()),
                 100.0,
                 // A truss drawing keeps its size: it is drawn to scale, and its geometry sets the frame.
-                &PlotOptions {
+                "",
+                &FigureOptions {
                     title: "Two-bar truss; deformation magnified 100 times".into(),
-                    x_label: "x [m]".into(),
-                    y_label: "y [m]".into(),
                     width: PANEL_SIZE[0],
                     height: PANEL_SIZE[1],
-                    ..Default::default()
+                    ..FigureOptions::default()
+                },
+                &AxesOptions {
+                    x_label: "x [m]".into(),
+                    y_label: "y [m]".into(),
+                    ..AxesOptions::default()
                 },
             )?,
         )?;

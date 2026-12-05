@@ -42,7 +42,9 @@ use designopt_examples::product_family_demos::{
 };
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{FigureColumn, FigureShape, GOOD_COLOR, item_color};
-use designopt_plotting::{OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, overlay_svg};
+use designopt_plotting::{
+    AxesOptions, FigureOptions, OverlayGeometry, OverlayLayer, OverlayOptions, overlay_svg,
+};
 use designopt_sso::family::{
     AssignmentScheme, ContinuousSearchMethod, ContinuousSearchOptions, FamilyExecution,
     FamilyOptimizationOptions, PreparedFamilyAssignment, box_commonality, group_boxes,
@@ -53,7 +55,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 /// Domain message of `--number-variants`.
-const VARIANTS_MESSAGE: &str = "number_variants must be an integer from 1 through 6";
+const VARIANTS_MESSAGE: &str = "--number-variants must be an integer from 1 through 6";
 /// Domain message of `--evaluation-budget`.
 const BUDGET_MESSAGE: &str = "evaluation_budget must be a nonnegative integer";
 /// Domain message of `--solver-iterations`.
@@ -442,19 +444,23 @@ fn main() -> Result<()> {
             .iter()
             .filter(|layer| !layer.label.is_empty())
             .count();
-        let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+        let square = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+        let square_axes = AxesOptions::default();
         let plot = overlay_svg(
             &layers,
             &OverlayOptions::default(),
-            &PlotOptions {
+            &FigureOptions {
                 title: "Component 1 boxes and verified shared designs".into(),
+                height: legend_height(square.height, labeled, DEFAULT_LEGEND_ENTRIES),
+                ..square
+            },
+            &AxesOptions {
                 x_label: "x1".into(),
                 y_label: "x2".into(),
                 x_limits: Some((0.0, 1.0)),
                 y_limits: Some((0.0, 1.0)),
                 equal_aspect: Some(true),
-                height: legend_height(square.height, labeled, DEFAULT_LEGEND_ENTRIES),
-                ..square
+                ..square_axes.clone()
             },
         )?;
         out.write_svg("box_family_designs.svg", &plot)?;

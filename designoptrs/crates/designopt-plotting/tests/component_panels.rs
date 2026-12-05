@@ -73,7 +73,8 @@ fn component_boxes_draw_one_panel_per_component() {
         &two_components(),
         &[],
         &style,
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     check_xml(&plot);
@@ -102,7 +103,8 @@ fn component_overlay_draws_every_component_on_one_axes() {
         &two_components(),
         &names,
         &style,
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     check_xml(&plot);
@@ -123,7 +125,8 @@ fn component_overlay_draws_every_component_on_one_axes() {
             &[vec![0, 1], vec![2]],
             &[],
             &style,
-            &PlotOptions::default(),
+            &FigureOptions::default(),
+            &AxesOptions::default(),
         ),
         Err(DesignOptError::InvalidInput(_))
     ));
@@ -166,7 +169,8 @@ fn component_regions_reuse_candidate_slices() {
         &slices,
         &[],
         &ComponentPlotOptions::default(),
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     check_xml(&tiles);
@@ -179,7 +183,8 @@ fn component_regions_reuse_candidate_slices() {
             overlay: true,
             ..ComponentPlotOptions::default()
         },
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap();
     check_xml(&overlay);
@@ -191,31 +196,40 @@ fn component_regions_reuse_candidate_slices() {
 #[test]
 fn component_figures_reject_invalid_layouts() {
     let tiles = ComponentPlotOptions::default();
-    let options = PlotOptions::default();
-    let rejected = |indices: &[Vec<usize>], style: &ComponentPlotOptions, options: &PlotOptions| {
+    let options = FigureOptions::default();
+    let linear = AxesOptions::default();
+    let rejected = |indices: &[Vec<usize>],
+                    style: &ComponentPlotOptions,
+                    figure: &FigureOptions,
+                    axes: &AxesOptions| {
         matches!(
-            component_boxes_svg(&LOWER, &UPPER, indices, &[], style, options),
+            component_boxes_svg(&LOWER, &UPPER, indices, &[], style, figure, axes),
             Err(DesignOptError::InvalidInput(_))
         )
     };
-    assert!(rejected(&[vec![0, 4]], &tiles, &options));
-    assert!(rejected(&[vec![0, 1, 2, 3]], &tiles, &options));
+    assert!(rejected(&[vec![0, 4]], &tiles, &options, &linear));
+    assert!(rejected(&[vec![0, 1, 2, 3]], &tiles, &options, &linear));
     let many: Vec<Vec<usize>> = (0..65).map(|i| vec![i % 4]).collect();
-    assert!(rejected(&many, &tiles, &options));
-    let titled = PlotOptions {
+    assert!(rejected(&many, &tiles, &options, &linear));
+    let titled = FigureOptions {
         title: "element boxes".into(),
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
-    assert!(rejected(&two_components(), &tiles, &titled));
-    let logarithmic = PlotOptions {
+    assert!(rejected(&two_components(), &tiles, &titled, &linear));
+    let logarithmic = AxesOptions {
         x_scale: AxisScale::Log,
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
-    assert!(rejected(&two_components(), &tiles, &logarithmic));
+    assert!(rejected(&two_components(), &tiles, &options, &logarithmic));
     let overlay_columns = ComponentPlotOptions {
         overlay: true,
         columns: Some(2),
         ..ComponentPlotOptions::default()
     };
-    assert!(rejected(&two_components(), &overlay_columns, &options));
+    assert!(rejected(
+        &two_components(),
+        &overlay_columns,
+        &options,
+        &linear
+    ));
 }

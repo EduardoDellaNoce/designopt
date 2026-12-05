@@ -7,7 +7,17 @@ import unittest
 
 import numpy as np
 
-from designoptrs import DesignBox, Surrogate, XRayDomain, pairwise_distances, score_deficits
+from designoptrs import (
+    DesignBox,
+    ScheduledSelector,
+    Surrogate,
+    XRayDomain,
+    optimize_gradient,
+    optimize_population,
+    pairwise_distances,
+    scalarize,
+    score_deficits,
+)
 
 
 class ChoiceNameRuleBehavior(unittest.TestCase):
@@ -47,6 +57,27 @@ class ChoiceNameRuleBehavior(unittest.TestCase):
             ValueError, "optimize_hyperparameters must be one of 'all', 'auto', 'none', 'off', 'length_scale', "
             "'signal', 'noise', 'shape'; got 'length scale'"):
             Surrogate("gaussian-process", options={"optimize_hyperparameters": "length scale"})  # type: ignore[arg-type]
+
+    def test_choice_errors_list_the_canonical_hyphenated_names(self) -> None:
+        """An unknown choice raises an error that lists the canonical names, never their underscore spellings."""
+        box = DesignBox([0.0], [1.0])
+        cases = [
+            (lambda: scalarize([[1.0]], aggregation="worst"),  # type: ignore[arg-type]
+             "aggregation must be one of 'linear', 'quadratic', 'worst-case'; got 'worst'"),
+            (lambda: ScheduledSelector("ray"),  # type: ignore[arg-type]
+             "method must be one of 'random', 'line-search', 'optimal'; got 'ray'"),
+            (lambda: ScheduledSelector("optimal", options={"nonconvergence": "skip"}),  # type: ignore[typeddict-item]
+             "nonconvergence must be one of 'use-candidate', 'error'; got 'skip'"),
+            (lambda: optimize_gradient("steepest-descent", lambda point: float(point[0] ** 2), [0.5], box,
+                                       options={"line_search": {"kind": "armijo"}}),  # type: ignore[typeddict-item]
+             "line_search.kind must be one of 'golden-section', 'backtracking-search'; got 'armijo'"),
+            (lambda: optimize_population("particle-swarm", lambda point: float(point[0]), box,
+                                         options={"population": {"invalid_objective": "infinity"}}),  # type: ignore[typeddict-item]
+             "invalid_objective must be one of 'error', 'positive-infinity', 'reject'; got 'infinity'"),
+        ]
+        for call, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, f"^{message}$"):
+                call()
 
     def test_xray_configuration_json_reads_choice_values_under_the_rule(self) -> None:
         """The X-Ray configuration reader accepts respelled choice values and writes the canonical names."""

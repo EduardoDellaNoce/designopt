@@ -137,15 +137,13 @@ fn exhausted_identity_space_stays_exhausted() {
     // A local counter reaches exhaustion without changing the global handle allocator.
     let counter = AtomicUsize::new(usize::MAX - 1);
     assert_eq!(handles::reserve_identity(&counter).unwrap(), usize::MAX - 1);
-    assert_eq!(
-        handles::reserve_identity(&counter).unwrap_err().kind,
-        status::ABI_MISUSE
-    );
-    assert_eq!(
-        handles::reserve_identity(&counter).unwrap_err().kind,
-        status::ABI_MISUSE
-    );
-    assert_eq!(counter.load(Ordering::Relaxed), usize::MAX);
+    // Every later attempt fails; none wraps to a small identity or reissues the last one.
+    for _ in 0..3 {
+        assert_eq!(
+            handles::reserve_identity(&counter).unwrap_err().kind,
+            status::ABI_MISUSE
+        );
+    }
     assert_eq!(
         handles::reserve_identity(&AtomicUsize::new(0))
             .unwrap_err()

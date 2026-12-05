@@ -144,8 +144,9 @@ pub struct CrashGoodGeometry {
 /// # Errors
 ///
 /// `InvalidInput` for an input outside its domain, and when the permitted force cannot create a positive-area
-/// region: the region needs `M > E/(d1 + d2)`, and equality leaves zero area. `Numerical` when the energy, the
-/// permitted force, the polygon, or the box area is not finite.
+/// region: the region is empty for `M < E/(d1 + d2)`, and equality leaves the single good point `F1 = F2 = M`
+/// with zero area. The two messages differ. `Numerical` when the energy, the permitted force, the polygon, or
+/// the box area is not finite.
 pub fn car_crash_good_geometry(
     system_parameters: [f64; 4],
     maximum_acceleration: f64,
@@ -172,9 +173,14 @@ pub fn car_crash_good_geometry(
         ));
     }
     let equal_force = energy / (stroke1 + stroke2);
-    if maximum_force <= equal_force {
+    if maximum_force < equal_force {
         return Err(DesignOptError::InvalidInput(
             "crash good region is empty: acceleration limit cannot absorb the energy".into(),
+        ));
+    }
+    if maximum_force == equal_force {
+        return Err(DesignOptError::InvalidInput(
+            "crash good region has zero area: it is the single equal-force point F1 = F2 = E/(d1 + d2), and a box needs positive area".into(),
         ));
     }
     // Step 2: intersect the energy line with F2=M or F1=0, then close the polygon.

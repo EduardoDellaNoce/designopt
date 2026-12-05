@@ -85,9 +85,6 @@ pub struct LocalOptions {
     /// Positive finite gradient step: relative, or absolute when `use_relative_step_size` is false.
     /// Default: [`DEFAULT_GRADIENT_STEP`].
     pub gradient_step: CoordinateControl,
-    /// Positive finite Hessian step: relative, or absolute when `use_relative_step_size` is false.
-    /// Default: [`DEFAULT_HESSIAN_STEP`].
-    pub hessian_step: CoordinateControl,
     /// Positive coordinate scale of relative steps, used near zero; one scalar or one value per
     /// coordinate. Default: `1.0`.
     pub typical_x: CoordinateControl,
@@ -95,9 +92,7 @@ pub struct LocalOptions {
     ///
     /// `Forward` halves the gradient rows but has O(h) truncation error. Set `gradient_step` to
     /// [`crate::DEFAULT_FORWARD_GRADIENT_STEP`] with it. The less accurate gradient can change the
-    /// path, the counts, and the status. Modified Newton with equal gradient and Hessian steps,
-    /// equal offsets (`gradient_relative_points == hessian_relative_points`), and no derivative
-    /// callbacks reads its gradient from its Hessian samples, so this choice does not apply there.
+    /// path, the counts, and the status.
     pub gradient_stencil: FirstDerivativeStencil,
     /// General stencil offsets of the numerical gradient. Default: `None` (use `gradient_stencil`).
     ///
@@ -107,19 +102,12 @@ pub struct LocalOptions {
     /// Tradeoff: more rows per gradient, and the default step suits the three-point stencil, so set
     /// `gradient_step` for the stencil (for example `1e-3` with five points).
     pub gradient_relative_points: Option<Array1<f64>>,
-    /// General stencil offsets of the numerical modified-Newton Hessian. Default: `None` (nominal
-    /// stencil).
-    ///
-    /// At least three distinct finite integers. They require
-    /// `HessianDifferences::ObjectiveFourProbe` and no Hessian callback. The other methods ignore
-    /// this field, as they ignore `hessian_step`. Tradeoff: about `n^2` times the rows of one offset
-    /// per Hessian.
-    pub hessian_relative_points: Option<Array1<f64>>,
     /// Scale the steps by `max(|x_i|, typical_x_i)` (true), or use them as absolute steps (false).
     /// Default: `true`.
     ///
     /// False uses `h_i = step_i` at every design for every finite-difference derivative of the run,
-    /// nominal or general, also the `GradientDifferences` Hessian. `typical_x` is then unused.
+    /// nominal or general, also the Hessian of [`ModifiedNewtonOptions`]. `typical_x` is then
+    /// unused.
     /// Tradeoff: an absolute step can round away at large coordinates; the representability check
     /// then returns a numerical error.
     pub use_relative_step_size: bool,
@@ -139,16 +127,6 @@ pub struct LocalOptions {
     /// rows and a Hessian record about `2 n^2` rows of `n` coordinates per iteration; counts,
     /// iterates, and statuses do not change.
     pub retain_derivative_records: bool,
-    /// Numerical Hessian formula of modified Newton without a Hessian callback.
-    ///
-    /// Default: [`HessianDifferences::ObjectiveFourProbe`]. `ObjectiveTwoProbe` evaluates about
-    /// half the objective rows per Hessian with larger rounding noise. `GradientDifferences`
-    /// differences the gradient callback and requires one. Both alternatives can change the path,
-    /// the counts, and the status. The other methods do not form a Hessian and ignore this choice.
-    pub hessian_differences: HessianDifferences,
-    /// Finite nonnegative relative positive-curvature guard for dense inverse BFGS updates (see
-    /// [`crate::differentiation::bfgs_inverse_update_with_record`]). Default: `1e-12`.
-    pub curvature_tolerance: f64,
     /// Normalize only the line-search direction, preserving conjugate recurrence scale.
     /// Default: `false`.
     pub normalize_direction: bool,
@@ -186,16 +164,12 @@ impl Default for LocalOptions {
             objective_relative_tolerance: 0.0,
             gradient_tolerance: 1e-6,
             gradient_step: DEFAULT_GRADIENT_STEP.into(),
-            hessian_step: DEFAULT_HESSIAN_STEP.into(),
             typical_x: 1.0.into(),
             gradient_stencil: FirstDerivativeStencil::Central,
             gradient_relative_points: None,
-            hessian_relative_points: None,
             use_relative_step_size: true,
             evaluation_batch_size: None,
             retain_derivative_records: false,
-            hessian_differences: HessianDifferences::ObjectiveFourProbe,
-            curvature_tolerance: 1e-12,
             normalize_direction: false,
             line_search: LineSearchOptions::default(),
             adaptive_initial_step: false,
@@ -213,31 +187,24 @@ impl LocalOptions {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a value outside the domain stated on its field, offsets with fewer than
-    /// two (gradient) or three (Hessian) distinct finite integers, gradient offsets with
-    /// `FirstDerivativeStencil::Forward`, Hessian offsets with another formula than
-    /// `ObjectiveFourProbe`, `evaluation_batch_size == Some(0)`, or invalid line-search controls.
+    /// `InvalidInput` for a value outside the domain stated on its field, gradient offsets with
+    /// fewer than two distinct finite integers or with `FirstDerivativeStencil::Forward`,
+    /// `evaluation_batch_size == Some(0)`, or invalid line-search controls.
     pub fn validate(&self) -> Result<()> {
         validate_first_derivative_points(
             self.gradient_relative_points.as_ref(),
             "gradient_relative_points",
             self.gradient_stencil,
         )?;
-        validate_hessian_points(
-            self.hessian_relative_points.as_ref(),
-            self.hessian_differences,
-        )?;
         validate_evaluation_batch_size(self.evaluation_batch_size)?;
         if !self.objective_tolerance.is_finite()
             || self.objective_tolerance < 0.0
             || !self.gradient_tolerance.is_finite()
             || self.gradient_tolerance < 0.0
-            || !self.curvature_tolerance.is_finite()
-            || self.curvature_tolerance < 0.0
             || self.history_stride == 0
             || self.history_limit == Some(0)
         {
-            return Err(DesignOptError::InvalidInput("local controls require finite nonnegative tolerances, positive derivative steps/history settings, and a finite nonnegative curvature_tolerance".into()));
+            return Err(DesignOptError::InvalidInput("local controls require finite nonnegative tolerances and positive history settings".into()));
         }
         if !self.objective_relative_tolerance.is_finite() || self.objective_relative_tolerance < 0.0
         {
@@ -246,9 +213,199 @@ impl LocalOptions {
             ));
         }
         self.gradient_step.validate("gradient_step")?;
-        self.hessian_step.validate("hessian_step")?;
         self.typical_x.validate("typical_x")?;
         self.line_search.validate()
+    }
+}
+
+/// Configure quasi-Newton: the shared [`LocalOptions`] and the guard of the inverse BFGS update.
+#[derive(Clone, Debug)]
+pub struct QuasiNewtonOptions {
+    /// Controls shared by the four gradient methods. Default: [`LocalOptions::default`].
+    pub local: LocalOptions,
+    /// Finite nonnegative relative positive-curvature guard for dense inverse BFGS updates (see
+    /// [`crate::differentiation::bfgs_inverse_update_with_record`]). Default: `1e-12`.
+    pub curvature_tolerance: f64,
+}
+
+impl Default for QuasiNewtonOptions {
+    /// Return the defaults stated on each field.
+    fn default() -> Self {
+        Self {
+            local: LocalOptions::default(),
+            curvature_tolerance: 1e-12,
+        }
+    }
+}
+
+impl QuasiNewtonOptions {
+    /// Validate the shared controls and the curvature guard.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`LocalOptions::validate`], and `InvalidInput` for a negative or nonfinite
+    /// `curvature_tolerance`.
+    pub fn validate(&self) -> Result<()> {
+        self.local.validate()?;
+        if !self.curvature_tolerance.is_finite() || self.curvature_tolerance < 0.0 {
+            return Err(DesignOptError::InvalidInput(
+                "curvature_tolerance must be finite and nonnegative".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Configure modified Newton: the shared [`LocalOptions`] and the numerical Hessian.
+///
+/// The Hessian fields apply when no Hessian callback is supplied.
+#[derive(Clone, Debug)]
+pub struct ModifiedNewtonOptions {
+    /// Controls shared by the four gradient methods. Default: [`LocalOptions::default`].
+    pub local: LocalOptions,
+    /// Positive finite Hessian step: relative, or absolute when `local.use_relative_step_size` is
+    /// false. Default: [`DEFAULT_HESSIAN_STEP`].
+    ///
+    /// Without derivative callbacks, with the central `local.gradient_stencil`, steps equal to
+    /// `local.gradient_step`, and offsets equal to `local.gradient_relative_points`, the solver
+    /// reads its gradient from the Hessian samples. This saves the rows of a gradient sweep.
+    pub hessian_step: CoordinateControl,
+    /// General stencil offsets of the numerical Hessian. Default: `None` (nominal stencil).
+    ///
+    /// At least three distinct finite integers. They require
+    /// `HessianDifferences::ObjectiveFourProbe`. Tradeoff: about `n^2` times the rows of one offset
+    /// per Hessian.
+    pub hessian_relative_points: Option<Array1<f64>>,
+    /// Numerical Hessian formula. Default: [`HessianDifferences::ObjectiveFourProbe`].
+    ///
+    /// `ObjectiveTwoProbe` evaluates about half the objective rows per Hessian with larger
+    /// rounding noise. `GradientDifferences` differences the gradient callback and requires one.
+    /// Both alternatives can change the path, the counts, and the status.
+    pub hessian_differences: HessianDifferences,
+}
+
+impl Default for ModifiedNewtonOptions {
+    /// Return the defaults stated on each field.
+    fn default() -> Self {
+        Self {
+            local: LocalOptions::default(),
+            hessian_step: DEFAULT_HESSIAN_STEP.into(),
+            hessian_relative_points: None,
+            hessian_differences: HessianDifferences::ObjectiveFourProbe,
+        }
+    }
+}
+
+impl ModifiedNewtonOptions {
+    /// Validate the shared controls and the Hessian controls.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`LocalOptions::validate`], and `InvalidInput` for a nonpositive or nonfinite
+    /// `hessian_step`, or Hessian offsets with fewer than three distinct finite integers or with
+    /// another formula than `ObjectiveFourProbe`.
+    pub fn validate(&self) -> Result<()> {
+        self.local.validate()?;
+        validate_hessian_points(
+            self.hessian_relative_points.as_ref(),
+            self.hessian_differences,
+        )?;
+        self.hessian_step.validate("hessian_step")
+    }
+}
+
+/// Select one gradient method together with its options.
+///
+/// Each variant holds the options type of its method, so a field of another method cannot be
+/// set. [`gradient_method_with_constraints`] takes this value.
+#[derive(Clone, Debug)]
+pub enum GradientMethodOptions {
+    /// Steepest descent with its options.
+    SteepestDescent(LocalOptions),
+    /// Conjugate gradient with its options.
+    ConjugateGradient(LocalOptions),
+    /// Quasi-Newton with its options.
+    QuasiNewton(QuasiNewtonOptions),
+    /// Modified Newton with its options.
+    ModifiedNewton(ModifiedNewtonOptions),
+}
+
+impl GradientMethodOptions {
+    /// Return the selected method.
+    pub fn method(&self) -> GradientMethod {
+        self.settings().method()
+    }
+
+    /// Return the controls shared by the four methods.
+    pub fn local(&self) -> &LocalOptions {
+        self.settings().local()
+    }
+
+    /// Return the controls shared by the four methods for a change.
+    pub fn local_mut(&mut self) -> &mut LocalOptions {
+        match self {
+            Self::SteepestDescent(options) | Self::ConjugateGradient(options) => options,
+            Self::QuasiNewton(options) => &mut options.local,
+            Self::ModifiedNewton(options) => &mut options.local,
+        }
+    }
+
+    /// Validate the options of the selected method.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the `validate` method of the selected options type.
+    pub fn validate(&self) -> Result<()> {
+        self.settings().validate()
+    }
+
+    /// Borrow the options in the form that the shared solver reads.
+    fn settings(&self) -> MethodSettings<'_> {
+        match self {
+            Self::SteepestDescent(options) => MethodSettings::SteepestDescent(options),
+            Self::ConjugateGradient(options) => MethodSettings::ConjugateGradient(options),
+            Self::QuasiNewton(options) => MethodSettings::QuasiNewton(options),
+            Self::ModifiedNewton(options) => MethodSettings::ModifiedNewton(options),
+        }
+    }
+}
+
+/// Borrowed options of one method. The plain method functions pass their options without a copy.
+#[derive(Clone, Copy)]
+enum MethodSettings<'a> {
+    SteepestDescent(&'a LocalOptions),
+    ConjugateGradient(&'a LocalOptions),
+    QuasiNewton(&'a QuasiNewtonOptions),
+    ModifiedNewton(&'a ModifiedNewtonOptions),
+}
+
+impl<'a> MethodSettings<'a> {
+    /// Return the selected method.
+    fn method(self) -> GradientMethod {
+        match self {
+            Self::SteepestDescent(_) => GradientMethod::SteepestDescent,
+            Self::ConjugateGradient(_) => GradientMethod::ConjugateGradient,
+            Self::QuasiNewton(_) => GradientMethod::QuasiNewton,
+            Self::ModifiedNewton(_) => GradientMethod::ModifiedNewton,
+        }
+    }
+
+    /// Return the controls shared by the four methods.
+    fn local(self) -> &'a LocalOptions {
+        match self {
+            Self::SteepestDescent(options) | Self::ConjugateGradient(options) => options,
+            Self::QuasiNewton(options) => &options.local,
+            Self::ModifiedNewton(options) => &options.local,
+        }
+    }
+
+    /// Validate the options of the selected method.
+    fn validate(self) -> Result<()> {
+        match self {
+            Self::SteepestDescent(options) | Self::ConjugateGradient(options) => options.validate(),
+            Self::QuasiNewton(options) => options.validate(),
+            Self::ModifiedNewton(options) => options.validate(),
+        }
     }
 }
 
@@ -547,11 +704,10 @@ pub fn steepest_descent(
     callbacks: GradientCallbacks<'_>,
 ) -> Result<GradientOptimizationResult> {
     local_solve(
-        GradientMethod::SteepestDescent,
+        MethodSettings::SteepestDescent(options),
         objective,
         initial_point,
         bounds,
-        options,
         callbacks,
         None,
         None,
@@ -574,11 +730,10 @@ pub fn conjugate_gradient(
     coefficient: Option<&mut ConjugacyCoefficientCallback<'_>>,
 ) -> Result<GradientOptimizationResult> {
     local_solve(
-        GradientMethod::ConjugateGradient,
+        MethodSettings::ConjugateGradient(options),
         objective,
         initial_point,
         bounds,
-        options,
         callbacks,
         None,
         coefficient,
@@ -623,22 +778,21 @@ pub fn fletcher_reeves_coefficient(
 ///
 /// Inputs, outputs, and errors follow [`steepest_descent`]. The inverse Hessian starts at the
 /// identity, and each secant pair updates it with [`bfgs_inverse_update`] under
-/// `options.curvature_tolerance`; a rejected update keeps the matrix. The dense matrix costs
+/// [`QuasiNewtonOptions::curvature_tolerance`]; a rejected update keeps the matrix. The dense matrix costs
 /// quadratic storage and work; use [`crate::limited_memory_bfgs()`] when the variable count makes
 /// that costly.
 pub fn quasi_newton(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
-    options: &LocalOptions,
+    options: &QuasiNewtonOptions,
     callbacks: GradientCallbacks<'_>,
 ) -> Result<GradientOptimizationResult> {
     local_solve(
-        GradientMethod::QuasiNewton,
+        MethodSettings::QuasiNewton(options),
         objective,
         initial_point,
         bounds,
-        options,
         callbacks,
         None,
         None,
@@ -649,7 +803,7 @@ pub fn quasi_newton(
 /// Minimize one finite bounded scalar with checked Newton systems and projected gradient safeguards.
 ///
 /// Inputs, outputs, and errors follow [`steepest_descent`]. `hessian` supplies the symmetric
-/// Hessian; without it, `options.hessian_differences` selects the numerical formula. Newton solves
+/// Hessian; without it, [`ModifiedNewtonOptions::hessian_differences`] selects the numerical formula. Newton solves
 /// `(H + shift I) d = -g` on the free coordinates. A direction that is not a descent direction falls
 /// back to `-pg`.
 ///
@@ -662,16 +816,15 @@ pub fn modified_newton(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
-    options: &LocalOptions,
+    options: &ModifiedNewtonOptions,
     callbacks: GradientCallbacks<'_>,
     hessian: Option<&mut dyn Hessian>,
 ) -> Result<GradientOptimizationResult> {
     local_solve(
-        GradientMethod::ModifiedNewton,
+        MethodSettings::ModifiedNewton(options),
         objective,
         initial_point,
         bounds,
-        options,
         callbacks,
         hessian,
         None,
@@ -695,11 +848,10 @@ pub fn steepest_descent_with_line_search(
     line_search: &mut dyn LineSearch,
 ) -> Result<GradientOptimizationResult> {
     local_solve(
-        GradientMethod::SteepestDescent,
+        MethodSettings::SteepestDescent(options),
         objective,
         initial_point,
         bounds,
-        options,
         callbacks,
         None,
         None,
@@ -721,11 +873,10 @@ pub fn conjugate_gradient_with_line_search(
     line_search: &mut dyn LineSearch,
 ) -> Result<GradientOptimizationResult> {
     local_solve(
-        GradientMethod::ConjugateGradient,
+        MethodSettings::ConjugateGradient(options),
         objective,
         initial_point,
         bounds,
-        options,
         callbacks,
         None,
         coefficient,
@@ -742,16 +893,15 @@ pub fn quasi_newton_with_line_search(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
-    options: &LocalOptions,
+    options: &QuasiNewtonOptions,
     callbacks: GradientCallbacks<'_>,
     line_search: &mut dyn LineSearch,
 ) -> Result<GradientOptimizationResult> {
     local_solve(
-        GradientMethod::QuasiNewton,
+        MethodSettings::QuasiNewton(options),
         objective,
         initial_point,
         bounds,
-        options,
         callbacks,
         None,
         None,
@@ -767,17 +917,16 @@ pub fn modified_newton_with_line_search(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
-    options: &LocalOptions,
+    options: &ModifiedNewtonOptions,
     callbacks: GradientCallbacks<'_>,
     hessian: Option<&mut dyn Hessian>,
     line_search: &mut dyn LineSearch,
 ) -> Result<GradientOptimizationResult> {
     local_solve(
-        GradientMethod::ModifiedNewton,
+        MethodSettings::ModifiedNewton(options),
         objective,
         initial_point,
         bounds,
-        options,
         callbacks,
         hessian,
         None,
@@ -802,12 +951,12 @@ pub struct GradientMethodHooks<'a> {
 ///
 /// # Inputs and outputs
 ///
-/// `method` selects steepest descent, conjugate gradient, quasi-Newton, or modified Newton. The
-/// scalar `objective` is the raw objective. `constraints` supplies the residuals and their
+/// `options` selects steepest descent, conjugate gradient, quasi-Newton, or modified Newton, with the
+/// options of that method. The scalar `objective` is the raw objective. `constraints` supplies the residuals and their
 /// tolerances. `evaluation` is the scalarization and constraint-merit policy of the minimized merit,
 /// applied to the residuals of `constraints`. The default policy has no terms, so the merit equals
-/// the objective; the residuals are still evaluated and qualify the returned design. `options`,
-/// `callbacks`, and `hooks` follow the plain methods. A supplied gradient, Hessian, conjugacy
+/// the objective; the residuals are still evaluated and qualify the returned design. `callbacks` and
+/// `hooks` follow the plain methods. A supplied gradient, Hessian, conjugacy
 /// coefficient, or line search works on the merit, not on the raw objective.
 ///
 /// The result has the fields of the plain methods. `objective_value`, `initial_objective_value`,
@@ -818,7 +967,7 @@ pub struct GradientMethodHooks<'a> {
 /// # Algorithm and limits
 ///
 /// Each merit row costs one objective row and one constraint row; finite-difference probes evaluate
-/// the merit, so they call the constraints too. `options.max_evaluations` caps the sum of objective
+/// the merit, so they call the constraints too. `LocalOptions::max_evaluations` caps the sum of objective
 /// and constraint rows, as `ConstrainedOptions::max_evaluations` does. A denied row ends the run
 /// with `MaxEvaluations` at the last accepted design. A `+inf` trial merit (a barrier at or beyond
 /// its boundary, or a saturated penalty) is valid: it ranks after every finite merit, so the line
@@ -848,16 +997,17 @@ pub struct GradientMethodHooks<'a> {
 /// - Callback and merit errors pass through.
 #[allow(clippy::too_many_arguments)]
 pub fn gradient_method_with_constraints(
-    method: GradientMethod,
+    options: &GradientMethodOptions,
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     constraints: &mut NonlinearConstraints<'_>,
-    options: &LocalOptions,
     evaluation: &EvaluationOptions,
     callbacks: GradientCallbacks<'_>,
     hooks: GradientMethodHooks<'_>,
 ) -> Result<GradientOptimizationResult> {
+    let settings = options.settings();
+    let method = settings.method();
     if hooks.hessian.is_some() && method != GradientMethod::ModifiedNewton {
         return Err(DesignOptError::InvalidInput(
             "hessian applies only to modified-newton".into(),
@@ -877,15 +1027,14 @@ pub fn gradient_method_with_constraints(
         objective,
         bounds,
         constraints,
-        options.max_evaluations,
+        settings.local().max_evaluations,
         evaluation,
         |calls| {
             local_solve_counted(
-                method,
+                settings,
                 calls,
                 initial_point,
                 bounds,
-                options,
                 callbacks,
                 hessian,
                 conjugacy_coefficient,
@@ -914,23 +1063,21 @@ pub fn gradient_method_with_constraints(
 /// Execute the shared bounded search on a physical objective with its own hard evaluation cap.
 #[allow(clippy::too_many_arguments)]
 fn local_solve(
-    method: GradientMethod,
+    options: MethodSettings<'_>,
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
-    options: &LocalOptions,
     callbacks: GradientCallbacks<'_>,
     hessian_callback: Option<&mut dyn Hessian>,
     coefficient_callback: Option<&mut ConjugacyCoefficientCallback<'_>>,
     line_search_callback: Option<&mut dyn LineSearch>,
 ) -> Result<GradientOptimizationResult> {
-    let mut calls = CountedObjective::new(objective, options.max_evaluations);
+    let mut calls = CountedObjective::new(objective, options.local().max_evaluations);
     local_solve_counted(
-        method,
+        options,
         &mut calls,
         initial_point,
         bounds,
-        options,
         callbacks,
         hessian_callback,
         coefficient_callback,
@@ -941,20 +1088,19 @@ fn local_solve(
 /// Run `quasi_newton` on an existing physical or transformed counting boundary.
 ///
 /// Inputs and output follow `quasi_newton`. The caller owns the row limit, so
-/// `options.max_evaluations` is unused here. Constrained subproblems use this entry point.
+/// `options.local.max_evaluations` is unused here. Constrained subproblems use this entry point.
 pub(crate) fn quasi_newton_counted(
     calls: &mut CountedObjective<'_>,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
-    options: &LocalOptions,
+    options: &QuasiNewtonOptions,
     callbacks: GradientCallbacks<'_>,
 ) -> Result<GradientOptimizationResult> {
     local_solve_counted(
-        GradientMethod::QuasiNewton,
+        MethodSettings::QuasiNewton(options),
         calls,
         initial_point,
         bounds,
-        options,
         callbacks,
         None,
         None,
@@ -965,21 +1111,26 @@ pub(crate) fn quasi_newton_counted(
 /// Execute the shared bounded search and evidence flow while keeping each direction formula visible.
 #[allow(clippy::too_many_arguments)]
 fn local_solve_counted(
-    method: GradientMethod,
+    settings: MethodSettings<'_>,
     calls: &mut CountedObjective<'_>,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
-    options: &LocalOptions,
     mut callbacks: GradientCallbacks<'_>,
     mut hessian_callback: Option<&mut dyn Hessian>,
     mut coefficient_callback: Option<&mut ConjugacyCoefficientCallback<'_>>,
     mut line_search_callback: Option<&mut dyn LineSearch>,
 ) -> Result<GradientOptimizationResult> {
     let start = Instant::now();
-    options.validate()?;
+    settings.validate()?;
     validate_domain(initial_point, Some(bounds))?;
-    if method == GradientMethod::ModifiedNewton
-        && options.hessian_differences == HessianDifferences::GradientDifferences
+    let method = settings.method();
+    let options = settings.local();
+    let newton = match settings {
+        MethodSettings::ModifiedNewton(newton) => Some(newton),
+        _ => None,
+    };
+    if let Some(newton) = newton
+        && newton.hessian_differences == HessianDifferences::GradientDifferences
         && hessian_callback.is_none()
         && callbacks.gradient.is_none()
     {
@@ -987,19 +1138,24 @@ fn local_solve_counted(
             "hessian_differences GradientDifferences requires a gradient callback".into(),
         ));
     }
-    // With equal steps, equal offsets, and no derivative callbacks, the Hessian samples also give
-    // the gradient. Nominal stencils run the axial stage before the stationarity test and the mixed
+    // With the central stencil, equal steps, equal offsets, and no derivative callbacks, the
+    // Hessian samples also give the gradient. Nominal stencils run the axial stage before the stationarity test and the mixed
     // stage after it. General offsets evaluate the complete core Hessian plan before the test.
-    let shared_stencil = method == GradientMethod::ModifiedNewton
-        && callbacks.gradient.is_none()
-        && hessian_callback.is_none()
-        && options.gradient_relative_points == options.hessian_relative_points
-        && options
-            .gradient_step
-            .expand(initial_point.len(), "gradient_step")?
-            == options
-                .hessian_step
-                .expand(initial_point.len(), "hessian_step")?;
+    let shared_stencil = match newton {
+        Some(newton) => {
+            callbacks.gradient.is_none()
+                && hessian_callback.is_none()
+                && options.gradient_stencil == FirstDerivativeStencil::Central
+                && options.gradient_relative_points == newton.hessian_relative_points
+                && options
+                    .gradient_step
+                    .expand(initial_point.len(), "gradient_step")?
+                    == newton
+                        .hessian_step
+                        .expand(initial_point.len(), "hessian_step")?
+        }
+        None => false,
+    };
     let mut current = initial_point.to_owned();
     calls.counts.analytic_gradient = callbacks.gradient.as_ref().map(|_| 0);
     calls.counts.analytic_hessian = hessian_callback.as_ref().map(|_| 0);
@@ -1035,14 +1191,17 @@ fn local_solve_counted(
         evaluation_batch_size: options.evaluation_batch_size,
         retain_record: keep_records,
     };
-    let hessian_controls = HessianControls {
+    // Only modified Newton estimates a Hessian, so only it has Hessian controls.
+    let hessian_controls = newton.map(|newton| HessianControls {
         derivative: DerivativeControls {
-            step: &options.hessian_step,
-            relative_points: options.hessian_relative_points.as_ref(),
+            step: &newton.hessian_step,
+            relative_points: newton.hessian_relative_points.as_ref(),
             ..gradient_controls
         },
-        differences: options.hessian_differences,
-    };
+        differences: newton.hessian_differences,
+    });
+    // The controls of the Hessian sweep that also supplies the gradient, if any.
+    let shared_controls = hessian_controls.as_ref().filter(|_| shared_stencil);
     while n_iterations < options.max_iterations || stagnant {
         let Some(current_value) = value else { break };
         let mut hessian: Option<Array2<f64>> = None;
@@ -1051,68 +1210,69 @@ fn local_solve_counted(
         let mut shared_hessian: Option<RecordedDerivative<Array2<f64>>> = None;
         let mut gradient_record = None;
         let mut hessian_record = None;
-        let gradient =
-            if shared_stencil && let Some(offsets) = hessian_controls.derivative.relative_points {
-                let Some(result) = general_objective_derivative(
-                    calls,
-                    &current,
-                    current_value,
-                    bounds,
-                    &hessian_controls.derivative,
-                    offsets,
-                    DerivativeOrder::Hessian,
-                )?
-                else {
-                    status = OptimizationStatus::MaxEvaluations;
-                    break;
-                };
-                calls.counts.gradient += 1;
-                calls.counts.hessian += 1;
-                let gradient: Array1<f64> = result.jacobian.iter().copied().collect();
-                let matrix = result
-                    .hessian
-                    .as_ref()
-                    .expect("a Hessian plan returns second derivatives")
-                    .index_axis(Axis(0), 0)
-                    .index_axis(Axis(0), 0)
-                    .to_owned();
-                shared_hessian = Some(RecordedDerivative {
-                    value: matrix,
-                    record: keep_records.then_some(result),
-                });
-                gradient
-            } else if shared_stencil {
-                let Some(stage) = calculate_axial_stage(
-                    calls,
-                    &current,
-                    current_value,
-                    bounds,
-                    &hessian_controls.derivative,
-                )?
-                else {
-                    status = OptimizationStatus::MaxEvaluations;
-                    break;
-                };
-                let gradient = stage.gradient.clone();
-                axial = Some(stage);
-                gradient
-            } else {
-                let Some(gradient) = calculate_gradient(
-                    calls,
-                    &current,
-                    current_value,
-                    bounds,
-                    &gradient_controls,
-                    options.gradient_stencil,
-                    &mut callbacks.gradient,
-                )?
-                else {
-                    status = OptimizationStatus::MaxEvaluations;
-                    break;
-                };
-                gradient_record = gradient.record;
-                gradient.value
+        let gradient = if let Some(controls) = shared_controls
+            && let Some(offsets) = controls.derivative.relative_points
+        {
+            let Some(result) = general_objective_derivative(
+                calls,
+                &current,
+                current_value,
+                bounds,
+                &controls.derivative,
+                offsets,
+                DerivativeOrder::Hessian,
+            )?
+            else {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
             };
+            calls.counts.gradient += 1;
+            calls.counts.hessian += 1;
+            let gradient: Array1<f64> = result.jacobian.iter().copied().collect();
+            let matrix = result
+                .hessian
+                .as_ref()
+                .expect("a Hessian plan returns second derivatives")
+                .index_axis(Axis(0), 0)
+                .index_axis(Axis(0), 0)
+                .to_owned();
+            shared_hessian = Some(RecordedDerivative {
+                value: matrix,
+                record: keep_records.then_some(result),
+            });
+            gradient
+        } else if let Some(controls) = shared_controls {
+            let Some(stage) = calculate_axial_stage(
+                calls,
+                &current,
+                current_value,
+                bounds,
+                &controls.derivative,
+            )?
+            else {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
+            };
+            let gradient = stage.gradient.clone();
+            axial = Some(stage);
+            gradient
+        } else {
+            let Some(gradient) = calculate_gradient(
+                calls,
+                &current,
+                current_value,
+                bounds,
+                &gradient_controls,
+                options.gradient_stencil,
+                &mut callbacks.gradient,
+            )?
+            else {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
+            };
+            gradient_record = gradient.record;
+            gradient.value
+        };
         let (projected, blocked) = projected_gradient(&current, &gradient, bounds);
         let stationarity = projected.iter().fold(0.0_f64, |m, g| m.max(g.abs()));
         norm = Some(stationarity);
@@ -1134,9 +1294,9 @@ fn local_solve_counted(
         let mut curvature = None;
         let mut update = None;
         let mut shift = None;
-        let mut direction = match method {
-            GradientMethod::SteepestDescent => -&gradient,
-            GradientMethod::ConjugateGradient => {
+        let mut direction = match settings {
+            MethodSettings::SteepestDescent(_) => -&gradient,
+            MethodSettings::ConjugateGradient(_) => {
                 let beta = match coefficient_callback.as_mut() {
                     Some(callback) => callback(projected.view(), previous_projected.view())?,
                     None => {
@@ -1165,7 +1325,7 @@ fn local_solve_counted(
                 }
                 candidate
             }
-            GradientMethod::QuasiNewton => {
+            MethodSettings::QuasiNewton(quasi) => {
                 let matrix = inverse.as_mut().expect("quasi-Newton matrix");
                 if let (Some(old_point), Some(old_gradient)) = (&previous_point, &previous_gradient)
                 {
@@ -1176,7 +1336,7 @@ fn local_solve_counted(
                         matrix,
                         step.view(),
                         change.view(),
-                        options.curvature_tolerance,
+                        quasi.curvature_tolerance,
                     )?;
                     *matrix = updated;
                     update = Some(applied);
@@ -1224,15 +1384,18 @@ fn local_solve_counted(
                     candidate
                 }
             }
-            GradientMethod::ModifiedNewton => {
+            MethodSettings::ModifiedNewton(_) => {
+                let controls = hessian_controls
+                    .as_ref()
+                    .expect("modified Newton has Hessian controls");
                 let computed = match (axial.take(), shared_hessian.take()) {
                     (Some(stage), _) => complete_axial_hessian(
                         calls,
                         &current,
                         bounds,
                         stage,
-                        options.hessian_differences,
-                        &hessian_controls.derivative,
+                        controls.differences,
+                        &controls.derivative,
                     )?,
                     (None, Some(shared)) => Some(shared),
                     (None, None) => calculate_solver_hessian(
@@ -1241,7 +1404,7 @@ fn local_solve_counted(
                         current_value,
                         Some(&gradient),
                         bounds,
-                        &hessian_controls,
+                        controls,
                         &mut hessian_callback,
                         &mut callbacks.gradient,
                     )?,

@@ -42,9 +42,9 @@ use designopt_examples::sso_figures::box_run_history;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{GOOD_COLOR, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    BoxSceneStyle, Camera3d, FieldLimits, PlotOptions, Point3d, Scene3d, SceneLegendEntry,
-    SceneSymbol, SsoMetricOptions, SvgPlot, box_scene, ellipsoid_scene, scene3d_svg,
-    sso_metric_views, svg_grid,
+    AxesOptions, BoxSceneStyle, Camera3d, FieldLimits, FigureOptions, Point3d, Scene3d,
+    SceneLegendEntry, SceneSymbol, SsoMetricOptions, SvgPlot, box_scene, ellipsoid_scene,
+    scene3d_svg, sso_metric_views, svg_grid,
 };
 use designopt_sso::{
     BoxOptimizationResult, BoxSsoOptions, LeannessPolicy, RequirementSpace, label_evaluation,
@@ -406,11 +406,12 @@ fn requirement_space_boxes(
                 axis_labels: ["x1".into(), "x2".into(), "x3".into()],
                 ..Default::default()
             },
-            &PlotOptions {
+            &FigureOptions {
                 width: 560,
                 height: 520,
-                ..Default::default()
+                ..FigureOptions::default()
             },
+            &AxesOptions::default(),
         )?);
     }
     svg_grid(&plots, 2)

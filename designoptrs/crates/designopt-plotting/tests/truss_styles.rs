@@ -1,4 +1,5 @@
-//! Truss diagram layer and label styles override defaults in a fixed precedence.
+//! Truss diagram layer and label styles override defaults in a fixed precedence, and only the
+//! styles of drawn layers and labels are checked.
 //! The stroke pattern names that cross the Python interface read back exactly.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -7,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use designopt_plotting::{
-    Camera3d, DesignOptError, LinePattern, PlotOptions, SvgPlot, TrussData, TrussLineStyle,
-    TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
+    AxesOptions, Camera3d, DesignOptError, FigureOptions, LinePattern, SvgPlot, TrussData,
+    TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
 };
 use ndarray::{Array2, array};
 
@@ -95,7 +96,8 @@ fn layer_styles_override_shared_and_default_styles() {
         let plot = truss_diagnostic_svg(
             &fixture(&nodes, &displacement),
             &style,
-            &PlotOptions::default(),
+            &FigureOptions::default(),
+            &AxesOptions::default(),
         )
         .unwrap();
         let paths = elements(&plot, "path");
@@ -150,7 +152,8 @@ fn bar_number_style_sets_size_color_and_chip() {
         let plot = truss_diagnostic_svg(
             &fixture(&nodes, &displacement),
             &style,
-            &PlotOptions::default(),
+            &FigureOptions::default(),
+            &AxesOptions::default(),
         )
         .unwrap();
         let numbers: Vec<_> = elements(&plot, "text")
@@ -166,6 +169,68 @@ fn bar_number_style_sets_size_color_and_chip() {
                 .any(|rect| has(rect, &[("fill-opacity", "0.92")]))
         );
     }
+}
+
+/// A member without a finite response keeps its number, in 2D and in 3D.
+#[test]
+fn every_drawn_member_gets_its_number() {
+    let (nodes, displacement) = (fixture_nodes(), fixture_displacement());
+    let data = TrussData {
+        element_response: Some(&[1.0, f64::NAN]),
+        ..fixture(&nodes, &displacement)
+    };
+    let mut style = TrussPlotOptions {
+        show_bar_numbers: true,
+        bar_number_options: TrussTextStyle {
+            fontsize: Some(17.0),
+            ..TrussTextStyle::default()
+        },
+        ..TrussPlotOptions::default()
+    };
+    for camera in [None, Some(Camera3d::default())] {
+        style.camera = camera;
+        let plot = truss_diagnostic_svg(
+            &data,
+            &style,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap();
+        let numbers = elements(&plot, "text")
+            .into_iter()
+            .filter(|text| has(text, &[("font-size", "17")]))
+            .count();
+        assert_eq!(numbers, 2);
+    }
+}
+
+/// An invalid style of a layer or label that is not drawn is not an error.
+#[test]
+fn unused_truss_styles_are_not_checked() {
+    let (nodes, displacement) = (fixture_nodes(), fixture_displacement());
+    let data = TrussData {
+        node_displacements: None,
+        ..fixture(&nodes, &displacement)
+    };
+    let style = TrussPlotOptions {
+        deformed_options: TrussLineStyle {
+            linewidth: Some(0.0),
+            ..TrussLineStyle::default()
+        },
+        bar_number_options: TrussTextStyle {
+            fontsize: Some(0.0),
+            ..TrussTextStyle::default()
+        },
+        ..TrussPlotOptions::default()
+    };
+    let plot = truss_diagnostic_svg(
+        &data,
+        &style,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(plot.plotted, 2);
 }
 
 /// Style widths outside (0, 32] and member-number font sizes outside (0, 64] are input errors.
@@ -193,7 +258,12 @@ fn invalid_truss_styles_are_input_errors() {
                 ..TrussPlotOptions::default()
             },
         ] {
-            let result = truss_diagnostic_svg(&data, &style, &PlotOptions::default());
+            let result = truss_diagnostic_svg(
+                &data,
+                &style,
+                &FigureOptions::default(),
+                &AxesOptions::default(),
+            );
             assert!(
                 matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == width_message),
                 "width {width}: {result:?}"
@@ -209,7 +279,12 @@ fn invalid_truss_styles_are_input_errors() {
             },
             ..TrussPlotOptions::default()
         };
-        let result = truss_diagnostic_svg(&data, &style, &PlotOptions::default());
+        let result = truss_diagnostic_svg(
+            &data,
+            &style,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        );
         assert!(
             matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == "truss label font size must lie in (0,64]"),
             "font size {size}: {result:?}"

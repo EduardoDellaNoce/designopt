@@ -254,7 +254,7 @@ pub struct ObjectiveGrid {
 }
 
 /// Layout and display choices of a population stage view. Size, title, and marker budget come
-/// from `PlotOptions`.
+/// from [`crate::FigureOptions`].
 #[derive(Debug, Clone)]
 pub struct PopulationStageOptions {
     /// One axis name per design variable; empty uses `x1`, `x2`, ... (one-based, plain text).

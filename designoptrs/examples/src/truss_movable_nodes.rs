@@ -82,13 +82,13 @@ use designopt_core::{
 use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
 use designopt_plotting::style::{CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
-    AzimuthRotationOptions, Camera3d, CandidateSliceData, NamedPlot, PlotOptions, Scene3d,
-    SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SvgPlot, TrussRegionLayer,
+    AxesOptions, AzimuthRotationOptions, Camera3d, CandidateSliceData, FigureOptions, NamedPlot,
+    Scene3d, SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SvgPlot, TrussRegionLayer,
     TrussStructureData, TrussStructureOptions, azimuth_rotation_frame, sso_comparison_views,
     sso_metric_views, truss_structure_scene, truss_structure_with_regions_svg,
 };
 use designopt_point::accounting::EvaluationBudget;
-use designopt_point::constrained::{ConstrainedOptions, SequentialOptions};
+use designopt_point::constrained::{ConstrainedOptions, SqpOptions};
 use designopt_point::population::{GeneticAlgorithmOptions, PopulationOptions};
 use designopt_point::workflow::{
     MappedOptimizationResult, MappedOptions, PerformanceScoreOptions, PerformanceScorers,
@@ -613,8 +613,8 @@ impl MovableNodeOptimizationOptions {
     fn point_solver(&self) -> PointSolver {
         match self.solver {
             MovableNodeSolver::Sqp => {
-                let defaults = SequentialOptions::default();
-                PointSolver::Sqp(SequentialOptions {
+                let defaults = SqpOptions::default();
+                PointSolver::Sqp(SqpOptions {
                     common: ConstrainedOptions {
                         max_iterations: self
                             .max_iterations
@@ -2074,7 +2074,7 @@ pub struct MovableNodeTrussFigure {
     pub camera: Option<Camera3d>,
     /// The figure options of the static figure (size and primitive limit), which the rotation
     /// frames reuse, so every frame has the size of the static view.
-    pub options: PlotOptions,
+    pub options: FigureOptions,
     /// True when the figure draws at least one region layer (the box, planar, or corner layer of
     /// a study). [`write_movable_node_figure`] then writes the rotation as one GIF file only, without
     /// SVG frames.
@@ -2242,11 +2242,12 @@ pub fn movable_node_truss_figure(
         camera: camera.clone(),
         ..TrussStructureOptions::default()
     };
-    let defaults = PlotOptions {
+    let defaults = FigureOptions {
         width: crate::PANEL_SIZE[0],
         height: crate::PANEL_SIZE[1],
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
+    let defaults_axes = AxesOptions::default();
     let multiplier = study.figure_size_multiplier;
     let trusses = sample_count
         + usize::from(layers.initial_design.is_some())
@@ -2266,13 +2267,14 @@ pub fn movable_node_truss_figure(
         })
         .sum();
     let primitives = members_and_markers + region_primitives + 6 + 3 * positions.nrows();
-    let options = PlotOptions {
+    let options = FigureOptions {
         width: (f64::from(defaults.width) * multiplier).round() as u32,
         height: (f64::from(defaults.height) * multiplier).round() as u32,
         max_points: defaults.max_points.max(primitives),
         ..defaults
     };
-    let plot = truss_structure_with_regions_svg(&data, &style, &regions, &options)?;
+    let options_axes = defaults_axes;
+    let plot = truss_structure_with_regions_svg(&data, &style, &regions, &options, &options_axes)?;
     let scene = if three_d {
         Some(truss_structure_scene(&data, &style, &regions)?)
     } else {
@@ -2375,7 +2377,15 @@ pub fn write_movable_node_figure(
                 title: format!("{stem}: one camera turn"),
             },
             |frame| {
-                Ok(azimuth_rotation_frame(scene, camera, &rotation, &figure.options, frame)?.plot)
+                Ok(azimuth_rotation_frame(
+                    scene,
+                    camera,
+                    &rotation,
+                    &figure.options,
+                    &AxesOptions::default(),
+                    frame,
+                )?
+                .plot)
             },
         )?;
         out.say(format_args!(
@@ -2398,6 +2408,7 @@ pub fn write_movable_node_figure(
             camera,
             &rotation,
             &figure.options,
+            &AxesOptions::default(),
             Some(&designopt_plotting::animation::GifOptions {
                 scale: ROTATION_GIF_SCALE,
                 ..Default::default()

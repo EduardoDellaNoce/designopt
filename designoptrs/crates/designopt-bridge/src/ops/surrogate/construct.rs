@@ -299,22 +299,13 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                 for (key, value) in dictionary.as_record()? {
                     let name = key.clone();
                     match name.as_str() {
-                        "maximum_depth" => settings.maximum_depth = checked_extract(value)?,
-                        "minimum_samples_split" => {
-                            settings.minimum_samples_split = checked_extract(value)?
-                        }
-                        "minimum_samples_leaf" => {
-                            settings.minimum_samples_leaf = checked_extract(value)?
-                        }
-                        "maximum_features" => settings.maximum_features = checked_extract(value)?,
-                        "minimum_impurity_decrease" => {
-                            settings.minimum_impurity_decrease = checked_extract(value)?
-                        }
                         "seed" => settings.seed = checked_extract(value)?,
                         _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "unknown regression_tree option: {name}"
-                            )));
+                            if !tree_growth_option(&mut settings.tree, &name, value)? {
+                                return Err(BridgeError::invalid(format!(
+                                    "unknown regression_tree option: {name}"
+                                )));
+                            }
                         }
                     }
                 }
@@ -558,13 +549,14 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                             }
                         }
                         "tree" => {
-                            let dictionary = value;
-                            let NativeFamily::Tree(tree) =
-                                construct("regression-tree", Some(dictionary))?
-                            else {
-                                unreachable!()
-                            };
-                            settings.tree = tree.options;
+                            // The forest draws from its own seed, so a tree has growth settings only.
+                            for (name, value) in value.as_record()? {
+                                if !tree_growth_option(&mut settings.tree, name, value)? {
+                                    return Err(BridgeError::invalid(format!(
+                                        "unknown ensemble_tree tree option: {name}"
+                                    )));
+                                }
+                            }
                         }
                         _ => {
                             return Err(BridgeError::invalid(format!(
@@ -754,4 +746,21 @@ fn parse_failure_action(value: &Value) -> BridgeResult<FitFailureAction> {
             "fit_failure_action must be error or fallback",
         )),
     }
+}
+
+/// Set one split or leaf option of a tree; return false for another name.
+fn tree_growth_option(
+    settings: &mut designopt_surrogate::TreeGrowthOptions,
+    name: &str,
+    value: &Value,
+) -> BridgeResult<bool> {
+    match name {
+        "maximum_depth" => settings.maximum_depth = checked_extract(value)?,
+        "minimum_samples_split" => settings.minimum_samples_split = checked_extract(value)?,
+        "minimum_samples_leaf" => settings.minimum_samples_leaf = checked_extract(value)?,
+        "maximum_features" => settings.maximum_features = checked_extract(value)?,
+        "minimum_impurity_decrease" => settings.minimum_impurity_decrease = checked_extract(value)?,
+        _ => return Ok(false),
+    }
+    Ok(true)
 }

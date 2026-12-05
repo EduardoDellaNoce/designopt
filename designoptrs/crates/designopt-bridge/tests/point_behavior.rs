@@ -366,11 +366,8 @@ fn inner_options_need_a_named_inner_solver() {
     let registry = Registry::standard();
     let calls = Rc::new(Cell::new(0));
     let options = Value::Record(vec![(
-        "common".into(),
-        Value::Record(vec![(
-            "inner_options".into(),
-            Value::Record(vec![("seed".into(), Value::UInt(3))]),
-        )]),
+        "inner_options".into(),
+        Value::Record(vec![("seed".into(), Value::UInt(3))]),
     )]);
     let error = registry
         .call(
@@ -675,6 +672,90 @@ fn convergence_callback_receives_one_state_record_with_both_designs() {
     assert!(required(state, "objective_value").as_real().is_ok());
     assert!(required(state, "tolerance").as_real().is_ok());
     assert!(matches!(required(state, "constraints"), Value::None));
+}
+
+/// A modified-Newton key is accepted only with `method="modified-newton"`.
+#[test]
+fn newton_option_requires_the_modified_newton_method() {
+    let registry = Registry::standard();
+    let run = |method: &str| {
+        let objective = CallbackCell::new(Objective {
+            calls: Rc::new(Cell::new(0)),
+            fail: false,
+        });
+        let options = record(vec![("hessian_step", Value::Real(1e-3))]);
+        registry.call(
+            "optimize_gradient",
+            &arguments(
+                vec![
+                    Value::Text(method.into()),
+                    Value::Callback(objective),
+                    vector(&[1.0]),
+                    domain(&registry),
+                ],
+                vec![("options", options)],
+            ),
+        )
+    };
+    assert!(run("modified-newton").is_ok());
+    let error = run("quasi-newton").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(
+        error.message,
+        "hessian_step requires method=modified-newton"
+    );
+}
+
+/// `hessian_differences` reaches modified Newton and trust region, and an unknown name lists the choices.
+#[test]
+fn hessian_differences_reaches_the_newton_type_solvers() {
+    let registry = Registry::standard();
+    let run = |operation: &str, method: Option<&str>, name: &str| {
+        let objective = CallbackCell::new(Objective {
+            calls: Rc::new(Cell::new(0)),
+            fail: false,
+        });
+        let options = record(vec![("hessian_differences", Value::Text(name.into()))]);
+        let mut positional = method
+            .map(|method| vec![Value::Text(method.into())])
+            .unwrap_or_default();
+        positional.extend([
+            Value::Callback(objective),
+            vector(&[1.0]),
+            domain(&registry),
+        ]);
+        registry.call(
+            operation,
+            &arguments(positional, vec![("options", options)]),
+        )
+    };
+    for (operation, method) in [
+        ("optimize_gradient", Some("modified-newton")),
+        ("trust_region", None),
+    ] {
+        assert!(run(operation, method, "objective-two-probe").is_ok());
+        // The native solver needs a gradient callback for this choice, so the error proves the value arrived.
+        let error = run(operation, method, "gradient-differences").unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(error.message.contains("requires a gradient callback"));
+        let error = run(operation, method, "three-probe").unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert_eq!(
+            error.message,
+            "hessian_differences must be one of 'objective-four-probe', 'objective-two-probe', \
+             'gradient-differences'; got 'three-probe'"
+        );
+    }
+    let error = run(
+        "optimize_gradient",
+        Some("quasi-newton"),
+        "objective-two-probe",
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.message,
+        "hessian_differences requires method=modified-newton"
+    );
 }
 
 /// Residuals `[0.5 - x]` of the constraint `x >= 0.5`, returned in the plain `[inequality, equality]` form.
@@ -1389,7 +1470,65 @@ fn constrained_square(
         .map(|output| output.value)
 }
 
-/// The inner quasi-Newton options of a constrained method take the `LocalOptions` derivative controls.
+/// A constrained option key that the selected method does not read is an input error.
+#[test]
+fn constrained_methods_reject_the_keys_they_do_not_read() {
+    let registry = Registry::standard();
+    let damped = || record(vec![("kind", Value::Text("damped-bfgs".into()))]);
+    for (method, options, message) in [
+        (
+            "sqp",
+            record(vec![("move_limit", Value::Real(0.5))]),
+            "unknown sqp option: move_limit",
+        ),
+        (
+            "slp",
+            record(vec![("hessian", damped())]),
+            "unknown slp option: hessian",
+        ),
+        (
+            "augmented-lagrangian",
+            record(vec![("stationarity", Value::None)]),
+            "unknown augmented-lagrangian option: stationarity",
+        ),
+        (
+            "penalty",
+            record(vec![("barrier_function", Value::None)]),
+            "unknown penalty option: barrier_function",
+        ),
+        (
+            "mma",
+            record(vec![(
+                "common",
+                record(vec![("objective_tolerance", Value::Real(0.0))]),
+            )]),
+            "unknown constrained common option: objective_tolerance",
+        ),
+        (
+            "sqp",
+            record(vec![(
+                "hessian",
+                record(vec![
+                    ("kind", Value::Text("damped-bfgs".into())),
+                    ("step", Value::Real(1e-3)),
+                ]),
+            )]),
+            "unknown damped-BFGS Hessian option: step",
+        ),
+    ] {
+        let error = constrained_square(
+            &registry,
+            method,
+            Value::Callback(CallbackCell::new(LowerLimit)),
+            vec![("options", options)],
+        )
+        .expect_err(message);
+        assert_eq!(error.kind, ErrorKind::InvalidInput, "{method}");
+        assert_eq!(error.message, message);
+    }
+}
+
+/// The inner quasi-Newton options of a constrained method take the quasi-Newton derivative controls.
 #[test]
 fn inner_quasi_newton_options_take_the_derivative_controls() {
     let registry = Registry::standard();
@@ -1397,20 +1536,17 @@ fn inner_quasi_newton_options_take_the_derivative_controls() {
         let inner_options = record(vec![
             ("objective_relative_tolerance", Value::Real(1e-9)),
             ("gradient_relative_points", vector(&[-1.0, 1.0])),
-            ("hessian_relative_points", Value::None),
+            ("curvature_tolerance", Value::Real(1e-10)),
             ("use_relative_step_size", Value::Bool(false)),
             ("evaluation_batch_size", Value::UInt(batch_size)),
             ("retain_derivative_records", Value::Bool(true)),
         ]);
-        let options = record(vec![(
-            "common",
-            record(vec![
-                ("max_iterations", Value::UInt(2)),
-                ("retain_inner_results", Value::Bool(false)),
-                ("inner_solver", Value::Text("quasi-newton".into())),
-                ("inner_options", inner_options),
-            ]),
-        )]);
+        let options = record(vec![
+            ("common", record(vec![("max_iterations", Value::UInt(2))])),
+            ("retain_inner_results", Value::Bool(false)),
+            ("inner_solver", Value::Text("quasi-newton".into())),
+            ("inner_options", inner_options),
+        ]);
         constrained_square(
             &registry,
             "augmented-lagrangian",
@@ -1452,14 +1588,11 @@ fn penalty_methods_take_none_for_the_native_penalty_formulas() {
         ("barrier", "equality_penalty_function"),
     ] {
         let run = |extra: Option<(&str, Value)>| {
-            let mut entries = vec![(
-                "common",
-                record(vec![
-                    ("max_iterations", Value::UInt(2)),
-                    ("retain_inner_results", Value::Bool(false)),
-                    ("inner_solver", Value::Text("quasi-newton".into())),
-                ]),
-            )];
+            let mut entries = vec![
+                ("common", record(vec![("max_iterations", Value::UInt(2))])),
+                ("retain_inner_results", Value::Bool(false)),
+                ("inner_solver", Value::Text("quasi-newton".into())),
+            ];
             entries.extend(extra);
             constrained_square(
                 &registry,
@@ -1505,13 +1638,14 @@ fn penalty_and_barrier_keep_the_native_outer_iteration_limit() {
             vec![("duality_gap_tolerance", Value::Real(0.0))],
         ),
     ] {
-        let mut entries = vec![(
-            "common",
-            record(vec![
-                ("inner_solver", Value::Text("quasi-newton".into())),
-                ("retain_inner_results", Value::Bool(false)),
-            ]),
-        )];
+        let mut entries = vec![
+            (
+                "common",
+                record(vec![("retain_history", Value::Bool(true))]),
+            ),
+            ("inner_solver", Value::Text("quasi-newton".into())),
+            ("retain_inner_results", Value::Bool(false)),
+        ];
         entries.extend(keywords);
         let result = constrained_square(
             &registry,
@@ -1686,7 +1820,7 @@ fn a_partial_simplex_record_keeps_the_sequential_simplex_defaults() {
     .unwrap();
     let tolerances = tolerances.borrow();
     assert!(!tolerances.is_empty(), "SLP solves at least one program");
-    // `SequentialOptions::default()` gives 1e-6; the generic `SimplexOptions::default()` gives 1e-10.
+    // `SlpOptions::default()` gives 1e-6; the generic `SimplexOptions::default()` gives 1e-10.
     assert!(
         tolerances.iter().all(|&pair| pair == (1e-6, 1e-6)),
         "{tolerances:?}"
@@ -1721,9 +1855,9 @@ impl HostCallback for InactiveLimit {
 #[test]
 fn solve_keeps_the_method_defaults_beside_a_partial_common_record() {
     let registry = Registry::standard();
-    let run = |solver: &str, power: i32, common: Option<Value>, keywords: Vec<(&str, Value)>| {
+    let run = |solver: &str, power: i32, options: Option<Value>, keywords: Vec<(&str, Value)>| {
         let points = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let options = common.map_or(Value::None, |common| record(vec![("common", common)]));
+        let options = options.unwrap_or(Value::None);
         let mut keywords = keywords;
         keywords.extend([("solver", Value::Text(solver.into())), ("options", options)]);
         let result = registry
@@ -1747,7 +1881,13 @@ fn solve_keeps_the_method_defaults_beside_a_partial_common_record() {
         (result, points)
     };
     let iterations = |result: &Value| required(result, "n_iterations").as_uint().unwrap();
-    let exact = || Some(record(vec![("objective_tolerance", Value::Real(0.0))]));
+    let partial_common = || record(vec![("retain_history", Value::Bool(true))]);
+    let exact = || {
+        Some(record(vec![
+            ("common", partial_common()),
+            ("objective_tolerance", Value::Real(0.0)),
+        ]))
+    };
 
     // With `objective_tolerance = 0`, minimizing `x^4` from `x = 1` never meets the objective test.
     // SQP runs its default 100 outer iterations; the generic constrained default is 50.
@@ -1784,7 +1924,7 @@ fn solve_keeps_the_method_defaults_beside_a_partial_common_record() {
     let (_, partial) = run(
         "augmented-lagrangian",
         2,
-        Some(record(vec![("retain_inner_results", Value::Bool(false))])),
+        Some(record(vec![("common", partial_common())])),
         vec![active()],
     );
     assert_eq!(partial, omitted);
@@ -1794,10 +1934,7 @@ fn solve_keeps_the_method_defaults_beside_a_partial_common_record() {
 #[test]
 fn retained_quasi_newton_inner_results_have_one_method_key() {
     let registry = Registry::standard();
-    let quasi_newton = record(vec![(
-        "common",
-        record(vec![("inner_solver", Value::Text("quasi-newton".into()))]),
-    )]);
+    let quasi_newton = record(vec![("inner_solver", Value::Text("quasi-newton".into()))]);
     for (method, options) in [
         ("augmented-lagrangian", Value::None),
         ("penalty", quasi_newton),

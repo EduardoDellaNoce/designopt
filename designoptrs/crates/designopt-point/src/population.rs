@@ -6166,6 +6166,40 @@ impl Default for ParetoSearchOptions {
     }
 }
 
+impl ParetoSearchOptions {
+    /// Check the options that do not need a box or a callback.
+    ///
+    /// [`pareto_search`] and [`pareto_search_with_domain`] call this check first.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` for fewer than two members, a zero `offspring_size`,
+    /// `max_stall_iterations`, or `archive_size_limit`, a zero history stride or limit, a rate
+    /// outside `[0, 1]`, a negative or non-finite `mutation_scale` or `front_tolerance`, or an
+    /// invalid hypervolume target.
+    pub fn validate(&self) -> Result<()> {
+        if self.population_size < 2
+            || self.offspring_size == Some(0)
+            || self.max_stall_iterations == 0
+            || self.archive_size_limit == Some(0)
+        {
+            return input_error(
+                "Pareto search requires population >= 2 and positive offspring, stall, and archive limits",
+            );
+        }
+        validate_history(&self.history)?;
+        probability(self.crossover_rate, "crossover_rate")?;
+        probability(self.mutation_rate, "mutation_rate")?;
+        nonnegative(self.mutation_scale, "mutation_scale")?;
+        nonnegative(self.front_tolerance, "front_tolerance")?;
+        self.hypervolume_target
+            .as_ref()
+            .map(HypervolumeTarget::validate)
+            .transpose()?;
+        Ok(())
+    }
+}
+
 /// Record of one completed Pareto generation.
 #[derive(Debug, Clone)]
 pub struct ParetoIteration {
@@ -6288,23 +6322,9 @@ pub fn pareto_search(
     mut progress: Option<&mut ParetoProgressCallback<'_>>,
 ) -> Result<ParetoResult> {
     validate_widths(bounds)?;
-    validate_history(&options.history)?;
+    options.validate()?;
     validate_initial(bounds, initial, options.population_size)?;
-    if options.population_size < 2
-        || options.offspring_size == Some(0)
-        || options.max_stall_iterations == 0
-        || options.archive_size_limit == Some(0)
-    {
-        return input_error(
-            "Pareto search requires population >= 2 and positive offspring, stall, and archive limits",
-        );
-    }
-    probability(options.crossover_rate, "crossover_rate")?;
-    probability(options.mutation_rate, "mutation_rate")?;
-    nonnegative(options.mutation_scale, "mutation_scale")?;
-    nonnegative(options.front_tolerance, "front_tolerance")?;
     let target = options.hypervolume_target.as_ref();
-    target.map(HypervolumeTarget::validate).transpose()?;
     let offspring_count = options.offspring_size.unwrap_or(options.population_size);
     let d = bounds.dimension();
     validate_matrix_size(options.population_size, d)?;
@@ -7277,8 +7297,7 @@ pub struct FeasibleParetoResult {
 /// # Errors
 ///
 /// The errors of [`pareto_search`] and the domain errors of
-/// [`differential_evolution_with_domain`], except that an objective vector with fewer than two
-/// entries or a changing length gives `InvalidInput`. Pareto search ranks feasible first only, so
+/// [`differential_evolution_with_domain`]. Pareto search ranks feasible first only, so
 /// [`ConstraintSelection::ScalarMerit`], a merit term, a scalarizer, and `retain_evaluations` are
 /// also `InvalidInput`.
 pub fn pareto_search_with_domain(
@@ -7336,23 +7355,9 @@ pub fn pareto_search_with_callbacks(
         nonnegative(absolute, "Pareto violation absolute rank tolerance")?;
     }
     validate_widths(bounds)?;
-    validate_history(&options.history)?;
+    options.validate()?;
     validate_initial(bounds, initial, options.population_size)?;
-    if options.population_size < 2
-        || options.offspring_size == Some(0)
-        || options.max_stall_iterations == 0
-        || options.archive_size_limit == Some(0)
-    {
-        return input_error(
-            "Pareto search requires population >= 2 and positive offspring, stall, and archive limits",
-        );
-    }
-    probability(options.crossover_rate, "crossover_rate")?;
-    probability(options.mutation_rate, "mutation_rate")?;
-    nonnegative(options.mutation_scale, "mutation_scale")?;
-    nonnegative(options.front_tolerance, "front_tolerance")?;
     let target = options.hypervolume_target.as_ref();
-    target.map(HypervolumeTarget::validate).transpose()?;
     let domain = IntegerDomain::from_parts(
         bounds,
         &problem.integer_variables,
@@ -7970,9 +7975,11 @@ impl<'a> PhysicalParetoRun<'a> {
             None => None,
             Some(values) => {
                 if values.len() < 2 || self.expected.is_some_and(|n| n != values.len()) {
-                    return input_error(
-                        "Pareto objectives require a stable vector length of at least two",
-                    );
+                    return Err(DesignOptError::Evaluation(
+                        "Pareto objective must return at least two columns with a constant \
+                         vector length"
+                            .into(),
+                    ));
                 }
                 // The first vector fixes the objective count, so a wrong reference width fails
                 // here, also when no row ever enters the physically feasible archive.

@@ -183,7 +183,8 @@ class OptimizationStatus(StrEnum):
       without a certificate. Other solvers report INFEASIBLE, for example, when their convergence
       test passed at an infeasible design.
     - UNBOUNDED: the objective decreases without bound.
-    - NO_FEASIBLE_STEP: the method found no acceptable step before its stationarity test passed.
+    - NO_FEASIBLE_STEP: the method found no acceptable step before its stationarity test passed,
+      or its subproblem returned a zero step while its stopping rule failed (SLP and MMA).
       Bayesian optimization also reports it when no unevaluated design was left to acquire. It
       does not prove that a nonlinear problem is infeasible.
     - NO_REPRESENTABLE_PROGRESS: an accepted step could not change the design in float64
@@ -201,12 +202,11 @@ class OptimizationStatus(StrEnum):
       convergence test or an objective threshold passed there. The SciPy adapters also report
       STOPPED for a backend termination code without another name.
 
-    Status of the returned design after a selection or a final check
-    (:attr:`OptimizationResult.solver_status` states when it keeps the termination):
+    Status of the returned design after a selection or a final check. These statuses never
+    appear in ``solver_status``, which keeps the termination of the solver loop:
 
     - BEST_FEASIBLE_SELECTED: best-feasible selection returned an earlier design instead of the
-      final solver design. That design carries no convergence certificate. ``solver_status``
-      keeps the termination of the solver run. Not a success.
+      final solver design. That design carries no convergence certificate. Not a success.
     - FINAL_OBJECTIVE_THRESHOLD_FAILED: a final check withdrew an earlier threshold success: a
       fresh final observation missed the threshold, or the final archive check removed rows and
       left a hypervolume below the target. Not a success.
@@ -792,17 +792,19 @@ class OptimizationResult(ImmutableArrayRecord):
         Status of the returned design: the termination of the solver, or a status that a
         selection or a final check set.
     solver_status : OptimizationStatus | None
-        Termination of the solver run, after the final feasibility check. It equals ``status``
-        except in three cases:
+        Termination of the solver loop, after the final feasibility check. A selection or a
+        final check of the returned design does not change it, so BEST_FEASIBLE_SELECTED,
+        REJECTED_DESIGN, FINAL_FEASIBILITY_FAILED, and FINAL_OBJECTIVE_THRESHOLD_FAILED appear
+        only in ``status``. It equals ``status`` except in these cases:
 
         - Best-feasible selection returned an earlier design.
         - The evaluation budget denied the final feasibility check. Then ``status`` is
-          MAX_EVALUATIONS, ``feasible`` is None, and ``solver_status`` keeps the nominal
-          termination of the solver.
-        - A mapped workflow failed the final qualification of the returned design. Then
-          ``status`` is REJECTED_DESIGN, FINAL_FEASIBILITY_FAILED, or
-          FINAL_OBJECTIVE_THRESHOLD_FAILED, and ``solver_status`` keeps the termination of the
-          run, for example CONVERGED or MAX_ITERATIONS.
+          MAX_EVALUATIONS and ``feasible`` is None.
+        - A final check of the returned design failed: a mapped workflow qualification, or a
+          fresh final observation of Bayesian optimization. Then ``status`` is
+          REJECTED_DESIGN, FINAL_FEASIBILITY_FAILED, or FINAL_OBJECTIVE_THRESHOLD_FAILED.
+        - A fresh final Bayesian observation reached the objective threshold after a loop
+          stop such as MAX_ITERATIONS. Then ``status`` is OBJECTIVE_THRESHOLD.
 
         Construction fills an omitted value with ``status``, so it is never None.
     success : bool
@@ -1194,6 +1196,14 @@ class StationarityEvidence(ImmutableArrayRecord):
 class ConstrainedOptimizationResult(OptimizationResult):
     """Result of a constrained method, with the residuals of the returned design.
 
+    When the evaluation budget denies a callback batch, a constrained method returns
+    MAX_EVALUATIONS instead of raising ``EvaluationBudgetExceededError``. A denied initial
+    objective batch leaves no evaluated design: the result holds the initial design with a NaN
+    objective. A later denial keeps the last accepted design with its objective, residuals,
+    history, and counts. A denial inside the final stationarity check changes a CONVERGED claim
+    to MAX_EVALUATIONS, because an unverified claim is not convergence evidence.
+    :mod:`designoptpy.point.methods.constrained` gives the order of the initial batches.
+
     Attributes
     ----------
     final_constraints : ConstraintValues | None
@@ -1206,10 +1216,10 @@ class ConstrainedOptimizationResult(OptimizationResult):
     stationarity_evidence : StationarityEvidence | None
         Evidence of the final first-order stationarity check of SLP, SQP, MMA, and the penalty
         and barrier methods. None when the check did not run (no CONVERGED claim, an infeasible
-        design, ``StationarityOptions(verify=False)``, or a method without the check, such as
-        the augmented Lagrangian) or did not complete (a budget denial). With every coordinate
-        fixed, a CONVERGED claim carries trivial evidence without any evaluation: stationary,
-        zero direction, and the threshold ``tolerance``.
+        design, ``stationarity=None`` in the solver options, or a method without the check,
+        such as the augmented Lagrangian) or did not complete (a budget denial). With every
+        coordinate fixed, a CONVERGED claim carries trivial evidence without any evaluation:
+        stationary, zero direction, and the threshold ``tolerance``.
     """
 
     final_constraints: ConstraintValues | None
@@ -1754,16 +1764,17 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     status : OptimizationStatus
         Status after the final archive check.
     solver_status : OptimizationStatus | None
-        Status of the solver after its own final archive check, which can change the loop
-        termination. It equals ``status`` except in two cases:
+        Termination of the search loop. The final archive check does not change it. It equals
+        ``status`` except in these cases:
 
         - The evaluation budget denied the final archive check. Then ``status`` is
-          MAX_EVALUATIONS, ``qualification_available`` is False, and ``solver_status`` keeps the
-          nominal termination of the loop.
+          MAX_EVALUATIONS and ``qualification_available`` is False.
+        - The final archive check removed every row (``status`` INFEASIBLE), or left a
+          hypervolume below the reached target (``status`` FINAL_OBJECTIVE_THRESHOLD_FAILED).
         - The mapped Pareto workflow failed the final qualification of an archive row, or the
           hypervolume of its fresh observation missed the target. Then ``status`` is
-          REJECTED_DESIGN, FINAL_FEASIBILITY_FAILED, or FINAL_OBJECTIVE_THRESHOLD_FAILED, and
-          ``solver_status`` keeps the solver status. Only the first two make ``feasible`` False.
+          REJECTED_DESIGN, FINAL_FEASIBILITY_FAILED, or FINAL_OBJECTIVE_THRESHOLD_FAILED. Only
+          the first two make ``feasible`` False.
 
         Construction fills an omitted value with ``status``.
     success : bool

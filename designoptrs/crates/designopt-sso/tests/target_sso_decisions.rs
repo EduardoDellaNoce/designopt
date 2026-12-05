@@ -448,6 +448,50 @@ fn custom_geometry_change_controls_exploration_convergence() -> Result<()> {
     Ok(())
 }
 
+/// A box batch below the exploration purity runs the geometry metric only with `save_geometry_change`.
+#[test]
+fn geometry_change_skips_a_box_batch_that_cannot_converge() -> Result<()> {
+    let domain = DesignBox::new(array![0.0], array![1.0])?;
+    let seed = DesignBox::new(array![0.3], array![0.7])?;
+    // Rows at or below 0.5 are good, so about half of the batch is good: purity below 0.95.
+    let mut model = |rows: ArrayView2<'_, f64>| {
+        DesignEvaluation::new(
+            rows.column(0)
+                .mapv(|x| x - 0.5)
+                .insert_axis(ndarray::Axis(1)),
+            Array2::zeros((rows.nrows(), 0)),
+        )
+    };
+    for save in [false, true] {
+        let mut calls = 0_usize;
+        let mut counted = |_prior: &DesignBox, _current: &DesignBox| {
+            calls += 1;
+            Ok(0.0)
+        };
+        let result = optimize_box_with(
+            &mut model,
+            &seed,
+            &domain,
+            &BoxSsoOptions {
+                number_samples: 40,
+                maximum_exploration_iterations: Some(1),
+                maximum_consolidation_iterations: Some(0),
+                fixed_exploration_iterations: false,
+                save_geometry_change: save,
+                ..Default::default()
+            },
+            &mut ChaCha8Rng::seed_from_u64(1),
+            &mut BoxSsoCallbacks {
+                geometry_change: Some(&mut counted),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(calls, usize::from(save));
+        assert_eq!(result.iterations[0].geometry_change.is_some(), save);
+    }
+    Ok(())
+}
+
 /// A pending native trim generates evidence before its first geometric measurement.
 #[test]
 fn pending_native_trim_refreshes_before_measurement() -> Result<()> {

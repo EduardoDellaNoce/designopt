@@ -305,7 +305,7 @@ fn pareto_archive_rules_match_the_reference_vectors() {
                 upper_bounds: &vec![f64::INFINITY; designs.ncols()],
             },
             &ParetoArchivePlotOptions::default(),
-            &PlotOptions::default(),
+            &FigureOptions::default(),
         )
         .unwrap();
         for line in expected["design_title"].as_str().unwrap().split('\n') {

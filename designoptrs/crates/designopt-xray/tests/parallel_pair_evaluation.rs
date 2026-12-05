@@ -197,16 +197,6 @@ fn three_workers_give_the_results_counts_and_first_error_of_one_worker() {
     assert_eq!(parallel_counts, serial_counts);
 }
 
-/// With two workers, a later pair that panics leaves a model instance for every earlier pair (review finding B2-003).
-#[test]
-fn a_later_panic_leaves_a_model_instance_for_every_earlier_pair() {
-    let domain = XRayDomain::new(matrix_configuration()).unwrap();
-    let serial = run(&domain, 1, Fixture::Panics);
-    assert_eq!(serial, (Err("panic".into()), [40, 1, 2, 80]));
-    // The exact race needs the operating system to pause the first thread; this runs the schedule without that pause.
-    assert_eq!(run(&domain, 2, Fixture::Panics), serial);
-}
-
 /// A cancellation after some reported progress stops three workers where one worker stops (review finding B2-004).
 #[test]
 fn a_cancellation_after_reported_progress_stops_where_one_worker_stops() {

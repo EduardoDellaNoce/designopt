@@ -36,18 +36,22 @@ pub(super) fn feasibility_options(
                     options.max_constraint_evaluations = super::scalars::checked_extract(&value)?
                 }
                 "integer_projection" => {
-                    options.integer_projection = match designopt_core::choice!(
-                        value.extract::<String>()?.as_str(),
-                        ["ties-to-even", "ties-away-from-zero"]
-                    ) {
-                        Some("ties-to-even") => IntegerProjection::TiesToEven,
-                        Some("ties-away-from-zero") => IntegerProjection::TiesAwayFromZero,
-                        _ => {
-                            return Err(PyValueError::new_err(
-                                "integer_projection must be ties_to_even or ties_away_from_zero",
-                            ));
+                    const PROJECTIONS: &[&str] = &["ties-to-even", "ties-away-from-zero"];
+                    let given = value.extract::<String>()?;
+                    options.integer_projection =
+                        match designopt_core::choice!(given.as_str(), PROJECTIONS) {
+                            Some("ties-to-even") => IntegerProjection::TiesToEven,
+                            Some("ties-away-from-zero") => IntegerProjection::TiesAwayFromZero,
+                            _ => {
+                                return Err(PyValueError::new_err(
+                                    designopt_core::choice_names::unknown_choice(
+                                        "integer_projection",
+                                        &given,
+                                        PROJECTIONS,
+                                    ),
+                                ));
+                            }
                         }
-                    }
                 }
                 "infeasible_spread" => {
                     options.infeasible_spread = match designopt_core::choice!(
@@ -586,7 +590,7 @@ fn optimize_population_domain<'py>(
     }
     if method != "sampling" && direct.is_some() {
         return Err(PyValueError::new_err(
-            "direct controls require method=brute-force-sampling",
+            "direct controls require method=sampling",
         ));
     }
     if constraints.is_none() && (inequality_tolerances.is_some() || equality_tolerances.is_some()) {
@@ -1062,6 +1066,7 @@ fn pareto_iteration_to_python<'py>(
 ///
 /// Raises:
 /// - `ValueError`: invalid inputs, an unknown option key, or tolerances without `constraints`.
+/// - `RuntimeError`: an objective vector with fewer than two entries or a changing length.
 ///
 /// The first exception of a Python callable is raised unchanged.
 #[pyfunction(signature = (objective, bounds, *, initial=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, violation_ties=None, sampling=None, progress=None, vectorized=false))]

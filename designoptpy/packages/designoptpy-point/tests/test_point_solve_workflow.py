@@ -40,11 +40,11 @@ from designoptpy.point import (
     ParetoSearchOptions,
     ParticleSwarmOptions,
     PatternSearchOptions,
+    QuasiNewtonOptions,
     SamplingOptions,
     SequentialOptimizationResult,
     SlpOptions,
     SqpOptions,
-    StationarityOptions,
     TrustRegionOptions,
     backed_off_bounds,
     describe_solver,
@@ -76,9 +76,7 @@ def _at_least_point_four(points: FloatArray) -> FloatArray:
     return 0.4 - points[:, :1]
 
 
-def _outside_design_solver(
-    problem: OptimizationProblem, *, options: dict[str, int] | None = None
-) -> OptimizationResult:
+def _outside_design_solver(problem: OptimizationProblem) -> OptimizationResult:
     """SolverSpec fixture: evaluate x = 0.5 and x = 3, then return x = 3."""
     points = np.array([[0.5], [3.0]])
     values = problem.objective(points)
@@ -97,7 +95,7 @@ def _outside_design_solver(
 
 
 def _upper_bound_solver(
-    problem: OptimizationProblem, *, options: dict[str, int] | None = None
+    problem: OptimizationProblem, *, options: LocalOptions | None = None
 ) -> OptimizationResult:
     """SolverSpec refinement fixture: return the upper bound with status CONVERGED."""
     points = np.vstack((problem.initial_design[0], problem.bounds.upper))
@@ -116,9 +114,7 @@ def _upper_bound_solver(
     )
 
 
-def _known_minimum_solver(
-    problem: OptimizationProblem, *, options: dict[str, int] | None = None
-) -> OptimizationResult:
+def _known_minimum_solver(problem: OptimizationProblem) -> OptimizationResult:
     """SolverSpec refinement fixture: return x = 0.2 as CONVERGED, without a check."""
     points = np.vstack((problem.initial_design[0], [0.2]))
     values = problem.objective(points)
@@ -136,9 +132,7 @@ def _known_minimum_solver(
     )
 
 
-def _two_point_refinement_solver(
-    problem: OptimizationProblem, *, options: dict[str, int] | None = None
-) -> OptimizationResult:
+def _two_point_refinement_solver(problem: OptimizationProblem) -> OptimizationResult:
     """SolverSpec refinement fixture: evaluate x = 0.6 and 0.8, return 0.6."""
     # The last objective batch holds x = 0.8, so no matched observation of x = 0.6 exists.
     points = np.array([[0.6], [0.8]])
@@ -157,9 +151,7 @@ def _two_point_refinement_solver(
     )
 
 
-def _nested_backoff_solver(
-    problem: OptimizationProblem, *, options: dict[str, int] | None = None
-) -> OptimizationResult:
+def _nested_backoff_solver(problem: OptimizationProblem) -> OptimizationResult:
     """SolverSpec refinement fixture: a sampling solve that adds the back-off 0.02."""
     return solve(
         problem,
@@ -173,7 +165,7 @@ def _nested_backoff_solver(
 
 
 def _quasi_newton_pair(
-    problem: OptimizationProblem, *, options: LocalOptions | None = None
+    problem: OptimizationProblem, *, options: QuasiNewtonOptions | None = None
 ) -> OptimizationResult:
     """SolverSpec fixture: a quasi-Newton search refined by quasi-Newton."""
     return solve(
@@ -320,7 +312,9 @@ def test_solver_spec_loads_a_small_existing_adapter_with_capability_validation()
         solve(problem, spec, options=LocalOptions())
 
 
-def test_solve_selects_the_scipy_method_and_seeds_differential_evolution() -> None:
+def test_solve_selects_the_scipy_method_and_seeds_differential_evolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Options reach SciPy: the selected method runs, and a seeded generator repeats a run."""
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2,
@@ -328,11 +322,21 @@ def test_solve_selects_the_scipy_method_and_seeds_differential_evolution() -> No
         [0.0, 0.0],
         [1.0, 1.0],
     )
+    # Record the method that reaches the SciPy call boundary.
+    import designoptpy.point.adapters as adapters
+
+    requested: list[object] = []
+    scipy_call = adapters.minimize
+
+    def recording_minimize(*arguments: object, **keywords: object) -> object:
+        """Record the requested method, then call SciPy."""
+        requested.append(keywords.get("method"))
+        return scipy_call(*arguments, **keywords)
+
+    monkeypatch.setattr(adapters, "minimize", recording_minimize)
     powell = solve(problem, "scipy-minimize", options=ScipyMinimizeOptions(method="Powell"))
     assert isinstance(powell, OptimizationResult)
-    # Powell reports its direction set direc; SLSQP (sequential least squares programming),
-    # the default method, does not.
-    assert "direc" in powell.backend_result
+    assert requested == ["Powell"]
     assert_allclose(powell.point, [0.3, 0.4], atol=1e-5)
     seeded = [
         solve(
@@ -590,7 +594,7 @@ def test_recovery_without_stationarity_check_keeps_the_recovered_design() -> Non
     unchecked = solve(
         problem,
         "scipy-minimize",
-        feasible_start=FeasibleStartOptions(stationarity=StationarityOptions(verify=False)),
+        feasible_start=FeasibleStartOptions(stationarity=None),
     )
     assert isinstance(checked, OptimizationResult) and isinstance(unchecked, OptimizationResult)
     assert checked.feasibility_result is not None and unchecked.feasibility_result is not None
@@ -734,6 +738,21 @@ def test_best_feasible_selection_keeps_a_feasible_converged_result() -> None:
     assert result.solver_status is OptimizationStatus.CONVERGED
     assert result.success
     np.testing.assert_allclose(result.point, [0.2], atol=1e-6)
+
+
+def test_spec_without_options_type_calls_a_solver_without_an_options_parameter() -> None:
+    """A SolverSpec without an options type calls its solver without the options keyword."""
+    problem = OptimizationProblem(
+        lambda points: (points[:, 0] - 0.2) ** 2, [[0.9]], Bounds([0.0], [1.0])
+    )
+    spec = SolverSpec("known-minimum", f"{__name__}._known_minimum_solver", None)
+    # The direct, workflow, and refinement calls all reach the one-argument solver.
+    direct = solve(problem, spec)
+    workflow = solve(problem, spec, return_best_feasible=True)
+    refined = solve(problem, spec, refinement=spec)
+    for result in (direct, workflow, refined):
+        assert isinstance(result, OptimizationResult)
+        assert result.point[0] == pytest.approx(0.2, abs=0.0)
 
 
 def test_best_feasible_selection_replaces_a_final_design_outside_the_bounds() -> None:
@@ -891,7 +910,7 @@ def test_refinement_merit_matches_its_objective_value() -> None:
         "nelder-mead",
         options=NelderMeadOptions(evaluation=evaluation),
         refinement="quasi-newton",
-        refinement_options=LocalOptions(evaluation=evaluation),
+        refinement_options=QuasiNewtonOptions(evaluation=evaluation),
     )
     assert isinstance(result, SequentialOptimizationResult)
     assert result.merit_function(result.point)[0] == pytest.approx(
@@ -951,11 +970,11 @@ def test_nested_workflow_phases_use_caller_callbacks() -> None:
     spec = SolverSpec(
         "quasi-newton-pair",
         f"{__name__}._quasi_newton_pair",
-        "designoptpy.point.options.LocalOptions",
+        "designoptpy.point.options.QuasiNewtonOptions",
     )
     problem = OptimizationProblem(_distance_to_point_two, [[0.9]], Bounds([0.0], [1.0]))
     # A nested phase that kept a counted callback, a local function, would make pickle fail.
-    settings = LocalOptions(max_iterations=2)
+    settings = QuasiNewtonOptions(max_iterations=2)
     result = solve(
         problem, spec, options=settings, refinement="quasi-newton", refinement_options=settings
     )

@@ -7,7 +7,9 @@ use crate::diagnostic::label_check;
 use crate::frame::{Handle, LegendEntry, count_note, require_linear_scales};
 use crate::overlay::scaled_dash;
 use crate::style::{BACKGROUND, BLUE, FONT_FAMILY, MUTED_TEXT, NEUTRAL_COLOR, TEXT, hex};
-use crate::{Axis, Canvas, Decor, LinePattern, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{
+    AxesOptions, Axis, Canvas, Decor, FigureOptions, LinePattern, Result, SvgPlot, escape, invalid,
+};
 use std::fmt::Write;
 
 /// Largest number of bins of [`HistogramBins::Equal`] and [`HistogramBins::Integers`].
@@ -176,8 +178,9 @@ pub fn histogram_counts(values: &[f64], bins: HistogramBins) -> Result<Histogram
 /// Draw a histogram of the finite values as bars, with optional vertical marker lines.
 ///
 /// Inputs: `values` (any values; nonfinite values are counted and omitted), `bins` the bin rule of
-/// [`histogram_counts`], `markers` the vertical lines, and `options` the size, texts, axis labels,
-/// and limits. `options.interpreter` applies to the title, the axis labels, and the legend labels.
+/// [`histogram_counts`], `markers` the vertical lines, `figure` the size and texts, and `axes` the
+/// axis labels and limits. `figure.interpreter` applies to the title, the axis labels, and the
+/// legend labels.
 ///
 /// Output: an [`SvgPlot`] whose `plotted` counts the finite values and whose `skipped` counts the
 /// nonfinite ones. The bars are [`crate::style::BLUE`] with white edges, one per bin with a nonzero
@@ -191,9 +194,9 @@ pub fn histogram_counts(values: &[f64], bins: HistogramBins) -> Result<Histogram
 /// # Errors
 ///
 /// `InvalidInput` for:
-/// - the errors of [`PlotOptions::validate`];
+/// - the errors of [`FigureOptions::validate`] or [`AxesOptions::validate`];
 /// - a scale that is not linear (also without a finite value);
-/// - more values than `options.max_points`;
+/// - more values than `figure.max_points`;
 /// - more than 64 markers;
 /// - a marker label longer than 4096 bytes or with invalid XML characters;
 /// - the errors of [`histogram_counts`] and the layout errors of the crate.
@@ -201,11 +204,13 @@ pub fn histogram_svg(
     values: &[f64],
     bins: HistogramBins,
     markers: &[HistogramMarker],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
-    require_linear_scales(options)?;
-    if values.len() > options.max_points {
+    figure.validate()?;
+    axes.validate()?;
+    require_linear_scales(axes)?;
+    if values.len() > figure.max_points {
         return Err(invalid("histogram values exceed max_points"));
     }
     if markers.len() > 64 {
@@ -215,27 +220,27 @@ pub fn histogram_svg(
         label_check(&marker.label)?;
     }
     let histogram = histogram_counts(values, bins)?;
-    let text = options.text();
+    let text = figure.text();
     if histogram.finite == 0 {
         // No bar and no axis to show: the panel says so in place of empty axes.
-        let (width, height) = (f64::from(options.width), f64::from(options.height));
+        let (width, height) = (f64::from(figure.width), f64::from(figure.height));
         let mut svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
-            options.width,
-            options.height,
-            options.width,
-            options.height,
-            escape(&options.title),
+            figure.width,
+            figure.height,
+            figure.width,
+            figure.height,
+            escape(&figure.title),
             text.axes
         );
-        if !options.title.is_empty() {
+        if !figure.title.is_empty() {
             write!(
                 svg,
                 "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
                 width / 2.0,
                 8.0 + text.title + 4.0,
                 text.title,
-                text.markup(&options.title)
+                text.markup(&figure.title)
             )
             .unwrap();
         }
@@ -277,7 +282,7 @@ pub fn histogram_svg(
         })
         .collect();
     let edges = &histogram.edges;
-    let x = match options.x_limits {
+    let x = match axes.x_limits {
         Some((low, high)) => Axis { low, high },
         None => Axis::from_values(
             [edges[0], edges[edges.len() - 1]]
@@ -288,7 +293,7 @@ pub fn histogram_svg(
         .padded(0.04),
     };
     let largest = histogram.counts.iter().copied().max().unwrap_or(0) as f64;
-    let y = match options.y_limits {
+    let y = match axes.y_limits {
         Some((low, high)) => Axis { low, high },
         None => Axis {
             low: 0.0,
@@ -302,7 +307,7 @@ pub fn histogram_svg(
         pad: false,
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     for (bin, &count) in histogram.counts.iter().enumerate() {
         if count == 0 {
             continue;

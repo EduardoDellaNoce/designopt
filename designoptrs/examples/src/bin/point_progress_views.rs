@@ -49,15 +49,15 @@ use designopt_examples::progress_views::{
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::animation::AnimationOptions;
 use designopt_plotting::{
-    ConstraintProgressOptions, ConstraintSlice, ContourData, FieldLimits, GradientProgressData,
-    GradientProgressOptions, LandscapeGrid, LandscapeOptions, PlotOptions, ScalarizedObjectiveData,
-    ScalarizedObjectivePlotOptions, check_landscape_budget, constraint_progress_svg, design_limits,
-    gradient_progress_svg, line_search_progress_svg, objective_landscape,
-    scalarized_objectives_svg,
+    ConstraintProgressOptions, ConstraintSlice, ContourData, FieldLimits, FigureOptions,
+    GradientProgressData, GradientProgressOptions, LandscapeGrid, LandscapeOptions,
+    ScalarizedObjectiveData, ScalarizedObjectivePlotOptions, check_landscape_budget,
+    constraint_progress_svg, design_limits, gradient_progress_svg, line_search_progress_svg,
+    objective_landscape, scalarized_objectives_svg,
 };
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
-    ConstrainedOptions, ConstraintResiduals, NonlinearConstraints, SequentialOptions,
+    ConstrainedOptions, ConstraintResiduals, NonlinearConstraints, SqpOptions,
     sequential_quadratic_programming,
 };
 use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent};
@@ -220,12 +220,12 @@ fn main() -> Result<()> {
         retain_line_search: true,
         ..Default::default()
     };
-    let sequential = SequentialOptions {
+    let sequential = SqpOptions {
         common: ConstrainedOptions {
             max_iterations,
-            ..SequentialOptions::default().common
+            ..SqpOptions::default().common
         },
-        ..SequentialOptions::default()
+        ..SqpOptions::default()
     };
     local.validate()?;
     sequential.validate()?;
@@ -325,10 +325,10 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         // The progress views keep their panel size: the panel count sets the frame.
         let [width, height] = PANEL_SIZE;
-        let plot = PlotOptions {
+        let plot = FigureOptions {
             width,
             height,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         };
         // View 1: gradient progress of steepest descent on the Rosenbrock contours.
         let steps = gradient_steps(&descent)?;

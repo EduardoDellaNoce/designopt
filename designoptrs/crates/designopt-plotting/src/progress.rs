@@ -34,7 +34,9 @@ use crate::diagnostic::label_check;
 use crate::field::ContourData;
 use crate::frame::{Handle, LegendEntry};
 use crate::style::{BACKGROUND, FONT_FAMILY, PHASE_COLOR, TEXT, hex};
-use crate::{Canvas, FigureText, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{
+    AxesOptions, AxisScale, Canvas, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
+};
 use std::fmt::Write;
 
 /// Display margin around the design bounds of a pair panel, as a fraction of each span.
@@ -506,40 +508,33 @@ pub(crate) fn draw_bounds_outline(canvas: &mut Canvas, outline: [[f64; 2]; 2]) {
 /// Optional explicit limits `(low, high)` of one axis.
 pub(crate) type Limits = Option<(f64, f64)>;
 
-/// Return the plot options of one panel of a composed figure: the given size, labels, and limits,
-/// without a title, and the resource limit, axis scales, text sizes, and interpreter of the
-/// figure. A panel with linear axes keeps the caller scales, so its canvas rejects a scale that is
-/// not linear instead of ignoring it; a panel that chooses its own scales sets them on the
-/// returned options and draws with `Decor::axis_scales`, after its view rejected a caller scale
-/// that is not linear.
+/// Return the figure and axes options of one panel of a composed figure: the given size, labels,
+/// and limits, without a title, on linear axes, with the resource limit, text sizes, and
+/// interpreter of `figure`. A panel that chooses its own scales sets them on the returned axes
+/// options and draws with `Decor::axis_scales`.
 pub(crate) fn panel_options(
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     size: (u32, u32),
     labels: (&str, &str),
     limits: (Limits, Limits),
-) -> PlotOptions {
-    PlotOptions {
-        title: String::new(),
-        x_label: labels.0.to_string(),
-        y_label: labels.1.to_string(),
-        width: size.0,
-        height: size.1,
-        x_limits: limits.0,
-        y_limits: limits.1,
-        max_points: plot.max_points,
-        color_label: String::new(),
-        equal_aspect: None,
-        // The panels draw linear axes; the canvas rejects another scale of `plot`.
-        x_scale: plot.x_scale,
-        y_scale: plot.y_scale,
-        // The panels show the text sizes and the markup rule of the figure.
-        text_font_size: plot.text_font_size,
-        axes_font_size: plot.axes_font_size,
-        label_font_size: plot.label_font_size,
-        title_font_size: plot.title_font_size,
-        legend_font_size: plot.legend_font_size,
-        interpreter: plot.interpreter,
-    }
+) -> (FigureOptions, AxesOptions) {
+    (
+        FigureOptions {
+            title: String::new(),
+            width: size.0,
+            height: size.1,
+            ..figure.clone()
+        },
+        AxesOptions {
+            x_label: labels.0.to_string(),
+            y_label: labels.1.to_string(),
+            x_limits: limits.0,
+            y_limits: limits.1,
+            x_scale: AxisScale::Linear,
+            y_scale: AxisScale::Linear,
+            equal_aspect: None,
+        },
+    )
 }
 
 /// One panel of a composed progress figure: its SVG and the cell of its upper-left corner.

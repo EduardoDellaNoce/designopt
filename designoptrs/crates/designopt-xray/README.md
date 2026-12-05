@@ -78,7 +78,8 @@ A nonpositive deficit meets the requirement, and positive infinity marks a rejec
 | Inspect a model | `compute_projections`, `compute_projections_with_sampler` | A compiled model. The built-in samplers are `uniform` and `latin-hypercube`; a custom `ProjectionSampler` declares its own policy. |
 | Inspect data without a model | `XRaySampleData`, `XRayDomain::from_stored_data`, `compute_stored_projections`, `trim_stored_box` | Measured or precomputed rows. Projections select existing rows, and the trim finds a box of observed valid rows. |
 | Optimize the box | `XRaySession` with `XRayWorker` jobs, `trim_stored_box` | Box SSO for a model, or the observed-only trim for stored data. |
-| Keep work cheap after an edit | `relabel_projections`, `compute_projections_reusing` | Relabel after a limit or activation edit without a model call; reuse the pairs that a box-bound edit did not change. |
+| Keep work cheap after an edit | `relabel_projections`, `compute_projections_reusing` | Relabel after a limit or activation edit without a model call; with `reuse_unchanged_projections`, reuse the pairs that a box-bound edit did not change. |
+| Cut the model calls | `XRayConfig::batch_across_pairs` | A model with a large fixed cost per call: batches span pairs, with unchanged samples and labels. |
 | Use several threads | `compute_projections_in_parallel`, `XRayWorker::set_workers` | Expensive models: pairs run in parallel with results equal to one thread. |
 | Work in the background | `EvaluatorRegistry`, `XRayWorker`, `JobControl` | A desktop launcher: one job at a time, cooperative cancellation and deadline. |
 | Read and write files | `workbook::read_xray_workbook`, `XRaySession::export_bundle`, `export_session`, `results_workbook`, `diagnostic_archive` | XLSX and OpenDocument workbooks shared with DesignOptPy, CSV and SVG bundles, portable JSON sessions, and exact native archives. |

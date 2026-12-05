@@ -37,16 +37,16 @@ use designopt_core::{
 };
 use designopt_examples::product_family_demos::{checked_count, scientific};
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
-use designopt_plotting::{PlotOptions, surrogate_svg, svg_grid};
+use designopt_plotting::{AxesOptions, FigureOptions, surrogate_svg, svg_grid};
 use designopt_surrogate::{LinearOptions, LinearSurrogate, PredictionModel, TrainableModel};
 use ndarray::{Array1, Array2, Axis, array};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 /// Domain message of `--sample-count`.
-const SAMPLE_MESSAGE: &str = "sample_count must be an integer of at least 4";
+const SAMPLE_MESSAGE: &str = "--sample-count must be an integer of at least 4";
 /// Domain message of `--noise-scale`.
-const NOISE_MESSAGE: &str = "noise_scale must hold two finite nonnegative numbers";
+const NOISE_MESSAGE: &str = "--noise-scale must hold two finite nonnegative numbers";
 
 /// Command-line inputs of the lesson.
 struct Arguments {
@@ -60,7 +60,7 @@ struct Arguments {
 }
 
 /// Read the noise widths `A,B`: two finite nonnegative numbers. Errors (`InvalidInput`): the message
-/// `"noise_scale must hold two finite nonnegative numbers"` for any other text.
+/// `"--noise-scale must hold two finite nonnegative numbers"` for any other text.
 fn noise_scale(value: &str) -> Result<[f64; 2]> {
     let widths: Vec<f64> = value
         .split(',')
@@ -304,17 +304,20 @@ fn main() -> Result<()> {
                 &observed,
                 &responses,
                 None,
-                &PlotOptions {
+                &FigureOptions {
                     title: format!(
                         "output {}: RMS residual {}",
                         output + 1,
                         scientific(*residual, 1)
                     ),
-                    x_label: format!("observed output {}", output + 1),
-                    y_label: format!("mapping response {}", output + 1),
                     width: PANEL_SIZE[0],
                     height: PANEL_SIZE[1],
-                    ..Default::default()
+                    ..FigureOptions::default()
+                },
+                &AxesOptions {
+                    x_label: format!("observed output {}", output + 1),
+                    y_label: format!("mapping response {}", output + 1),
+                    ..AxesOptions::default()
                 },
             )?);
         }

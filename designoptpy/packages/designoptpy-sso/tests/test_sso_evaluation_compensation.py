@@ -450,6 +450,19 @@ def test_scaled_witness_metrics_use_the_spread_of_the_stored_witnesses(
     np.testing.assert_allclose(result.metadata.b_space_optimal[0], [expected], atol=0)
 
 
+@pytest.mark.parametrize("distance", [np.nan, np.inf, -1.0])
+def test_a_space_path_rejects_an_unusable_distance(distance: float) -> None:
+    """A NaN, infinite, or negative A-space distance raises a ValueError that names the metric."""
+
+    def unusable(first: np.ndarray, second: np.ndarray) -> float:
+        """Return the parametrized distance."""
+        return distance
+
+    evaluator = _compensation(_quadratic, a_space_distance_metric=unusable)
+    with pytest.raises(ValueError, match="'unusable' returned a distance that is not finite"):
+        evaluator.evaluate(np.array([[0.1], [0.9]]))
+
+
 def test_additional_start_precedes_the_b_space_center() -> None:
     """The additional start comes before the B-space center in the start order."""
 
@@ -817,7 +830,6 @@ def test_compensation_reuses_known_successful_solver_design_without_new_model_wo
         base, optimizer=solver, do_not_optimize_if_initial_is_valid=False
     ).evaluate(np.array([[0.5]]))
     assert len(observed) == 1
-    np.testing.assert_array_equal(result.metadata.number_of_evaluations, [1])
     np.testing.assert_array_equal(result.metadata.number_of_evaluations, [1])
 
 
@@ -1187,24 +1199,41 @@ def test_builtin_compensation_optimizer_uses_configured_score_and_neutral_constr
     assert result.score == pytest.approx(7, abs=1e-8)
 
 
-@pytest.mark.parametrize("noisy", [False, True])
-def test_builtin_compensation_optimizer_evaluates_each_point_of_a_solve_once(noisy: bool) -> None:
-    """A repeatable solve evaluates each distinct point once; a noisy solve repeats points."""
-    points: list[bytes] = []
+@pytest.mark.parametrize(("noisy", "expected_calls"), [(False, 1), (True, 6)])
+def test_builtin_compensation_optimizer_evaluates_each_point_of_a_solve_once(
+    noisy: bool, expected_calls: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repeatable solve evaluates a repeated point once; a noisy solve evaluates every query."""
+    import scipy.optimize
 
-    def evaluation(b_design: np.ndarray) -> DesignEvaluation:
-        """Record the queried point and return a quadratic and a linear physical deficit."""
-        points.append(np.asarray(b_design, dtype=float).tobytes())
-        performance = float(np.sum((b_design - 0.4) ** 2)) - 0.001
-        return DesignEvaluation([[performance]], [[float(b_design[0]) - 0.9]])
+    calls: list[FloatArray] = []
 
-    result = scipy_compensation_optimizer(
-        evaluation, np.array([0.95, 0.95]), np.zeros(2), np.ones(2), noisy_repeats=noisy
+    def evaluation(b_design: FloatArray) -> DesignEvaluation:
+        """Record the call and return one performance and one physical deficit."""
+        calls.append(np.array(b_design, dtype=float))
+        return DesignEvaluation([[0.0]], [[-1.0]])
+
+    def repeating_solver(
+        objective: Callable[[FloatArray], float],
+        initial_design: FloatArray,
+        **settings: object,
+    ) -> scipy.optimize.OptimizeResult:
+        """Query the objective twice and each constraint once at the start, then stop there."""
+        objective(initial_design)
+        objective(initial_design)
+        constraints = settings["constraints"]
+        assert isinstance(constraints, list)
+        for constraint in constraints:
+            constraint["fun"](initial_design)
+        return scipy.optimize.OptimizeResult(x=initial_design, success=True)
+
+    monkeypatch.setattr(scipy.optimize, "minimize", repeating_solver)
+    scipy_compensation_optimizer(
+        evaluation, np.array([0.5]), np.zeros(1), np.ones(1), noisy_repeats=noisy
     )
-    np.testing.assert_allclose(result.design, [0.4, 0.4], atol=1e-3)
-    # SLSQP forms the objective gradient and the constraint Jacobian in separate
-    # finite-difference loops over the same points.
-    assert (len(set(points)) < len(points)) is noisy
+    # The six queries are the start, two objective calls, the physical and the rejection
+    # constraints, and the final design, all at the same point.
+    assert len(calls) == expected_calls
 
 
 def test_scipy_compensation_returns_raw_rejection_evidence() -> None:

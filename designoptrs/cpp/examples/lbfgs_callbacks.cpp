@@ -24,8 +24,12 @@ int main() {
         const Callback gradient(Callback::Function([](const Value& args, Scope& scope) {
             const auto point_value = args[std::size_t{0}];
             const auto point = point_value.as_real_array();
-            const auto observed = scope.request("point.objective", point_value).as_real();
-            (void)observed;
+            // The evaluation ledger can deny the probe. The request then returns None, and the
+            // callback must return None at once, so that the solver receives the native denial.
+            const auto observed = scope.request("point.objective", point_value);
+            if (observed.is_none()) {
+                return Value::none();
+            }
             const double x = point.data[0];
             const double y = point.data[1];
             return Value::real_array(std::vector<double>{-400 * x * (y - x * x) + 2 * (x - 1), 200 * (y - x * x)});

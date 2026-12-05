@@ -90,20 +90,17 @@ impl<M> MappingResult<M> {
     /// The response therefore loses the difference between absent and empty groups.
     /// Use this record directly when that difference matters.
     /// The metadata moves out, so `M` needs no `Clone`, `Send`, `Sync`, or `'static` bound.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`MappingResponse::new`]. The checks in [`new`](Self::new) already exclude them.
-    pub fn into_response(self) -> Result<(MappingResponse, Option<M>)> {
-        Ok((
-            MappingResponse::new(
+    /// The conversion cannot fail, because [`new`](Self::new) already checked the row counts and NaN values.
+    pub fn into_response(self) -> (MappingResponse, Option<M>) {
+        (
+            MappingResponse::from_checked(
                 self.performance
                     .unwrap_or_else(|| Array2::zeros((self.n_samples, 0))),
                 self.physical_feasibility
                     .unwrap_or_else(|| Array2::zeros((self.n_samples, 0))),
-            )?,
+            ),
             self.metadata,
-        ))
+        )
     }
 }
 
@@ -319,7 +316,7 @@ where
     /// Call [`response`](CallableMapping::response), convert it with [`MappingResult::into_response`],
     /// and keep the metadata for [`last_output`](CallableMapping::last_output).
     fn map(&mut self, samples: ArrayView2<'_, f64>) -> Result<MappingResponse> {
-        let (response, metadata) = self.response(samples)?.into_response()?;
+        let (response, metadata) = self.response(samples)?.into_response();
         self.last_output = metadata;
         Ok(response)
     }
@@ -677,7 +674,7 @@ impl<P, F> BottomUpMapping for SurrogateMapping<'_, P, F> {
     /// Call [`response`](SurrogateMapping::response), convert it with [`MappingResult::into_response`],
     /// and keep the metadata for [`last_output`](SurrogateMapping::last_output).
     fn map(&mut self, samples: ArrayView2<'_, f64>) -> Result<MappingResponse> {
-        let (response, metadata) = self.response(samples)?.into_response()?;
+        let (response, metadata) = self.response(samples)?.into_response();
         self.last_output = metadata;
         Ok(response)
     }

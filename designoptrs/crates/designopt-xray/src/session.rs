@@ -629,9 +629,9 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
     let drawn = sources.iter().filter(|source| source.is_none()).count();
     let copied = match &result.reused {
         Some(record) => crate::reuse::check_reuse_record(record, result, &sources)?,
-        None => 0,
+        None => vec![false; pairs.len()],
     };
-    let evaluated = drawn - copied;
+    let evaluated = drawn - copied.iter().filter(|&&copy| copy).count();
     if !stored {
         expected_plan.evaluation_count =
             crate::domain::checked_mul(evaluated, config.samples_per_pair)?;
@@ -644,6 +644,8 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
     };
     let expected_batches = if stored {
         0
+    } else if config.batch_across_pairs {
+        crate::domain::checked_mul(evaluated, config.samples_per_pair)?.div_ceil(config.batch_size)
     } else {
         evaluated * config.samples_per_pair.div_ceil(config.batch_size)
     };
@@ -676,7 +678,7 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
         .collect();
     match stored_data {
         Some(data) => validate_stored_panels(result, data, &pairs, &pair_rows, &active),
-        None => validate_model_panels(result, &pairs, &sources, &expected_plan, &active),
+        None => validate_model_panels(result, &pairs, &sources, &copied, &expected_plan, &active),
     }
 }
 
@@ -797,11 +799,13 @@ fn check_stored_evaluation(
     Ok(())
 }
 
-/// Check the panels of a model result. `expected_plan` holds the expected numeric channel layout.
+/// Check the panels of a model result. `copied` marks the pairs that the result copies from
+/// earlier runs, and `expected_plan` holds the expected numeric channel layout.
 fn validate_model_panels(
     result: &ProjectionResult,
     pairs: &[[usize; 2]],
     sources: &[Option<usize>],
+    copied: &[bool],
     expected_plan: &crate::XRayWorkPlan,
     active: &[bool],
 ) -> Result<()> {
@@ -809,13 +813,35 @@ fn validate_model_panels(
     let qp = config.quantities.len();
     let qf = config.physical_quantities.len();
     let n = config.samples_per_pair;
+    // The first row of each pair in the stacked rows of its run. Batches cut the stacked rows,
+    // so this row decides the chunk lengths of the pair. Without batches across pairs, every pair
+    // starts its own batches. A copied pair was stacked in its own run at an unknown place, and a
+    // pair that reuses the samples of an equivalent pair starts where its source starts.
+    let mut first_rows: Vec<Option<usize>> = Vec::with_capacity(pairs.len());
+    // The drawn pairs before each pair. A copied pair had at most this many evaluated pairs
+    // before it in its own run, because a reusing run keeps the pairs and their order.
+    let mut drawn_before: Vec<usize> = Vec::with_capacity(pairs.len());
+    let mut evaluated = 0usize;
+    for (panel, source) in sources.iter().enumerate() {
+        drawn_before.push(sources[..panel].iter().filter(|s| s.is_none()).count());
+        let first = match source {
+            Some(source) => first_rows[*source],
+            None if copied[panel] => None,
+            None if config.batch_across_pairs => {
+                evaluated += 1;
+                Some((evaluated - 1) * n)
+            }
+            None => Some(0),
+        };
+        first_rows.push(first);
+    }
     // The array identities of the panels whose array checks passed. A later panel that shares
     // every row-aligned array with one of them gives the same answers, so it skips these checks.
     let mut checked_arrays: Vec<ArrayIdentity> = Vec::new();
     for (panel, (p, &pair)) in result.projections.iter().zip(pairs).enumerate() {
         let a = model_arrays(p)?;
         // A reused projection holds the rows of its source, with its own axis order: the same
-        // samples, deficits, raw measures, and retained numeric channels.
+        // samples, deficits, raw measures, retained numeric channels, and batch chunks.
         if let Some(source) = sources[panel] {
             let original = model_arrays(&result.projections[source])?;
             if p.pair != pair
@@ -824,6 +850,7 @@ fn validate_model_panels(
                 || !shared_or_equal(&a.physical_deficit, &original.physical_deficit)
                 || !optional_shared_or_equal(&a.performance_measure, &original.performance_measure)
                 || !optional_shared_or_equal(&a.physical_measure, &original.physical_measure)
+                || a.chunk_lengths != original.chunk_lengths
                 || !shared_or_equal(&a.numeric_channels, &original.numeric_channels)
                 || !shared_or_equal(&a.violated_requirement, &original.violated_requirement)
             {
@@ -867,10 +894,27 @@ fn validate_model_panels(
             a.physical_measure.as_deref().map(Array2::ncols),
             &a.numeric_channels,
         )?;
-        let chunks: Vec<usize> = (0..n)
-            .step_by(config.batch_size)
-            .map(|offset| config.batch_size.min(n - offset))
-            .collect();
+        // A copied pair needs the chunks of a first row k * n, with k at most its drawn
+        // predecessors. This check is necessary, not exact: the record does not keep which
+        // earlier pairs its own run evaluated.
+        let chunks = match first_rows[panel] {
+            Some(first_row) => Some(chunk_lengths(first_row, n, config.batch_size)),
+            None => {
+                let positions = if config.batch_across_pairs {
+                    drawn_before[panel]
+                } else {
+                    0
+                };
+                (0..=positions)
+                    .map(|position| chunk_lengths(position * n, n, config.batch_size))
+                    .find(|chunks| *chunks == a.chunk_lengths)
+            }
+        };
+        let Some(chunks) = chunks else {
+            return Err(XRayError::InvalidInput(
+                "a copied projection has batch chunks that its run cannot produce".into(),
+            ));
+        };
         if layout != expected_plan.numeric_channel_layout
             || a.numeric_channels.values().any(|channel| channel.rows != n)
             || a.chunk_lengths != chunks
@@ -939,6 +983,19 @@ fn validate_model_panels(
         }
     }
     Ok(())
+}
+
+/// Return the row counts of the batches that cut the rows `first_row..first_row + rows` of a
+/// stack whose batches start at the multiples of `batch_size`.
+fn chunk_lengths(first_row: usize, rows: usize, batch_size: usize) -> Vec<usize> {
+    let mut chunks = Vec::new();
+    let mut row = first_row;
+    while row < first_row + rows {
+        let end = ((row / batch_size + 1) * batch_size).min(first_row + rows);
+        chunks.push(end - row);
+        row = end;
+    }
+    chunks
 }
 
 /// Return the arrays of a model panel, or an error for a stored panel in a model result.

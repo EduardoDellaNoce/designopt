@@ -206,6 +206,15 @@ def test_hessian_of_a_quadratic_form() -> None:
     assert_allclose(result.gradient_values[:, 0], expected_gradient, atol=1e-8)
 
 
+def test_hessian_inferred_step_balances_second_derivative_rounding() -> None:
+    """An inferred Hessian step uses the second-derivative weights and stays accurate."""
+    result = hessian(lambda x: np.exp(x[:, 0] + 0.5 * x[:, 1]), [[1.0, 0.0]], step_size=None)
+    assert not isinstance(result, tuple)
+    expected = np.e * np.array([[1.0, 0.5], [0.5, 0.25]])
+    # A first-derivative step, epsilon**(1/3), gives relative errors near 1e-5 here.
+    assert_allclose(result.values[0, 0], expected, rtol=1e-7)
+
+
 def test_hessian_returns_analytic_result_for_each_tuple_output() -> None:
     """Each output of a tuple-valued function gets its own analytic Hessian."""
     result = hessian(
@@ -485,45 +494,39 @@ def test_uniform_translated_signal_retains_the_affine_derivative(origin: float) 
 
 def _signal_derivative_one_sample_at_a_time(
     signal: np.ndarray, step: float, n_point: int
-) -> np.ndarray:
-    """Return the first signal derivative as one weighted dot product per sample."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the first signal derivative as one weighted sum per sample, and its term scale.
+
+    The scale of a sample is the sum of the absolute weighted terms. It bounds the rounding error
+    of any summation order of these terms.
+    """
     half = n_point // 2
     result = np.empty_like(signal)
-    # Entries that leave the float64 range become infinite or NaN.
-    with np.errstate(over="ignore", invalid="ignore"):
-        for index in range(signal.size):
-            start = min(max(index - half, 0), signal.size - n_point)
-            weights = finite_difference_coefficients(np.arange(n_point) + start - index, 1)
-            result[index] = weights @ (signal[start : start + n_point] - signal[index]) / step
-    return result
-
-
-def _large_stencil_signal_near_float64_max() -> tuple[np.ndarray, float]:
-    """Return a signal and subnormal step whose 17-point derivative nearly reaches float64 max."""
-    signal = np.zeros(49)
-    signal[17:32] = np.random.default_rng(0).normal(size=(6, 15))[-1]
-    # The derivative at sample 22 is about -1.797e308.
-    return signal, float.fromhex("0x0.99ac7110730abp-1022")
+    scale = np.empty_like(signal)
+    for index in range(signal.size):
+        start = min(max(index - half, 0), signal.size - n_point)
+        weights = finite_difference_coefficients(np.arange(n_point) + start - index, 1)
+        differences = signal[start : start + n_point] - signal[index]
+        result[index] = weights @ differences / step
+        scale[index] = np.abs(weights) @ np.abs(differences) / step
+    return result, scale
 
 
 @pytest.mark.filterwarnings("ignore:finite-difference Vandermonde:RuntimeWarning")
-@pytest.mark.parametrize(
-    ("signal", "step"),
-    [
-        (np.random.default_rng(0).normal(size=31), 1.0),
-        _large_stencil_signal_near_float64_max(),
-    ],
-    ids=["random", "near_float64_max"],
-)
-def test_large_stencil_signal_derivative_keeps_each_sample_weighted_sum(
-    signal: np.ndarray, step: float
-) -> None:
-    """A 17-point signal derivative equals one weighted dot product per sample."""
-    expected = _signal_derivative_one_sample_at_a_time(signal, step, 17)
-    # Near the float64 maximum, the summation order decides between finite and error.
-    nonfinite = np.flatnonzero(~np.isfinite(expected))
-    if nonfinite.size:
-        with pytest.raises(ValueError, match=f"sample {int(nonfinite[0])} is not finite"):
-            signal_derivative(signal, step, n_point=17)
-    else:
-        assert_array_equal(signal_derivative(signal, step, n_point=17), expected)
+def test_large_stencil_signal_derivative_keeps_each_sample_weighted_sum() -> None:
+    """A 17-point signal derivative equals one weighted sum per sample, up to rounding."""
+    signal = np.random.default_rng(0).normal(size=31)
+    expected, scale = _signal_derivative_one_sample_at_a_time(signal, 1.0, 17)
+    error = np.abs(signal_derivative(signal, 1.0, n_point=17) - expected)
+    # A sum of 17 terms in any order has a rounding error below 17 epsilon times its term scale.
+    assert np.all(error <= 17.0 * np.finfo(np.float64).eps * scale)
+
+
+@pytest.mark.filterwarnings("ignore:finite-difference Vandermonde:RuntimeWarning")
+def test_large_stencil_signal_derivative_outside_float_range_raises() -> None:
+    """A 17-point signal derivative that leaves the float64 range raises and names its sample."""
+    signal = np.zeros(31)
+    signal[15] = 1e300
+    # The first stencil reaches sample 15, and its quotient exceeds 1e300 / 1e-10.
+    with pytest.raises(ValueError, match="sample 0 is not finite"):
+        signal_derivative(signal, 1e-10, n_point=17)

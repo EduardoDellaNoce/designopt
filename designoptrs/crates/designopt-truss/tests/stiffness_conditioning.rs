@@ -24,7 +24,7 @@ fn supported_chains_report_exact_stiffness_condition_at_every_dimension() {
         let result = analyze_truss(&model, None).unwrap();
         // Unit-bar chains have inverse entries `min(i,j)`: stiffness norm four, inverse norm `n*(n+1)/2`.
         let expected = (2 * bars * (bars + 1)) as f64;
-        assert!((result.conditioning_estimate - expected).abs() <= 1e-11 * expected);
+        assert!((result.condition_number.unwrap() - expected).abs() <= 1e-11 * expected);
     }
 }
 
@@ -92,8 +92,10 @@ fn estimated_conditions_are_lower_bounds_with_the_same_response() {
             estimate.condition_method,
             ConditionMethod::HagerHighamEstimate
         );
-        let (exact_value, estimate_value) =
-            (exact.conditioning_estimate, estimate.conditioning_estimate);
+        let (exact_value, estimate_value) = (
+            exact.condition_number.unwrap(),
+            estimate.condition_number.unwrap(),
+        );
         assert!(1.0 <= estimate_value && estimate_value <= exact_value * (1.0 + 1e-12));
         if estimate_is_exact {
             assert!((estimate_value - exact_value).abs() <= 1e-11 * exact_value);
@@ -172,7 +174,32 @@ fn stiffness_contrast_removed_by_scaling_is_accepted_with_a_warning() {
     )
     .unwrap();
     let result = analyze_truss(&model, None).unwrap();
-    assert!(result.conditioning_estimate > 1e12);
+    assert!(result.condition_number.unwrap() > 1e12);
     assert!(result.conditioning_warning);
     assert!(result.equilibrium_backward_error <= 1e-8);
+}
+
+/// A condition number that leaves the `f64` range is unavailable, and the verified design is accepted.
+#[test]
+fn condition_number_outside_the_float_range_is_unavailable() {
+    // The scaled rank test passes, but the unscaled condition number is about 1e320.
+    let model = TrussModel::new(
+        array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        array![[0, 1], [0, 2]],
+        1.0,
+        array![1e-160, 1e160],
+        Array2::zeros((3, 2)),
+        array![[f64::NAN, f64::NAN], [0.0, 0.0], [0.0, 0.0]],
+    )
+    .unwrap();
+    for condition_method in [ConditionMethod::Exact, ConditionMethod::HagerHighamEstimate] {
+        let options = TrussAnalysisOptions {
+            condition_method,
+            ..Default::default()
+        };
+        let result = analyze_truss_with_options(&model, None, &options).unwrap();
+        assert_eq!(result.condition_number, None);
+        assert!(result.conditioning_warning);
+        assert_eq!(result.equilibrium_backward_error, 0.0);
+    }
 }

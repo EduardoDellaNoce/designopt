@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::{
-    AzimuthRotationOptions, Camera3d, DesignOptError, Line3d, LinePattern, PlotOptions, Point3d,
-    Scene3d, azimuth_rotation_frame,
+    AxesOptions, AzimuthRotationOptions, Camera3d, DesignOptError, FigureOptions, Line3d,
+    LinePattern, Point3d, Scene3d, azimuth_rotation_frame,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -99,7 +99,14 @@ fn rotation_views_match_the_reference_schedule() {
         let context = format!("{case}");
         if case.get("error").is_some() {
             let first = rotation.frame_count().and_then(|_| {
-                azimuth_rotation_frame(&scene, &camera, &rotation, &PlotOptions::default(), 0)
+                azimuth_rotation_frame(
+                    &scene,
+                    &camera,
+                    &rotation,
+                    &FigureOptions::default(),
+                    &AxesOptions::default(),
+                    0,
+                )
             });
             assert!(
                 matches!(first, Err(DesignOptError::InvalidInput(_))),
@@ -116,9 +123,15 @@ fn rotation_views_match_the_reference_schedule() {
         let elevations = case["elevations"].as_array().unwrap();
         let azimuths = case["azimuths"].as_array().unwrap();
         for k in 0..count {
-            let frame =
-                azimuth_rotation_frame(&scene, &camera, &rotation, &PlotOptions::default(), k)
-                    .unwrap();
+            let frame = azimuth_rotation_frame(
+                &scene,
+                &camera,
+                &rotation,
+                &FigureOptions::default(),
+                &AxesOptions::default(),
+                k,
+            )
+            .unwrap();
             assert_eq!(frame.index, k);
             let elevation = elevations[k].as_f64().unwrap();
             assert!(
@@ -141,7 +154,7 @@ fn rotation_views_match_the_reference_schedule() {
 fn rotation_frames_keep_one_size() {
     let scene = box_scene();
     let camera = Camera3d::default();
-    let turn = |initial_azimuth: Option<f64>, options: &PlotOptions| {
+    let turn = |initial_azimuth: Option<f64>, options: &FigureOptions| {
         let rotation = AzimuthRotationOptions {
             initial_azimuth,
             duration: 1.0,
@@ -151,7 +164,15 @@ fn rotation_frames_keep_one_size() {
         assert_eq!(rotation.frame_count().unwrap(), 8);
         let sizes: Vec<(String, String)> = (0..8)
             .map(|k| {
-                let frame = azimuth_rotation_frame(&scene, &camera, &rotation, options, k).unwrap();
+                let frame = azimuth_rotation_frame(
+                    &scene,
+                    &camera,
+                    &rotation,
+                    options,
+                    &AxesOptions::default(),
+                    k,
+                )
+                .unwrap();
                 assert_eq!((frame.plot.plotted, frame.plot.skipped), (13, 0));
                 root_size(&frame.plot.svg)
             })
@@ -162,12 +183,12 @@ fn rotation_frames_keep_one_size() {
             options.width
         );
     };
-    turn(None, &PlotOptions::default());
+    turn(None, &FigureOptions::default());
     // Near 440 pixels the camera note wraps for some azimuth texts and not for others.
     for width in (400..=480).step_by(4) {
-        let options = PlotOptions {
+        let options = FigureOptions {
             width,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         };
         turn(None, &options);
         turn(Some(1e-7), &options);
@@ -179,7 +200,7 @@ fn rotation_frames_keep_one_size() {
 fn invalid_rotation_requests_are_rejected() {
     let scene = box_scene();
     let camera = Camera3d::default();
-    let options = PlotOptions::default();
+    let options = FigureOptions::default();
     let combined = AzimuthRotationOptions {
         camera_position: Some([1.0, 1.0, 1.0]),
         initial_azimuth: Some(10.0),
@@ -190,7 +211,14 @@ fn invalid_rotation_requests_are_rejected() {
         Err(DesignOptError::InvalidInput(_))
     ));
     assert!(matches!(
-        azimuth_rotation_frame(&scene, &camera, &combined, &options, 0),
+        azimuth_rotation_frame(
+            &scene,
+            &camera,
+            &combined,
+            &options,
+            &AxesOptions::default(),
+            0
+        ),
         Err(DesignOptError::InvalidInput(_))
     ));
     let rotation = AzimuthRotationOptions {
@@ -200,9 +228,26 @@ fn invalid_rotation_requests_are_rejected() {
     };
     let count = rotation.frame_count().unwrap();
     assert_eq!(count, 4);
-    assert!(azimuth_rotation_frame(&scene, &camera, &rotation, &options, count - 1).is_ok());
+    assert!(
+        azimuth_rotation_frame(
+            &scene,
+            &camera,
+            &rotation,
+            &options,
+            &AxesOptions::default(),
+            count - 1
+        )
+        .is_ok()
+    );
     assert!(matches!(
-        azimuth_rotation_frame(&scene, &camera, &rotation, &options, count),
+        azimuth_rotation_frame(
+            &scene,
+            &camera,
+            &rotation,
+            &options,
+            &AxesOptions::default(),
+            count
+        ),
         Err(DesignOptError::InvalidInput(_))
     ));
 }

@@ -7,8 +7,8 @@ use crate::frame::{Handle, LegendEntry, Shape, marker_svg, scatter_marker};
 use crate::overlay::scaled_dash;
 use crate::style::{NEUTRAL_COLOR, is_light_color};
 use crate::{
-    Axis, AxisScale, Canvas, Decor, LinePattern, PlotOptions, Result, SvgPlot, escape, invalid,
-    invalid_xml_character,
+    AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, LinePattern, Result, SvgPlot,
+    escape, invalid, invalid_xml_character,
 };
 use std::fmt::Write;
 
@@ -103,10 +103,10 @@ pub enum ReferenceLine {
 /// labeled directly at the line. In a curve with an increasing x order, a record with a finite x
 /// and a missing y is marked by an open triangle on the horizontal axis, a glyph that no series
 /// uses; `AsProvided` curves and scatters can use such records as breaks.
-/// `options.equal_aspect == Some(true)` draws one screen scale on both axes, for geometry in one
+/// `axes.equal_aspect == Some(true)` draws one screen scale on both axes, for geometry in one
 /// physical unit such as ellipses or boundaries; `None` and `Some(false)` keep independent scales.
 ///
-/// `options.x_scale` and `options.y_scale` select the [`crate::AxisScale`]. On a logarithmic axis,
+/// `axes.x_scale` and `axes.y_scale` select the [`crate::AxisScale`]. On a logarithmic axis,
 /// a series record or a band row whose value on that axis is zero or negative (for a band: its x,
 /// or one of its bounds) has no position: it breaks the curve or splits the envelope, gets no
 /// marker or gap mark, takes no part in the automatic range, counts in `skipped`, and is named in
@@ -116,16 +116,17 @@ pub enum ReferenceLine {
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options`, more than 64 labeled layers,
-/// more records in total than `options.max_points`, invalid labels, coordinates that violate an
-/// ordering rule, band lower values above upper values, nonfinite reference coordinates, a
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, more than 64 labeled
+/// layers, more records in total than `figure.max_points`, invalid labels, coordinates that violate
+/// an ordering rule, band lower values above upper values, nonfinite reference coordinates, a
 /// reference line at zero or below on a logarithmic axis, or a legend that leaves no room for the
 /// data (increase the figure height or use a grid).
 pub fn diagnostic_svg(
     series: &[Series2d],
     bands: &[Band2d],
     references: &[ReferenceLine],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
     // `None` keeps independent scales, so no current figure changes. The shared-unit rule of the
     // spatial views would switch on one scale for figures whose axis labels share a unit.
@@ -133,11 +134,12 @@ pub fn diagnostic_svg(
         series,
         bands,
         references,
-        options,
+        figure,
+        axes,
         &DiagnosticExtras {
-            equal_aspect: options.equal_aspect.unwrap_or(false),
+            equal_aspect: axes.equal_aspect.unwrap_or(false),
             axis_scales: true,
-            note: options.scale_notes().join("; "),
+            note: axes.scale_notes().join("; "),
             ..DiagnosticExtras::default()
         },
     )
@@ -190,7 +192,7 @@ pub(crate) struct DiagnosticExtras {
     pub(crate) x_tick_labels: bool,
     /// Escaped method note below the title.
     pub(crate) note: String,
-    /// Draw the axis scales of `PlotOptions::x_scale` and `y_scale` (true only for
+    /// Draw the axis scales of `AxesOptions::x_scale` and `y_scale` (true only for
     /// [`diagnostic_svg`]). False rejects a scale that is not linear (see `Decor::axis_scales`).
     pub(crate) axis_scales: bool,
 }
@@ -221,10 +223,12 @@ pub(crate) fn diagnostic_layout(
     series: &[Series2d],
     bands: &[Band2d],
     references: &[ReferenceLine],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
     extras: &DiagnosticExtras,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     let layers = series
         .len()
         .checked_add(bands.len())
@@ -256,7 +260,7 @@ pub(crate) fn diagnostic_layout(
             return Err(invalid("band lower values exceed upper values"));
         }
     }
-    if count > options.max_points {
+    if count > figure.max_points {
         return Err(invalid("diagnostic records exceed point limit"));
     }
     for r in references {
@@ -272,7 +276,7 @@ pub(crate) fn diagnostic_layout(
     // Only `diagnostic_svg` draws axis scales; for the other users of this layout, `Canvas::new`
     // rejects a scale that is not linear.
     let (x_scale, y_scale) = if extras.axis_scales {
-        (options.x_scale, options.y_scale)
+        (axes.x_scale, axes.y_scale)
     } else {
         (AxisScale::Linear, AxisScale::Linear)
     };
@@ -314,7 +318,7 @@ pub(crate) fn diagnostic_layout(
                     .flat_map(|cell| [cell[0][0], cell[1][0]]),
             )
             .chain(layer_points(&extras.layers).map(|p| p[0])),
-        options.x_limits,
+        axes.x_limits,
         x_scale,
     );
     // Vertical bounds use the records whose x the horizontal axis can show.
@@ -342,7 +346,7 @@ pub(crate) fn diagnostic_layout(
                     .flat_map(|cell| [cell[0][1], cell[1][1]]),
             )
             .chain(layer_points(&extras.layers).map(|p| p[1])),
-        options.y_limits,
+        axes.y_limits,
         y_scale,
     );
     // Dense series drop their per-record markers and use thinner lines.
@@ -501,7 +505,7 @@ pub(crate) fn diagnostic_layout(
         axis_scales: extras.axis_scales,
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     let (x, y) = (canvas.x, canvas.y);
     // Cells without a finite value get the grey hatch of the heatmaps, behind everything else.
     if !extras.missing_cells.is_empty() {

@@ -228,6 +228,16 @@ def test_tiny_nonzero_span_preserves_the_normalized_plane_geometry() -> None:
     )
 
 
+@pytest.mark.parametrize("propose", [planar_cut_candidates, corner_cut_candidates])
+@pytest.mark.parametrize("slack", [-0.1, 2.0])
+def test_simple_trimming_helpers_reject_an_extrapolating_slack(
+    propose: Callable[..., tuple[PlanarCut, ...] | tuple[CornerCut, ...]], slack: float
+) -> None:
+    """A slack outside [0, 1] would extrapolate the anchor, so both helpers reject it."""
+    with pytest.raises(ValueError, match=r"slack must lie in \[0, 1\]"):
+        propose([1.0], [[0.0]], slack=slack)
+
+
 def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint() -> None:
     """Simple trimming helpers place separators at the analytic midpoint."""
     domain = Box([-1.0], [1.0])
@@ -454,6 +464,10 @@ def test_maximum_candidates_rejects_enumerations_above_the_cap(
         removal, cuts = propose(_CAP_SAMPLES, 3, keep, **settings)
         assert removal.shape == (4, proposals)
         assert len(cuts) == proposals
+
+
+def test_trimming_options_reject_a_boolean_or_negative_candidate_cap() -> None:
+    """The trimming options reject a Boolean or negative ``maximum_candidates``."""
     with pytest.raises(TypeError, match="maximum_candidates"):
         PlanarTrimmingOptions(maximum_candidates=True)
     with pytest.raises(ValueError, match="maximum_candidates"):

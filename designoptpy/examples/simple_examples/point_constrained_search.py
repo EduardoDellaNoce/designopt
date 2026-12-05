@@ -101,10 +101,10 @@ from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import (
     AugmentedLagrangianOptions,
-    LocalOptions,
     NonlinearConstraints,
     OptimizationProblem,
     PenaltyOptions,
+    QuasiNewtonOptions,
     SimplexOptions,
     SlpOptions,
     SqpOptions,
@@ -219,11 +219,11 @@ def run(
         Custom SLP move-box callback that replaces both built-in rules.
     inner_gradient_step : float, default=1e-8
         Positive absolute finite-difference step of the inner quasi-Newton searches of the
-        penalty and barrier methods (``LocalOptions.gradient_step`` with
+        penalty and barrier methods (``QuasiNewtonOptions.gradient_step`` with
         ``use_relative_step_size=False``).
     inner_objective_tolerance : float, default=1e-12
         Positive objective-change tolerance of the inner augmented-Lagrangian searches
-        (``LocalOptions.objective_tolerance``).
+        (``QuasiNewtonOptions.objective_tolerance``).
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/point_constrained_search/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder receives
@@ -300,14 +300,14 @@ def run(
     sqp_options = SqpOptions(max_iterations=max_iterations)
     penalty_options = PenaltyOptions(max_iterations=max_iterations)
     # The absolute inner step keeps the barrier stencil inside the constraint (theory item 6).
-    inner_options = LocalOptions(
+    inner_options = QuasiNewtonOptions(
         max_iterations=max_iterations,
         gradient_step=inner_gradient_step,
         use_relative_step_size=False,
     )
     augmented_options = AugmentedLagrangianOptions(
         max_iterations=max_iterations,
-        inner_options=LocalOptions(
+        inner_options=QuasiNewtonOptions(
             max_iterations=max_iterations, objective_tolerance=inner_objective_tolerance
         ),
     )

@@ -5,10 +5,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 
 import designoptpy.point.benchmarks as functions
+from designoptpy.core.arrays import FloatArray
 from designoptpy.point.benchmarks import (
     BENCHMARK_REGISTRY,
     BenchmarkDefinition,
@@ -114,6 +117,14 @@ def test_hartmann_wells_are_bounded_and_deeper_than_domain_corners() -> None:
         np.testing.assert_allclose(benchmark(points[::-1]), actual[::-1], atol=1e-12)
 
 
+def test_hartmann_three_matches_the_published_minimum() -> None:
+    """Hartmann-three reaches the published minimum -3.86278 at its published minimizer."""
+
+    # Reference: https://www.sfu.ca/~ssurjano/hart3.html gives f* = -3.86278.
+    actual = functions.hartman3([[0.114614, 0.555649, 0.852547]])
+    np.testing.assert_allclose(actual, [-3.86278], atol=5e-6)
+
+
 def test_normalized_hartmann_four_converges_to_its_shift_far_from_all_wells() -> None:
     """Normalized Hartmann-four tends to its normalization shift far from all wells."""
 
@@ -142,6 +153,20 @@ def test_ackley_and_branin_coefficients_change_the_landscape() -> None:
     )
     with pytest.raises(ValueError, match="c must be a finite real scalar"):
         functions.ackley([[1.0, 1.0]], c=np.inf)
+
+
+@pytest.mark.parametrize("steepness", [np.nan, 1j, 1e308])
+def test_michalewicz_rejects_a_nonfinite_or_complex_steepness(steepness: complex) -> None:
+    """Michalewicz rejects a steepness that is not finite and real, or whose double overflows."""
+    with pytest.raises(ValueError, match="steepness"):
+        functions.michalewicz([[1.0, 1.0]], steepness=steepness)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("benchmark", [functions.perm0db, functions.permdb])
+def test_perm_benchmarks_reject_a_complex_beta(benchmark: Callable[..., FloatArray]) -> None:
+    """Both Perm benchmarks reject a complex beta, which passes a plain finiteness test."""
+    with pytest.raises(ValueError, match="beta"):
+        benchmark([[1.0, 1.0]], beta=1j)
 
 
 def test_configurable_benchmarks_require_parameters_and_valid_dimensions() -> None:
@@ -190,8 +215,8 @@ def test_every_registry_entry_has_consistent_domains_and_limits(name: str) -> No
     upper = entry.design_space_upper_bound
     assert lower.shape == upper.shape
     assert np.all(lower <= upper)
-    assert len(entry.compensation_is_a_space) == lower.shape[0]
-    assert all(isinstance(flag, (bool, np.bool_)) for flag in entry.compensation_is_a_space)
+    assert len(entry.a_space_mask) == lower.shape[0]
+    assert all(isinstance(flag, (bool, np.bool_)) for flag in entry.a_space_mask)
 
     # Where both limits are finite, require lower <= upper.
     lower_limit = entry.desired_output_lower_limit
@@ -224,7 +249,7 @@ def test_log10_voltage_actuator_keeps_the_good_designs() -> None:
     np.testing.assert_array_equal(
         log_volts.design_space_upper_bound, volts.design_space_upper_bound
     )
-    assert log_volts.compensation_is_a_space == volts.compensation_is_a_space
+    assert log_volts.a_space_mask == volts.a_space_mask
     # log10 is strictly increasing, so v <= 100 and log10(v) <= 2 select the same designs.
     # Uniform draws in this domain do not land within a few rounding units of the limit.
     rng = np.random.default_rng(20261112)
@@ -256,7 +281,7 @@ def test_unlimited_benchmark_derives_shape_only_metadata() -> None:
         design_space_upper_bound=np.array([1.0]),
         desired_output_lower_limit=np.array([-np.inf]),
         desired_output_upper_limit=np.array([np.inf]),
-        compensation_is_a_space=(True,),
+        a_space_mask=(True,),
     )
     assert entry.regime == "all-good-shape-only"
     assert entry.output_names == ("Output 1",)
@@ -383,7 +408,7 @@ def test_fourth_column_overrides_vacuum_permittivity() -> None:
 
 def test_actuator_model_rejects_malformed_input() -> None:
     """The actuator model rejects a wrong column count or a nonfinite value."""
-    with pytest.raises(ValueError):
-        electrostatic_parallel_plate_micro_actuator_model(np.zeros((2, 2)))
+    with pytest.raises(ValueError, match="requires 3 or 4 dimensions"):
+        electrostatic_parallel_plate_micro_actuator_model(np.ones((2, 2)))
     with pytest.raises(ValueError):
         electrostatic_parallel_plate_micro_actuator_model(np.array([[1.0, 2.0, np.nan]]))

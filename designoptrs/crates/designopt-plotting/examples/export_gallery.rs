@@ -20,9 +20,9 @@ use std::path::PathBuf;
 use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
 use designopt_plotting::style::{BAD_COLOR, BLUE, GOOD_COLOR, PHASE_COLOR};
 use designopt_plotting::{
-    BoxOverlay, ColorCategory, DesignOptError, PlotOptions, Result, boxes_svg, heatmap_svg,
-    history_svg, intervals_svg, population_svg, scatter_svg, scatter_svg_colored_with_boxes,
-    surrogate_svg, truss_svg,
+    AxesOptions, BoxOverlay, ColorCategory, DesignOptError, FigureOptions, Result, boxes_svg,
+    heatmap_svg, history_svg, intervals_svg, population_svg, scatter_svg,
+    scatter_svg_colored_with_boxes, surrogate_svg, truss_svg,
 };
 use ndarray::array;
 
@@ -64,11 +64,14 @@ fn main() -> Result<()> {
     let (parent, show) = parse_arguments(std::env::args_os().skip(1))?;
     let output = create_run_folder(&parent, env!("CARGO_BIN_NAME"))?;
     println!("Run folder: {}", output.display());
-    let options = |title: &str, x: &str, y: &str| PlotOptions {
+    let figure = |title: &str| FigureOptions {
         title: title.into(),
+        ..FigureOptions::default()
+    };
+    let axes = |x: &str, y: &str| AxesOptions {
         x_label: x.into(),
         y_label: y.into(),
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
     let samples = array![
         [0.0, 0.5],
@@ -81,7 +84,8 @@ fn main() -> Result<()> {
     scatter_svg(
         samples.view(),
         Some(&[true, true, true, false, false, false]),
-        &options("Sampled projection", "design x", "design y"),
+        &figure("Sampled projection"),
+        &axes("design x", "design y"),
     )?
     .write(output.join("samples.svg"))?;
     scatter_svg_colored_with_boxes(
@@ -115,42 +119,37 @@ fn main() -> Result<()> {
             label: "solution rectangle".into(),
             dashed: false,
         }],
-        &options(
-            "Categories and a solution rectangle",
-            "design x",
-            "design y",
-        ),
+        &figure("Categories and a solution rectangle"),
+        &axes("design x", "design y"),
     )?
     .write(output.join("categories.svg"))?;
     intervals_svg(
         &[-1.0, 0.5, 2.0],
         &[1.0, 0.5, 3.0],
-        &options("Design intervals", "coordinate value", "coordinate index"),
+        &figure("Design intervals"),
+        &axes("coordinate value", "coordinate index"),
     )?
     .write(output.join("intervals.svg"))?;
     boxes_svg(
         array![[0.0, 0.1], [0.3, 0.4]].view(),
         array![[0.7, 0.8], [0.9, 0.9]].view(),
-        &options("Design boxes", "design x", "design y"),
+        &figure("Design boxes"),
+        &axes("design x", "design y"),
     )?
     .write(output.join("boxes.svg"))?;
     history_svg(
         &[3.0, 1.8, f64::NAN, 1.2, 0.7, 0.65],
-        &options(
-            "Objective history with an unavailable result",
-            "iteration",
-            "objective",
-        ),
+        &figure("Objective history with an unavailable result"),
+        &axes("iteration", "objective"),
     )?
     .write(output.join("history.svg"))?;
     heatmap_svg(
         &[0.0, 0.25, 0.5, 0.75, 1.0],
         &[0.0, 0.5, 1.0],
         array![[0.0, 0.2, 0.4, 0.8], [0.3, f64::NAN, 0.7, 1.0]].view(),
-        &PlotOptions {
-            color_label: "response value".into(),
-            ..options("Sampled scalar cells", "design x", "design y")
-        },
+        "response value",
+        &figure("Sampled scalar cells"),
+        &axes("design x", "design y"),
     )?
     .write(output.join("heatmap.svg"))?;
     population_svg(
@@ -158,22 +157,16 @@ fn main() -> Result<()> {
         0,
         1,
         Some(&[0, 0, 0, 1, 2, 2]),
-        &options(
-            "Population projection with supplied ranks",
-            "objective 1",
-            "objective 2",
-        ),
+        &figure("Population projection with supplied ranks"),
+        &axes("objective 1", "objective 2"),
     )?
     .write(output.join("population.svg"))?;
     surrogate_svg(
         &[0.0, 0.25, 0.5, 0.75, 1.0],
         &[0.05, 0.3, 0.45, 0.8, 0.95],
         Some(&[0.1, 0.1, 0.15, 0.1, 0.15]),
-        &options(
-            "Surrogate responses with supplied deviations",
-            "observed",
-            "predicted",
-        ),
+        &figure("Surrogate responses with supplied deviations"),
+        &axes("observed", "predicted"),
     )?
     .write(output.join("surrogate.svg"))?;
     truss_svg(
@@ -183,10 +176,9 @@ fn main() -> Result<()> {
         Some(&[-1.0, 0.5, 1.0]),
         None,
         1.0,
-        &PlotOptions {
-            color_label: "member scalar".into(),
-            ..options("Generic truss geometry and member scalars", "x", "y")
-        },
+        "member scalar",
+        &figure("Generic truss geometry and member scalars"),
+        &axes("x", "y"),
     )?
     .write(output.join("truss.svg"))?;
     // The index page shows every SVG file of the run folder through relative links.

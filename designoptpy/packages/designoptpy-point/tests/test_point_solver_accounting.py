@@ -54,7 +54,12 @@ from designoptpy.point.methods.sequential_quadratic_programming import (
 )
 from designoptpy.point.methods.steepest_descent import steepest_descent
 from designoptpy.point.methods.trust_region import TrustRegionOptions, trust_region
-from designoptpy.point.options import LocalOptions, PopulationOptions
+from designoptpy.point.options import (
+    LocalOptions,
+    ModifiedNewtonOptions,
+    PopulationOptions,
+    QuasiNewtonOptions,
+)
 from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
@@ -141,8 +146,8 @@ def test_counts_cover_actual_objective_and_constraint_rows(
     [
         (steepest_descent, LocalOptions),
         (conjugate_gradient, LocalOptions),
-        (quasi_newton, LocalOptions),
-        (modified_newton, LocalOptions),
+        (quasi_newton, QuasiNewtonOptions),
+        (modified_newton, ModifiedNewtonOptions),
         (differential_evolution, DifferentialEvolutionOptions),
         (sampling_optimization, SamplingOptions),
     ],
@@ -192,8 +197,8 @@ def test_counts_match_rows_seen_by_separate_callbacks(
     [
         (steepest_descent, LocalOptions),
         (conjugate_gradient, LocalOptions),
-        (quasi_newton, LocalOptions),
-        (modified_newton, LocalOptions),
+        (quasi_newton, QuasiNewtonOptions),
+        (modified_newton, ModifiedNewtonOptions),
         (differential_evolution, DifferentialEvolutionOptions),
     ],
 )

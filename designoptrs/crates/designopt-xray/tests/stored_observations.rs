@@ -697,7 +697,7 @@ fn infeasible_rows_keep_their_violation_and_rejection_layers_in_the_svg() {
     // Row 0 is infeasible and violated, row 1 is violated only, row 2 is infeasible and rejected.
     assert_eq!(count("#7d8796"), 2, "infeasible layer");
     assert_eq!(
-        count("#ff0000"),
+        count("#ee6677"),
         2,
         "violated layer, default quantity color"
     );

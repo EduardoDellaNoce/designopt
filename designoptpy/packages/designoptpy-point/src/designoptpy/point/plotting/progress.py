@@ -917,7 +917,7 @@ def plot_constraint_optimization_progress(
     landscape_grid : LandscapeGrid | None
         Prepared landscape of coordinates ``(0, 1)`` from :func:`objective_landscape`. The
         objective background needs its ``values``; the constraint boundaries are evaluated on its
-        points. Only a two-variable problem uses it. None evaluates the grid.
+        points. It requires a two-variable problem. None evaluates the grid.
     use_design_space_as_axis_limits : bool
         True uses the bounds as axis limits; False uses the observed data.
     arrow_scale : float
@@ -952,8 +952,9 @@ def plot_constraint_optimization_progress(
     TypeError
         A landscape keyword has the wrong type.
     ValueError
-        The history has no ``ConstrainedIteration`` record; ``animate`` is True for other than
-        two variables; ``arrow_scale`` is negative or not finite; the landscape needs more grid
+        The history has no ``ConstrainedIteration`` record; ``animate`` is True or
+        ``landscape_grid`` is given for other than two variables; ``arrow_scale`` is negative or
+        not finite; the landscape needs more grid
         points than ``max_landscape_evaluations``; ``landscape_grid`` describes other coordinates
         than ``(0, 1)``, or has no values for the objective background; or a landscape value is
         NaN or ``-inf``, or no value is finite.
@@ -971,6 +972,11 @@ def plot_constraint_optimization_progress(
     landscape = _landscape_settings(
         contour_resolution, max_landscape_evaluations, landscape_batch_size, landscape_grid
     )
+    if not np.isfinite(arrow_scale) or arrow_scale < 0.0:
+        raise ValueError("arrow_scale must be finite and nonnegative.")
+    if landscape_grid is not None and result.problem.bounds.dimension != 2:
+        # Only the design panel of a two-variable problem draws a landscape.
+        raise ValueError("landscape_grid requires a two-variable problem.")
     records = tuple(item for item in result.history if isinstance(item, ConstrainedIteration))
     if not records:
         raise ValueError("result has no constrained-iteration trace.")
@@ -986,8 +992,6 @@ def plot_constraint_optimization_progress(
             float(np.asarray(result.objective_history, dtype=np.float64)[0]),
             _start_constraint_state(result, records, evaluate_start_constraints),
         )
-    if not np.isfinite(arrow_scale) or arrow_scale < 0.0:
-        raise ValueError("arrow_scale must be finite and nonnegative.")
     if show_contour or show_constraint_boundaries:
         # The grid size is checked before the first callback, also before the start-constraint
         # call. Without an objective background and without constraints, the grid calls

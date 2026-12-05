@@ -483,7 +483,7 @@ class TrussResult(TypedDict):
     axial_force: FloatArray
     strain: FloatArray
     stress: FloatArray
-    conditioning_estimate: float
+    condition_number: float | None
     conditioning_warning: bool
     condition_method: TrussConditionMethod
     equilibrium_backward_error: float
@@ -744,51 +744,40 @@ class InnerDifferentialEvolutionOptions(TypedDict, total=False):
     crossover: Literal['whole-vector', 'binomial']
 
 class ConstrainedCommonOptions(TypedDict, total=False):
-    """Control physical verification, outer budgets, and a native bounded inner solver.
-
-    inner_solver None keeps the inner solver of the method. inner_options needs a named inner_solver and matches it:
-    InnerDifferentialEvolutionOptions, LocalOptions (quasi-Newton), LimitedMemoryBfgsOptions, or PatternSearchOptions.
-    """
+    """Control the outer budgets, the derivative steps, and the history of every constrained method."""
     max_iterations: int
     max_evaluations: int | None
     gradient_step: float
     jacobian_step: float
-    stationarity_tolerance: float
-    complementarity_tolerance: float
-    inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
-    inner_options: InnerDifferentialEvolutionOptions | LocalOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
     retain_history: bool
     history_stride: int
     history_limit: int | None
-    objective_tolerance: float
-    stationarity: StationarityOptions
-    objective_relative_tolerance: float
-    gradient_relative_points: ArrayLike | None
-    jacobian_relative_points: ArrayLike | None
-    typical_x: CoordinateControl
-    use_relative_step_size: bool
-    evaluation_batch_size: int | None
-    retain_derivative_records: bool
-    retain_derivatives: bool
-    retain_inner_results: bool
 
-class ConstrainedOptions(TypedDict, total=False):
-    """Override common controls and parameters for the explicitly selected transformation.
+class PenaltyOptions(TypedDict, total=False):
+    """Options of the exterior penalty method and the barrier method.
 
-    None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula.
+    penalty_function applies only to method "penalty", and barrier_function only to method "barrier".
+    None for a transform keeps the native formula. inner_solver None selects differential evolution.
+    inner_options needs a named inner_solver and matches it: InnerDifferentialEvolutionOptions,
+    QuasiNewtonOptions, LimitedMemoryBfgsOptions, or PatternSearchOptions.
     """
     common: ConstrainedCommonOptions
     initial_penalty_factor: float
     factor_reduction: float
-    initial_penalty: float
-    maximum_penalty: float
-    penalty_growth: float
-    required_progress: float
     duality_gap_tolerance: float
     penalty_function: Callable[[FloatArray], ArrayLike] | None
     barrier_function: Callable[[FloatArray], ArrayLike] | None
-    reuse_observations: bool
     equality_penalty_function: Callable[[FloatArray], ArrayLike] | None
+    inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
+    inner_options: InnerDifferentialEvolutionOptions | QuasiNewtonOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
+    reuse_observations: bool
+    retain_inner_results: bool
+    objective_tolerance: float
+    objective_relative_tolerance: float
+    stationarity: StationarityOptions | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
 
 class MovingAsymptotesDiagnostics(TypedDict):
     'Describe a retained native reciprocal approximation when available.'
@@ -1141,8 +1130,9 @@ class SvmFitDiagnostics(TypedDict):
     gap_history: list[float] | None
     support_vectors: int
     box_constraint: float | None
-    kernel_scale: float | None
+    kernel_scale: float
     search_score: float | None
+    training_score: float | None
     search_trials: int
     estimator_fits: int
     folds: NDArray[np.uintp] | None
@@ -1674,7 +1664,7 @@ class LocalGoldenSectionOptions(GoldenSectionOptions, total=False):
 
 class LocalBacktrackingOptions(BacktrackingOptions):
     """Select nested Armijo controls with the required native policy discriminator."""
-    kind: Literal['backtracking_search']
+    kind: Literal['backtracking-search']
 
 class LocalOptions(TypedDict, total=False):
     """Control bounded local gradient work, native line policy, and optional diagnostic retention; evaluation applies only to optimize_gradient with constraints."""
@@ -1683,8 +1673,6 @@ class LocalOptions(TypedDict, total=False):
     objective_tolerance: float
     gradient_tolerance: float
     gradient_step: CoordinateControl
-    hessian_step: CoordinateControl
-    curvature_tolerance: float
     normalize_direction: bool
     line_search: LocalGoldenSectionOptions | LocalBacktrackingOptions
     retain_history: bool
@@ -1695,11 +1683,22 @@ class LocalOptions(TypedDict, total=False):
     typical_x: CoordinateControl
     objective_relative_tolerance: float
     gradient_relative_points: ArrayLike | None
-    hessian_relative_points: ArrayLike | None
     use_relative_step_size: bool
     evaluation_batch_size: int | None
     retain_derivative_records: bool
     evaluation: EvaluationOptions
+
+class QuasiNewtonOptions(LocalOptions, total=False):
+    """Add the BFGS curvature threshold that only the quasi-Newton method reads; another method raises ValueError for it."""
+    curvature_tolerance: float
+
+HessianDifferences: TypeAlias = Literal['objective-four-probe', 'objective-two-probe', 'gradient-differences']
+
+class ModifiedNewtonOptions(LocalOptions, total=False):
+    """Add the finite-difference Hessian controls that only the modified Newton method reads; another method raises ValueError for them."""
+    hessian_step: CoordinateControl
+    hessian_relative_points: ArrayLike | None
+    hessian_differences: HessianDifferences
 
 class CustomLineSearchChoice(TypedDict):
     """Return the minimum native selection fields without claiming optional probe evidence."""
@@ -1725,17 +1724,25 @@ CustomLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLi
 OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected', 'max_model_fits', 'max_acquisition_rows']
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
-    """Options of the Powell-Hestenes-Rockafellar augmented Lagrangian method."""
+    """Options of the Powell-Hestenes-Rockafellar augmented Lagrangian method.
+
+    inner_solver None selects quasi-Newton. inner_options follows the rule of PenaltyOptions.
+    """
     common: ConstrainedCommonOptions
     initial_penalty: float
     maximum_penalty: float
     penalty_growth: float
     required_progress: float
+    stationarity_tolerance: float
+    complementarity_tolerance: float
+    convergence_callback_tolerance: float
+    inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
+    inner_options: InnerDifferentialEvolutionOptions | QuasiNewtonOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
     reuse_observations: bool
+    retain_inner_results: bool
 
-class SequentialOptions(TypedDict, total=False):
-    """Control elastic linear models or curvature-checked quadratic models and scalar searches."""
-    hessian_step: float
+class SlpOptions(TypedDict, total=False):
+    """Options of sequential linear programming: elastic linear models inside adaptive move limits."""
     common: ConstrainedCommonOptions
     move_limit: float
     relative_move_limit: bool
@@ -1744,7 +1751,31 @@ class SequentialOptions(TypedDict, total=False):
     initial_penalty_weight: float
     optimality_tolerance: float
     simplex_options: SimplexOptions
-    use_bfgs: bool
+    objective_tolerance: float
+    objective_relative_tolerance: float
+    stationarity: StationarityOptions | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_derivative_records: bool
+    retain_derivatives: bool
+
+class FiniteDifferenceHessianOptions(TypedDict, total=False):
+    """Select the finite-difference SQP Hessian; omitted kind selects this choice."""
+    kind: Literal['finite-differences']
+    step: float
+    relative_points: ArrayLike | None
+
+class DampedBfgsHessianOptions(TypedDict):
+    """Select the damped BFGS SQP Hessian, built from gradient differences."""
+    kind: Literal['damped-bfgs']
+
+class SqpOptions(TypedDict, total=False):
+    """Options of sequential quadratic programming: curvature-checked quadratic models and merit searches."""
+    common: ConstrainedCommonOptions
+    hessian: FiniteDifferenceHessianOptions | DampedBfgsHessianOptions
     curvature_policy: Literal['diagonal-shift', 'strict']
     minimum_subproblem_curvature: float
     normalize_direction: bool
@@ -1752,7 +1783,16 @@ class SequentialOptions(TypedDict, total=False):
     initial_equality_multipliers: ArrayLike | None
     quadratic_program_options: ActiveSetOptions
     line_search_options: LocalGoldenSectionOptions | LocalBacktrackingOptions
-    hessian_relative_points: ArrayLike | None
+    objective_tolerance: float
+    objective_relative_tolerance: float
+    stationarity: StationarityOptions | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_derivative_records: bool
+    retain_derivatives: bool
 
 class MovingAsymptotesOptions(TypedDict, total=False):
     """Control reciprocal approximations, pole adaptation, and artificial-variable subproblem solves."""
@@ -1767,6 +1807,16 @@ class MovingAsymptotesOptions(TypedDict, total=False):
     artificial_quadratic_cost: float
     subproblem_tolerance: float
     subproblem_max_iterations: int
+    objective_tolerance: float
+    objective_relative_tolerance: float
+    stationarity: StationarityOptions | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_derivative_records: bool
+    retain_derivatives: bool
 
 class FeasibleStartOptions(TypedDict, total=False):
     """Options of `find_feasible_start`: residual-only recovery, optionally of a strictly interior inequality start."""
@@ -2333,6 +2383,7 @@ class TrustRegionOptions(TypedDict, total=False):
     typical_x: CoordinateControl
     gradient_relative_points: ArrayLike | None
     hessian_relative_points: ArrayLike | None
+    hessian_differences: HessianDifferences
     use_relative_step_size: bool
     evaluation_batch_size: int | None
     retain_derivative_records: bool
@@ -2607,10 +2658,10 @@ class BayesianSolverOptions(TypedDict, total=False):
 
 class GradientSolverOptions(TypedDict, total=False):
     """Options record of a gradient method in solve: the method options without evaluation, and the merit record."""
-    options: LocalOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
+    options: LocalOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
     evaluation: EvaluationOptions
 
-SolveOptions: TypeAlias = 'SequentialOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
+SolveOptions: TypeAlias = 'SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
 
 class ObjectiveLog(TypedDict):
     """Retained objective calls of solve: one design matrix and one value vector per call, in call order."""
@@ -2805,7 +2856,7 @@ class BayesianIteration(TypedDict):
     previous_surrogate: BayesianSurrogate | BayesianModel | None
     previous_best_value: float
     evaluation_offset: int
-    acquisition_uncertainty_kind: UncertaintyKind | None
+    acquisition_uncertainty_kind: Literal['latent'] | None
     training_sample_count: int | None
     acquisition_kind: BayesianAcquisitionKind
     predicted_feasibility: FloatArray | None
@@ -3519,9 +3570,9 @@ class TrimmingProposal(TypedDict):
     """A complete removal mask and the cut that produced it."""
     removal: BooleanArray
     cut: PlanarCutTag | CornerCutTag
-FamilyTermination: TypeAlias = Literal['complete', 'assignment-limit', 'pattern-limit', 'common-design-limit', 'evaluation-limit', 'cancelled', 'witness-found']
-SearchOutcome: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-miss']
-FamilyFinalStatus: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-miss', 'empty-family']
+FamilyTermination: TypeAlias = Literal['complete', 'assignment-limit', 'pattern-limit', 'common-design-limit', 'evaluation-limit', 'cancelled', 'witness-found', 'sampling-exhausted']
+SearchOutcome: TypeAlias = Literal['feasible', 'certified-infeasible', 'finder-infeasible', 'search-miss']
+FamilyFinalStatus: TypeAlias = Literal['feasible', 'certified-infeasible', 'finder-infeasible', 'search-miss', 'empty-family']
 VariantScoreCallback: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
 
 class GeneticAssignmentSearch(TypedDict):
@@ -3612,12 +3663,13 @@ class GroupingOptions(TypedDict, total=False):
     evaluation_budget: int | None
     auto_repeat_search_maximum_variants: int
     auto_depth_level_maximum_variants: int
+    trust_finder_infeasibility: bool
 
 class RandomGroupingOptions(TypedDict, total=False):
     """Options of random grouping."""
     number_samples: int
     maximum_sampling_attempts: int
-    work: GroupingOptions
+    retain_history: bool
     sample_ranking: SampleRanking
     feasibility_tolerance: float
 
@@ -3650,6 +3702,7 @@ class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOpti
     variant_score_policy: DeficitScoringOptions
     variant_score_weights: ArrayLike | None
     reuse_evaluated_costs: bool
+    trust_finder_infeasibility: bool
     assignment_streams: AssignmentStreams
 
 class FamilyDiagnostics(TypedDict):
@@ -3774,7 +3827,7 @@ class FamilyOptimizationCandidate(TypedDict):
     evidence: SubproblemEvidence
 
 class FamilyOptimizationResult(TypedDict):
-    """Family search result; without a feasible assignment the genetic final_status is certified-infeasible only when every processed entry is."""
+    """Family search result; without a feasible assignment the genetic final_status is certified-infeasible only when every processed entry is, and finder-infeasible when every processed entry is certified or finder infeasible and one is finder infeasible."""
     best: FamilyOptimizationCandidate | None
     candidates: list[FamilyOptimizationCandidate] | None
     traversal_complete: bool
@@ -4716,20 +4769,23 @@ class SupportVectorRegressionOptions(TypedDict, total=False):
     allow_nonconvergence: bool
     retain_history: bool
 
-class RegressionTreeOptions(TypedDict, total=False):
-    """Split and leaf options of the regression tree surrogate and of each tree of an ensemble."""
+class TreeGrowthOptions(TypedDict, total=False):
+    """Split and leaf options of one tree of the regression tree or tree ensemble surrogate."""
     maximum_depth: int | None
     minimum_samples_split: int
     minimum_samples_leaf: int
     maximum_features: int | None
     minimum_impurity_decrease: float
+
+class RegressionTreeOptions(TreeGrowthOptions, total=False):
+    """Options of the regression tree surrogate: the split and leaf options and the seed."""
     seed: int
 
 class EnsembleTreeOptions(TypedDict, total=False):
-    """Options of the tree ensemble surrogate."""
+    """Options of the tree ensemble surrogate. The trees draw from ``seed``."""
     trees: int
     bootstrap: bool
-    tree: RegressionTreeOptions
+    tree: TreeGrowthOptions
     seed: int
     streams: Literal['shared', 'per-tree']
     workers: int
@@ -4899,7 +4955,7 @@ class GaussianProvenance(TypedDict):
     configured: GaussianProcessProvenance
     fitted: list[GaussianProcessProvenance] | None
 
-GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'step-tolerance', 'iteration-limit', 'numerical-failure', 'optimizer-converged', 'optimizer-nonconvergence']
+GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'numerical-failure', 'optimizer-converged', 'optimizer-nonconvergence']
 
 class GaussianFamilyScore(TypedDict):
     """Record one family's held-out loss and any fit failure."""
@@ -5022,9 +5078,18 @@ class CrossValidationResult(TypedDict):
     model_fits: int
     elapsed_seconds: float
 
+class ModelSelectionValidation(TypedDict, total=False):
+    """Folds and weights of `select_model`: the cross-validation options without `retain_folds` and `refit_all_rows`."""
+    folds: int
+    partition: list[int] | None
+    shuffle: bool
+    seed: int
+    training_weights: ArrayLike | None
+    diagnostic_weights: ArrayLike | None
+
 class ModelSelectionOptions(TypedDict, total=False):
     """Options of `select_model`."""
-    validation: CrossValidationOptions
+    validation: ModelSelectionValidation
     output_weights: ArrayLike | None
     plan: ValidationPlan | None
 
@@ -5518,7 +5583,6 @@ class CsvOptions(TypedDict, total=False):
     max_rows: int
     max_columns: int
     max_field_bytes: int
-    rectangular: bool
 
 class LiteralLimits(TypedDict, total=False):
     """Work limits for one literal and all values nested in it, on parsing and on formatting."""
@@ -5553,22 +5617,12 @@ HistoryLineName: TypeAlias = Literal['line', 'stairs', 'stem']
 HistoryRendererName: TypeAlias = Literal['line', 'stairs', 'stem', 'semilogx', 'semilogy', 'loglog']
 LinePatternName: TypeAlias = Literal['solid', 'dashed', 'dotted']
 
-class PlotOptions(TypedDict, total=False):
-    """Set the native figure size, text sizes in pixels, axis scales, markup, and item limit."""
+class FigureOptions(TypedDict, total=False):
+    """Set the native figure title, size, text sizes in pixels, markup, and item limit."""
     title: str
-    x_label: str
-    y_label: str
     width: int
     height: int
-    x_limits: tuple[float, float] | None
-    y_limits: tuple[float, float] | None
     max_points: int
-    color_label: str
-    equal_aspect: bool | None
-    x_scale: AxisScaleName
-    y_scale: AxisScaleName
-    x_linear_threshold: float
-    y_linear_threshold: float
     text_font_size: float
     axes_font_size: float
     label_font_size: float
@@ -5577,6 +5631,18 @@ class PlotOptions(TypedDict, total=False):
     interpreter: TextInterpreterName
     figure_size: tuple[float, float]
     figure_size_units: LengthUnitName
+
+class AxesOptions(TypedDict, total=False):
+    """Set the labels, limits, aspect, and scales of one native axes area."""
+    x_label: str
+    y_label: str
+    x_limits: tuple[float, float] | None
+    y_limits: tuple[float, float] | None
+    equal_aspect: bool | None
+    x_scale: AxisScaleName
+    y_scale: AxisScaleName
+    x_linear_threshold: float
+    y_linear_threshold: float
 
 class ColorCategory(TypedDict):
     """Name of one caller-defined sample color, for the legend of a colored scatter."""
@@ -5715,6 +5781,7 @@ class PointResultPlotOptions(TypedDict, total=False):
     pairwise_projections: bool
     selected_pairs: Sequence[Sequence[int]] | None
     maximum_history_ticks: int | None
+    equal_aspect: bool | None
 
 class PointResultLandscape(TypedDict, total=False):
     """Hold the grid nodes, objective grid, and residual grids of a two-variable dashboard."""
@@ -5749,6 +5816,7 @@ class ParetoArchivePlotOptions(TypedDict, total=False):
     show_population: bool
     line_type: HistoryRendererName
     use_design_space_as_axis_limits: bool
+    equal_aspect: bool | None
 
 class ScalarizedObjectivePlotOptions(TypedDict, total=False):
     """Set the names, renderer, and objective ranges of the scalarized-objective views."""
@@ -5756,6 +5824,7 @@ class ScalarizedObjectivePlotOptions(TypedDict, total=False):
     scalar_name: str
     line_type: HistoryRendererName
     fit_objective_axis_limits: bool
+    equal_aspect: bool | None
 
 class DesignVariableSummaryPlotOptions(TypedDict, total=False):
     """Set the names, axis rule, renderer, and iteration ticks of the per-variable summaries."""
@@ -6197,7 +6266,6 @@ class RegressionFactoryDiagnostics(TypedDict):
 
 class StationarityOptions(TypedDict, total=False):
     """Control final feasible-direction linear-program verification and its acceptance threshold."""
-    verify: bool
     tolerance: float | None
     active_set_tolerance: float | None
     radius: float
@@ -6346,7 +6414,7 @@ class XRayNumericChannelLayout(TypedDict):
     element_bytes: int
     dtype: str
 
-FamilyStopReason: TypeAlias = Literal['completed', 'evaluation-budget', 'cancelled']
+FamilyStopReason: TypeAlias = Literal['completed', 'evaluation-budget', 'cancelled', 'sampling-exhausted']
 SampleRanking: TypeAlias = Literal['worst-case', 'cumulative']
 FamilyRejectionReason: TypeAlias = Literal['invalid-design', 'bounds', 'nonfinite-linear-residual', 'linear-inequality', 'linear-equality', 'membership', 'invalid-nonlinear-residual', 'nonlinear-inequality', 'nonlinear-equality', 'invalid-cost']
 
@@ -6398,7 +6466,7 @@ class RestrictedAssignmentEnumeration(TypedDict):
     visited_states: int
 
 class CommonDesignFinderReport(TypedDict, total=False):
-    """Report a subset search; native code independently checks every claimed witness."""
+    """Report a subset search; native code checks every claimed witness and reports certified-infeasible as finder-infeasible."""
     outcome: Required[SearchOutcome]
     design: ArrayLike | None
     score: float | None
@@ -6519,9 +6587,9 @@ class FamilyOptimizerWithOptions(Protocol[_KeywordOptionT_contra]):
         """Return a candidate report, or exchange finite in-bound query batches for actual native trial evidence."""
         ...
 
-CommonDesignReason: TypeAlias = Literal['no-regions', 'disjoint-bounds', 'score-search-disabled', 'cancelled', 'existing-design', 'score-search-proposal', 'score-search-start', 'score-search-miss', 'evaluation-budget', 'certified-infeasible-subset', 'sampled-witness', 'configured-finder', 'linear-program', 'linear-program-certificate']
+CommonDesignReason: TypeAlias = Literal['no-regions', 'disjoint-bounds', 'score-search-disabled', 'cancelled', 'existing-design', 'score-search-proposal', 'score-search-start', 'score-search-miss', 'evaluation-budget', 'certified-infeasible-subset', 'finder-infeasible-subset', 'sampled-witness', 'configured-finder', 'linear-program', 'linear-program-certificate']
 CliqueMethod: TypeAlias = Literal['auto', 'repeat-search', 'depth-level', 'pure-backtracking']
-SubproblemStopReason: TypeAlias = Literal['cancelled', 'evaluation-budget', 'certified-infeasible-group', 'search-miss-group']
+SubproblemStopReason: TypeAlias = Literal['cancelled', 'evaluation-budget', 'certified-infeasible-group', 'finder-infeasible-group', 'search-miss-group']
 
 # Region geometry, point hulls, evaluator metadata, and surrogate controls.
 
@@ -6770,7 +6838,7 @@ class TextOptions(TypedDict, total=False):
     color: Color | None
 
 class LegendOptions(TypedDict, total=False):
-    """Override the size in points of the projection legend entries; None keeps the legend size of the plot options."""
+    """Override the size in points of the projection legend entries; None keeps the legend size of the figure options."""
     font_size: float | None
 
 class ProjectionStyle(TypedDict, total=False):

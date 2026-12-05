@@ -5,8 +5,8 @@
 
 use designopt_xray::workbook::{configuration_from_workbook, configuration_workbook};
 use designopt_xray::{
-    JobControl, MeasuresEvaluator, XRayDomain, XRayError, XRayResourceLimits, XRaySession,
-    compute_projections, demo,
+    BundleEvidence, JobControl, MeasuresEvaluator, XRayDomain, XRayError, XRayResourceLimits,
+    XRaySession, compute_projections, demo,
 };
 
 /// Return a small current session whose inactive requirements exercise explicit infinity encoding.
@@ -49,7 +49,7 @@ fn session_roundtrip_retains_numeric_evidence_without_loading_model_code() {
         max_rows: 100,
         ..Default::default()
     };
-    let rows = designopt_io::csv::read_csv(csv.as_slice(), &reader).unwrap();
+    let rows = designopt_io::csv::read_csv(csv.as_slice(), &reader, true).unwrap();
     assert_eq!(rows.len(), 49);
     assert!(rows[0].contains(&"performance_measure:squared_radius".into()));
     let svg = restored.projection_svg(0, 900, 600).unwrap();
@@ -77,7 +77,12 @@ fn styled_projection_export_uses_the_quantity_colors() {
     let style = designopt_xray::projection_style(&config).unwrap();
     assert_eq!(style.requirement_colors.len(), 2);
     let styled = session
-        .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+        .projection_svg_with_style(
+            0,
+            &style,
+            &designopt_plotting::FigureOptions::default(),
+            &designopt_plotting::AxesOptions::default(),
+        )
         .unwrap();
     let projection = &session.projection_result().unwrap().projections[0];
     let violated: Vec<usize> = (0..projection.len())
@@ -170,7 +175,12 @@ fn styled_projection_export_applies_the_display_options() {
     );
     assert_eq!(style.legend_options.font_size, Some(12.0));
     let svg = session
-        .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+        .projection_svg_with_style(
+            0,
+            &style,
+            &designopt_plotting::FigureOptions::default(),
+            &designopt_plotting::AxesOptions::default(),
+        )
         .unwrap();
     assert!(svg.svg.contains("#123456"));
     assert!(!svg.svg.contains("box intervals"));
@@ -207,7 +217,12 @@ fn styled_projection_export_draws_one_bad_class_without_a_marker_criterion() {
         .collect();
     assert!(violated.contains(&0) && violated.contains(&1));
     let svg = session
-        .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+        .projection_svg_with_style(
+            0,
+            &style,
+            &designopt_plotting::FigureOptions::default(),
+            &designopt_plotting::AxesOptions::default(),
+        )
         .unwrap();
     assert!(
         svg.svg
@@ -236,7 +251,12 @@ fn styled_projection_export_applies_marker_sizes_edge_widths_and_opacities() {
     assert_eq!(style.bad_options.opacity, Some(0.35));
     assert_eq!(style.interval_options.opacity, Some(0.4));
     let svg = session
-        .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+        .projection_svg_with_style(
+            0,
+            &style,
+            &designopt_plotting::FigureOptions::default(),
+            &designopt_plotting::AxesOptions::default(),
+        )
         .unwrap();
     assert!(svg.svg.contains("stroke-width=\"15.00\""), "cross strokes");
     assert!(svg.svg.contains("opacity=\"0.35\""), "mark opacity");
@@ -281,7 +301,12 @@ fn styled_projection_export_converts_line_widths_from_points_to_pixels() {
     assert_eq!(style.interval_options.width, Some(7.2));
     assert_eq!(style.box_options.width, Some(7.2));
     let svg = session
-        .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+        .projection_svg_with_style(
+            0,
+            &style,
+            &designopt_plotting::FigureOptions::default(),
+            &designopt_plotting::AxesOptions::default(),
+        )
         .unwrap();
     // 7.2 points times 100/72 give 10 pixels.
     assert!(svg.svg.contains("stroke-width=\"10.00\""));
@@ -311,7 +336,12 @@ fn styled_projection_draws_plus_and_cross_marks_in_the_face_color() {
             let config = session.domain.config();
             let style = designopt_xray::projection_style(config).unwrap();
             let svg = session
-                .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+                .projection_svg_with_style(
+                    0,
+                    &style,
+                    &designopt_plotting::FigureOptions::default(),
+                    &designopt_plotting::AxesOptions::default(),
+                )
                 .unwrap()
                 .svg;
             let projection = &session.projection_result().unwrap().projections[0];
@@ -406,6 +436,23 @@ fn resource_limits_reject_work_and_stale_exports_without_partial_results() {
             )
             .is_err()
     );
+}
+
+/// A public `BundleEvidence` copy writes the bundle of the session at the copy, also after a later edit.
+#[test]
+fn bundle_evidence_writes_the_copied_bundle_after_the_session_changes() {
+    let mut session = current_session();
+    let evidence: BundleEvidence = session.bundle_evidence().unwrap();
+    let mut changed = session.domain.config().clone();
+    changed.parameters[0].value = 2.0;
+    session.domain.replace_config(changed).unwrap();
+    assert!(matches!(
+        session.bundle_evidence(),
+        Err(XRayError::StaleResult)
+    ));
+    let folder = TemporaryFolder::new("bundle-evidence");
+    let files = evidence.write(folder.0.join("bundle")).unwrap();
+    assert!(files.iter().any(|path| path.ends_with("results.csv")));
 }
 
 /// Native egui creates and tessellates actual cached sample shapes without creating a desktop window.

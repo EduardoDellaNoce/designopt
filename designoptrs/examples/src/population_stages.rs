@@ -12,7 +12,7 @@
 //! ```rust,no_run
 //! use designopt_core::DesignBox;
 //! use designopt_examples::population_stages::{PopulationStageFigureOptions, population_stage_view};
-//! use designopt_plotting::PlotOptions;
+//! use designopt_plotting::FigureOptions;
 //! use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
 //! use designopt_plotting::output::{create_run_folder, write_gallery_index};
 //! use designopt_point::population::{
@@ -41,7 +41,7 @@
 //! // One objective call evaluates the contour grid of this two-variable problem.
 //! let figure_options = PopulationStageFigureOptions::default();
 //! let view = population_stage_view(&result, &bounds, Some(&mut objective), &figure_options)?;
-//! let plot = PlotOptions { width: 330, height: 300, ..PlotOptions::default() };
+//! let plot = FigureOptions { width: 330, height: 300, ..FigureOptions::default() };
 //! let folder = create_run_folder("RESULTS", "population_stages")?;
 //! view.svg(None, &plot)?.write(folder.join("differential_evolution_progress.svg"))?;
 //! let animation = AnimationOptions::default();
@@ -63,7 +63,7 @@
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_plotting::{
-    ObjectiveGrid, PlotOptions, PopulationStageHistory, PopulationStageOptions,
+    FigureOptions, ObjectiveGrid, PopulationStageHistory, PopulationStageOptions,
     PopulationStageRecord, SvgPlot, population_stage_data, population_stage_svg,
 };
 use designopt_point::Objective;
@@ -316,7 +316,7 @@ impl PopulationStageView<'_> {
     /// # Errors
     ///
     /// The errors of `population_stage_svg`, such as a frame index outside the records.
-    pub fn svg(&self, frame: Option<usize>, plot: &PlotOptions) -> Result<SvgPlot> {
+    pub fn svg(&self, frame: Option<usize>, plot: &FigureOptions) -> Result<SvgPlot> {
         population_stage_svg(
             &self.history,
             frame,

@@ -172,7 +172,7 @@ def test_batched_calls_keep_the_outputs_of_a_reused_buffer() -> None:
 def test_callback_metadata_is_kept_once_per_call() -> None:
     """The metadata of each call is kept once, in call order, and only with the trace."""
 
-    def linear(points: FloatArray) -> FloatArray:
+    def quadratic_in_x0(points: FloatArray) -> FloatArray:
         """Return ``x0**2 + 3*x1`` for each design row."""
         return points[:, 0] ** 2 + 3.0 * points[:, 1]
 
@@ -187,7 +187,7 @@ def test_callback_metadata_is_kept_once_per_call() -> None:
 
     sample = np.array([[2.0, 4.0]])
     controls = {"step_size": 1e-3, "use_relative_step_size": False, "evaluation_batch_size": 2}
-    result = _single(gradient(linear, sample, evaluation_adapter=labelled, **controls))
+    result = _single(gradient(quadratic_in_x0, sample, evaluation_adapter=labelled, **controls))
     # The gradient of x0**2 + 3*x1 at (2, 4) is (4, 3).
     # Four rows with a cap of two give two calls, labelled 0 and 1.
     assert_allclose(result.values, [[[4.0, 3.0]]], atol=1e-9)
@@ -195,7 +195,7 @@ def test_callback_metadata_is_kept_once_per_call() -> None:
     labels.clear()
     untraced = _single(
         gradient(
-            linear,
+            quadratic_in_x0,
             sample,
             evaluation_adapter=labelled,
             retain_evaluation_trace=False,
@@ -204,7 +204,7 @@ def test_callback_metadata_is_kept_once_per_call() -> None:
     )
     assert untraced.batch_metadata == ()
     # A plain-array function makes one call without metadata.
-    assert _single(gradient(linear, sample)).batch_metadata == (None,)
+    assert _single(gradient(quadratic_in_x0, sample)).batch_metadata == (None,)
 
 
 def test_evaluation_count_survives_without_the_trace() -> None:

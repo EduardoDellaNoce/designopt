@@ -438,13 +438,14 @@ pub fn clique_policy_csv(records: &[CliquePolicyRecord]) -> String {
 
 // Printed result names and text helpers of the lessons.
 
-/// Return the printed name of a family stop reason: `"completed"`, `"evaluation-budget"`, or `"cancelled"`.
-/// The names equal the serialized names.
+/// Return the printed name of a family stop reason: `"completed"`, `"evaluation-budget"`, `"cancelled"`,
+/// or `"sampling-exhausted"`. The names equal the serialized names.
 pub fn stop_reason_name(reason: FamilyStopReason) -> &'static str {
     match reason {
         FamilyStopReason::Completed => "completed",
         FamilyStopReason::EvaluationBudget => "evaluation-budget",
         FamilyStopReason::Cancelled => "cancelled",
+        FamilyStopReason::SamplingExhausted => "sampling-exhausted",
     }
 }
 
@@ -480,6 +481,7 @@ pub fn subproblem_stop_reason_name(reason: SubproblemStopReason) -> &'static str
         SubproblemStopReason::Cancelled => "cancelled",
         SubproblemStopReason::EvaluationBudget => "evaluation-budget",
         SubproblemStopReason::CertifiedInfeasibleGroup => "certified-infeasible-group",
+        SubproblemStopReason::FinderInfeasibleGroup => "finder-infeasible-group",
         SubproblemStopReason::SearchMissGroup => "search-miss-group",
     }
 }
@@ -531,9 +533,9 @@ pub fn four_significant_digits(value: f64) -> String {
 
 /// Return a lesson count read from the command line, or an input error with `message`.
 ///
-/// `message` is the domain message of the lesson input, such as `"number_variants must be an integer from 1 through
-/// 5"`. A value that is not a nonnegative integer, or that lies outside `accepted`, gives `InvalidInput(message)`,
-/// so the domain message is the only message.
+/// `message` is the domain message of the lesson input, such as `"--number-variants must be an integer from 1
+/// through 5"`. A value that is not a nonnegative integer, or that lies outside `accepted`, gives
+/// `InvalidInput(message)`, so the domain message is the only message.
 pub fn checked_count(
     value: &str,
     accepted: std::ops::RangeInclusive<usize>,

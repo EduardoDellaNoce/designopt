@@ -142,8 +142,8 @@ pub struct QuantityOfInterest {
 }
 
 impl QuantityOfInterest {
-    /// Return a validated, active quantity with the display name `name`, the violation color `[255, 0, 0]`,
-    /// and the violation text `violated`.
+    /// Return a validated, active quantity with the display name `name`, the violation color `[238, 102, 119]`
+    /// (#EE6677, the red of bad designs), and the violation text `violated`.
     ///
     /// # Errors
     ///
@@ -158,7 +158,7 @@ impl QuantityOfInterest {
             lower,
             upper,
             active: true,
-            violation_color: [255, 0, 0],
+            violation_color: [238, 102, 119],
             violation_text: "violated".into(),
         };
         value.validate()?;
@@ -529,6 +529,32 @@ pub struct XRayConfig {
     /// has no effect for them. Default: true.
     #[serde(default = "default_true")]
     pub reuse_samples_of_equivalent_pairs: bool,
+    /// Let a projection run copy a retained model projection whose sampling box did not change
+    /// after a box-bound edit, instead of drawing and evaluating it again
+    /// (see [`compute_projections_reusing`](crate::compute_projections_reusing)). It copies only
+    /// from a run with the same evaluation options: samples per pair, batch size,
+    /// `batch_across_pairs`, requirement space, and marker criterion. True declares that the model
+    /// responses do not depend on the design-space and solution-box bounds; the run cannot check
+    /// this, because the evaluator receives the whole configuration. Tradeoff: fewer model
+    /// evaluations, but a seeded result differs from a full recomputation, and a stateful custom
+    /// sampler gets fewer calls. A work setting: it is not a numerical input, so a change keeps
+    /// evidence current. Default: false.
+    #[serde(default)]
+    pub reuse_unchanged_projections: bool,
+    /// Batch the model rows across pairs. False samples, evaluates, and labels one pair at a time,
+    /// so each evaluated pair needs at least one evaluator call. True draws the samples of every
+    /// evaluated pair first, in pair order, evaluates them in batches of `batch_size` rows that span
+    /// pairs, and then labels each pair by itself. The evaluator calls drop to
+    /// `ceil(evaluated pairs * samples_per_pair / batch_size)`, which helps a model with a large
+    /// fixed cost per call. It requires a row-independent model (see
+    /// [`XRayEvaluator`](crate::XRayEvaluator)). With a sampler that only draws from the generator,
+    /// the samples and the markers do not change. Tradeoffs: the samples of all evaluated pairs are
+    /// in memory at once, the pair progress advances only after the last batch, and the run is
+    /// serial ([`compute_projections_in_parallel`](crate::compute_projections_in_parallel)).
+    /// A work setting: it is not a numerical input, so a change keeps evidence current.
+    /// Stored observations evaluate nothing, so the flag has no effect for them. Default: false.
+    #[serde(default)]
+    pub batch_across_pairs: bool,
     /// Model samples per pair, positive. More samples show finer detail at a proportional model cost.
     /// Default: [`XRayConfig::DEFAULT_SAMPLES_PER_PAIR`].
     pub samples_per_pair: usize,
@@ -593,8 +619,8 @@ impl XRayConfig {
 
     /// Reset the fields that the shared `Other Options` workbook rows set to the defaults of `XRayConfig::new`:
     /// `monitor`, `maximum_number_of_plots_per_row`, `samples_per_pair`, `marker_criterion`, `projection_view`,
-    /// `reuse_samples_of_equivalent_pairs`, `requirement_space` (which the `optimization_options` cell sets),
-    /// `batch_size` (`maximum_evaluation_batch_size`), `display` (the style rows), the options of
+    /// `reuse_samples_of_equivalent_pairs`, `reuse_unchanged_projections`, `batch_across_pairs`, `requirement_space`
+    /// (which the `optimization_options` cell sets), `batch_size` (`maximum_evaluation_batch_size`), `display` (the style rows), the options of
     /// `projection_sampling` (`sampling_options`; the sampler ID and version stay), and the limits of every
     /// physical quantity, to `-inf` and `0` (`physical_lower` and `physical_upper`).
     /// The workbook reader calls it after it reads the native sheet, so a blank or absent shared value gives the
@@ -606,6 +632,8 @@ impl XRayConfig {
         self.marker_criterion = Some(MarkerCriterion::Worst);
         self.projection_view = ProjectionView::default();
         self.reuse_samples_of_equivalent_pairs = default_true();
+        self.reuse_unchanged_projections = false;
+        self.batch_across_pairs = false;
         self.requirement_space = RequirementSpace::default();
         self.batch_size = Self::DEFAULT_BATCH_SIZE;
         self.display = XRayDisplayOptions::default();
@@ -663,6 +691,8 @@ impl XRayConfig {
             maximum_number_of_plots_per_row: default_plot_columns(),
             projection_view: ProjectionView::Normal,
             reuse_samples_of_equivalent_pairs: true,
+            reuse_unchanged_projections: false,
+            batch_across_pairs: false,
             samples_per_pair: Self::DEFAULT_SAMPLES_PER_PAIR,
             batch_size: Self::DEFAULT_BATCH_SIZE,
             requirement_space: RequirementSpace::Omega2,
@@ -998,9 +1028,10 @@ impl XRayConfig {
     /// The projection view enters only through the pairs it selects, so a normal view whose pairs
     /// equal the matrix pairs has the same identity as the matrix view. Sample reuse enters only
     /// when some pairs are equivalent, because only then does it change the draws.
-    /// The deadline and the evaluation batch size are work settings. Samples are drawn before batching, and conversion
-    /// scales come from limits and the configured conversion options, so these two settings do not change a result and
-    /// do not make evidence stale.
+    /// The deadline, the evaluation batch size, `batch_across_pairs`, and `reuse_unchanged_projections` are work
+    /// settings, so they do not make evidence stale. Samples are drawn before batching, and conversion scales come from
+    /// limits and the configured conversion options, so the batch settings do not change a result of a row-independent
+    /// model. A copied projection names the run that drew it ([`ProjectionResult::reused`](crate::ProjectionResult::reused)).
     /// Stored observations appear as their [`ObservationDigest`](crate::ObservationDigest) record, as in
     /// [`stamp_configuration`](Self::stamp_configuration).
     ///
@@ -1051,6 +1082,8 @@ impl XRayConfig {
         numerical.maximum_number_of_plots_per_row = default_plot_columns();
         numerical.limits = XRayResourceLimits::default();
         numerical.batch_size = XRayConfig::DEFAULT_BATCH_SIZE;
+        numerical.reuse_unchanged_projections = false;
+        numerical.batch_across_pairs = false;
         numerical.display = XRayDisplayOptions::default();
         // The workbook identity is provenance, not a numerical input.
         numerical.source_workbook = None;

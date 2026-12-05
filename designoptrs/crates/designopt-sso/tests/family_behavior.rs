@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_regions::{
     BoundingBoxRegion, CandidateRegion, GeometryWorkPolicy, RegionClassification, RegionDefinition,
     RegionResult,
@@ -175,6 +175,65 @@ impl CandidateRegion for RejectingRegion {
     fn expanded(&self, _: f64, _: &GeometryWorkPolicy) -> RegionResult<Self> {
         Ok(self.clone())
     }
+}
+
+/// Exhausted random sampling returns the accepted groups and the unresolved variants.
+#[test]
+fn random_grouping_keeps_accepted_groups_when_sampling_is_exhausted()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let wide = BoundingBoxRegion::new(interval_box(0.0, 1.0)?)?;
+    let upper = BoundingBoxRegion::new(interval_box(0.5, 1.0)?)?;
+    // Rows at the envelope's lower corner: 0 in the first pass, 0.5 in the second.
+    let mut attempts = 0_usize;
+    let mut sampler = |envelope: &DesignBox, rows: usize, _rng: &mut dyn rand::RngCore| {
+        attempts += 1;
+        Ok(ndarray::Array2::from_elem((rows, 1), envelope.lower()[0]))
+    };
+    // The physical filter rejects every row above 0.2, so the second pass finds no accepted row.
+    let mut constraint = |design: ArrayView1<'_, f64>| Ok(vec![design[0] - 0.2]);
+    let result = random_compatible_groups(
+        &[&wide, &upper],
+        &RandomGroupingOptions {
+            number_samples: 2,
+            maximum_sampling_attempts: 2,
+            ..RandomGroupingOptions::default()
+        },
+        &mut ChaCha8Rng::seed_from_u64(7),
+        &mut RandomGroupingExecution {
+            constraint: Some(&mut constraint),
+            sampler: Some(&mut sampler),
+        },
+        None,
+    )?;
+    assert_eq!(attempts, 3);
+    assert_eq!(result.termination, FamilyTermination::SamplingExhausted);
+    assert_eq!(result.stop_reason, FamilyStopReason::SamplingExhausted);
+    assert_eq!(result.variant_indices, vec![0]);
+    assert_eq!(result.unresolved_variants, vec![1]);
+    assert_eq!(result.designs[0][0], 0.0);
+    Ok(())
+}
+
+/// Invalid known designs raise an input error also when the region bounds are disjoint.
+#[test]
+fn invalid_known_designs_raise_before_the_disjoint_bounds_return()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let first = BoundingBoxRegion::new(interval_box(0.0, 1.0)?)?;
+    let disjoint = BoundingBoxRegion::new(interval_box(2.0, 3.0)?)?;
+    for known in [array![f64::NAN], array![0.0, 0.0]] {
+        let result = find_common_design(
+            &[&first, &disjoint],
+            &CommonDesignOptions {
+                known_designs: vec![known],
+                ..CommonDesignOptions::default()
+            },
+            &mut ChaCha8Rng::seed_from_u64(7),
+            None,
+            None,
+        );
+        assert!(matches!(result, Err(DesignOptError::InvalidInput(_))));
+    }
+    Ok(())
 }
 
 /// Separate exact empty-intersection proofs from finite misses and verify inclusive touching-point witnesses.
@@ -411,6 +470,33 @@ fn component_family_constraints_and_genetic_search_keep_truthful_heuristic_signa
     Ok(())
 }
 
+/// The low-level bounded search rejects sequential quadratic programming before any evaluation.
+#[test]
+fn bounded_search_rejects_sequential_quadratic_programming_at_entry() -> Result<()> {
+    let bounds = interval_box(0.0, 1.0)?;
+    // Zero iterations would end the search after the starts if the method were checked late.
+    let settings = ContinuousSearchOptions {
+        method: ContinuousSearchMethod::SequentialQuadraticProgramming,
+        maximum_iterations: 0,
+        ..ContinuousSearchOptions::default()
+    };
+    let mut calls = 0_usize;
+    let result = search_bounded(
+        &bounds,
+        &[array![0.5]],
+        &settings,
+        &mut ChaCha8Rng::seed_from_u64(1),
+        |_point| {
+            calls += 1;
+            Ok((0.0, true, 0.0))
+        },
+        None,
+    );
+    assert!(matches!(result, Err(DesignOptError::InvalidInput(_))));
+    assert_eq!(calls, 0);
+    Ok(())
+}
+
 /// Evolve finite bounded designs reproducibly and stop before exceeding the actual callback-row cap.
 #[test]
 fn differential_evolution_replays_and_caps_real_candidate_evaluations() -> Result<()> {
@@ -521,5 +607,110 @@ fn restricted_state_budget_is_shared_and_reports_the_next_unadmitted_search() ->
     assert_eq!(shared.schemes_by_component[0][0].groups(), &[0; 8]);
     assert!(shared.schemes_by_component[1].is_empty());
     assert_eq!(shared.visited_states, 8);
+    Ok(())
+}
+
+/// Restricted enumeration of zero variants returns the empty partition, as unrestricted enumeration does.
+#[test]
+fn restricted_search_of_zero_variants_returns_the_empty_partition() -> Result<()> {
+    let unrestricted = enumerate_assignment_schemes(0, AssignmentOrder::ByGroups, None)?;
+    for rows in [vec![], vec![vec![]]] {
+        let result = restricted_assignment_schemes(&[0], &[rows], AssignmentOrder::ByGroups, None)?;
+        assert_eq!(
+            result.schemes_by_component,
+            vec![unrestricted.schemes.clone()]
+        );
+        assert_eq!(unrestricted.schemes.len(), 1);
+        assert!(result.complete);
+        assert_eq!(result.visited_states, 1);
+    }
+    Ok(())
+}
+
+/// An untrusted finder claim on a pair stays unresolved for supersets; a trusted one prunes them.
+#[test]
+fn finder_infeasible_pair_decides_supersets_only_when_trusted()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let boxes = [
+        BoundingBoxRegion::new(interval_box(0.0, 1.0)?)?,
+        BoundingBoxRegion::new(interval_box(0.0, 1.0)?)?,
+        BoundingBoxRegion::new(interval_box(0.0, 1.0)?)?,
+    ];
+    let regions = boxes
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect::<Vec<_>>();
+    for trust in [false, true] {
+        let triples = std::cell::Cell::new(0_usize);
+        // Claim the pair (0, 1) infeasible; witness every other subset at 0.5.
+        let mut finder = |selected: &[&dyn CandidateRegion]| {
+            if selected.len() == 3 {
+                triples.set(triples.get() + 1);
+            }
+            let claimed = selected.len() == 2
+                && std::ptr::addr_eq(selected[0], regions[0])
+                && std::ptr::addr_eq(selected[1], regions[1]);
+            Ok(CommonDesignResult {
+                outcome: if claimed {
+                    SearchOutcome::CertifiedInfeasible
+                } else {
+                    SearchOutcome::Feasible
+                },
+                design: (!claimed).then(|| array![0.5]),
+                score: Some(-1.0),
+                bounds: None,
+                termination: FamilyTermination::Complete,
+                diagnostics: FamilyDiagnostics::default(),
+                search: None,
+                adapter_output: None,
+                evidence: None,
+                reason: CommonDesignReason::ConfiguredFinder,
+                linear_program: None,
+            })
+        };
+        let mut execution = GroupingExecution {
+            finder: Some(&mut finder),
+            ..Default::default()
+        };
+        let options = GroupingOptions {
+            trust_finder_infeasibility: trust,
+            ..GroupingOptions::default()
+        };
+        let common = CommonDesignOptions::default();
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        let validation = validate_component_commonality(
+            &regions,
+            None,
+            &common,
+            &options,
+            &mut rng,
+            &mut execution,
+            None,
+        )?;
+        let pair = vec![vec![true, true, false]];
+        assert!(validation.subset_results.iter().any(|subset| {
+            subset.members == [0, 1] && subset.result.outcome == SearchOutcome::FinderInfeasible
+        }));
+        let grouping = clique_compatible_groups(
+            &regions,
+            CliqueSelectionMethod::RepeatSearch,
+            &common,
+            &options,
+            &mut rng,
+            &mut execution,
+            None,
+        )?;
+        if trust {
+            assert_eq!(validation.failed_patterns, pair);
+            assert_eq!(validation.number_pruned, 1);
+            assert_eq!(triples.get(), 0);
+            assert_eq!(grouping.assignment.number_of_groups(), 2);
+        } else {
+            assert_eq!(validation.unresolved_patterns, pair);
+            assert!(validation.failed_patterns.is_empty());
+            assert_eq!(triples.get(), 2);
+            assert_eq!(grouping.assignment.groups(), &[0, 0, 0]);
+        }
+    }
     Ok(())
 }

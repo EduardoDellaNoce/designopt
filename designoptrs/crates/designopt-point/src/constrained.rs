@@ -5,7 +5,7 @@
 //! objective and constraint rows together. Per-residual tolerances qualify feasibility; they do
 //! not move the constraint boundary. The solvers report the original objective and the physical
 //! residuals, never only the values of a transformed subproblem. A method first applies its own
-//! stopping rule. When [`StationarityOptions::verify`] is true, penalty and barrier continuation,
+//! stopping rule. When their `stationarity` option is set, penalty and barrier continuation,
 //! SLP, SQP, and MMA then test a feasible convergence claim with a shared first-order check
 //! ([`verify_constrained_stationarity`], explained below). The augmented Lagrangian method uses its
 //! own stationarity and complementarity tests instead.
@@ -81,7 +81,7 @@ use crate::evaluation::{
 };
 use crate::gradient_methods::{
     ConvergenceCallback, GradientCallbacks, GradientOptimizationResult, LocalOptions,
-    objective_change_within_tolerance, quasi_newton_counted,
+    QuasiNewtonOptions, objective_change_within_tolerance, quasi_newton_counted,
 };
 use crate::limited_memory_bfgs::limited_memory_bfgs_counted;
 use crate::line_search::{FINITE_MERIT_LIMIT, LineSearch, REJECTED_MERIT};
@@ -557,7 +557,7 @@ where
 /// SLP passes its elastic LP in the variables `[d, t, u, v]`: the move box bounds `d`, and each elastic variable has
 /// the finite upper bound `2 * (|r(0)| + sum_j |J_ij| * max(|lower_j|, |upper_j|))` of its linearized row over the
 /// move box, or no upper bound when that bound or its scaled cost is not finite. The bounds keep every optimum.
-/// The solver receives `SequentialOptions::simplex_options` unchanged.
+/// The solver receives `SlpOptions::simplex_options` unchanged.
 pub trait LinearSubproblemSolver {
     /// Solve the supplied finite coefficient model and return original-row physical multipliers.
     fn solve(&mut self, program: &LinearProgram, options: &SimplexOptions)
@@ -636,7 +636,8 @@ pub struct ConstrainedCallbacks<'a> {
     pub gradient: Option<&'a mut dyn Gradient>,
     /// Physical inequality and equality Jacobians, including optional counted residual context.
     pub jacobian: Option<&'a mut dyn ConstraintJacobian>,
-    /// Explicit SQP Hessian. Omission uses numerical Hessians unless use_bfgs selects damped updates.
+    /// Explicit SQP Hessian. It replaces [`SqpHessian::FiniteDifferences`]. SQP rejects it with
+    /// [`SqpHessian::DampedBfgs`], which never calls it.
     pub hessian: Option<&'a mut dyn Hessian>,
     /// Actual scalar differentiated by the explicit SQP Hessian provider.
     pub hessian_model: ConstrainedHessianModel,
@@ -658,7 +659,8 @@ pub struct ConstrainedCallbacks<'a> {
     /// For the augmented Lagrangian and penalty methods, `starting_point` is the design before the inner solve.
     pub convergence: Option<&'a mut ConvergenceCallback<'a>>,
     /// Optional convergence-hook tolerance, independent of physical first-order tolerances.
-    /// None supplies the common objective-change tolerance for the hook's final scalar argument.
+    /// None supplies the `objective_tolerance` of the method options, or the
+    /// `convergence_callback_tolerance` of the augmented Lagrangian, for the hook's final scalar argument.
     pub convergence_tolerance: Option<f64>,
     /// Transformed box optimizer for penalty, augmented Lagrangian, and feasible-start recovery.
     pub inner_optimizer: Option<&'a mut dyn ConstrainedInnerOptimizer>,
@@ -1016,7 +1018,7 @@ pub enum ConstrainedInnerSolver {
     /// Population search for finite merit values, including nonsmooth models. It needs finite bounds.
     DifferentialEvolution(InnerDifferentialEvolution),
     /// Dense BFGS steps with a line search for smooth merit values. It accepts infinite bounds.
-    QuasiNewton(LocalOptions),
+    QuasiNewton(QuasiNewtonOptions),
     /// Projected limited-memory Broyden-Fletcher-Goldfarb-Shanno steps for smooth merit values.
     LimitedMemoryBfgs(LimitedMemoryBfgsOptions),
     /// Coordinate polling for finite merit values, including nonsmooth models.
@@ -1034,12 +1036,15 @@ impl ConstrainedInnerSolver {
     /// Return the augmented Lagrangian default: quasi-Newton with 300 iterations
     /// and an absolute objective change tolerance of 1e-12. Inner history is not retained.
     pub fn augmented_lagrangian_default() -> Self {
-        Self::QuasiNewton(LocalOptions {
-            max_iterations: 300,
-            objective_tolerance: 1e-12,
-            retain_history: false,
-            retain_derivatives: false,
-            retain_line_search: false,
+        Self::QuasiNewton(QuasiNewtonOptions {
+            local: LocalOptions {
+                max_iterations: 300,
+                objective_tolerance: 1e-12,
+                retain_history: false,
+                retain_derivatives: false,
+                retain_line_search: false,
+                ..Default::default()
+            },
             ..Default::default()
         })
     }
@@ -1069,7 +1074,7 @@ impl ConstrainedInnerSolver {
     fn merit_row_limit(&self) -> Option<usize> {
         match self {
             Self::DifferentialEvolution(_) => None,
-            Self::QuasiNewton(o) => o.max_evaluations,
+            Self::QuasiNewton(o) => o.local.max_evaluations,
             Self::LimitedMemoryBfgs(o) => o.max_evaluations,
             Self::PatternSearch(o) => o.max_evaluations,
         }
@@ -1078,7 +1083,7 @@ impl ConstrainedInnerSolver {
     /// Return the relative derivative step of a gradient-based solver, or None for a direct search.
     fn gradient_step_mut(&mut self) -> Option<&mut CoordinateControl> {
         match self {
-            Self::QuasiNewton(o) => Some(&mut o.gradient_step),
+            Self::QuasiNewton(o) => Some(&mut o.local.gradient_step),
             Self::LimitedMemoryBfgs(o) => Some(&mut o.gradient_step),
             Self::DifferentialEvolution(_) | Self::PatternSearch(_) => None,
         }
@@ -1231,10 +1236,6 @@ impl ConstrainedInnerResult {
 /// Options of the final first-order check ([`verify_constrained_stationarity`]).
 #[derive(Clone, Debug)]
 pub struct StationarityOptions {
-    /// Verify a feasible convergence claim. False keeps an unverified stopping claim. A failed
-    /// check turns `Converged` into `Stalled`; an incomplete check turns it into
-    /// `MaxEvaluations` (a denied probe) or `NumericalError`. Default: `true`.
-    pub verify: bool,
     /// Relative descent threshold. `None` (default) uses `max(sqrt(t), 1e-6)` with the constraint
     /// tolerance `t`, because an objective change of about `t` corresponds to a first-order rate
     /// of about `sqrt(t)`.
@@ -1252,7 +1253,6 @@ impl Default for StationarityOptions {
     /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
-            verify: true,
             tolerance: None,
             active_set_tolerance: None,
             radius: 1.0,
@@ -1353,17 +1353,18 @@ pub struct StationarityCheck<'a> {
     /// Default `DEFAULT_GRADIENT_STEP`.
     pub jacobian_step: f64,
     /// True (the default) uses the relative steps `h_i = step * max(|x_i|, typical_x_i)`. False uses `h_i = step` at
-    /// every design, and `typical_x` is then unused. `ConstrainedOptions::use_relative_step_size` has the same meaning.
+    /// every design, and `typical_x` is then unused. The `use_relative_step_size` of the method options has the same
+    /// meaning.
     pub use_relative_step_size: bool,
     /// Positive finite typical coordinate magnitude of the relative steps, one scalar or one value per variable.
-    /// Default 1. `ConstrainedOptions::typical_x` has the same meaning.
+    /// Default 1. The `typical_x` of the method options has the same meaning.
     pub typical_x: CoordinateControl,
     /// Largest number of rows in one counted objective or residual callback call of a derivative sweep.
     ///
     /// `None` (the default) sends each sweep in one call: an objective that accepts row batches receives the whole
     /// sweep in one `evaluate_rows` call, and other objectives receive one row per `evaluate` call. `Some(k)`
-    /// evaluates consecutive chunks of at most `k` rows, as `ConstrainedOptions::evaluation_batch_size` does in the
-    /// solvers; `Some(0)` is invalid. For a deterministic callback the cap changes the callback calls only, not the
+    /// evaluates consecutive chunks of at most `k` rows, as the `evaluation_batch_size` of the method options does
+    /// in the solvers; `Some(0)` is invalid. For a deterministic callback the cap changes the callback calls only, not the
     /// derivative values or the verdict.
     pub evaluation_batch_size: Option<usize>,
 }
@@ -1385,11 +1386,12 @@ impl Default for StationarityCheck<'_> {
     }
 }
 
-/// Hold the derivative controls of one stationarity check: the solver options or a [`StationarityCheck`].
+/// Hold the derivative controls of one stationarity check: the method options or a [`StationarityCheck`].
 ///
 /// The solver path and the public function both pass this value to [`stationarity_evidence`], so a change of
 /// the derivative controls of the check lands in one place. The check always uses the nominal central stencil
-/// without general offsets and keeps no finite-difference record.
+/// without general offsets and keeps no finite-difference record. SLP, SQP, and MMA also form the sweeps of
+/// their iterations from these controls.
 #[derive(Clone, Copy, Debug)]
 struct CheckDerivativeControls<'a> {
     /// Positive step of the numerical objective gradient, with the step mode `use_relative_step_size`.
@@ -1405,18 +1407,23 @@ struct CheckDerivativeControls<'a> {
 }
 
 impl CheckDerivativeControls<'_> {
-    /// Return the sweep controls of one derivative of the check with the scalar `step`.
+    /// Return the sweep controls of one derivative with the scalar `step`.
     ///
-    /// Input: the step of the objective gradient or of the residual Jacobians. Output: nominal stencil controls
-    /// with the step mode, `typical_x`, and row cap of the check, and without a record.
-    fn sweep<'b>(&'b self, step: &'b CoordinateControl) -> DerivativeControls<'b> {
+    /// Inputs: the step of the derivative, its general offsets or None, and the record switch. The check passes
+    /// None and false. Output: stencil controls with the step mode, `typical_x`, and row cap of these controls.
+    fn sweep<'b>(
+        &'b self,
+        step: &'b CoordinateControl,
+        relative_points: Option<&'b Array1<f64>>,
+        retain_record: bool,
+    ) -> DerivativeControls<'b> {
         DerivativeControls {
             step,
             typical_x: self.typical_x,
             use_relative_step_size: self.use_relative_step_size,
-            relative_points: None,
+            relative_points,
             evaluation_batch_size: self.evaluation_batch_size,
-            retain_record: false,
+            retain_record,
         }
     }
 }
@@ -1429,7 +1436,8 @@ impl CheckDerivativeControls<'_> {
 /// gradients that these checks estimate themselves always use central differences. The convergence
 /// evidence therefore keeps its accuracy. SLP, SQP, and MMA keep their first-iteration objective
 /// gradient as the start gradient of the final check when the scheme is central; with general
-/// offsets (`ConstrainedOptions::gradient_relative_points`) that gradient comes from those offsets.
+/// offsets (`gradient_relative_points` of [`SlpOptions`], [`SqpOptions`], and
+/// [`MovingAsymptotesOptions`]) that gradient comes from those offsets.
 /// Analytic derivative providers do not use a stencil.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DifferenceScheme {
@@ -1447,99 +1455,31 @@ pub enum DifferenceScheme {
     OneSided,
 }
 
-/// Options shared by the constrained methods: work limits, derivative controls, stopping
-/// evidence, and diagnostic retention.
+/// Options that every constrained method reads: work limits, first-derivative steps, and history
+/// controls.
 ///
-/// Numerical tolerances are finite and nonnegative. A method options type can change some
-/// defaults; its `common` field states which.
+/// Each method options type embeds this record as `common` and holds its own controls next to it.
+/// A method options type can change some defaults; its `common` field states which.
 #[derive(Clone, Debug)]
 pub struct ConstrainedOptions {
-    /// Absolute objective change between completed subproblem results. Default: `1e-6`.
-    pub objective_tolerance: f64,
-    /// Finite nonnegative relative partner of `objective_tolerance`. The default `0.0` keeps the absolute rule.
-    ///
-    /// The default stop rule of penalty, barrier, SLP, SQP, and MMA passes when
-    /// `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`
-    /// ([`objective_change_within_tolerance`]). The augmented Lagrangian method applies no
-    /// objective-change rule, as for `objective_tolerance`. A custom convergence callback replaces the
-    /// rule and receives only the absolute tolerance.
-    pub objective_relative_tolerance: f64,
-    /// Final first-order check of penalty, barrier, SLP, SQP, and MMA.
-    /// Default: [`StationarityOptions::default`].
-    pub stationarity: StationarityOptions,
     /// Maximum outer iterations. Zero only evaluates and independently checks the initial design.
     /// Default: `50`.
     pub max_iterations: usize,
     /// Hard cap on the objective and constraint callback rows together, including numerical
     /// derivative probes. `None` (default) sets no cap.
     pub max_evaluations: Option<usize>,
-    /// Positive step for bound-aware numerical objective derivatives.
+    /// Positive step of the numerical objective gradients of the outer iterations and the
+    /// first-order checks. Default: [`DEFAULT_GRADIENT_STEP`](crate::DEFAULT_GRADIENT_STEP).
     ///
-    /// In the SLP, SQP, and MMA sweeps and the final check the step is relative,
-    /// `h_i = gradient_step * max(|x_i|, typical_x_i)`, or absolute when `use_relative_step_size`
-    /// is false. The penalty and augmented-Lagrangian inner gradients and the augmented-Lagrangian
-    /// stationarity test always use the relative step with a typical magnitude of one.
-    /// Default: [`DEFAULT_GRADIENT_STEP`](crate::DEFAULT_GRADIENT_STEP).
+    /// The method options type sets the step mode. The inner gradients of penalty, barrier, and
+    /// augmented-Lagrangian subproblems use the step of their inner solver.
     pub gradient_step: f64,
-    /// Positive step for bound-aware numerical constraint Jacobians, with the step mode of
-    /// `gradient_step`. Default: [`DEFAULT_GRADIENT_STEP`](crate::DEFAULT_GRADIENT_STEP).
+    /// Positive step of the numerical constraint Jacobians, used where `gradient_step` is used.
+    /// Default: [`DEFAULT_GRADIENT_STEP`](crate::DEFAULT_GRADIENT_STEP).
     pub jacobian_step: f64,
     /// Stencil of the numerical first derivatives of the iterations.
     /// Default: [`DifferenceScheme::Central`].
     pub difference_scheme: DifferenceScheme,
-    /// General stencil offsets of the SLP, SQP, and MMA objective gradients, or None (the default).
-    ///
-    /// At least two distinct finite integers; they require `DifferenceScheme::Central`. The core
-    /// plan fits them inside the bounds and replaces the base row with the known objective. A
-    /// general stencil needs all its nodes, so a nonfinite or rejected probe value makes the
-    /// derivative unavailable, without a one-sided fallback. The final check keeps the nominal
-    /// central stencil. Penalty and augmented-Lagrangian methods ignore this field.
-    /// Tradeoff: more rows per gradient, and the default step suits the three-point stencil.
-    pub gradient_relative_points: Option<Array1<f64>>,
-    /// General stencil offsets of the SLP, SQP, and MMA constraint Jacobians, or None (the default).
-    ///
-    /// The rules of `gradient_relative_points` apply. One sweep differentiates the stacked
-    /// inequality and equality residuals. An inequality row whose base value is negative infinity
-    /// stays inactive (a zero row) only when all its probe values are negative infinity; any other
-    /// nonfinite probe value of the sweep makes the Jacobian unavailable, without a one-sided fallback.
-    pub jacobian_relative_points: Option<Array1<f64>>,
-    /// Positive scalar or per-variable typical magnitude of the relative steps. Default: 1.
-    ///
-    /// It applies to the SLP, SQP, and MMA sweeps and to the final check. The steps stay scalar.
-    /// With finite bounds, `use_relative_step_size = true`, and `typical_x_i >= max(|lower_i|, |upper_i|)`,
-    /// the physical step is the constant `step * typical_x_i` at every design inside the bounds.
-    pub typical_x: CoordinateControl,
-    /// Scale the steps by `max(|x_i|, typical_x_i)` (true, the default), or use them as absolute steps.
-    ///
-    /// It applies to the SLP, SQP, and MMA sweeps, the SQP Hessian, and the final check. With
-    /// false, every coordinate uses the one scalar step. Tradeoff: an absolute step can round away
-    /// at large coordinates, which makes the derivative unavailable.
-    pub use_relative_step_size: bool,
-    /// Largest number of rows in one counted callback batch of a derivative sweep.
-    ///
-    /// None (the default) admits one complete sweep per channel. `Some(k)` admits and evaluates each
-    /// consecutive chunk of at most `k` rows separately, in the SLP, SQP, and MMA sweeps, the SQP
-    /// Hessian, and the final check. `Some(0)` is invalid. Tradeoff: smaller chunks let a run near its
-    /// row limit spend the rows that fit, and raise the batch counts.
-    pub evaluation_batch_size: Option<usize>,
-    /// Keep the finite-difference records of the SLP, SQP, and MMA sweeps in the iteration records.
-    ///
-    /// False (the default) keeps `gradient_record`, `constraint_jacobian_record`, and `hessian_record`
-    /// None. Penalty and augmented-Lagrangian methods ignore this switch. The switch is independent
-    /// of `retain_derivatives`, the retention of derivative matrices: it neither sets nor depends on
-    /// it. Tradeoff: a record holds about `2 n` rows of `n` coordinates per sweep; counts, iterates,
-    /// and statuses do not change.
-    pub retain_derivative_records: bool,
-    /// Nonnegative tolerance for the projected Lagrangian-gradient infinity norm of the augmented
-    /// Lagrangian method. Default: `1e-5`.
-    pub stationarity_tolerance: f64,
-    /// Nonnegative tolerance for `max(abs(lambda_i * c_i))`. Default: `1e-6`.
-    pub complementarity_tolerance: f64,
-    /// Inner optimizer of penalty, barrier, and augmented Lagrangian subproblems. `None`
-    /// (default) selects the default of the method: differential evolution for penalty and
-    /// barrier, and [`ConstrainedInnerSolver::augmented_lagrangian_default`] for the augmented
-    /// Lagrangian. Other methods ignore it.
-    pub inner_solver: Option<ConstrainedInnerSolver>,
     /// Keep the outer records. Progress callbacks see every record either way. Default: `true`.
     pub retain_history: bool,
     /// Positive outer record spacing. The first and latest records are also selected.
@@ -1548,109 +1488,113 @@ pub struct ConstrainedOptions {
     /// Cap on the most recent selected records. `None` (default) keeps every selected record.
     /// `Some(0)` keeps no record, the same as `retain_history: false`.
     pub history_limit: Option<usize>,
-    /// Keep the derivatives of each SLP, SQP, and MMA record, default `true`. Other methods ignore it.
-    ///
-    /// True keeps `ConstrainedIteration::linearization` (the objective gradient and both residual Jacobians of the
-    /// iteration's linearization, about `n + n * (m + p)` numbers per record), `SqpDiagnostics::curvature_matrix`
-    /// (`n * n` more numbers), and the MMA coefficients `positive_coefficients` and `negative_coefficients`.
-    /// False sets these fields to `None`, and SLP solves its built-in elastic LPs with `retain_tableau: false`, so
-    /// their pivot records keep no tableau. A supplied `linear_solver` still receives `simplex_options` unchanged.
-    /// The switch never changes the iterates, the counts, the statuses, or the stop decisions.
-    /// The finite-difference records follow the separate switch `retain_derivative_records`.
-    pub retain_derivatives: bool,
-    /// Keep the inner result of each penalty, barrier, and augmented-Lagrangian record, default `true`.
-    ///
-    /// False sets `ConstrainedIteration::inner_result` to `None`. The outer endpoints, multipliers, penalty
-    /// parameters, duality gaps, and every decision stay, so the run does not change. Other methods ignore it.
-    pub retain_inner_results: bool,
 }
 
 impl Default for ConstrainedOptions {
     /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
-            objective_tolerance: 1e-6,
-            objective_relative_tolerance: 0.0,
-            stationarity: StationarityOptions::default(),
             max_iterations: 50,
             max_evaluations: None,
             gradient_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
             jacobian_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
             difference_scheme: DifferenceScheme::Central,
-            gradient_relative_points: None,
-            jacobian_relative_points: None,
-            typical_x: 1.0.into(),
-            use_relative_step_size: true,
-            evaluation_batch_size: None,
-            retain_derivative_records: false,
-            stationarity_tolerance: 1e-5,
-            complementarity_tolerance: 1e-6,
-            inner_solver: None,
             retain_history: true,
             history_stride: 1,
             history_limit: None,
-            retain_derivatives: true,
-            retain_inner_results: true,
         }
     }
 }
 
 impl ConstrainedOptions {
-    /// Validate finite tolerances, numerical derivative steps, inner controls, and history limits.
+    /// Validate the numerical derivative steps and the history spacing.
     pub fn validate(&self) -> Result<()> {
-        self.stationarity.validate()?;
-        nonnegative("objective_tolerance", self.objective_tolerance)?;
-        nonnegative(
-            "objective_relative_tolerance",
-            self.objective_relative_tolerance,
-        )?;
         positive("gradient_step", self.gradient_step)?;
         positive("jacobian_step", self.jacobian_step)?;
-        self.typical_x.validate("typical_x")?;
-        validate_evaluation_batch_size(self.evaluation_batch_size)?;
-        for (name, points) in [
-            ("gradient_relative_points", &self.gradient_relative_points),
-            ("jacobian_relative_points", &self.jacobian_relative_points),
-        ] {
-            validate_relative_points(points.as_ref(), name, 2)?;
-            if points.is_some() && self.difference_scheme == DifferenceScheme::OneSided {
-                return Err(DesignOptError::InvalidInput(format!(
-                    "{name} requires DifferenceScheme::Central"
-                )));
-            }
-        }
-        nonnegative("stationarity_tolerance", self.stationarity_tolerance)?;
-        nonnegative("complementarity_tolerance", self.complementarity_tolerance)?;
         if self.history_stride == 0 {
             return Err(DesignOptError::InvalidInput(
                 "history_stride must be positive".into(),
             ));
         }
-        if let Some(solver) = &self.inner_solver {
-            solver.validate()?;
-        }
         Ok(())
     }
+}
 
-    /// Return the controls of one SLP, SQP, MMA, or final-check sweep with these step options.
+/// Borrow the controls of the final feasible-direction check from one method options type.
+///
+/// Penalty, barrier, SLP, SQP, and MMA hold these controls in their own options types. This view
+/// lets [`qualify_stop`] read them in one form.
+#[derive(Clone, Copy, Debug)]
+struct FinalCheck<'a> {
+    /// Check options, or None for an unverified stopping claim.
+    stationarity: Option<&'a StationarityOptions>,
+    /// Hard row cap of the run. A capped run estimates the start gradient before the LP.
+    max_evaluations: Option<usize>,
+    /// Steps, step mode, `typical_x`, and row cap of the check sweeps.
+    derivatives: CheckDerivativeControls<'a>,
+}
+
+impl<'a> FinalCheck<'a> {
+    /// Collect the check controls of a method options type.
     ///
-    /// Inputs: the scalar step of the derivative, its general offsets or None, and the record
-    /// switch. The step mode, `typical_x`, and the row cap come from these options.
-    fn sweep_controls<'a>(
-        &'a self,
-        step: &'a CoordinateControl,
-        relative_points: Option<&'a Array1<f64>>,
-        retain_record: bool,
-    ) -> DerivativeControls<'a> {
-        DerivativeControls {
-            step,
-            typical_x: &self.typical_x,
-            use_relative_step_size: self.use_relative_step_size,
-            relative_points,
-            evaluation_batch_size: self.evaluation_batch_size,
-            retain_record,
+    /// Inputs: the common options, the check options, and the step mode, typical magnitude, and
+    /// row cap of the method.
+    fn new(
+        common: &ConstrainedOptions,
+        stationarity: Option<&'a StationarityOptions>,
+        use_relative_step_size: bool,
+        typical_x: &'a CoordinateControl,
+        evaluation_batch_size: Option<usize>,
+    ) -> Self {
+        Self {
+            stationarity,
+            max_evaluations: common.max_evaluations,
+            derivatives: CheckDerivativeControls {
+                gradient_step: common.gradient_step,
+                jacobian_step: common.jacobian_step,
+                use_relative_step_size,
+                typical_x,
+                evaluation_batch_size,
+            },
         }
     }
+}
+
+/// Validate the objective-change rule and the final-check controls of penalty, SLP, SQP, and MMA.
+fn validate_check_controls(
+    objective_tolerance: f64,
+    objective_relative_tolerance: f64,
+    stationarity: Option<&StationarityOptions>,
+    typical_x: &CoordinateControl,
+    evaluation_batch_size: Option<usize>,
+) -> Result<()> {
+    if let Some(stationarity) = stationarity {
+        stationarity.validate()?;
+    }
+    nonnegative("objective_tolerance", objective_tolerance)?;
+    nonnegative("objective_relative_tolerance", objective_relative_tolerance)?;
+    typical_x.validate("typical_x")?;
+    validate_evaluation_batch_size(evaluation_batch_size)
+}
+
+/// Validate the general stencil offsets of the SLP, SQP, and MMA sweeps against the stencil scheme.
+fn validate_sweep_offsets(
+    scheme: DifferenceScheme,
+    gradient_relative_points: Option<&Array1<f64>>,
+    jacobian_relative_points: Option<&Array1<f64>>,
+) -> Result<()> {
+    for (name, points) in [
+        ("gradient_relative_points", gradient_relative_points),
+        ("jacobian_relative_points", jacobian_relative_points),
+    ] {
+        validate_relative_points(points, name, 2)?;
+        if points.is_some() && scheme == DifferenceScheme::OneSided {
+            return Err(DesignOptError::InvalidInput(format!(
+                "{name} requires DifferenceScheme::Central"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Select exterior penalties or a strict inequality barrier.
@@ -1723,6 +1667,17 @@ impl PenaltyFunction {
 /// Options of [`penalty_barrier`]: an outer sequence of penalty or barrier subproblems.
 #[derive(Clone, Debug)]
 pub struct PenaltyOptions {
+    /// Work limits, derivative steps, and history controls.
+    /// Default: [`ConstrainedOptions::default`] with `max_iterations: 100`.
+    ///
+    /// The steps serve the final check. The inner gradients use the step of `inner_solver`.
+    pub common: ConstrainedOptions,
+    /// Exterior penalty or strict inequality barrier. Default: [`PenaltyMode::Exterior`].
+    pub mode: PenaltyMode,
+    /// Positive initial divisor for penalties and multiplier for the barrier. Default: `1.0`.
+    pub initial_penalty_factor: f64,
+    /// Finite factor in `(0,1)` applied after each completed outer iteration. Default: `0.5`.
+    pub factor_reduction: f64,
     /// Nonnegative largest accepted barrier duality gap. Default: `1e-6`.
     pub duality_gap_tolerance: f64,
     /// Custom exterior inequality penalty. `None` (default) uses the squared excess
@@ -1742,15 +1697,8 @@ pub struct PenaltyOptions {
     /// They call only this function, never the physical model. Captured closure state supplies extra
     /// settings.
     pub equality_penalty_function: Option<PenaltyFunction>,
-    /// Common budgets, first-order tolerances, inner optimizer, and history controls.
-    /// Default: [`ConstrainedOptions::default`] with `max_iterations: 100`.
-    pub common: ConstrainedOptions,
-    /// Exterior penalty or strict inequality barrier. Default: [`PenaltyMode::Exterior`].
-    pub mode: PenaltyMode,
-    /// Positive initial divisor for penalties and multiplier for the barrier. Default: `1.0`.
-    pub initial_penalty_factor: f64,
-    /// Finite factor in `(0,1)` applied after each completed outer iteration. Default: `0.5`.
-    pub factor_reduction: f64,
+    /// Inner optimizer of the subproblems. `None` (default) selects differential evolution.
+    pub inner_solver: Option<ConstrainedInnerSolver>,
     /// Answer known model observations from storage instead of calling the models again. Default: true.
     ///
     /// Each outer iteration starts its inner solve at the accepted design, whose objective and
@@ -1764,6 +1712,45 @@ pub struct PenaltyOptions {
     /// deterministic model. A caller with a model that can return other values at the same design
     /// turns it off, so every observation is fresh.
     pub reuse_observations: bool,
+    /// Absolute objective change between completed outer iterations. Default: `1e-6`.
+    pub objective_tolerance: f64,
+    /// Finite nonnegative relative partner of `objective_tolerance`. The default `0.0` keeps the absolute rule.
+    ///
+    /// The default stop rule passes when
+    /// `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`
+    /// ([`objective_change_within_tolerance`]), the endpoint is feasible, and a barrier duality gap
+    /// is within `duality_gap_tolerance`. A custom convergence callback replaces the objective-change
+    /// rule and receives only the absolute tolerance.
+    pub objective_relative_tolerance: f64,
+    /// Final first-order check of a feasible convergence claim. A failed check turns `Converged`
+    /// into `Stalled`; an incomplete check turns it into `MaxEvaluations` (a denied probe) or
+    /// `NumericalError`. `None` keeps an unverified stopping claim.
+    /// Default: `Some(StationarityOptions::default())`.
+    pub stationarity: Option<StationarityOptions>,
+    /// Positive scalar or per-variable typical magnitude of the relative steps of the final check.
+    /// Default: 1.
+    ///
+    /// The steps stay scalar. With finite bounds, `use_relative_step_size = true`, and
+    /// `typical_x_i >= max(|lower_i|, |upper_i|)`, the physical step is the constant
+    /// `step * typical_x_i` at every design inside the bounds.
+    pub typical_x: CoordinateControl,
+    /// Scale the steps of the final check by `max(|x_i|, typical_x_i)` (true, the default), or use
+    /// them as absolute steps.
+    ///
+    /// With false, every coordinate uses the one scalar step. Tradeoff: an absolute step can round
+    /// away at large coordinates, which makes the derivative unavailable.
+    pub use_relative_step_size: bool,
+    /// Largest number of rows in one counted callback batch of a final-check sweep.
+    ///
+    /// None (the default) admits one complete sweep per channel. `Some(k)` admits and evaluates each
+    /// consecutive chunk of at most `k` rows separately. `Some(0)` is invalid. Tradeoff: smaller
+    /// chunks let a run near its row limit spend the rows that fit, and raise the batch counts.
+    pub evaluation_batch_size: Option<usize>,
+    /// Keep the inner result of each record, default `true`.
+    ///
+    /// False sets `ConstrainedIteration::inner_result` to `None`. The outer endpoints, multipliers,
+    /// penalty parameters, duality gaps, and every decision stay, so the run does not change.
+    pub retain_inner_results: bool,
 }
 
 impl Default for PenaltyOptions {
@@ -1774,22 +1761,40 @@ impl Default for PenaltyOptions {
                 max_iterations: 100,
                 ..Default::default()
             },
+            mode: PenaltyMode::Exterior,
+            initial_penalty_factor: 1.0,
+            factor_reduction: 0.5,
             duality_gap_tolerance: 1e-6,
             penalty_function: None,
             barrier_function: None,
             equality_penalty_function: None,
-            mode: PenaltyMode::Exterior,
-            initial_penalty_factor: 1.0,
-            factor_reduction: 0.5,
+            inner_solver: None,
             reuse_observations: true,
+            objective_tolerance: 1e-6,
+            objective_relative_tolerance: 0.0,
+            stationarity: Some(StationarityOptions::default()),
+            typical_x: 1.0.into(),
+            use_relative_step_size: true,
+            evaluation_batch_size: None,
+            retain_inner_results: true,
         }
     }
 }
 
 impl PenaltyOptions {
-    /// Validate common controls and a positive decreasing penalty divisor before model evaluation.
+    /// Validate the controls and a positive decreasing penalty divisor before model evaluation.
     pub fn validate(&self) -> Result<()> {
         self.common.validate()?;
+        validate_check_controls(
+            self.objective_tolerance,
+            self.objective_relative_tolerance,
+            self.stationarity.as_ref(),
+            &self.typical_x,
+            self.evaluation_batch_size,
+        )?;
+        if let Some(solver) = &self.inner_solver {
+            solver.validate()?;
+        }
         nonnegative("duality_gap_tolerance", self.duality_gap_tolerance)?;
         positive("initial_penalty_factor", self.initial_penalty_factor)?;
         if !self.factor_reduction.is_finite()
@@ -1802,13 +1807,27 @@ impl PenaltyOptions {
         }
         Ok(())
     }
+
+    /// Return the controls of the final feasible-direction check.
+    fn final_check(&self) -> FinalCheck<'_> {
+        FinalCheck::new(
+            &self.common,
+            self.stationarity.as_ref(),
+            self.use_relative_step_size,
+            &self.typical_x,
+            self.evaluation_batch_size,
+        )
+    }
 }
 
 /// Options of [`augmented_lagrangian`]: the Powell-Hestenes-Rockafellar augmented Lagrangian.
 #[derive(Clone, Debug)]
 pub struct AugmentedLagrangianOptions {
-    /// Common budgets, first-order tolerances, inner optimizer, and history controls.
+    /// Work limits, derivative steps, and history controls.
     /// Default: [`ConstrainedOptions::default`] with `gradient_step` and `jacobian_step` `1e-6`.
+    ///
+    /// The stationarity test and its start gradient use the steps relative to `max(|x_i|, 1)`.
+    /// The inner gradients use the step of `inner_solver`.
     pub common: ConstrainedOptions,
     /// Positive initial quadratic penalty strength. Default: `10.0`.
     pub initial_penalty: f64,
@@ -1819,10 +1838,29 @@ pub struct AugmentedLagrangianOptions {
     /// Required progress fraction in `(0,1)` for feasibility and inactive multipliers
     /// (see [`AugmentedLagrangianDiagnostics`]). Default: `0.25`.
     pub required_progress: f64,
+    /// Nonnegative tolerance for the projected Lagrangian-gradient infinity norm. Default: `1e-5`.
+    ///
+    /// The threshold is this tolerance times `max(1, projected start-gradient norm)`.
+    pub stationarity_tolerance: f64,
+    /// Nonnegative tolerance for `max(abs(lambda_i * c_i))`. Default: `1e-6`.
+    pub complementarity_tolerance: f64,
+    /// Tolerance that a custom convergence callback receives in `ConvergenceState::tolerance`
+    /// when `ConstrainedCallbacks::convergence_tolerance` is None. Default: `1e-6`.
+    ///
+    /// The stop rule of the method tests feasibility, stationarity, and complementarity.
+    pub convergence_callback_tolerance: f64,
+    /// Inner optimizer of the subproblems. `None` (default) selects
+    /// [`ConstrainedInnerSolver::augmented_lagrangian_default`].
+    pub inner_solver: Option<ConstrainedInnerSolver>,
     /// Answer the inner start request and an exactly known inner endpoint from stored
     /// observations. Default: true. See `PenaltyOptions::reuse_observations`; the reuse assumes a
     /// deterministic model.
     pub reuse_observations: bool,
+    /// Keep the inner result of each record, default `true`.
+    ///
+    /// False sets `ConstrainedIteration::inner_result` to `None`. The outer endpoints, multipliers,
+    /// penalty parameters, and every decision stay, so the run does not change.
+    pub retain_inner_results: bool,
 }
 
 impl Default for AugmentedLagrangianOptions {
@@ -1838,15 +1876,29 @@ impl Default for AugmentedLagrangianOptions {
             maximum_penalty: 1e12,
             penalty_growth: 10.0,
             required_progress: 0.25,
+            stationarity_tolerance: 1e-5,
+            complementarity_tolerance: 1e-6,
+            convergence_callback_tolerance: 1e-6,
+            inner_solver: None,
             reuse_observations: true,
+            retain_inner_results: true,
         }
     }
 }
 
 impl AugmentedLagrangianOptions {
-    /// Validate finite ordered penalty limits, growth, residual progress, and common controls.
+    /// Validate finite ordered penalty limits, growth, residual progress, tolerances, and common controls.
     pub fn validate(&self) -> Result<()> {
         self.common.validate()?;
+        nonnegative(
+            "convergence_callback_tolerance",
+            self.convergence_callback_tolerance,
+        )?;
+        nonnegative("stationarity_tolerance", self.stationarity_tolerance)?;
+        nonnegative("complementarity_tolerance", self.complementarity_tolerance)?;
+        if let Some(solver) = &self.inner_solver {
+            solver.validate()?;
+        }
         positive("initial_penalty", self.initial_penalty)?;
         positive("maximum_penalty", self.maximum_penalty)?;
         if self.maximum_penalty < self.initial_penalty
@@ -1877,7 +1929,7 @@ pub struct ConstrainedIteration {
     /// `Some` for every augmented-Lagrangian record and `None` for every other method.
     pub augmented_lagrangian: Option<AugmentedLagrangianDiagnostics>,
     /// Derivatives of this iteration's linearization, taken at the design before the iteration
-    /// (`linearization.point`). `Some` for SLP, SQP, and MMA records when `ConstrainedOptions::retain_derivatives`
+    /// (`linearization.point`). `Some` for SLP, SQP, and MMA records when their `retain_derivatives` option
     /// is true; `None` for every other method and for an MMA record with every coordinate fixed.
     pub linearization: Option<ConstraintLinearization>,
     /// One-based completed outer iteration.
@@ -1901,7 +1953,7 @@ pub struct ConstrainedIteration {
     /// Penalty strength or penalty divisor used for this inner subproblem.
     pub penalty_parameter: f64,
     /// Actual bounded inner solve of penalty, barrier, and augmented-Lagrangian records.
-    /// `None` for other methods and when `ConstrainedOptions::retain_inner_results` is false.
+    /// `None` for other methods and when their `retain_inner_results` option is false.
     pub inner_result: Option<ConstrainedInnerResult>,
     /// Linear or quadratic model result for sequential programming methods.
     pub program_result: Option<ProgramResult>,
@@ -1911,7 +1963,7 @@ pub struct ConstrainedIteration {
     pub moving_asymptotes: Option<MovingAsymptotesDiagnostics>,
     /// Finite-difference record of the objective gradient of this SLP, SQP, or MMA iteration.
     ///
-    /// `Some` only with `ConstrainedOptions::retain_derivative_records` and a numerical gradient.
+    /// `Some` only with the `retain_derivative_records` option of the method and a numerical gradient.
     /// None for penalty and augmented-Lagrangian records and for an analytic gradient.
     pub gradient_record: Option<StencilDerivativeResult>,
     /// Finite-difference record of the stacked constraint Jacobian of this SLP, SQP, or MMA iteration.
@@ -2033,7 +2085,7 @@ pub struct ConstrainedOptimizationResult {
     /// Evidence of the final feasible-direction stationarity check of penalty, barrier, SLP, SQP, and MMA.
     ///
     /// `None` for the augmented Lagrangian, which uses its own KKT checks, when the check did not run (no
-    /// convergence claim, an infeasible design, or `verify: false`), and when it did not complete (budget denial or
+    /// convergence claim, an infeasible design, or `stationarity: None`), and when it did not complete (budget denial or
     /// unavailable derivatives). With every coordinate fixed, the evidence is the trivial evidence of
     /// [`verify_constrained_stationarity`] with the threshold `tolerance` (scale one), without any evaluation.
     pub stationarity_evidence: Option<StationarityEvidence>,
@@ -3090,9 +3142,8 @@ fn validate_problem(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     constraints: &NonlinearConstraints<'_>,
-    options: &ConstrainedOptions,
 ) -> Result<()> {
-    validate_problem_with_empty(initial_point, bounds, constraints, options, false)
+    validate_problem_with_empty(initial_point, bounds, constraints, false)
 }
 
 /// Validate a physical domain, permitting absent residuals only for explicitly supported solver routes.
@@ -3100,10 +3151,8 @@ fn validate_problem_with_empty(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     constraints: &NonlinearConstraints<'_>,
-    options: &ConstrainedOptions,
     allow_empty: bool,
 ) -> Result<()> {
-    options.validate()?;
     constraints.tolerances.validate()?;
     if !allow_empty
         && constraints.rows_known()
@@ -3156,10 +3205,10 @@ fn nonnegative(name: &str, value: f64) -> Result<()> {
 ///   [`NonlinearConstraints::bound_only`]; the cone then holds only bound restrictions, and the check is the
 ///   projected-gradient test. The constraint tolerance `t` of the defaults is the smallest residual tolerance, or
 ///   `DEFAULT_CONSTRAINT_TOLERANCE` without rows. An omitted tolerance takes its row count from the residuals.
-/// - `options`: tolerances, radius, and LP controls. `options.verify` is ignored by this function.
+/// - `options`: tolerances, radius, and LP controls.
 /// - `check`: the threshold scale, the known values, the multiplier estimates, and the derivative controls: the
 ///   steps, the step mode `use_relative_step_size`, `typical_x`, and the row cap `evaluation_batch_size`, with the
-///   meanings of the `ConstrainedOptions` fields of the same names. Without `check.constraint_values`, the function
+///   meanings of the method option fields of the same names, for example [`SqpOptions::typical_x`]. Without `check.constraint_values`, the function
 ///   evaluates the residuals once, also when every coordinate is fixed.
 ///
 /// Output: the [`StationarityEvidence`]. No evaluation budget applies, and the function changes no counter;
@@ -3359,8 +3408,8 @@ pub fn verify_constrained_stationarity_with(
 /// Run the final feasible-direction check of a solver at its final observation `value`.
 ///
 /// Inputs are the final observation `value`, the start observation `initial` and its optional
-/// gradient, the options, the providers, the barrier multipliers, and optional known derivatives
-/// with the design where they were taken. The output is the evidence of the check, or None when
+/// gradient, the check controls and options, the providers, the barrier multipliers, and optional
+/// known derivatives with the design where they were taken. The output is the evidence of the check, or None when
 /// derivative evidence or the start-gradient scale is unavailable (budget denial or a rejected probe).
 ///
 /// Known derivatives replace the final derivative sweep when their design equals the final design
@@ -3388,21 +3437,27 @@ fn feasible_direction_stationarity(
     initial: &ModelPoint,
     initial_gradient: Option<&Array1<f64>>,
     bounds: &PointBounds,
-    options: &ConstrainedOptions,
+    check: &FinalCheck<'_>,
+    stationarity: &StationarityOptions,
     callbacks: &mut ConstrainedCallbacks<'_>,
     multipliers: Option<&Array1<f64>>,
     known: Option<(&Array1<f64>, &ModelDerivatives)>,
 ) -> Result<Option<StationarityEvidence>> {
     let all_fixed = (0..bounds.dimension()).all(|j| bounds.lower()[j] == bounds.upper()[j]);
     let defer_scale = all_fixed
-        || (initial_gradient.is_none()
-            && multipliers.is_none()
-            && options.max_evaluations.is_none());
+        || (initial_gradient.is_none() && multipliers.is_none() && check.max_evaluations.is_none());
+    let controls = check.derivatives;
     let scale = if defer_scale {
         1.0
     } else {
-        let Some(scale) =
-            start_gradient_scale(calls, initial, initial_gradient, bounds, options, callbacks)?
+        let Some(scale) = start_gradient_scale(
+            calls,
+            initial,
+            initial_gradient,
+            bounds,
+            &controls,
+            callbacks,
+        )?
         else {
             return Ok(None);
         };
@@ -3412,18 +3467,11 @@ fn feasible_direction_stationarity(
     let known = known
         .filter(|(point, _)| same_design(point.view(), value.point.view()))
         .map(|(_, derivatives)| derivatives);
-    let controls = CheckDerivativeControls {
-        gradient_step: options.gradient_step,
-        jacobian_step: options.jacobian_step,
-        use_relative_step_size: options.use_relative_step_size,
-        typical_x: &options.typical_x,
-        evaluation_batch_size: options.evaluation_batch_size,
-    };
     let Some(mut evidence) = stationarity_evidence(
         calls,
         value,
         bounds,
-        &options.stationarity,
+        stationarity,
         controls,
         callbacks,
         multipliers,
@@ -3436,7 +3484,7 @@ fn feasible_direction_stationarity(
     // A fixed design or a blocked direction set is always stationary, so only a failed LP test reaches the scale.
     if defer_scale && !evidence.stationary {
         // The unscaled test failed, so the scale decides. The start gradient is estimated now.
-        let Some(scale) = start_gradient_scale(calls, initial, None, bounds, options, callbacks)?
+        let Some(scale) = start_gradient_scale(calls, initial, None, bounds, &controls, callbacks)?
         else {
             return Ok(None);
         };
@@ -3587,8 +3635,8 @@ fn stationarity_evidence(
                 calls,
                 value,
                 bounds,
-                &controls.sweep(&gradient_step),
-                &controls.sweep(&jacobian_step),
+                &controls.sweep(&gradient_step, None, false),
+                &controls.sweep(&jacobian_step, None, false),
                 DifferenceScheme::Central,
                 callbacks,
             );
@@ -3706,26 +3754,26 @@ fn stationarity_evidence(
 /// Return `max(1, projected start-gradient norm)`, the scale of the stationarity threshold.
 ///
 /// A supplied start gradient is used directly. Otherwise the gradient at `initial` is estimated
-/// with the analytic provider, or with the nominal central stencil and the step mode, `typical_x`,
-/// and row cap of `options`. Return None for budget exhaustion.
+/// with the analytic provider, or with the nominal central stencil and the step, step mode,
+/// `typical_x`, and row cap of `controls`. Return None for budget exhaustion.
 fn start_gradient_scale(
     calls: &mut ModelCalls<'_, '_>,
     initial: &ModelPoint,
     initial_gradient: Option<&Array1<f64>>,
     bounds: &PointBounds,
-    options: &ConstrainedOptions,
+    controls: &CheckDerivativeControls<'_>,
     callbacks: &mut ConstrainedCallbacks<'_>,
 ) -> Result<Option<f64>> {
     let estimated;
     let gradient = if let Some(g) = initial_gradient {
         g
     } else {
-        let step = CoordinateControl::Scalar(options.gradient_step);
+        let step = CoordinateControl::Scalar(controls.gradient_step);
         let Some(g) = objective_gradient_at(
             calls,
             initial,
             bounds,
-            &options.sweep_controls(&step, None, false),
+            &controls.sweep(&step, None, false),
             callbacks,
         )?
         else {
@@ -3790,18 +3838,21 @@ fn objective_gradient_at(
 
 /// Return the derivatives of the last iteration for the final check, when they use its stencil.
 ///
-/// Input: the common controls and the last `(design, derivatives)` pair of an SLP or SQP run.
-/// Output: the pair when the iterations use the nominal central stencil (central differences and
-/// no general offsets), which is the stencil of the final feasible-direction check with the same
-/// steps, step mode, and `typical_x`; otherwise None, so the check sweeps its own derivatives.
+/// Inputs: the stencil scheme and the general offsets of the gradient and Jacobian sweeps, and the
+/// last `(design, derivatives)` pair of an SLP or SQP run. Output: the pair when the iterations use
+/// the nominal central stencil (central differences and no general offsets), which is the stencil
+/// of the final feasible-direction check with the same steps, step mode, and `typical_x`;
+/// otherwise None, so the check sweeps its own derivatives.
 fn known_derivatives<'a>(
-    controls: &ConstrainedOptions,
+    scheme: DifferenceScheme,
+    gradient_relative_points: Option<&Array1<f64>>,
+    jacobian_relative_points: Option<&Array1<f64>>,
     last: Option<&'a (Array1<f64>, ModelDerivatives)>,
 ) -> Option<(&'a Array1<f64>, &'a ModelDerivatives)> {
     last.filter(|_| {
-        controls.difference_scheme == DifferenceScheme::Central
-            && controls.gradient_relative_points.is_none()
-            && controls.jacobian_relative_points.is_none()
+        scheme == DifferenceScheme::Central
+            && gradient_relative_points.is_none()
+            && jacobian_relative_points.is_none()
     })
     .map(|(point, derivatives)| (point, derivatives))
 }
@@ -3813,7 +3864,7 @@ fn known_derivatives<'a>(
 /// general offsets), so a run that ends on an unchanged design does not sweep the same derivatives again.
 ///
 /// Output is the evidence of a completed check, or None when the check did not run (no `Converged`
-/// claim, an infeasible design, or `verify: false`) or did not complete. A failed check changes
+/// claim, an infeasible design, or `stationarity: None`) or did not complete. A failed check changes
 /// `Converged` to `Stalled`; an incomplete check changes it to `MaxEvaluations` or `NumericalError`.
 #[allow(
     clippy::too_many_arguments,
@@ -3825,7 +3876,7 @@ fn qualify_stop(
     current: Option<&ModelPoint>,
     initial_gradient: Option<&Array1<f64>>,
     bounds: &PointBounds,
-    options: &ConstrainedOptions,
+    check: &FinalCheck<'_>,
     callbacks: &mut ConstrainedCallbacks<'_>,
     status: &mut OptimizationStatus,
     multipliers: Option<&Array1<f64>>,
@@ -3842,9 +3893,9 @@ fn qualify_stop(
         *status = OptimizationStatus::Infeasible;
         return Ok(None);
     }
-    if !options.stationarity.verify {
+    let Some(stationarity) = check.stationarity else {
         return Ok(None);
-    }
+    };
     let Some(initial) = initial else {
         *status = OptimizationStatus::MaxEvaluations;
         return Ok(None);
@@ -3855,7 +3906,8 @@ fn qualify_stop(
         initial,
         initial_gradient,
         bounds,
-        options,
+        check,
+        stationarity,
         callbacks,
         multipliers,
         known,
@@ -3891,7 +3943,6 @@ fn finish(
     equality: Array1<f64>,
     n_iterations: usize,
     history: VecDeque<ConstrainedIteration>,
-    _options: &ConstrainedOptions,
     start: Instant,
 ) -> Result<ConstrainedOptimizationResult> {
     let final_value = last.cloned();
@@ -4079,8 +4130,8 @@ pub fn penalty_barrier_with_callbacks(
     options.validate()?;
     let start = Instant::now();
     let controls = &options.common;
-    validate_problem(initial_point, bounds, constraints, controls)?;
-    let inner_solver = controls.inner_solver.clone().unwrap_or_default();
+    validate_problem(initial_point, bounds, constraints)?;
+    let inner_solver = options.inner_solver.clone().unwrap_or_default();
     let mut calls = ModelCalls {
         objective,
         constraints,
@@ -4192,8 +4243,8 @@ pub fn penalty_barrier_with_callbacks(
             let criterion = objective_change_within_tolerance(
                 previous,
                 value.objective,
-                controls.objective_tolerance,
-                controls.objective_relative_tolerance,
+                options.objective_tolerance,
+                options.objective_relative_tolerance,
             )? && value.residuals.feasible(&calls.constraints.tolerances)?
                 && gap.is_none_or(|g| g <= options.duality_gap_tolerance);
             let inner_status = inner.status();
@@ -4217,7 +4268,7 @@ pub fn penalty_barrier_with_callbacks(
                 sqp: None,
                 augmented_lagrangian: None,
                 linearization: None,
-                inner_result: controls.retain_inner_results.then_some(inner),
+                inner_result: options.retain_inner_results.then_some(inner),
                 program_result: None,
                 approximation_result: None,
                 moving_asymptotes: None,
@@ -4252,7 +4303,7 @@ pub fn penalty_barrier_with_callbacks(
                     starting_objective_value: starting.objective,
                     tolerance: callbacks
                         .convergence_tolerance
-                        .unwrap_or(controls.objective_tolerance),
+                        .unwrap_or(options.objective_tolerance),
                     constraints: Some(&current.as_ref().expect("completed endpoint").residuals),
                 })
             } else {
@@ -4278,7 +4329,7 @@ pub fn penalty_barrier_with_callbacks(
         current.as_ref(),
         None,
         bounds,
-        controls,
+        &options.final_check(),
         callbacks,
         &mut status,
         barrier.then_some(&lambda),
@@ -4299,7 +4350,6 @@ pub fn penalty_barrier_with_callbacks(
         mu,
         n_iterations,
         history,
-        controls,
         start,
     )?;
     result.initial_objective_value = initial.as_ref().map(|v| v.objective);
@@ -4384,8 +4434,8 @@ fn augmented_lagrangian_impl(
     let start = Instant::now();
     let controls = &options.common;
     options.validate()?;
-    validate_problem_with_empty(initial_point, bounds, constraints, controls, allow_empty)?;
-    let inner_solver = controls
+    validate_problem_with_empty(initial_point, bounds, constraints, allow_empty)?;
+    let inner_solver = options
         .inner_solver
         .clone()
         .unwrap_or_else(ConstrainedInnerSolver::augmented_lagrangian_default);
@@ -4414,7 +4464,7 @@ fn augmented_lagrangian_impl(
     let mut n_iterations = 0;
     let mut norm = None;
     let mut comp = None;
-    let mut threshold = controls.stationarity_tolerance;
+    let mut threshold = options.stationarity_tolerance;
     if controls.max_iterations > 0
         && let Some(initial) = &initial
     {
@@ -4505,7 +4555,7 @@ fn augmented_lagrangian_impl(
         let candidate_comp = complementarity(&value.residuals, &next_lambda);
         let passed = value.residuals.feasible(&calls.constraints.tolerances)?
             && candidate_norm.is_some_and(|v| v <= threshold)
-            && candidate_comp.is_some_and(|v| v <= controls.complementarity_tolerance);
+            && candidate_comp.is_some_and(|v| v <= options.complementarity_tolerance);
         let old = current.as_ref().expect("accepted endpoint").objective;
         let inner_status = inner.status();
         let record = ConstrainedIteration {
@@ -4534,7 +4584,7 @@ fn augmented_lagrangian_impl(
                 progress_measure: measure,
             }),
             linearization: None,
-            inner_result: controls.retain_inner_results.then_some(inner),
+            inner_result: options.retain_inner_results.then_some(inner),
             program_result: None,
             approximation_result: None,
             moving_asymptotes: None,
@@ -4567,7 +4617,7 @@ fn augmented_lagrangian_impl(
             old,
             current.as_ref().expect("accepted endpoint"),
             iteration,
-            controls.objective_tolerance,
+            options.convergence_callback_tolerance,
             passed,
         ) {
             status = stop;
@@ -4590,7 +4640,6 @@ fn augmented_lagrangian_impl(
         mu,
         n_iterations,
         history,
-        controls,
         start,
     )?;
     result.initial_objective_value = initial.as_ref().map(|v| v.objective);
@@ -4704,11 +4753,7 @@ impl FeasibleStartOptions {
     pub fn validate(&self) -> Result<()> {
         nonnegative("strict_margin", self.strict_margin)?;
         positive("equality_residual_weight", self.equality_residual_weight)?;
-        ConstrainedOptions {
-            inner_solver: Some(self.inner_solver.clone()),
-            ..Default::default()
-        }
-        .validate()
+        self.inner_solver.validate()
     }
 }
 
@@ -4845,11 +4890,7 @@ pub fn feasible_start_with_callbacks(
     options.validate()?;
     let _finite = bounds.finite_box()?;
     let start = Instant::now();
-    let controls = ConstrainedOptions {
-        inner_solver: Some(options.inner_solver.clone()),
-        ..Default::default()
-    };
-    validate_problem(initial_point, bounds, constraints, &controls)?;
+    validate_problem(initial_point, bounds, constraints)?;
     let mut generator = ChaCha8Rng::seed_from_u64(options.random_seed);
     let mut best = initial_point.to_owned();
     let mut best_score = f64::INFINITY;
@@ -5054,65 +5095,96 @@ pub enum SqpCurvaturePolicy {
     Strict,
 }
 
-/// Options of sequential linear programming (SLP) and sequential quadratic programming (SQP).
+/// Options of [`sequential_linear_programming`] (SLP).
 #[derive(Clone, Debug)]
-pub struct SequentialOptions {
-    /// Physical total-row budget, objective tolerance, final verification, and history controls.
+pub struct SlpOptions {
+    /// Work limits, derivative steps, and history controls.
     /// Default: [`ConstrainedOptions::default`] with `max_iterations: 100`.
     pub common: ConstrainedOptions,
-    /// Positive initial SLP move allowance. Relative moves use `max(abs(x), 1)`. Default: `0.5`.
+    /// Positive initial move allowance. Relative moves use `max(abs(x), 1)`. Default: `0.5`.
     pub move_limit: f64,
-    /// Select relative moves. False scales the allowance by design width. Default: `true`.
+    /// Select relative moves. False scales the allowance by design width. A `move_limits` callback
+    /// replaces both selections. Default: `true`.
     pub relative_move_limit: bool,
-    /// SLP move contraction in `(0,1)`. Expansion uses its reciprocal. Default: `0.5`.
+    /// Move contraction in `(0,1)`. Expansion uses its reciprocal. Default: `0.5`.
     pub move_limit_update: f64,
-    /// Positive smallest useful SLP move allowance before slope qualification. Default: `1e-6`.
+    /// Positive smallest useful move allowance before slope qualification. Default: `1e-6`.
     pub minimum_move_limit: f64,
-    /// Positive initial SLP exact-penalty weight. Default: `1.0`.
+    /// Positive initial exact-penalty weight. Default: `1.0`.
     pub initial_penalty_weight: f64,
-    /// Positive SLP minimum-resolution relative merit-slope tolerance. Default: `1e-6`.
+    /// Positive minimum-resolution relative merit-slope tolerance. Default: `1e-6`.
     pub optimality_tolerance: f64,
-    /// Simplex controls of the SLP elastic models. Default: the [`SimplexOptions`] defaults with
+    /// Simplex controls of the elastic models. Default: the [`SimplexOptions`] defaults with
     /// feasibility and optimality tolerances `1e-6`.
     pub simplex_options: SimplexOptions,
-    /// SQP uses damped BFGS when true, otherwise numerical or supplied Hessians. Default: `false`.
-    pub use_bfgs: bool,
-    /// Positive step of numerical SQP Hessians. Second differences have another best step than
-    /// first differences, so this control stays separate from the gradient step. The step is
-    /// relative with `common.typical_x`, or absolute when `common.use_relative_step_size` is false.
-    /// Default: [`DEFAULT_HESSIAN_STEP`](crate::DEFAULT_HESSIAN_STEP).
-    pub hessian_step: f64,
-    /// General stencil offsets of the numerical SQP Hessian, or None (the default) for the nominal stencil.
+    /// Absolute objective change between completed outer iterations. Default: `1e-6`.
+    pub objective_tolerance: f64,
+    /// Finite nonnegative relative partner of `objective_tolerance`. The default `0.0` keeps the absolute rule.
     ///
-    /// At least three distinct finite integers. A nonfinite or rejected probe keeps the previous
-    /// curvature, as on the nominal path. BFGS curvature and a Hessian callback ignore this field,
-    /// as they ignore `hessian_step`. Tradeoff: about `n^2` times the rows of one offset per Hessian.
-    pub hessian_relative_points: Option<Array1<f64>>,
-    /// SQP curvature modification policy. Default: [`SqpCurvaturePolicy::DiagonalShift`].
-    pub curvature_policy: SqpCurvaturePolicy,
-    /// Positive SQP eigenvalue floor before rounding adjustment. Default: `1e-8`.
-    pub minimum_subproblem_curvature: f64,
-    /// Normalize SQP search directions and scale the maximum step accordingly. Default: `false`.
-    pub normalize_direction: bool,
-    /// Nonnegative physical inequality multiplier seed. `None` (default) starts at zero.
-    pub initial_inequality_multipliers: Option<Array1<f64>>,
-    /// Finite signed physical equality multiplier seed. `None` (default) starts at zero.
-    pub initial_equality_multipliers: Option<Array1<f64>>,
-    /// Convex quadratic program (QP) controls. Default: [`ActiveSetOptions::default`].
-    pub quadratic_program_options: ActiveSetOptions,
-    /// Built-in SQP merit search and its controls. A `line_search` callback replaces it.
+    /// The default stop rule passes when
+    /// `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`
+    /// ([`objective_change_within_tolerance`]). A custom convergence callback replaces the rule and
+    /// receives only the absolute tolerance.
+    pub objective_relative_tolerance: f64,
+    /// Final first-order check of a feasible convergence claim. A failed check turns `Converged`
+    /// into `Stalled`; an incomplete check turns it into `MaxEvaluations` (a denied probe) or
+    /// `NumericalError`. `None` keeps an unverified stopping claim.
+    /// Default: `Some(StationarityOptions::default())`.
+    pub stationarity: Option<StationarityOptions>,
+    /// Positive scalar or per-variable typical magnitude of the relative steps of the iteration
+    /// sweeps and the final check. Default: 1.
     ///
-    /// The default, `LineSearchOptions::GoldenSection(GoldenSectionOptions::default())`, brackets
-    /// the merit minimum on the step interval and refines it. An improving full step costs about
-    /// nine merit samples. `LineSearchOptions::Armijo` selects backtracking instead. It accepts the
-    /// first trial with `merit <= start + fraction * step * slope`. The slope is the directional
-    /// derivative of the L1 merit model, formed from the known gradient, Jacobians, residuals, and
-    /// merit weights, so it needs no model call. An improving full step then costs one merit
-    /// sample. Tradeoff: backtracking accepts a sufficient decrease, not the interval minimum of
-    /// golden section. Steps, iteration counts, and a status near a tolerance can change.
-    pub line_search_options: crate::line_search::LineSearchOptions,
+    /// The steps stay scalar. With finite bounds, `use_relative_step_size = true`, and
+    /// `typical_x_i >= max(|lower_i|, |upper_i|)`, the physical step is the constant
+    /// `step * typical_x_i` at every design inside the bounds.
+    pub typical_x: CoordinateControl,
+    /// Scale the steps of the iteration sweeps and the final check by `max(|x_i|, typical_x_i)`
+    /// (true, the default), or use them as absolute steps.
+    ///
+    /// With false, every coordinate uses the one scalar step. Tradeoff: an absolute step can round
+    /// away at large coordinates, which makes the derivative unavailable.
+    pub use_relative_step_size: bool,
+    /// Largest number of rows in one counted callback batch of a derivative sweep.
+    ///
+    /// None (the default) admits one complete sweep per channel. `Some(k)` admits and evaluates each
+    /// consecutive chunk of at most `k` rows separately, in the iteration sweeps and the final check.
+    /// `Some(0)` is invalid. Tradeoff: smaller chunks let a run near its row limit spend the rows
+    /// that fit, and raise the batch counts.
+    pub evaluation_batch_size: Option<usize>,
+    /// General stencil offsets of the objective gradients of the iterations, or None (the default).
+    ///
+    /// At least two distinct finite integers; they require `DifferenceScheme::Central`. The core
+    /// plan fits them inside the bounds and replaces the base row with the known objective. A
+    /// general stencil needs all its nodes, so a nonfinite or rejected probe value makes the
+    /// derivative unavailable, without a one-sided fallback. The final check keeps the nominal
+    /// central stencil. Tradeoff: more rows per gradient, and the default step suits the
+    /// three-point stencil.
+    pub gradient_relative_points: Option<Array1<f64>>,
+    /// General stencil offsets of the constraint Jacobians of the iterations, or None (the default).
+    ///
+    /// The rules of `gradient_relative_points` apply. One sweep differentiates the stacked
+    /// inequality and equality residuals. An inequality row whose base value is negative infinity
+    /// stays inactive (a zero row) only when all its probe values are negative infinity; any other
+    /// nonfinite probe value of the sweep makes the Jacobian unavailable, without a one-sided fallback.
+    pub jacobian_relative_points: Option<Array1<f64>>,
+    /// Keep the finite-difference records of the iteration sweeps in the iteration records.
+    ///
+    /// False (the default) keeps `gradient_record` and `constraint_jacobian_record` None. The switch
+    /// is independent of `retain_derivatives`: it neither sets nor depends on it. Tradeoff: a
+    /// record holds about `2 n` rows of `n` coordinates per sweep; counts, iterates, and statuses do
+    /// not change.
+    pub retain_derivative_records: bool,
+    /// Keep the derivatives of each record, default `true`.
+    ///
+    /// True keeps `ConstrainedIteration::linearization`: the objective gradient and both residual
+    /// Jacobians of the iteration, about `n + n * (m + p)` numbers per record. False sets it to
+    /// `None`, and the built-in elastic LPs run with `retain_tableau: false`, so their pivot records
+    /// keep no tableau. A supplied `linear_solver` still receives `simplex_options` unchanged. The
+    /// switch never changes the iterates, the counts, the statuses, or the stop decisions.
+    pub retain_derivatives: bool,
 }
-impl Default for SequentialOptions {
+
+impl Default for SlpOptions {
     /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
@@ -5131,9 +5203,229 @@ impl Default for SequentialOptions {
                 optimality_tolerance: 1e-6,
                 ..Default::default()
             },
-            use_bfgs: false,
-            hessian_step: crate::differentiation::DEFAULT_HESSIAN_STEP,
-            hessian_relative_points: None,
+            objective_tolerance: 1e-6,
+            objective_relative_tolerance: 0.0,
+            stationarity: Some(StationarityOptions::default()),
+            typical_x: 1.0.into(),
+            use_relative_step_size: true,
+            evaluation_batch_size: None,
+            gradient_relative_points: None,
+            jacobian_relative_points: None,
+            retain_derivative_records: false,
+            retain_derivatives: true,
+        }
+    }
+}
+
+impl SlpOptions {
+    /// Validate the derivative and check controls, positive merit and move controls, and the simplex controls.
+    pub fn validate(&self) -> Result<()> {
+        self.common.validate()?;
+        validate_check_controls(
+            self.objective_tolerance,
+            self.objective_relative_tolerance,
+            self.stationarity.as_ref(),
+            &self.typical_x,
+            self.evaluation_batch_size,
+        )?;
+        validate_sweep_offsets(
+            self.common.difference_scheme,
+            self.gradient_relative_points.as_ref(),
+            self.jacobian_relative_points.as_ref(),
+        )?;
+        for (name, value) in [
+            ("move_limit", self.move_limit),
+            ("minimum_move_limit", self.minimum_move_limit),
+            ("initial_penalty_weight", self.initial_penalty_weight),
+            ("optimality_tolerance", self.optimality_tolerance),
+        ] {
+            positive(name, value)?;
+        }
+        if !self.move_limit_update.is_finite()
+            || self.move_limit_update <= 0.0
+            || self.move_limit_update >= 1.0
+        {
+            return Err(DesignOptError::InvalidInput(
+                "move_limit_update must lie in (0,1)".into(),
+            ));
+        }
+        self.simplex_options.validate()
+    }
+
+    /// Return the controls of the final feasible-direction check.
+    fn final_check(&self) -> FinalCheck<'_> {
+        FinalCheck::new(
+            &self.common,
+            self.stationarity.as_ref(),
+            self.use_relative_step_size,
+            &self.typical_x,
+            self.evaluation_batch_size,
+        )
+    }
+}
+
+/// Select the curvature source of the SQP step model.
+///
+/// A `ConstrainedCallbacks::hessian` provider replaces `FiniteDifferences`. `DampedBfgs` builds its
+/// matrix from gradient differences, so SQP rejects a provider with it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SqpHessian {
+    /// Estimate the objective or Lagrangian Hessian at each iterate with finite differences.
+    ///
+    /// A rejected probe keeps the previous curvature, initially the identity.
+    FiniteDifferences {
+        /// Positive step of the second differences. Second differences have another best step than
+        /// first differences, so this step stays separate from `common.gradient_step`. The step is
+        /// relative with `typical_x`, or absolute when `use_relative_step_size` is false.
+        /// Default: [`DEFAULT_HESSIAN_STEP`](crate::DEFAULT_HESSIAN_STEP).
+        step: f64,
+        /// General stencil offsets, or None (the default) for the nominal stencil.
+        ///
+        /// At least three distinct finite integers. Tradeoff: about `n^2` times the rows of one
+        /// offset per Hessian.
+        relative_points: Option<Array1<f64>>,
+    },
+    /// Update a damped Broyden-Fletcher-Goldfarb-Shanno (BFGS) matrix from the change of the
+    /// objective or Lagrangian gradient. It costs no extra model rows. The first iteration uses the
+    /// identity.
+    DampedBfgs,
+}
+
+impl Default for SqpHessian {
+    /// Use finite differences with the default step and the nominal stencil.
+    fn default() -> Self {
+        Self::FiniteDifferences {
+            step: crate::differentiation::DEFAULT_HESSIAN_STEP,
+            relative_points: None,
+        }
+    }
+}
+
+impl SqpHessian {
+    /// Validate a positive finite-difference step and its general offsets.
+    pub fn validate(&self) -> Result<()> {
+        if let Self::FiniteDifferences {
+            step,
+            relative_points,
+        } = self
+        {
+            positive("hessian step", *step)?;
+            validate_relative_points(relative_points.as_ref(), "hessian relative_points", 3)?;
+        }
+        Ok(())
+    }
+}
+
+/// Options of [`sequential_quadratic_programming`] (SQP).
+#[derive(Clone, Debug)]
+pub struct SqpOptions {
+    /// Work limits, derivative steps, and history controls.
+    /// Default: [`ConstrainedOptions::default`] with `max_iterations: 100`.
+    pub common: ConstrainedOptions,
+    /// Curvature source of the step model. Default: [`SqpHessian::default`].
+    pub hessian: SqpHessian,
+    /// Curvature modification policy. Default: [`SqpCurvaturePolicy::DiagonalShift`].
+    pub curvature_policy: SqpCurvaturePolicy,
+    /// Positive eigenvalue floor before rounding adjustment. Default: `1e-8`.
+    pub minimum_subproblem_curvature: f64,
+    /// Normalize search directions and scale the maximum step accordingly. Default: `false`.
+    pub normalize_direction: bool,
+    /// Nonnegative physical inequality multiplier seed. `None` (default) starts at zero. The seeds
+    /// weight the Lagrangian Hessian of the first iteration only, so SQP rejects a seed with
+    /// [`SqpHessian::DampedBfgs`] or with [`ConstrainedHessianModel::Objective`].
+    pub initial_inequality_multipliers: Option<Array1<f64>>,
+    /// Finite signed physical equality multiplier seed. `None` (default) starts at zero. The same
+    /// restriction applies.
+    pub initial_equality_multipliers: Option<Array1<f64>>,
+    /// Convex quadratic program (QP) controls. Default: [`ActiveSetOptions::default`].
+    pub quadratic_program_options: ActiveSetOptions,
+    /// Built-in merit search and its controls. A `line_search` callback replaces it.
+    ///
+    /// The default, `LineSearchOptions::GoldenSection(GoldenSectionOptions::default())`, brackets
+    /// the merit minimum on the step interval and refines it. An improving full step costs about
+    /// nine merit samples. `LineSearchOptions::Armijo` selects backtracking instead. It accepts the
+    /// first trial with `merit <= start + fraction * step * slope`. The slope is the directional
+    /// derivative of the L1 merit model, formed from the known gradient, Jacobians, residuals, and
+    /// merit weights, so it needs no model call. An improving full step then costs one merit
+    /// sample. Tradeoff: backtracking accepts a sufficient decrease, not the interval minimum of
+    /// golden section. Steps, iteration counts, and a status near a tolerance can change.
+    pub line_search_options: crate::line_search::LineSearchOptions,
+    /// Absolute objective change between completed outer iterations. Default: `1e-6`.
+    pub objective_tolerance: f64,
+    /// Finite nonnegative relative partner of `objective_tolerance`. The default `0.0` keeps the absolute rule.
+    ///
+    /// The default stop rule passes when
+    /// `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`
+    /// ([`objective_change_within_tolerance`]). A custom convergence callback replaces the rule and
+    /// receives only the absolute tolerance.
+    pub objective_relative_tolerance: f64,
+    /// Final first-order check of a feasible convergence claim. A failed check turns `Converged`
+    /// into `Stalled`; an incomplete check turns it into `MaxEvaluations` (a denied probe) or
+    /// `NumericalError`. `None` keeps an unverified stopping claim.
+    /// Default: `Some(StationarityOptions::default())`.
+    pub stationarity: Option<StationarityOptions>,
+    /// Positive scalar or per-variable typical magnitude of the relative steps of the iteration
+    /// sweeps, the finite-difference Hessian, and the final check. Default: 1.
+    ///
+    /// The steps stay scalar. With finite bounds, `use_relative_step_size = true`, and
+    /// `typical_x_i >= max(|lower_i|, |upper_i|)`, the physical step is the constant
+    /// `step * typical_x_i` at every design inside the bounds.
+    pub typical_x: CoordinateControl,
+    /// Scale the steps of the iteration sweeps, the finite-difference Hessian, and the final check
+    /// by `max(|x_i|, typical_x_i)` (true, the default), or use them as absolute steps.
+    ///
+    /// With false, every coordinate uses the one scalar step. Tradeoff: an absolute step can round
+    /// away at large coordinates, which makes the derivative unavailable.
+    pub use_relative_step_size: bool,
+    /// Largest number of rows in one counted callback batch of a derivative sweep.
+    ///
+    /// None (the default) admits one complete sweep per channel. `Some(k)` admits and evaluates each
+    /// consecutive chunk of at most `k` rows separately, in the iteration sweeps, the
+    /// finite-difference Hessian, and the final check. `Some(0)` is invalid. Tradeoff: smaller
+    /// chunks let a run near its row limit spend the rows that fit, and raise the batch counts.
+    pub evaluation_batch_size: Option<usize>,
+    /// General stencil offsets of the objective gradients of the iterations, or None (the default).
+    ///
+    /// At least two distinct finite integers; they require `DifferenceScheme::Central`. The core
+    /// plan fits them inside the bounds and replaces the base row with the known objective. A
+    /// general stencil needs all its nodes, so a nonfinite or rejected probe value makes the
+    /// derivative unavailable, without a one-sided fallback. The final check keeps the nominal
+    /// central stencil. Tradeoff: more rows per gradient, and the default step suits the
+    /// three-point stencil.
+    pub gradient_relative_points: Option<Array1<f64>>,
+    /// General stencil offsets of the constraint Jacobians of the iterations, or None (the default).
+    ///
+    /// The rules of `gradient_relative_points` apply. One sweep differentiates the stacked
+    /// inequality and equality residuals. An inequality row whose base value is negative infinity
+    /// stays inactive (a zero row) only when all its probe values are negative infinity; any other
+    /// nonfinite probe value of the sweep makes the Jacobian unavailable, without a one-sided fallback.
+    pub jacobian_relative_points: Option<Array1<f64>>,
+    /// Keep the finite-difference records of the iteration sweeps and the finite-difference Hessian
+    /// in the iteration records.
+    ///
+    /// False (the default) keeps `gradient_record`, `constraint_jacobian_record`, and
+    /// `hessian_record` None. The switch is independent of `retain_derivatives`: it neither sets nor
+    /// depends on it. Tradeoff: a record holds about `2 n` rows of `n` coordinates per sweep; counts,
+    /// iterates, and statuses do not change.
+    pub retain_derivative_records: bool,
+    /// Keep the derivatives of each record, default `true`.
+    ///
+    /// True keeps `ConstrainedIteration::linearization` (the objective gradient and both residual
+    /// Jacobians of the iteration, about `n + n * (m + p)` numbers per record) and
+    /// `SqpDiagnostics::curvature_matrix` (`n * n` more numbers). False sets these fields to `None`.
+    /// The switch never changes the iterates, the counts, the statuses, or the stop decisions.
+    pub retain_derivatives: bool,
+}
+
+impl Default for SqpOptions {
+    /// Return the defaults that the field docs state.
+    fn default() -> Self {
+        Self {
+            common: ConstrainedOptions {
+                max_iterations: 100,
+                ..Default::default()
+            },
+            hessian: SqpHessian::default(),
             curvature_policy: SqpCurvaturePolicy::DiagonalShift,
             minimum_subproblem_curvature: 1e-8,
             normalize_direction: false,
@@ -5143,42 +5435,54 @@ impl Default for SequentialOptions {
             line_search_options: crate::line_search::LineSearchOptions::GoldenSection(
                 crate::line_search::GoldenSectionOptions::default(),
             ),
+            objective_tolerance: 1e-6,
+            objective_relative_tolerance: 0.0,
+            stationarity: Some(StationarityOptions::default()),
+            typical_x: 1.0.into(),
+            use_relative_step_size: true,
+            evaluation_batch_size: None,
+            gradient_relative_points: None,
+            jacobian_relative_points: None,
+            retain_derivative_records: false,
+            retain_derivatives: true,
         }
     }
 }
-impl SequentialOptions {
-    /// Validate positive merit/move controls, selected curvature policy, and solver controls.
+
+impl SqpOptions {
+    /// Validate the derivative and check controls, the curvature source and policy, and the solver controls.
     pub fn validate(&self) -> Result<()> {
         self.common.validate()?;
-        for (name, value) in [
-            ("move_limit", self.move_limit),
-            ("minimum_move_limit", self.minimum_move_limit),
-            ("hessian_step", self.hessian_step),
-            ("initial_penalty_weight", self.initial_penalty_weight),
-            ("optimality_tolerance", self.optimality_tolerance),
-            (
-                "minimum_subproblem_curvature",
-                self.minimum_subproblem_curvature,
-            ),
-        ] {
-            positive(name, value)?;
-        }
-        validate_relative_points(
-            self.hessian_relative_points.as_ref(),
-            "hessian_relative_points",
-            3,
+        validate_check_controls(
+            self.objective_tolerance,
+            self.objective_relative_tolerance,
+            self.stationarity.as_ref(),
+            &self.typical_x,
+            self.evaluation_batch_size,
         )?;
-        if !self.move_limit_update.is_finite()
-            || self.move_limit_update <= 0.0
-            || self.move_limit_update >= 1.0
-        {
-            return Err(DesignOptError::InvalidInput(
-                "move_limit_update must lie in (0,1)".into(),
-            ));
-        }
-        self.simplex_options.validate()?;
+        validate_sweep_offsets(
+            self.common.difference_scheme,
+            self.gradient_relative_points.as_ref(),
+            self.jacobian_relative_points.as_ref(),
+        )?;
+        self.hessian.validate()?;
+        positive(
+            "minimum_subproblem_curvature",
+            self.minimum_subproblem_curvature,
+        )?;
         self.line_search_options.validate()?;
         self.quadratic_program_options.validate()
+    }
+
+    /// Return the controls of the final feasible-direction check.
+    fn final_check(&self) -> FinalCheck<'_> {
+        FinalCheck::new(
+            &self.common,
+            self.stationarity.as_ref(),
+            self.use_relative_step_size,
+            &self.typical_x,
+            self.evaluation_batch_size,
+        )
     }
 }
 
@@ -5216,7 +5520,7 @@ pub struct SqpDiagnostics {
     pub curvature_shift: f64,
     /// Curvature matrix of the step model before the diagonal shift, shape `(n, n)`: the numerical or supplied
     /// Hessian of the objective or the Lagrangian, or the damped BFGS matrix. The step model used this matrix plus
-    /// `curvature_shift` on its diagonal. `None` when `ConstrainedOptions::retain_derivatives` is false.
+    /// `curvature_shift` on its diagonal. `None` when `SqpOptions::retain_derivatives` is false.
     pub curvature_matrix: Option<Array2<f64>>,
     /// Damped BFGS update diagnostics, absent before the first update or in exact-Hessian mode.
     pub bfgs_update: Option<BfgsUpdateRecord>,
@@ -5837,50 +6141,6 @@ fn linearized_constraints(
     ))
 }
 
-/// Distinguish SLP's elastic merit models from SQP's quadratic models.
-#[derive(Clone, Copy)]
-enum SequentialModel {
-    Linear,
-    Quadratic,
-}
-
-/// Dispatch to defining algorithm loops. Their stopping and acceptance rules remain distinct.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Preserve explicit physical callbacks, bounds, model selection, and policy inputs when dispatching the two numerical algorithms."
-)]
-fn sequential_programming(
-    objective: &mut dyn Objective,
-    initial_point: ArrayView1<'_, f64>,
-    bounds: &PointBounds,
-    constraints: &mut NonlinearConstraints<'_>,
-    options: &SequentialOptions,
-    model: SequentialModel,
-    callbacks: &mut ConstrainedCallbacks<'_>,
-    progress: Option<&mut ConstrainedProgressCallback<'_>>,
-) -> Result<ConstrainedOptimizationResult> {
-    match model {
-        SequentialModel::Linear => slp_impl(
-            objective,
-            initial_point,
-            bounds,
-            constraints,
-            options,
-            callbacks,
-            progress,
-        ),
-        SequentialModel::Quadratic => sqp_impl(
-            objective,
-            initial_point,
-            bounds,
-            constraints,
-            options,
-            callbacks,
-            progress,
-        ),
-    }
-}
-
 /// Sum positive inequality residuals and absolute equality residuals for exact-penalty merit models.
 fn l1_violation(value: &ConstraintResiduals) -> f64 {
     value
@@ -5963,7 +6223,7 @@ fn elastic_step(
     derivative: &ModelDerivatives,
     bounds: &ProgramBounds,
     weight: f64,
-    options: &SequentialOptions,
+    options: &SlpOptions,
     callbacks: &mut ConstrainedCallbacks<'_>,
     calls: &mut ModelCalls<'_, '_>,
 ) -> Result<(Option<Array1<f64>>, ProgramResult)> {
@@ -6062,7 +6322,7 @@ fn elastic_step(
     calls.counts.subproblems += 1;
     let result = if let Some(solver) = callbacks.linear_solver.as_deref_mut() {
         solver.solve(&program, &options.simplex_options)?
-    } else if options.common.retain_derivatives {
+    } else if options.retain_derivatives {
         solve_linear_program(&program, &options.simplex_options)?
     } else {
         // Without retained derivatives, the pivot records of the elastic LP keep no tableau.
@@ -6111,14 +6371,15 @@ fn slp_impl(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     constraints: &mut NonlinearConstraints<'_>,
-    options: &SequentialOptions,
+    options: &SlpOptions,
     callbacks: &mut ConstrainedCallbacks<'_>,
     mut progress: Option<&mut ConstrainedProgressCallback<'_>>,
 ) -> Result<ConstrainedOptimizationResult> {
     options.validate()?;
     callbacks.validate()?;
     let controls = &options.common;
-    validate_problem(initial_point, bounds, constraints, controls)?;
+    let check = options.final_check();
+    validate_problem(initial_point, bounds, constraints)?;
     let start = Instant::now();
     let mut calls = ModelCalls {
         objective,
@@ -6165,15 +6426,15 @@ fn slp_impl(
             &mut calls,
             value,
             bounds,
-            &controls.sweep_controls(
+            &check.derivatives.sweep(
                 &gradient_step,
-                controls.gradient_relative_points.as_ref(),
-                controls.retain_derivative_records,
+                options.gradient_relative_points.as_ref(),
+                options.retain_derivative_records,
             ),
-            &controls.sweep_controls(
+            &check.derivatives.sweep(
                 &jacobian_step,
-                controls.jacobian_relative_points.as_ref(),
-                controls.retain_derivative_records,
+                options.jacobian_relative_points.as_ref(),
+                options.retain_derivative_records,
             ),
             controls.difference_scheme,
             callbacks,
@@ -6375,21 +6636,21 @@ fn slp_impl(
                 starting_objective_value: value.objective,
                 tolerance: callbacks
                     .convergence_tolerance
-                    .unwrap_or(controls.objective_tolerance),
+                    .unwrap_or(options.objective_tolerance),
                 constraints: Some(&next.residuals),
             })
         } else {
             objective_change_within_tolerance(
                 value.objective,
                 next.objective,
-                controls.objective_tolerance,
-                controls.objective_relative_tolerance,
+                options.objective_tolerance,
+                options.objective_relative_tolerance,
             )?
         };
         let feasible = next.residuals.feasible(&calls.constraints.tolerances)?;
         // Derivative copies serve only a retained record or a progress callback.
         let record_derivatives =
-            controls.retain_derivatives && (keeps_records(controls) || progress.is_some());
+            options.retain_derivatives && (keeps_records(controls) || progress.is_some());
         let diagnostic = SlpDiagnostics {
             move_limit,
             penalty_weight: weight,
@@ -6457,11 +6718,16 @@ fn slp_impl(
         current.as_ref(),
         initial_gradient.as_ref(),
         bounds,
-        controls,
+        &check,
         callbacks,
         &mut status,
         None,
-        known_derivatives(controls, last_derivatives.as_ref()),
+        known_derivatives(
+            controls.difference_scheme,
+            options.gradient_relative_points.as_ref(),
+            options.jacobian_relative_points.as_ref(),
+            last_derivatives.as_ref(),
+        ),
     )?;
     let mut result = finish(
         &mut calls,
@@ -6475,7 +6741,6 @@ fn slp_impl(
         mu,
         n_iterations,
         history,
-        controls,
         start,
     )?;
     result.initial_objective_value = initial_objective;
@@ -6720,7 +6985,7 @@ fn multiplier_seed(
 
 /// Return the initial SQP multipliers for the known row counts of `tolerances`.
 fn sqp_multiplier_seeds(
-    options: &SequentialOptions,
+    options: &SqpOptions,
     tolerances: &ConstraintTolerances,
 ) -> Result<(Array1<f64>, Array1<f64>)> {
     Ok((
@@ -6814,15 +7079,33 @@ fn sqp_impl(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     constraints: &mut NonlinearConstraints<'_>,
-    options: &SequentialOptions,
+    options: &SqpOptions,
     callbacks: &mut ConstrainedCallbacks<'_>,
     mut progress: Option<&mut ConstrainedProgressCallback<'_>>,
 ) -> Result<ConstrainedOptimizationResult> {
     options.validate()?;
     callbacks.validate()?;
+    // Only a computed Lagrangian Hessian reads the seeds: the first BFGS iteration makes no update,
+    // and the objective Hessian has no multipliers.
+    let seeded = options.initial_inequality_multipliers.is_some()
+        || options.initial_equality_multipliers.is_some();
+    if seeded
+        && (options.hessian == SqpHessian::DampedBfgs
+            || callbacks.hessian_model == ConstrainedHessianModel::Objective)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "initial multipliers need the finite-difference Hessian choice and the Lagrangian Hessian model".into(),
+        ));
+    }
+    if callbacks.hessian.is_some() && options.hessian == SqpHessian::DampedBfgs {
+        return Err(DesignOptError::InvalidInput(
+            "a Hessian callback needs the finite-difference Hessian choice".into(),
+        ));
+    }
     let controls = &options.common;
+    let check = options.final_check();
     // An empty nonlinear channel leaves the same SQP model constrained by its point bounds.
-    validate_problem_with_empty(initial_point, bounds, constraints, controls, true)?;
+    validate_problem_with_empty(initial_point, bounds, constraints, true)?;
     let start = Instant::now();
     // Tolerance vectors fix the row counts, so a bad multiplier seed fails before any model call.
     if constraints.rows_known() {
@@ -6880,15 +7163,15 @@ fn sqp_impl(
             &mut calls,
             value,
             bounds,
-            &controls.sweep_controls(
+            &check.derivatives.sweep(
                 &gradient_step,
-                controls.gradient_relative_points.as_ref(),
-                controls.retain_derivative_records,
+                options.gradient_relative_points.as_ref(),
+                options.retain_derivative_records,
             ),
-            &controls.sweep_controls(
+            &check.derivatives.sweep(
                 &jacobian_step,
-                controls.jacobian_relative_points.as_ref(),
-                controls.retain_derivative_records,
+                options.jacobian_relative_points.as_ref(),
+                options.retain_derivative_records,
             ),
             controls.difference_scheme,
             callbacks,
@@ -6914,53 +7197,59 @@ fn sqp_impl(
         let mut bfgs = None;
         // Only a numerical Hessian of this iteration has a record.
         let mut hessian_record = None;
-        if options.use_bfgs {
-            if let Some((previous_point, previous_derivative)) = &previous {
-                let (old_g, new_g) =
-                    if callbacks.hessian_model == ConstrainedHessianModel::Lagrangian {
-                        (
-                            lagrangian_gradient(previous_derivative, &lambda, &mu),
-                            lagrangian_gradient(&derivative, &lambda, &mu),
-                        )
-                    } else {
-                        (
-                            previous_derivative.objective.clone(),
-                            derivative.objective.clone(),
-                        )
-                    };
-                let (updated, record) = damped_bfgs_hessian_update(
-                    &hessian,
-                    (&point - previous_point).view(),
-                    (&new_g - old_g).view(),
-                )?;
-                hessian = updated;
-                bfgs = Some(record);
-            }
-        } else {
-            // A rejected probe keeps the last curvature, initially the identity. This matrix
-            // only shapes the step: the merit search and the final check stay independent of it.
-            let hessian_step = CoordinateControl::Scalar(options.hessian_step);
-            match sqp_hessian(
-                &mut calls,
-                value,
-                bounds,
-                &lambda,
-                &mu,
-                controls.sweep_controls(
-                    &hessian_step,
-                    options.hessian_relative_points.as_ref(),
-                    controls.retain_derivative_records,
-                ),
-                callbacks,
-            )? {
-                HessianOutcome::Matrix(matrix, record) => {
-                    hessian = matrix;
-                    hessian_record = record.map(|record| *record);
+        match &options.hessian {
+            SqpHessian::DampedBfgs => {
+                if let Some((previous_point, previous_derivative)) = &previous {
+                    let (old_g, new_g) =
+                        if callbacks.hessian_model == ConstrainedHessianModel::Lagrangian {
+                            (
+                                lagrangian_gradient(previous_derivative, &lambda, &mu),
+                                lagrangian_gradient(&derivative, &lambda, &mu),
+                            )
+                        } else {
+                            (
+                                previous_derivative.objective.clone(),
+                                derivative.objective.clone(),
+                            )
+                        };
+                    let (updated, record) = damped_bfgs_hessian_update(
+                        &hessian,
+                        (&point - previous_point).view(),
+                        (&new_g - old_g).view(),
+                    )?;
+                    hessian = updated;
+                    bfgs = Some(record);
                 }
-                HessianOutcome::ProbeRejected => {}
-                HessianOutcome::Exhausted => {
-                    status = OptimizationStatus::MaxEvaluations;
-                    break;
+            }
+            SqpHessian::FiniteDifferences {
+                step,
+                relative_points,
+            } => {
+                // A rejected probe keeps the last curvature, initially the identity. This matrix
+                // only shapes the step: the merit search and the final check stay independent of it.
+                let hessian_step = CoordinateControl::Scalar(*step);
+                match sqp_hessian(
+                    &mut calls,
+                    value,
+                    bounds,
+                    &lambda,
+                    &mu,
+                    check.derivatives.sweep(
+                        &hessian_step,
+                        relative_points.as_ref(),
+                        options.retain_derivative_records,
+                    ),
+                    callbacks,
+                )? {
+                    HessianOutcome::Matrix(matrix, record) => {
+                        hessian = matrix;
+                        hessian_record = record.map(|record| *record);
+                    }
+                    HessianOutcome::ProbeRejected => {}
+                    HessianOutcome::Exhausted => {
+                        status = OptimizationStatus::MaxEvaluations;
+                        break;
+                    }
                 }
             }
         }
@@ -7226,21 +7515,21 @@ fn sqp_impl(
                 starting_objective_value: value.objective,
                 tolerance: callbacks
                     .convergence_tolerance
-                    .unwrap_or(controls.objective_tolerance),
+                    .unwrap_or(options.objective_tolerance),
                 constraints: Some(&next.residuals),
             })
         } else {
             objective_change_within_tolerance(
                 value.objective,
                 next.objective,
-                controls.objective_tolerance,
-                controls.objective_relative_tolerance,
+                options.objective_tolerance,
+                options.objective_relative_tolerance,
             )?
         };
         let feasible = next.residuals.feasible(&calls.constraints.tolerances)?;
         // Derivative copies serve only a retained record or a progress callback.
         let record_derivatives =
-            controls.retain_derivatives && (keeps_records(controls) || progress.is_some());
+            options.retain_derivatives && (keeps_records(controls) || progress.is_some());
         let diagnostic = SqpDiagnostics {
             starting_point: point.clone(),
             search_direction: direction,
@@ -7316,11 +7605,16 @@ fn sqp_impl(
         current.as_ref(),
         initial_gradient.as_ref(),
         bounds,
-        controls,
+        &check,
         callbacks,
         &mut status,
         None,
-        known_derivatives(controls, previous.as_ref()),
+        known_derivatives(
+            controls.difference_scheme,
+            options.gradient_relative_points.as_ref(),
+            options.jacobian_relative_points.as_ref(),
+            previous.as_ref(),
+        ),
     )?;
     let mut result = finish(
         &mut calls,
@@ -7334,7 +7628,6 @@ fn sqp_impl(
         mu,
         n_iterations,
         history,
-        controls,
         start,
     )?;
     result.initial_objective_value = initial_objective;
@@ -7368,16 +7661,15 @@ pub fn sequential_linear_programming(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     constraints: &mut NonlinearConstraints<'_>,
-    options: &SequentialOptions,
+    options: &SlpOptions,
     progress: Option<&mut ConstrainedProgressCallback<'_>>,
 ) -> Result<ConstrainedOptimizationResult> {
-    sequential_programming(
+    slp_impl(
         objective,
         initial_point,
         bounds,
         constraints,
         options,
-        SequentialModel::Linear,
         &mut ConstrainedCallbacks::default(),
         progress,
     )
@@ -7402,16 +7694,15 @@ pub fn sequential_quadratic_programming(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     constraints: &mut NonlinearConstraints<'_>,
-    options: &SequentialOptions,
+    options: &SqpOptions,
     progress: Option<&mut ConstrainedProgressCallback<'_>>,
 ) -> Result<ConstrainedOptimizationResult> {
-    sequential_programming(
+    sqp_impl(
         objective,
         initial_point,
         bounds,
         constraints,
         options,
-        SequentialModel::Quadratic,
         &mut ConstrainedCallbacks::default(),
         progress,
     )
@@ -7420,7 +7711,7 @@ pub fn sequential_quadratic_programming(
 /// Options of Svanberg's 2007 Method of Moving Asymptotes (MMA).
 #[derive(Clone, Debug)]
 pub struct MovingAsymptotesOptions {
-    /// Physical callback budget, objective tolerance, verification, and history controls.
+    /// Work limits, derivative steps, and history controls.
     /// Default: [`ConstrainedOptions::default`] with `max_iterations: 1000`.
     pub common: ConstrainedOptions,
     /// Initial pole distance in design widths, positive and finite. Default: `1.0`.
@@ -7451,6 +7742,71 @@ pub struct MovingAsymptotesOptions {
     pub subproblem_tolerance: f64,
     /// Positive Newton iteration limit for each barrier level. Default: `200`.
     pub subproblem_max_iterations: usize,
+    /// Absolute objective change between completed outer iterations. Default: `1e-6`.
+    pub objective_tolerance: f64,
+    /// Finite nonnegative relative partner of `objective_tolerance`. The default `0.0` keeps the absolute rule.
+    ///
+    /// The default stop rule passes when
+    /// `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`
+    /// ([`objective_change_within_tolerance`]). A custom convergence callback replaces the rule and
+    /// receives only the absolute tolerance.
+    pub objective_relative_tolerance: f64,
+    /// Final first-order check of a feasible convergence claim. A failed check turns `Converged`
+    /// into `Stalled`; an incomplete check turns it into `MaxEvaluations` (a denied probe) or
+    /// `NumericalError`. `None` keeps an unverified stopping claim.
+    /// Default: `Some(StationarityOptions::default())`.
+    pub stationarity: Option<StationarityOptions>,
+    /// Positive scalar or per-variable typical magnitude of the relative steps of the iteration
+    /// sweeps and the final check. Default: 1.
+    ///
+    /// The steps stay scalar. With finite bounds, `use_relative_step_size = true`, and
+    /// `typical_x_i >= max(|lower_i|, |upper_i|)`, the physical step is the constant
+    /// `step * typical_x_i` at every design inside the bounds.
+    pub typical_x: CoordinateControl,
+    /// Scale the steps of the iteration sweeps and the final check by `max(|x_i|, typical_x_i)`
+    /// (true, the default), or use them as absolute steps.
+    ///
+    /// With false, every coordinate uses the one scalar step. Tradeoff: an absolute step can round
+    /// away at large coordinates, which makes the derivative unavailable.
+    pub use_relative_step_size: bool,
+    /// Largest number of rows in one counted callback batch of a derivative sweep.
+    ///
+    /// None (the default) admits one complete sweep per channel. `Some(k)` admits and evaluates each
+    /// consecutive chunk of at most `k` rows separately, in the iteration sweeps and the final check.
+    /// `Some(0)` is invalid. Tradeoff: smaller chunks let a run near its row limit spend the rows
+    /// that fit, and raise the batch counts.
+    pub evaluation_batch_size: Option<usize>,
+    /// General stencil offsets of the objective gradients of the iterations, or None (the default).
+    ///
+    /// At least two distinct finite integers; they require `DifferenceScheme::Central`. The core
+    /// plan fits them inside the bounds and replaces the base row with the known objective. A
+    /// general stencil needs all its nodes, so a nonfinite or rejected probe value makes the
+    /// derivative unavailable, without a one-sided fallback. The final check keeps the nominal
+    /// central stencil. Tradeoff: more rows per gradient, and the default step suits the
+    /// three-point stencil.
+    pub gradient_relative_points: Option<Array1<f64>>,
+    /// General stencil offsets of the constraint Jacobians of the iterations, or None (the default).
+    ///
+    /// The rules of `gradient_relative_points` apply. One sweep differentiates the stacked
+    /// inequality and equality residuals. An inequality row whose base value is negative infinity
+    /// stays inactive (a zero row) only when all its probe values are negative infinity; any other
+    /// nonfinite probe value of the sweep makes the Jacobian unavailable, without a one-sided fallback.
+    pub jacobian_relative_points: Option<Array1<f64>>,
+    /// Keep the finite-difference records of the iteration sweeps in the iteration records.
+    ///
+    /// False (the default) keeps `gradient_record` and `constraint_jacobian_record` None. The switch
+    /// is independent of `retain_derivatives`: it neither sets nor depends on it. Tradeoff: a
+    /// record holds about `2 n` rows of `n` coordinates per sweep; counts, iterates, and statuses do
+    /// not change.
+    pub retain_derivative_records: bool,
+    /// Keep the derivatives of each record, default `true`.
+    ///
+    /// True keeps `ConstrainedIteration::linearization` (the objective gradient and both residual
+    /// Jacobians of the iteration, about `n + n * (m + p)` numbers per record) and the reciprocal
+    /// coefficients `MovingAsymptotesDiagnostics::positive_coefficients` and `negative_coefficients`.
+    /// False sets these fields to `None`. The switch never changes the iterates, the counts, the
+    /// statuses, or the stop decisions.
+    pub retain_derivatives: bool,
 }
 impl Default for MovingAsymptotesOptions {
     /// Return the defaults that the field docs state.
@@ -7470,13 +7826,36 @@ impl Default for MovingAsymptotesOptions {
             artificial_quadratic_cost: 1.0,
             subproblem_tolerance: 1e-7,
             subproblem_max_iterations: 200,
+            objective_tolerance: 1e-6,
+            objective_relative_tolerance: 0.0,
+            stationarity: Some(StationarityOptions::default()),
+            typical_x: 1.0.into(),
+            use_relative_step_size: true,
+            evaluation_batch_size: None,
+            gradient_relative_points: None,
+            jacobian_relative_points: None,
+            retain_derivative_records: false,
+            retain_derivatives: true,
         }
     }
 }
 impl MovingAsymptotesOptions {
-    /// Validate coefficient curvature, asymptote motion, artificial costs, and barrier controls.
+    /// Validate the derivative and check controls, coefficient curvature, asymptote motion,
+    /// artificial costs, and barrier controls.
     pub fn validate(&self) -> Result<()> {
         self.common.validate()?;
+        validate_check_controls(
+            self.objective_tolerance,
+            self.objective_relative_tolerance,
+            self.stationarity.as_ref(),
+            &self.typical_x,
+            self.evaluation_batch_size,
+        )?;
+        validate_sweep_offsets(
+            self.common.difference_scheme,
+            self.gradient_relative_points.as_ref(),
+            self.jacobian_relative_points.as_ref(),
+        )?;
         positive(
             "initial_asymptote_fraction",
             self.initial_asymptote_fraction,
@@ -7517,6 +7896,17 @@ impl MovingAsymptotesOptions {
             max_iterations: self.subproblem_max_iterations,
         }
     }
+
+    /// Return the controls of the final feasible-direction check.
+    fn final_check(&self) -> FinalCheck<'_> {
+        FinalCheck::new(
+            &self.common,
+            self.stationarity.as_ref(),
+            self.use_relative_step_size,
+            &self.typical_x,
+            self.evaluation_batch_size,
+        )
+    }
 }
 
 /// Retain the value/gradient-matched reciprocal model in physical coordinate order.
@@ -7535,7 +7925,7 @@ pub struct MovingAsymptotesDiagnostics {
     /// Inclusive physical move upper bounds.
     pub move_upper: Array1<f64>,
     /// Upper reciprocal coefficients `p`, objective row first, then one row per inequality. Fixed columns are zero.
-    /// `None` when `ConstrainedOptions::retain_derivatives` is false or every coordinate is fixed.
+    /// `None` when `MovingAsymptotesOptions::retain_derivatives` is false or every coordinate is fixed.
     pub positive_coefficients: Option<Array2<f64>>,
     /// Lower reciprocal coefficients `q` with matching row/column order and the same presence rule.
     pub negative_coefficients: Option<Array2<f64>>,
@@ -7588,7 +7978,8 @@ pub fn method_of_moving_asymptotes_with_callbacks(
     callbacks.validate()?;
     let _finite = bounds.finite_box()?;
     let controls = &options.common;
-    validate_problem(initial_point, bounds, constraints, controls)?;
+    let check = options.final_check();
+    validate_problem(initial_point, bounds, constraints)?;
     let start = Instant::now();
     let mut calls = ModelCalls {
         objective,
@@ -7640,7 +8031,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                     starting_objective_value: value.objective,
                     tolerance: callbacks
                         .convergence_tolerance
-                        .unwrap_or(controls.objective_tolerance),
+                        .unwrap_or(options.objective_tolerance),
                     constraints: Some(&value.residuals),
                 })
             });
@@ -7706,15 +8097,15 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             &mut calls,
             value,
             bounds,
-            &controls.sweep_controls(
+            &check.derivatives.sweep(
                 &gradient_step,
-                controls.gradient_relative_points.as_ref(),
-                controls.retain_derivative_records,
+                options.gradient_relative_points.as_ref(),
+                options.retain_derivative_records,
             ),
-            &controls.sweep_controls(
+            &check.derivatives.sweep(
                 &jacobian_step,
-                controls.jacobian_relative_points.as_ref(),
-                controls.retain_derivative_records,
+                options.jacobian_relative_points.as_ref(),
+                options.retain_derivative_records,
             ),
             controls.difference_scheme,
             callbacks,
@@ -7881,7 +8272,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         }
         // The physical-order model copies serve only a retained record or a progress callback.
         let record_derivatives =
-            controls.retain_derivatives && (keeps_records(controls) || progress.is_some());
+            options.retain_derivatives && (keeps_records(controls) || progress.is_some());
         let diagnostic = (keeps_records(controls) || progress.is_some()).then(|| {
             let mut full_p = Array2::zeros((1 + lambda.len(), n));
             let mut full_q = full_p.clone();
@@ -7906,8 +8297,8 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 ),
                 move_lower: alpha,
                 move_upper: beta,
-                positive_coefficients: controls.retain_derivatives.then_some(full_p),
-                negative_coefficients: controls.retain_derivatives.then_some(full_q),
+                positive_coefficients: options.retain_derivatives.then_some(full_p),
+                negative_coefficients: options.retain_derivatives.then_some(full_q),
                 constant: full_r,
             }
         });
@@ -7921,15 +8312,15 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 starting_objective_value: value.objective,
                 tolerance: callbacks
                     .convergence_tolerance
-                    .unwrap_or(controls.objective_tolerance),
+                    .unwrap_or(options.objective_tolerance),
                 constraints: Some(&next.residuals),
             })
         } else {
             objective_change_within_tolerance(
                 value.objective,
                 next.objective,
-                controls.objective_tolerance,
-                controls.objective_relative_tolerance,
+                options.objective_tolerance,
+                options.objective_relative_tolerance,
             )? && feasible
         };
         let record = ConstrainedIteration {
@@ -7987,7 +8378,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         current.as_ref(),
         initial_gradient.as_ref(),
         bounds,
-        controls,
+        &check,
         callbacks,
         &mut status,
         None,
@@ -8005,7 +8396,6 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         mu,
         n_iterations,
         history,
-        controls,
         start,
     )?;
     result.initial_objective_value = initial_objective;
@@ -8030,18 +8420,17 @@ pub fn sequential_linear_programming_with_callbacks(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     constraints: &mut NonlinearConstraints<'_>,
-    options: &SequentialOptions,
+    options: &SlpOptions,
     callbacks: &mut ConstrainedCallbacks<'_>,
     progress: Option<&mut ConstrainedProgressCallback<'_>>,
 ) -> Result<ConstrainedOptimizationResult> {
     callbacks.validate()?;
-    sequential_programming(
+    slp_impl(
         objective,
         initial_point,
         bounds,
         constraints,
         options,
-        SequentialModel::Linear,
         callbacks,
         progress,
     )
@@ -8056,18 +8445,17 @@ pub fn sequential_quadratic_programming_with_callbacks(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     constraints: &mut NonlinearConstraints<'_>,
-    options: &SequentialOptions,
+    options: &SqpOptions,
     callbacks: &mut ConstrainedCallbacks<'_>,
     progress: Option<&mut ConstrainedProgressCallback<'_>>,
 ) -> Result<ConstrainedOptimizationResult> {
     callbacks.validate()?;
-    sequential_programming(
+    sqp_impl(
         objective,
         initial_point,
         bounds,
         constraints,
         options,
-        SequentialModel::Quadratic,
         callbacks,
         progress,
     )

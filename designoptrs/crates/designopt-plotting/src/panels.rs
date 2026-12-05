@@ -5,7 +5,9 @@
 
 use crate::diagnostic::label_check;
 use crate::style::{BACKGROUND, FONT_FAMILY, MUTED_TEXT, TEXT};
-use crate::{Camera3d, FigureText, PlotOptions, Result, Series2d, SvgPlot, escape, invalid};
+use crate::{
+    AxesOptions, Camera3d, FigureOptions, FigureText, Result, Series2d, SvgPlot, escape, invalid,
+};
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
@@ -19,7 +21,7 @@ use std::fmt::Write;
 /// Inputs: one to 64 plots of this crate, with at most 64 MiB of SVG text in total, and `columns`
 /// in `1..=plots.len()`. Each child size comes from its numeric root `width` and `height`: width
 /// 240 to 8192 pixels, height 100 to 8192 pixels. A figure that caps the height of its data area,
-/// such as [`crate::intervals_svg`] with few rows, can be lower than `PlotOptions::height`.
+/// such as [`crate::intervals_svg`] with few rows, can be lower than `FigureOptions::height`.
 /// Output: the grid; its counts sum the child counts, so a sample shown in several panels counts
 /// once per panel.
 ///
@@ -38,9 +40,9 @@ pub fn svg_grid(plots: &[SvgPlot], columns: usize) -> Result<SvgPlot> {
 /// Inputs: the panels and the column count of [`svg_grid`]; the figure title, plain text that is
 /// escaped and processed with the default markup ([`crate::TextInterpreter::Tex`]: "^3" becomes a
 /// superscript); and `title_font_size`, the title size in pixels, finite and positive. Pass 18, the
-/// default [`PlotOptions::title_font_size`], for panels with the default text sizes. Pass the title
-/// size of the panels when they scale their text, so that the title keeps its ratio to the panel
-/// text.
+/// default [`FigureOptions::title_font_size`], for panels with the default text sizes. Pass the
+/// title size of the panels when they scale their text, so that the title keeps its ratio to the
+/// panel text.
 ///
 /// Output: the grid of [`svg_grid`] below a title band of `ceil(title_font_size + 16)` pixels (34
 /// pixels at 18): 8 pixels, the title line, and 8 pixels below its baseline. An empty title draws
@@ -233,30 +235,35 @@ fn title_band(title_font_size: Option<f64>) -> u64 {
 ///   the box in another variable, so samples inside the box in all variables get a dark ring, and
 ///   a note says so.
 /// - `lower_triangle_only`: keep only the panels below the diagonal, without histograms.
-/// - `options`: `width` and `height` set the minimum size of the whole matrix, and `title` its
+/// - `figure`: `width` and `height` set the minimum size of the whole matrix, and `title` its
 ///   title. Each panel is at least 280 by 240 pixels. The text bands follow the text sizes of
-///   `options`. `options.equal_aspect == Some(false)` keeps separate ranges for one unit.
+///   `figure`.
+/// - `axes`: `x_limits` and `y_limits` replace the automatic range of every horizontal and every
+///   vertical variable. `equal_aspect == Some(false)` keeps separate ranges for one unit. The
+///   names label the axes, so `x_label` and `y_label` are not drawn.
 ///
 /// Output: one figure with a legend above the matrix that names the classes, the box, and the
 /// ring. One note counts all panels.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for the errors of [`PlotOptions::validate`]; fewer than two or more than 64
-/// columns, or a name count other than the column count; a label count other than the row count;
-/// box bounds that are not one finite, ordered pair per column; invalid name text; more than 64
-/// panels; more records over all panels (rows times panels) than `options.max_points`; a matrix
-/// larger than 32768 pixels per side, also through large text sizes; and a margin that leaves a
-/// panel too narrow.
+/// `InvalidInput` for the errors of [`FigureOptions::validate`] or [`AxesOptions::validate`]; fewer
+/// than two or more than 64 columns, or a name count other than the column count; a label count
+/// other than the row count; box bounds that are not one finite, ordered pair per column; invalid
+/// name text; more than 64 panels; more records over all panels (rows times panels) than
+/// `figure.max_points`; a matrix larger than 32768 pixels per side, also through large text sizes;
+/// and a margin that leaves a panel too narrow.
 pub fn scatter_matrix_svg(
     samples: ArrayView2<'_, f64>,
     names: &[String],
     good: Option<&[bool]>,
     box_bounds: Option<(&[f64], &[f64])>,
     lower_triangle_only: bool,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     if names.len() != samples.ncols() || names.len() < 2 || names.len() > 64 {
         return Err(invalid(
             "scatter matrix needs two to 64 named sample columns",
@@ -291,7 +298,7 @@ pub fn scatter_matrix_svg(
         || samples
             .nrows()
             .checked_mul(pairs.len())
-            .is_none_or(|n| n > options.max_points)
+            .is_none_or(|n| n > figure.max_points)
     {
         return Err(invalid(
             "scatter matrix exceeds panel or total record limits",
@@ -305,7 +312,7 @@ pub fn scatter_matrix_svg(
         (n, 0)
     };
     // One automatic range per variable, from all its finite values, so every panel of a matrix
-    // column (or row) maps a value to the same position. Explicit limits in `options` win.
+    // column (or row) maps a value to the same position. Explicit limits in `axes` win.
     let mut ranges: Vec<(f64, f64)> = (0..n)
         .map(|column| {
             let box_ends =
@@ -321,12 +328,12 @@ pub fn scatter_matrix_svg(
     // Variables whose names end with the same unit in parentheses, such as "(mm)", share the
     // union of their ranges. With square data areas (below), a pair of such variables then has one
     // screen scale, so distances in that unit look equal in both directions.
-    // `options.equal_aspect == Some(false)` turns this off.
+    // `axes.equal_aspect == Some(false)` turns this off.
     let units: Vec<Option<String>> = names
         .iter()
         .map(|name| crate::frame::label_unit(name))
         .collect();
-    let shared = options.equal_aspect != Some(false)
+    let shared = axes.equal_aspect != Some(false)
         && (0..n).any(|i| units[i].is_some() && (0..i).any(|j| units[j] == units[i]));
     if shared {
         for i in 0..n {
@@ -346,9 +353,9 @@ pub fn scatter_matrix_svg(
             }
         }
     }
-    let horizontal = |variable: usize| options.x_limits.unwrap_or(ranges[variable]);
-    let vertical = |variable: usize| options.y_limits.unwrap_or(ranges[variable]);
-    let text = options.text();
+    let horizontal = |variable: usize| axes.x_limits.unwrap_or(ranges[variable]);
+    let vertical = |variable: usize| axes.y_limits.unwrap_or(ranges[variable]);
+    let text = figure.text();
     // One left margin for every panel aligns the vertical axes of each matrix column. It holds
     // the widest vertical tick labels and the axis label.
     let gutter = (first_row..n)
@@ -383,7 +390,7 @@ pub fn scatter_matrix_svg(
     }
     let [top_band, note_band, tick_band, label_band] = bands.map(|band| band as u32);
     let bottom_band = 8 + note_band + tick_band + label_band;
-    let panel_width = (options.width / cells as u32).max(280);
+    let panel_width = (figure.width / cells as u32).max(280);
     // A panel has a top band of 26 pixels and a bottom band of 72 pixels at the default text
     // sizes (tick labels, axis label, and count note), and the data area spans the width without
     // the gutter and a 24-pixel right margin. With same-unit variables, the panel height makes
@@ -394,7 +401,7 @@ pub fn scatter_matrix_svg(
     let data_height = if shared {
         (panel_width as f64 - gutter - 24.0).ceil() as u32
     } else {
-        (options.height / cells as u32)
+        (figure.height / cells as u32)
             .max(240)
             .saturating_sub(top_band + bottom_band)
     }
@@ -474,7 +481,7 @@ pub fn scatter_matrix_svg(
             "a box projection also contains samples that lie outside the box in another variable"
                 .into();
     }
-    let title_band = if options.title.is_empty() {
+    let title_band = if figure.title.is_empty() {
         0.0
     } else {
         text.title + 16.0
@@ -498,16 +505,16 @@ pub fn scatter_matrix_svg(
     let height = height as usize;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">",
-        escape(&options.title)
+        escape(&figure.title)
     );
-    if !options.title.is_empty() {
+    if !figure.title.is_empty() {
         write!(
             svg,
             "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
             width as f64 / 2.0,
             text.title + 6.0,
             text.title,
-            text.markup(&options.title)
+            text.markup(&figure.title)
         )
         .unwrap();
     }
@@ -546,8 +553,13 @@ pub fn scatter_matrix_svg(
         // vertical axis.
         let bottom = y == n - 1;
         let left = x == 0;
-        let panel = PlotOptions {
+        let panel = FigureOptions {
             title: String::new(),
+            width: panel_width,
+            height: render_height(row),
+            ..figure.clone()
+        };
+        let panel_axes = AxesOptions {
             x_label: if bottom {
                 names[x].clone()
             } else {
@@ -558,11 +570,9 @@ pub fn scatter_matrix_svg(
             } else {
                 String::new()
             },
-            width: panel_width,
-            height: render_height(row),
             x_limits: Some(horizontal(x)),
             y_limits: Some(vertical(y)),
-            ..options.clone()
+            ..axes.clone()
         };
         let rect = box_bounds.map(|(low, high)| [[low[x], low[y]], [high[x], high[y]]]);
         let plot = crate::chart::scatter_panel(
@@ -571,6 +581,7 @@ pub fn scatter_matrix_svg(
             inside.as_deref(),
             rect,
             &panel,
+            &panel_axes,
             [gutter, f64::from(top_band)],
             // The bottom panel of a column labels its horizontal values; the leftmost scatter
             // panel of a row (the second one in the first row of the full matrix, whose first
@@ -607,8 +618,13 @@ pub fn scatter_matrix_svg(
                 .copied()
                 .filter(|v| v.is_finite())
                 .collect();
-            let panel = PlotOptions {
+            let panel = FigureOptions {
                 title: String::new(),
+                width: panel_width,
+                height: render_height(i),
+                ..figure.clone()
+            };
+            let panel_axes = AxesOptions {
                 x_label: if i == n - 1 {
                     name.clone()
                 } else {
@@ -616,13 +632,17 @@ pub fn scatter_matrix_svg(
                 },
                 // The first histogram names the variable of the first row at its left.
                 y_label: if i == 0 { name.clone() } else { String::new() },
-                width: panel_width,
-                height: render_height(i),
                 x_limits: Some(horizontal(i)),
                 y_limits: None,
-                ..options.clone()
+                ..axes.clone()
             };
-            let body = histogram_panel(&values, name, &panel, [gutter, f64::from(top_band)])?;
+            let body = histogram_panel(
+                &values,
+                name,
+                &panel,
+                &panel_axes,
+                [gutter, f64::from(top_band)],
+            )?;
             let end = body
                 .find('>')
                 .ok_or_else(|| invalid("panel has no SVG root"))?;
@@ -671,10 +691,13 @@ pub fn scatter_matrix_svg(
 /// shapes, at least one row and one column, and at most 24 columns. `names` has one name per
 /// column (for example "x1 (mm)"). `coordinates` gives one finite, strictly increasing value per
 /// row, such as the iteration or the number of model evaluations; `None` uses the one-based row
-/// numbers. `options.x_label` names the coordinate ("box number" when it is the default "x"),
-/// `options.title` the figure, and `options.width` the figure width. `options.height` is not
-/// used: each data area is at most 100 pixels tall, and the figure is as tall as its panels.
-/// `options.max_points` bounds the total number of bounds.
+/// numbers. `coordinate_label` names the coordinate; `None` gives "box number".
+/// `coordinate_limits` are finite, strictly increasing limits of the shared horizontal axis, which
+/// clip; `None` gives the range of the coordinates with 2 % margins. `figure.title` titles the
+/// figure, and `figure.width` and `figure.height` set its size. The data areas of the panels share
+/// the height that the title, legend, axes, and count note leave. Each data area keeps at least
+/// 60 pixels; with many variables, the figure is then taller than `figure.height`.
+/// `figure.max_points` bounds the total number of bounds.
 ///
 /// Output: one stacked panel per variable, sharing the horizontal range, aligned at one left
 /// margin. Up to ten boxes, lower bounds are circles and upper bounds squares, and a pair of equal
@@ -684,18 +707,30 @@ pub fn scatter_matrix_svg(
 ///
 /// # Errors
 ///
-/// `InvalidInput` for the errors of [`PlotOptions::validate`]; shapes, name counts, or coordinate
-/// counts that do not match the rules above; more bounds than `options.max_points`; invalid name
-/// text; a reversed finite bound pair; and coordinates that are not finite or not strictly
-/// increasing.
+/// `InvalidInput` for the errors of [`FigureOptions::validate`]; shapes, name counts, or coordinate
+/// counts that do not match the rules above; more bounds than `figure.max_points`; invalid name or
+/// `coordinate_label` text; `coordinate_limits` that are not finite and strictly increasing; a
+/// reversed finite bound pair; and coordinates that are not finite or not strictly increasing.
 pub fn box_history_svg(
     lower: ArrayView2<'_, f64>,
     upper: ArrayView2<'_, f64>,
     names: &[String],
     coordinates: Option<&[f64]>,
-    options: &PlotOptions,
+    coordinate_label: Option<&str>,
+    coordinate_limits: Option<(f64, f64)>,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    if let Some(label) = coordinate_label {
+        crate::validate_label(label)?;
+    }
+    if coordinate_limits
+        .is_some_and(|(low, high)| !(low.is_finite() && high.is_finite() && low < high))
+    {
+        return Err(invalid(
+            "axis limits must be finite and strictly increasing",
+        ));
+    }
     let (rows, variables) = lower.dim();
     if upper.dim() != lower.dim()
         || rows == 0
@@ -705,7 +740,7 @@ pub fn box_history_svg(
         || rows
             .checked_mul(variables)
             .and_then(|n| n.checked_mul(2))
-            .is_none_or(|n| n > options.max_points)
+            .is_none_or(|n| n > figure.max_points)
         || coordinates.is_some_and(|c| c.len() != rows)
     {
         return Err(invalid(
@@ -735,12 +770,8 @@ pub fn box_history_svg(
         }
         None => (1..=rows).map(|row| row as f64).collect(),
     };
-    let x_label = if options.x_label == "x" {
-        "box number".to_string()
-    } else {
-        options.x_label.clone()
-    };
-    let text = options.text();
+    let x_label = coordinate_label.unwrap_or("box number").to_string();
+    let text = figure.text();
     // One left margin for every panel aligns the vertical axes. It holds the widest vertical tick
     // labels and the axis label of any panel.
     let gutter = (0..variables)
@@ -760,46 +791,58 @@ pub fn box_history_svg(
         + 14.0
         + (text.label + 10.0)
         + 10.0;
-    let title_band = if options.title.is_empty() {
+    let title_band = if figure.title.is_empty() {
         0.0
     } else {
         text.title + 16.0
     };
-    let width = options.width;
+    let width = figure.width;
     // Automatic limits get a 2 % margin; explicit limits stay as given (they clip).
-    let x_axis = match options.x_limits {
-        Some(_) => crate::Axis::from_values(x.iter().copied(), options.x_limits),
+    let x_axis = match coordinate_limits {
+        Some(_) => crate::Axis::from_values(x.iter().copied(), coordinate_limits),
         None => crate::Axis::from_values(x.iter().copied(), None).padded(0.02),
     };
-    // Draw the panels first: each is as tall as its capped data area and its axes need.
-    let (mut shown, mut omitted, mut fixed) = (0usize, 0usize, 0usize);
-    let mut panels = Vec::with_capacity(variables);
-    for j in 0..variables {
+    // Each panel draws the bounds of one variable: (coordinate, lower, upper) per box, with a
+    // nonfinite pair as a gap.
+    let records: Vec<Vec<[f64; 3]>> = (0..variables)
+        .map(|j| {
+            (0..rows)
+                .map(|row| {
+                    let (low, high) = (lower[[row, j]], upper[[row, j]]);
+                    if low.is_finite() && high.is_finite() {
+                        [x[row], low, high]
+                    } else {
+                        [x[row], f64::NAN, f64::NAN]
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    // With markers, a bound pair of zero width would show its square over its circle; a diamond
+    // marks it instead, as `intervals_svg` marks a fixed value.
+    let zeros: Vec<Vec<[f64; 2]>> = records
+        .iter()
+        .map(|column| {
+            column
+                .iter()
+                .filter(|r| rows <= 10 && r[1].is_finite() && r[1] == r[2])
+                .map(|r| [r[0], r[1]])
+                .collect()
+        })
+        .collect();
+    let shown: usize = records
+        .iter()
+        .map(|column| column.iter().filter(|r| r[1].is_finite()).count())
+        .sum();
+    let omitted = rows * variables - shown;
+    let fixed: usize = zeros.iter().map(Vec::len).sum();
+    // Draw panel `j` with a data area `data_height` pixels high. Return its SVG content and its
+    // height: the data area plus the bands of its axes.
+    let draw_panel = |j: usize, data_height: u32| -> Result<(String, u32)> {
         let last = j + 1 == variables;
-        let records: Vec<[f64; 3]> = (0..rows)
-            .map(|row| {
-                let (low, high) = (lower[[row, j]], upper[[row, j]]);
-                if low.is_finite() && high.is_finite() {
-                    [x[row], low, high]
-                } else {
-                    [x[row], f64::NAN, f64::NAN]
-                }
-            })
-            .collect();
-        let finite = records.iter().filter(|r| r[1].is_finite()).count();
-        shown += finite;
-        omitted += rows - finite;
-        // With markers, a bound pair of zero width would show its square over its circle; a
-        // diamond marks it instead, as `intervals_svg` marks a fixed value.
-        let zero: Vec<[f64; 2]> = records
-            .iter()
-            .filter(|r| rows <= 10 && r[1].is_finite() && r[1] == r[2])
-            .map(|r| [r[0], r[1]])
-            .collect();
-        fixed += zero.len();
         let line = |column: usize| Series2d {
             label: String::new(),
-            points: records.iter().map(|r| [r[0], r[column]]).collect(),
+            points: records[j].iter().map(|r| [r[0], r[column]]).collect(),
             color: crate::style::BLUE,
             // Up to ten boxes get a marker at each box, so the lines do not suggest values
             // between boxes.
@@ -810,23 +853,27 @@ pub fn box_history_svg(
             },
             dashed: false,
         };
-        let panel = PlotOptions {
+        let panel = FigureOptions {
             title: String::new(),
+            width,
+            // Room above the data-area cap, so the cap alone sets the data height.
+            height: 400.max(data_height.saturating_add(300)),
+            max_points: figure.max_points.max(3 * rows + zeros[j].len()),
+            ..figure.clone()
+        };
+        let panel_axes = AxesOptions {
             x_label: if last { x_label.clone() } else { String::new() },
             y_label: names[j].clone(),
-            width,
-            height: 400,
             x_limits: Some((x_axis.low, x_axis.high)),
             y_limits: None,
-            max_points: options.max_points.max(3 * rows + zero.len()),
-            ..options.clone()
+            ..AxesOptions::default()
         };
         let mut series = vec![line(1), line(2)];
-        if !zero.is_empty() {
+        if !zeros[j].is_empty() {
             // The third series takes the diamond marker.
             series.push(Series2d {
                 label: String::new(),
-                points: zero,
+                points: zeros[j].clone(),
                 color: crate::style::BLUE,
                 style: crate::SeriesStyle::Scatter,
                 dashed: false,
@@ -836,12 +883,13 @@ pub fn box_history_svg(
             &series,
             &[crate::Band2d {
                 label: String::new(),
-                values: records.clone(),
+                values: records[j].clone(),
                 color: crate::style::BLUE,
                 order: crate::CoordinateOrder::StrictlyIncreasing,
             }],
             &[],
             &panel,
+            &panel_axes,
             &crate::diagnostic::DiagnosticExtras {
                 items: "records",
                 // A fixed width also keeps the two bounds free of sparse series markers.
@@ -851,7 +899,7 @@ pub fn box_history_svg(
                 // The subtitle of the figure names the mark, so a panel needs no legend row.
                 gap_legend: false,
                 left_margin: Some(gutter),
-                max_data_height: Some(100.0),
+                max_data_height: Some(f64::from(data_height)),
                 // Box numbers are integers; supplied coordinates can be any numbers.
                 integer_x: coordinates.is_none(),
                 // The panels share the horizontal axis: only the bottom panel labels its ticks.
@@ -870,8 +918,8 @@ pub fn box_history_svg(
         // panels drop it.
         let panel_height =
             dimension(&body[..end], "height")?.saturating_sub((text.text + 6.0).round() as u32);
-        panels.push((body[end + 1..body.len() - 6].to_string(), panel_height));
-    }
+        Ok((body[end + 1..body.len() - 6].to_string(), panel_height))
+    };
     // One legend above the panels names the interval, the bound markers, and the mark of an
     // unavailable bound pair, with its count, as the other figures do.
     let blue = crate::style::BLUE;
@@ -917,26 +965,50 @@ pub fn box_history_svg(
     });
     let legend_rows = crate::frame::legend_rows(&legend, width as f64 - 40.0, text.legend);
     let header = title_band + crate::frame::legend_height(&legend, &legend_rows, text.legend) + 8.0;
-    let stacked: usize = panels.iter().map(|p| p.1 as usize).sum();
-    // The footer holds the count note: 26 pixels for 12-pixel text. The height stays a number
-    // until it passes the size check, so a huge title or legend size gives the size error.
-    let height = stacked as f64 + header.trunc() + (text.text + 14.0).round();
+    // The footer holds the count note: 26 pixels for 12-pixel text.
+    let footer = (text.text + 14.0).round();
+    // The panels fill `figure.height`. The axes bands of a panel do not change with its data
+    // height, so one trial drawing measures them. The data areas then share the remaining room;
+    // the first panels take the few pixels left by the equal division. A data area keeps at
+    // least 60 pixels; then the figure is taller than `figure.height`.
+    let trial = 100;
+    let mut bands = 0.0;
+    for j in 0..variables {
+        bands += f64::from(draw_panel(j, trial)?.1 - trial);
+    }
+    let room = f64::from(figure.height) - header.trunc() - footer - bands;
+    let share = (room / variables as f64).floor();
+    let (data_height, extra) = if share >= 60.0 {
+        (share, (room - share * variables as f64) as usize)
+    } else {
+        (60.0, 0)
+    };
+    // The height stays a number until it passes the size check, so a huge title or legend size
+    // gives the size error.
+    let height = header.trunc() + footer + bands + data_height * variables as f64 + extra as f64;
     if height > 32768.0 {
         return Err(invalid("box history exceeds 32768 pixels in height"));
     }
+    let panels = (0..variables)
+        .map(|j| draw_panel(j, data_height as u32 + u32::from(j < extra)))
+        .collect::<Result<Vec<_>>>()?;
+    debug_assert_eq!(
+        height,
+        header.trunc() + footer + panels.iter().map(|p| f64::from(p.1)).sum::<f64>()
+    );
     let height = height as usize;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">",
-        escape(&options.title)
+        escape(&figure.title)
     );
-    if !options.title.is_empty() {
+    if !figure.title.is_empty() {
         write!(
             svg,
             "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
             width as f64 / 2.0,
             text.title + 6.0,
             text.title,
-            text.markup(&options.title)
+            text.markup(&figure.title)
         )
         .unwrap();
     }
@@ -987,14 +1059,14 @@ pub fn box_history_svg(
 ///
 /// The bins split the range from the smallest to the largest value into `ceil(sqrt(n))` equal
 /// widths, at least 5 and at most 30, for `n` values. The histogram is a filled step outline,
-/// so bins of zero count leave no bar. `options.x_limits` must hold the range of the matrix
+/// so bins of zero count leave no bar. `axes.x_limits` must hold the range of the matrix
 /// column; bar heights run from zero to the largest count (at least 5), without a left axis.
 /// The title above the data area reads "histogram of x1 (mm)", and a count axis on the right
-/// edge, outside the bars, names its counts. A nonempty `options.y_label` is drawn at the left,
+/// edge, outside the bars, names its counts. A nonempty `axes.y_label` is drawn at the left,
 /// where the first row names its variable. `margins` holds the fixed left margin and the band
 /// above the data area in pixels; [`histogram_band`] gives a band that holds the caption.
 ///
-/// Text sizes follow the categories of `options`: the caption is a panel caption (13/16 of the
+/// Text sizes follow the categories of `figure`: the caption is a panel caption (13/16 of the
 /// axis-label size), the count numbers are tick labels (12/14 of the tick-label size), and the
 /// name "count" is the axis label of the count axis (12/16 of the axis-label size), so 13, 12,
 /// and 12 pixels at the default sizes. The baselines above the data area keep their ratio to the
@@ -1002,7 +1074,8 @@ pub fn box_history_svg(
 fn histogram_panel(
     values: &[f64],
     name: &str,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
     margins: [f64; 2],
 ) -> Result<String> {
     let (low, high) = values
@@ -1022,10 +1095,10 @@ fn histogram_panel(
         counts[index] += 1;
     }
     let largest = counts.iter().copied().max().unwrap_or(0).max(1) as f64;
-    let panel = PlotOptions {
+    let panel = AxesOptions {
         // At least 0 to 5, so that a few counts do not get fractional ticks.
         y_limits: Some((0.0, (largest * 1.05).max(5.0))),
-        ..options.clone()
+        ..axes.clone()
     };
     let x = crate::Axis::from_values(std::iter::empty(), panel.x_limits);
     let y = crate::Axis::from_values(std::iter::empty(), panel.y_limits);
@@ -1040,7 +1113,7 @@ fn histogram_panel(
         vertical_axis: false,
         ..crate::Decor::default()
     };
-    let mut canvas = crate::Canvas::new(&panel, x, y, &decor)?;
+    let mut canvas = crate::Canvas::new(figure, &panel, x, y, &decor)?;
     let text = canvas.text;
     if !values.is_empty() {
         // A constant column is one bar of width 1 centered on its value.
@@ -1117,14 +1190,14 @@ fn histogram_panel(
         name_size
     )
     .unwrap();
-    if !options.y_label.is_empty() {
+    if !axes.y_label.is_empty() {
         write!(
             canvas.svg,
             "</g><text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{}\">{}</text><g>",
             14.0 + text.label * 0.875,
             canvas.top + canvas.height / 2.0,
             text.label,
-            text.markup(&options.y_label)
+            text.markup(&axes.y_label)
         )
         .unwrap();
     }
@@ -1204,7 +1277,7 @@ pub struct ComponentPlotOptions {
     /// Default: `None`.
     pub columns: Option<usize>,
     /// One panel title per component, or empty for "component 1", "component 2", ... Tile panels
-    /// only: titles with an overlay are an input error; the overlay takes `PlotOptions::title`.
+    /// only: titles with an overlay are an input error; the overlay takes `FigureOptions::title`.
     /// Default: empty.
     pub titles: Vec<String>,
     /// Camera of three-coordinate panels and overlays. `None` uses `Camera3d::default()`. A tile
@@ -1220,13 +1293,13 @@ pub struct ComponentPlotOptions {
 /// Output: the number of grid columns of the tiles (1 for an overlay), or the first input error:
 /// no component; a component without one to three coordinates; for an overlay, mixed counts or
 /// counts of one, `columns`, or `titles`; for tiles, more than 64 components (the limit of
-/// [`svg_grid`]), a nonempty `options.title`, a title count other than the component count, or
+/// [`svg_grid`]), a nonempty `figure.title`, a title count other than the component count, or
 /// `columns` outside `1..=n`; an invalid title text; a camera without a three-coordinate
 /// component.
 fn component_columns(
     counts: &[usize],
     style: &ComponentPlotOptions,
-    options: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<usize> {
     if counts.is_empty() {
         return Err(invalid("component figures need at least one component"));
@@ -1256,7 +1329,7 @@ fn component_columns(
         if n > 64 {
             return Err(invalid("tile panels support at most 64 components"));
         }
-        if !options.title.is_empty() {
+        if !figure.title.is_empty() {
             return Err(invalid(
                 "tile panels take their titles from ComponentPlotOptions::titles",
             ));
@@ -1313,41 +1386,43 @@ fn named_camera(style: &ComponentPlotOptions, names: &[String]) -> Camera3d {
 /// `component_indices`, the zero-based design-variable indices of each component, one to three
 /// distinct indices below `d` per component (`designopt_sso::ComponentLayout::indices()`; the
 /// components need not cover every variable); `variable_names`, empty or one name per design
-/// variable; `style`, the arrangement; `options`, the figure options of each panel (tiles) or of
-/// the overlay figure.
+/// variable; `style`, the arrangement; `figure` and `axes`, the options of each panel (tiles) or
+/// of the overlay figure.
 ///
 /// Tiles (default): one panel per component, titled by `style.titles` or "component i", composed
 /// with [`svg_grid`]. One coordinate: an interval row ([`crate::intervals_svg`]). Two coordinates:
 /// one blue outline box ([`crate::style::BLUE`], 2 pixels, no fill), with one screen scale when
-/// both labels end with the same unit or as `options.equal_aspect` sets it. Three coordinates: a
+/// both labels end with the same unit or as `axes.equal_aspect` sets it. Three coordinates: a
 /// scene of the twelve box edges ([`crate::box_scene`] with the [`crate::BoxSceneStyle`]
 /// defaults). Axis labels: the names of the variables of the component, or "x{j+1}" for the
 /// zero-based variable j. Overlay: every component box on one pair of axes (two coordinates) or in
 /// one scene (three); the axis labels are the names of the first component when names are given,
-/// else `options.x_label` and `options.y_label` (the camera labels in 3D).
+/// else `axes.x_label` and `axes.y_label` (the camera labels in 3D).
 ///
 /// Counts: tiles sum the panel counts, as `svg_grid` does (one interval, one box, or twelve box
 /// edges per panel); an overlay counts boxes. Every box is finite, so `skipped` is 0.
 ///
 /// # Errors
 ///
-/// `InvalidInput`, before the first panel, for invalid `options`; a scale that is not linear;
-/// bounds that are empty, of unequal length, not finite, or reversed; the layout rules of
+/// `InvalidInput`, before the first panel, for invalid `figure` or `axes`; a scale that is not
+/// linear; bounds that are empty, of unequal length, not finite, or reversed; the layout rules of
 /// [`ComponentPlotOptions`] (one to three coordinates per component, one coordinate count of two
-/// or three for an overlay, at most 64 tile components, no `options.title` for tiles); an index
+/// or three for an overlay, at most 64 tile components, no `figure.title` for tiles); an index
 /// outside the box or repeated in one component; `variable_names` that is neither empty nor one
-/// name per variable, or invalid text; an overlay of more boxes than `options.max_points`. A panel
-/// can still return its own error, for example when `options.width` leaves it too small.
+/// name per variable, or invalid text; an overlay of more boxes than `figure.max_points`. A panel
+/// can still return its own error, for example when `figure.width` leaves it too small.
 pub fn component_boxes_svg(
     lower: &[f64],
     upper: &[f64],
     component_indices: &[Vec<usize>],
     variable_names: &[String],
     style: &ComponentPlotOptions,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
-    crate::frame::require_linear_scales(options)?;
+    figure.validate()?;
+    axes.validate()?;
+    crate::frame::require_linear_scales(axes)?;
     let dimension = lower.len();
     if dimension == 0
         || upper.len() != dimension
@@ -1361,7 +1436,7 @@ pub fn component_boxes_svg(
         ));
     }
     let counts: Vec<usize> = component_indices.iter().map(Vec::len).collect();
-    let columns = component_columns(&counts, style, options)?;
+    let columns = component_columns(&counts, style, figure)?;
     if component_indices.iter().any(|indices| {
         indices.iter().any(|&j| j >= dimension)
             || indices
@@ -1410,24 +1485,24 @@ pub fn component_boxes_svg(
         let first = &component_indices[0];
         let count = component_indices.len();
         if counts[0] == 2 {
-            if count > options.max_points {
+            if count > figure.max_points {
                 return Err(invalid("component boxes exceed max_points"));
             }
             let labeled = if variable_names.is_empty() {
-                options.clone()
+                axes.clone()
             } else {
                 let names = names(first);
-                PlotOptions {
+                AxesOptions {
                     x_label: names[0].clone(),
                     y_label: names[1].clone(),
-                    ..options.clone()
+                    ..axes.clone()
                 }
             };
             let boxes: Vec<([f64; 2], [f64; 2])> = component_indices
                 .iter()
                 .map(|indices| corners(indices))
                 .collect();
-            return box_outlines_svg(&boxes, &labeled);
+            return box_outlines_svg(&boxes, figure, &labeled);
         }
         let mut scene = crate::Scene3d::default();
         for indices in component_indices {
@@ -1441,7 +1516,8 @@ pub fn component_boxes_svg(
         let mut plot = crate::scene::render_scene(
             &scene,
             &camera,
-            options,
+            figure,
+            axes,
             crate::scene::SceneRenderExtras {
                 count_note: Some(crate::frame::count_note("boxes", count, 0)),
                 ..crate::scene::SceneRenderExtras::default()
@@ -1456,16 +1532,29 @@ pub fn component_boxes_svg(
         .enumerate()
         .map(|(index, indices)| {
             let names = names(indices);
-            let panel = PlotOptions {
+            let panel = FigureOptions {
                 title: component_title(style, index),
+                ..figure.clone()
+            };
+            let panel_axes = AxesOptions {
                 x_label: names[0].clone(),
                 y_label: names.get(1).cloned().unwrap_or_default(),
-                ..options.clone()
+                ..axes.clone()
             };
             match indices.len() {
-                1 => crate::intervals_svg(&[lower[indices[0]]], &[upper[indices[0]]], &panel),
-                2 => box_outlines_svg(&[corners(indices)], &panel),
-                _ => crate::scene3d_svg(&box_edges(indices)?, &named_camera(style, &names), &panel),
+                1 => crate::intervals_svg(
+                    &[lower[indices[0]]],
+                    &[upper[indices[0]]],
+                    &panel,
+                    &panel_axes,
+                ),
+                2 => box_outlines_svg(&[corners(indices)], &panel, &panel_axes),
+                _ => crate::scene3d_svg(
+                    &box_edges(indices)?,
+                    &named_camera(style, &names),
+                    &panel,
+                    &panel_axes,
+                ),
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1474,26 +1563,31 @@ pub fn component_boxes_svg(
 
 /// Draw two-coordinate boxes as blue outlines (`BLUE`, 2 pixels, no fill) on one pair of axes.
 ///
-/// Inputs: the finite ordered `(lower, upper)` corners of each box and the figure options.
+/// Inputs: the finite ordered `(lower, upper)` corners of each box, and the figure and axes
+/// options.
 /// Output: the figure; `plotted` counts the boxes. The ranges cover every box plus 4 % on each
 /// side, or follow explicit limits; one screen scale applies by the rule of the spatial views. A
 /// box with a zero-width side is drawn as a line, and a box without width and height as a dot
 /// (round line caps), so no supplied box disappears.
-fn box_outlines_svg(boxes: &[([f64; 2], [f64; 2])], options: &PlotOptions) -> Result<SvgPlot> {
+fn box_outlines_svg(
+    boxes: &[([f64; 2], [f64; 2])],
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+) -> Result<SvgPlot> {
     let x = crate::Axis::from_values(
         boxes.iter().flat_map(|(low, high)| [low[0], high[0]]),
-        options.x_limits,
+        axes.x_limits,
     );
     let y = crate::Axis::from_values(
         boxes.iter().flat_map(|(low, high)| [low[1], high[1]]),
-        options.y_limits,
+        axes.y_limits,
     );
     let decor = crate::Decor {
         items: "boxes",
-        equal_aspect: crate::frame::spatial_equal_aspect(options),
+        equal_aspect: crate::frame::spatial_equal_aspect(axes),
         ..crate::Decor::default()
     };
-    let mut canvas = crate::Canvas::new(options, x, y, &decor)?;
+    let mut canvas = crate::Canvas::new(figure, axes, x, y, &decor)?;
     let stroke = crate::style::hex(crate::style::BLUE);
     for (low, high) in boxes {
         let (left, bottom) = canvas.point(low[0], low[1]);
@@ -1518,7 +1612,7 @@ fn box_outlines_svg(boxes: &[([f64; 2], [f64; 2])], options: &PlotOptions) -> Re
 /// of a component region in its own coordinates, `fixed_variables` has one entry per component
 /// coordinate. `variable_names`, empty or one list per slice, each empty or one name per entry of
 /// the `fixed_variables` of that slice (the rule of [`crate::candidate_slice_svg`]); `style`, the
-/// arrangement; `options`, the figure options of each panel (tiles) or of the overlay figure.
+/// arrangement; `figure` and `axes`, the options of each panel (tiles) or of the overlay figure.
 ///
 /// Tiles (default): one panel per component, titled by `style.titles` or "component i", composed
 /// with [`svg_grid`]: [`crate::candidate_slice_svg`] for one or two displayed coordinates, and
@@ -1527,28 +1621,30 @@ fn box_outlines_svg(boxes: &[([f64; 2], [f64; 2])], options: &PlotOptions) -> Re
 /// coordinate j. Overlay: the filled regions and the dashed envelope frames of every slice on one
 /// pair of axes (two coordinates), with the rendering rules of `candidate_slice_svg`, or the
 /// merged scenes of `candidate_slice_scene` (three); the axis labels are the names of the first
-/// slice when names are given, else `options.x_label` and `options.y_label` (the camera labels in
+/// slice when names are given, else `axes.x_label` and `axes.y_label` (the camera labels in
 /// 3D). The overlay note states the classified grid points of all slices.
 ///
 /// Counts: tiles sum the panel counts, as `svg_grid` does; an overlay counts region triangles.
 ///
 /// # Errors
 ///
-/// `InvalidInput`, before the first panel, for invalid `options`; a scale that is not linear;
-/// the layout errors of [`ComponentPlotOptions`]; `variable_names` that is neither empty nor one
-/// list per slice, a list that is neither empty nor one name per design coordinate of its slice,
-/// or invalid text; for an overlay, nonfinite region geometry or invalid face indices. A tile
-/// panel returns the errors of its renderer.
+/// `InvalidInput`, before the first panel, for invalid `figure` or `axes`; a scale that is not
+/// linear; the layout errors of [`ComponentPlotOptions`]; `variable_names` that is neither empty
+/// nor one list per slice, a list that is neither empty nor one name per design coordinate of its
+/// slice, or invalid text; for an overlay, nonfinite region geometry or invalid face indices. A
+/// tile panel returns the errors of its renderer.
 pub fn component_regions_svg(
     slices: &[crate::CandidateSliceData],
     variable_names: &[Vec<String>],
     style: &ComponentPlotOptions,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
-    crate::frame::require_linear_scales(options)?;
+    figure.validate()?;
+    axes.validate()?;
+    crate::frame::require_linear_scales(axes)?;
     let counts: Vec<usize> = slices.iter().map(|slice| slice.dimensions.len()).collect();
-    let columns = component_columns(&counts, style, options)?;
+    let columns = component_columns(&counts, style, figure)?;
     if !variable_names.is_empty() && variable_names.len() != slices.len() {
         return Err(invalid(
             "variable_names must be empty or hold one name list per slice",
@@ -1582,15 +1678,15 @@ pub fn component_regions_svg(
         let first = names(0);
         if counts[0] == 2 {
             let labeled = if variable_names.is_empty() {
-                options.clone()
+                axes.clone()
             } else {
-                PlotOptions {
+                AxesOptions {
                     x_label: first[0].clone(),
                     y_label: first[1].clone(),
-                    ..options.clone()
+                    ..axes.clone()
                 }
             };
-            return region_overlay_svg(slices, &labeled);
+            return region_overlay_svg(slices, figure, &labeled);
         }
         let mut scene = crate::Scene3d::default();
         for slice in slices {
@@ -1612,7 +1708,8 @@ pub fn component_regions_svg(
         let mut plot = crate::scene::render_scene(
             &scene,
             &camera,
-            options,
+            figure,
+            axes,
             crate::scene::SceneRenderExtras {
                 count_note: Some(crate::frame::count_note("triangles", triangles, 0)),
                 ..crate::scene::SceneRenderExtras::default()
@@ -1627,18 +1724,21 @@ pub fn component_regions_svg(
         .enumerate()
         .map(|(index, slice)| {
             let names = names(index);
-            let panel = PlotOptions {
+            let panel = FigureOptions {
                 title: component_title(style, index),
+                ..figure.clone()
+            };
+            let panel_axes = AxesOptions {
                 x_label: names[0].clone(),
                 y_label: names.get(1).cloned().unwrap_or_default(),
-                ..options.clone()
+                ..axes.clone()
             };
             let slice_names = variable_names.get(index).map_or(&[][..], Vec::as_slice);
             if slice.dimensions.len() < 3 {
-                crate::candidate_slice_svg(slice, slice_names, &panel)
+                crate::candidate_slice_svg(slice, slice_names, &panel, &panel_axes)
             } else {
                 let scene = crate::candidate_slice_scene(slice, 0.25)?;
-                crate::scene3d_svg(&scene, &named_camera(style, &names), &panel)
+                crate::scene3d_svg(&scene, &named_camera(style, &names), &panel, &panel_axes)
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1647,7 +1747,7 @@ pub fn component_regions_svg(
 
 /// Draw the two-coordinate regions of several slices on one pair of axes.
 ///
-/// Inputs: slices with two displayed coordinates each, and the figure options. Output: the
+/// Inputs: slices with two displayed coordinates each, and the figure and axes options. Output: the
 /// figure, with the rendering rules of [`crate::candidate_slice_svg`]: each region filled in the
 /// light green of accepted designs with a dark-green boundary, and each valid queried envelope as
 /// a dashed grey frame. The automatic ranges cover every envelope and region; one screen scale
@@ -1655,7 +1755,8 @@ pub fn component_regions_svg(
 /// states the classified grid points of all slices. Nonfinite region geometry is an input error.
 fn region_overlay_svg(
     slices: &[crate::CandidateSliceData],
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
     use crate::frame::{Handle, LegendEntry};
     use crate::style::{GOOD_COLOR, NEUTRAL_COLOR, hex};
@@ -1688,8 +1789,8 @@ fn region_overlay_svg(
                     .map(move |point| point[axis]),
             )
     };
-    let x = crate::Axis::from_values(values(0), options.x_limits);
-    let y = crate::Axis::from_values(values(1), options.y_limits);
+    let x = crate::Axis::from_values(values(0), axes.x_limits);
+    let y = crate::Axis::from_values(values(1), axes.y_limits);
     let fill = hex(crate::candidate::region_fill());
     let mut legend = vec![LegendEntry {
         text: "classifier-accepted region (interpolated boundary)".into(),
@@ -1714,11 +1815,11 @@ fn region_overlay_svg(
     let decor = crate::Decor {
         legend,
         note: format!("{classified} grid points classified"),
-        equal_aspect: crate::frame::spatial_equal_aspect(options),
+        equal_aspect: crate::frame::spatial_equal_aspect(axes),
         items: "triangles",
         ..crate::Decor::default()
     };
-    let mut canvas = crate::Canvas::new(options, x, y, &decor)?;
+    let mut canvas = crate::Canvas::new(figure, axes, x, y, &decor)?;
     for [horizontal, vertical] in &envelopes {
         let (left, bottom) = canvas.point(horizontal[0], vertical[0]);
         let (right, top) = canvas.point(horizontal[1], vertical[1]);

@@ -13,7 +13,7 @@ use super::gaussian_process::{GaussianProcessPrediction, SurrogateModel, Uncerta
 use crate::PointBounds;
 use crate::constrained::{
     ConstrainedOptions, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
-    SequentialOptions, sequential_quadratic_programming,
+    SqpOptions, sequential_quadratic_programming,
 };
 
 /// Return the latent prediction of `model` at `points` and check one value per query row.
@@ -351,13 +351,13 @@ pub(super) fn sequential_quadratic_search(
         problem.bounds.lower().clone(),
         problem.bounds.upper().clone(),
     )?;
-    let options = SequentialOptions {
+    let options = SqpOptions {
         common: ConstrainedOptions {
             max_iterations,
             retain_history: false,
             ..ConstrainedOptions::default()
         },
-        ..SequentialOptions::default()
+        ..SqpOptions::default()
     };
     let negative_acquisition = &mut *problem.negative_acquisition;
     let mut objective = |point: ArrayView1<'_, f64>| negative_acquisition(point);

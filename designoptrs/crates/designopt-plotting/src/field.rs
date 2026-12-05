@@ -6,7 +6,7 @@
 use crate::diagnostic::{
     CoordinateOrder, DiagnosticExtras, Series2d, SeriesStyle, check_order, diagnostic_layout,
 };
-use crate::{PlotOptions, Result, SvgPlot, invalid};
+use crate::{AxesOptions, FigureOptions, Result, SvgPlot, invalid};
 use ndarray::{ArrayView2, ArrayView3};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -217,28 +217,35 @@ pub fn contours_2d(
 
 /// Draw supplied contours with one labeled color per level.
 ///
-/// Levels of one sign follow a light-to-dark blue ramp from the lowest to the highest level.
-/// Levels of both signs follow the diverging map of the signed heatmaps (blue negative, grey
-/// zero, ochre positive), and negative levels are dashed, so the sign survives grayscale
-/// printing. The legend lists the levels in ascending order with three significant digits. Each
-/// connected curve of a level (segments that share endpoints) of at least three segments carries
-/// an inline label at its middle segment, at most eight per level; a label closer than 6 % of the
-/// axis spans to an earlier label is left out. `options.color_label`, when not empty, names the
-/// contoured quantity in a note. The screen scale follows the spatial-view rule of
-/// [`PlotOptions::equal_aspect`]. Omitted source cells (`data.omitted_cells`) get a grey hatch,
-/// named in the legend. `plotted` and `skipped` count segments; the omitted cells stay in
+/// Levels of one sign follow a light-to-dark blue ramp from the lowest to the highest level. Levels
+/// of both signs follow the diverging map of the signed heatmaps (blue negative, grey zero, ochre
+/// positive), and negative levels are dashed, so the sign survives grayscale printing. The legend
+/// lists the levels in ascending order with three significant digits. Each connected curve of a
+/// level (segments that share endpoints) of at least three segments carries an inline label at its
+/// middle segment, at most eight per level; a label closer than 6 % of the axis spans to an earlier
+/// label is left out. `color_label`, when not empty, names the contoured quantity with its units in
+/// a note, such as "contour levels of pressure (kPa)". The screen scale follows the spatial-view
+/// rule of [`AxesOptions::equal_aspect`]. Omitted source cells (`data.omitted_cells`) get a grey
+/// hatch, named in the legend. `plotted` and `skipped` count segments; the omitted cells stay in
 /// [`ContourData`].
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `options` or a scale that is not linear,
-/// more segment endpoints or omitted cells than `options.max_points`, an omitted cell that is not
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, a scale that is not
+/// linear, a `color_label` over 4096 bytes or with a character that XML 1.0 forbids, more segment
+/// endpoints or omitted cells than `figure.max_points`, an omitted cell that is not
 /// a finite ordered rectangle, nonfinite geometry, or more than 64 levels.
-pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot> {
-    if data.segments.len() > options.max_points / 2 {
+pub fn contour_svg(
+    data: &ContourData,
+    color_label: &str,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+) -> Result<SvgPlot> {
+    crate::validate_label(color_label)?;
+    if data.segments.len() > figure.max_points / 2 {
         return Err(invalid("contour endpoints exceed plot point limit"));
     }
-    if data.omitted_cells.len() > options.max_points
+    if data.omitted_cells.len() > figure.max_points
         || data.omitted_cells.iter().any(|[low, high]| {
             low.iter().chain(high).any(|v| !v.is_finite()) || low[0] > high[0] || low[1] > high[1]
         })
@@ -317,26 +324,22 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
     }
     // Separator records are rendering control records, not missing numerical samples. A polyline
     // repeats no endpoint, so it has at most one point more than its segments.
-    let mut expanded = options.clone();
-    expanded.max_points = options
-        .max_points
-        .checked_add(2 * separators)
-        .ok_or_else(|| invalid("contour size overflow"))?;
+    let expanded = FigureOptions {
+        max_points: figure
+            .max_points
+            .checked_add(2 * separators)
+            .ok_or_else(|| invalid("contour size overflow"))?,
+        ..figure.clone()
+    };
     // `color_label` names the contoured quantity in a note, since the levels have no key.
-    if !options.color_label.is_empty() {
-        expanded.color_label = String::new();
-    }
     let extras = DiagnosticExtras {
         layers: Vec::new(),
-        note: if options.color_label.is_empty() {
+        note: if color_label.is_empty() {
             String::new()
         } else {
-            format!(
-                "contour levels of {}",
-                options.text().markup(&options.color_label)
-            )
+            format!("contour levels of {}", figure.text().markup(color_label))
         },
-        equal_aspect: crate::frame::spatial_equal_aspect(options),
+        equal_aspect: crate::frame::spatial_equal_aspect(axes),
         line_width: Some(1.5),
         labels,
         items: "records",
@@ -350,7 +353,7 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
         // Contours draw linear axes only; a scale that is not linear is an input error.
         axis_scales: false,
     };
-    let mut plot = diagnostic_layout(&series, &[], &[], &expanded, &extras)?;
+    let mut plot = diagnostic_layout(&series, &[], &[], &expanded, axes, &extras)?;
     plot.svg = plot.svg.replace(
         &crate::frame::count_note("records", plot.plotted, plot.skipped),
         &format!(

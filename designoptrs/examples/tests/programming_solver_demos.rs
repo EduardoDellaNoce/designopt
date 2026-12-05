@@ -11,6 +11,7 @@ use designopt_examples::programming_solver_demos::{
     first_step_length, linear_programming_demo, moving_asymptotes_demo, quadratic_programming_demo,
     sequential_linear_programming_demo, sequential_quadratic_programming_demo,
 };
+use designopt_point::constrained::SqpHessian;
 
 /// Assert a useful completion with distance and objective error at most `1e-6` from the reference.
 fn assert_reaches_reference(summary: &PointRunSummary) {
@@ -93,7 +94,7 @@ fn programming_experiments_show_their_documented_effects() {
     .unwrap();
     let difference =
         sequential_quadratic_programming_demo(&SequentialQuadraticProgrammingDemoOptions {
-            use_bfgs: false,
+            hessian: SqpHessian::default(),
             ..Default::default()
         })
         .unwrap();

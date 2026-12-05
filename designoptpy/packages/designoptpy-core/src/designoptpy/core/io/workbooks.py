@@ -240,8 +240,8 @@ def read_workbook_model_data(
         Path of an ``.xlsx`` workbook or an ``.ods`` spreadsheet. The suffix ``.ods``, in any
         letter case, selects the OpenDocument reader; every other path is read as ``.xlsx``.
     quantity_columns : int or sequence of int, default=()
-        One-sheet mode: unique, zero-based indices of the measure columns. Ignored with two
-        sheets.
+        One-sheet mode: unique, zero-based indices of the measure columns. A two-sheet
+        workbook requires an empty selection, because its second sheet holds the measures.
     has_header : bool
         Read the first row of each sheet as column names. A missing or empty name becomes
         ``Column1``, ``Column2``, and so on, by column position.
@@ -280,7 +280,8 @@ def read_workbook_model_data(
         ``numpy.timedelta64`` with a unit.
     ValueError
         If the file fails its preflight or a limit, cannot be parsed, has another sheet count
-        than one or two, or ``quantity_columns`` is invalid or outside the column range.
+        than one or two, or ``quantity_columns`` is invalid, outside the column range, or not
+        empty for a two-sheet workbook.
     OverflowError
         If an integer cell lies outside the float64 range.
     """
@@ -333,6 +334,11 @@ def read_workbook_model_data(
         if len(worksheets) not in {1, 2}:
             raise ValueError(f"workbooks must contain one or two sheets; found {len(worksheets)}")
         if len(worksheets) == 2:
+            if selected_columns:
+                raise ValueError(
+                    "quantity_columns must be empty for a two-sheet workbook; "
+                    "its second sheet holds the measures"
+                )
             design, design_names = _read_numeric_sheet(
                 worksheets[0],
                 has_header=has_header,

@@ -58,7 +58,9 @@ use std::ffi::OsString;
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_examples::{Capabilities, RunOptions, run_results, say};
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, MarkerShape, NEUTRAL_COLOR};
-use designopt_plotting::{OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, overlay_svg};
+use designopt_plotting::{
+    AxesOptions, FigureOptions, OverlayGeometry, OverlayLayer, OverlayOptions, overlay_svg,
+};
 use designopt_point::bayesian::{BayesianOptions, bayesian_optimization};
 use designopt_point::constrained::{ConstraintResiduals, NonlinearConstraints};
 use designopt_point::population::PopulationProblem;
@@ -319,11 +321,14 @@ fn main() -> Result<()> {
             &overlay_svg(
                 &layers,
                 &OverlayOptions::default(),
-                &PlotOptions {
+                &FigureOptions {
                     title: "Bayesian-search observations; color shows feasibility".into(),
+                    ..FigureOptions::default()
+                },
+                &AxesOptions {
                     x_label: "x".into(),
                     y_label: "Objective".into(),
-                    ..Default::default()
+                    ..AxesOptions::default()
                 },
             )?,
         )?;

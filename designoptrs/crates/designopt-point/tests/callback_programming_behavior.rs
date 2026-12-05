@@ -76,7 +76,6 @@ fn bounded_callback_programs_reach_the_analytic_constraint_and_count_all_model_w
                 let result = solve_linear_program_callbacks(
                     &mut objective,
                     Some(&mut constraints),
-                    array![15.0].view(),
                     &bounds,
                     &options,
                     &SimplexOptions::default(),
@@ -166,7 +165,6 @@ fn callback_candidate_qualification_rejects_a_false_model_optimum_and_counts_its
             let result = solve_linear_program_callbacks(
                 &mut objective,
                 Some(&mut constraints),
-                array![0.5].view(),
                 &bounds,
                 &options,
                 &SimplexOptions::default(),
@@ -218,7 +216,6 @@ fn linear_callback_final_feasibility_matches_simplex_coordinate_scale() {
     let result = solve_linear_program_callbacks(
         &mut objective,
         Some(&mut constraints),
-        array![50.0].view(),
         &bounds,
         &CallbackProgramOptions::default(),
         &options,
@@ -275,7 +272,6 @@ fn unrelated_extreme_bounds_cannot_hide_a_linear_callback_violation() {
     let result = solve_linear_program_callbacks(
         &mut objective,
         Some(&mut constraints),
-        array![0.0, width / 8.0].view(),
         &bounds,
         &callback_options,
         &options,
@@ -314,7 +310,6 @@ fn callback_validation_controls_fail_before_model_work() {
             solve_linear_program_callbacks(
                 &mut objective,
                 None,
-                array![0.5].view(),
                 &bounds,
                 &options,
                 &SimplexOptions::default()
@@ -351,7 +346,6 @@ fn nonpolynomial_callbacks_fail_optional_validation_without_false_solver_success
         let linear = solve_linear_program_callbacks(
             &mut objective,
             None,
-            array![1.0].view(),
             &bounds,
             &options,
             &SimplexOptions::default(),
@@ -410,7 +404,7 @@ fn fully_fixed_callback_programs_keep_their_restricted_domain() {
     }
 }
 
-/// Invalid starting points and malformed scalar objective groups fail before a coefficient solve can claim success.
+/// An invalid quadratic start and malformed scalar objective groups fail before a coefficient solve can claim success.
 #[test]
 fn callback_programs_enforce_initial_design_and_objective_schema() {
     let bounds = ProgramBounds::new(array![10.0], array![20.0]).unwrap();
@@ -422,14 +416,15 @@ fn callback_programs_enforce_initial_design_and_objective_schema() {
             2,
         ))))
     };
+    // Only the quadratic program takes a start design; the linear program needs none.
     assert!(
-        solve_linear_program_callbacks(
+        solve_quadratic_program_callbacks(
             &mut objective,
             None,
             array![0.0].view(),
             &bounds,
             &CallbackProgramOptions::default(),
-            &SimplexOptions::default()
+            &ActiveSetOptions::default()
         )
         .is_err()
     );
@@ -438,7 +433,6 @@ fn callback_programs_enforce_initial_design_and_objective_schema() {
         solve_linear_program_callbacks(
             &mut objective,
             None,
-            array![15.0].view(),
             &bounds,
             &CallbackProgramOptions::default(),
             &SimplexOptions::default()
@@ -466,7 +460,6 @@ fn nonlinear_constraint_validation_blocks_the_coefficient_solve() {
     let result = solve_linear_program_callbacks(
         &mut objective,
         Some(&mut constraints),
-        array![0.5].view(),
         &ProgramBounds::new(array![0.0], array![1.0]).unwrap(),
         &CallbackProgramOptions::default(),
         &SimplexOptions::default(),
@@ -501,7 +494,6 @@ fn constraint_group_widths_remain_fixed_between_recovery_and_validation() {
             solve_linear_program_callbacks(
                 &mut objective,
                 Some(&mut constraints),
-                array![0.5].view(),
                 &ProgramBounds::new(array![0.0], array![1.0]).unwrap(),
                 &CallbackProgramOptions {
                     validate_model,

@@ -421,7 +421,7 @@ def as_integer_array(
     Parameters
     ----------
     value : array_like
-        Finite real numbers with integer values. Boolean data is rejected.
+        Finite real numbers with integer values. Boolean and ``timedelta64`` data are rejected.
     name : str
         Argument name used in errors.
     ndim : int, optional
@@ -437,14 +437,16 @@ def as_integer_array(
     Raises
     ------
     ValueError
-        If the data is not numeric, complex, Boolean, nonfinite, or fractional, or if the rank or
-        a value is out of range.
+        If the data is not numeric, complex, Boolean, ``timedelta64``, nonfinite, or fractional,
+        or if the rank or a value is out of range.
     """
 
     array = np.asarray(value)
     if (
         np.iscomplexobj(array)
         or array.dtype == np.bool_
+        # NumPy classifies timedelta64 as an integer type, but a duration is not a count.
+        or np.issubdtype(array.dtype, np.timedelta64)
         or not np.issubdtype(array.dtype, np.number)
         or np.any(~np.isfinite(array))
         or np.any(array != np.trunc(array))

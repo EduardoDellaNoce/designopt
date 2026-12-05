@@ -480,7 +480,8 @@ def _diagnostic_ranking(
         "numberviable": lambda: float(diagnostic.component_viable_inside),
         "numberinsideexclude": lambda: float(diagnostic.excluded_removed),
         "numberexclude": lambda: float(diagnostic.component_excluded_removed),
-        "numberinsidenotexclude": lambda: float(diagnostic.component_nonexcluded_inside),
+        "numberinsidenotexclude": lambda: float(diagnostic.nonexcluded_inside),
+        "numbernotexclude": lambda: float(diagnostic.component_nonexcluded_inside),
         "volumeinsideviable": viable_volume,
     }
     ranking: list[float] = []
@@ -499,7 +500,7 @@ def _diagnostic_ranking(
             raise ValueError(
                 "selection criterion must be one of 'NumberInsideViable', 'NumberViable', "
                 "'NumberInsideExclude', 'NumberExclude', 'NumberInsideNotExclude', "
-                f"'VolumeInsideViable', or a function; got {criterion!r}"
+                f"'NumberNotExclude', 'VolumeInsideViable', or a function; got {criterion!r}"
             ) from error
         ranking.append(value_of())
     if not ranking:
@@ -528,7 +529,8 @@ def preserve_viable_cut_cost(
         - ``"NumberInsideExclude"``: ``excluded_removed``, which orders cuts as the cost "excluded
           rows still inside" does.
         - ``"NumberExclude"``: ``component_excluded_removed``.
-        - ``"NumberInsideNotExclude"``: ``component_nonexcluded_inside``.
+        - ``"NumberInsideNotExclude"``: ``nonexcluded_inside``.
+        - ``"NumberNotExclude"``: ``component_nonexcluded_inside``.
         - ``"VolumeInsideViable"``: :attr:`CutDiagnostics.viable_volume`.
 
         A function receives the diagnostic and returns one finite cost; smaller is better, so the
@@ -606,15 +608,7 @@ def balanced_component_choice(
         As in :func:`preserve_viable_cut_cost`.
     """
 
-    if selection_criteria is None:
-        return (
-            float(diagnostic.viable_inside),
-            float(diagnostic.excluded_removed),
-            float(diagnostic.component_excluded_removed),
-            float(diagnostic.component_viable_inside),
-            float(diagnostic.component_nonexcluded_inside),
-        )
-    return _diagnostic_ranking(diagnostic, selection_criteria)
+    return preserve_viable_cut_cost(diagnostic, selection_criteria=selection_criteria)
 
 
 def choose_component_trim_result(

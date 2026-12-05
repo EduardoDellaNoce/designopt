@@ -15,6 +15,7 @@ import pytest
 from numpy.testing import assert_array_equal
 
 from designoptpy.core import DesignEvaluation
+from designoptpy.core.geometry import Box
 from designoptpy.sso.xray import (
     DesignVariable,
     QuantityOfInterest,
@@ -64,7 +65,7 @@ def test_batches_across_pairs_keep_the_rows_of_a_sampler_that_reuses_its_buffer(
     buffer = np.empty((4, 3))
     values = iter((0.3, 0.4, 0.5))
 
-    def sampler(bounds: object, number: int, rng: np.random.Generator) -> np.ndarray:
+    def sampler(bounds: Box, number: int, rng: np.random.Generator) -> np.ndarray:
         """Fill the one buffer with the next value and return it."""
         buffer[:] = next(values)
         return buffer
@@ -88,7 +89,7 @@ def test_batches_across_pairs_keep_the_rows_of_a_sampler_that_reuses_its_buffer(
 def test_batch_across_pairs_is_recorded_in_the_projection_provenance(batch: bool) -> None:
     """Provenance records ``batch_across_pairs`` through a relabel and repeats the draws."""
 
-    def domain_with(option: object) -> XRayDomain:
+    def domain_with(option: bool) -> XRayDomain:
         """Return the three-variable domain with the given ``batch_across_pairs``."""
         return XRayDomain(
             lambda samples: samples[:, :2] + 1.0,
@@ -117,9 +118,9 @@ def test_batch_across_pairs_is_recorded_in_the_projection_provenance(batch: bool
         key: dict(value) if isinstance(value, Mapping) else value
         for key, value in first.initial_rng_state.items()
     }
-    repeat = XRaySession(
-        domain_with(first.evaluation_options["batch_across_pairs"])
-    ).compute_projections(rng=generator)
+    recorded = first.evaluation_options["batch_across_pairs"]
+    assert isinstance(recorded, bool)
+    repeat = XRaySession(domain_with(recorded)).compute_projections(rng=generator)
     for old, new in zip(first.projections, repeat.projections, strict=True):
         assert_array_equal(new.samples, old.samples)
         assert_array_equal(new.requirement_violated, old.requirement_violated)

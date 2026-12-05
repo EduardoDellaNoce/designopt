@@ -646,9 +646,8 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
 ///
 /// # Errors
 ///
-/// [`DesignOptError::InvalidInput`] for invalid options, for a nonfinite initial design, or when the response
-/// rows do not match the designs. [`DesignOptError::Evaluation`] if an initial response is NaN. The other errors
-/// of [`train_active`].
+/// [`DesignOptError::InvalidInput`] for invalid options, for a nonfinite initial design, when the response
+/// rows do not match the designs, or when an initial response is NaN. The other errors of [`train_active`].
 #[allow(clippy::too_many_arguments)] // Keep data, evaluator, strategy, budgets, random stream, and observer explicit.
 pub fn train_from_observations<M, F, E, S, R>(
     mut factory: F,
@@ -673,6 +672,12 @@ where
     if initial_samples.nrows() != initial_measures.nrows() || initial_measures.ncols() == 0 {
         return Err(DesignOptError::InvalidInput(
             "initial responses must have one nonempty-width row per initial design".into(),
+        ));
+    }
+    // Supplied responses are input data; only evaluator output is an evaluation error.
+    if initial_measures.iter().any(|value| value.is_nan()) {
+        return Err(DesignOptError::InvalidInput(
+            "initial responses must not contain NaN".into(),
         ));
     }
     let ledger = Array2::zeros((0, bounds.dimension()));

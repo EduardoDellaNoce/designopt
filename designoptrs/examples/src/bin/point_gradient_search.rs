@@ -66,8 +66,8 @@ use designopt_examples::run_results::{matrix, number, numbers};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, LocalOptions, conjugate_gradient, fletcher_reeves_coefficient,
-    modified_newton, quasi_newton, steepest_descent,
+    GradientCallbacks, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions, conjugate_gradient,
+    fletcher_reeves_coefficient, modified_newton, quasi_newton, steepest_descent,
 };
 use ndarray::{ArrayView1, array};
 use serde_json::{Value, json};
@@ -204,6 +204,15 @@ fn main() -> Result<()> {
         retain_history: true,
         ..Default::default()
     };
+    // Quasi-Newton and modified Newton add their own fields to these shared options.
+    let quasi_newton_options = QuasiNewtonOptions {
+        local: options.clone(),
+        ..Default::default()
+    };
+    let modified_newton_options = ModifiedNewtonOptions {
+        local: options.clone(),
+        ..Default::default()
+    };
     say!(
         out,
         "Minimize the Rosenbrock function (1 - x1)^2 + 100 (x2 - x1^2)^2 on [0, 1.5]^2 from [{x1:?}, {x2:?}]; analytical minimum [1, 1] with f = 0."
@@ -235,14 +244,14 @@ fn main() -> Result<()> {
         &mut objective,
         start.view(),
         &bounds,
-        &options,
+        &quasi_newton_options,
         GradientCallbacks::default(),
     )?;
     let newton = modified_newton(
         &mut objective,
         start.view(),
         &bounds,
-        &options,
+        &modified_newton_options,
         GradientCallbacks::default(),
         None,
     )?;

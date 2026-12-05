@@ -5,8 +5,8 @@
 
 use designopt_surrogate::{
     CrossValidationOptions, DesignOptError, LinearSurrogate, ModelCandidate, ModelSelectionOptions,
-    Prediction, PredictionModel, Result, SurrogateModel, TrainableModel, TrainingData,
-    ValidationPlan, ValidationSplit, cross_validate, select_model,
+    ModelSelectionValidation, Prediction, PredictionModel, Result, SurrogateModel, TrainableModel,
+    TrainingData, ValidationPlan, ValidationSplit, cross_validate, select_model,
 };
 use ndarray::{Array2, ArrayView2, array};
 use std::{cell::RefCell, rc::Rc};
@@ -201,9 +201,9 @@ fn policy_validation_rejects_bad_indices_coverage_and_preflight_before_fitting()
             x.view(),
             y.view(),
             &ModelSelectionOptions {
-                validation: CrossValidationOptions {
+                validation: ModelSelectionValidation {
                     partition: Some(vec![0, 0, 1, 1]),
-                    ..CrossValidationOptions::default()
+                    ..ModelSelectionValidation::default()
                 },
                 plan: Some(plan.clone()),
                 ..ModelSelectionOptions::default()
@@ -303,10 +303,10 @@ fn candidate_failure_evidence_and_callback_error_boundaries_remain_truthful() {
     }
     // The unchanged default selector still accepts raw-row group labels and applies weighted MSE.
     let defaults = ModelSelectionOptions {
-        validation: CrossValidationOptions {
+        validation: ModelSelectionValidation {
             partition: Some(vec![7, 99, 7, 2, 2]),
             diagnostic_weights: Some(array![1.0, 0.0, 1.0, 1.0, 0.0]),
-            ..CrossValidationOptions::default()
+            ..ModelSelectionValidation::default()
         },
         ..ModelSelectionOptions::default()
     };
@@ -315,7 +315,7 @@ fn candidate_failure_evidence_and_callback_error_boundaries_remain_truthful() {
     assert_eq!(weighted.model_fits, 3);
 }
 
-/// Cross-validation without the all-rows fit keeps the held-out evidence, and model selection rejects that option.
+/// Cross-validation without the all-rows fit keeps the held-out evidence.
 #[test]
 fn cross_validation_without_the_all_rows_fit_keeps_the_held_out_evidence() {
     let x = Array2::from_shape_fn((10, 2), |(i, j)| ((3 * i + 5 * j) % 10) as f64 / 9.0);
@@ -343,16 +343,4 @@ fn cross_validation_without_the_all_rows_fit_keeps_the_held_out_evidence() {
         skipped.metrics.adjusted_r_squared,
         refit.metrics.adjusted_r_squared
     );
-    let mut candidates = vec![ModelCandidate::new("linear", || {
-        Box::new(LinearSurrogate::default())
-    })];
-    // Model selection always needs the all-rows model, so it rejects the option instead of ignoring it.
-    let selection = ModelSelectionOptions {
-        validation: options,
-        ..ModelSelectionOptions::default()
-    };
-    assert!(matches!(
-        select_model(&mut candidates, x.view(), y.view(), &selection, None),
-        Err(DesignOptError::InvalidInput(_))
-    ));
 }

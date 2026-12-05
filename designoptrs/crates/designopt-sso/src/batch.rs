@@ -191,9 +191,9 @@ pub type BatchConfiguration = BTreeMap<String, BatchOptionValue>;
 /// Row limits include the header row.
 #[derive(Debug, Clone)]
 pub struct BatchTableOptions {
-    /// Delimited-text byte, row, column, and decoded field bounds. Its `delimiter` and `rectangular` fields are
-    /// not used: the delimiter comes from `delimiter`, and rows are always rectangular. [`Self::validate`] rejects
-    /// a `csv.delimiter` other than the default comma, so that a delimiter set there is never ignored silently.
+    /// Delimited-text byte, row, column, and decoded field bounds. Rows are always rectangular. Its `delimiter`
+    /// field is not used: the delimiter comes from `delimiter`. [`Self::validate`] rejects a `csv.delimiter`
+    /// other than the default comma, so that a delimiter set there is never ignored silently.
     /// Default: `CsvOptions::default()`.
     pub csv: CsvOptions,
     /// Delimiter of a delimited-text table: one ASCII byte other than a double quote, a carriage return, a line
@@ -396,10 +396,9 @@ pub fn read_batch_cases(
             };
             let csv = CsvOptions {
                 delimiter,
-                rectangular: true,
                 ..options.csv.clone()
             };
-            read_csv(bytes.as_slice(), &csv)?
+            read_csv(bytes.as_slice(), &csv, true)?
                 .into_iter()
                 .map(|row| row.into_iter().map(CellValue::Text).collect())
                 .collect::<Vec<Vec<CellValue>>>()
@@ -1847,9 +1846,9 @@ pub fn write_batch_cases(
                 &rows,
                 &CsvOptions {
                     delimiter: b',',
-                    rectangular: true,
                     ..options.csv.clone()
                 },
+                true,
             )?;
             std::fs::write(path, bytes)
                 .map_err(|error| DesignOptError::Io(format!("write batch CSV: {error}")))

@@ -3,18 +3,21 @@
 
 """Result records, verification evidence, and the per-call search memo of product-family searches.
 
-Every family operation returns one of these records. A common-design search has three outcomes
-(:class:`SearchOutcome`): a verified shared design (a witness), a proof of infeasibility, or a
-search miss. A witness and a proof are conclusive answers. A search miss is not: a bounded
-search can fail to find a design that exists.
+Every family operation returns one of these records. A common-design search has four outcomes
+(:class:`SearchOutcome`): a verified shared design (a witness), a proof of infeasibility, an
+unchecked infeasibility claim of a caller-supplied finder, or a search miss. A witness and a
+proof are conclusive answers. A search miss is not: a bounded search can fail to find a design
+that exists.
 
 A bounded subproblem result carries its verification evidence (:class:`SubproblemEvidence`): the
 point that the workflow returned, and the reason why it rejected each other point.
 :mod:`.search_adapters` describes the verification.
 
 Within one call, a search memo stores the conclusive answers under canonical keys, so a repeated
-query does not repeat its numerical work. Reuse of a completed solve by its input key is
-memoization. Nothing is reused across calls, so a changed problem never meets an obsolete answer.
+query does not repeat its numerical work. A finder claim is stored as the answer of its exact
+subset, so the finder is not called again for that subset. Reuse of a completed solve by its input
+key is memoization. Nothing is reused across calls, so a changed problem never meets an obsolete
+answer.
 """
 
 from __future__ import annotations
@@ -37,11 +40,14 @@ type VariantConstraint = Callable[..., object]
 type FamilyConstraint = Callable[..., object]
 type PatternKey = tuple[int, ...]
 # One completion vocabulary for the family searches: the run finished, the evaluation budget
-# stopped it, or the caller's cancellation predicate stopped it.
-type FamilyStopReason = Literal["completed", "evaluation-budget", "cancelled"]
+# stopped it, the caller's cancellation predicate stopped it, or random grouping found no
+# accepted sample in a remaining region.
+type FamilyStopReason = Literal["completed", "evaluation-budget", "cancelled", "sampling-exhausted"]
 # Outcome of the assignment that a metaheuristic family search selected: the vocabulary of
 # SearchOutcome, plus the family without product variants.
-type FamilyFinalStatus = Literal["feasible", "certified-infeasible", "search-miss", "empty-family"]
+type FamilyFinalStatus = Literal[
+    "feasible", "certified-infeasible", "finder-infeasible", "search-miss", "empty-family"
+]
 type CheckSource = Literal["candidate", "incumbent", "none"]
 type RejectionReason = Literal[
     "invalid-design",
@@ -75,13 +81,24 @@ _REJECTION_REASONS = frozenset(
 class SearchOutcome(Enum):
     """Outcome of a common-design search.
 
-    FEASIBLE: a verified shared design exists. CERTIFIED_INFEASIBLE: a proof shows that no shared
-    design exists, so every group that contains this subset is infeasible too. SEARCH_MISS: the
-    search found neither; this proves nothing, so it never prunes a group.
+    - FEASIBLE: a verified shared design exists.
+    - CERTIFIED_INFEASIBLE: a proof of the library shows that no shared design exists: an empty
+      bound intersection or a checked linear-program certificate. Every group that contains this
+      subset is infeasible too, so the family workflows prune it.
+    - FINDER_INFEASIBLE: a caller-supplied :class:`~designoptpy.sso.family.CommonDesignFinder`
+      claimed infeasibility (a finder ``CERTIFIED_INFEASIBLE`` result is relabeled to this
+      outcome), or a trusted claim pruned the group. The workflow does not check the claim. It
+      is the conclusive answer of the exact subset, so an assignment with that group gets no
+      cost. Other subsets use it only with ``trust_finder_infeasibility``; without it, the
+      workflow treats the claim as a search miss for them.
+    - SEARCH_MISS: the search found neither; this proves nothing, so it never prunes a group.
+
+    The built-in search never returns FINDER_INFEASIBLE.
     """
 
     FEASIBLE = "feasible"
     CERTIFIED_INFEASIBLE = "certified-infeasible"
+    FINDER_INFEASIBLE = "finder-infeasible"
     SEARCH_MISS = "search-miss"
 
 
@@ -248,6 +265,9 @@ class CommonDesignResult(ImmutableArrayRecord):
           keeps a verified retained witness, if one exists.
         - ``"certified-infeasible-subset"``: a family workflow ran no search, because the
           members contain a certified-infeasible subset.
+        - ``"finder-infeasible-subset"``: a family workflow with ``trust_finder_infeasibility``
+          ran no search, because the members contain a finder-infeasible subset and no
+          certified-infeasible subset.
 
         A caller-supplied :class:`~designoptpy.sso.family.CommonDesignFinder` can use other
         names.
@@ -345,6 +365,11 @@ class CommonDesignResult(ImmutableArrayRecord):
         return self.outcome is SearchOutcome.CERTIFIED_INFEASIBLE
 
     @property
+    def finder_infeasible(self) -> bool:
+        """Whether ``outcome`` is ``FINDER_INFEASIBLE``: an unchecked claim of a finder."""
+        return self.outcome is SearchOutcome.FINDER_INFEASIBLE
+
+    @property
     def search_miss(self) -> bool:
         """Whether ``outcome`` is ``SEARCH_MISS``: the search was not conclusive."""
         return self.outcome is SearchOutcome.SEARCH_MISS
@@ -427,6 +452,11 @@ CERTIFIED_INFEASIBLE_GROUP_RESULT = SubproblemResult(
 )
 """Shared read-only result of an assignment with a certified-infeasible group."""
 
+FINDER_INFEASIBLE_GROUP_RESULT = SubproblemResult(
+    None, np.inf, evidence=SubproblemEvidence("none", reason="finder-infeasible-group")
+)
+"""Shared read-only result of an assignment with a finder-infeasible group."""
+
 
 @dataclass(slots=True)
 class SearchDiagnostics:
@@ -460,7 +490,8 @@ class SearchDiagnostics:
         Conclusive answers reused from the per-call memo, or from the solved assignments of
         earlier runs when runs share them.
     failed_superset_prunes : int
-        Superset queries rejected by an infeasibility proof found earlier in the call.
+        Superset queries rejected by a stored infeasible subset of the call: a certified one,
+        or, with ``trust_finder_infeasibility``, a finder-infeasible one.
     backtracking_steps : int
         Search steps that returned to an earlier partial group.
     singleton_fallbacks : int
@@ -544,7 +575,7 @@ class SubsetResult:
     members : tuple[int, ...]
         Sorted zero-based product-variant indices of the subset.
     result : CommonDesignResult
-        Verified witness or certified infeasibility of the subset.
+        Verified witness, certified infeasibility, or finder infeasibility of the subset.
     """
 
     members: tuple[int, ...]
@@ -560,10 +591,10 @@ class AssignmentResult:
     assignment : AssignmentScheme
         Canonical assignment.
     cost : float
-        Recomputed verified cost, or positive infinity for a certified-infeasible assignment.
+        Recomputed verified cost, or positive infinity for an infeasible assignment.
     status : SearchOutcome
-        ``FEASIBLE`` when a verified design exists; ``CERTIFIED_INFEASIBLE`` when a group of the
-        assignment has a certified empty bound intersection.
+        ``FEASIBLE`` when a verified design exists; ``CERTIFIED_INFEASIBLE`` or
+        ``FINDER_INFEASIBLE`` when that outcome of a group stopped the assignment.
     """
 
     assignment: AssignmentScheme
@@ -577,25 +608,36 @@ class _SearchMemo:
 
     Keys are sorted variant-index tuples for common designs and canonical assignment labels for
     subproblems. A certified-infeasible group is also kept in minimal form: adding regions cannot
-    enlarge an intersection, so every superset of a failed group is infeasible too. Search misses
-    are never stored here, so a later query searches again; the opt-in miss reuse of the subset
-    search keeps them in a separate record.
+    enlarge an intersection, so every superset of a failed group is infeasible too. A
+    finder-infeasible group is kept in a separate minimal set only with
+    ``trust_finder_infeasibility``. Search misses are never stored here, so a later query
+    searches again; the opt-in miss reuse of the subset search keeps them in a separate record.
 
     Attributes
     ----------
     common_designs : dict[PatternKey, CommonDesignResult]
         Conclusive common-design results keyed by sorted member tuples, in insertion order.
     subproblems : dict[PatternKey, SubproblemResult]
-        Verified or certified-infeasible assignment results keyed by canonical labels.
+        Verified or infeasible assignment results keyed by canonical labels.
+    subproblem_outcomes : dict[PatternKey, SearchOutcome]
+        Outcome of each stored assignment result, under the same keys.
     failed_patterns : set[PatternKey]
         Minimal member subsets with certified infeasibility.
+    finder_failed_patterns : set[PatternKey]
+        Minimal finder-infeasible member subsets; filled only with
+        ``trust_finder_infeasibility``.
+    trust_finder_infeasibility : bool
+        Whether a finder-infeasible subset prunes its supersets.
     diagnostics : SearchDiagnostics
         Accumulated operation counts of the call.
     """
 
     common_designs: dict[PatternKey, CommonDesignResult] = field(default_factory=dict)
     subproblems: dict[PatternKey, SubproblemResult] = field(default_factory=dict)
+    subproblem_outcomes: dict[PatternKey, SearchOutcome] = field(default_factory=dict)
     failed_patterns: set[PatternKey] = field(default_factory=set)
+    finder_failed_patterns: set[PatternKey] = field(default_factory=set)
+    trust_finder_infeasibility: bool = False
     diagnostics: SearchDiagnostics = field(default_factory=SearchDiagnostics)
 
     def get_common_design(self, members: tuple[int, ...]) -> CommonDesignResult | None:
@@ -626,7 +668,9 @@ class _SearchMemo:
         """Store a conclusive common-design result and keep failed patterns minimal.
 
         A search miss is ignored. A certified-infeasible group joins the failed patterns unless
-        a stored subset already proves it; stored supersets of it are dropped.
+        a stored subset already proves it; stored supersets of it are dropped. A
+        finder-infeasible group joins the finder failed patterns by the same rule, only with
+        ``trust_finder_infeasibility``.
 
         Parameters
         ----------
@@ -646,18 +690,16 @@ class _SearchMemo:
         if key not in self.common_designs:
             self.diagnostics.cache_entries += 1
         self.common_designs[key] = result
-        if not result.certified_infeasible:
-            return
-        key_set = set(key)
-        if any(set(failed).issubset(key_set) for failed in self.failed_patterns):
-            return
-        self.failed_patterns = {
-            failed for failed in self.failed_patterns if not key_set.issubset(set(failed))
-        }
-        self.failed_patterns.add(key)
+        if result.certified_infeasible:
+            self.failed_patterns = _with_minimal_pattern(self.failed_patterns, key)
+        elif result.finder_infeasible and self.trust_finder_infeasibility:
+            self.finder_failed_patterns = _with_minimal_pattern(self.finder_failed_patterns, key)
 
-    def is_failed_superset(self, members: tuple[int, ...]) -> bool:
-        """Return whether ``members`` contains a known infeasible pattern, and count the prune.
+    def failed_superset_outcome(self, members: tuple[int, ...]) -> SearchOutcome | None:
+        """Return the outcome of a stored infeasible subset of ``members``, and count the prune.
+
+        A certified-infeasible subset wins over a finder-infeasible one, so a library proof is
+        never reported as an unchecked claim.
 
         Parameters
         ----------
@@ -666,8 +708,10 @@ class _SearchMemo:
 
         Returns
         -------
-        bool
-            ``True`` when an infeasibility proof of this call covers the group.
+        SearchOutcome | None
+            ``CERTIFIED_INFEASIBLE`` when a certified subset of this call covers the group,
+            else ``FINDER_INFEASIBLE`` when a trusted finder-infeasible subset covers it, else
+            ``None``.
 
         Raises
         ------
@@ -675,10 +719,14 @@ class _SearchMemo:
             Member indices are empty, negative, or duplicated.
         """
         key_set = set(_pattern_key(members))
-        pruned = any(set(failed).issubset(key_set) for failed in self.failed_patterns)
-        if pruned:
+        outcome = None
+        if any(set(failed).issubset(key_set) for failed in self.failed_patterns):
+            outcome = SearchOutcome.CERTIFIED_INFEASIBLE
+        elif any(set(failed).issubset(key_set) for failed in self.finder_failed_patterns):
+            outcome = SearchOutcome.FINDER_INFEASIBLE
+        if outcome is not None:
             self.diagnostics.failed_superset_prunes += 1
-        return pruned
+        return outcome
 
     def get_subproblem(self, assignment: AssignmentScheme) -> SubproblemResult | None:
         """Return a stored assignment result and count the reuse, or ``None``.
@@ -700,37 +748,33 @@ class _SearchMemo:
         self.diagnostics.cache_hits += 1
         return self.subproblems[assignment.groups]
 
-    def store_subproblem(self, assignment: AssignmentScheme, result: SubproblemResult) -> None:
-        """Store a verified or certified-infeasible assignment result under its canonical labels.
+    def store_subproblem(
+        self, assignment: AssignmentScheme, result: SubproblemResult, outcome: SearchOutcome
+    ) -> None:
+        """Store a verified or infeasible assignment result under its canonical labels.
 
         Parameters
         ----------
         assignment : AssignmentScheme
             Canonical scheme used as the key.
         result : SubproblemResult
-            Verified result, or the unavailable result of a certified-infeasible assignment.
+            Verified result, or the unavailable result of an infeasible assignment.
+        outcome : SearchOutcome
+            ``FEASIBLE``, ``CERTIFIED_INFEASIBLE``, or ``FINDER_INFEASIBLE``.
         """
         if assignment.groups not in self.subproblems:
             self.diagnostics.cache_entries += 1
         self.subproblems[assignment.groups] = result
+        self.subproblem_outcomes[assignment.groups] = outcome
 
     def subset_results(self) -> tuple[SubsetResult, ...]:
         """Return one :class:`SubsetResult` per stored subset, in insertion order."""
         return tuple(SubsetResult(key, result) for key, result in self.common_designs.items())
 
     def assignment_results(self) -> tuple[AssignmentResult, ...]:
-        """Return one :class:`AssignmentResult` per stored assignment, in insertion order.
-
-        A stored result without a design comes from a certified-infeasible group.
-        """
+        """Return one :class:`AssignmentResult` per stored assignment, in insertion order."""
         return tuple(
-            AssignmentResult(
-                AssignmentScheme(key),
-                result.cost,
-                SearchOutcome.FEASIBLE
-                if result.design is not None
-                else SearchOutcome.CERTIFIED_INFEASIBLE,
-            )
+            AssignmentResult(AssignmentScheme(key), result.cost, self.subproblem_outcomes[key])
             for key, result in self.subproblems.items()
         )
 
@@ -841,15 +885,15 @@ class MetaheuristicFamilyResult:
     diagnostics : SearchDiagnostics
         Operation counts.
     assignment_results : tuple[AssignmentResult, ...]
-        Conclusive assignment answers of this run: verified costs and certified-infeasible
-        assignments. Assignments whose group search missed are not listed.
+        Conclusive assignment answers of this run: verified costs and certified-infeasible or
+        finder-infeasible assignments. Assignments whose group search missed are not listed.
     subset_results : tuple[SubsetResult, ...]
         Conclusive common-design answers of this run.
-    final_status : {"feasible", "certified-infeasible", "search-miss", "empty-family"}
+    final_status : FamilyFinalStatus
         Outcome of the selected assignment, keyword-only. ``"feasible"``: the selected
-        candidate has a verified design. ``"certified-infeasible"``: the memo of the run stores
-        the selected assignment without a design, because one of its groups is certified
-        infeasible (its ``assignment_results`` entry is ``CERTIFIED_INFEASIBLE``).
+        candidate has a verified design. ``"certified-infeasible"`` or ``"finder-infeasible"``:
+        the memo of the run stores the selected assignment without a design, because that
+        outcome of one of its groups stopped it (its ``assignment_results`` entry).
         ``"search-miss"``: neither, for example a group whose witness search missed, or a cost
         solve whose points all failed verification; this proves nothing about the assignment.
         ``"empty-family"``: the family has no product variant, so the search ran no model
@@ -890,18 +934,20 @@ class CliqueGroupingResult(ImmutableArrayRecord):
         Original variant index of each assignment entry. ``None`` maps all entries in input order.
     unresolved_variants : tuple[int, ...]
         Supplied variants without a verified group witness.
-    stop_reason : {"completed", "evaluation-budget", "cancelled"}
-        ``"completed"`` when the search covered every variant. ``"evaluation-budget"`` or
-        ``"cancelled"`` after a stop: the cover is then partial, and ``unresolved_variants``
-        lists the other variants. In :func:`~designoptpy.sso.family.clique_compatible_groups`,
+    stop_reason : {"completed", "evaluation-budget", "cancelled", "sampling-exhausted"}
+        ``"completed"`` when the search covered every variant. ``"evaluation-budget"``,
+        ``"cancelled"``, or ``"sampling-exhausted"`` after a stop: the cover is then partial, and
+        ``unresolved_variants`` lists the other variants. ``"sampling-exhausted"`` means that
+        random grouping found no accepted sample in a remaining region; it proves nothing about
+        those variants. In :func:`~designoptpy.sso.family.clique_compatible_groups`,
         ``"cancelled"`` also covers a cancelled common-design search
         (``CommonDesignOptions.cancellation``, or a finder result with the reason
         ``"cancelled"``).
     pattern_checks, common_design_searches : int
         Subset queries (including reused answers) and actual finder calls of a clique search.
     subset_results : tuple[SubsetResult, ...]
-        Conclusive common-design answers of this call: verified witnesses and certified
-        infeasibility. Search misses are not listed.
+        Conclusive common-design answers of this call: verified witnesses, certified
+        infeasibility, and finder infeasibility. Search misses are not listed.
 
     Raises
     ------
@@ -949,9 +995,10 @@ class CommonalityValidationResult(ImmutableArrayRecord):
     """Witnessed, certified-infeasible, and unresolved partial commonality patterns.
 
     Each witnessed pattern row has a witness and outer intersection bounds in the same row.
-    Failed rows list only explicitly checked subsets with an infeasibility proof. Unresolved rows
-    list explicitly checked subsets whose search found neither a witness nor a proof; they stay
-    eligible for larger groups. A finite pattern budget can stop the validation early.
+    Failed rows list only explicitly checked subsets with an infeasibility proof, or, with
+    ``trust_finder_infeasibility``, a finder infeasibility claim. Unresolved rows list explicitly
+    checked subsets whose search found neither a witness nor such an answer; they stay eligible
+    for larger groups. A finite pattern budget can stop the validation early.
 
     Attributes
     ----------
@@ -962,19 +1009,21 @@ class CommonalityValidationResult(ImmutableArrayRecord):
     lower_bounds, upper_bounds : FloatArray
         Outer intersection bounds of each witnessed row.
     failed_patterns : NDArray[np.bool_]
-        Explicitly checked certified-infeasible pattern rows. Rows skipped because they contain
-        a failed row do not appear.
+        Explicitly checked certified-infeasible pattern rows, and finder-infeasible rows with
+        ``trust_finder_infeasibility``. Rows skipped because they contain a failed row do not
+        appear.
     unresolved_patterns : NDArray[np.bool_]
-        Explicitly checked rows without a witness or a certificate.
+        Explicitly checked rows without a witness or a failed answer, including untrusted
+        finder-infeasible rows.
     complete : bool
         Whether every requested pattern check ran. It describes the requested work, not
         feasibility.
-    stop_reason : str
-        ``"completed"`` or ``"evaluation-budget"``.
+    stop_reason : {"completed", "evaluation-budget"}
+        Whether the requested checks finished or the evaluation budget ended them.
     number_evaluations : int
         Explicit pattern checks, one common-design search each.
     number_pruned : int
-        Patterns skipped because they contain a certified-infeasible pattern.
+        Patterns skipped because they contain a failed pattern.
     next_pattern : NDArray[np.bool_]
         The next pattern to check after a budget stop, shape ``(1, n_variants)``; shape
         ``(0, n_variants)`` when complete.
@@ -989,11 +1038,22 @@ class CommonalityValidationResult(ImmutableArrayRecord):
     failed_patterns: NDArray[np.bool_]
     unresolved_patterns: NDArray[np.bool_]
     complete: bool
-    stop_reason: str
+    stop_reason: Literal["completed", "evaluation-budget"]
     number_evaluations: int
     number_pruned: int
     next_pattern: NDArray[np.bool_]
     subset_results: tuple[SubsetResult, ...] = ()
+
+
+def _with_minimal_pattern(patterns: set[PatternKey], key: PatternKey) -> set[PatternKey]:
+    """Return ``patterns`` with ``key`` added, kept minimal under inclusion.
+
+    A stored subset of ``key`` leaves the set unchanged; stored supersets of ``key`` are dropped.
+    """
+    key_set = set(key)
+    if any(set(failed).issubset(key_set) for failed in patterns):
+        return patterns
+    return {failed for failed in patterns if not key_set.issubset(set(failed))} | {key}
 
 
 def _pattern_key(members: tuple[int, ...]) -> PatternKey:

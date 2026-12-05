@@ -1,7 +1,7 @@
 //! Point-optimization result views: the dashboard, variable summaries, scalarized objectives, and Pareto
 //! archive.
 
-use super::plotting::{PySvgPlot, check_keys, plot_options, required};
+use super::plotting::{PySvgPlot, check_keys, figure_options, required};
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, native_error};
 use designopt_plotting::*;
@@ -77,6 +77,7 @@ fn point_result_style(style: Option<&Bound<'_, PyDict>>) -> PyResult<PointResult
                 result.use_design_space_as_axis_limits = checked_extract(&value)?
             }
             "line_type" => result.line_type = history_renderer(&value)?,
+            "equal_aspect" => result.equal_aspect = value.extract()?,
             "subplot_structure" => {
                 let name: String = checked_extract(&value)?;
                 result.subplot_structure = SubplotStructure::from_name(&name).ok_or_else(|| {
@@ -175,7 +176,7 @@ fn panel_record<'py>(py: Python<'py>, panel: ResultPanel) -> PyResult<Bound<'py,
 /// Draw the result dashboard of one point-optimization run from its retained history.
 ///
 /// The functions of this group copy the supplied run arrays and draw them; they run no solver and
-/// evaluate no model. `style` holds the drawing choices, and `options` holds the shared figure
+/// evaluate no model. `style` holds the drawing choices, and `figure` holds the shared figure
 /// options. A `line_type` style value is "line", "stairs", "stem", "semilogx", "semilogy", or
 /// "loglog".
 ///
@@ -193,11 +194,11 @@ fn panel_record<'py>(py: Python<'py>, panel: ResultPanel) -> PyResult<Bound<'py,
 /// quantiles, or strictly increasing finite levels), `use_design_space_as_axis_limits`, `line_type`,
 /// `subplot_structure`, `gradient_arrow_scale`, `make_individual_design_variable_plots`,
 /// `make_normalized_design_variable_plots`, `pairwise_projections`, `selected_pairs`, and
-/// `maximum_history_ticks`. `options` sets the size, the item limit, and the title of each panel.
+/// `maximum_history_ticks`. `figure` sets the size, the item limit, and the title of each panel.
 ///
 /// Returns `{"figure": SvgPlot, "panels": [...]}` with the drawn panels in drawing order. Each panel is
 /// `{"kind": name, "columns": [...]}` with its zero-based design columns.
-#[pyfunction(name="point_optimization_results_svg",signature=(iterations,designs,objective_values,lower_bounds,upper_bounds,*,feasible=None,landscape=None,gradient=None,style=None,options=None))]
+#[pyfunction(name="point_optimization_results_svg",signature=(iterations,designs,objective_values,lower_bounds,upper_bounds,*,feasible=None,landscape=None,gradient=None,style=None,figure=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The run arrays, the optional landscape and arrow, the style, and the options are distinct inputs."
@@ -213,10 +214,10 @@ fn py_point_optimization_results<'py>(
     landscape: Option<&Bound<'py, PyDict>>,
     gradient: Option<&Bound<'py, PyDict>>,
     style: Option<&Bound<'py, PyDict>>,
-    options: Option<&Bound<'py, PyDict>>,
+    figure: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let style = point_result_style(style)?;
-    let options = plot_options(options)?;
+    let figure = figure_options(figure)?;
     let landscape = landscape.map(landscape_arrays).transpose()?;
     let gradient = gradient.map(gradient_arrow).transpose()?;
     let data = PointResultData {
@@ -245,7 +246,7 @@ fn py_point_optimization_results<'py>(
         }),
         gradient,
     };
-    let figure = point_optimization_results_svg(&data, &style, &options).map_err(native_error)?;
+    let figure = point_optimization_results_svg(&data, &style, &figure).map_err(native_error)?;
     let panels = PyList::empty(py);
     for panel in figure.panels {
         panels.append(panel_record(py, panel)?)?;
@@ -270,7 +271,7 @@ fn py_point_optimization_results<'py>(
 /// (a row with a nonfinite value is an invalid member: skipped and counted). `style` holds the
 /// `ParetoArchivePlotOptions` keys `design_variable_names`, `objective_value_names`,
 /// `show_population`, `line_type`, and `use_design_space_as_axis_limits`.
-#[pyfunction(name="pareto_archive_svg",signature=(pareto_designs,pareto_objectives,lower_bounds,upper_bounds,*,final_population_objectives=None,style=None,options=None))]
+#[pyfunction(name="pareto_archive_svg",signature=(pareto_designs,pareto_objectives,lower_bounds,upper_bounds,*,final_population_objectives=None,style=None,figure=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The archive arrays, the optional population, the style, and the options are distinct inputs."
@@ -282,7 +283,7 @@ fn py_pareto_archive(
     upper_bounds: RealArray1,
     final_population_objectives: Option<RealArray2>,
     style: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let mut parsed = ParetoArchivePlotOptions::default();
     for (key, value) in style.into_iter().flatten() {
@@ -300,6 +301,7 @@ fn py_pareto_archive(
                 )?
             }
             "show_population" => parsed.show_population = checked_extract(&value)?,
+            "equal_aspect" => parsed.equal_aspect = value.extract()?,
             "line_type" => parsed.line_type = history_renderer(&value)?,
             "use_design_space_as_axis_limits" => {
                 parsed.use_design_space_as_axis_limits = checked_extract(&value)?
@@ -319,7 +321,8 @@ fn py_pareto_archive(
         upper_bounds: &upper_bounds.0.to_vec(),
     };
     Ok(PySvgPlot {
-        inner: pareto_archive_svg(&data, &parsed, &plot_options(options)?).map_err(native_error)?,
+        inner: pareto_archive_svg(&data, &parsed, &figure_options(figure)?)
+            .map_err(native_error)?,
     })
 }
 
@@ -333,13 +336,13 @@ fn py_pareto_archive(
 /// `scalar_objectives` (one recorded scalar per row; a nonfinite value is skipped and counted).
 /// `style` holds the `ScalarizedObjectivePlotOptions` keys `objective_value_names`,
 /// `scalar_name`, `line_type`, and `fit_objective_axis_limits`.
-#[pyfunction(name="scalarized_objectives_svg",signature=(iterations,base_objectives,scalar_objectives,*,style=None,options=None))]
+#[pyfunction(name="scalarized_objectives_svg",signature=(iterations,base_objectives,scalar_objectives,*,style=None,figure=None))]
 fn py_scalarized_objectives(
     iterations: RealArray1,
     base_objectives: RealArray2,
     scalar_objectives: RealArray1,
     style: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let mut parsed = ScalarizedObjectivePlotOptions::default();
     for (key, value) in style.into_iter().flatten() {
@@ -351,6 +354,7 @@ fn py_scalarized_objectives(
                 )?
             }
             "scalar_name" => parsed.scalar_name = checked_extract(&value)?,
+            "equal_aspect" => parsed.equal_aspect = value.extract()?,
             "line_type" => parsed.line_type = history_renderer(&value)?,
             "fit_objective_axis_limits" => {
                 parsed.fit_objective_axis_limits = checked_extract(&value)?
@@ -368,7 +372,7 @@ fn py_scalarized_objectives(
         scalar_objectives: &scalar_objectives.0.to_vec(),
     };
     Ok(PySvgPlot {
-        inner: scalarized_objectives_svg(&data, &parsed, &plot_options(options)?)
+        inner: scalarized_objectives_svg(&data, &parsed, &figure_options(figure)?)
             .map_err(native_error)?,
     })
 }
@@ -383,14 +387,14 @@ fn py_scalarized_objectives(
 /// `DesignVariableSummaryPlotOptions` keys `design_variable_names`,
 /// `use_design_space_as_axis_limits`, `line_type`, and `maximum_history_ticks`. Output: one
 /// `SvgPlot` per design variable, in variable order.
-#[pyfunction(name="design_variable_summaries_svg",signature=(iterations,designs,lower_bounds,upper_bounds,*,style=None,options=None))]
+#[pyfunction(name="design_variable_summaries_svg",signature=(iterations,designs,lower_bounds,upper_bounds,*,style=None,figure=None))]
 fn py_design_variable_summaries(
     iterations: RealArray1,
     designs: RealArray2,
     lower_bounds: RealArray1,
     upper_bounds: RealArray1,
     style: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<PySvgPlot>> {
     let mut parsed = DesignVariableSummaryPlotOptions::default();
     for (key, value) in style.into_iter().flatten() {
@@ -420,7 +424,7 @@ fn py_design_variable_summaries(
         upper_bounds: &upper_bounds.0.to_vec(),
     };
     Ok(
-        design_variable_summaries_svg(&data, &parsed, &plot_options(options)?)
+        design_variable_summaries_svg(&data, &parsed, &figure_options(figure)?)
             .map_err(native_error)?
             .into_iter()
             .map(|inner| PySvgPlot { inner })

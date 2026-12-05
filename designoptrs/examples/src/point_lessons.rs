@@ -67,8 +67,8 @@ use designopt_plotting::style::{
     FIELD_LINE_COLOR, FigureColumn, FigureShape, NEUTRAL_COLOR, item_color,
 };
 use designopt_plotting::{
-    AxisScale, ContourLayer, CoordinateOrder, FieldLimits, LinePattern, PlotOptions, Series2d,
-    SeriesStyle, SvgPlot, contour_overlay_svg, contours_2d, diagnostic_svg,
+    AxesOptions, AxisScale, ContourLayer, CoordinateOrder, FieldLimits, FigureOptions, LinePattern,
+    Series2d, SeriesStyle, SvgPlot, contour_overlay_svg, contours_2d, diagnostic_svg,
 };
 use designopt_point::constrained::{ConstrainedOptimizationResult, ConstraintResiduals};
 use designopt_point::gradient_methods::GradientOptimizationResult;
@@ -117,7 +117,7 @@ pub type LessonConstraints<'a> = dyn FnMut(ArrayView1<'_, f64>) -> Result<Constr
 const GRID_POINTS: usize = 201;
 
 /// Item limit of the two lesson figures. The contour segments of a 201 by 201 grid at 13 levels
-/// have a few ten thousand endpoints, more than the default limit of [`PlotOptions`].
+/// have a few ten thousand endpoints, more than the default limit of [`FigureOptions`].
 const FIGURE_MAX_POINTS: usize = 1_000_000;
 
 /// Line width of the objective contours, in pixels: the thin background lines of the
@@ -802,15 +802,18 @@ pub fn lesson_figures(
     let path_figure = contour_overlay_svg(
         &layers,
         &paths,
-        &PlotOptions {
+        &FigureOptions {
             title: "Search paths on objective contours".into(),
+            max_points: FIGURE_MAX_POINTS,
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        },
+        &AxesOptions {
             x_label: "x1".into(),
             y_label: "x2".into(),
             x_limits: Some((lesson.lower[0], lesson.upper[0])),
             y_limits: Some((lesson.lower[1], lesson.upper[1])),
             equal_aspect: Some(true),
-            max_points: FIGURE_MAX_POINTS,
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            ..AxesOptions::default()
         },
     )?;
     let errors: Vec<Series2d> = summaries
@@ -842,13 +845,16 @@ pub fn lesson_figures(
         &errors,
         &[],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: "Objective error of the best design".into(),
+            max_points: FIGURE_MAX_POINTS,
+            ..FigureOptions::default()
+        },
+        &AxesOptions {
             x_label: "iteration".into(),
             y_label: "|f - f*|".into(),
             y_scale: AxisScale::Log,
-            max_points: FIGURE_MAX_POINTS,
-            ..PlotOptions::default()
+            ..AxesOptions::default()
         },
     )?;
     Ok((path_figure, error_figure))
@@ -979,8 +985,10 @@ pub fn swarm_order_two_terms(
 /// and never `null`.
 ///
 /// A missing objective (`None` in `objective_value` or `recomputed_objective`) is the NaN tag
-/// `{"state": "nonfinite", "value": "nan"}`. The other
-/// `None` values are the unavailable tag `{"state": "unavailable"}`. Neither value reads back as zero.
+/// `{"state": "nonfinite", "value": "nan"}`. No reader needs to tell it from a computed NaN:
+/// either one makes the result invalid, with the termination reason [`INVALID_NUMERICAL_RESULT`].
+/// The other `None` values are the unavailable tag `{"state": "unavailable"}`. Neither value reads
+/// back as zero.
 pub fn point_run_record(summary: &PointRunSummary) -> Value {
     let run = &summary.run;
     let mut record = Map::new();

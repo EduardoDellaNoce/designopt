@@ -10,7 +10,7 @@ use super::{
 use crate::diagnostic::label_check;
 use crate::frame::{Handle, OpenShape, Shape, marker_svg, number, open_shape_svg};
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
-use crate::{Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
 
 /// One trial of a line search.
@@ -209,10 +209,9 @@ fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
 ///
 /// `curve`, when given, holds at least two objective values that the caller evaluated at the steps
 /// of [`LineSearchTrace::curve_step_sizes`]. `frame: None` draws the static view; `frame: Some(j)`
-/// draws trial `j`, and an animation of a trace uses the slider label "trial". `plot.width` and
-/// `plot.height` set the panel size, `plot.max_points` bounds the drawn records, and a nonempty
-/// `plot.title` sets the figure title. The view names and limits its own axes, so the axis labels
-/// and limits, `color_label`, and `equal_aspect` of `plot` have no effect. The
+/// draws trial `j`, and an animation of a trace uses the slider label "trial". `figure.width` and
+/// `figure.height` set the panel size, `figure.max_points` bounds the drawn records, and a nonempty
+/// `figure.title` sets the figure title. The view names and limits its own axes. The
 /// [crate docs](crate) state the rules that all progress views share.
 ///
 /// # Panel
@@ -250,15 +249,15 @@ fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
 /// - `curve` has fewer than two values;
 /// - a phase name is too long or holds characters that XML forbids;
 /// - `frame` is not below the trial count;
-/// - the drawn records exceed `plot.max_points`;
-/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear.
+/// - the drawn records exceed `figure.max_points`;
+/// - `figure` fails [`FigureOptions::validate`].
 pub fn line_search_progress_svg(
     trace: &LineSearchTrace<'_>,
     curve: Option<&[f64]>,
     frame: Option<usize>,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    plot.validate()?;
+    figure.validate()?;
     if trace.trials.is_empty() {
         return Err(invalid("line-search trace needs at least one trial"));
     }
@@ -275,7 +274,7 @@ pub fn line_search_progress_svg(
     }
     check_records(
         trace.trials.len() + 1 + curve.map_or(0, <[f64]>::len),
-        plot.max_points,
+        figure.max_points,
     )?;
     let j = shown_frame(frame, trace.frame_count())?;
     let animated = frame.is_some();
@@ -312,14 +311,14 @@ pub fn line_search_progress_svg(
         .chain(marker_value)
         .collect();
     let x_limits = finite_limits(0.0, maximum);
-    let panel = panel_options(
-        plot,
-        (plot.width, plot.height),
+    let (panel, panel_axes) = panel_options(
+        figure,
+        (figure.width, figure.height),
         ("step size α", "objective"),
         (Some(x_limits), None),
     );
     let mut panel = panel;
-    panel.title = plot.title.clone();
+    panel.title = figure.title.clone();
     let reference_text = match selection {
         LineSearchSelection::Accepted => format!("accepted step, {}", number(selected_step)),
         LineSearchSelection::CriterionUnmet => format!("selected step, {}", number(selected_step)),
@@ -406,7 +405,7 @@ pub fn line_search_progress_svg(
         high: x_limits.1,
     };
     let y = Axis::from_values(y_values.iter().copied(), None);
-    let mut canvas = Canvas::new(&panel, x, y, &decor)?;
+    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     let revealed = if animated { j + 1 } else { count };
     let (mut plotted, mut skipped) = (0usize, 0usize);
     // Guides of the revealed trials with a finite step.

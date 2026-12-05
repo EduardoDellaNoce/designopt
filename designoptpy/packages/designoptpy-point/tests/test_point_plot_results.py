@@ -828,15 +828,24 @@ def test_stationary_unbounded_history_has_drawable_contours(
         assert np.all(np.isfinite(axis.get_ylim()))
 
 
+# The linear program takes no start design; the quadratic program starts at (0.8, 0.7).
 @pytest.mark.parametrize(
-    "solver,power,expected",
+    "solver,start,power,expected",
     [
-        (optimization_linear_programming, 1, [[0, 1.5, 3], [3, 4.5, 6], [6, 7.5, 9]]),
-        (optimization_quadratic_programming, 2, [[0, 0.75, 3], [1.5, 2.25, 4.5], [6, 6.75, 9]]),
+        (optimization_linear_programming, (), 1, [[0, 1.5, 3], [3, 4.5, 6], [6, 7.5, 9]]),
+        (
+            optimization_quadratic_programming,
+            ([0.8, 0.7],),
+            2,
+            [[0, 0.75, 3], [1.5, 2.25, 4.5], [6, 6.75, 9]],
+        ),
     ],
 )
 def test_program_callback_options_reach_generic_landscape_and_rendering(
-    solver: Callable[..., OptimizationResult], power: int, expected: list[list[float]]
+    solver: Callable[..., OptimizationResult],
+    start: tuple[list[float], ...],
+    power: int,
+    expected: list[list[float]],
 ) -> None:
     """Program callback options reach the recovered model and its hidden-figure dashboard."""
 
@@ -854,7 +863,7 @@ def test_program_callback_options_reach_generic_landscape_and_rendering(
     caller_line = caller_axes.plot([0, 1], [2, 3])[0]
     result = solver(
         objective,
-        [0.8, 0.7],
+        *start,
         [0, 0],
         [1, 1],
         constraints,

@@ -166,8 +166,8 @@ class SqpOptions(ImmutableArrayRecord):
     derivative_policy : DerivativePolicy, default=DerivativePolicy()
         Steps, step mode, stencils, and row cap of the finite-difference gradients, Jacobians, and
         Hessians. The final stationarity check always uses the nominal three-point stencil.
-    stationarity : StationarityOptions, default=StationarityOptions()
-        Options of the final stationarity check.
+    stationarity : StationarityOptions | None, default=StationarityOptions()
+        Options of the final stationarity check; None skips the check.
     retain_derivative_records : bool, default=False
         True stores in each record the finite-difference records of the objective gradient
         (``gradient_record``), of the stacked constraint Jacobian (``constraint_jacobian_record``),
@@ -217,7 +217,7 @@ class SqpOptions(ImmutableArrayRecord):
     initial_inequality_multipliers, initial_equality_multipliers : FloatArray | None, default=None
         Starting multipliers: a finite scalar for every residual, or one value per residual. None
         starts at zero. They weight the Lagrangian Hessian of the first iteration only, so they
-        have no effect with ``use_bfgs=True`` or without the Lagrangian formulation.
+        need ``use_bfgs=False`` and ``use_lagrangian_quadratic_formulation=True``.
     reuse_final_derivatives : bool, default=True
         True lets the final stationarity check reuse the derivatives of the last iteration when the
         run ends at exactly that design, for example after a zero step. The check then costs no
@@ -251,11 +251,12 @@ class SqpOptions(ImmutableArrayRecord):
     Raises
     ------
     TypeError, ValueError
-        A field has an unsupported type or a value outside its domain.
+        A field has an unsupported type or a value outside its domain, or a multiplier seed is
+        set with ``use_bfgs=True`` or ``use_lagrangian_quadratic_formulation=False``.
     """
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
-    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    stationarity: StationarityOptions | None = field(default_factory=StationarityOptions)
     retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
@@ -284,8 +285,8 @@ class SqpOptions(ImmutableArrayRecord):
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy")
-        if not isinstance(self.stationarity, StationarityOptions):
-            raise TypeError("stationarity must be StationarityOptions")
+        if self.stationarity is not None and not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions or None")
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=0)
@@ -328,6 +329,13 @@ class SqpOptions(ImmutableArrayRecord):
                 array = as_float_array(value, name=name)
                 if array.ndim > 1 or not np.all(np.isfinite(array)):
                     raise ValueError(f"{name} must be a finite scalar or vector.")
+                # Only a computed Lagrangian Hessian reads the seeds: the first BFGS iteration
+                # makes no update, and the objective-only Hessian has no multipliers.
+                if self.use_bfgs or not self.use_lagrangian_quadratic_formulation:
+                    raise ValueError(
+                        f"{name} needs use_bfgs=False and "
+                        "use_lagrangian_quadratic_formulation=True."
+                    )
         if not isinstance(self.line_search_options, (GoldenSectionOptions, BacktrackingOptions)):
             raise TypeError(
                 "line_search_options must be GoldenSectionOptions or BacktrackingOptions."

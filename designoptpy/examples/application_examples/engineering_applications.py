@@ -967,9 +967,10 @@ def car_crash_good_geometry(
     ValueError
         If ``system_parameters`` fails the checks of :func:`car_crash_2d`. Also if
         ``maximum_acceleration`` is not a positive finite real scalar. Also if the kinetic
-        energy or the permitted force is not finite. Also if the region of good designs has
-        no positive area because the permitted force is too small for the initial energy
-        (``M <= E/(d1 + d2)``).
+        energy or the permitted force is not finite. Also if the region of good designs is
+        empty because the permitted force is too small for the initial energy
+        (``M < E/(d1 + d2)``), or if it is the single point ``F1 = F2 = M`` without positive
+        area (``M = E/(d1 + d2)``).
     """
 
     car_crash_2d(np.empty((0, 2)), system_parameters)
@@ -986,9 +987,14 @@ def car_crash_good_geometry(
         raise ValueError("crash kinetic energy or permitted force is not finite")
     # Step 2: the equal-force point absorbs E with the smallest forces on F1 = F2.
     equal_force = energy / (displacement_1 + displacement_2)
-    if maximum_force <= equal_force:
+    if maximum_force < equal_force:
         raise ValueError(
             "crash good region is empty: the acceleration limit cannot absorb the energy"
+        )
+    if maximum_force == equal_force:
+        raise ValueError(
+            "crash good region has zero area: it is the single equal-force point "
+            "F1 = F2 = E/(d1 + d2), and a box needs positive area"
         )
     # Step 3: the energy line meets F2 = M at minimum_force_1 and F1 = 0 at transition.
     minimum_force_1 = (energy - displacement_2 * maximum_force) / displacement_1

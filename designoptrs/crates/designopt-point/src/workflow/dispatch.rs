@@ -22,14 +22,14 @@ use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
     ConstraintCallback, ConstraintResiduals, DEFAULT_CONSTRAINT_TOLERANCE, FeasibleStartOptions,
     FeasibleStartResult, MovingAsymptotesOptions, NonfiniteModelPolicy, NonlinearConstraints,
-    SequentialOptions, augmented_lagrangian_with_callbacks, feasible_start,
+    SlpOptions, SqpOptions, augmented_lagrangian_with_callbacks, feasible_start,
     method_of_moving_asymptotes_with_callbacks, sequential_linear_programming_with_callbacks,
     sequential_quadratic_programming_with_callbacks,
 };
 use crate::gradient_methods::{
-    GradientCallbacks, GradientMethod, GradientMethodHooks, GradientOptimizationResult,
-    LocalOptions, conjugate_gradient, gradient_method_with_constraints, modified_newton,
-    quasi_newton, steepest_descent,
+    GradientCallbacks, GradientMethodHooks, GradientMethodOptions, GradientOptimizationResult,
+    LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions, conjugate_gradient,
+    gradient_method_with_constraints, modified_newton, quasi_newton, steepest_descent,
 };
 use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
 use crate::population::{
@@ -185,9 +185,9 @@ pub struct GradientSolver<O> {
 pub enum PointSolver {
     /// Sequential quadratic programming, `"sqp"`. Default. Without constraints it solves the
     /// bound-only model.
-    Sqp(SequentialOptions),
+    Sqp(SqpOptions),
     /// Sequential linear programming, `"slp"`. It needs at least one nonlinear constraint.
-    Slp(SequentialOptions),
+    Slp(SlpOptions),
     /// Augmented Lagrangian, `"augmented-lagrangian"`. It needs at least one nonlinear constraint.
     AugmentedLagrangian(AugmentedLagrangianOptions),
     /// Method of moving asymptotes, `"mma"`. It needs finite bounds and a nonlinear constraint.
@@ -215,9 +215,9 @@ pub enum PointSolver {
     /// Nonlinear conjugate gradient, `"conjugate-gradient"`, with the Fletcher-Reeves coefficient.
     ConjugateGradient(GradientSolver<LocalOptions>),
     /// Dense inverse BFGS quasi-Newton, `"quasi-newton"`.
-    QuasiNewton(GradientSolver<LocalOptions>),
+    QuasiNewton(GradientSolver<QuasiNewtonOptions>),
     /// Modified Newton with numerical Hessians, `"modified-newton"`.
-    ModifiedNewton(GradientSolver<LocalOptions>),
+    ModifiedNewton(GradientSolver<ModifiedNewtonOptions>),
     /// Projected limited-memory BFGS, `"limited-memory-bfgs"`.
     LimitedMemoryBfgs(GradientSolver<LimitedMemoryBfgsOptions>),
     /// Truncated-Newton trust region, `"trust-region"`.
@@ -225,9 +225,9 @@ pub enum PointSolver {
 }
 
 impl Default for PointSolver {
-    /// Use SQP with `SequentialOptions::default()`.
+    /// Use SQP with `SqpOptions::default()`.
     fn default() -> Self {
-        Self::Sqp(SequentialOptions::default())
+        Self::Sqp(SqpOptions::default())
     }
 }
 
@@ -286,8 +286,8 @@ impl PointSolver {
                     "trust-region"
                 ]
             ) {
-                Some("sqp") => Self::Sqp(SequentialOptions::default()),
-                Some("slp") => Self::Slp(SequentialOptions::default()),
+                Some("sqp") => Self::Sqp(SqpOptions::default()),
+                Some("slp") => Self::Slp(SlpOptions::default()),
                 Some("augmented-lagrangian") => {
                     Self::AugmentedLagrangian(AugmentedLagrangianOptions::default())
                 }
@@ -390,7 +390,8 @@ impl PointSolver {
             ))
         };
         match self {
-            Self::Sqp(options) | Self::Slp(options) => options.validate(),
+            Self::Sqp(options) => options.validate(),
+            Self::Slp(options) => options.validate(),
             Self::AugmentedLagrangian(options) => options.validate(),
             Self::MovingAsymptotes(options) => options.validate(),
             Self::PatternSearch(options) => options.search.validate(),
@@ -484,10 +485,15 @@ impl PointSolver {
                 }
                 solver.options.validate()
             }
-            Self::SteepestDescent(solver)
-            | Self::ConjugateGradient(solver)
-            | Self::QuasiNewton(solver)
-            | Self::ModifiedNewton(solver) => {
+            Self::SteepestDescent(solver) | Self::ConjugateGradient(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
+            Self::QuasiNewton(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
+            Self::ModifiedNewton(solver) => {
                 solver.options.validate()?;
                 solver.evaluation.validate()
             }
@@ -1516,33 +1522,34 @@ fn run_native(
     let remaining = ledger.remaining();
     let name = solver.as_str();
     let result = match solver {
-        PointSolver::Sqp(options) | PointSolver::Slp(options) => {
+        PointSolver::Sqp(options) => {
             let mut options = options.clone();
             options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
-            let quadratic = matches!(solver, PointSolver::Sqp(_));
             run_constrained(problem, |objective, start, bounds, constraints| {
-                let callbacks = &mut ConstrainedCallbacks::default();
-                if quadratic {
-                    sequential_quadratic_programming_with_callbacks(
-                        objective,
-                        start,
-                        bounds,
-                        constraints,
-                        &options,
-                        callbacks,
-                        None,
-                    )
-                } else {
-                    sequential_linear_programming_with_callbacks(
-                        objective,
-                        start,
-                        bounds,
-                        constraints,
-                        &options,
-                        callbacks,
-                        None,
-                    )
-                }
+                sequential_quadratic_programming_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::Slp(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                sequential_linear_programming_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
             })?
         }
         PointSolver::AugmentedLagrangian(options) => {
@@ -1729,21 +1736,30 @@ fn run_native(
             options.evaluation_ledger = Some(phase_ledger(remaining));
             run_bayesian(problem, &options, solver.seed)?
         }
-        PointSolver::SteepestDescent(solver) => {
-            run_gradient(problem, GradientMethod::SteepestDescent, solver, remaining)?
-        }
-        PointSolver::ConjugateGradient(solver) => run_gradient(
+        PointSolver::SteepestDescent(solver) => run_gradient(
             problem,
-            GradientMethod::ConjugateGradient,
-            solver,
+            GradientMethodOptions::SteepestDescent(solver.options.clone()),
+            &solver.evaluation,
             remaining,
         )?,
-        PointSolver::QuasiNewton(solver) => {
-            run_gradient(problem, GradientMethod::QuasiNewton, solver, remaining)?
-        }
-        PointSolver::ModifiedNewton(solver) => {
-            run_gradient(problem, GradientMethod::ModifiedNewton, solver, remaining)?
-        }
+        PointSolver::ConjugateGradient(solver) => run_gradient(
+            problem,
+            GradientMethodOptions::ConjugateGradient(solver.options.clone()),
+            &solver.evaluation,
+            remaining,
+        )?,
+        PointSolver::QuasiNewton(solver) => run_gradient(
+            problem,
+            GradientMethodOptions::QuasiNewton(solver.options.clone()),
+            &solver.evaluation,
+            remaining,
+        )?,
+        PointSolver::ModifiedNewton(solver) => run_gradient(
+            problem,
+            GradientMethodOptions::ModifiedNewton(solver.options.clone()),
+            &solver.evaluation,
+            remaining,
+        )?,
         PointSolver::LimitedMemoryBfgs(solver) => {
             let mut options = solver.options.clone();
             options.max_evaluations = capped(options.max_evaluations, remaining);
@@ -1835,62 +1851,61 @@ fn run_native(
 
 /// Run one of the four line-search gradient methods from start row 0 and copy its record.
 ///
-/// With problem constraints, the phase minimizes the merit of `solver.evaluation` through
+/// With problem constraints, the phase minimizes the merit of `evaluation` through
 /// `gradient_method_with_constraints`, with default callbacks and hooks. Without constraints the
 /// merit equals the objective, so the plain method runs. The phase row cap is the smaller of
-/// `options.max_evaluations` and the remaining rows. The record keeps no residual witness, so
+/// `max_evaluations` and the remaining rows. The record keeps no residual witness, so
 /// `final_constraints` is `None`.
 fn run_gradient(
     problem: &mut PointProblem<'_, '_>,
-    method: GradientMethod,
-    solver: &GradientSolver<LocalOptions>,
+    mut method: GradientMethodOptions,
+    evaluation: &EvaluationOptions,
     remaining: Option<usize>,
 ) -> Result<SolveResult> {
-    let mut options = solver.options.clone();
-    options.max_evaluations = capped(options.max_evaluations, remaining);
+    let local = method.local_mut();
+    local.max_evaluations = capped(local.max_evaluations, remaining);
     let start = problem.initial_design.row(0).to_owned();
     let objective = &mut *problem.objective;
     let bounds = &problem.bounds;
     let result = match problem.constraints.as_deref_mut() {
         Some(constraints) => gradient_method_with_constraints(
-            method,
+            &method,
             objective,
             start.view(),
             bounds,
             constraints,
-            &options,
-            &solver.evaluation,
+            evaluation,
             GradientCallbacks::default(),
             GradientMethodHooks::default(),
         )?,
-        None => match method {
-            GradientMethod::SteepestDescent => steepest_descent(
+        None => match &method {
+            GradientMethodOptions::SteepestDescent(options) => steepest_descent(
                 objective,
                 start.view(),
                 bounds,
-                &options,
+                options,
                 GradientCallbacks::default(),
             )?,
-            GradientMethod::ConjugateGradient => conjugate_gradient(
+            GradientMethodOptions::ConjugateGradient(options) => conjugate_gradient(
                 objective,
                 start.view(),
                 bounds,
-                &options,
+                options,
                 GradientCallbacks::default(),
                 None,
             )?,
-            GradientMethod::QuasiNewton => quasi_newton(
+            GradientMethodOptions::QuasiNewton(options) => quasi_newton(
                 objective,
                 start.view(),
                 bounds,
-                &options,
+                options,
                 GradientCallbacks::default(),
             )?,
-            GradientMethod::ModifiedNewton => modified_newton(
+            GradientMethodOptions::ModifiedNewton(options) => modified_newton(
                 objective,
                 start.view(),
                 bounds,
-                &options,
+                options,
                 GradientCallbacks::default(),
                 None,
             )?,

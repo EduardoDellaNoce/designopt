@@ -105,9 +105,7 @@ def _child_generator(generator: np.random.Generator) -> np.random.Generator:
 
     Notes
     -----
-    The X-Ray controller derives one such child generator for each computation. The direct
-    session path uses the same rule, so a run draws the same samples whether it saves, shows,
-    or keeps a window or does none of these.
+    xray_session.py explains why the run uses this rule.
     """
     return np.random.default_rng(int(generator.integers(0, np.iinfo(np.int64).max)))
 
@@ -123,9 +121,8 @@ def _check_crash_declarations(domain: XRayDomain) -> None:
 
     Notes
     -----
-    The model :func:`car_crash_5d` is fixed: it reads five design variables and the impact
-    speed, and returns three responses. The check turns a late model error inside a run
-    folder into an input error before the folder exists.
+    The check is the one of xray_session.py: it turns a late model error inside a run folder
+    into an input error before the folder exists.
     """
     if (
         len(domain.variables) != 5
@@ -224,11 +221,8 @@ def run(
 
     Notes
     -----
-    The window opens after the run folder closes, because an open run folder holds a
-    process-wide lock on the console streams. A waiting window keeps the call active until
-    the user closes it. A kept window responds to the user only while a Qt event loop runs,
-    for example at an IPython prompt after ``%gui qt``. When a script ends, its process and
-    its kept window end too.
+    The run folder, the window timing, and the Qt event loop work as in ``run`` of
+    xray_session.py. Its Notes explain them.
     """
     # The results file records the time from here to its write.
     started = time.perf_counter()
@@ -279,9 +273,7 @@ def run(
             # The session now uses stored rows. It cannot call the crash model again.
             if archive is None and not show_figures and not keep_figures:
                 # Nothing is saved, shown, or kept, so the session evaluates without a window.
-                # The child generators follow the controller order: the initial projections,
-                # then the optimization and its projections. Every output choice therefore
-                # gives the same numbers.
+                # The child generators follow the controller order, as in xray_session.py.
                 initial_generator = _child_generator(generator)
                 if optimize:
                     session.optimize(rng=_child_generator(generator))
@@ -291,9 +283,7 @@ def run(
             else:
                 from designoptpy.xray import create_xray_gui
 
-                # An optimization replaces the initial projections, so an optimized run skips
-                # them. The controller still draws their child seed, so the seeded result
-                # stays the same.
+                # An optimized run skips the initial projections, as in xray_session.py.
                 controller = create_xray_gui(
                     domain, session, show=False, rng=generator, initial_evaluation=not optimize
                 )

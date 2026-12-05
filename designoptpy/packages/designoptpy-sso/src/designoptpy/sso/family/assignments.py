@@ -1160,7 +1160,8 @@ def restricted_assignment_schemes(
     -------
     RestrictedAssignmentEnumeration
         Schemes for one matrix, or a :class:`ComponentAssignmentSchemes` for a sequence of
-        matrices, with the completion status.
+        matrices, with the completion status. A matrix without columns (zero variants) gives the
+        empty partition ``((),)``, as :func:`enumerate_assignment_schemes` does.
 
     Raises
     ------
@@ -1221,8 +1222,10 @@ def _restricted_assignment_schemes_single(
     Returns
     -------
     tuple[tuple[AssignmentScheme, ...], bool, int]
-        The schemes found, whether the search completed, and the visited states. An empty matrix
-        gives ``()``, True, and 0.
+        The schemes found, whether the search completed, and the visited states. A matrix without
+        columns gives the empty assignment of zero variants, as
+        :func:`enumerate_assignment_schemes` does. A matrix with columns but no rows gives ``()``,
+        True, and 0.
 
     Raises
     ------
@@ -1230,7 +1233,8 @@ def _restricted_assignment_schemes_single(
         The matrix is not a two-dimensional binary matrix.
     """
     patterns = _pattern_matrix(allowed_patterns, "allowed_patterns")
-    if patterns.size == 0:
+    # Zero variants have one assignment, the empty one, whatever the rows hold (vacuous truth).
+    if patterns.size == 0 and patterns.shape[1] > 0:
         return (), True, 0
     allowed = _normalize_allowed_patterns(patterns)
     groups, complete, visited = _generate_allowed_assignment_schemes(

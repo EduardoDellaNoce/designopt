@@ -10,8 +10,8 @@ use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, PenaltyFunction,
 };
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientMethod, GradientMethodHooks, GradientOptimizationResult,
-    LocalOptions, gradient_method_with_constraints,
+    GradientCallbacks, GradientMethodHooks, GradientMethodOptions, GradientOptimizationResult,
+    LocalOptions, QuasiNewtonOptions, gradient_method_with_constraints,
 };
 use designopt_point::line_search::{BacktrackingOptions, LineSearchOptions};
 use designopt_point::merit::logarithmic_barrier;
@@ -32,10 +32,9 @@ fn penalty() -> EvaluationOptions {
 
 /// Minimize `(x - 2)^2` on `[-5, 5]` from `x = 0` subject to `x - limit <= 0`, and return the closure call counts.
 fn run_merit(
-    method: GradientMethod,
+    method: GradientMethodOptions,
     limit: f64,
     start: f64,
-    options: &LocalOptions,
     evaluation: &EvaluationOptions,
     hooks: GradientMethodHooks<'_>,
 ) -> (Result<GradientOptimizationResult>, usize, usize) {
@@ -56,12 +55,11 @@ fn run_merit(
     )
     .expect("constraints");
     let result = gradient_method_with_constraints(
-        method,
+        &method,
         &mut objective,
         array![start].view(),
         &bounds,
         &mut constraints,
-        options,
         evaluation,
         GradientCallbacks::default(),
         hooks,
@@ -73,10 +71,9 @@ fn run_merit(
 #[test]
 fn merit_minimum_outside_the_constraint_is_reported_infeasible() {
     let (result, objective_calls, constraint_calls) = run_merit(
-        GradientMethod::SteepestDescent,
+        GradientMethodOptions::SteepestDescent(LocalOptions::default()),
         1.0,
         0.0,
-        &LocalOptions::default(),
         &penalty(),
         GradientMethodHooks::default(),
     );
@@ -98,10 +95,9 @@ fn merit_minimum_outside_the_constraint_is_reported_infeasible() {
 #[test]
 fn inactive_constraint_converges_with_a_fresh_final_query() {
     let (result, objective_calls, constraint_calls) = run_merit(
-        GradientMethod::SteepestDescent,
+        GradientMethodOptions::SteepestDescent(LocalOptions::default()),
         3.0,
         0.0,
-        &LocalOptions::default(),
         &penalty(),
         GradientMethodHooks::default(),
     );
@@ -127,10 +123,9 @@ fn finite_budget_reuses_the_constraint_witness() {
         ..Default::default()
     };
     let (result, _, _) = run_merit(
-        GradientMethod::SteepestDescent,
+        GradientMethodOptions::SteepestDescent(options),
         3.0,
         0.0,
-        &options,
         &penalty(),
         GradientMethodHooks::default(),
     );
@@ -145,10 +140,9 @@ fn finite_budget_reuses_the_constraint_witness() {
         ..Default::default()
     };
     let (result, objective_calls, constraint_calls) = run_merit(
-        GradientMethod::SteepestDescent,
+        GradientMethodOptions::SteepestDescent(denied),
         3.0,
         0.0,
-        &denied,
         &penalty(),
         GradientMethodHooks::default(),
     );
@@ -192,12 +186,11 @@ fn probe_observations_at_the_returned_design_join_the_witness_check() {
         ..Default::default()
     };
     let result = gradient_method_with_constraints(
-        GradientMethod::SteepestDescent,
+        &GradientMethodOptions::SteepestDescent(options),
         &mut objective,
         array![0.0].view(),
         &bounds,
         &mut constraints,
-        &options,
         &EvaluationOptions::default(),
         GradientCallbacks::default(),
         GradientMethodHooks::default(),
@@ -218,10 +211,9 @@ fn probe_observations_at_the_returned_design_join_the_witness_check() {
 fn method_hooks_must_match_the_method() {
     let mut hessian = |_: ArrayView1<'_, f64>| -> Result<Array2<f64>> { Ok(array![[2.0]]) };
     let (result, objective_calls, constraint_calls) = run_merit(
-        GradientMethod::SteepestDescent,
+        GradientMethodOptions::SteepestDescent(LocalOptions::default()),
         1.0,
         0.0,
-        &LocalOptions::default(),
         &penalty(),
         GradientMethodHooks {
             hessian: Some(&mut hessian),
@@ -235,10 +227,9 @@ fn method_hooks_must_match_the_method() {
     let mut coefficient =
         |_: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>| -> Result<f64> { Ok(0.0) };
     let (result, objective_calls, _) = run_merit(
-        GradientMethod::QuasiNewton,
+        GradientMethodOptions::QuasiNewton(QuasiNewtonOptions::default()),
         1.0,
         0.0,
-        &LocalOptions::default(),
         &penalty(),
         GradientMethodHooks {
             conjugacy_coefficient: Some(&mut coefficient),
@@ -260,10 +251,9 @@ fn barrier_trials_outside_the_interior_are_rejected() {
         ..Default::default()
     };
     let (result, _, _) = run_merit(
-        GradientMethod::SteepestDescent,
+        GradientMethodOptions::SteepestDescent(LocalOptions::default()),
         1.0,
         0.0,
-        &LocalOptions::default(),
         &barrier,
         GradientMethodHooks::default(),
     );
@@ -276,10 +266,9 @@ fn barrier_trials_outside_the_interior_are_rejected() {
         "{result:?}"
     );
     let (outside, _, _) = run_merit(
-        GradientMethod::SteepestDescent,
+        GradientMethodOptions::SteepestDescent(LocalOptions::default()),
         1.0,
         2.0,
-        &LocalOptions::default(),
         &barrier,
         GradientMethodHooks::default(),
     );

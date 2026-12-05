@@ -1,6 +1,6 @@
 //! Bayesian optimization figures: a progress frame, the scalar history, and history inspection helpers.
 
-use super::plotting::{PySvgPlot, check_keys, plot_options, required};
+use super::plotting::{PySvgPlot, check_keys, figure_options, required};
 use super::plotting_population::{optional, points_array};
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, RealArrayDyn, native_error};
@@ -185,22 +185,22 @@ fn bayesian_history(history: &Bound<'_, PyDict>) -> PyResult<BayesianHistory> {
 /// PF`), so a feasibility-weighted score is never labeled as the plain acquisition; the initial frame keeps
 /// the acquisition texts.
 ///
-/// `options` sets the prediction panel size, the title that replaces `frame["title"]` when not empty, the
+/// `figure` sets the prediction panel size, the title that replaces `frame["title"]` when not empty, the
 /// item limit, and the text sizes; the axes are linear. Output: `plotted` counts the finite grid, curve, and
 /// design points; `skipped` the nonfinite curve points and designs. Errors (`ValueError`): a grid that does
 /// not increase strictly, misaligned or negative values, a band edge that overflows, and an unknown key.
-#[pyfunction(name = "bayesian_frame_svg", signature = (frame, *, include_legend=true, options=None))]
+#[pyfunction(name = "bayesian_frame_svg", signature = (frame, *, include_legend=true, figure=None))]
 fn py_bayesian_frame_svg(
     frame: &Bound<'_, PyDict>,
     #[pyo3(from_py_with = checked_extract)] include_legend: bool,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let frame = bayesian_frame(frame)?;
     Ok(PySvgPlot {
         inner: bayesian_frame_svg(
             &frame,
             &BayesianFigureOptions { include_legend },
-            &plot_options(options)?,
+            &figure_options(figure)?,
         )
         .map_err(native_error)?,
     })
@@ -219,23 +219,23 @@ fn py_bayesian_frame_svg(
 /// `bayesian_frame_svg`). The function does not read other record keys, so the `history` records of a
 /// `bayesian_optimization` result pass unchanged.
 ///
-/// The view chooses its panel scales, so the axes in `options` stay linear. Retention gaps break both
+/// The view chooses its panel scales and axes from the history. Retention gaps break both
 /// lines; a record without candidate scores breaks only the acquisition line. When a record has
 /// another `acquisition_kind` than `acquisition`, the lower panel draws one series per kind present
 /// (circles, diamonds, squares) and names the search score; no line joins two kinds. Output:
 /// `plotted` counts the drawn points and `skipped` the points with a nonfinite value.
-#[pyfunction(name = "bayesian_history_svg", signature = (history, *, include_legend=true, options=None))]
+#[pyfunction(name = "bayesian_history_svg", signature = (history, *, include_legend=true, figure=None))]
 fn py_bayesian_history_svg(
     history: &Bound<'_, PyDict>,
     #[pyo3(from_py_with = checked_extract)] include_legend: bool,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let history = bayesian_history(history)?;
     Ok(PySvgPlot {
         inner: bayesian_history_svg(
             &history,
             &BayesianFigureOptions { include_legend },
-            &plot_options(options)?,
+            &figure_options(figure)?,
         )
         .map_err(native_error)?,
     })

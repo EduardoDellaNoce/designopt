@@ -9,7 +9,7 @@ use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedInnerResult,
     ConstrainedInnerSolver, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
     ConstraintTolerances, CustomInnerResult, DifferenceScheme, NonlinearConstraints,
-    PenaltyOptions, SequentialOptions, augmented_lagrangian, penalty_barrier,
+    PenaltyOptions, SqpHessian, SqpOptions, augmented_lagrangian, penalty_barrier,
     penalty_barrier_with_callbacks, sequential_quadratic_programming,
 };
 use designopt_point::line_search::{BacktrackingOptions, LineSearchOptions, LineSearchPhase};
@@ -23,7 +23,7 @@ fn target(i: usize) -> f64 {
 }
 
 /// Minimize the squared distance to a target outside the ball `x . x <= 2` in eight coordinates.
-fn solve_ball_problem(options: &SequentialOptions) -> Result<ConstrainedOptimizationResult> {
+fn solve_ball_problem(options: &SqpOptions) -> Result<ConstrainedOptimizationResult> {
     // The target lies outside the ball, so the optimum is its projection onto the sphere.
     let n = 8;
     let bounds = PointBounds::new(Array1::from_elem(n, -5.0), Array1::from_elem(n, 5.0))?;
@@ -64,12 +64,12 @@ fn optimum_error(point: &Array1<f64>) -> f64 {
 /// One-sided differences use fewer derivative rows, and the central final check still certifies the optimum.
 #[test]
 fn one_sided_differences_reach_the_certified_optimum_with_fewer_rows() -> Result<()> {
-    let central = SequentialOptions {
-        use_bfgs: true,
+    let central = SqpOptions {
+        hessian: SqpHessian::DampedBfgs,
         ..Default::default()
     };
     assert_eq!(central.common.difference_scheme, DifferenceScheme::Central);
-    let one_sided = SequentialOptions {
+    let one_sided = SqpOptions {
         common: ConstrainedOptions {
             difference_scheme: DifferenceScheme::OneSided,
             gradient_step: 1.5e-8,
@@ -136,9 +136,9 @@ fn observation_reuse_keeps_the_result_with_fewer_model_rows() -> Result<()> {
                 &PenaltyOptions {
                     common: ConstrainedOptions {
                         max_iterations: 8,
-                        inner_solver: Some(ConstrainedInnerSolver::augmented_lagrangian_default()),
                         ..PenaltyOptions::default().common
                     },
+                    inner_solver: Some(ConstrainedInnerSolver::augmented_lagrangian_default()),
                     reuse_observations: reuse,
                     ..Default::default()
                 },
@@ -250,7 +250,7 @@ fn zero_step_final_check_reuses_the_last_derivatives() -> Result<()> {
         Array1::from_elem(1, 1.0).view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         None,
     )?;
     assert_eq!(
@@ -281,7 +281,7 @@ fn bound_only_solve_checks_its_residual_callback_once() -> Result<()> {
         Array1::from_elem(2, 1.0).view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         None,
     )?;
     assert!(result.success, "{}", result.message);
@@ -299,7 +299,7 @@ fn bound_only_solve_checks_its_residual_callback_once() -> Result<()> {
             Array1::from_elem(2, 1.0).view(),
             &bounds,
             &mut constraints,
-            &SequentialOptions::default(),
+            &SqpOptions::default(),
             None,
         )
         .is_err()
@@ -329,15 +329,15 @@ fn optimum_distance(point: &Array1<f64>) -> f64 {
 /// Armijo backtracking replaces the golden-section merit search, keeps the optimum, and needs fewer merit samples.
 #[test]
 fn armijo_merit_search_reaches_the_optimum_with_backtracking_records() -> Result<()> {
-    let golden = SequentialOptions {
-        use_bfgs: true,
+    let golden = SqpOptions {
+        hessian: SqpHessian::DampedBfgs,
         ..Default::default()
     };
     assert!(matches!(
         golden.line_search_options,
         LineSearchOptions::GoldenSection(_)
     ));
-    let armijo = SequentialOptions {
+    let armijo = SqpOptions {
         line_search_options: LineSearchOptions::Armijo(BacktrackingOptions::default()),
         ..golden.clone()
     };

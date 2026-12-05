@@ -459,6 +459,19 @@ def test_empty_and_disjoint_regions_have_no_common_design() -> None:
     assert disjoint.design is None
 
 
+@pytest.mark.parametrize("known", [[[np.nan]], [[0.0, 0.0]]], ids=["nonfinite", "wide"])
+def test_invalid_known_designs_raise_before_the_disjoint_bounds_return(
+    known: list[list[float]],
+) -> None:
+    """Invalid known designs raise ValueError also when the region bounds are disjoint."""
+    disjoint = (
+        BoxRegion(np.array([0.0]), np.array([1.0])),
+        BoxRegion(np.array([2.0]), np.array([3.0])),
+    )
+    with pytest.raises(ValueError, match="known_designs"):
+        find_common_design(disjoint, CommonDesignOptions(known_designs=np.array(known)))
+
+
 def test_component_bounds_and_common_design_edge_contracts() -> None:
     """Common bounds intersect boxes, inclusive bounds enclose them; disjoint boxes give None."""
 
@@ -1241,6 +1254,46 @@ def test_unknown_singletons_do_not_prune_feasible_common_pairs() -> None:
     assert any(np.all(pattern) for pattern in result.patterns)
 
 
+@pytest.mark.parametrize("trust", [False, True])
+def test_finder_infeasible_pair_decides_supersets_only_when_trusted(trust: bool) -> None:
+    """An untrusted finder claim on a pair stays unresolved for supersets; a trusted one prunes."""
+    regions = [AnalyticalRegion(Box([0.0], [1.0])) for _ in range(3)]
+    claimed = [id(regions[0]), id(regions[1])]
+    triples = 0
+
+    def finder(selected: Sequence[CandidateRegion]) -> CommonDesignResult:
+        """Claim the pair (0, 1) infeasible; witness every other subset at 0.5."""
+        nonlocal triples
+        triples += len(selected) == 3
+        if [id(region) for region in selected] == claimed:
+            return CommonDesignResult(
+                False, None, np.inf, 1, outcome=SearchOutcome.CERTIFIED_INFEASIBLE
+            )
+        return CommonDesignResult(True, np.array([0.5]), -1.0, 1)
+
+    validation = validate_component_commonality(
+        regions, common_design=finder, trust_finder_infeasibility=trust
+    )
+    stored = {entry.members: entry.result for entry in validation.subset_results}
+    assert stored[(0, 1)].outcome is SearchOutcome.FINDER_INFEASIBLE
+    grouping = clique_compatible_groups(
+        regions,
+        common_design=finder,
+        options=CliqueSearchOptions(trust_finder_infeasibility=trust),
+    )
+    pair_rows = [[True, True, False]]
+    if trust:
+        np.testing.assert_array_equal(validation.failed_patterns, pair_rows)
+        assert validation.number_pruned == 1
+        assert triples == 0
+        assert grouping.assignment.number_of_groups == 2
+    else:
+        np.testing.assert_array_equal(validation.unresolved_patterns, pair_rows)
+        assert validation.failed_patterns.shape[0] == 0
+        assert triples == 2
+        assert grouping.assignment.groups == (0, 0, 0)
+
+
 def test_search_miss_is_searched_again_within_one_call() -> None:
     """A pair miss is not stored, so repeat search queries the pair again and finds a witness."""
     regions = [AnalyticalRegion(Box([0], [1])) for _ in range(2)]
@@ -1834,41 +1887,40 @@ def test_random_pattern_ties_use_frequency_before_best_worst_score(frequent_firs
     assert result.assignment == AssignmentScheme((0, 1))
 
 
-def test_random_grouping_stops_at_configured_retry_budget() -> None:
-    """Random grouping raises after the configured number of failed sampling attempts."""
+def test_random_grouping_keeps_accepted_groups_when_sampling_is_exhausted() -> None:
+    """Exhausted sampling attempts return the accepted groups and the unresolved variants."""
 
     retry_calls = 0
 
-    def infeasible_sampler(
+    def zero_sampler(
         lower: NDArray[np.float64],
         upper: NDArray[np.float64],
         number_samples: int,
         rng: np.random.Generator,
     ) -> NDArray[np.float64]:
-        """Count the attempt and return rows at 0, outside the accepted ``[0.4, 0.6]``."""
+        """Count the attempt and return rows at 0, inside region 0 and outside region 1."""
         nonlocal retry_calls
         del lower, upper, rng
         retry_calls += 1
         return np.zeros((number_samples, 1))
 
-    with pytest.raises(RuntimeError, match="did not find"):
-        random_compatible_groups(
-            (
-                AnalyticalRegion(
-                    Box(np.array([0.0]), np.array([1.0])),
-                    score_function=lambda designs: np.maximum(
-                        0.4 - designs[:, 0],
-                        designs[:, 0] - 0.6,
-                    ),
-                ),
+    result = random_compatible_groups(
+        (
+            BoxRegion(np.array([0.0]), np.array([1.0])),
+            AnalyticalRegion(
+                Box(np.array([0.0]), np.array([1.0])),
+                score_function=lambda designs: np.maximum(0.4 - designs[:, 0], designs[:, 0] - 0.6),
             ),
-            options=RandomGroupingOptions(
-                number_samples=2,
-                maximum_sampling_attempts=2,
-            ),
-            sampler=infeasible_sampler,
-        )
-    assert retry_calls == 2
+        ),
+        options=RandomGroupingOptions(number_samples=2, maximum_sampling_attempts=2),
+        sampler=zero_sampler,
+    )
+    # The first attempt covers variant 0; the next pass spends both attempts without a hit.
+    assert retry_calls == 3
+    assert result.stop_reason == "sampling-exhausted"
+    assert result.variant_indices == (0,)
+    assert result.unresolved_variants == (1,)
+    np.testing.assert_array_equal(result.designs[0], [0.0])
 
 
 def test_random_grouping_rejects_physically_infeasible_samples_before_coverage() -> None:

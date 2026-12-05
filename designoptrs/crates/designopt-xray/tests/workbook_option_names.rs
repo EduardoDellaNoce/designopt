@@ -124,6 +124,8 @@ fn shared_option_names_include_style_sampling_and_physical_limits() {
     };
     for (name, value) in [
         ("maximum_evaluation_batch_size", "7"),
+        ("reuse_unchanged_projections", "TRUE"),
+        ("batch_across_pairs", "1"),
         ("sampling_options", "{}"),
         ("plot_options_valid", "{'marker','o'}"),
         ("plot_options_bad", "{'s',30}"),
@@ -146,6 +148,16 @@ fn shared_option_names_include_style_sampling_and_physical_limits() {
     }
     let config = read_row("maximum_evaluation_batch_size", "7").unwrap();
     assert_eq!(config.batch_size, 7);
+    assert!(
+        read_row("reuse_unchanged_projections", "TRUE")
+            .unwrap()
+            .reuse_unchanged_projections
+    );
+    assert!(
+        read_row("batch_across_pairs", "1")
+            .unwrap()
+            .batch_across_pairs
+    );
     let error = read_row("batch_size", "7").unwrap_err();
     assert!(error.to_string().contains("'batch_size'"), "{error}");
     let error = read_row("plot_options_valid", "{'zorder',3}").unwrap_err();
@@ -165,6 +177,8 @@ fn written_other_options_use_the_reader_names() {
     config.maximum_number_of_plots_per_row = 5;
     config.projection_view = ProjectionView::Matrix;
     config.requirement_space = RequirementSpace::Omega1;
+    config.reuse_unchanged_projections = true;
+    config.batch_across_pairs = true;
     let mut optimization = config.effective_optimization_options();
     optimization.trimming.slack = 0.3;
     optimization.exploration_samples = vec![10, 20];
@@ -193,6 +207,8 @@ fn written_other_options_use_the_reader_names() {
             "marker_colors_criterion",
             "initial_view",
             "reuse_transposed_pair_samples",
+            "reuse_unchanged_projections",
+            "batch_across_pairs",
             "optimization_options",
             "maximum_evaluation_batch_size",
         ]
@@ -207,6 +223,7 @@ fn written_other_options_use_the_reader_names() {
     assert_eq!(reread.maximum_number_of_plots_per_row, 5);
     assert_eq!(reread.samples_per_pair, config.samples_per_pair);
     assert_eq!(reread.projection_view, ProjectionView::Matrix);
+    assert!(reread.reuse_unchanged_projections && reread.batch_across_pairs);
     assert_eq!(reread.requirement_space, RequirementSpace::Omega1);
     let restored = reread.optimization_options.as_ref().unwrap();
     assert_eq!(restored.trimming.slack, 0.3);

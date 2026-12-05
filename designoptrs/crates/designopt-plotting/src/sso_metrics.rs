@@ -35,7 +35,7 @@ pub struct SsoMetricOptions {
     /// Width class of the figures. Default: [`FigureColumn::Full`].
     pub column: FigureColumn,
     /// Largest number of records that one view may draw, positive; nothing is subsampled.
-    /// Default: `100_000`, the [`crate::PlotOptions`] default.
+    /// Default: `100_000`, the [`crate::FigureOptions`] default.
     pub max_points: usize,
 }
 
@@ -79,7 +79,7 @@ const AXES_HEIGHT: f64 = 320.0;
 ///
 /// Stage timers measure parts of an iteration and can overlap or miss work, so the timing views
 /// report the time that no stage covers ("not attributed to a stage") instead of hiding it. The
-/// views use the default text sizes of [`crate::PlotOptions`] with the
+/// views use the default text sizes of [`crate::FigureOptions`] with the
 /// [`crate::TextInterpreter::Tex`] markup.
 ///
 /// # Views

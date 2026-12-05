@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use designopt_core::DesignOptError;
 use designopt_examples::{CONSOLE_OUTPUT_FILE, Capabilities, RunOptions, say};
-use designopt_plotting::{FigureFormat, PlotOptions, SvgPlot, scatter_svg};
+use designopt_plotting::{AxesOptions, FigureFormat, FigureOptions, SvgPlot, scatter_svg};
 use ndarray::array;
 
 const TEXT_ONLY: Capabilities = Capabilities {
@@ -50,7 +50,8 @@ fn small_plot() -> SvgPlot {
     scatter_svg(
         array![[0.0, 1.0], [1.0, 2.0]].view(),
         None,
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )
     .unwrap()
 }
@@ -274,11 +275,12 @@ fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
         None,
         // The size of the spatial truss figures of the 36-coordinate movable-node study. At scale 2,
         // the copy needs 5120 x 3590 = 18,380,800 pixels, above the limit of 16,777,216 pixels.
-        &PlotOptions {
+        &FigureOptions {
             width: 2560,
             height: 1795,
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )
     .unwrap();
     out.write_svg("large.svg", &plot).unwrap();

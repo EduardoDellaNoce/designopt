@@ -145,9 +145,14 @@ fn region_layers_draw_slices_and_boxes_below_the_truss() {
         show_legend: true,
         ..TrussStructureOptions::default()
     };
-    let plot =
-        truss_structure_with_regions_svg(&truss.data(), &style, &[layer], &PlotOptions::default())
-            .unwrap();
+    let plot = truss_structure_with_regions_svg(
+        &truss.data(),
+        &style,
+        &[layer],
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
     check_xml(&plot);
     let group = plot.svg.find("<g opacity=\"0.25\">").expect("slice group");
     let outline = plot.svg.find("stroke-width=\"2.8\"").expect("box outline");
@@ -198,7 +203,8 @@ fn region_layer_inputs_are_checked() {
             &truss.data(),
             &TrussStructureOptions::default(),
             &[layer],
-            &PlotOptions::default(),
+            &FigureOptions::default(),
+            &AxesOptions::default(),
         );
         assert!(matches!(result, Err(DesignOptError::InvalidInput(_))));
     }
@@ -207,7 +213,8 @@ fn region_layer_inputs_are_checked() {
             &truss.data(),
             &TrussStructureOptions::default(),
             &[base],
-            &PlotOptions::default(),
+            &FigureOptions::default(),
+            &AxesOptions::default(),
         )
         .is_ok()
     );

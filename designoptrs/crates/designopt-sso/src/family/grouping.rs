@@ -16,7 +16,8 @@ use super::*;
 pub struct SubsetResult {
     /// Sorted variant indices of the subset.
     pub members: Vec<usize>,
-    /// A verified witness or a certified emptiness. Search misses are never stored.
+    /// A verified witness, a certified emptiness, or a finder infeasibility claim. Search misses are never
+    /// stored.
     pub result: CommonDesignResult,
 }
 
@@ -68,7 +69,7 @@ impl CliqueSelectionMethod {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupingOptions {
     /// Maximum number of common-design searches (or finder calls) of the call. Memo answers and
-    /// certified-subset prunes cost nothing. [`validate_component_commonality`] also counts memo answers.
+    /// failed-subset prunes cost nothing. [`validate_component_commonality`] also counts memo answers.
     /// `None` sets no limit. Default: `None`.
     pub evaluation_budget: Option<usize>,
     /// Keep the search record of each accepted group in [`GroupingResult::history`]. Default: `false`.
@@ -88,6 +89,16 @@ pub struct GroupingOptions {
     /// enters `subset_results` and never prunes a superset, because a miss is not a proof.
     #[serde(default)]
     pub reuse_search_misses: bool,
+    /// Let an unchecked infeasibility claim of a caller finder ([`SearchOutcome::FinderInfeasible`]) also
+    /// decide other subsets. Default: `false`.
+    ///
+    /// `false`: a claimed pair gets an unresolved clique edge, a claimed commonality pattern is unresolved
+    /// and still grows, and a superset of a claimed subset is searched. `true`: a claimed pair gets no edge,
+    /// a claimed pattern is failed, and a superset gets `FinderInfeasible` without a search. `true` saves
+    /// searches, but a wrong claim then removes feasible groups. The claimed subset itself is never searched
+    /// again in either case.
+    #[serde(default)]
+    pub trust_finder_infeasibility: bool,
 }
 
 impl Default for GroupingOptions {
@@ -99,6 +110,7 @@ impl Default for GroupingOptions {
             auto_repeat_search_maximum_variants: 8,
             auto_depth_level_maximum_variants: 30,
             reuse_search_misses: false,
+            trust_finder_infeasibility: false,
         }
     }
 }
@@ -122,7 +134,8 @@ impl GroupingOptions {
 }
 
 /// Caller common-design search on the regions of one subset. Each `Feasible` answer is verified
-/// independently before the grouping accepts it.
+/// independently before the grouping accepts it. A `CertifiedInfeasible` answer cannot be checked, so the
+/// grouping relabels it [`SearchOutcome::FinderInfeasible`]; that outcome states what the claim decides.
 pub type CommonDesignFinder<'a> =
     dyn FnMut(&[&dyn CandidateRegion]) -> Result<CommonDesignResult> + 'a;
 
@@ -176,7 +189,10 @@ impl GroupingResult {
 pub(super) struct SearchMemo {
     answers: BTreeMap<Vec<usize>, CommonDesignResult>,
     order: Vec<Vec<usize>>,
+    /// Minimal certified infeasible subsets.
     failed: Vec<Vec<usize>>,
+    /// Minimal finder-infeasible subsets, kept only with `trust_finder_infeasibility`.
+    finder_failed: Vec<Vec<usize>>,
     /// Linear-program evidence of subsets whose search ended as a miss. The program reads only the
     /// regions, their common bounds, the caller rows, and the tolerance, so a repeat gives the same evidence.
     miss_programs: BTreeMap<Vec<usize>, PolyhedralEvidence>,
@@ -192,15 +208,27 @@ impl SearchMemo {
         self.answers.get(members).cloned()
     }
 
-    /// Return whether a stored infeasible subset proves this group infeasible.
-    pub(super) fn failed_superset(&self, members: &[usize]) -> bool {
-        self.failed
-            .iter()
-            .any(|failed| failed.iter().all(|member| members.contains(member)))
+    /// Return the outcome of a stored infeasible subset of this group: `CertifiedInfeasible` when a
+    /// certified subset covers it, else `FinderInfeasible` when a trusted finder-infeasible subset covers
+    /// it, else `None`. A library proof is thus never reported as an unchecked claim.
+    pub(super) fn failed_superset(&self, members: &[usize]) -> Option<SearchOutcome> {
+        let covers = |patterns: &[Vec<usize>]| {
+            patterns
+                .iter()
+                .any(|failed| failed.iter().all(|member| members.contains(member)))
+        };
+        if covers(&self.failed) {
+            Some(SearchOutcome::CertifiedInfeasible)
+        } else if covers(&self.finder_failed) {
+            Some(SearchOutcome::FinderInfeasible)
+        } else {
+            None
+        }
     }
 
-    /// Store conclusive evidence and keep only inclusion-minimal failed patterns.
-    pub(super) fn store(&mut self, members: &[usize], result: &CommonDesignResult) {
+    /// Store conclusive evidence and keep only inclusion-minimal failed patterns. A finder-infeasible
+    /// subset joins its own failed patterns only with `trust`.
+    pub(super) fn store(&mut self, members: &[usize], result: &CommonDesignResult, trust: bool) {
         if result.outcome == SearchOutcome::SearchMiss {
             return;
         }
@@ -208,10 +236,12 @@ impl SearchMemo {
             self.order.push(members.to_vec());
         }
         self.answers.insert(members.to_vec(), result.clone());
-        if result.outcome == SearchOutcome::CertifiedInfeasible && !self.failed_superset(members) {
-            self.failed
-                .retain(|failed| !members.iter().all(|member| failed.contains(member)));
-            self.failed.push(members.to_vec());
+        match result.outcome {
+            SearchOutcome::CertifiedInfeasible => add_minimal_pattern(&mut self.failed, members),
+            SearchOutcome::FinderInfeasible if trust => {
+                add_minimal_pattern(&mut self.finder_failed, members);
+            }
+            _ => {}
         }
     }
 
@@ -225,6 +255,19 @@ impl SearchMemo {
             })
             .collect()
     }
+}
+
+/// Add `members` to inclusion-minimal `patterns`: a stored subset leaves them unchanged, and stored
+/// supersets of `members` are dropped.
+fn add_minimal_pattern(patterns: &mut Vec<Vec<usize>>, members: &[usize]) {
+    if patterns
+        .iter()
+        .any(|failed| failed.iter().all(|member| members.contains(member)))
+    {
+        return;
+    }
+    patterns.retain(|failed| !members.iter().all(|member| failed.contains(member)));
+    patterns.push(members.to_vec());
 }
 
 /// One subset search, including actual-call admission and independent finder verification.
@@ -241,9 +284,10 @@ pub(super) struct SubsetSearch<'a, 'b, 'c, 'd, R> {
 
 impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
     /// Query one sorted nonempty subset. None means an ordinary budget/cancellation stop.
-    /// Order: stored conclusive answer, certified-subset prune, stored miss (only with
+    /// Order: stored conclusive answer, failed-subset prune, stored miss (only with
     /// `reuse_search_misses`), budget test, then a new search that can reuse stored evidence.
-    /// A certified result can also store the empty core of its certificate.
+    /// A certified result can also store the empty core of its certificate. A finder `CertifiedInfeasible`
+    /// answer becomes `FinderInfeasible`.
     pub(super) fn evaluate(
         &mut self,
         members: &[usize],
@@ -261,14 +305,16 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             add_count(&mut self.diagnostics.cache_hits, 1)?;
             return Ok(Some(result));
         }
-        if self.memo.failed_superset(members) {
+        if let Some(outcome) = self.memo.failed_superset(members) {
             add_count(&mut self.diagnostics.failed_superset_prunes, 1)?;
-            let result = unavailable_common(
-                SearchOutcome::CertifiedInfeasible,
-                None,
-                CommonDesignReason::CertifiedInfeasibleSubset,
-            );
-            self.memo.store(members, &result);
+            let reason = if outcome == SearchOutcome::CertifiedInfeasible {
+                CommonDesignReason::CertifiedInfeasibleSubset
+            } else {
+                CommonDesignReason::FinderInfeasibleSubset
+            };
+            let result = unavailable_common(outcome, None, reason);
+            self.memo
+                .store(members, &result, self.options.trust_finder_infeasibility);
             return Ok(Some(result));
         }
         if self.options.reuse_search_misses
@@ -290,7 +336,12 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
         // The call holds one weight per product variant; this subset scores its members only.
         let weights = member_weights(common.variant_score_weights.as_ref(), members);
         let mut result = if let Some(finder) = self.execution.finder.as_mut() {
-            finder(&selected)?
+            let mut answer = finder(&selected)?;
+            // The grouping cannot check an infeasibility claim of a finder, so it is no proof.
+            if answer.outcome == SearchOutcome::CertifiedInfeasible {
+                answer.outcome = SearchOutcome::FinderInfeasible;
+            }
+            answer
         } else {
             find_common_design_reusing(
                 &selected,
@@ -401,7 +452,8 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
         if result.outcome == SearchOutcome::SearchMiss {
             add_count(&mut self.diagnostics.search_misses, 1)?;
         }
-        self.memo.store(members, &result);
+        self.memo
+            .store(members, &result, self.options.trust_finder_infeasibility);
         if result.outcome == SearchOutcome::SearchMiss
             && result.termination != FamilyTermination::Cancelled
         {
@@ -448,7 +500,7 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             .map(|&position| members[position])
             .collect::<Vec<_>>();
         if self.memo.answers.contains_key(&core)
-            || self.memo.failed_superset(&core)
+            || self.memo.failed_superset(&core) == Some(SearchOutcome::CertifiedInfeasible)
             || self.memo.miss_programs.contains_key(&core)
         {
             return Ok(());
@@ -473,7 +525,8 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             );
             core_result.diagnostics.linear_program_tests = 1;
             core_result.linear_program = Some(evidence);
-            self.memo.store(&core, &core_result);
+            self.memo
+                .store(&core, &core_result, self.options.trust_finder_infeasibility);
         }
         Ok(())
     }
@@ -750,6 +803,9 @@ pub fn clique_compatible_groups<R: Rng>(
                     SearchOutcome::Feasible => 2,
                     SearchOutcome::SearchMiss => 1,
                     SearchOutcome::CertifiedInfeasible => 0,
+                    SearchOutcome::FinderInfeasible => {
+                        u8::from(!options.trust_finder_infeasibility)
+                    }
                 };
                 compatibility[first][second] = edge;
                 compatibility[second][first] = edge;
@@ -795,8 +851,9 @@ pub struct RandomGroupingOptions {
     /// Positive row count of one sampling batch. More rows find small shared regions more often, at a
     /// proportional classification cost. Default: `10_000`.
     pub number_samples: usize,
-    /// Positive number of sampling batches for each remaining variant set. When no batch has a row inside
-    /// a remaining region, the call fails. Default: `5`.
+    /// Positive number of sampling batches for each remaining variant set. When no batch has an accepted row
+    /// inside a remaining region, the call returns a partial cover with
+    /// [`FamilyTermination::SamplingExhausted`]. Default: `5`.
     pub maximum_sampling_attempts: usize,
     /// Rank of the rows with the same maximum coverage and the same membership pattern.
     /// Default: [`SampleRanking::WorstCase`].
@@ -804,9 +861,8 @@ pub struct RandomGroupingOptions {
     /// Absolute allowance, finite and nonnegative, of the physical inequalities.
     /// Default: [`DEFAULT_FEASIBILITY_TOLERANCE`].
     pub feasibility_tolerance: f64,
-    /// Grouping controls. The call validates them, but reads only `retain_history`.
-    /// Default: [`GroupingOptions::default`].
-    pub work: GroupingOptions,
+    /// Keep the record of each accepted group in [`GroupingResult::history`]. Default: `false`.
+    pub retain_history: bool,
 }
 
 impl Default for RandomGroupingOptions {
@@ -817,7 +873,7 @@ impl Default for RandomGroupingOptions {
             maximum_sampling_attempts: 5,
             sample_ranking: SampleRanking::WorstCase,
             feasibility_tolerance: DEFAULT_FEASIBILITY_TOLERANCE,
-            work: GroupingOptions::default(),
+            retain_history: false,
         }
     }
 }
@@ -849,8 +905,12 @@ pub struct RandomGroupingExecution<'a> {
 ///
 /// - `InvalidInput` for an invalid tolerance or invalid options, regions of different dimensions, or a
 ///   sampler output of another shape or outside the envelope.
-/// - `Evaluation` for an invalid region classification, a NaN physical residual, or when
-///   `maximum_sampling_attempts` batches give no row inside a remaining region. Callback errors propagate.
+/// - `Evaluation` for an invalid region classification or a NaN physical residual. Callback errors
+///   propagate.
+///
+/// When `maximum_sampling_attempts` batches give no accepted row inside a remaining region, the call
+/// returns the accepted groups, the other variants as unresolved, and
+/// [`FamilyTermination::SamplingExhausted`].
 pub fn random_compatible_groups<R: Rng>(
     regions: &[&dyn CandidateRegion],
     options: &RandomGroupingOptions,
@@ -859,7 +919,6 @@ pub fn random_compatible_groups<R: Rng>(
     mut cancellation: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<GroupingResult> {
     validate_feasibility_tolerance(options.feasibility_tolerance)?;
-    options.work.validate()?;
     if options.number_samples == 0 || options.maximum_sampling_attempts == 0 {
         return Err(DesignOptError::InvalidInput(
             "random grouping sample and attempt counts must be positive".into(),
@@ -1044,10 +1103,11 @@ pub fn random_compatible_groups<R: Rng>(
                 break;
             }
         }
+        // No attempt found an accepted row in a remaining region. Keep the accepted groups and leave
+        // the remaining variants unresolved: a missed sample proves nothing.
         let Some((members, result)) = found else {
-            return Err(DesignOptError::Evaluation(
-                "random grouping did not find a sample in any remaining region".into(),
-            ));
+            termination = FamilyTermination::SamplingExhausted;
+            break 'cover;
         };
         for &member in &members {
             labels[member] = Some(accepted.len());
@@ -1061,7 +1121,7 @@ pub fn random_compatible_groups<R: Rng>(
         accepted,
         termination,
         diagnostics,
-        options.work.retain_history,
+        options.retain_history,
         Vec::new(),
     )?;
     result.proposal_support_complete = Some(
@@ -1094,9 +1154,11 @@ pub struct CommonalityValidationResult {
     pub lower_bounds: Vec<Array1<f64>>,
     /// Upper common bounds of each pattern of `patterns`.
     pub upper_bounds: Vec<Array1<f64>>,
-    /// Patterns certified infeasible.
+    /// Patterns certified infeasible, and finder-infeasible patterns with
+    /// [`GroupingOptions::trust_finder_infeasibility`].
     pub failed_patterns: Vec<Vec<bool>>,
-    /// Patterns whose search ended as a miss. They stay eligible for larger groups.
+    /// Patterns whose search ended as a miss, and untrusted finder-infeasible patterns. They stay eligible
+    /// for larger groups.
     pub unresolved_patterns: Vec<Vec<bool>>,
     /// True exactly when no pattern was left unprocessed (`next_pattern` is empty).
     pub complete: bool,
@@ -1104,7 +1166,7 @@ pub struct CommonalityValidationResult {
     pub stop_reason: FamilyStopReason,
     /// Evaluated patterns, memo answers included. This is the unit of `evaluation_budget` here.
     pub number_evaluations: usize,
-    /// Patterns skipped because they contain a certified infeasible subset.
+    /// Patterns skipped because they contain a failed subset.
     pub number_pruned: usize,
     /// The first unprocessed pattern after a budget or cancellation stop; empty after a complete run.
     pub next_pattern: Vec<Vec<bool>>,
@@ -1120,7 +1182,7 @@ pub struct CommonalityValidationResult {
 ///
 /// One region per product variant. With `patterns`, the call evaluates only these rows, in the given
 /// order. Without them, it starts from the single variants and grows each witnessed or unresolved
-/// pattern by one member per level ([`increase_binary_cardinality`]), so a certified failure prunes its
+/// pattern by one member per level ([`increase_binary_cardinality`]), so a failed pattern prunes its
 /// supersets before they are searched. `options.evaluation_budget` caps `number_evaluations`. The
 /// variant-score weights follow the member rule of [`clique_compatible_groups`].
 ///
@@ -1191,7 +1253,7 @@ pub fn validate_component_commonality<R: Rng>(
                 .enumerate()
                 .filter_map(|(i, &active)| active.then_some(i))
                 .collect::<Vec<_>>();
-            if search.memo.failed_superset(&members) {
+            if search.memo.failed_superset(&members).is_some() {
                 add_count(&mut result.number_pruned, 1)?;
                 add_count(&mut search.diagnostics.failed_superset_prunes, 1)?;
                 continue;
@@ -1224,7 +1286,10 @@ pub fn validate_component_commonality<R: Rng>(
                     grow.push(pattern.clone());
                 }
                 SearchOutcome::CertifiedInfeasible => result.failed_patterns.push(pattern.clone()),
-                SearchOutcome::SearchMiss => {
+                SearchOutcome::FinderInfeasible if options.trust_finder_infeasibility => {
+                    result.failed_patterns.push(pattern.clone());
+                }
+                SearchOutcome::FinderInfeasible | SearchOutcome::SearchMiss => {
                     result.unresolved_patterns.push(pattern.clone());
                     grow.push(pattern.clone());
                 }

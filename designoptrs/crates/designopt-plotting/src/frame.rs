@@ -23,10 +23,12 @@
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, MarkerShape, TEXT, hex, is_light_color,
 };
-use crate::{Axis, AxisScale, FigureText, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{
+    AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
+};
 use std::fmt::Write;
 
-// Text sizes come from `PlotOptions` through `FigureText`: tick labels and the root group take
+// Text sizes come from `FigureOptions` through `FigureText`: tick labels and the root group take
 // the axes size, axis labels and color-key titles the label size, the title the title size,
 // method and count notes the general text size, and legend entries the legend size. A legend
 // row is 1.5 legend sizes high. Layout bands grow with the text that they hold.
@@ -431,7 +433,7 @@ pub(crate) struct Decor {
     /// Draw the light grid lines behind the data at the tick values. False keeps the ticks and
     /// axis lines only, for views whose caller turns the grid off.
     pub(crate) grid: bool,
-    /// Draw the axis scales of `PlotOptions::x_scale` and `y_scale`. The caller then passes its
+    /// Draw the axis scales of `AxesOptions::x_scale` and `y_scale`. The caller then passes its
     /// axes in scaled values and omits values without a position. False rejects a scale that is
     /// not linear, so a plot that draws linear axes only never ignores a scale silently.
     pub(crate) axis_scales: bool,
@@ -496,15 +498,15 @@ pub(crate) struct Canvas {
     /// wide content is lower and is centered in this room.
     pub(crate) room_height: f64,
     pub(crate) figure_height: f64,
-    /// Text sizes and interpreter of the figure, from its [`PlotOptions`].
+    /// Text sizes and interpreter of the figure, from its [`FigureOptions`].
     pub(crate) text: FigureText,
     items: &'static str,
 }
 
 /// Return whether both axis labels end with the same unit in parentheses, such as "(mm)".
 /// Spatial views then use one screen scale, so shapes keep their proportions.
-pub(crate) fn shared_unit(options: &PlotOptions) -> bool {
-    matches!((label_unit(&options.x_label), label_unit(&options.y_label)), (Some(a), Some(b)) if a == b)
+pub(crate) fn shared_unit(axes: &AxesOptions) -> bool {
+    matches!((label_unit(&axes.x_label), label_unit(&axes.y_label)), (Some(a), Some(b)) if a == b)
 }
 
 /// Return the unit of a label that ends with a unit in parentheses, such as "mm" in
@@ -519,18 +521,18 @@ pub(crate) fn label_unit(label: &str) -> Option<String> {
 }
 
 /// Return whether a spatial view uses one screen scale on both axes: the explicit
-/// `options.equal_aspect` when set, otherwise the shared-unit rule of [`shared_unit`].
-pub(crate) fn spatial_equal_aspect(options: &PlotOptions) -> bool {
-    options.equal_aspect.unwrap_or_else(|| shared_unit(options))
+/// `axes.equal_aspect` when set, otherwise the shared-unit rule of [`shared_unit`].
+pub(crate) fn spatial_equal_aspect(axes: &AxesOptions) -> bool {
+    axes.equal_aspect.unwrap_or_else(|| shared_unit(axes))
 }
 
-/// Return the escaped color-key label of `options`, with the markup of `options.interpreter`, or
-/// `default` when the option is empty.
-pub(crate) fn color_label(options: &PlotOptions, default: &str) -> String {
-    if options.color_label.is_empty() {
+/// Return the escaped color-key label `label`, with the markup of `figure.interpreter`, or
+/// `default` when `label` is empty.
+pub(crate) fn color_label(figure: &FigureOptions, label: &str, default: &str) -> String {
+    if label.is_empty() {
         default.into()
     } else {
-        options.text().markup(&options.color_label)
+        figure.text().markup(label)
     }
 }
 
@@ -567,14 +569,14 @@ pub(crate) fn scaled_count_note(
 const MIN_FIGURE_HEIGHT: f64 = 200.0;
 
 /// Return the input error "this plot draws linear axes only: set x_scale and y_scale to linear"
-/// unless `options.x_scale` and `options.y_scale` are both [`AxisScale::Linear`].
+/// unless `axes.x_scale` and `axes.y_scale` are both [`AxisScale::Linear`].
 ///
-/// A plot that draws linear axes only calls it before it draws, so no scale of [`PlotOptions`] is
+/// A plot that draws linear axes only calls it before it draws, so no scale of [`AxesOptions`] is
 /// silently ignored. [`Canvas::new`] calls it without `Decor::axis_scales`; views that draw
-/// through their own frame call it themselves. Input: the plot options. Output: `Ok(())` for
+/// through their own frame call it themselves. Input: the axes options. Output: `Ok(())` for
 /// linear scales.
-pub(crate) fn require_linear_scales(options: &PlotOptions) -> Result<()> {
-    if options.x_scale == AxisScale::Linear && options.y_scale == AxisScale::Linear {
+pub(crate) fn require_linear_scales(axes: &AxesOptions) -> Result<()> {
+    if axes.x_scale == AxisScale::Linear && axes.y_scale == AxisScale::Linear {
         Ok(())
     } else {
         Err(invalid(
@@ -611,7 +613,7 @@ impl Canvas {
     /// smaller than 80 by 60 pixels.
     ///
     /// A figure with one screen scale on both axes (`equal_aspect`) keeps the requested
-    /// `options.width` and `options.height`. Wide content gets a lower data area at the scale that
+    /// `figure.width` and `figure.height`. Wide content gets a lower data area at the scale that
     /// fills the width, centered between the bands above and below the data area, with equal
     /// empty bands above and below it. Unless both ranges are explicit, the data area keeps at
     /// least the height that it has in a 200-pixel figure (and 110 pixels beside a color key),
@@ -619,27 +621,33 @@ impl Canvas {
     /// between the margins, so text keeps one size in every figure of the same width. The tick
     /// labels and axis labels move with the data area; the title, method note, and legend stay at
     /// the top, and the count note at the bottom. `max_data_height` caps the data area and makes
-    /// the figure lower than `options.height`.
+    /// the figure lower than `figure.height`.
     ///
     /// With `decor.axis_scales`, `x` and `y` are ranges of scaled values, and the ticks follow
-    /// `options.x_scale` and `options.y_scale`. Without it, a scale that is not linear is the input
+    /// `axes.x_scale` and `axes.y_scale`. Without it, a scale that is not linear is the input
     /// error "this plot draws linear axes only: set x_scale and y_scale to linear".
-    pub(crate) fn new(options: &PlotOptions, x: Axis, y: Axis, decor: &Decor) -> Result<Self> {
+    pub(crate) fn new(
+        figure: &FigureOptions,
+        axes: &AxesOptions,
+        x: Axis,
+        y: Axis,
+        decor: &Decor,
+    ) -> Result<Self> {
         let (x_scale, y_scale) = if decor.axis_scales {
-            (options.x_scale, options.y_scale)
+            (axes.x_scale, axes.y_scale)
         } else {
-            require_linear_scales(options)?;
+            require_linear_scales(axes)?;
             (AxisScale::Linear, AxisScale::Linear)
         };
-        let text = options.text();
-        let figure_width = options.width as f64;
-        let mut figure_height = options.height as f64;
+        let text = figure.text();
+        let figure_width = figure.width as f64;
+        let mut figure_height = figure.height as f64;
         // Vertical layout of the header.
         let mut top = 8.0;
         let mut title_y = None;
-        if !options.title.is_empty() || decor.reserve_title {
+        if !figure.title.is_empty() || decor.reserve_title {
             top += text.title + 4.0;
-            title_y = (!options.title.is_empty()).then_some(top);
+            title_y = (!figure.title.is_empty()).then_some(top);
             top += 4.0;
         }
         // The method note wraps at its "; " separators into lines that fit the figure width; the
@@ -695,8 +703,8 @@ impl Canvas {
         if let Some(band) = decor.top_band {
             top = top.max(band);
         }
-        let has_x_label = decor.axes && !options.x_label.is_empty();
-        let has_y_label = decor.axes && decor.vertical_axis && !options.y_label.is_empty();
+        let has_x_label = decor.axes && !axes.x_label.is_empty();
+        let has_y_label = decor.axes && decor.vertical_axis && !axes.y_label.is_empty();
         let bottom = if decor.axes {
             let label_band = has_x_label || decor.reserve_x_label;
             let tick_band = if decor.x_tick_labels {
@@ -766,8 +774,8 @@ impl Canvas {
                 axis
             }
         };
-        let base_x = pad(x, options.x_limits.is_some());
-        let base_y = pad(y, options.y_limits.is_some());
+        let base_x = pad(x, axes.x_limits.is_some());
+        let base_y = pad(y, axes.y_limits.is_some());
         let (mut x, mut y) = (base_x, base_y);
         let mut left = 70.0;
         let mut y_ticks = Ticks::for_scale(y_scale, y, 6, decor.integer_y);
@@ -782,8 +790,8 @@ impl Canvas {
                 // Once the margins have settled, shorten the data area to the content height.
                 // With explicit ranges on both axes, no range can grow, so the data area
                 // shrinks instead: shorter here, narrower below.
-                let both = options.x_limits.is_some() && options.y_limits.is_some();
-                if pass == 2 && (options.y_limits.is_none() || both) {
+                let both = axes.x_limits.is_some() && axes.y_limits.is_some();
+                if pass == 2 && (axes.y_limits.is_none() || both) {
                     let units_per_pixel = (base_x.high / width - base_x.low / width).abs();
                     let content = (base_y.high - base_y.low) / units_per_pixel;
                     // A color key needs some height to stay readable.
@@ -809,8 +817,8 @@ impl Canvas {
                     base_y,
                     width,
                     height,
-                    options.x_limits.is_some(),
-                    options.y_limits.is_some(),
+                    axes.x_limits.is_some(),
+                    axes.y_limits.is_some(),
                 );
             }
             // Integer axes, such as variable indices, label every row when rows are 15 px apart.
@@ -839,13 +847,13 @@ impl Canvas {
         // lower data area is centered in it, with equal empty bands above and below. The tick
         // labels and axis labels move with the data area; the title, method note, and legend stay
         // at the top, and the count note stays at the bottom. Only `max_data_height` makes the
-        // figure lower than `options.height`.
+        // figure lower than `figure.height`.
         figure_height = (top + room_height + bottom).round();
         top += (room_height - height) / 2.0;
         let mut width = figure_width - left - right;
         // Tall content under one screen scale: center the data area and drop the side bands.
-        let both = options.x_limits.is_some() && options.y_limits.is_some();
-        if decor.equal_aspect && (options.x_limits.is_none() || both) {
+        let both = axes.x_limits.is_some() && axes.y_limits.is_some();
+        if decor.equal_aspect && (axes.x_limits.is_none() || both) {
             let units_per_pixel = (y.high / height - y.low / height).abs();
             let content = (base_x.high - base_x.low) / units_per_pixel;
             if content.is_finite() && content + 2.0 < width {
@@ -967,11 +975,11 @@ impl Canvas {
         }
         let mut svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
-            options.width,
+            figure.width,
             figure_height,
-            options.width,
+            figure.width,
             figure_height,
-            escape(&options.title),
+            escape(&figure.title),
             text.axes,
         );
         if let Some(baseline) = title_y {
@@ -980,7 +988,7 @@ impl Canvas {
                 "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
                 figure_width / 2.0,
                 text.title,
-                text.markup(&options.title)
+                text.markup(&figure.title)
             )
             .unwrap();
         }
@@ -1103,7 +1111,7 @@ impl Canvas {
                     left + width / 2.0,
                     top + height + 8.0 + text.axes + 8.0 + text.label,
                     text.label,
-                    text.markup(&options.x_label)
+                    text.markup(&axes.x_label)
                 )
                 .unwrap();
             }
@@ -1114,7 +1122,7 @@ impl Canvas {
                     left - y_ticks.max_width(text.axes) - 19.0 - text.label * 0.2,
                     top + height / 2.0,
                     text.label,
-                    text.markup(&options.y_label)
+                    text.markup(&axes.y_label)
                 )
                 .unwrap();
             }
@@ -1864,7 +1872,7 @@ pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>], size: 
 }
 
 /// Draw the legend rows centered above the data area, with entry text of `size` pixels (the
-/// legend size of [`PlotOptions`]), written as an explicit `font-size`. An entry with a line
+/// legend size of [`FigureOptions`]), written as an explicit `font-size`. An entry with a line
 /// break in its text writes one line per row height (1.5 times `size`), with its handle at the
 /// middle of its lines.
 pub(crate) fn draw_legend(

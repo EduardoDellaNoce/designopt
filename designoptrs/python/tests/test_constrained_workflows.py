@@ -9,7 +9,7 @@ import numpy as np
 from designoptrs import (ConstraintResiduals, DesignBox, PointBounds, find_feasible_start, nelder_mead,
     nonlinear_constraint_violation, optimize_constrained, optimize_population_domain, pareto_search_domain,
     pattern_search_with_constraints, verify_constrained_stationarity)
-from designoptrs.contracts import ConstrainedMethod, ConstrainedOptions, EvaluationCounts, FloatArray
+from designoptrs.contracts import ConstrainedMethod, EvaluationCounts, FloatArray, PenaltyOptions
 
 
 class NativeConstrainedBehavior(unittest.TestCase):
@@ -70,7 +70,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
 
         def solvers(budget: int) -> dict[str, Callable[[Residual], Mapping[str, object]]]:
             """Return every host path that accepts omitted tolerances, under one evaluation budget."""
-            common: ConstrainedOptions = {"common": {"max_evaluations": budget}}
+            common: PenaltyOptions = {"common": {"max_evaluations": budget}}
             methods: tuple[ConstrainedMethod, ...] = ("penalty", "barrier",
                 "augmented-lagrangian", "slp", "sqp", "mma")
             paths: dict[str, Callable[[Residual], Mapping[str, object]]] = {
@@ -108,8 +108,8 @@ class NativeConstrainedBehavior(unittest.TestCase):
             """Run a short penalty solve with the named inner solver and return the point."""
             return optimize_constrained("penalty", lambda x: float(x[0] ** 2), lambda x: ConstraintResiduals([0.25 - x[0]]),
                 [0.5], DesignBox([0.0], [1.0]), inequality_tolerances=[1e-6],
-                options={"common": {"max_iterations": 1, "inner_solver": "differential-evolution",
-                                    "inner_options": {"seed": seed, "population": {"population_size": 6, "max_iterations": 3}}}})["point"]
+                options={"common": {"max_iterations": 1}, "inner_solver": "differential-evolution",
+                         "inner_options": {"seed": seed, "population": {"population_size": 6, "max_iterations": 3}}})["point"]
 
         np.testing.assert_array_equal(run(3), run(3))
         with self.assertRaises(ValueError):
@@ -118,7 +118,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
         with self.assertRaises(ValueError):
             optimize_constrained("penalty", lambda x: float(x[0] ** 2), lambda x: ConstraintResiduals([0.25 - x[0]]),
                 [0.5], DesignBox([0.0], [1.0]), inequality_tolerances=[1e-6],
-                options={"common": {"inner_options": {"seed": 3}}})
+                options={"inner_options": {"seed": 3}})
 
     def test_penalty_and_barrier_keep_the_native_outer_iteration_limit(self) -> None:
         """A partial common record keeps the native limit of 100 outer iterations for penalty and barrier."""
@@ -129,8 +129,8 @@ class NativeConstrainedBehavior(unittest.TestCase):
         }
         for method, residual in residuals.items():
             with self.subTest(method=method):
-                options: ConstrainedOptions = {"common": {"inner_solver": "quasi-newton",
-                                                          "retain_inner_results": False}}
+                options: PenaltyOptions = {"common": {"retain_history": True}, "inner_solver": "quasi-newton",
+                                           "retain_inner_results": False}
                 if method == "barrier":
                     # The barrier residual stays inactive, and a zero tolerance rejects its positive duality gap.
                     options["duality_gap_tolerance"] = 0.0
@@ -146,7 +146,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
         for method in methods:
             with self.subTest(method=method):
                 # Differential evolution, the penalty default, needs finite bounds, so the penalty run names its solver.
-                options: ConstrainedOptions | None = {"common": {"inner_solver": "limited-memory-bfgs"}} if method == "penalty" else None
+                options: PenaltyOptions | None = {"inner_solver": "limited-memory-bfgs"} if method == "penalty" else None
                 result = optimize_constrained(method,
                     lambda x: float((x[0] - 2.0) ** 2 + (x[1] + 1.0) ** 2),
                     lambda x: ConstraintResiduals([x[0] + x[1]]), [0.0, 0.0],
@@ -215,10 +215,10 @@ class NativeConstrainedBehavior(unittest.TestCase):
             optimize_constrained("sqp", scalar, residuals, [0.5], box, nonfinite_policy="ignore", **tolerances)
 
     def test_constraint_jacobian_step_is_separate_from_the_gradient_step(self) -> None:
-        """The `jacobian_step` and `hessian_step` options are accepted and reach the same optimum."""
+        """The `jacobian_step` and finite-difference Hessian `step` options are accepted and reach the same optimum."""
         result = optimize_constrained("sqp", lambda x: float((x[0] - 1.0) ** 2), lambda x: ConstraintResiduals([x[0] - 0.5]),
             [0.2], DesignBox([0.0], [2.0]), inequality_tolerances=[1e-6],
-            options={"common": {"gradient_step": 1e-7, "jacobian_step": 1e-5}, "hessian_step": 1e-3})
+            options={"common": {"gradient_step": 1e-7, "jacobian_step": 1e-5}, "hessian": {"step": 1e-3}})
         self.assertAlmostEqual(result["point"][0], 0.5, places=4)
 
     def test_transformations_keep_physical_objectives_and_verified_endpoints(self) -> None:
@@ -295,10 +295,10 @@ class NativeConstrainedBehavior(unittest.TestCase):
             return ConstraintResiduals([point[0] - 0.5], [point[1] - 1.0])
 
         golden = optimize_constrained("sqp", objective, residuals, [0.0, 0.0], bounds,
-            inequality_tolerances=[1e-6], equality_tolerances=[1e-6], options={"use_bfgs": True})
+            inequality_tolerances=[1e-6], equality_tolerances=[1e-6], options={"hessian": {"kind": "damped-bfgs"}})
         armijo = optimize_constrained("sqp", objective, residuals, [0.0, 0.0], bounds,
             inequality_tolerances=[1e-6], equality_tolerances=[1e-6],
-            options={"use_bfgs": True, "line_search_options": {"kind": "backtracking_search"}})
+            options={"hessian": {"kind": "damped-bfgs"}, "line_search_options": {"kind": "backtracking_search"}})
         fresh = optimize_constrained("augmented-lagrangian", objective, residuals, [0.0, 0.0], bounds,
             inequality_tolerances=[1e-6], equality_tolerances=[1e-6],
             options={"reuse_observations": False})

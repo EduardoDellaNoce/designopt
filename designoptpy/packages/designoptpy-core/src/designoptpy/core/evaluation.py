@@ -479,15 +479,16 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
         ``"worst-case"``. None selects ``"euclidean-norm"``.
     score_good_options, score_bad_options : sequence or mapping or None, default=None
         Extra arguments of the matching custom scorer, stored as snapshots. A sequence gives
-        positional arguments and a mapping gives keyword arguments. None adds no arguments.
+        positional arguments and a mapping gives keyword arguments. None adds no arguments. A
+        built-in rule takes no options.
 
     Raises
     ------
     TypeError
         If scorer options are neither a mapping, a non-string sequence, nor None.
     ValueError
-        If a scorer is neither callable, None, nor a rule name of its group, or a weight is
-        not positive and finite.
+        If a scorer is neither callable, None, nor a rule name of its group, options are given
+        for a scorer that is not callable, or a weight is not positive and finite.
     """
 
     deficit_weight: ArrayLike = 1.0
@@ -1085,7 +1086,8 @@ def deficit_to_label_score(
         Scorer of violating rows. None selects ``"euclidean-norm"``.
     score_good_options, score_bad_options : sequence or mapping or None, default=None
         Extra arguments of the matching custom scorer. A sequence gives positional arguments and
-        a mapping gives keyword arguments. None adds no arguments.
+        a mapping gives keyword arguments. None adds no arguments. A built-in rule takes no
+        options.
 
     Returns
     -------
@@ -1102,7 +1104,8 @@ def deficit_to_label_score(
     TypeError
         If scorer options are neither a mapping, a non-string sequence, nor None.
     ValueError
-        If the deficits, the weights, a scorer, or a custom score is invalid.
+        If the deficits, the weights, a scorer, or a custom score is invalid, or if options are
+        given for a scorer that is not callable.
 
     Notes
     -----
@@ -1342,7 +1345,8 @@ def _validate_scoring_configuration(
     Raises
     ------
     ValueError
-        If ``scorer`` is not callable, None, or a rule name of its group.
+        If ``scorer`` is not callable, None, or a rule name of its group, or if ``options`` is
+        not None and ``scorer`` is not callable.
     TypeError
         If ``options`` is a string or neither a mapping nor a sequence.
     """
@@ -1356,6 +1360,9 @@ def _validate_scoring_configuration(
         and (not isinstance(options, Sequence) or isinstance(options, (str, bytes, bytearray)))
     ):
         raise TypeError(f"{name}_options must be a mapping, non-string sequence, or None")
+    if options is not None and not callable(scorer):
+        # A built-in rule has no extra arguments, so options would be silently ignored.
+        raise ValueError(f"{name}_options requires a callable {name}; built-in rules take none")
     return scorer
 
 

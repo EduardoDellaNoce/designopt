@@ -11,6 +11,7 @@ from __future__ import annotations
 import pickle
 import warnings
 from dataclasses import replace
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -268,8 +269,8 @@ def test_series_bars_return_analytic_displacements_and_finite_conditioning() -> 
     assert_allclose(result.displacements, [[0.0], [1.0], [2.0], [3.0]], atol=1e-12)
     assert_allclose(result.reactions, [[-8.0], [0.0], [0.0], [0.0]], atol=1e-12)
     assert_allclose(result.stress, [4.0, 4.0, 4.0], atol=1e-12)
-    assert np.isfinite(result.conditioning_estimate)
-    assert result.conditioning_estimate >= 1.0
+    assert np.isfinite(result.condition_number)
+    assert result.condition_number >= 1.0
     assert result.equilibrium_backward_error <= 1e-10
 
 
@@ -292,7 +293,7 @@ def test_series_bar_condition_number_includes_every_inverse_column(number_bars: 
     )
     # The free inverse stiffness has entries min(i, j) (one-based): its largest column
     # sum is n(n+1)/2, and the stiffness one-norm is four.
-    assert_allclose(result.conditioning_estimate, 2 * number_bars * (number_bars + 1), rtol=1e-11)
+    assert_allclose(result.condition_number, 2 * number_bars * (number_bars + 1), rtol=1e-11)
 
 
 @pytest.mark.parametrize("number_bars", [40, 110])
@@ -316,7 +317,7 @@ def test_estimated_condition_number_is_exact_for_a_nonnegative_inverse(number_ba
     assert estimate.condition_method == "hager-higham-estimate"
     # With a nonnegative inverse, the first gradient is the column-sum vector, so the
     # second step picks the largest column and the estimate equals the exact one-norm.
-    assert_allclose(estimate.conditioning_estimate, 2 * number_bars * (number_bars + 1), rtol=1e-11)
+    assert_allclose(estimate.condition_number, 2 * number_bars * (number_bars + 1), rtol=1e-11)
     np.testing.assert_array_equal(estimate.displacements, exact.displacements)
 
 
@@ -334,7 +335,7 @@ def test_estimated_condition_number_is_a_lower_bound(
     estimate = analyze_truss(model, condition_method="hager-higham-estimate")
     # Each estimate candidate is norm_1(K^-1 x) / norm_1(x), which the exact norm bounds.
     # The lattice inverse has entries of both signs, unlike the chain above.
-    assert 1.0 <= estimate.conditioning_estimate <= exact.conditioning_estimate * (1.0 + 1e-12)
+    assert 1.0 <= estimate.condition_number <= exact.condition_number * (1.0 + 1e-12)
 
 
 def test_unknown_condition_method_is_rejected() -> None:
@@ -550,8 +551,29 @@ def test_stable_anisotropy_returns_verified_solution_and_conditioning_diagnostic
     with pytest.warns(RuntimeWarning, match="conditioning"):
         result = analyze_truss(model)
     assert_allclose(result.displacements[2], [1.0, 1.0], rtol=1e-12, atol=1e-12)
-    assert result.conditioning_estimate >= 1e17
+    assert result.condition_number is not None
+    assert result.condition_number >= 1e17
     assert result.equilibrium_backward_error <= 1e-10
+
+
+@pytest.mark.parametrize("condition_method", ["exact", "hager-higham-estimate"])
+def test_condition_number_outside_float_range_is_unavailable(
+    condition_method: Literal["exact", "hager-higham-estimate"],
+) -> None:
+    """A condition number that leaves the float64 range is None, with its own warning."""
+    model = TrussModel(
+        [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        [[0, 1], [0, 2]],
+        1.0,
+        # The scaled rank test passes, but the unscaled condition number is about 1e320.
+        [1e-160, 1e160],
+        np.zeros((3, 2)),
+        [[False, False], [True, True], [True, True]],
+    )
+    with pytest.warns(RuntimeWarning, match="unavailable"):
+        result = analyze_truss(model, condition_method=condition_method)
+    assert result.condition_number is None
+    assert result.equilibrium_backward_error == 0.0
 
 
 @pytest.mark.parametrize("scale", [1.0, 1e-9, 1e9])
@@ -570,7 +592,7 @@ def test_scalar_condition_number_is_one_at_every_stiffness_scale(scale: float) -
         result = analyze_truss(model)
     assert not any("conditioning" in str(warning.message) for warning in observed)
     # A scalar stiffness k has condition number abs(k) * abs(1/k) = 1.
-    assert_allclose(result.conditioning_estimate, 1.0, rtol=1e-12, atol=0.0)
+    assert_allclose(result.condition_number, 1.0, rtol=1e-12, atol=0.0)
     assert_allclose(result.displacements[1, 0], 0.001, rtol=1e-9, atol=0.0)
     assert result.equilibrium_backward_error <= 1e-8
 
@@ -596,7 +618,7 @@ def test_condition_number_is_invariant_under_uniform_stiffness_scaling(
         result = analyze_truss(model)
     assert not any("conditioning" in str(warning.message) for warning in observed)
     # A positive diagonal matrix has one-norm condition max entry / min entry.
-    assert_allclose(result.conditioning_estimate, second_ratio, rtol=1e-12, atol=0.0)
+    assert_allclose(result.condition_number, second_ratio, rtol=1e-12, atol=0.0)
     assert_allclose(result.displacements[[1, 3], 0], [0.001, 0.001], rtol=1e-9, atol=0.0)
     assert result.equilibrium_backward_error <= 1e-8
 

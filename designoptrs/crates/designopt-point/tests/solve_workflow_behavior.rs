@@ -9,10 +9,10 @@ use std::path::Path;
 use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, FeasibleStartOptions, NonlinearConstraints,
-    SequentialOptions,
+    SqpOptions,
 };
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientMethod, GradientMethodHooks, LocalOptions,
+    GradientCallbacks, GradientMethodHooks, GradientMethodOptions, LocalOptions,
     gradient_method_with_constraints,
 };
 use designopt_point::population::{
@@ -138,7 +138,7 @@ fn evaluation_logging_leaves_the_design_and_counts_unchanged() {
             log_evaluations,
             ..Default::default()
         };
-        let solver = PointSolver::Sqp(SequentialOptions::default());
+        let solver = PointSolver::Sqp(SqpOptions::default());
         solve(&mut problem, SolverSelection::Native(&solver), &workflow).unwrap()
     };
     let plain = run(false);
@@ -534,12 +534,11 @@ fn solve_runs_the_gradient_methods_with_their_merit_policy() {
         )
         .unwrap();
         gradient_method_with_constraints(
-            GradientMethod::SteepestDescent,
+            &GradientMethodOptions::SteepestDescent(LocalOptions::default()),
             &mut objective,
             array![0.0].view(),
             &bounds,
             &mut constraints,
-            &LocalOptions::default(),
             &evaluation,
             GradientCallbacks::default(),
             GradientMethodHooks::default(),

@@ -12,7 +12,7 @@ use crate::diagnostic::label_check;
 use crate::field::{ContourData, FieldLimits, contours_2d};
 use crate::frame::{Handle, LegendEntry, OpenShape, Shape, marker_svg, number, open_shape_svg};
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, NEUTRAL_COLOR, hex, item_color};
-use crate::{Axis, AxisScale, Canvas, Decor, PlotOptions, Result, SvgPlot, invalid};
+use crate::{AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, Result, SvgPlot, invalid};
 use ndarray::{ArrayView1, ArrayView2};
 use std::fmt::Write;
 
@@ -301,12 +301,12 @@ pub(crate) fn history_axis(records: &[f64], start: f64) -> HistoryAxis {
     }
 }
 
-/// Return the plot options of a panel whose vertical axis has `scale` over the scaled range `y`:
-/// the vertical limits become data values, as `PlotOptions` requires.
-fn scaled_panel(mut panel: PlotOptions, scale: AxisScale, y: Axis) -> PlotOptions {
-    panel.y_scale = scale;
-    panel.y_limits = Some((scale.unscaled(y.low), scale.unscaled(y.high)));
-    panel
+/// Return the axes options of a panel whose vertical axis has `scale` over the scaled range `y`:
+/// the vertical limits become data values, as `AxesOptions` requires.
+fn scaled_panel(mut axes: AxesOptions, scale: AxisScale, y: Axis) -> AxesOptions {
+    axes.y_scale = scale;
+    axes.y_limits = Some((scale.unscaled(y.low), scale.unscaled(y.high)));
+    axes
 }
 
 /// Draw the scale note of a symmetric logarithmic violation axis at the top right of the data
@@ -481,10 +481,9 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// the final value only because it violates a constraint.
 ///
 /// `frame: None` draws the static view; `frame: Some(k)` draws animation frame `k`, which needs two
-/// variables. `plot.width` and `plot.height` set the size of each panel, `plot.max_points` bounds
-/// the drawn records, and a nonempty `plot.title` replaces the generated title. Each panel names,
-/// limits, and scales its own axes, so the axis labels and limits, `color_label`, and
-/// `equal_aspect` of `plot` have no effect. The [crate docs](crate) state the rules that all
+/// variables. `figure.width` and `figure.height` set the size of each panel, `figure.max_points`
+/// bounds the drawn records, and a nonempty `figure.title` replaces the generated title. Each panel
+/// names, limits, and scales its own axes. The [crate docs](crate) state the rules that all
 /// progress views share.
 ///
 /// # Panels
@@ -553,23 +552,22 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 ///   grid has another shape or a nonfinite value;
 /// - `options` fail [`ConstraintProgressOptions::validate`];
 /// - `frame` is given without two variables, or is not below the path rows;
-/// - the drawn records exceed `plot.max_points`;
+/// - the drawn records exceed `figure.max_points`;
 /// - the violation axis limit leaves the floating-point range (a violation above about `6e306` on
 ///   the symmetric logarithmic axis);
-/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear.
+/// - `figure` fails [`FigureOptions::validate`].
 pub fn constraint_progress_svg(
     data: &ConstraintProgressData<'_>,
     frame: Option<usize>,
     options: &ConstraintProgressOptions,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    plot.validate()?;
+    figure.validate()?;
     // Each panel chooses its own scales, so a caller scale would be an input without effect.
-    crate::frame::require_linear_scales(plot)?;
     options.validate()?;
     validate(data, options)?;
     let rows = data.path.nrows();
-    check_records(2 * rows + data.records.len() + 1, plot.max_points)?;
+    check_records(2 * rows + data.records.len() + 1, figure.max_points)?;
     // The scales and limits come from the whole record, so every frame keeps them.
     let violations: Vec<f64> = data.records.iter().map(|r| r.violation).collect();
     let axis = violation_axis(&violations, data.tolerance)?;
@@ -584,21 +582,21 @@ pub fn constraint_progress_svg(
         .optimization_method
         .clone()
         .unwrap_or_else(|| "Constrained optimization".into());
-    let size = (plot.width, plot.height);
+    let size = (figure.width, figure.height);
     if !two {
-        let title = if plot.title.is_empty() {
+        let title = if figure.title.is_empty() {
             format!(
                 "{method}, {} variables: history panels only",
                 data.path.ncols()
             )
         } else {
-            plot.title.clone()
+            figure.title.clone()
         };
-        let objective = history_objective_panel(data, options, plot, size)?;
-        let violation = violation_panel(data, options, &axis, plot, size, None, None, true)?;
+        let objective = history_objective_panel(data, options, figure, size)?;
+        let violation = violation_panel(data, options, &axis, figure, size, None, None, true)?;
         return compose(
             &title,
-            plot.text(),
+            figure.text(),
             size,
             1,
             2,
@@ -617,8 +615,8 @@ pub fn constraint_progress_svg(
         );
     }
     let animated = frame.is_some();
-    let title = if !plot.title.is_empty() {
-        plot.title.clone()
+    let title = if !figure.title.is_empty() {
+        figure.title.clone()
     } else if animated {
         format!("{method}, iteration {}", data.iterations[k])
     } else {
@@ -631,13 +629,13 @@ pub fn constraint_progress_svg(
     )?;
     let iteration_axis =
         Axis::from_values(data.iterations.iter().map(|&i| i as f64), None).padded(0.04);
-    let design = design_panel(data, options, &names, k, animated, plot, size)?;
-    let objective = objective_panel(data, options, k, animated, plot, size, iteration_axis)?;
+    let design = design_panel(data, options, &names, k, animated, figure, size)?;
+    let objective = objective_panel(data, options, k, animated, figure, size, iteration_axis)?;
     let violation = violation_panel(
         data,
         options,
         &axis,
-        plot,
+        figure,
         size,
         frame,
         Some(iteration_axis),
@@ -645,7 +643,7 @@ pub fn constraint_progress_svg(
     )?;
     compose(
         &title,
-        plot.text(),
+        figure.text(),
         size,
         1,
         3,
@@ -755,7 +753,7 @@ fn design_panel(
     names: &[String],
     k: usize,
     animated: bool,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     size: (u32, u32),
 ) -> Result<SvgPlot> {
     let rows = data.path.nrows();
@@ -817,8 +815,8 @@ fn design_panel(
             false,
         )
     };
-    let panel = panel_options(
-        plot,
+    let (panel, panel_axes) = panel_options(
+        figure,
         size,
         (&names[0], &names[1]),
         (Some((x.low, x.high)), Some((y.low, y.high))),
@@ -945,7 +943,7 @@ fn design_panel(
         items: "records",
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(&panel, x, y, &decor)?;
+    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     if let Some(contour) = data.contour {
         draw_contour_background(&mut canvas, contour);
     }
@@ -1161,14 +1159,14 @@ fn history_entries(final_value: Option<f64>, animated: bool) -> Vec<LegendEntry>
 /// Draw the objective panel of a two-variable run through frame `k`.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Data, options, frame, frame kind, plot options, size, and the shared iteration axis are distinct panel inputs."
+    reason = "Data, options, frame, frame kind, figure options, size, and the shared iteration axis are distinct panel inputs."
 )]
 fn objective_panel(
     data: &ConstraintProgressData<'_>,
     options: &ConstraintProgressOptions,
     k: usize,
     animated: bool,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     size: (u32, u32),
     iteration_axis: Axis,
 ) -> Result<SvgPlot> {
@@ -1177,16 +1175,13 @@ fn objective_panel(
     // A wide positive history gets a logarithmic axis, chosen from the whole record.
     let scale = objective_scale(data.objective);
     let y = Axis::from_scaled_values(data.objective.iter().copied(), None, scale).padded(0.04);
-    let panel = scaled_panel(
-        panel_options(
-            plot,
-            size,
-            ("iteration", "objective"),
-            (Some((iteration_axis.low, iteration_axis.high)), None),
-        ),
-        scale,
-        y,
+    let (panel, panel_axes) = panel_options(
+        figure,
+        size,
+        ("iteration", "objective"),
+        (Some((iteration_axis.low, iteration_axis.high)), None),
     );
+    let panel_axes = scaled_panel(panel_axes, scale, y);
     let flags = row_flags(data);
     let finite_record = |wanted: bool| {
         data.records
@@ -1211,7 +1206,7 @@ fn objective_panel(
         axis_scales: true,
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(&panel, iteration_axis, y, &decor)?;
+    let mut canvas = Canvas::new(&panel, &panel_axes, iteration_axis, y, &decor)?;
     if let Some(value) = final_value {
         final_value_line(&mut canvas, value);
     }
@@ -1246,13 +1241,13 @@ fn objective_panel(
 /// `history_only` selects the legend texts of the history-only view.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Data, options, axis decision, plot options, size, frame, shared axis, and view kind are distinct panel inputs."
+    reason = "Data, options, axis decision, figure options, size, frame, shared axis, and view kind are distinct panel inputs."
 )]
 fn violation_panel(
     data: &ConstraintProgressData<'_>,
     options: &ConstraintProgressOptions,
     axis: &ViolationAxis,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     size: (u32, u32),
     frame: Option<usize>,
     iteration_axis: Option<Axis>,
@@ -1276,16 +1271,13 @@ fn violation_panel(
             .scaled(axis.top)
             .expect("a finite limit has a position on a linear or symmetric logarithmic axis"),
     };
-    let panel = scaled_panel(
-        panel_options(
-            plot,
-            size,
-            ("iteration", "largest constraint violation"),
-            (Some((x.low, x.high)), None),
-        ),
-        axis.scale,
-        y,
+    let (panel, panel_axes) = panel_options(
+        figure,
+        size,
+        ("iteration", "largest constraint violation"),
+        (Some((x.low, x.high)), None),
     );
+    let panel_axes = scaled_panel(panel_axes, axis.scale, y);
     let tolerance_text = match (history_only, data.tolerance) {
         (true, Some(t)) => format!("feasibility tolerance, {}", number(t)),
         _ => "feasibility tolerance".to_string(),
@@ -1332,7 +1324,7 @@ fn violation_panel(
         axis_scales: true,
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(&panel, x, y, &decor)?;
+    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     if let AxisScale::SymmetricLog { linear_threshold } = axis.scale {
         symmetric_scale_note(&mut canvas, linear_threshold);
     }
@@ -1403,7 +1395,7 @@ fn violation_panel(
 fn history_objective_panel(
     data: &ConstraintProgressData<'_>,
     options: &ConstraintProgressOptions,
-    plot: &PlotOptions,
+    figure: &FigureOptions,
     size: (u32, u32),
 ) -> Result<SvgPlot> {
     let records: Vec<&ConstraintRecord> = data.records.iter().filter(|r| r.path_row > 0).collect();
@@ -1427,16 +1419,13 @@ fn history_objective_panel(
         shown_start,
     } = history_axis(&values, start.1);
     let x = Axis::from_values(points.iter().map(|p| p.0).chain([start.0]), None).padded(0.04);
-    let panel = scaled_panel(
-        panel_options(
-            plot,
-            size,
-            ("iteration", "objective"),
-            (Some((x.low, x.high)), None),
-        ),
-        scale,
-        y,
+    let (panel, panel_axes) = panel_options(
+        figure,
+        size,
+        ("iteration", "objective"),
+        (Some((x.low, x.high)), None),
     );
+    let panel_axes = scaled_panel(panel_axes, scale, y);
     let final_value = points.last().map(|p| p.1).filter(|v| v.is_finite());
     let start_edge = if start_record.is_some_and(|r| !r.feasible) {
         BAD_COLOR
@@ -1481,7 +1470,7 @@ fn history_objective_panel(
         axis_scales: true,
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(&panel, x, y, &decor)?;
+    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     if let Some(value) = final_value {
         final_value_line(&mut canvas, value);
     }

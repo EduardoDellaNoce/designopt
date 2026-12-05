@@ -194,8 +194,6 @@ pub(super) fn termination(value: designopt_surrogate::HyperparameterTermination)
     use designopt_surrogate::HyperparameterTermination as T;
     match value {
         T::Fixed => "fixed",
-        T::StepTolerance => "step-tolerance",
-        T::IterationLimit => "iteration-limit",
         T::NumericalFailure => "numerical-failure",
         T::OptimizerConverged => "optimizer-converged",
         T::OptimizerNonconvergence => "optimizer-nonconvergence",

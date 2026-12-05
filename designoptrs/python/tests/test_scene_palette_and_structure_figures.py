@@ -85,7 +85,7 @@ class SceneAndPaletteBehavior(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="designopt-azimuth-gif-") as directory:
             path = Path(directory) / "turn.gif"
             summary = azimuth_rotation_gif(scene, {"azimuth": 0.0}, path, rotation=rotation,
-                                           options={"width": 240, "height": 200},
+                                           figure={"width": 240, "height": 200},
                                            gif_options={"loop": 1, "duration": 100.0, "scale": 0.5})
             self.assertTrue(path.read_bytes().startswith(b"GIF89a"))
             self.assertEqual((summary["frame_count"], summary["delay_centiseconds"]), (4, 10))
@@ -96,12 +96,12 @@ class SceneAndPaletteBehavior(unittest.TestCase):
         """The GIF `workers` count does not change the file bytes, and zero workers raise ValueError."""
         scene = Scene3d(lines=[{"points": [[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]]}])
         rotation = {"duration": 1.0, "frames_per_second": 6.0}
-        options = {"width": 240, "height": 200}
-        plots = [azimuth_rotation_frame(scene, None, k, rotation=rotation, options=options)["plot"] for k in range(6)]
+        figure = {"width": 240, "height": 200}
+        plots = [azimuth_rotation_frame(scene, None, k, rotation=rotation, figure=figure)["plot"] for k in range(6)]
         with tempfile.TemporaryDirectory(prefix="designopt-gif-workers-") as directory:
             folder = Path(directory)
-            azimuth_rotation_gif(scene, None, folder / "turn.gif", rotation=rotation, options=options)
-            azimuth_rotation_gif(scene, None, folder / "turn-1.gif", rotation=rotation, options=options,
+            azimuth_rotation_gif(scene, None, folder / "turn.gif", rotation=rotation, figure=figure)
+            azimuth_rotation_gif(scene, None, folder / "turn-1.gif", rotation=rotation, figure=figure,
                                  gif_options={"workers": 1})
             write_gif(folder / "list.gif", plots, frames_per_second=6.0)
             write_gif(folder / "list-1.gif", plots, frames_per_second=6.0, workers=1)

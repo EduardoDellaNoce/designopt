@@ -132,7 +132,6 @@ fn csv_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<CsvOptions> {
                 "max_rows" => result.max_rows = checked_extract(&value)?,
                 "max_columns" => result.max_columns = checked_extract(&value)?,
                 "max_field_bytes" => result.max_field_bytes = checked_extract(&value)?,
-                "rectangular" => result.rectangular = checked_extract(&value)?,
                 name => return Err(PyValueError::new_err(format!("unknown CSV option: {name}"))),
             }
         }
@@ -438,8 +437,8 @@ impl PyWorkbook {
     ///
     /// Parameters:
     /// - `quantity_columns` (sequence of int): the zero-based response columns of a one-sheet
-    ///   workbook; the other columns are design variables. A two-sheet workbook checks it only for
-    ///   duplicates.
+    ///   workbook; the other columns are design variables. A two-sheet workbook requires an empty
+    ///   sequence.
     /// - `has_header` (bool): the first row of each sheet holds the names. Default True.
     /// - `limits`: see `Workbook`.
     ///
@@ -526,25 +525,32 @@ fn py_model_data<'py>(
 /// Parameters:
 /// - `path` (str or path): the file.
 /// - `options` (dict or None): `delimiter` (one ASCII character), `max_bytes`, `max_rows`,
-///   `max_columns`, `max_field_bytes`, and `rectangular` (bool; require equal row lengths). The
-///   native `CsvOptions` (designopt-io) documents the defaults. An unknown key raises `ValueError`.
+///   `max_columns`, and `max_field_bytes`. The native `CsvOptions` (designopt-io) documents the
+///   defaults. An unknown key raises `ValueError`.
+/// - `rectangular` (bool, default True): require equal row lengths. False accepts ragged rows.
 ///
 /// Returns: a list of rows, each a list of str.
-#[pyfunction(name="read_csv", signature=(path, *, options=None))]
-fn py_read_csv(path: PathBuf, options: Option<&Bound<'_, PyDict>>) -> PyResult<Vec<Vec<String>>> {
+#[pyfunction(name="read_csv", signature=(path, *, options=None, rectangular=true))]
+fn py_read_csv(
+    path: PathBuf,
+    options: Option<&Bound<'_, PyDict>>,
+    #[pyo3(from_py_with = checked_extract)] rectangular: bool,
+) -> PyResult<Vec<Vec<String>>> {
     let file = std::fs::File::open(path)
         .map_err(|error| pyo3::exceptions::PyOSError::new_err(error.to_string()))?;
-    designopt_io::csv::read_csv(file, &csv_options(options)?).map_err(native_error)
+    designopt_io::csv::read_csv(file, &csv_options(options)?, rectangular).map_err(native_error)
 }
-/// Write literal text rows to a CSV file with native quoting; `options` are as for `read_csv`.
-#[pyfunction(name="write_csv", signature=(path, rows, *, options=None))]
+/// Write literal text rows to a CSV file with native quoting; `options` and `rectangular` are as
+/// for `read_csv`.
+#[pyfunction(name="write_csv", signature=(path, rows, *, options=None, rectangular=true))]
 fn py_write_csv(
     path: PathBuf,
     rows: Vec<Vec<String>>,
     options: Option<&Bound<'_, PyDict>>,
+    #[pyo3(from_py_with = checked_extract)] rectangular: bool,
 ) -> PyResult<()> {
     let mut bytes = Vec::new();
-    designopt_io::csv::write_csv(&mut bytes, &rows, &csv_options(options)?)
+    designopt_io::csv::write_csv(&mut bytes, &rows, &csv_options(options)?, rectangular)
         .map_err(native_error)?;
     std::fs::write(path, bytes)
         .map_err(|error| pyo3::exceptions::PyOSError::new_err(error.to_string()))

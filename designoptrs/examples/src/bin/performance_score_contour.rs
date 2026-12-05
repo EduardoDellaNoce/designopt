@@ -42,7 +42,9 @@ use designopt_core::{
 };
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{FigureColumn, FigureShape};
-use designopt_plotting::{FieldLimits, PlotOptions, SvgPlot, contour_svg, contours_2d};
+use designopt_plotting::{
+    AxesOptions, FieldLimits, FigureOptions, SvgPlot, contour_svg, contours_2d,
+};
 use ndarray::{Array1, Array2, array};
 
 /// Score levels of the contour figure; the zero level is included.
@@ -256,13 +258,16 @@ fn contour_figure(coordinates: &[f64], scores: &Array1<f64>) -> Result<SvgPlot> 
     )?;
     contour_svg(
         &data,
-        &PlotOptions {
+        "score",
+        &FigureOptions {
             title: "Requirement score; the good/bad label uses both deficits".into(),
-            color_label: "score".into(),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        },
+        &AxesOptions {
             x_label: "first measure".into(),
             y_label: "second measure".into(),
             equal_aspect: Some(true),
-            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            ..AxesOptions::default()
         },
     )
 }

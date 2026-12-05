@@ -46,6 +46,25 @@ fn resumed_observations_and_ledger_can_lie_outside_narrowed_proposal_bounds() {
     assert!((model.predict(array![[0.5]].view()).unwrap().mean[[0, 0]] - 0.5).abs() < 1e-12);
 }
 
+/// A NaN in supplied initial responses is an input error, not an evaluation error.
+#[test]
+fn supplied_nan_response_is_invalid_input() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let mut strategy = ExplorationCandidateStrategy::default();
+    let result = train_from_observations(
+        LinearSurrogate::default,
+        |_: ArrayView2<'_, f64>| -> Result<Array2<f64>> { unreachable!("no evaluation") },
+        &bounds,
+        array![[0.0], [1.0]].view(),
+        array![[0.0], [f64::NAN]].view(),
+        &mut strategy,
+        &LearningRunOptions::default(),
+        &mut ChaCha8Rng::seed_from_u64(3),
+        None,
+    );
+    assert!(matches!(result, Err(DesignOptError::InvalidInput(_))));
+}
+
 /// A Gaussian margin cannot replace unavailable predictive uncertainty with numeric zero.
 #[test]
 fn acquisition_rejects_missing_uncertainty() {

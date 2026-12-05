@@ -11,6 +11,7 @@ use designopt_core::{
     MappingResponse, Result,
 };
 use designopt_point::constrained::NonlinearConstraints;
+use designopt_point::gradient_methods::GradientMethodOptions;
 use designopt_point::merit::{EvaluationOptions, Scalarizer};
 use designopt_point::workflow::{
     BayesianSolver, CombinedQuantityMapper, ConstraintLog, GradientSolver,
@@ -133,8 +134,8 @@ pub(super) fn point_solver(
     let population = ["options", "feasibility", "seed"];
     let gradient = ["options", "evaluation"];
     Ok(match designopt_core::choice!(name, SOLVER_NAMES) {
-        Some("sqp") => PointSolver::Sqp(super::constrained::sequential_options(options)?),
-        Some("slp") => PointSolver::Slp(super::constrained::sequential_options(options)?),
+        Some("sqp") => PointSolver::Sqp(super::constrained::sqp_options(options)?),
+        Some("slp") => PointSolver::Slp(super::constrained::slp_options(options)?),
         Some("augmented-lagrangian") => {
             PointSolver::AugmentedLagrangian(super::constrained::augmented_options(options)?)
         }
@@ -223,22 +224,41 @@ pub(super) fn point_solver(
                 seed: seed_field(record.as_ref())?,
             })
         }
-        Some("steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton") => {
+        Some(
+            method @ ("steepest-descent" | "conjugate-gradient" | "quasi-newton"
+            | "modified-newton"),
+        ) => {
             let record = wrapper(options, name, &gradient)?;
-            let solver = GradientSolver {
-                options: super::gradient::local_options(
-                    dictionary_field(record.as_ref(), "options")?.as_ref(),
-                )?,
-                evaluation: evaluation_field(record.as_ref(), errors)?,
-            };
-            match designopt_core::choice!(
-                name,
-                ["steepest-descent", "conjugate-gradient", "quasi-newton"]
-            ) {
-                Some("steepest-descent") => PointSolver::SteepestDescent(solver),
-                Some("conjugate-gradient") => PointSolver::ConjugateGradient(solver),
-                Some("quasi-newton") => PointSolver::QuasiNewton(solver),
-                _ => PointSolver::ModifiedNewton(solver),
+            let options = super::gradient::method_options_onto(
+                dictionary_field(record.as_ref(), "options")?.as_ref(),
+                super::gradient::default_method_options(method),
+            )?;
+            let evaluation = evaluation_field(record.as_ref(), errors)?;
+            match options {
+                GradientMethodOptions::SteepestDescent(options) => {
+                    PointSolver::SteepestDescent(GradientSolver {
+                        options,
+                        evaluation,
+                    })
+                }
+                GradientMethodOptions::ConjugateGradient(options) => {
+                    PointSolver::ConjugateGradient(GradientSolver {
+                        options,
+                        evaluation,
+                    })
+                }
+                GradientMethodOptions::QuasiNewton(options) => {
+                    PointSolver::QuasiNewton(GradientSolver {
+                        options,
+                        evaluation,
+                    })
+                }
+                GradientMethodOptions::ModifiedNewton(options) => {
+                    PointSolver::ModifiedNewton(GradientSolver {
+                        options,
+                        evaluation,
+                    })
+                }
             }
         }
         Some("limited-memory-bfgs") => {

@@ -1317,7 +1317,7 @@ class FunctionalDesignMapping(Protocol):
         """
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class ContinuousVariableMapping:
     """Convert nodal design values into interpolation functions, then evaluate the system mapping.
 
@@ -1326,9 +1326,10 @@ class ContinuousVariableMapping:
     location of a free node replaces that node, so one location never holds two independent
     values.
 
-    Construction normalizes the fields in place: ``parameter_points`` then holds only the free
-    locations that no fixed point covers, ``fixed_points`` holds sorted locations with equal
-    locations merged, and ``interpolation_options`` holds a copied dictionary.
+    The instance is immutable. Construction normalizes the fields: ``parameter_points`` then
+    holds read-only copies of the free locations that no fixed point covers, ``fixed_points``
+    holds read-only sorted locations with equal locations merged, and ``interpolation_options``
+    holds a copied dictionary.
 
     Parameters
     ----------
@@ -1373,16 +1374,16 @@ class ContinuousVariableMapping:
         points = tuple(as_vector(value, name="parameter_points") for value in self.parameter_points)
         if not points or any(np.any(np.diff(value) <= 0.0) for value in points):
             raise ValueError("each continuous variable needs increasing parameter points")
-        self.parameter_points = points
-        if self.fixed_points is None:
-            self.fixed_points = tuple(
+        fixed_points = self.fixed_points
+        if fixed_points is None:
+            fixed_points = tuple(
                 (np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)) for _ in points
             )
-        if len(self.fixed_points) != len(points):
+        if len(fixed_points) != len(points):
             raise ValueError("fixed_points must contain one pair per continuous variable")
         validated_fixed: list[tuple[FloatArray, FloatArray]] = []
         remaining_free: list[FloatArray] = []
-        for free_x, (fixed_x, fixed_y) in zip(points, self.fixed_points, strict=True):
+        for free_x, (fixed_x, fixed_y) in zip(points, fixed_points, strict=True):
             x = as_vector(fixed_x, name="fixed_x")
             y = as_vector(fixed_y, name="fixed_y", size=x.size)
             unique_x, first = np.unique(x, return_index=True)
@@ -1394,11 +1395,40 @@ class ContinuousVariableMapping:
             free_x = free_x[~np.isin(free_x, x)]
             if free_x.size + x.size == 0:
                 raise ValueError("each continuous variable needs free or fixed parameter points")
-            remaining_free.append(free_x)
-            validated_fixed.append((x, y))
-        self.parameter_points = tuple(remaining_free)
-        self.fixed_points = tuple(validated_fixed)
-        self.interpolation_options = dict(self.interpolation_options)
+            remaining_free.append(cast(FloatArray, read_only_array(free_x)))
+            validated_fixed.append(
+                (cast(FloatArray, read_only_array(x)), cast(FloatArray, read_only_array(y)))
+            )
+        object.__setattr__(self, "parameter_points", tuple(remaining_free))
+        object.__setattr__(self, "fixed_points", tuple(validated_fixed))
+        object.__setattr__(self, "interpolation_options", dict(self.interpolation_options))
+
+    def __reduce__(
+        self,
+    ) -> tuple[
+        type[ContinuousVariableMapping],
+        tuple[
+            FunctionalDesignMapping | Callable[[FunctionalDesignBatch], object],
+            tuple[FloatArray, ...],
+            tuple[tuple[FloatArray, FloatArray], ...] | None,
+            InterpolatorFactory,
+            Mapping[str, object],
+        ],
+    ]:
+        """Rebuild this mapping through its constructor for pickle, ``copy``, and ``deepcopy``.
+
+        Notes
+        -----
+        Pickle restores NumPy arrays as writable arrays and does not call ``__post_init__``. The
+        constructor stores read-only copies again, so a restored node cannot change later.
+        """
+        return type(self), (
+            self.system_function,
+            self.parameter_points,
+            self.fixed_points,
+            self.interpolator_factory,
+            self.interpolation_options,
+        )
 
     @property
     def n_discrete_values(self) -> int:
@@ -1442,17 +1472,13 @@ class ContinuousVariableMapping:
         samples = as_samples(design_sample)
         if samples.shape[1] != self.n_discrete_values:
             raise ValueError("sample width does not match the discretization")
-        fixed_points = self.fixed_points
-        if fixed_points is None:
-            raise RuntimeError("continuous-variable fixed points were not initialized")
+        # Construction replaced None, and it keeps free locations apart from fixed ones.
+        fixed_points = cast(tuple[tuple[FloatArray, FloatArray], ...], self.fixed_points)
         prepared: list[tuple[int, FloatArray, FloatArray, IntArray]] = []
         for points, (fixed_x, fixed_y) in zip(self.parameter_points, fixed_points, strict=True):
-            x = np.concatenate((points, as_vector(fixed_x, name="fixed_x")))
+            x = np.concatenate((points, fixed_x))
             order = np.argsort(x, kind="stable")
-            x = x[order]
-            if np.unique(x).size != x.size:
-                raise ValueError("fixed and variable interpolation points must be unique")
-            prepared.append((points.size, x, as_vector(fixed_y, name="fixed_y"), order))
+            prepared.append((points.size, x[order], fixed_y, order))
         interpolation_options = dict(self.interpolation_options)
         functional_samples: list[tuple[Callable[[object], FloatArray], ...]] = []
         if self.interpolator_factory is _default_interpolator_factory and set(

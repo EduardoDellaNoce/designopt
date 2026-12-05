@@ -34,7 +34,7 @@ fn relatively_close(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() <= 1e-12 * expected.abs()
 }
 
-/// Both largest-box branches give hand-computed good boxes, and a zero-area good-design set is rejected.
+/// Both largest-box branches give hand-computed good boxes; an empty and a zero-area good set give distinct errors.
 #[test]
 fn analytic_crash_boxes_satisfy_energy_order_and_acceleration() {
     for (limit, lower, upper, vertices) in [
@@ -70,7 +70,14 @@ fn analytic_crash_boxes_satisfy_energy_order_and_acceleration() {
             assert!(row[0] <= 1e-12 && row[1] <= limit + 1e-12 && row[2] <= 1e-12);
         }
     }
-    assert!(car_crash_good_geometry([2.0, 1.0, 1.0, 2.0], 1.0).is_err());
+    // E = 4 J and M = 2 N = E / (1 + 1): the good set is the single point (2, 2).
+    let message = |result: designopt_core::Result<_>| match result {
+        Err(designopt_core::DesignOptError::InvalidInput(message)) => message,
+        other => panic!("expected InvalidInput, got {other:?}"),
+    };
+    assert!(message(car_crash_good_geometry([2.0, 1.0, 1.0, 2.0], 1.0)).contains("zero area"));
+    // A lower limit force M = 1 N cannot absorb E = 4 J at all.
+    assert!(message(car_crash_good_geometry([2.0, 1.0, 1.0, 2.0], 0.5)).contains("empty"));
 }
 
 /// The exact good share of a box agrees with a fine grid of model labels, and the exact cases hold.

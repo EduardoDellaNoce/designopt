@@ -6,11 +6,12 @@ use std::path::Path;
 use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
 use designopt_point::constrained::{
     ConstrainedIteration, ConstrainedOptions, ConstraintResiduals, ConstraintTolerances,
-    DifferenceScheme, NonlinearConstraints, SequentialOptions, sequential_linear_programming,
+    DifferenceScheme, NonlinearConstraints, SlpOptions, sequential_linear_programming,
 };
 use designopt_point::differentiation::{FirstDerivativeStencil, HessianDifferences};
 use designopt_point::gradient_methods::{
-    GradientCallbacks, LocalOptions, modified_newton, quasi_newton, steepest_descent,
+    GradientCallbacks, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions, modified_newton,
+    quasi_newton, steepest_descent,
 };
 use designopt_point::least_squares::{GaussNewtonOptions, LeastSquaresOptions, gauss_newton};
 use designopt_point::{OptimizationStatus, PointBounds, RowBatchObjective};
@@ -99,10 +100,13 @@ fn quartic(x: ArrayView1<'_, f64>) -> Result<f64> {
 fn general_gradient_stencil_drives_quasi_newton_to_the_minimum() {
     let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0]).unwrap();
     let five = array![-2.0, -1.0, 0.0, 1.0, 2.0];
-    let options = LocalOptions {
-        gradient_relative_points: Some(five.clone()),
-        use_relative_step_size: false,
-        gradient_step: 1e-3.into(),
+    let options = QuasiNewtonOptions {
+        local: LocalOptions {
+            gradient_relative_points: Some(five.clone()),
+            use_relative_step_size: false,
+            gradient_step: 1e-3.into(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let result = quasi_newton(
@@ -119,7 +123,7 @@ fn general_gradient_stencil_drives_quasi_newton_to_the_minimum() {
     let options = LocalOptions {
         max_iterations: 1,
         gradient_step: 0.1.into(),
-        ..options
+        ..options.local
     };
     let result = steepest_descent(
         &mut quartic,
@@ -225,16 +229,7 @@ fn derivative_option_conflicts_are_rejected_before_model_work() {
             ..Default::default()
         },
         LocalOptions {
-            hessian_relative_points: Some(array![0.0, 1.0]),
-            ..Default::default()
-        },
-        LocalOptions {
             gradient_relative_points: Some(array![0.0, 0.0, 1.0]),
-            ..Default::default()
-        },
-        LocalOptions {
-            hessian_relative_points: Some(array![-1.0, 0.0, 1.0]),
-            hessian_differences: HessianDifferences::ObjectiveTwoProbe,
             ..Default::default()
         },
         LocalOptions {
@@ -245,6 +240,20 @@ fn derivative_option_conflicts_are_rejected_before_model_work() {
     for options in &local {
         assert!(invalid(options.validate()));
     }
+    let newton = [
+        ModifiedNewtonOptions {
+            hessian_relative_points: Some(array![0.0, 1.0]),
+            ..Default::default()
+        },
+        ModifiedNewtonOptions {
+            hessian_relative_points: Some(array![-1.0, 0.0, 1.0]),
+            hessian_differences: HessianDifferences::ObjectiveTwoProbe,
+            ..Default::default()
+        },
+    ];
+    for options in &newton {
+        assert!(invalid(options.validate()));
+    }
     assert!(invalid(
         LeastSquaresOptions {
             evaluation_batch_size: Some(0),
@@ -253,8 +262,11 @@ fn derivative_option_conflicts_are_rejected_before_model_work() {
         .validate()
     ));
     assert!(invalid(
-        ConstrainedOptions {
-            difference_scheme: DifferenceScheme::OneSided,
+        SlpOptions {
+            common: ConstrainedOptions {
+                difference_scheme: DifferenceScheme::OneSided,
+                ..Default::default()
+            },
             jacobian_relative_points: Some(array![-1.0, 0.0, 1.0]),
             ..Default::default()
         }
@@ -347,13 +359,16 @@ fn derivative_records_hold_the_probes_of_each_iteration() {
 fn newton_reuse_shares_one_record() {
     let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0]).unwrap();
     for offsets in [None, Some(array![-2.0, -1.0, 0.0, 1.0, 2.0])] {
-        let options = LocalOptions {
-            max_iterations: 1,
-            gradient_step: 1e-4.into(),
+        let options = ModifiedNewtonOptions {
+            local: LocalOptions {
+                max_iterations: 1,
+                gradient_step: 1e-4.into(),
+                gradient_relative_points: offsets.clone(),
+                retain_derivative_records: true,
+                ..Default::default()
+            },
             hessian_step: 1e-4.into(),
-            gradient_relative_points: offsets.clone(),
             hessian_relative_points: offsets,
-            retain_derivative_records: true,
             ..Default::default()
         };
         let result = modified_newton(
@@ -393,6 +408,37 @@ fn newton_reuse_shares_one_record() {
             *record.gradient.as_ref().unwrap()
         );
     }
+}
+
+/// Modified Newton with a forward gradient stencil runs its own gradient sweep.
+#[test]
+fn newton_forward_stencil_keeps_its_own_gradient_sweep() {
+    let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0]).unwrap();
+    let options = ModifiedNewtonOptions {
+        local: LocalOptions {
+            max_iterations: 1,
+            gradient_step: 1e-4.into(),
+            gradient_stencil: FirstDerivativeStencil::Forward,
+            retain_derivative_records: true,
+            ..Default::default()
+        },
+        hessian_step: 1e-4.into(),
+        ..Default::default()
+    };
+    let result = modified_newton(
+        &mut bowl,
+        array![0.0, 0.0].view(),
+        &bounds,
+        &options,
+        GradientCallbacks::default(),
+        None,
+    )
+    .unwrap();
+    let record = &result.history[0];
+    assert_ne!(
+        record.gradient_record.as_ref().unwrap().evaluation_points,
+        record.hessian_record.as_ref().unwrap().evaluation_points
+    );
 }
 
 /// Least-squares and constrained records keep the outputs of their sweeps.
@@ -441,13 +487,13 @@ fn least_squares_and_constrained_records_keep_their_outputs() {
         ConstraintTolerances::uniform(1, 1, 1e-6).unwrap(),
     )
     .unwrap();
-    let options = SequentialOptions {
+    let options = SlpOptions {
         move_limit: 0.25,
         common: ConstrainedOptions {
             max_iterations: 1,
-            retain_derivative_records: true,
             ..Default::default()
         },
+        retain_derivative_records: true,
         ..Default::default()
     };
     let result = sequential_linear_programming(
@@ -494,12 +540,12 @@ fn general_constraint_stencil_reports_rejected_probes_as_unavailable() {
     .with_rejection();
     let mut statuses = Vec::new();
     for offsets in [Some(array![-1.0, 0.0, 1.0]), None] {
-        let options = SequentialOptions {
+        let options = SlpOptions {
             common: ConstrainedOptions {
-                jacobian_relative_points: offsets,
                 max_iterations: 1,
                 ..Default::default()
             },
+            jacobian_relative_points: offsets,
             ..Default::default()
         };
         let result = sequential_linear_programming(
@@ -538,12 +584,12 @@ fn inactive_inequality_with_finite_probes_is_unavailable_on_the_general_stencil(
     .unwrap()
     .with_rejection();
     for offsets in [None, Some(array![-1.0, 0.0, 1.0])] {
-        let options = SequentialOptions {
+        let options = SlpOptions {
             common: ConstrainedOptions {
-                jacobian_relative_points: offsets,
                 max_iterations: 1,
                 ..Default::default()
             },
+            jacobian_relative_points: offsets,
             ..Default::default()
         };
         let mut stop = |_: &ConstrainedIteration| true;
@@ -574,14 +620,14 @@ fn record_retention_keeps_the_result_of_a_far_clipped_constrained_sweep() {
     .unwrap();
     let mut results = Vec::new();
     for retain in [false, true] {
-        let options = SequentialOptions {
+        let options = SlpOptions {
             common: ConstrainedOptions {
                 // Both probes clip to the bounds, so the applied offsets are about `1e-309` in units of the step.
                 gradient_step: 1e308,
                 max_iterations: 1,
-                retain_derivative_records: retain,
                 ..Default::default()
             },
+            retain_derivative_records: retain,
             ..Default::default()
         };
         let mut stop = |_: &ConstrainedIteration| true;

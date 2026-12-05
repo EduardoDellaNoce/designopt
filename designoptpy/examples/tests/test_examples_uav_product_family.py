@@ -27,6 +27,7 @@ from designoptpy.sso.family import (
     AssignmentScheme,
     CommonDesignOptions,
     CommonDesignResult,
+    SearchOutcome,
     find_common_design,
     scipy_bounded_optimizer,
 )
@@ -108,8 +109,7 @@ def test_racer_speed_and_surveyor_hover_time_suit_the_capped_model() -> None:
     """The racer and surveyor requirements suit the capped model and keep their character."""
     problem = uav_problem()
     racer, surveyor = 2, 3
-    # The model caps the rotor speed at Kv * V / 60. With the cap, the former 75 m/s
-    # and 90 min left the racer and surveyor frame regions apart from the others.
+    # The model caps the rotor speed at Kv * V / 60. The limits are chosen for that cap.
     assert problem.performance_lower[racer, 2] == 60.0
     assert problem.performance_lower[surveyor, 1] == 50.0
     assert np.argmax(problem.performance_lower[:, 2]) == racer
@@ -120,7 +120,7 @@ def test_assignment_cost_scales_motor_demand_and_adds_one_complexity_cost_per_de
     """Assignment cost pools four motors per aircraft and adds one complexity cost per design."""
     component = QUADROTOR_COMPONENTS["motor"]
     designs = np.array([[2000.0, 40.0, 30.0], [5000.0, 20.0, 15.0]])
-    unit = component.cost(designs)
+    unit = component.cost(designs[:, component.cost_column])
     exponent = -0.01
     # Design A serves 100 + 300 aircraft (n = 1600 motors), design B 200 (n = 800).
     expected = 1600.0 * unit[0] * 1600.0**exponent + 800.0 * unit[1] * 800.0**exponent + 2 * 1000.0
@@ -133,6 +133,20 @@ def test_assignment_cost_scales_motor_demand_and_adds_one_complexity_cost_per_de
         complexity_cost=1000.0,
     )
     assert_allclose(cost, expected, rtol=1e-14)
+
+
+@pytest.mark.parametrize("mass", [np.nan, 0.0, -1.0])
+def test_assignment_cost_rejects_an_invalid_coordinate_outside_the_cost_column(mass: float) -> None:
+    """Assignment cost rejects a priced design with an invalid coordinate the cost fit ignores."""
+    with pytest.raises(ValueError, match="positive finite"):
+        assignment_cost(
+            np.array([2600.0, 48.0, mass]),
+            AssignmentScheme((0,)),
+            component=QUADROTOR_COMPONENTS["motor"],
+            units=np.array([100.0]),
+            exponent=-0.01,
+            complexity_cost=1000.0,
+        )
 
 
 def test_hull_rows_hold_at_every_accepted_design() -> None:
@@ -333,7 +347,7 @@ def test_memoized_common_design_returns_the_result_of_a_new_search() -> None:
 def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
     tiny_study: UavFamilyResult, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Shared step 6 answers keep every run and search no region subset twice."""
+    """Shared step 6 answers keep every run, search no subset twice, and evaluate less."""
     spaces = tiny_study.solution_spaces
     family = tiny_study.component_family
     assert spaces is not None and family is not None
@@ -383,14 +397,31 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
                 (item.assignment, item.cost) for item in first.assignment_results
             ]
             independent_searches = [(item.members, item.result) for item in first.subset_results]
-            # A later run records only the searches that it still needs.
-            for search in ((item.members, item.result) for item in second.subset_results):
-                assert search in independent_searches
+            # A later run records only the searches that it still needs. The shared finder returns
+            # library proofs, which the workflow reports as finder claims and their trusted prunes.
+            for item in second.subset_results:
+                result = item.result
+                if result.reason == "finder-infeasible-subset":
+                    result = replace(
+                        result,
+                        reason="certified-infeasible-subset",
+                        certificate="contains-certified-infeasible-subset",
+                    )
+                if result.finder_infeasible:
+                    result = replace(result, outcome=SearchOutcome.CERTIFIED_INFEASIBLE)
+                assert (item.members, result) in independent_searches
             for block in design.reshape(-1, width):
                 assert hull(block)[0] <= _TINY_STUDY.constraint_tolerance
             first_count = first.diagnostics.common_design_evaluations
             assert second.diagnostics.common_design_evaluations <= first_count
             requested += first_count
+        np.testing.assert_array_equal(joint.finite_cost_assignments, alone.finite_cost_assignments)
+        # Both runs start with the all-shared and all-unshared assignments, so the second
+        # run reuses at least these answers.
+        assert (
+            joint.runs[1].diagnostics.assignment_evaluations
+            < alone.runs[1].diagnostics.assignment_evaluations
+        )
     # The second run reuses the answers of the first. Solved assignments alone also
     # cut searches, so only the subset record detects a subset searched again.
     assert 0 < len(searched_subsets) < requested
@@ -418,41 +449,6 @@ def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamily
         np.testing.assert_array_equal(
             np.asarray(pooled.component.final_component_measure),
             np.asarray(serial.component.final_component_measure),
-        )
-
-
-def test_shared_metaheuristic_answers_keep_the_runs_and_cut_the_cost_solves(
-    tiny_study: UavFamilyResult,
-) -> None:
-    """Shared step 6 answers keep the selected assignments and costs with fewer evaluations."""
-    assert tiny_study.solution_spaces is not None and tiny_study.component_family is not None
-    regions = [
-        tuple(candidate_regions(space.component)[index] for space in tiny_study.solution_spaces)
-        for index in range(len(QUADROTOR_COMPONENTS))
-    ]
-    studies = [
-        metaheuristic_study(
-            tiny_study.problem,
-            regions,
-            tiny_study.component_family,
-            replace(_TINY_STUDY, number_metaheuristic_runs=2, share_metaheuristic_answers=share),
-            4,
-        )
-        for share in (False, True)
-    ]
-    independent, shared = studies
-    for alone, together in zip(independent, shared, strict=True):
-        for first, reused in zip(alone.runs, together.runs, strict=True):
-            assert reused.candidate.assignment == first.candidate.assignment
-            assert reused.candidate.optimization.cost == first.candidate.optimization.cost
-        np.testing.assert_array_equal(
-            together.finite_cost_assignments, alone.finite_cost_assignments
-        )
-        # Both runs start with the all-shared and all-unshared assignments, so the second
-        # run reuses at least these answers.
-        assert (
-            together.runs[1].diagnostics.assignment_evaluations
-            < alone.runs[1].diagnostics.assignment_evaluations
         )
 
 

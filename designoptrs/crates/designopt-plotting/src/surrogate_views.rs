@@ -11,7 +11,8 @@ use crate::frame::{
 use crate::panels::nest;
 use crate::style::{BACKGROUND, BLUE, FONT_FAMILY, MUTED_TEXT, NEUTRAL_COLOR, TEXT};
 use crate::{
-    Axis, Canvas, Decor, DesignOptError, FigureText, PlotOptions, Result, SvgPlot, invalid,
+    AxesOptions, Axis, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Result, SvgPlot,
+    invalid,
 };
 use ndarray::{Array1, Array2, ArrayView2};
 use std::collections::BTreeSet;
@@ -183,7 +184,7 @@ struct PlacedPanel {
 /// with column `j` replaced by equally spaced values from its training minimum to its maximum,
 /// both ends included.
 /// An error of `predict` returns unchanged. The figure uses the default text sizes of
-/// [`PlotOptions`] and the [`crate::TextInterpreter::Tex`] markup.
+/// [`FigureOptions`] and the [`crate::TextInterpreter::Tex`] markup.
 ///
 /// # Figure
 ///
@@ -450,7 +451,7 @@ fn section_grid(
         .map(|(half_width, axis)| *half_width < 0.02 * (0.5 * axis.high - 0.5 * axis.low))
         .collect();
 
-    // The view draws the default text sizes of `PlotOptions`; its panels use the same defaults.
+    // The view draws the default text sizes of `FigureOptions`; its panels use the same defaults.
     let text = FigureText::STANDARD;
     // Layout: the first column holds the vertical tick labels and axis label, the bottom row the
     // horizontal ones. Other panels leave these bands out, so every data area has one size.
@@ -485,8 +486,18 @@ fn section_grid(
         let mut left_edge = 0.0;
         for (column, section) in sections.iter().enumerate() {
             let first_column = column == 0;
-            let panel = PlotOptions {
+            let panel = FigureOptions {
                 title: String::new(),
+                width: if first_column {
+                    options.panel_width
+                } else {
+                    inner_width
+                },
+                height: data_height + TOP_BAND + if bottom { BOTTOM_BAND } else { INNER_BAND },
+                max_points: options.max_points,
+                ..FigureOptions::default()
+            };
+            let panel_axes = AxesOptions {
                 x_label: if bottom {
                     x_names[section.variable].clone()
                 } else {
@@ -497,16 +508,9 @@ fn section_grid(
                 } else {
                     String::new()
                 },
-                width: if first_column {
-                    options.panel_width
-                } else {
-                    inner_width
-                },
-                height: data_height + TOP_BAND + if bottom { BOTTOM_BAND } else { INNER_BAND },
                 x_limits: Some((column_axes[column].low, column_axes[column].high)),
                 y_limits: Some((row_axes[row].low, row_axes[row].high)),
-                max_points: options.max_points,
-                ..PlotOptions::default()
+                ..AxesOptions::default()
             };
             let decor = Decor {
                 left_margin: Some(if first_column { gutter } else { INNER_LEFT }),
@@ -517,7 +521,13 @@ fn section_grid(
                 items: "training points",
                 ..Decor::default()
             };
-            let mut canvas = Canvas::new(&panel, column_axes[column], row_axes[row], &decor)?;
+            let mut canvas = Canvas::new(
+                &panel,
+                &panel_axes,
+                column_axes[column],
+                row_axes[row],
+                &decor,
+            )?;
             let blue = rgb(BLUE);
             let mean = section.mean.column(measure);
             // Band: the lower edge forward, then the upper edge backward.
@@ -1101,24 +1111,26 @@ fn support_rows(
 ///
 /// `samples` holds finite training designs with two columns. `support_vectors` holds optional
 /// finite support vectors in the coordinates of `samples`; a matrix without rows counts as none.
-/// `options` sets the title, axis labels, size, axis limits, `max_points`, and `equal_aspect`, as
-/// for [`crate::scatter_svg`]. The accepted group is drawn as green filled circles, the rejected
-/// group as red crosses, and each support vector as a dark grey open ring about 1.8 times the
-/// class-marker radius, drawn last. Above 40 samples, the markers and rings are smaller and the
-/// rings lighter, so dense regions stay readable. The legend names `accepted (label: <p>)`, the
-/// rejected text (`rejected (label: <o>)`, `rejected (other labels)`, or `rejected (no other
-/// label)`), and `support vector` when one is supplied. Automatic axes include the support
-/// vectors. With `options.equal_aspect` set to `None`, the axes share one screen scale when both
-/// axis labels end with the same unit in parentheses. `plotted` counts the training rows;
-/// `skipped` is zero, because the samples must be finite.
+/// `figure` sets the title, size, and `max_points`; `axes` sets the axis labels, axis limits, and
+/// `equal_aspect`, as for [`crate::scatter_svg`]. The accepted group is drawn as green filled
+/// circles, the rejected group as red crosses, and each support vector as a dark grey open ring
+/// about 1.8 times the class-marker radius, drawn last. Above 40 samples, the markers and rings are
+/// smaller and the rings lighter, so dense regions stay readable. The legend names
+/// `accepted (label: <p>)`, the rejected text (`rejected (label: <o>)`, `rejected (other labels)`,
+/// or `rejected (no other label)`), and `support
+/// vector` when one is supplied. Automatic axes include the support vectors. With
+/// `axes.equal_aspect` set to `None`, the axes share one screen scale when both axis labels end
+/// with the same unit in parentheses. `plotted` counts the training rows; `skipped` is zero,
+/// because the samples must be finite.
 ///
 /// # Errors
 ///
-/// [`DesignOptError::InvalidInput`] when `options` fail [`PlotOptions::validate`] or an axis
-/// scale is not linear; when the samples are not finite with two columns; when `labels` break the
-/// rules of [`ClassLabels`] or do not have one entry per row; when the support vectors have another
-/// column count or a nonfinite value; when the training rows plus support vectors exceed
-/// `max_points`; or when a label text is too long or holds characters that XML forbids.
+/// [`DesignOptError::InvalidInput`] when `figure` fails [`FigureOptions::validate`], `axes` fails
+/// [`AxesOptions::validate`], or an axis scale is not linear; when the samples are not finite with
+/// two columns; when `labels` break the rules of [`ClassLabels`] or do not have one entry per row;
+/// when the support vectors have another column count or a nonfinite value; when the training rows
+/// plus support vectors exceed `max_points`; or when a label text is too long or holds characters
+/// that XML forbids.
 ///
 /// # Examples
 ///
@@ -1131,17 +1143,20 @@ fn support_rows(
 ///     samples.view(),
 ///     ClassLabels::Boolean { labels: &labels, positive_class: None },
 ///     support.map(|vectors| vectors.view()),
-///     &PlotOptions::default(),
+///     &FigureOptions::default(),
+///     &AxesOptions::default(),
 /// )?;
 /// ```
 pub fn classifier_training_svg(
     samples: ArrayView2<'_, f64>,
     labels: ClassLabels<'_>,
     support_vectors: Option<ArrayView2<'_, f64>>,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
-    require_linear_scales(options)?;
+    figure.validate()?;
+    axes.validate()?;
+    require_linear_scales(axes)?;
     check_training_samples(samples, 2)?;
     let rows = samples.nrows();
     let groups = training_groups(labels, rows)?;
@@ -1149,7 +1164,7 @@ pub fn classifier_training_svg(
     let support_count = support.map_or(0, |vectors| vectors.nrows());
     if rows
         .checked_add(support_count)
-        .is_none_or(|count| count > options.max_points)
+        .is_none_or(|count| count > figure.max_points)
     {
         return Err(invalid(
             "training samples and support vectors exceed max_points",
@@ -1165,8 +1180,8 @@ pub fn classifier_training_svg(
         }
         values
     };
-    let x = Axis::from_values(values(0).into_iter(), options.x_limits);
-    let y = Axis::from_values(values(1).into_iter(), options.y_limits);
+    let x = Axis::from_values(values(0).into_iter(), axes.x_limits);
+    let y = Axis::from_values(values(1).into_iter(), axes.y_limits);
     let (radius, opacity) = scatter_marker(rows);
     // Dense data get lighter, thinner rings, which scale with the smaller class markers.
     let (ring_color, ring_width) = if rows > 40 {
@@ -1203,11 +1218,11 @@ pub fn classifier_training_svg(
     let decor = Decor {
         legend,
         legend_marker: Some((radius, opacity)),
-        equal_aspect: spatial_equal_aspect(options),
+        equal_aspect: spatial_equal_aspect(axes),
         items: "training samples",
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     // The accepted group first, then the rejected group, then the rings above both.
     for group in [true, false] {
         let (color, shape) = if group {
@@ -1485,7 +1500,7 @@ struct FoldCell {
 /// all folds and hides that spread. The residual panel enlarges the vertical scale of the errors,
 /// so it shows a trend with the observed value or a spread that grows with the response.
 ///
-/// The figure uses the default text sizes of [`PlotOptions`] and the
+/// The figure uses the default text sizes of [`FigureOptions`] and the
 /// [`crate::TextInterpreter::Tex`] markup. The metrics are displayed as supplied, never
 /// recomputed.
 ///
@@ -1683,7 +1698,7 @@ pub fn cross_validation_svg(
             high: reach,
         })
         .collect();
-    // The view draws the default text sizes of `PlotOptions`; its panels use the same defaults.
+    // The view draws the default text sizes of `FigureOptions`; its panels use the same defaults.
     let text = FigureText::STANDARD;
     let gutter = (ranges
         .iter()
@@ -1742,8 +1757,13 @@ pub fn cross_validation_svg(
             ),
             (Some(fold), false) => format!("fold {}", fold + 1),
         };
-        let panel = PlotOptions {
+        let panel = FigureOptions {
             title: String::new(),
+            width: cell_width,
+            height: (top_band + side + bottom_band) as u32,
+            ..FigureOptions::default()
+        };
+        let panel_axes = AxesOptions {
             x_label: if cell.bottom && !residuals {
                 format!("observed {name}")
             } else {
@@ -1754,11 +1774,9 @@ pub fn cross_validation_svg(
             } else {
                 String::new()
             },
-            width: cell_width,
-            height: (top_band + side + bottom_band) as u32,
             x_limits: Some((axis.low, axis.high)),
             y_limits: Some((axis.low, axis.high)),
-            ..PlotOptions::default()
+            ..AxesOptions::default()
         };
         let decor = Decor {
             left_margin: Some(gutter),
@@ -1769,7 +1787,7 @@ pub fn cross_validation_svg(
             items,
             ..Decor::default()
         };
-        let mut canvas = Canvas::new(&panel, axis, axis, &decor)?;
+        let mut canvas = Canvas::new(&panel, &panel_axes, axis, axis, &decor)?;
         let line = options.show_reference_line && ranges[measure].is_some();
         if index == 0 {
             first_line = line;
@@ -1809,8 +1827,13 @@ pub fn cross_validation_svg(
         skipped += omitted;
         if residuals {
             let errors = residual_axes[measure];
-            let panel = PlotOptions {
+            let panel = FigureOptions {
                 title: String::new(),
+                width: cell_width,
+                height: TOP_BAND + residual_height as u32 + BOTTOM_BAND,
+                ..FigureOptions::default()
+            };
+            let panel_axes = AxesOptions {
                 x_label: if cell.bottom {
                     format!("observed {name}")
                 } else {
@@ -1821,11 +1844,9 @@ pub fn cross_validation_svg(
                 } else {
                     String::new()
                 },
-                width: cell_width,
-                height: TOP_BAND + residual_height as u32 + BOTTOM_BAND,
                 x_limits: Some((axis.low, axis.high)),
                 y_limits: Some((errors.low, errors.high)),
-                ..PlotOptions::default()
+                ..AxesOptions::default()
             };
             let decor = Decor {
                 left_margin: Some(gutter),
@@ -1834,7 +1855,7 @@ pub fn cross_validation_svg(
                 items,
                 ..Decor::default()
             };
-            let mut canvas = Canvas::new(&panel, axis, errors, &decor)?;
+            let mut canvas = Canvas::new(&panel, &panel_axes, axis, errors, &decor)?;
             if options.show_reference_line {
                 reference(&mut canvas, (axis.low, 0.0), (axis.high, 0.0));
             }

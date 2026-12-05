@@ -380,9 +380,8 @@ def linear_programming_demo(
     -----
     The function prints the problem, the check line, and the multipliers of the three
     inequalities and the dual lower bound of the simplex certificate, beside their analytical
-    values. A stopped run has no certificate, so these print ``unavailable``. The initial design
-    ``[0.1, 0.1]`` supplies only the dimension and the bound check; the simplex does not start
-    there.
+    values. A stopped run has no certificate, so these print ``unavailable``. The simplex takes
+    no initial design; the lesson start ``[0.1, 0.1]`` serves only the SLP demonstration.
     """
     _check_tolerance(feasibility_tolerance)
     options = SimplexOptions(max_iterations=max_iterations, tolerance=tolerance)
@@ -397,7 +396,6 @@ def linear_programming_demo(
     )
     result = optimization_linear_programming(
         linear_objective,
-        [0.1, 0.1],
         [0.0, 0.0],
         [10.0, 10.0],
         linear_inequalities,

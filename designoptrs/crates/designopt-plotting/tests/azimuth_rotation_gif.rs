@@ -9,8 +9,8 @@
 use designopt_core::parallel::WorkerCount;
 use designopt_plotting::animation::GifOptions;
 use designopt_plotting::{
-    AzimuthRotationOptions, Camera3d, DesignOptError, Line3d, LinePattern, PlotOptions, Point3d,
-    Scene3d, azimuth_rotation_gif,
+    AxesOptions, AzimuthRotationOptions, Camera3d, DesignOptError, FigureOptions, Line3d,
+    LinePattern, Point3d, Scene3d, azimuth_rotation_gif,
 };
 use serde_json::Value;
 use std::fs;
@@ -56,11 +56,11 @@ fn box_scene() -> Scene3d {
 }
 
 /// A small figure, so the frames rasterize fast.
-fn small() -> PlotOptions {
-    PlotOptions {
+fn small() -> FigureOptions {
+    FigureOptions {
         width: 320,
         height: 240,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     }
 }
 
@@ -103,6 +103,7 @@ fn rotation_gif_timing_matches_the_reference_vector() {
             &Camera3d::default(),
             &rotation,
             &small(),
+            &AxesOptions::default(),
             gif.as_ref(),
             &path,
         )
@@ -147,6 +148,7 @@ fn rotation_gif_bytes_do_not_depend_on_the_thread_count() {
             &Camera3d::default(),
             &rotation,
             &small(),
+            &AxesOptions::default(),
             Some(&gif),
             &path,
         )
@@ -185,7 +187,7 @@ fn failed_rotation_gif_keeps_the_previous_file() {
         frame_delay_milliseconds: Some(0.0),
         ..GifOptions::default()
     };
-    let limited = PlotOptions {
+    let limited = FigureOptions {
         max_points: 5,
         ..small()
     };
@@ -196,8 +198,15 @@ fn failed_rotation_gif_keeps_the_previous_file() {
         ("delay above the GIF field", &slow, small(), None),
         ("renderer error", &short, limited, None),
     ] {
-        let result =
-            azimuth_rotation_gif(&scene, &Camera3d::default(), rotation, &plot, gif, &path);
+        let result = azimuth_rotation_gif(
+            &scene,
+            &Camera3d::default(),
+            rotation,
+            &plot,
+            &AxesOptions::default(),
+            gif,
+            &path,
+        );
         assert!(
             matches!(result, Err(DesignOptError::InvalidInput(_))),
             "{case}: {result:?}"

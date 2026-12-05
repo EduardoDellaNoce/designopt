@@ -70,7 +70,7 @@ pub fn load_quadrotor_catalogues(
         let file_started = Instant::now();
         let path = folder.as_ref().join(component.catalogue_filename());
         let bytes = read_bounded_file(&path, limits.max_bytes)?;
-        let records = read_csv(bytes.as_slice(), limits)?;
+        let records = read_csv(bytes.as_slice(), limits, true)?;
         let hull = catalogue_hull_from_csv_records(component, &records)?;
         files.push(ComponentCatalogueLoadDiagnostics {
             component,

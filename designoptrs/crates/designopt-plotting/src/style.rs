@@ -161,12 +161,13 @@ impl FigureShape {
         }
     }
 
-    /// Return the shape of an exact interface name, or `None` for another name.
+    /// Return the shape that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "landscape" => Some(Self::Landscape),
-            "square" => Some(Self::Square),
-            "portrait" => Some(Self::Portrait),
+        match designopt_core::choice!(name, ["landscape", "square", "portrait"]) {
+            Some("landscape") => Some(Self::Landscape),
+            Some("square") => Some(Self::Square),
+            Some("portrait") => Some(Self::Portrait),
             _ => None,
         }
     }
@@ -175,7 +176,7 @@ impl FigureShape {
 /// Return the size `[width, height]` in pixels of a figure of `shape` in the width class `column`.
 ///
 /// Inputs: a shape and a width class. Output: two whole pixel counts, rounded to the nearest
-/// pixel, each at least the 240 by 200 pixel minimum of [`crate::PlotOptions::validate`]:
+/// pixel, each at least the 240 by 200 pixel minimum of [`crate::FigureOptions::validate`]:
 ///
 /// | Shape | `Full` | `Single` | Rule |
 /// | --- | --- | --- | --- |
@@ -184,7 +185,7 @@ impl FigureShape {
 /// | `Portrait` | 525 x 850 | 453 x 733 | width `w`, height `w φ`; above 850, height 850 and width `850 / φ` |
 ///
 /// `φ` is the [`GOLDEN_RATIO`]. At 100 pixels per inch, the full-width sizes are 6.4 x 3.955,
-/// 4.8 x 4.8, and 5.253 x 8.5 inches. [`crate::PlotOptions::default`] takes the full-width
+/// 4.8 x 4.8, and 5.253 x 8.5 inches. [`crate::FigureOptions::default`] takes the full-width
 /// landscape size.
 ///
 /// The golden ratio is the proportion whose long side relates to the short side as the sum of both

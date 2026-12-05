@@ -177,6 +177,16 @@ fn violation_color(text: &str) -> designopt_xray::Result<[u8; 3]> {
     .map(|config| config.quantities[0].violation_color)
 }
 
+/// A quantity row without a color text or fill takes the default color of a new quantity, #EE6677.
+#[test]
+fn violation_color_without_text_or_fill_is_the_quantity_default() {
+    let default = designopt_xray::QuantityOfInterest::new("q", 0.0, 1.0)
+        .unwrap()
+        .violation_color;
+    assert_eq!(default, [238, 102, 119]);
+    assert_eq!(violation_color("").unwrap(), default);
+}
+
 /// Every case of `G045-violation-color-text.json` gives the DesignOptPy color or error.
 #[test]
 fn violation_color_text_follows_the_python_color_rules() {

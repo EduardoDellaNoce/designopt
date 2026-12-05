@@ -1244,7 +1244,7 @@ def _policy_evaluators(
     refinement cap of Old and ModeA; the two ``mode_b_*`` settings change only ModeB.
     """
     base = _base_evaluator(entry)
-    mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
+    mask = np.asarray(entry.a_space_mask, dtype=bool)
     lower = entry.design_space_lower_bound
     upper = entry.design_space_upper_bound
     stored = prepared_designs if prepared_designs.shape[0] else None
@@ -1320,7 +1320,7 @@ def _run_repetition(
     """
     started = time.perf_counter()
     entry = BENCHMARK_REGISTRY[key]
-    mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
+    mask = np.asarray(entry.a_space_mask, dtype=bool)
     lower = entry.design_space_lower_bound
     upper = entry.design_space_upper_bound
     evaluators = _policy_evaluators(entry, prepared_designs, settings)
@@ -1370,7 +1370,7 @@ def _benchmark_result(
     return CompensationBenchmarkResult(
         benchmark_key=key,
         display_name=entry.display_name,
-        a_space_mask=np.asarray(entry.compensation_is_a_space, dtype=bool),
+        a_space_mask=np.asarray(entry.a_space_mask, dtype=bool),
         design_space_lower=entry.design_space_lower_bound,
         design_space_upper=entry.design_space_upper_bound,
         performance_lower=entry.desired_output_lower_limit,
@@ -1771,7 +1771,7 @@ def run_compensation_sweep(
     selected: list[str] = []
     skipped: list[str] = []
     for key in keys:
-        mask = np.asarray(BENCHMARK_REGISTRY[key].compensation_is_a_space, dtype=bool)
+        mask = np.asarray(BENCHMARK_REGISTRY[key].a_space_mask, dtype=bool)
         (selected if np.any(mask) and not np.all(mask) else skipped).append(key)
 
     study_settings = _StudySettings(

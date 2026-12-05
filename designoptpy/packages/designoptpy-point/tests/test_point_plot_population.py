@@ -31,6 +31,7 @@ from designoptpy.point.plotting import (
     PlotResult,
     ProgressStyleOptions,
     animate_population,
+    objective_landscape,
     plot_population,
     plot_population_progress,
 )
@@ -221,17 +222,47 @@ def test_population_progress_rejects_invalid_variable_selections(
 
 
 def test_population_progress_swapped_selection_keeps_its_contour() -> None:
-    """A swapped selection (1, 0) puts variable 1 across and keeps the objective contour."""
+    """A swapped selection (1, 0) puts variable 1 across and evaluates the contour that way."""
 
-    plotted = plot_population_progress(
-        population_trace_result(2), selected_variables=(1, 0), contour_resolution=5
+    fixture = population_trace_result(2)
+    # The objective depends on variable 0 only, so its contour lines are horizontal when
+    # variable 0 runs up.
+    result = replace(
+        fixture, problem=replace(fixture.problem, objective=lambda points: points[:, 0])
     )
+    plotted = plot_population_progress(result, selected_variables=(1, 0), contour_resolution=5)
     assert isinstance(plotted, PlotResult)
     assert len(plotted.axes) == 1
     axis = plotted.axes[0]
-    # The quadratic objective is symmetric, so only the labels show the orientation.
     assert (axis.get_xlabel(), axis.get_ylabel()) == ("$x_{2}$", "$x_{1}$")
-    assert any(isinstance(item, QuadContourSet) for item in axis.collections)
+    (contour,) = [
+        item for item in axis.collections if isinstance(item, QuadContourSet) and not item.filled
+    ]
+    lines = [path.vertices for path in contour.get_paths() if len(path.vertices) > 1]
+    assert lines
+    for vertices in lines:
+        assert np.ptp(vertices[:, 1]) < 1e-12
+        assert np.ptp(vertices[:, 0]) > 1.0
+
+
+def test_population_animation_without_generation_records_is_rejected() -> None:
+    """An animation request without retained generation records raises ValueError."""
+    result = replace(population_trace_result(2), history=(), n_iterations=0)
+    with pytest.raises(ValueError, match="animated population progress requires retained"):
+        plot_population_progress(result, show_contour=False, animate=True)
+
+
+@pytest.mark.parametrize("stage", ["none", "differential_evolution"])
+def test_population_progress_rejects_a_landscape_grid_it_cannot_draw(stage: str) -> None:
+    """A landscape_grid for a problem of other than two variables raises in every view."""
+    grid = objective_landscape(population_trace_result(2), resolution=5)
+    result = (
+        population_trace_result(3)
+        if stage == "none"
+        else population_stage_result("differential_evolution", 3)
+    )
+    with pytest.raises(ValueError, match="landscape_grid requires a two-variable problem"):
+        plot_population_progress(result, stage=stage, landscape_grid=grid)
 
 
 def test_population_observed_limits_enclose_shifted_samples() -> None:
@@ -304,7 +335,6 @@ def test_sparse_population_uses_explicit_pre_step_population() -> None:
     initial = plot_population_progress(
         empty,
         show_contour=False,
-        animate=True,
         style_options=ProgressStyleOptions(
             current_population={"gid": "controlled-initial"},
             final_population={"gid": "controlled-final"},

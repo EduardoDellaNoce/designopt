@@ -1726,22 +1726,24 @@ def optimize_box(
             convergence_time: float | None = None
             if not rollback:
                 start = perf_counter()
-                # The boundary comparison serves exploration convergence, so it runs for an
-                # accepted exploration batch when convergence stopping is enabled. The
-                # save_geometry_change diagnostic also runs it under fixed iterations; that
-                # extra comparison changes no decision.
+                # The boundary comparison serves exploration convergence, so it runs only for
+                # an accepted exploration batch that can converge, as in component SSO. The
+                # save_geometry_change diagnostic runs it for every accepted exploration batch;
+                # the extra comparisons change no decision.
+                successful = trimming_result is None or trimming_result.search_complete is not False
+                can_converge = (
+                    not config.fixed_exploration_iterations
+                    and successful
+                    and purity >= config.exploration_purity
+                )
                 geometry_change = (
                     _box_geometry_change(current, after, design_space, config)
                     if phase is OptimizationPhase.EXPLORATION
-                    and (not config.fixed_exploration_iterations or config.save_geometry_change)
+                    and (can_converge or config.save_geometry_change)
                     else None
                 )
                 converged = _box_iteration_converged(
-                    phase,
-                    geometry_change,
-                    trimming_result is None or trimming_result.search_complete is not False,
-                    purity,
-                    config,
+                    phase, geometry_change, successful, purity, config
                 )
                 convergence_time = perf_counter() - start
             timings = IterationTimings(

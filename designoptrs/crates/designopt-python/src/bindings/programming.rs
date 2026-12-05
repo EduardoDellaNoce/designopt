@@ -393,7 +393,7 @@ fn py_quadratic<'py>(
 ///
 /// `base` is the default of the record that holds the simplex options: `SimplexOptions::default()`
 /// for a standalone solve, or the simplex field of a method default, such as the 1e-6 tolerances of
-/// `SequentialOptions::default()`. Unknown keys and invalid pivot rules raise `ValueError`.
+/// `SlpOptions::default()`. Unknown keys and invalid pivot rules raise `ValueError`.
 pub(super) fn simplex_options(
     options: Option<&Bound<'_, PyDict>>,
     base: SimplexOptions,

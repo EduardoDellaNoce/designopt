@@ -1,6 +1,5 @@
 //! The `solve` workflow and the mapped quantity workflows of the point family.
 
-use super::constrained::method_common;
 use super::support::*;
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallbackRef, ParamKind as K, Registry, Value,
@@ -9,9 +8,9 @@ use designopt_core::{BadScorePolicy, BottomUpMapping, DesignEvaluation, GoodScor
 use designopt_core::{DesignEvaluator, MappingResponse};
 use designopt_point::bayesian::BayesianOptions;
 use designopt_point::constrained::{
-    AugmentedLagrangianOptions, MovingAsymptotesOptions, SequentialOptions,
+    AugmentedLagrangianOptions, MovingAsymptotesOptions, SlpOptions, SqpOptions,
 };
-use designopt_point::gradient_methods::LocalOptions;
+use designopt_point::gradient_methods::GradientMethodOptions;
 use designopt_point::nelder_mead::NelderMeadOptions;
 use designopt_point::population::{
     BruteForceOptions, CovarianceMatrixAdaptationOptions, DirectSamplingOptions,
@@ -230,24 +229,13 @@ pub(super) fn point_solver(
     let population = ["options", "feasibility", "seed"];
     Ok(match designopt_core::choice!(name, SOLVER_NAMES) {
         // A supplied `common` record of a constrained method starts from that method's common defaults.
-        Some("sqp" | "slp") => {
-            let mut options = record_or_default::<SequentialOptions>(record)?;
-            options.common = method_common(record, SequentialOptions::default().common)?;
-            if name == "sqp" {
-                PointSolver::Sqp(options)
-            } else {
-                PointSolver::Slp(options)
-            }
-        }
-        Some("augmented-lagrangian") => {
-            let mut options = record_or_default::<AugmentedLagrangianOptions>(record)?;
-            options.common = method_common(record, AugmentedLagrangianOptions::default().common)?;
-            PointSolver::AugmentedLagrangian(options)
-        }
+        Some("sqp") => PointSolver::Sqp(record_or_default::<SqpOptions>(record)?),
+        Some("slp") => PointSolver::Slp(record_or_default::<SlpOptions>(record)?),
+        Some("augmented-lagrangian") => PointSolver::AugmentedLagrangian(record_or_default::<
+            AugmentedLagrangianOptions,
+        >(record)?),
         Some("mma") => {
-            let mut options = record_or_default::<MovingAsymptotesOptions>(record)?;
-            options.common = method_common(record, MovingAsymptotesOptions::default().common)?;
-            PointSolver::MovingAsymptotes(options)
+            PointSolver::MovingAsymptotes(record_or_default::<MovingAsymptotesOptions>(record)?)
         }
         Some("pattern-search") => PointSolver::PatternSearch(record_or_default::<
             ConstrainedPatternSearchOptions,
@@ -316,23 +304,40 @@ pub(super) fn point_solver(
                 seed: seed(&fields)?,
             })
         }
-        Some("steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton") => {
+        Some(
+            method @ ("steepest-descent" | "conjugate-gradient" | "quasi-newton"
+            | "modified-newton"),
+        ) => {
             let fields = wrapper_fields(record, name, &["options", "evaluation"])?;
-            let solver = GradientSolver {
-                options: record_or_default::<LocalOptions>(wrapper_field(&fields, "options"))?,
-                evaluation: super::merit::evaluation_options(
-                    wrapper_field(&fields, "evaluation"),
-                    callbacks,
-                )?,
-            };
-            match designopt_core::choice!(
-                name,
-                ["steepest-descent", "conjugate-gradient", "quasi-newton"]
-            ) {
-                Some("steepest-descent") => PointSolver::SteepestDescent(solver),
-                Some("conjugate-gradient") => PointSolver::ConjugateGradient(solver),
-                Some("quasi-newton") => PointSolver::QuasiNewton(solver),
-                _ => PointSolver::ModifiedNewton(solver),
+            let options =
+                super::gradient::method_options(method, wrapper_field(&fields, "options"))?;
+            let evaluation =
+                super::merit::evaluation_options(wrapper_field(&fields, "evaluation"), callbacks)?;
+            match options {
+                GradientMethodOptions::SteepestDescent(options) => {
+                    PointSolver::SteepestDescent(GradientSolver {
+                        options,
+                        evaluation,
+                    })
+                }
+                GradientMethodOptions::ConjugateGradient(options) => {
+                    PointSolver::ConjugateGradient(GradientSolver {
+                        options,
+                        evaluation,
+                    })
+                }
+                GradientMethodOptions::QuasiNewton(options) => {
+                    PointSolver::QuasiNewton(GradientSolver {
+                        options,
+                        evaluation,
+                    })
+                }
+                GradientMethodOptions::ModifiedNewton(options) => {
+                    PointSolver::ModifiedNewton(GradientSolver {
+                        options,
+                        evaluation,
+                    })
+                }
             }
         }
         Some("limited-memory-bfgs") => {

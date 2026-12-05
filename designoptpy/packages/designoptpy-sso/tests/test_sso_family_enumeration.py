@@ -281,6 +281,15 @@ def test_independent_pairs_allow_four_manual_partitions() -> None:
     )
 
 
+@pytest.mark.parametrize("rows", [0, 1])
+def test_restricted_search_of_zero_variants_returns_the_empty_partition(rows: int) -> None:
+    """Zero variants give the empty partition, as the unrestricted enumeration does."""
+    result = restricted_assignment_schemes(np.zeros((rows, 0), dtype=np.bool_))
+    unrestricted = enumerate_assignment_schemes(0)
+    assert result.schemes == unrestricted.schemes == (AssignmentScheme(()),)
+    assert result.complete and result.visited_states == 1
+
+
 def test_normalization_and_infeasible_inputs() -> None:
     """Empty and duplicate patterns are normalized; uncovered variants give no assignment."""
 

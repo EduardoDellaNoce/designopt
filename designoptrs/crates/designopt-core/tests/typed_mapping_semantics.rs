@@ -96,6 +96,10 @@ fn default_rows_preserve_absence_and_only_explicit_bridges_create_empty_groups()
     assert!(absent_result.performance().is_none());
     assert!(absent_result.physical_feasibility().is_none());
     assert!(absent_result.metadata().is_some());
+    // A validated record converts without a failure path and moves its metadata out.
+    let (converted, metadata) = absent_result.into_response();
+    assert_eq!(converted.performance_measure().dim(), (2, 0));
+    assert!(metadata.is_some());
     let bridge = absent.map(array![[0.0], [1.0]].view()).unwrap();
     assert_eq!(bridge.performance_measure().dim(), (2, 0));
     assert_eq!(bridge.physical_feasibility_measure().dim(), (2, 0));

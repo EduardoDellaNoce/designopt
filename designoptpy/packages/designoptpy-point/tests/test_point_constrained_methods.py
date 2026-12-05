@@ -58,7 +58,7 @@ from designoptpy.point.methods.sequential_quadratic_programming import (
 )
 from designoptpy.point.methods.simplex import SimplexOptions, simplex
 from designoptpy.point.methods.steepest_descent import steepest_descent
-from designoptpy.point.options import LocalOptions
+from designoptpy.point.options import QuasiNewtonOptions
 from designoptpy.point.problem import (
     Bounds,
     LinearConstraints,
@@ -190,7 +190,7 @@ def test_augmented_lagrangian_narrow_box_does_not_certify_a_nonstationary_design
         problem,
         options=AugmentedLagrangianOptions(max_iterations=2),
         inner_optimizer=lambda subproblem: quasi_newton(
-            subproblem, options=LocalOptions(max_iterations=0)
+            subproblem, options=QuasiNewtonOptions(max_iterations=0)
         ),
     )
     assert result.status is OptimizationStatus.MAX_ITERATIONS
@@ -232,7 +232,7 @@ def test_subproblems_use_the_shifted_multiplier_objective() -> None:
         probes.append(np.asarray(subproblem.objective(np.array([[-2.0], [1.0]]))))
         target = 0.25 if len(probes) == 1 else 0.0
         start = replace(subproblem, initial_design=np.array([[target]]))
-        return quasi_newton(start, options=LocalOptions(max_iterations=0))
+        return quasi_newton(start, options=QuasiNewtonOptions(max_iterations=0))
 
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.zeros(points.shape[0]),
@@ -326,7 +326,7 @@ def test_inaccurate_inner_solver_cannot_claim_feasible_stagnation_as_success() -
         problem,
         options=AugmentedLagrangianOptions(max_iterations=3),
         inner_optimizer=lambda subproblem: quasi_newton(
-            subproblem, options=LocalOptions(max_iterations=0)
+            subproblem, options=QuasiNewtonOptions(max_iterations=0)
         ),
     )
     assert not result.success
@@ -414,7 +414,9 @@ def test_explicit_inner_termination_propagates_to_outer_result(status: Optimizat
 
     def inner(problem: OptimizationProblem) -> OptimizationResult:
         """Return a zero-iteration quasi-Newton result with the requested status."""
-        return replace(quasi_newton(problem, options=LocalOptions(max_iterations=0)), status=status)
+        return replace(
+            quasi_newton(problem, options=QuasiNewtonOptions(max_iterations=0)), status=status
+        )
 
     result = augmented_lagrangian(_equality_problem(), inner_optimizer=inner)
     assert result.status is status
@@ -429,7 +431,7 @@ def test_invalid_inner_candidate_is_rejected(candidate: FloatArray) -> None:
     def inner(problem: OptimizationProblem) -> OptimizationResult:
         """Return a zero-iteration quasi-Newton result with the injected design."""
         return replace(
-            quasi_newton(problem, options=LocalOptions(max_iterations=0)), point=candidate
+            quasi_newton(problem, options=QuasiNewtonOptions(max_iterations=0)), point=candidate
         )
 
     with pytest.raises(ValueError, match="inner_optimizer"):
@@ -520,7 +522,7 @@ def test_penalty_controller_composes_with_base_optimizer() -> None:
         """Solve a penalty subproblem with at most ten quasi-Newton iterations."""
         return quasi_newton(
             problem,
-            options=LocalOptions(max_iterations=10, objective_tolerance=1e-8),
+            options=QuasiNewtonOptions(max_iterations=10, objective_tolerance=1e-8),
         )
 
     result = penalty_barrier(
@@ -746,9 +748,7 @@ def test_barrier_convergence_waits_for_the_duality_gap(
         Bounds([0.0], [3.0]),
         NonlinearConstraints(inequality=lambda x: x[:, :1] - 1.0),
     )
-    options = PenaltyOptions(
-        barrier_function=barrier_function, stationarity=StationarityOptions(verify=False)
-    )
+    options = PenaltyOptions(barrier_function=barrier_function, stationarity=None)
     barrier = penalty_barrier(problem, base_optimizer=_keep_start, barrier=True, options=options)
     penalty = penalty_barrier(problem, base_optimizer=_keep_start, options=options)
     assert barrier.status is OptimizationStatus.CONVERGED
@@ -858,7 +858,7 @@ def test_barrier_continuation_rejects_samples_and_retains_feasible_seed() -> Non
         problem,
         base_optimizer=inner,
         barrier=True,
-        options=PenaltyOptions(max_iterations=2, stationarity=StationarityOptions(verify=False)),
+        options=PenaltyOptions(max_iterations=2, stationarity=None),
     )
     np.testing.assert_allclose(result.point, [0.5], atol=1e-12)
     assert result.objective_value == pytest.approx(0.25, abs=1e-12)
@@ -878,7 +878,7 @@ def test_default_barrier_solver_accepts_a_feasible_fixed_design() -> None:
     result = penalty_barrier(
         problem,
         barrier=True,
-        options=PenaltyOptions(max_iterations=1, stationarity=StationarityOptions(verify=False)),
+        options=PenaltyOptions(max_iterations=1, stationarity=None),
     )
     assert result.objective_value == pytest.approx(0.25, abs=1e-12)
     assert bool(result.final_constraints.feasible()[0])
@@ -926,6 +926,20 @@ def test_slp_reaches_the_projection_onto_a_linear_constraint() -> None:
     assert_allclose(result.point, [0.0, 1.0], rtol=0.0, atol=1e-5)
     assert result.objective_value == pytest.approx(2.0, abs=1e-8)
     assert result.final_constraints.feasible(1e-8).tolist() == [True]
+
+
+def test_slp_converges_when_small_lp_gains_add_up_past_the_simplex_certificate() -> None:
+    """SLP converges when its inner LP stops on two immaterial gains that fail the certificate."""
+
+    problem = OptimizationProblem(
+        lambda x: (x[:, 0] - 0.3) ** 2 + (x[:, 1] - 0.3) ** 2,
+        [[0.0, 0.0]],
+        Bounds([-1.0, -1.0], [1.0, 1.0]),
+        NonlinearConstraints(inequality=lambda x: (x[:, 0] - 0.5).reshape(-1, 1)),
+    )
+    result = sequential_linear_programming(problem)
+    assert result.status == OptimizationStatus.CONVERGED
+    assert_allclose(result.point, [0.3, 0.3], rtol=0.0, atol=1e-3)
 
 
 def test_slp_move_limit_function_overrides_built_in_selection() -> None:
@@ -1699,6 +1713,13 @@ def test_mma_subproblem_rejects_malformed_inputs(
         run()
 
 
+@pytest.mark.parametrize("lower_asymptote", [np.nan, -np.inf])
+def test_mma_subproblem_rejects_a_nonfinite_asymptote(lower_asymptote: float) -> None:
+    """The MMA subproblem rejects a NaN or infinite asymptote before it solves."""
+    with pytest.raises(ValueError, match="asymptotes must contain only finite values"):
+        mma_subproblem([0.0], [1.0], [1.0], [0.0], [lower_asymptote], [2.0], [-0.5], [1.0])
+
+
 def test_mma_reported_subproblem_failure_stops_with_numerical_error() -> None:
     """A reported MMA subproblem failure gives NUMERICAL_ERROR at the last accepted design."""
     problem = OptimizationProblem(
@@ -1968,7 +1989,7 @@ def test_augmented_lagrangian_observation_reuse_answers_an_empty_inner_request()
     def inner(subproblem: OptimizationProblem) -> OptimizationResult:
         """Ask for zero rows, then run one quasi-Newton iteration."""
         answers.append(np.asarray(subproblem.objective(np.empty((0, 2)))).shape)
-        return quasi_newton(subproblem, options=LocalOptions(max_iterations=1))
+        return quasi_newton(subproblem, options=QuasiNewtonOptions(max_iterations=1))
 
     results = []
     for reuse in (True, False):
@@ -1986,3 +2007,16 @@ def test_augmented_lagrangian_observation_reuse_answers_an_empty_inner_request()
     assert answers and all(shape == (0,) for shape in answers)
     assert reused.status is fresh.status
     assert_array_equal(reused.point, fresh.point)
+
+
+@pytest.mark.parametrize(
+    "formulation",
+    [{"use_bfgs": True}, {"use_lagrangian_quadratic_formulation": False}],
+)
+def test_sqp_rejects_multiplier_seeds_that_no_hessian_reads(formulation: dict[str, bool]) -> None:
+    """SQP rejects multiplier seeds with BFGS or without the Lagrangian Hessian, which skip them."""
+    with pytest.raises(ValueError, match="initial_inequality_multipliers needs"):
+        SqpOptions(initial_inequality_multipliers=1.0, **formulation)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="initial_equality_multipliers needs"):
+        SqpOptions(initial_equality_multipliers=1.0, **formulation)  # type: ignore[arg-type]
+    assert SqpOptions(initial_inequality_multipliers=1.0).initial_inequality_multipliers == 1.0

@@ -179,6 +179,7 @@ pub(super) fn diagnostics_native(model: &NativeClassifier) -> BridgeResult<Optio
             result.set_item("box_constraint", record.box_constraint)?;
             result.set_item("kernel_scale", record.kernel_scale)?;
             result.set_item("search_score", record.search_score)?;
+            result.set_item("training_score", record.training_score)?;
             result.set_item("search_trials", record.search_trials)?;
             result.set_item("estimator_fits", record.estimator_fits)?;
             result.set_item("folds", record.folds.as_ref().map(|folds| folds.to_value()))?;

@@ -53,7 +53,7 @@
 //! The experiments, one per solver family, run in every run of the binary: one simplex pivot
 //! (`max_iterations: 1`) stops at a vertex before the optimum, feasible but not a useful
 //! completion; a larger SLP move limit (2 instead of 0.5) needs fewer iterations, because the
-//! linear model is exact; the finite-difference Hessian in SQP (`use_bfgs: false`) also reaches the
+//! linear model is exact; the finite-difference Hessian in SQP (`SqpHessian::default()`) also reaches the
 //! reference but evaluates Hessians, which the BFGS update does not; and closer initial MMA
 //! asymptotes (`initial_asymptote_fraction: 0.1` instead of 1) give a larger model curvature and a
 //! shorter first step.
@@ -73,7 +73,7 @@ use designopt_core::{DesignOptError, FunctionEvaluation, Result, format_general}
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
     ConstrainedOptimizationResult, ConstraintResiduals, MovingAsymptotesOptions,
-    NonlinearConstraints, SequentialOptions, method_of_moving_asymptotes,
+    NonlinearConstraints, SlpOptions, SqpHessian, SqpOptions, method_of_moving_asymptotes,
     sequential_linear_programming, sequential_quadratic_programming,
 };
 use designopt_point::line_search::{GoldenSectionOptions, LineSearchOptions};
@@ -300,9 +300,8 @@ impl LinearProgrammingDemoOptions {
 ///
 /// The check has the method `"Linear program"` (with another pivot limit than 30,
 /// `"Linear program, <n> pivot(s)"`).
-/// The initial design `[0.1, 0.1]` supplies only the dimension and the bound check; the simplex
-/// starts at its tableau origin. Row 0 of the path is that origin, with the objective evaluated
-/// there once, outside the solver counts.
+/// The simplex takes no initial design; it starts at its tableau origin. Row 0 of the path is that
+/// origin, with the objective evaluated there once, outside the solver counts.
 ///
 /// # Errors
 ///
@@ -322,7 +321,6 @@ pub fn linear_programming_demo(
     let result = solve_linear_program_callbacks(
         &mut objective_rows(linear_objective),
         Some(&mut inequality_rows(linear_inequalities)),
-        array![0.1, 0.1].view(),
         &ProgramBounds::new(lesson.lower.clone(), lesson.upper.clone())?,
         &CallbackProgramOptions::default(),
         &options.simplex_options(),
@@ -501,20 +499,20 @@ pub fn quadratic_programming_demo(
 /// Settings of [`sequential_linear_programming_demo`].
 #[derive(Debug, Clone)]
 pub struct SequentialLinearProgrammingDemoOptions {
-    /// Iteration limit (`SequentialOptions::common.max_iterations`); zero only checks the start.
+    /// Iteration limit (`SlpOptions::common.max_iterations`); zero only checks the start.
     /// Default 500.
     pub max_iterations: usize,
     /// Positive simplex tolerance of the subproblems and slope tolerance of the final check: it sets
-    /// `SequentialOptions::optimality_tolerance` and the
-    /// `feasibility_tolerance` and `optimality_tolerance` of `SequentialOptions::simplex_options`.
+    /// `SlpOptions::optimality_tolerance` and the
+    /// `feasibility_tolerance` and `optimality_tolerance` of `SlpOptions::simplex_options`.
     /// The objective-change tolerance keeps its default `1e-6`. Default `1e-6`.
     pub tolerance: f64,
-    /// Positive initial and largest move limit (`SequentialOptions::move_limit`). Default 0.5.
+    /// Positive initial and largest move limit (`SlpOptions::move_limit`). Default 0.5.
     pub move_limit: f64,
-    /// Positive smallest move limit (`SequentialOptions::minimum_move_limit`). Default 0.1.
+    /// Positive smallest move limit (`SlpOptions::minimum_move_limit`). Default 0.1.
     pub minimum_move_limit: f64,
     /// True scales the move box by `max(|x_i|, 1)` per coordinate; false uses the move limit
-    /// times the bound width (`SequentialOptions::relative_move_limit`). Default true.
+    /// times the bound width (`SlpOptions::relative_move_limit`). Default true.
     pub relative_move_limit: bool,
     /// Finite, nonnegative tolerance of the independent check. Default `1e-6`.
     pub feasibility_tolerance: f64,
@@ -537,9 +535,9 @@ impl Default for SequentialLinearProgrammingDemoOptions {
 
 impl SequentialLinearProgrammingDemoOptions {
     /// Return the native SLP settings of these options.
-    fn sequential_options(&self) -> SequentialOptions {
-        let defaults = SequentialOptions::default();
-        SequentialOptions {
+    fn sequential_options(&self) -> SlpOptions {
+        let defaults = SlpOptions::default();
+        SlpOptions {
             common: designopt_point::constrained::ConstrainedOptions {
                 max_iterations: self.max_iterations,
                 ..defaults.common.clone()
@@ -562,7 +560,7 @@ impl SequentialLinearProgrammingDemoOptions {
     /// # Errors
     ///
     /// `InvalidInput` for a negative or nonfinite feasibility tolerance, and the errors of
-    /// `SequentialOptions::validate`.
+    /// `SlpOptions::validate`.
     pub fn validate(&self) -> Result<()> {
         check_tolerance(self.feasibility_tolerance)?;
         self.sequential_options().validate()
@@ -616,17 +614,17 @@ pub fn sequential_linear_programming_demo(
 /// Settings of [`sequential_quadratic_programming_demo`].
 #[derive(Debug, Clone)]
 pub struct SequentialQuadraticProgrammingDemoOptions {
-    /// Iteration limit (`SequentialOptions::common.max_iterations`); zero only checks the start.
+    /// Iteration limit (`SqpOptions::common.max_iterations`); zero only checks the start.
     /// Default 30.
     pub max_iterations: usize,
     /// Nonnegative absolute objective-change tolerance of the stop test: it sets
-    /// `SequentialOptions::common.objective_tolerance`.
+    /// `SqpOptions::objective_tolerance`.
     /// Default `1e-6`.
     pub tolerance: f64,
-    /// True builds the Hessian estimate with damped BFGS updates; false evaluates a
-    /// finite-difference Hessian (`SequentialOptions::use_bfgs`). Default true.
-    pub use_bfgs: bool,
-    /// Merit line search (`SequentialOptions::line_search_options`). Default golden section.
+    /// Curvature source of the step model (`SqpOptions::hessian`): damped BFGS updates or a
+    /// finite-difference Hessian. Default [`SqpHessian::DampedBfgs`].
+    pub hessian: SqpHessian,
+    /// Merit line search (`SqpOptions::line_search_options`). Default golden section.
     pub line_search_options: LineSearchOptions,
     /// Finite, nonnegative tolerance of the independent check. Default `1e-6`.
     pub feasibility_tolerance: f64,
@@ -639,7 +637,7 @@ impl Default for SequentialQuadraticProgrammingDemoOptions {
         Self {
             max_iterations: 30,
             tolerance: 1e-6,
-            use_bfgs: true,
+            hessian: SqpHessian::DampedBfgs,
             line_search_options: LineSearchOptions::GoldenSection(GoldenSectionOptions::default()),
             feasibility_tolerance: 1e-6,
         }
@@ -648,15 +646,15 @@ impl Default for SequentialQuadraticProgrammingDemoOptions {
 
 impl SequentialQuadraticProgrammingDemoOptions {
     /// Return the native SQP settings of these options.
-    fn sequential_options(&self) -> SequentialOptions {
-        let defaults = SequentialOptions::default();
-        SequentialOptions {
+    fn sequential_options(&self) -> SqpOptions {
+        let defaults = SqpOptions::default();
+        SqpOptions {
             common: designopt_point::constrained::ConstrainedOptions {
                 max_iterations: self.max_iterations,
-                objective_tolerance: self.tolerance,
                 ..defaults.common.clone()
             },
-            use_bfgs: self.use_bfgs,
+            objective_tolerance: self.tolerance,
+            hessian: self.hessian.clone(),
             line_search_options: self.line_search_options.clone(),
             ..defaults
         }
@@ -667,7 +665,7 @@ impl SequentialQuadraticProgrammingDemoOptions {
     /// # Errors
     ///
     /// `InvalidInput` for a negative or nonfinite feasibility tolerance, and the errors of
-    /// `SequentialOptions::validate`.
+    /// `SqpOptions::validate`.
     pub fn validate(&self) -> Result<()> {
         check_tolerance(self.feasibility_tolerance)?;
         self.sequential_options().validate()
@@ -698,10 +696,11 @@ pub fn sequential_quadratic_programming_demo(
         &options.sequential_options(),
         None,
     )?;
-    let method = if options.use_bfgs {
-        "Sequential quadratic programming, BFGS"
-    } else {
-        "Sequential quadratic programming, finite-difference Hessian"
+    let method = match options.hessian {
+        SqpHessian::DampedBfgs => "Sequential quadratic programming, BFGS",
+        SqpHessian::FiniteDifferences { .. } => {
+            "Sequential quadratic programming, finite-difference Hessian"
+        }
     };
     let summary = check_with(
         &lesson,

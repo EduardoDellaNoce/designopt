@@ -525,17 +525,15 @@ impl PyCandidateRegion {
     /// Return the planar or corner region with added cuts and evidence refreshed once.
     ///
     /// The stored pruning options apply. `trial=True` skips the detailed redundancy proofs. The
-    /// membership envelope stays fixed after initialization. `geometry_work` is checked but not
-    /// used. Raises `ValueError` for another region kind.
-    #[pyo3(signature=(samples,cuts,*,trial=false,geometry_work=None))]
+    /// membership envelope stays fixed after initialization. Raises `ValueError` for another region
+    /// kind.
+    #[pyo3(signature=(samples,cuts,*,trial=false))]
     fn updated(
         &self,
         samples: RealArray2,
         cuts: &Bound<'_, PyAny>,
         #[pyo3(from_py_with=checked_extract)] trial: bool,
-        geometry_work: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        geometry_options(geometry_work)?;
         let inner = match &self.inner {
             Region::Planar(region) => Region::Planar(
                 region
@@ -1147,7 +1145,6 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 /// - `kind` (str): "planar" (default) or "corner-removal".
 /// - `options` (dict or None): the fields of the native `PlanarTrimmingOptions` or
 ///   `CornerTrimmingOptions` (designopt-regions); omitted keys keep their defaults.
-/// - `geometry_work` (dict or None): checked but not used.
 ///
 /// Returns: the list of proposals. Each proposal holds its cut and its actual removal mask. A
 /// preferred keep row can still be removed, and the target can remain.
@@ -1156,7 +1153,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 /// - `ValueError`: an unknown kind or invalid input.
 /// - `RuntimeError` with `geometry_status`: more candidates than `maximum_candidates`, or
 ///   arithmetic that cannot be represented.
-#[pyfunction(signature = (samples, target, keep, *, kind="planar", options=None, geometry_work=None))]
+#[pyfunction(signature = (samples, target, keep, *, kind="planar", options=None))]
 fn region_trimming_candidates(
     py: Python<'_>,
     samples: RealArray2,
@@ -1164,9 +1161,7 @@ fn region_trimming_candidates(
     keep: BooleanArray1,
     kind: &str,
     options: Option<&Bound<'_, PyDict>>,
-    geometry_work: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
-    geometry_options(geometry_work)?;
     let proposals = match designopt_core::choice!(kind, ["planar", "corner-removal"]) {
         Some("planar") => planar_trimming_candidates(
             samples.as_array(),

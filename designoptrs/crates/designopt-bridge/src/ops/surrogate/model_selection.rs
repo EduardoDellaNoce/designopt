@@ -88,6 +88,35 @@ pub(super) fn validation_options(value: Option<&Value>) -> BridgeResult<CrossVal
     Ok(options)
 }
 
+/// Parse the `validation` option of model selection: the cross-validation options without `retain_folds` and
+/// `refit_all_rows`.
+fn selection_validation_options(value: &Value) -> BridgeResult<ModelSelectionValidation> {
+    let mut options = ModelSelectionValidation::default();
+    for (name, value) in Args::options(
+        value,
+        "model-selection validation",
+        &[
+            "folds",
+            "partition",
+            "shuffle",
+            "seed",
+            "training_weights",
+            "diagnostic_weights",
+        ],
+    )? {
+        match name.as_str() {
+            "folds" => options.folds = checked_extract(value)?,
+            "partition" => options.partition = checked_extract(value)?,
+            "shuffle" => options.shuffle = checked_extract(value)?,
+            "seed" => options.seed = checked_extract(value)?,
+            "training_weights" => options.training_weights = training_weights(value)?,
+            "diagnostic_weights" => options.diagnostic_weights = optional_vector(Some(value))?,
+            _ => unreachable!(),
+        }
+    }
+    Ok(options)
+}
+
 /// Parse selection validation, output weights, and the optional explicit fold plan.
 pub(super) fn selection_options(value: Option<&Value>) -> BridgeResult<ModelSelectionOptions> {
     let mut options = ModelSelectionOptions::default();
@@ -98,7 +127,7 @@ pub(super) fn selection_options(value: Option<&Value>) -> BridgeResult<ModelSele
             &["validation", "output_weights", "plan"],
         )? {
             match name.as_str() {
-                "validation" => options.validation = validation_options(Some(value))?,
+                "validation" => options.validation = selection_validation_options(value)?,
                 "output_weights" => options.output_weights = optional_vector(Some(value))?,
                 "plan" => {
                     options.plan = if matches!(value, Value::None) {

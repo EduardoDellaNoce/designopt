@@ -91,6 +91,17 @@ def _report(root: Path) -> dict[str, JsonValue]:
     return json.loads((root / "pre-release-report.json").read_text(encoding="utf-8"))
 
 
+def test_stage_result_without_a_status_derives_it_from_the_exit_status_and_error() -> None:
+    """An omitted stage status follows the exit status and error; an explicit status stays."""
+    command = ("check",)
+    assert checks.StageResult("stage", command, 0.0, 0).status == "passed"
+    assert checks.StageResult("stage", command, 0.0, 1).status == "failed"
+    assert checks.StageResult("stage", command, 0.0, None).status == "failed"
+    assert checks.StageResult("stage", command, 0.0, 0, error="log incomplete").status == "failed"
+    explicit = checks.StageResult("stage", command, 0.0, 124, status="timed_out")
+    assert explicit.status == "timed_out"
+
+
 def test_passing_stages_with_a_complete_archive_set_pass_the_package_checks(
     tmp_path: Path,
 ) -> None:

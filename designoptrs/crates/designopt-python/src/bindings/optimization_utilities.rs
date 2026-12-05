@@ -3,7 +3,7 @@
 use super::{RealArray1, RealArray2, RealArrayDyn, callback_failure, native_error};
 use designopt_core::DesignOptError;
 use designopt_point::differentiation::{
-    CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP,
+    CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, HessianDifferences,
 };
 use designopt_point::gradient_methods::LocalOptions;
 use designopt_point::{differentiation, gradient_methods};
@@ -413,6 +413,21 @@ pub(super) fn relative_points(value: &Bound<'_, PyAny>) -> PyResult<Option<ndarr
     } else {
         Ok(Some(value.extract::<super::RealArray1>()?.0))
     }
+}
+
+/// Read the `hessian_differences` name of a Newton-type solver.
+///
+/// Raises `ValueError` that lists `objective-four-probe`, `objective-two-probe`, and
+/// `gradient-differences` for an unknown name.
+pub(super) fn hessian_differences(value: &Bound<'_, PyAny>) -> PyResult<HessianDifferences> {
+    let name: String = value.extract()?;
+    HessianDifferences::from_name(&name).ok_or_else(|| {
+        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+            "hessian_differences",
+            &name,
+            &HessianDifferences::ALL.map(HessianDifferences::as_str),
+        ))
+    })
 }
 
 /// Register the finite-difference and quasi-Newton utility bindings.

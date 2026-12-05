@@ -9,33 +9,24 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::path::PathBuf;
 
-/// Parse the plot `options` dict: appearance, text sizes, axis scales, and work limits.
+/// Parse the `figure` dict into [`FigureOptions`]: title, size, text sizes, and work limit.
 ///
-/// An omitted key keeps its default.
-///
-/// Axis scales: `x_scale` and `y_scale` take `"linear"`, `"log"`, or `"symlog"`. A `"symlog"` axis needs its
-/// finite positive threshold in `x_linear_threshold` or `y_linear_threshold` (the Matplotlib `linthresh`); a
-/// threshold with another scale is an error, so no key is silently ignored.
-///
-/// Figure size: `figure_size` (`[width, height]`, two finite positive values) and `figure_size_units`
-/// (`"px"`, `"pt"`, `"in"`, `"cm"`, `"mm"`; default `"px"`) set `width` and `height` at 96 pixels per inch,
-/// after the other keys. `figure_size` with `width` or `height` is an error, and so is `figure_size_units`
-/// without `figure_size`. Errors are `ValueError` for values and `TypeError` for kinds.
-pub(super) fn plot_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<PlotOptions> {
-    let mut result = PlotOptions::default();
-    let Some(options) = options else {
+/// An omitted key keeps its default. `figure_size` (`[width, height]`, two finite positive values)
+/// and `figure_size_units` (`"px"`, `"pt"`, `"in"`, `"cm"`, `"mm"`; default `"px"`) set `width`
+/// and `height` at 96 pixels per inch. `figure_size` with `width` or `height` is an error, and so
+/// is `figure_size_units` without `figure_size`. Errors are `ValueError` for values and an unknown
+/// key, and `TypeError` for kinds.
+pub(super) fn figure_options(figure: Option<&Bound<'_, PyDict>>) -> PyResult<FigureOptions> {
+    let mut result = FigureOptions::default();
+    let Some(figure) = figure else {
         return Ok(result);
     };
-    let mut scales: [Option<String>; 2] = [None, None];
-    let mut thresholds: [Option<f64>; 2] = [None, None];
     let mut figure_size: Option<[f64; 2]> = None;
     let mut figure_units: Option<LengthUnit> = None;
     let mut pixel_size_given = false;
-    for (key, value) in options {
+    for (key, value) in figure {
         match key.extract::<String>()?.as_str() {
             "title" => result.title = value.extract()?,
-            "x_label" => result.x_label = value.extract()?,
-            "y_label" => result.y_label = value.extract()?,
             "width" => {
                 result.width = checked_extract(&value)?;
                 pixel_size_given = true;
@@ -44,15 +35,7 @@ pub(super) fn plot_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Plot
                 result.height = checked_extract(&value)?;
                 pixel_size_given = true;
             }
-            "x_limits" => result.x_limits = checked_extract(&value)?,
-            "y_limits" => result.y_limits = checked_extract(&value)?,
             "max_points" => result.max_points = checked_extract(&value)?,
-            "color_label" => result.color_label = value.extract()?,
-            "equal_aspect" => result.equal_aspect = value.extract()?,
-            "x_scale" => scales[0] = Some(checked_extract(&value)?),
-            "y_scale" => scales[1] = Some(checked_extract(&value)?),
-            "x_linear_threshold" => thresholds[0] = Some(checked_extract(&value)?),
-            "y_linear_threshold" => thresholds[1] = Some(checked_extract(&value)?),
             "text_font_size" => result.text_font_size = checked_extract(&value)?,
             "axes_font_size" => result.axes_font_size = checked_extract(&value)?,
             "label_font_size" => result.label_font_size = checked_extract(&value)?,
@@ -72,14 +55,11 @@ pub(super) fn plot_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Plot
             }
             name => {
                 return Err(PyValueError::new_err(format!(
-                    "unknown plot option: {name}"
+                    "unknown figure option: {name}"
                 )));
             }
         }
     }
-    let [x_scale, y_scale] = scales;
-    result.x_scale = axis_scale("x", x_scale.as_deref(), thresholds[0])?;
-    result.y_scale = axis_scale("y", y_scale.as_deref(), thresholds[1])?;
     match (figure_size, figure_units) {
         (Some(_), _) if pixel_size_given => {
             return Err(PyValueError::new_err(
@@ -94,6 +74,44 @@ pub(super) fn plot_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Plot
         }
         (None, None) => {}
     }
+    Ok(result)
+}
+
+/// Parse the `axes` dict into [`AxesOptions`]: labels, limits, aspect, and scales.
+///
+/// An omitted key keeps its default. `x_scale` and `y_scale` take `"linear"`, `"log"`, or
+/// `"symlog"`. A `"symlog"` axis needs its finite positive threshold in `x_linear_threshold` or
+/// `y_linear_threshold` (the Matplotlib `linthresh`). A threshold with another scale is an error,
+/// so no key is silently ignored. Errors are `ValueError` for values and an unknown key, and
+/// `TypeError` for kinds.
+pub(super) fn axes_options(axes: Option<&Bound<'_, PyDict>>) -> PyResult<AxesOptions> {
+    let mut result = AxesOptions::default();
+    let Some(axes) = axes else {
+        return Ok(result);
+    };
+    let mut scales: [Option<String>; 2] = [None, None];
+    let mut thresholds: [Option<f64>; 2] = [None, None];
+    for (key, value) in axes {
+        match key.extract::<String>()?.as_str() {
+            "x_label" => result.x_label = value.extract()?,
+            "y_label" => result.y_label = value.extract()?,
+            "x_limits" => result.x_limits = checked_extract(&value)?,
+            "y_limits" => result.y_limits = checked_extract(&value)?,
+            "equal_aspect" => result.equal_aspect = value.extract()?,
+            "x_scale" => scales[0] = Some(checked_extract(&value)?),
+            "y_scale" => scales[1] = Some(checked_extract(&value)?),
+            "x_linear_threshold" => thresholds[0] = Some(checked_extract(&value)?),
+            "y_linear_threshold" => thresholds[1] = Some(checked_extract(&value)?),
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown axes option: {name}"
+                )));
+            }
+        }
+    }
+    let [x_scale, y_scale] = scales;
+    result.x_scale = axis_scale("x", x_scale.as_deref(), thresholds[0])?;
+    result.y_scale = axis_scale("y", y_scale.as_deref(), thresholds[1])?;
     Ok(result)
 }
 
@@ -237,18 +255,20 @@ impl PySvgPlot {
 /// Draw a scatter plot of two-column point rows, with optional Boolean labels.
 ///
 /// A nonfinite row is skipped and counted.
-#[pyfunction(name="scatter_svg",signature=(points,*,labels=None,options=None))]
+#[pyfunction(name="scatter_svg",signature=(points,*,labels=None,figure=None,axes=None))]
 fn py_scatter(
     points: RealArray2,
     labels: Option<BooleanArray1>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let labels = labels.map(|v| v.0.to_vec());
     Ok(PySvgPlot {
         inner: scatter_svg(
             points.as_array(),
             labels.as_deref(),
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
@@ -256,12 +276,13 @@ fn py_scatter(
 /// Draw a scatter plot of two-column point rows with one `[r, g, b]` integer color per row.
 ///
 /// Optional `categories` records `{"color": [r, g, b], "label": str}` name the row colors in a legend.
-#[pyfunction(name="scatter_svg_colored",signature=(points,colors,*,categories=None,options=None))]
+#[pyfunction(name="scatter_svg_colored",signature=(points,colors,*,categories=None,figure=None,axes=None))]
 fn py_colored(
     points: RealArray2,
     colors: &Bound<'_, PyAny>,
     categories: Option<Vec<Bound<'_, PyDict>>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let mut named = Vec::new();
     for record in categories.unwrap_or_default() {
@@ -276,16 +297,26 @@ fn py_colored(
             points.as_array(),
             &checked_extract::<Vec<[u8; 3]>>(colors)?,
             &named,
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
 }
 /// Draw a history line of one value per zero-based index; a missing value breaks the line.
-#[pyfunction(name="history_svg",signature=(values,*,options=None))]
-fn py_history(values: RealArray1, options: Option<&Bound<'_, PyDict>>) -> PyResult<PySvgPlot> {
+#[pyfunction(name="history_svg",signature=(values,*,figure=None,axes=None))]
+fn py_history(
+    values: RealArray1,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PySvgPlot> {
     Ok(PySvgPlot {
-        inner: history_svg(&values.0.to_vec(), &plot_options(options)?).map_err(native_error)?,
+        inner: history_svg(
+            &values.0.to_vec(),
+            &figure_options(figure)?,
+            &axes_options(axes)?,
+        )
+        .map_err(native_error)?,
     })
 }
 /// Draw values against their coordinates, in the given order.
@@ -293,14 +324,15 @@ fn py_history(values: RealArray1, options: Option<&Bound<'_, PyDict>>) -> PyResu
 /// `order` is "strictly-increasing" (default), "nondecreasing", or "as-provided".
 /// `line` is "line" (straight segments, default), "stairs" (each value holds
 /// until the next record), or "stem" (a stem from zero to each value). With a logarithmic axis of
-/// `options`, a zero or negative value has no position: it is omitted and counted in `skipped`.
-#[pyfunction(name="history_xy_svg",signature=(coordinates,values,*,order="strictly-increasing",line="line",options=None))]
+/// `axes`, a zero or negative value has no position: it is omitted and counted in `skipped`.
+#[pyfunction(name="history_xy_svg",signature=(coordinates,values,*,order="strictly-increasing",line="line",figure=None,axes=None))]
 fn py_history_xy(
     coordinates: RealArray1,
     values: RealArray1,
     order: &str,
     line: &str,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let order = match designopt_core::choice!(order, ["strictly-increasing", "nondecreasing"]) {
         Some("strictly-increasing") => HistoryOrder::StrictlyIncreasing,
@@ -319,7 +351,8 @@ fn py_history_xy(
             &values.0.to_vec(),
             order,
             line,
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
@@ -327,49 +360,61 @@ fn py_history_xy(
 /// Draw one closed interval per index from `lower` and `upper`.
 ///
 /// An interval with a missing bound is skipped and counted.
-#[pyfunction(name="intervals_svg",signature=(lower,upper,*,options=None))]
+#[pyfunction(name="intervals_svg",signature=(lower,upper,*,figure=None,axes=None))]
 fn py_intervals(
     lower: RealArray1,
     upper: RealArray1,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     Ok(PySvgPlot {
         inner: intervals_svg(
             &lower.0.to_vec(),
             &upper.0.to_vec(),
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
 }
 /// Draw two-dimensional boxes, one per row of `lower` and `upper`.
-#[pyfunction(name="boxes_svg",signature=(lower,upper,*,options=None))]
+#[pyfunction(name="boxes_svg",signature=(lower,upper,*,figure=None,axes=None))]
 fn py_boxes(
     lower: RealArray2,
     upper: RealArray2,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     Ok(PySvgPlot {
-        inner: boxes_svg(lower.as_array(), upper.as_array(), &plot_options(options)?)
-            .map_err(native_error)?,
+        inner: boxes_svg(
+            lower.as_array(),
+            upper.as_array(),
+            &figure_options(figure)?,
+            &axes_options(axes)?,
+        )
+        .map_err(native_error)?,
     })
 }
 /// Draw sampled cells shaped y-by-x with a numerical color key.
 ///
-/// `options["color_label"]` names the scalar and its units.
-#[pyfunction(name="heatmap_svg",signature=(x_edges,y_edges,values,*,options=None))]
+/// `color_label` names the scalar and its units.
+#[pyfunction(name="heatmap_svg",signature=(x_edges,y_edges,values,*,color_label="",figure=None,axes=None))]
 fn py_heatmap(
     x_edges: RealArray1,
     y_edges: RealArray1,
     values: RealArray2,
-    options: Option<&Bound<'_, PyDict>>,
+    color_label: &str,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     Ok(PySvgPlot {
         inner: heatmap_svg(
             &x_edges.0.to_vec(),
             &y_edges.0.to_vec(),
             values.as_array(),
-            &plot_options(options)?,
+            color_label,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
@@ -381,12 +426,13 @@ fn py_heatmap(
 /// "scatter", or "line-and-markers"), `order` (default "as-provided"), and `dashed`. Each `bands` dict holds
 /// `values` (`[x, lower, upper]` rows), `label`, `color`, and `order`. Each `references` dict holds `axis`
 /// ("x" or "y"), `value`, `label`, and `color`. An unknown key raises `ValueError`.
-#[pyfunction(name="diagnostic_svg",signature=(series,*,bands=None,references=None,options=None))]
+#[pyfunction(name="diagnostic_svg",signature=(series,*,bands=None,references=None,figure=None,axes=None))]
 fn py_diagnostic(
     series: Vec<Bound<'_, PyDict>>,
     bands: Option<Vec<Bound<'_, PyDict>>>,
     references: Option<Vec<Bound<'_, PyDict>>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let mut native_series = Vec::new();
     let mut native_bands = Vec::new();
@@ -502,7 +548,8 @@ fn py_diagnostic(
             &native_series,
             &native_bands,
             &native_references,
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
@@ -535,10 +582,21 @@ impl PyContourData {
         self.inner.skipped_cells
     }
     /// Draw the contours as an `SvgPlot`.
-    #[pyo3(signature=(*,options=None))]
-    fn svg(&self, options: Option<&Bound<'_, PyDict>>) -> PyResult<PySvgPlot> {
+    #[pyo3(signature=(*,color_label="",figure=None,axes=None))]
+    fn svg(
+        &self,
+        color_label: &str,
+        figure: Option<&Bound<'_, PyDict>>,
+        axes: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<PySvgPlot> {
         Ok(PySvgPlot {
-            inner: contour_svg(&self.inner, &plot_options(options)?).map_err(native_error)?,
+            inner: contour_svg(
+                &self.inner,
+                color_label,
+                &figure_options(figure)?,
+                &axes_options(axes)?,
+            )
+            .map_err(native_error)?,
         })
     }
 }
@@ -657,7 +715,7 @@ fn py_grid(
 /// Draw a scatter matrix: one panel per pair of variables, under one shared item limit.
 ///
 /// Optional `good` labels the samples; optional `box_lower` and `box_upper` draw a projected box.
-#[pyfunction(name="scatter_matrix_svg",signature=(samples,labels,*,lower_triangle_only=false,good=None,box_lower=None,box_upper=None,options=None))]
+#[pyfunction(name="scatter_matrix_svg",signature=(samples,labels,*,lower_triangle_only=false,good=None,box_lower=None,box_upper=None,figure=None,axes=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Samples, names, classes, box bounds, layout, and options are distinct Python inputs."
@@ -669,7 +727,8 @@ fn py_scatter_matrix(
     good: Option<BooleanArray1>,
     box_lower: Option<RealArray1>,
     box_upper: Option<RealArray1>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let good = good.map(|values| values.0.to_vec());
     let bounds = match (box_lower, box_upper) {
@@ -690,7 +749,8 @@ fn py_scatter_matrix(
                 .as_ref()
                 .map(|(low, high)| (low.as_slice(), high.as_slice())),
             lower_triangle_only,
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
@@ -698,13 +758,14 @@ fn py_scatter_matrix(
 /// Draw a finite ellipse as a polygon of `segments` chords (default 64).
 ///
 /// The count sets only the display resolution.
-#[pyfunction(name="ellipse_svg",signature=(center,radii,*,rotation_degrees=0.0,segments=64,options=None))]
+#[pyfunction(name="ellipse_svg",signature=(center,radii,*,rotation_degrees=0.0,segments=64,figure=None,axes=None))]
 fn py_ellipse(
     center: &Bound<'_, PyAny>,
     radii: &Bound<'_, PyAny>,
     #[pyo3(from_py_with=checked_extract)] rotation_degrees: f64,
     #[pyo3(from_py_with=checked_extract)] segments: usize,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     Ok(PySvgPlot {
         inner: ellipse_svg(
@@ -712,7 +773,8 @@ fn py_ellipse(
             checked_extract(radii)?,
             rotation_degrees,
             segments,
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
@@ -720,13 +782,14 @@ fn py_ellipse(
 /// Draw two objective columns of a population, with optional integer ranks.
 ///
 /// The plot computes no dominance or feasibility.
-#[pyfunction(name="population_svg",signature=(objectives,x_objective,y_objective,*,ranks=None,options=None))]
+#[pyfunction(name="population_svg",signature=(objectives,x_objective,y_objective,*,ranks=None,figure=None,axes=None))]
 fn py_population(
     objectives: RealArray2,
     #[pyo3(from_py_with=checked_extract)] x_objective: usize,
     #[pyo3(from_py_with=checked_extract)] y_objective: usize,
     ranks: Option<&Bound<'_, PyAny>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let ranks = ranks.map(checked_extract::<Vec<usize>>).transpose()?;
     Ok(PySvgPlot {
@@ -735,18 +798,20 @@ fn py_population(
             x_objective,
             y_objective,
             ranks.as_deref(),
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
 }
 /// Draw predicted against observed values, with optional standard deviations as error bars.
-#[pyfunction(name="surrogate_svg",signature=(observed,predicted,*,standard_deviation=None,options=None))]
+#[pyfunction(name="surrogate_svg",signature=(observed,predicted,*,standard_deviation=None,figure=None,axes=None))]
 fn py_surrogate(
     observed: RealArray1,
     predicted: RealArray1,
     standard_deviation: Option<RealArray1>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let deviations = standard_deviation.map(|values| values.0.to_vec());
     Ok(PySvgPlot {
@@ -754,18 +819,20 @@ fn py_surrogate(
             &observed.0.to_vec(),
             &predicted.0.to_vec(),
             deviations.as_deref(),
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
 }
 /// Draw the residual (prediction minus observation) against the observation, with optional deviations.
-#[pyfunction(name="surrogate_residual_svg",signature=(observed,predicted,*,standard_deviation=None,options=None))]
+#[pyfunction(name="surrogate_residual_svg",signature=(observed,predicted,*,standard_deviation=None,figure=None,axes=None))]
 fn py_surrogate_residual(
     observed: RealArray1,
     predicted: RealArray1,
     standard_deviation: Option<RealArray1>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let deviations = standard_deviation.map(|values| values.0.to_vec());
     Ok(PySvgPlot {
@@ -773,37 +840,40 @@ fn py_surrogate_residual(
             &observed.0.to_vec(),
             &predicted.0.to_vec(),
             deviations.as_deref(),
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
 }
 /// Draw the coverage calibration curve of Gaussian predictions: observed against nominal coverage.
-#[pyfunction(name="surrogate_calibration_svg",signature=(observed,predicted,standard_deviation,*,options=None))]
+#[pyfunction(name="surrogate_calibration_svg",signature=(observed,predicted,standard_deviation,*,figure=None))]
 fn py_surrogate_calibration(
     observed: RealArray1,
     predicted: RealArray1,
     standard_deviation: RealArray1,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     Ok(PySvgPlot {
         inner: surrogate_calibration_svg(
             &observed.0.to_vec(),
             &predicted.0.to_vec(),
             &standard_deviation.0.to_vec(),
-            &plot_options(options)?,
+            &figure_options(figure)?,
         )
         .map_err(native_error)?,
     })
 }
 /// Draw the lower and upper bound of each variable of a box sequence in stacked panels.
-#[pyfunction(name="box_history_svg",signature=(lower,upper,names,*,coordinates=None,options=None))]
+#[pyfunction(name="box_history_svg",signature=(lower,upper,names,*,coordinates=None,coordinate_label=None,coordinate_limits=None,figure=None))]
 fn py_box_history(
     lower: RealArray2,
     upper: RealArray2,
     names: Vec<String>,
     coordinates: Option<RealArray1>,
-    options: Option<&Bound<'_, PyDict>>,
+    coordinate_label: Option<String>,
+    #[pyo3(from_py_with = checked_extract)] coordinate_limits: Option<(f64, f64)>,
+    figure: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let coordinates = coordinates.map(|values| values.0.to_vec());
     Ok(PySvgPlot {
@@ -812,7 +882,9 @@ fn py_box_history(
             upper.as_array(),
             &names,
             coordinates.as_deref(),
-            &plot_options(options)?,
+            coordinate_label.as_deref(),
+            coordinate_limits,
+            &figure_options(figure)?,
         )
         .map_err(native_error)?,
     })
@@ -888,19 +960,20 @@ fn component_plot_options(style: Option<&Bound<'_, PyDict>>) -> PyResult<Compone
 /// Inputs: `lower` and `upper` (finite ordered bounds of the full design), `component_indices`
 /// (one to three distinct zero-based design-variable indices per component, for example
 /// `ComponentLayout.indices`), optional `variable_names` (one name per design variable), `style`
-/// (see `component_plot_options`), and `options` (each panel, or the overlay figure). A component
+/// (see `component_plot_options`), and `figure` and `axes` (each panel, or the overlay). A component
 /// solution space is a Cartesian product of component regions, so each component box can be
 /// drawn without a slice through the other components. Output: tiles sum the panel counts; an
 /// overlay counts boxes. `skipped` is 0. Errors (`ValueError`): the native input and layout
 /// errors, such as an index outside the bounds.
-#[pyfunction(name="component_boxes_svg",signature=(lower,upper,component_indices,*,variable_names=None,style=None,options=None))]
+#[pyfunction(name="component_boxes_svg",signature=(lower,upper,component_indices,*,variable_names=None,style=None,figure=None,axes=None))]
 fn py_component_boxes(
     lower: RealArray1,
     upper: RealArray1,
     #[pyo3(from_py_with = checked_extract)] component_indices: Vec<Vec<usize>>,
     variable_names: Option<Vec<String>>,
     style: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     Ok(PySvgPlot {
         inner: component_boxes_svg(
@@ -909,7 +982,8 @@ fn py_component_boxes(
             &component_indices,
             &variable_names.unwrap_or_default(),
             &component_plot_options(style)?,
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
@@ -920,14 +994,15 @@ fn py_component_boxes(
 /// Inputs: `slices` (one `CandidateSliceData` per component, from `candidate_slice` with one to
 /// three displayed coordinates; no model query happens here), optional `variable_names` (one list
 /// per slice, each empty or one name per design coordinate of that slice), `style` (see
-/// `component_plot_options`), and `options`. Output: tiles sum the panel counts; an overlay counts
+/// `component_plot_options`), `figure`, and `axes`. Output: tiles sum the panel counts; an overlay counts
 /// region triangles. Errors (`ValueError`): the native input and layout errors.
-#[pyfunction(name="component_regions_svg",signature=(slices,*,variable_names=None,style=None,options=None))]
+#[pyfunction(name="component_regions_svg",signature=(slices,*,variable_names=None,style=None,figure=None,axes=None))]
 fn py_component_regions(
     slices: Vec<PyRef<'_, PyCandidateSliceData>>,
     variable_names: Option<Vec<Vec<String>>>,
     style: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
+    figure: Option<&Bound<'_, PyDict>>,
+    axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let slices: Vec<CandidateSliceData> = slices.iter().map(|slice| slice.inner.clone()).collect();
     Ok(PySvgPlot {
@@ -935,7 +1010,8 @@ fn py_component_regions(
             &slices,
             &variable_names.unwrap_or_default(),
             &component_plot_options(style)?,
-            &plot_options(options)?,
+            &figure_options(figure)?,
+            &axes_options(axes)?,
         )
         .map_err(native_error)?,
     })
@@ -999,26 +1075,34 @@ impl PyCandidateSliceData {
     ///
     /// The optional `variable_names` (one per design coordinate, such as "x3 (mm)") name the fixed values in
     /// the notes of a 1D or 2D slice.
-    #[pyo3(signature = (*, options=None, camera=None, variable_names=None))]
+    #[pyo3(signature = (*, figure=None, axes=None, camera=None, variable_names=None))]
     fn svg(
         &self,
-        options: Option<&Bound<'_, PyDict>>,
+        figure: Option<&Bound<'_, PyDict>>,
+        axes: Option<&Bound<'_, PyDict>>,
         camera: Option<&Bound<'_, PyDict>>,
         variable_names: Option<Vec<String>>,
     ) -> PyResult<PySvgPlot> {
-        let mut options = plot_options(options)?;
+        let mut figure = figure_options(figure)?;
+        let axes = axes_options(axes)?;
         let inner = if self.inner.dimensions.len() == 3 {
             let scene = candidate_slice_scene(&self.inner, 0.25).map_err(native_error)?;
-            options.max_points = usize::MAX;
+            figure.max_points = usize::MAX;
             scene3d_svg(
                 &scene,
                 &super::plotting_scene::camera_options(camera)?,
-                &options,
+                &figure,
+                &axes,
             )
             .map_err(native_error)?
         } else {
-            candidate_slice_svg(&self.inner, &variable_names.unwrap_or_default(), &options)
-                .map_err(native_error)?
+            candidate_slice_svg(
+                &self.inner,
+                &variable_names.unwrap_or_default(),
+                &figure,
+                &axes,
+            )
+            .map_err(native_error)?
         };
         Ok(PySvgPlot { inner })
     }

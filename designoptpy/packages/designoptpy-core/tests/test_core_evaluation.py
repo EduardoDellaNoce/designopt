@@ -281,6 +281,13 @@ def test_deficit_score_callbacks_receive_positional_and_keyword_options() -> Non
     assert_allclose(calls["bad"][1], 2.0, rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.parametrize("score_good", [None, "geometric-mean", "worst-case"])
+def test_options_for_a_built_in_scorer_are_rejected(score_good: str | None) -> None:
+    """Options given with a built-in or default scorer raise instead of being ignored."""
+    with pytest.raises(ValueError, match="score_good_options"):
+        deficit_to_label_score([[-1.0]], score_good=score_good, score_good_options={"typo": 8})
+
+
 def test_complex_custom_score_is_rejected_before_float_conversion() -> None:
     """A complex custom score fails before float conversion drops the imaginary part."""
     with pytest.raises(ValueError, match="custom score"):

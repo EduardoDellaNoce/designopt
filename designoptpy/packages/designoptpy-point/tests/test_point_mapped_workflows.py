@@ -94,7 +94,7 @@ def test_response_method_may_return_a_bare_performance_array() -> None:
     assert all(record.physical_feasibility.shape[1] == 0 for record in result.evaluations)
 
 
-def test_scalar_response_and_shaped_empty_batch_are_normalized_at_consumer() -> None:
+def test_scalar_response_to_one_row_request_normalizes_to_one_column() -> None:
     """A scalar response to a one-row request normalizes into one performance column."""
 
     class ScalarMapping:

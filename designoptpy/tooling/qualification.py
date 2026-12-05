@@ -126,8 +126,9 @@ class StageResult:
         Stage identifier, used in log names and in the verdict.
     required : bool, default=True
         Whether this stage must pass for the package checks to pass.
-    status : str, default="passed"
-        One of these values:
+    status : str or None, default=None
+        None derives the status at construction: ``passed`` for exit status 0 without an
+        error, ``failed`` otherwise. The stored status is one of these values:
 
         - ``passed``: the command exited with status 0, and the log is complete.
         - ``failed``: the command exited with another status, or it could not start.
@@ -156,12 +157,18 @@ class StageResult:
     error: str | None = None
     stage_id: str = ""
     required: bool = True
-    status: str = "passed"
+    status: str | None = None
     log_file: str | None = None
     timeout_seconds: int | None = None
     log_tail: tuple[str, ...] = ()
     started_at: str | None = None
     finished_at: str | None = None
+
+    def __post_init__(self) -> None:
+        """Derive an omitted status from the exit status and the error."""
+        if self.status is None:
+            derived = "passed" if self.return_code == 0 and self.error is None else "failed"
+            object.__setattr__(self, "status", derived)
 
 
 @dataclass(frozen=True)

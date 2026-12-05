@@ -79,7 +79,7 @@ from designoptpy.point.methods._gradient import (
 )
 from designoptpy.point.methods.constrained import _BudgetDenialRecorder
 from designoptpy.point.methods.quasi_newton import quasi_newton
-from designoptpy.point.options import LocalOptions
+from designoptpy.point.options import QuasiNewtonOptions
 from designoptpy.point.problem import (
     ConstraintValues,
     OptimizationProblem,
@@ -128,9 +128,9 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     gradient_step : float, default=1e-6
         Relative finite-difference step of the stationarity gradients and of the initial scale
         gradient, finite and positive.
-    inner_options : LocalOptions
+    inner_options : QuasiNewtonOptions
         Options of the default inner :func:`quasi_newton`; default
-        ``LocalOptions(max_iterations=300, objective_tolerance=1e-12)``. A supplied
+        ``QuasiNewtonOptions(max_iterations=300, objective_tolerance=1e-12)``. A supplied
         ``inner_optimizer`` owns its configuration, for example through ``functools.partial``.
     reuse_observations : bool, default=True
         True answers a design that the current inner solve already observed from the stored
@@ -170,8 +170,8 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     stationarity_tolerance: float = 1e-5
     complementarity_tolerance: float = 1e-6
     gradient_step: float = 1e-6
-    inner_options: LocalOptions = field(
-        default_factory=lambda: LocalOptions(max_iterations=300, objective_tolerance=1e-12)
+    inner_options: QuasiNewtonOptions = field(
+        default_factory=lambda: QuasiNewtonOptions(max_iterations=300, objective_tolerance=1e-12)
     )
     reuse_observations: bool = True
     history_stride: int = 1
@@ -206,8 +206,8 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
             value = getattr(self, name)
             if not np.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and nonnegative.")
-        if not isinstance(self.inner_options, LocalOptions):
-            raise TypeError("inner_options must be LocalOptions.")
+        if type(self.inner_options) is not QuasiNewtonOptions:
+            raise TypeError("inner_options must be QuasiNewtonOptions.")
         if not isinstance(self.reuse_observations, bool):
             raise TypeError("reuse_observations must be a boolean.")
         if self.stop_callback is not None and not callable(self.stop_callback):

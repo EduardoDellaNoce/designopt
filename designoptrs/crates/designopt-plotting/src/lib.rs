@@ -1,8 +1,8 @@
 //! Native scalable vector graphics (SVG) for generic numerical inputs.
 //!
 //! Plot functions return SVG text without opening a window. Missing or nonfinite samples
-//! are skipped and counted. Axes are linear unless [`PlotOptions::x_scale`] or
-//! [`PlotOptions::y_scale`] selects another [`AxisScale`]. The solution space optimization (SSO)
+//! are skipped and counted. Axes are linear unless [`AxesOptions::x_scale`] or
+//! [`AxesOptions::y_scale`] selects another [`AxisScale`]. The solution space optimization (SSO)
 //! run-history views set their own logarithmic measure axes and axis break, and the optimization
 //! progress views choose the scale of each panel. A figure does not imply interpolation
 //! accuracy, feasibility outside the samples, or convergence of a numerical algorithm.
@@ -15,8 +15,8 @@
 //! [`constraint_progress_svg`], [`objective_progress_svg`], and [`population_progress_svg`]) share
 //! these rules. The animation frames of one data record share their SVG width, height, and axis
 //! limits. Each view chooses the axis scale of each panel from the whole
-//! record, so the static view and every frame keep one scale. A caller scale in [`PlotOptions`]
-//! that is not linear is an input error. Each data group of a panel carries a kebab-case `class`
+//! record, so the static view and every frame keep one scale. These views take only
+//! [`FigureOptions`]. Each data group of a panel carries a kebab-case `class`
 //! attribute that names its legend role, such as `feasible-design` or `gradient-arrow`, so readers
 //! and tests find the marks without colors. Legend symbols carry no role class.
 
@@ -192,7 +192,10 @@ pub use truss_structure::{
     truss_structure_scene, truss_structure_svg, truss_structure_with_regions_svg,
 };
 
-/// Cartesian plot appearance, text sizes, axis scales, and resource limits.
+/// Figure appearance: title, size, text sizes, text markup, and the input limit.
+///
+/// Every view takes it. A view with Cartesian axes of its own choice also takes [`AxesOptions`];
+/// a view that lays out its own panels takes only this record.
 ///
 /// Text sizes are in pixels, the SVG user unit: 1 pixel is 1/96 inch, or 0.75 point. Each text of
 /// a figure belongs to one of five size categories (`text_font_size`, `axes_font_size`,
@@ -203,69 +206,16 @@ pub use truss_structure::{
 /// longer fits gives an input error before any SVG is written, such as "figure is too small",
 /// "figure is too narrow", or the 32768-pixel limit of a composed figure.
 #[derive(Clone, Debug)]
-pub struct PlotOptions {
-    /// Text above the plot, escaped. With [`TextInterpreter::Tex`], a power such as "^3" or "^-2"
-    /// is drawn as a superscript, also in the axis labels and in `color_label`, so "volume (m^3)"
-    /// reads as m³. Default: empty (no title).
+pub struct FigureOptions {
+    /// Text above the plot, escaped, with the markup of `interpreter`. Default: empty (no title).
     pub title: String,
-    /// Horizontal-axis label, escaped, with the markup of `interpreter`. Default: `"x"`.
-    pub x_label: String,
-    /// Vertical-axis label, escaped, with the markup of `interpreter`. Default: `"y"`.
-    pub y_label: String,
     /// SVG width in pixels, at least 240 to leave room for the plot margins. Default: 640.
     pub width: u32,
     /// SVG height in pixels, at least 200 to leave room for the plot margins. Default: 396.
     pub height: u32,
-    /// Finite, strictly increasing horizontal bounds; outside values are clipped. Default: `None`
-    /// (the range of the data).
-    pub x_limits: Option<(f64, f64)>,
-    /// Finite, strictly increasing vertical bounds; outside values are clipped. Default: `None`
-    /// (the range of the data).
-    pub y_limits: Option<(f64, f64)>,
     /// Maximum number of input points, intervals, cells, or members, at least 1. More input is an
     /// error; no silent subsampling occurs. Default: 100000.
     pub max_points: usize,
-    /// Label of the numerical color key, with units, such as "axial force (kN)".
-    /// [`heatmap_svg`] and [`truss_svg`] color by caller values and draw this key; empty text
-    /// selects their generic labels "cell value" and "member value". [`contour_svg`] names its
-    /// contoured quantity with it in a note ("contour levels of pressure (kPa)"). Other functions
-    /// name their own keys and do not draw this label. Default: empty.
-    pub color_label: String,
-    /// One screen scale on both axes, so that one data unit has the same length horizontally and
-    /// vertically. Default: `None`, the rule of each plot function:
-    ///
-    /// - Truss, ellipse, two-coordinate convex hull, surrogate parity, and 3D views use one scale.
-    /// - Spatial views (scatter, boxes, heatmaps, contours, contour overlays, candidate slices,
-    ///   geometry overlays) use one scale when both axis labels end with the same unit in
-    ///   parentheses, such as "(mm)".
-    /// - [`diagnostic_svg`] keeps independent scales.
-    /// - The contour and pairwise panels of [`point_optimization_results_svg`] use one scale when
-    ///   their two design spans differ by at most a factor of four (with bounds as design limits).
-    ///   The two-variable design panel of [`pareto_archive_svg`] and the projections of
-    ///   [`scalarized_objectives_svg`] keep independent scales.
-    ///
-    /// `Some(b)` sets one scale to `b` for the spatial views, the surrogate parity plot,
-    /// [`diagnostic_svg`], and the point-result panels above. Truss, ellipse, two-coordinate convex
-    /// hull, and 3D views always keep one scale. The history panels of the point-result views,
-    /// including the per-variable figures of [`design_variable_summaries_svg`], always keep
-    /// independent scales. With explicit `x_limits` and `y_limits`, no range can grow, so the data
-    /// area shrinks and is centered instead; limits that would leave a data area under one pixel
-    /// are an input error. `Some(true)` needs linear axes: one data unit has no fixed length on a
-    /// logarithmic axis.
-    pub equal_aspect: Option<bool>,
-    /// Scale of the horizontal axis. [`history_svg`], [`history_xy_svg`], and [`diagnostic_svg`]
-    /// honor it. The point-result views ([`point_optimization_results_svg`],
-    /// [`design_variable_summaries_svg`], [`scalarized_objectives_svg`], [`pareto_archive_svg`])
-    /// choose the scales of their panels from their `line_type` renderer instead. Every other plot
-    /// function returns an input error for a scale that is not linear, so no scale is silently
-    /// ignored. A record whose horizontal value is zero or negative on an [`AxisScale::Log`] axis
-    /// has no position: it is omitted, counted in [`SvgPlot::skipped`], and named in the count
-    /// note. `AxisScale::Log` with explicit `x_limits` needs a positive lower limit.
-    /// Default: [`AxisScale::Linear`].
-    pub x_scale: AxisScale,
-    /// Scale of the vertical axis, with the rules of `x_scale` for vertical values and `y_limits`.
-    /// Default: [`AxisScale::Linear`].
-    pub y_scale: AxisScale,
     /// Size of general text, in pixels; finite and positive. It covers method notes, count notes,
     /// direct line labels, annotation chips (such as truss member numbers and scene label chips),
     /// "interval unavailable" marks, scene notes, and every other text without a category.
@@ -296,25 +246,17 @@ pub struct PlotOptions {
 /// defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal column, the text is about 5.4 pt and a
 /// 1.8-pixel line about 0.7 pt; set larger text sizes, or a smaller `width` and `height`, for
 /// larger text at that size. A 3D view or an equal-scale view takes the square size of
-/// [`style::figure_size`] instead ([`PlotOptions::with_shape`]).
-impl Default for PlotOptions {
+/// [`style::figure_size`] instead ([`FigureOptions::with_shape`]).
+impl Default for FigureOptions {
     /// Return the defaults that the field docs state.
     fn default() -> Self {
         let [width, height] =
             style::figure_size(style::FigureShape::Landscape, style::FigureColumn::Full);
         Self {
             title: String::new(),
-            x_label: "x".into(),
-            y_label: "y".into(),
             width,
             height,
-            x_limits: None,
-            y_limits: None,
             max_points: 100_000,
-            color_label: String::new(),
-            equal_aspect: None,
-            x_scale: AxisScale::Linear,
-            y_scale: AxisScale::Linear,
             text_font_size: FigureText::STANDARD.text,
             axes_font_size: FigureText::STANDARD.axes,
             label_font_size: FigureText::STANDARD.label,
@@ -325,13 +267,18 @@ impl Default for PlotOptions {
     }
 }
 
-impl PlotOptions {
-    /// Return [`PlotOptions::default`] with `width` and `height` from [`style::figure_size`].
+impl FigureOptions {
+    /// Return [`FigureOptions::default`] with `width` and `height` from [`style::figure_size`].
     ///
     /// For example, `(FigureShape::Square, FigureColumn::Full)` gives 480 by 480 pixels. Use it in
-    /// a struct update, such as
-    /// `PlotOptions { title, ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full) }`
-    /// for a 3D view.
+    /// a struct update for a 3D view:
+    ///
+    /// ```text
+    /// FigureOptions {
+    ///     title,
+    ///     ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+    /// }
+    /// ```
     pub fn with_shape(shape: style::FigureShape, column: style::FigureColumn) -> Self {
         let [width, height] = style::figure_size(shape, column);
         Self {
@@ -347,31 +294,13 @@ impl PlotOptions {
     ///
     /// [`DesignOptError::InvalidInput`] for the first failed check, in this order:
     /// - `width` under 240, `height` under 200, or `max_points` zero;
-    /// - limits that are not finite or not strictly increasing;
-    /// - a title or label over 4096 bytes or with a character that XML 1.0 forbids;
-    /// - a text size that is not finite and positive;
-    /// - a symmetric logarithmic threshold that is not finite and positive;
-    /// - a logarithmic axis with explicit limits whose lower limit is zero or negative;
-    /// - `equal_aspect == Some(true)` with a scale that is not linear.
+    /// - a title over 4096 bytes or with a character that XML 1.0 forbids;
+    /// - a text size that is not finite and positive.
     pub fn validate(&self) -> Result<()> {
         if self.width < 240 || self.height < 200 || self.max_points == 0 {
             return Err(invalid("plot dimensions or item limit are invalid"));
         }
-        for (low, high) in [self.x_limits, self.y_limits].into_iter().flatten() {
-            if !low.is_finite() || !high.is_finite() || low >= high {
-                return Err(invalid(
-                    "axis limits must be finite and strictly increasing",
-                ));
-            }
-        }
-        if [&self.title, &self.x_label, &self.y_label, &self.color_label]
-            .iter()
-            .any(|text| text.len() > 4096 || text.chars().any(invalid_xml_character))
-        {
-            return Err(invalid(
-                "plot labels exceed 4096 bytes or contain invalid XML characters",
-            ));
-        }
+        validate_label(&self.title)?;
         let sizes = [
             self.text_font_size,
             self.axes_font_size,
@@ -382,6 +311,141 @@ impl PlotOptions {
         if !sizes.iter().all(|size| size.is_finite() && *size > 0.0) {
             return Err(invalid("font sizes must be finite and positive"));
         }
+        Ok(())
+    }
+
+    /// Set `width` and `height` from a physical figure size, at 96 pixels per inch, rounded to
+    /// whole pixels.
+    ///
+    /// `size` is `[width, height]` in `units`, two finite positive values. Each side becomes
+    /// `(value * pixels_per_unit).round()`, with px 1, pt 96/72, in 96, cm 96/2.54, and mm
+    /// 96/25.4. Other fields do not change, so the text sizes keep their pixel values and a smaller
+    /// figure shows relatively larger text. SVG and CSS define the pixel as 1/96 inch, so an SVG
+    /// with `width="302"` is 8 cm wide when it is printed or embedded at its natural size.
+    /// Rounding changes a side by at most half a pixel (0.13 mm).
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`], with no field changed, for a value that is not finite and
+    /// positive, for a result under the 240 by 200 pixel minimum of [`FigureOptions::validate`],
+    /// or for a result above `u32::MAX` pixels on a side.
+    pub fn set_figure_size(&mut self, size: [f64; 2], units: LengthUnit) -> Result<()> {
+        if !size.iter().all(|value| value.is_finite() && *value > 0.0) {
+            return Err(invalid("size must contain two positive finite values"));
+        }
+        let factor = units.pixels_per_unit();
+        let [width, height] = size.map(|value| (value * factor).round());
+        if width < 240.0 || height < 200.0 {
+            return Err(invalid(
+                "figure size must convert to at least 240 by 200 pixels",
+            ));
+        }
+        let largest = f64::from(u32::MAX);
+        if width > largest || height > largest {
+            return Err(invalid(
+                "figure size must convert to at most 4294967295 pixels per side",
+            ));
+        }
+        // Both sides are whole numbers in [200, u32::MAX], so the conversions are exact.
+        self.width = width as u32;
+        self.height = height as u32;
+        Ok(())
+    }
+
+    /// Return the resolved text sizes and interpreter of these options.
+    pub(crate) fn text(&self) -> FigureText {
+        FigureText {
+            text: self.text_font_size,
+            axes: self.axes_font_size,
+            label: self.label_font_size,
+            title: self.title_font_size,
+            legend: self.legend_font_size,
+            interpreter: self.interpreter,
+        }
+    }
+}
+
+/// Axis labels, limits, scales, and screen-scale rule of a view with one set of Cartesian axes.
+///
+/// A view that lays out its own panels chooses these values itself and does not take this record.
+#[derive(Clone, Debug)]
+pub struct AxesOptions {
+    /// Horizontal-axis label, escaped, with the markup of [`FigureOptions::interpreter`].
+    /// Default: `"x"`.
+    pub x_label: String,
+    /// Vertical-axis label, escaped, with the markup of [`FigureOptions::interpreter`].
+    /// Default: `"y"`.
+    pub y_label: String,
+    /// Finite, strictly increasing horizontal bounds; outside values are clipped. Default: `None`
+    /// (the range of the data).
+    pub x_limits: Option<(f64, f64)>,
+    /// Finite, strictly increasing vertical bounds; outside values are clipped. Default: `None`
+    /// (the range of the data).
+    pub y_limits: Option<(f64, f64)>,
+    /// Scale of the horizontal axis. [`history_svg`], [`history_xy_svg`], and [`diagnostic_svg`]
+    /// honor it. Every other view returns an input error for a scale that is not linear, so no
+    /// scale is silently ignored. A record whose horizontal value is zero or negative on an
+    /// [`AxisScale::Log`] axis has no position: it is omitted, counted in [`SvgPlot::skipped`],
+    /// and named in the count note. `AxisScale::Log` with explicit `x_limits` needs a positive
+    /// lower limit. Default: [`AxisScale::Linear`].
+    pub x_scale: AxisScale,
+    /// Scale of the vertical axis, with the rules of `x_scale` for vertical values and `y_limits`.
+    /// Default: [`AxisScale::Linear`].
+    pub y_scale: AxisScale,
+    /// One screen scale on both axes, so that one data unit has the same length horizontally and
+    /// vertically. Default: `None`, the rule of each view:
+    ///
+    /// - Truss, ellipse, two-coordinate convex hull, surrogate parity, and 3D views use one scale.
+    /// - Spatial views (scatter, boxes, heatmaps, contours, contour overlays, candidate slices,
+    ///   geometry overlays) use one scale when both axis labels end with the same unit in
+    ///   parentheses, such as "(mm)".
+    /// - [`diagnostic_svg`] keeps independent scales.
+    ///
+    /// `Some(b)` sets one scale to `b` for the spatial views, the surrogate parity plot, and
+    /// [`diagnostic_svg`]. Truss, ellipse, two-coordinate convex hull, and 3D views always keep
+    /// one scale. With explicit `x_limits` and `y_limits`, no range can grow, so the data area
+    /// shrinks and is centered instead; limits that would leave a data area under one pixel are an
+    /// input error. `Some(true)` needs linear axes: one data unit has no fixed length on a
+    /// logarithmic axis.
+    pub equal_aspect: Option<bool>,
+}
+
+impl Default for AxesOptions {
+    /// Return the defaults that the field docs state.
+    fn default() -> Self {
+        Self {
+            x_label: "x".into(),
+            y_label: "y".into(),
+            x_limits: None,
+            y_limits: None,
+            x_scale: AxisScale::Linear,
+            y_scale: AxisScale::Linear,
+            equal_aspect: None,
+        }
+    }
+}
+
+impl AxesOptions {
+    /// Check the options against the domains that the field docs state.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] for the first failed check, in this order:
+    /// - limits that are not finite or not strictly increasing;
+    /// - a label over 4096 bytes or with a character that XML 1.0 forbids;
+    /// - a symmetric logarithmic threshold that is not finite and positive;
+    /// - a logarithmic axis with explicit limits whose lower limit is zero or negative;
+    /// - `equal_aspect == Some(true)` with a scale that is not linear.
+    pub fn validate(&self) -> Result<()> {
+        for (low, high) in [self.x_limits, self.y_limits].into_iter().flatten() {
+            if !low.is_finite() || !high.is_finite() || low >= high {
+                return Err(invalid(
+                    "axis limits must be finite and strictly increasing",
+                ));
+            }
+        }
+        validate_label(&self.x_label)?;
+        validate_label(&self.y_label)?;
         let scales = [(self.x_scale, self.x_limits), (self.y_scale, self.y_limits)];
         for (scale, _) in scales {
             if let AxisScale::SymmetricLog { linear_threshold } = scale
@@ -421,61 +485,22 @@ impl PlotOptions {
             })
             .collect()
     }
+}
 
-    /// Set `width` and `height` from a physical figure size, at 96 pixels per inch, rounded to
-    /// whole pixels.
-    ///
-    /// `size` is `[width, height]` in `units`, two finite positive values. Each side becomes
-    /// `(value * pixels_per_unit).round()`, with px 1, pt 96/72, in 96, cm 96/2.54, and mm
-    /// 96/25.4. Other fields do not change, so the text sizes keep their pixel values and a smaller
-    /// figure shows relatively larger text. SVG and CSS define the pixel as 1/96 inch, so an SVG
-    /// with `width="302"` is 8 cm wide when it is printed or embedded at its natural size.
-    /// Rounding changes a side by at most half a pixel (0.13 mm).
-    ///
-    /// # Errors
-    ///
-    /// [`DesignOptError::InvalidInput`], with no field changed, for a value that is not finite and
-    /// positive, for a result under the 240 by 200 pixel minimum of [`PlotOptions::validate`], or
-    /// for a result above `u32::MAX` pixels on a side.
-    pub fn set_figure_size(&mut self, size: [f64; 2], units: LengthUnit) -> Result<()> {
-        if !size.iter().all(|value| value.is_finite() && *value > 0.0) {
-            return Err(invalid("size must contain two positive finite values"));
-        }
-        let factor = units.pixels_per_unit();
-        let [width, height] = size.map(|value| (value * factor).round());
-        if width < 240.0 || height < 200.0 {
-            return Err(invalid(
-                "figure size must convert to at least 240 by 200 pixels",
-            ));
-        }
-        let largest = f64::from(u32::MAX);
-        if width > largest || height > largest {
-            return Err(invalid(
-                "figure size must convert to at most 4294967295 pixels per side",
-            ));
-        }
-        // Both sides are whole numbers in [200, u32::MAX], so the conversions are exact.
-        self.width = width as u32;
-        self.height = height as u32;
-        Ok(())
+/// Return the input error "plot labels exceed 4096 bytes or contain invalid XML characters" for a
+/// title or label text over 4096 bytes or with a character that XML 1.0 forbids.
+pub(crate) fn validate_label(text: &str) -> Result<()> {
+    if text.len() > 4096 || text.chars().any(invalid_xml_character) {
+        return Err(invalid(
+            "plot labels exceed 4096 bytes or contain invalid XML characters",
+        ));
     }
-
-    /// Return the resolved text sizes and interpreter of these options.
-    pub(crate) fn text(&self) -> FigureText {
-        FigureText {
-            text: self.text_font_size,
-            axes: self.axes_font_size,
-            label: self.label_font_size,
-            title: self.title_font_size,
-            legend: self.legend_font_size,
-            interpreter: self.interpreter,
-        }
-    }
+    Ok(())
 }
 
 /// Whether text markup in titles and labels is processed.
 ///
-/// [`PlotOptions::interpreter`] selects it and names the texts that carry markup. Every text is
+/// [`FigureOptions::interpreter`] selects it and names the texts that carry markup. Every text is
 /// XML-escaped with both variants. Full LaTeX typesetting needs an external engine that an SVG
 /// writer does not have, so no LaTeX variant exists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -508,7 +533,7 @@ impl TextInterpreter {
     }
 }
 
-/// Physical length units of a figure size for [`PlotOptions::set_figure_size`].
+/// Physical length units of a figure size for [`FigureOptions::set_figure_size`].
 ///
 /// The SVG user unit is the CSS reference pixel, 1/96 inch. Screen-relative units (a fraction of
 /// the screen, or a multiple of the system font size) do not exist: an SVG file has no screen and
@@ -566,11 +591,11 @@ impl LengthUnit {
 }
 
 /// Resolved text sizes and markup rule of one figure: the five size categories of
-/// [`PlotOptions`] in pixels and its [`TextInterpreter`].
+/// [`FigureOptions`] in pixels and its [`TextInterpreter`].
 ///
 /// Every renderer takes its font sizes and its text-width estimates from this record, so no
-/// literal font size remains in a renderer. [`PlotOptions::text`] fills it; views without
-/// [`PlotOptions`] use [`FigureText::STANDARD`], the defaults of [`PlotOptions::default`].
+/// literal font size remains in a renderer. [`FigureOptions::text`] fills it; views without
+/// [`FigureOptions`] use [`FigureText::STANDARD`], the defaults of [`FigureOptions::default`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FigureText {
     /// General text: notes, annotation chips, and every text without a category.
@@ -588,9 +613,10 @@ pub(crate) struct FigureText {
 }
 
 impl FigureText {
-    /// The default text sizes and interpreter, the single source of the [`PlotOptions::default`]
+    /// The default text sizes and interpreter, the single source of the [`FigureOptions::default`]
     /// values: 12 (general text), 14 (tick labels), 16 (axis labels), 18 (titles), and 14 (legend
-    /// entries) pixels with [`TextInterpreter::Tex`]. Views that take no [`PlotOptions`] draw these.
+    /// entries) pixels with [`TextInterpreter::Tex`]. Views that take no [`FigureOptions`] draw
+    /// these.
     pub(crate) const STANDARD: Self = Self {
         text: 12.0,
         axes: 14.0,
@@ -625,7 +651,7 @@ impl FigureText {
 /// The symmetric logarithmic form is the Matplotlib transform of
 /// `set_yscale("symlog", linthresh=t, linscale=0.6)` divided by `t`; the division leaves every
 /// axis position unchanged and gives one decade the length 1 on both logarithmic scales.
-/// [`PlotOptions::x_scale`] names the plot functions that honor a caller scale; there a value
+/// [`AxesOptions::x_scale`] names the plot functions that honor a caller scale; there a value
 /// without a position is omitted and counted. A logarithmic axis labels its decades `10^k`; a
 /// symmetric logarithmic axis labels 0 and `±10^k`, and the figure names its threshold in a note.
 /// [`HistoryRenderer`] maps the renderer names to scales.

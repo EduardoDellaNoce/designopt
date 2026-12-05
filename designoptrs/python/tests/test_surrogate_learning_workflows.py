@@ -1032,6 +1032,10 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         with self.assertRaises(TypeError):
             sample_limit_optimal_acquisition(model, DesignBox([0.0], [1.0]), 0, upper=0.5,
                                              options={"trial_count": 1}, sampler=sampler, optimizer=invalid_report)
+        # An unknown nonconvergence policy names the canonical choices.
+        with self.assertRaisesRegex(ValueError, "nonconvergence must be one of 'use-candidate', 'error'"):
+            sample_limit_optimal_acquisition(model, DesignBox([0.0], [1.0]), 0, upper=0.5,
+                                             options={"nonconvergence": cast(Literal["error"], "ignore")})
 
 
 if __name__ == "__main__":

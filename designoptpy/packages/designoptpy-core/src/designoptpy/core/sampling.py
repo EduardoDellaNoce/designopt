@@ -129,7 +129,7 @@ class LatinHypercubeBackendOptions:
     Raises
     ------
     TypeError
-        If ``scramble`` is not Boolean or ``iterations`` is not an integer, or
+        If ``scramble`` is not Boolean, ``strength`` or ``iterations`` is not an integer, or
         ``optimization`` or ``criterion`` is not a string.
     ValueError
         If ``strength``, ``optimization``, or ``criterion`` is not an accepted value, or
@@ -146,8 +146,10 @@ class LatinHypercubeBackendOptions:
         """Validate the options and store the canonical name of each choice."""
         if not isinstance(self.scramble, bool):
             raise TypeError("scramble must be bool")
-        if self.strength not in {1, 2} or isinstance(self.strength, bool):
+        strength = validate_integer(self.strength, "strength")
+        if strength not in {1, 2}:
             raise ValueError("strength must be 1 or 2")
+        object.__setattr__(self, "strength", strength)
         if self.optimization is not None:
             object.__setattr__(
                 self,
@@ -597,10 +599,11 @@ def full_factorial_sample(
     Raises
     ------
     TypeError
-        If ``design_box`` is not a :class:`Box` or ``n_sample`` is not an integer.
+        If ``design_box`` is not a :class:`Box`, ``n_sample`` is not an integer, or
+        ``condensed`` is not Boolean.
     ValueError
-        If the box has no dimension, ``condensed`` is not Boolean, or ``n_sample`` is below one
-        or is not an exact ``dimension``-th power.
+        If the box has no dimension, or ``n_sample`` is below one or is not an exact
+        ``dimension``-th power.
 
     Notes
     -----
@@ -611,7 +614,7 @@ def full_factorial_sample(
     _validate_box_dimension(design_box)
     n_sample = validate_integer(n_sample, "n_sample", minimum=1)
     if not isinstance(condensed, bool):
-        raise ValueError("condensed must be boolean")
+        raise TypeError("condensed must be bool")
     lower, upper = 1, n_sample
     while lower < upper:
         middle = (lower + upper) // 2
@@ -706,13 +709,15 @@ class HitAndRunOptions(ImmutableArrayRecord):
 
     Raises
     ------
-    ValueError
-        If a count is not an integer at least 1 (``burn_in_steps``: at least 0), ``max_steps``
-        is neither None nor an integer at least 0, a probability, ratio, or radius factor is
-        outside its domain, a switch is not Boolean, or a line-search or thinning option is
-        invalid.
     TypeError
-        If ``thinning_criterion`` or ``line_search_first_search`` is not a string.
+        If a count or ``max_steps`` is not an integer, a real option is Boolean, a switch is
+        not Boolean, ``thinning_criterion``, ``line_search_first_search``, or
+        ``thinning_distance_metric`` is not a string, or ``thinning_distance_options`` is
+        neither None nor a mapping.
+    ValueError
+        If a count is below 1 (``burn_in_steps``: below 0), ``max_steps`` is below 0, a
+        probability, ratio, or radius factor is outside its domain, or a line-search or
+        thinning option is not an accepted value.
     """
 
     initial_point: FloatArray | None = None
@@ -750,31 +755,35 @@ class HitAndRunOptions(ImmutableArrayRecord):
             object.__setattr__(
                 self, "initial_point", as_vector(self.initial_point, name="initial_point")
             )
-        for value, name, allow_zero in (
-            (self.initial_random_draws, "initial_random_draws", False),
-            (self.initial_line_scans, "initial_line_scans", False),
-            (
-                self.initial_line_scan_grid_points,
-                "initial_line_scan_grid_points",
-                False,
-            ),
-            (self.burn_in_steps, "burn_in_steps", True),
-            (self.thinning_steps, "thinning_steps", False),
-            (self.ball_walk_update_frequency, "ball_walk_update_frequency", False),
-            (self.line_search_iterations, "line_search_iterations", False),
+        for name, minimum in (
+            ("initial_random_draws", 1),
+            ("initial_line_scans", 1),
+            ("initial_line_scan_grid_points", 1),
+            ("burn_in_steps", 0),
+            ("thinning_steps", 1),
+            ("ball_walk_update_frequency", 1),
+            ("line_search_iterations", 1),
         ):
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, np.integer))
-                or value < (0 if allow_zero else 1)
-            ):
-                raise ValueError(f"{name} has an invalid value")
-        if self.max_steps is not None and (
-            isinstance(self.max_steps, bool)
-            or not isinstance(self.max_steps, (int, np.integer))
-            or self.max_steps < 0
+            object.__setattr__(
+                self, name, validate_integer(getattr(self, name), name, minimum=minimum)
+            )
+        if self.max_steps is not None:
+            object.__setattr__(
+                self, "max_steps", validate_integer(self.max_steps, "max_steps", minimum=0)
+            )
+        for name in (
+            "ball_walk_probability",
+            "ball_walk_initial_radius_factor",
+            "ball_walk_minimum_radius_factor",
+            "ball_walk_maximum_radius_factor",
+            "ball_walk_minimum_acceptance_ratio",
+            "ball_walk_maximum_acceptance_ratio",
+            "ball_walk_target_acceptance_ratio",
+            "ball_walk_radius_update_factor",
+            "line_search_tolerance",
         ):
-            raise ValueError("max_steps must be a nonnegative integer or None")
+            if isinstance(getattr(self, name), (bool, np.bool_)):
+                raise TypeError(f"{name} must be a real number, not bool")
         object.__setattr__(
             self,
             "thinning_criterion",
@@ -796,13 +805,15 @@ class HitAndRunOptions(ImmutableArrayRecord):
         ):
             raise ValueError("line_search_tolerance must be positive and finite")
         if not isinstance(self.thinning_normalize_dimensions, bool):
-            raise ValueError("thinning_normalize_dimensions must be boolean")
-        if not isinstance(self.thinning_distance_metric, str) or not self.thinning_distance_metric:
+            raise TypeError("thinning_normalize_dimensions must be bool")
+        if not isinstance(self.thinning_distance_metric, str):
+            raise TypeError("thinning_distance_metric must be a string")
+        if not self.thinning_distance_metric:
             raise ValueError("thinning_distance_metric must be nonempty")
         if self.thinning_distance_options is not None and not isinstance(
             self.thinning_distance_options, Mapping
         ):
-            raise ValueError("thinning_distance_options must be a mapping")
+            raise TypeError("thinning_distance_options must be a mapping or None")
         if (
             not np.isfinite(self.ball_walk_probability)
             or self.ball_walk_probability < 0.0
@@ -835,7 +846,7 @@ class HitAndRunOptions(ImmutableArrayRecord):
         ):
             raise ValueError("ball_walk_radius_update_factor must exceed one")
         if not isinstance(self.ball_walk_ensure_in_box, bool):
-            raise ValueError("ball_walk_ensure_in_box must be boolean")
+            raise TypeError("ball_walk_ensure_in_box must be bool")
         ImmutableArrayRecord.__post_init__(self)
 
 

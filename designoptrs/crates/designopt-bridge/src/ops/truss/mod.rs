@@ -2,9 +2,9 @@
 
 use super::evidence::{array_value, to_value};
 use crate::{
-    Args, BridgeError, BridgeResult, CallContext, CallScope, CallbackRef, Class, ErrorKind,
-    FailureLatch, Getter, HostFailure, Method, ObjectCell, ObjectRef, Operation, Param, ParamKind,
-    PlainValue, Registry, Value,
+    Args, BridgeError, BridgeResult, CallContext, CallScope, CallbackRef, Class,
+    ERROR_DETAILS_SCHEMA, ErrorKind, FailureLatch, Getter, HostFailure, Method, ObjectCell,
+    ObjectRef, Operation, Param, ParamKind, PlainValue, Registry, Value,
 };
 use designopt_core::parallel::WorkerCount;
 use designopt_truss::{
@@ -32,7 +32,7 @@ fn truss_error(error: TrussError) -> BridgeError {
             let details = PlainValue::Record(vec![
                 (
                     "schema".into(),
-                    PlainValue::Text("designopt.error-details/1".into()),
+                    PlainValue::Text(ERROR_DETAILS_SCHEMA.into()),
                 ),
                 ("truss_rejection".into(), PlainValue::Bool(true)),
             ]);

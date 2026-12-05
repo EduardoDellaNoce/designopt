@@ -7,7 +7,7 @@ use designopt_core::{DesignBox, Result};
 use designopt_point::bayesian::BayesianOptions;
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, FeasibleStartOptions, NonlinearConstraints,
-    SequentialOptions, feasible_start, sequential_quadratic_programming,
+    SqpOptions, feasible_start, sequential_quadratic_programming,
 };
 use designopt_point::nelder_mead::{NelderMeadOptions, nelder_mead};
 use designopt_point::population::{
@@ -51,7 +51,7 @@ fn constrained_result_reports_the_raw_excess_of_its_witness() {
         array![1.5].view(),
         &bounds,
         &mut constraints,
-        &SequentialOptions::default(),
+        &SqpOptions::default(),
         None,
     )
     .unwrap();
@@ -62,7 +62,7 @@ fn constrained_result_reports_the_raw_excess_of_its_witness() {
     );
     assert!(result.constraint_violation.unwrap() <= 1e-6);
 
-    let mut options = SequentialOptions::default();
+    let mut options = SqpOptions::default();
     options.common.max_evaluations = Some(0);
     let denied = sequential_quadratic_programming(
         &mut objective,

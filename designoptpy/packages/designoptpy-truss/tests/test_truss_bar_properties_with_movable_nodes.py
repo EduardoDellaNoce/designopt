@@ -121,7 +121,7 @@ def test_movable_node_bar_properties_match_the_reference_four_bar_rows() -> None
 
 
 def test_material_functions_of_modulus_follow_the_interpolated_table() -> None:
-    """Table material relations run once per batch and follow both nonfinite policies."""
+    """Each table material relation runs once per batch and follows both nonfinite policies."""
     row_116 = [0.03, 0.003, 116e9] * 4 + [1.0, 0.5]
     row_30 = [0.03, 0.003, 30e9] + [0.03, 0.003, 116e9] * 3 + [1.0, 0.5]
     row_zero = [0.03, 0.003, 0.0] + [0.03, 0.003, 116e9] * 3 + [1.0, 0.5]
@@ -132,7 +132,7 @@ def test_material_functions_of_modulus_follow_the_interpolated_table() -> None:
         nonfinite_material_policy="reject",
         **_table_materials(calls),
     )
-    assert calls == ["density", "yield_strength", "poisson_ratio"]
+    assert sorted(calls) == ["density", "poisson_ratio", "yield_strength"]
     # At 116e9 the table gives density 4500 and yield strength 1200e6, so mass and
     # stress ratios are the steel values times 4500 / 7850 and 250 / 1200.
     assert_allclose(rejected.performance[0, 1], 9.031778255941857, rtol=1e-9)
@@ -152,7 +152,7 @@ def test_material_functions_of_modulus_follow_the_interpolated_table() -> None:
     kept = evaluate_truss_bar_properties_movable_nodes(
         [row_116, row_zero], _four_bar(), **_table_materials(calls)
     )
-    assert calls == ["density", "yield_strength", "poisson_ratio"]
+    assert sorted(calls) == ["density", "poisson_ratio", "yield_strength"]
     assert_array_equal(kept.performance[0], rejected.performance[0])
     assert_array_equal(kept.physical_feasibility[:, -1], [-np.inf, np.inf])
     # The row with modulus 30e9 is otherwise valid, so "raise" raises.

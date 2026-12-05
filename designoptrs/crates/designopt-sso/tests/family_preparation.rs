@@ -386,9 +386,10 @@ fn search_misses_are_reused_only_when_enabled()
     Ok(())
 }
 
-/// An exhaustive witness miss continues to the cost solve; a certified subset prevents a containing search.
+/// An exhaustive witness miss continues to the cost solve; a finder infeasibility claim stops its own
+/// group and prevents a containing search only with `trust_finder_infeasibility`.
 #[test]
-fn exhaustive_cost_preparation_continues_after_misses_and_prunes_certified_supersets()
+fn exhaustive_cost_preparation_continues_after_misses_and_prunes_finder_supersets_only_when_trusted()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let boxes = [
         BoundingBoxRegion::new(bounds()?)?,
@@ -431,45 +432,59 @@ fn exhaustive_cost_preparation_continues_after_misses_and_prunes_certified_super
         result.best.expect("exhaustive fallback").design,
         Some(array![0.5])
     );
-    let searched = Cell::new(0_usize);
-    let mut certify = |selected: &[&dyn CandidateRegion]| {
-        searched.set(searched.get() + 1);
-        Ok(finder_answer(
-            if selected.len() == 2 {
-                SearchOutcome::CertifiedInfeasible
+    for trust in [false, true] {
+        let searched = Cell::new(0_usize);
+        let mut claim = |selected: &[&dyn CandidateRegion]| {
+            searched.set(searched.get() + 1);
+            Ok(if selected.len() == 2 {
+                finder_answer(SearchOutcome::CertifiedInfeasible, None)
             } else {
-                SearchOutcome::Feasible
+                finder_answer(SearchOutcome::Feasible, Some(array![0.5]))
+            })
+        };
+        let mut execution = FamilyExecution {
+            common: GroupingExecution {
+                finder: Some(&mut claim),
+                ..Default::default()
             },
-            if selected.len() == 2 {
-                None
-            } else {
-                Some(array![0.5])
-            },
-        ))
-    };
-    let mut execution = FamilyExecution {
-        common: GroupingExecution {
-            finder: Some(&mut certify),
             ..Default::default()
-        },
-        ..Default::default()
-    };
-    let result = optimize_product_family_with_execution(
-        FamilyGeometry::Components { regions: &regions },
-        Some(&[
-            AssignmentScheme::new(vec![0, 0, 1])?,
-            AssignmentScheme::new(vec![0, 0, 0])?,
-        ]),
-        &options,
-        &mut ChaCha8Rng::seed_from_u64(1),
-        |_, _| Ok(0.0),
-        None,
-        None,
-        &mut execution,
-    )?;
-    assert_eq!(searched.get(), 1);
-    assert!(result.best.is_none());
-    assert_eq!(result.diagnostics.failed_superset_prunes, 1);
+        };
+        let result = optimize_product_family_with_execution(
+            FamilyGeometry::Components { regions: &regions },
+            Some(&[
+                AssignmentScheme::new(vec![0, 0, 1])?,
+                AssignmentScheme::new(vec![0, 0, 0])?,
+            ]),
+            &FamilyOptimizationOptions {
+                trust_finder_infeasibility: trust,
+                ..options.clone()
+            },
+            &mut ChaCha8Rng::seed_from_u64(1),
+            |_, _| Ok(0.0),
+            None,
+            None,
+            &mut execution,
+        )?;
+        let candidates = result.candidates.expect("retained candidates");
+        assert_eq!(candidates[0].outcome, SearchOutcome::FinderInfeasible);
+        assert_eq!(
+            candidates[0].evidence.reason,
+            Some(SubproblemStopReason::FinderInfeasibleGroup)
+        );
+        if trust {
+            assert_eq!(searched.get(), 1);
+            assert_eq!(result.diagnostics.failed_superset_prunes, 1);
+            assert_eq!(candidates[1].outcome, SearchOutcome::FinderInfeasible);
+            assert!(result.subset_results.iter().any(|subset| {
+                subset.members == [0, 1, 2]
+                    && subset.result.reason == CommonDesignReason::FinderInfeasibleSubset
+            }));
+        } else {
+            assert_eq!(searched.get(), 2);
+            assert_eq!(result.diagnostics.failed_superset_prunes, 0);
+            assert_eq!(candidates[1].design, Some(array![0.5]));
+        }
+    }
     Ok(())
 }
 

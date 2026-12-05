@@ -33,12 +33,14 @@ use designopt_examples::product_family_demos::{
 };
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{PHASE_COLOR, item_color};
-use designopt_plotting::{OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, overlay_svg};
+use designopt_plotting::{
+    AxesOptions, FigureOptions, OverlayGeometry, OverlayLayer, OverlayOptions, overlay_svg,
+};
 use designopt_sso::family::{box_commonality, group_intervals};
 use ndarray::array;
 
 /// Domain message of `--maximum-plot-patterns`.
-const PLOT_MESSAGE: &str = "maximum_plot_patterns must be a nonnegative integer";
+const PLOT_MESSAGE: &str = "--maximum-plot-patterns must be a nonnegative integer";
 /// Labeled legend entries of the default run: the product intervals and four overlays.
 const DEFAULT_LEGEND_ENTRIES: usize = 5;
 
@@ -313,22 +315,25 @@ fn main() -> Result<()> {
             &OverlayOptions {
                 integer_x_ticks: true,
             },
-            &PlotOptions {
+            &FigureOptions {
                 title: format!(
                     "{} of {} feasible patterns shown",
                     overlays.len(),
                     feasible.len()
                 ),
+                height: legend_height(
+                    FigureOptions::default().height,
+                    labeled,
+                    DEFAULT_LEGEND_ENTRIES,
+                ),
+                ..FigureOptions::default()
+            },
+            &AxesOptions {
                 x_label: "product".into(),
                 y_label: "component value".into(),
                 x_limits: Some((0.4, SHARED_INTERVALS.len() as f64 + 0.6)),
                 equal_aspect: Some(false),
-                height: legend_height(
-                    PlotOptions::default().height,
-                    labeled,
-                    DEFAULT_LEGEND_ENTRIES,
-                ),
-                ..Default::default()
+                ..AxesOptions::default()
             },
         )?;
         out.write_svg("shared_intervals.svg", &plot)?;

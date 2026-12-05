@@ -188,8 +188,8 @@ class NativeClassifierBehavior(unittest.TestCase):
         holdout = Classifier("svm", options={"hyperparameter_trials": 3,
                              "search_validation": {"method": "holdout", "fraction": 0.25}})
         holdout.fit(samples, labels)
-        # A holdout search makes at most trials + 1 fits, fewer than the default five-fold search.
-        self.assertLessEqual(cast(SvmFitDiagnostics, holdout.diagnostics)["estimator_fits"], 4)
+        # A holdout search makes one fold fit and at most one tie refit per trial, fewer than five folds need.
+        self.assertLessEqual(cast(SvmFitDiagnostics, holdout.diagnostics)["estimator_fits"], 6)
         with self.assertRaisesRegex(ValueError, "fold_count"):
             Classifier("svm", options={"search_validation": cast(SvmSearchValidation, {"method": "holdout", "fold_count": 2})})
         with self.assertRaises(ValueError):

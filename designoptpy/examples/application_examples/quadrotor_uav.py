@@ -153,15 +153,13 @@ class IndividualDesignResult(ImmutableArrayRecord):
     physical_feasibility: FloatArray
 
 
-def motor_cost(designs: ArrayLike) -> FloatArray:
+def motor_cost(speed_constant: ArrayLike) -> FloatArray:
     """Estimate the cost of one motor from its speed constant with an empirical power-law fit.
 
     Parameters
     ----------
-    designs : array_like of shape (n_samples, 3)
-        Motor speed constant in revolutions per minute per volt ``[rpm/V]``, maximum current
-        ``[A]``, and mass ``[g]``. Only the speed constant enters the fit; the other columns
-        keep the component column layout of :data:`QUADROTOR_COMPONENTS`.
+    speed_constant : array_like of shape (n_samples,)
+        Motor speed constant in revolutions per minute per volt ``[rpm/V]``.
 
     Returns
     -------
@@ -171,22 +169,22 @@ def motor_cost(designs: ArrayLike) -> FloatArray:
     Raises
     ------
     ValueError
-        If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
+        If the values are not a vector or contain nonpositive, complex, or nonfinite values.
     """
 
-    speed_constant = _component_samples(designs, 3, "motor designs")[:, 0]
+    speed_constant = _positive_values(speed_constant, "speed_constant")
     return 1.5922e5 * speed_constant**-1.3409 + 578.5293 * speed_constant**-0.4142
 
 
-def frame_cost(designs: ArrayLike) -> FloatArray:
+def frame_cost(size: ArrayLike) -> FloatArray:
     """Estimate the cost of one frame from its size with an empirical quadratic fit.
 
     The fit has a squared size term and a constant term, but no linear term.
 
     Parameters
     ----------
-    designs : array_like of shape (n_samples, 2)
-        Frame size ``[inch]`` and mass ``[g]``. Only the size enters the fit.
+    size : array_like of shape (n_samples,)
+        Frame size ``[inch]``.
 
     Returns
     -------
@@ -196,20 +194,20 @@ def frame_cost(designs: ArrayLike) -> FloatArray:
     Raises
     ------
     ValueError
-        If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
+        If the values are not a vector or contain nonpositive, complex, or nonfinite values.
     """
 
-    size = _component_samples(designs, 2, "frame designs")[:, 0]
+    size = _positive_values(size, "size")
     return 2.7722 * size**2 + 18.855
 
 
-def esc_cost(designs: ArrayLike) -> FloatArray:
+def esc_cost(current_rating: ArrayLike) -> FloatArray:
     """Estimate the cost of one ESC from its current rating with an empirical exponential fit.
 
     Parameters
     ----------
-    designs : array_like of shape (n_samples, 2)
-        ESC current rating ``[A]`` and mass ``[g]``. Only the current rating enters the fit.
+    current_rating : array_like of shape (n_samples,)
+        ESC current rating ``[A]``.
 
     Returns
     -------
@@ -219,21 +217,20 @@ def esc_cost(designs: ArrayLike) -> FloatArray:
     Raises
     ------
     ValueError
-        If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
+        If the values are not a vector or contain nonpositive, complex, or nonfinite values.
     """
 
-    current = _component_samples(designs, 2, "ESC designs")[:, 0]
-    return 54.4346 * np.exp(0.0177 * current)
+    current_rating = _positive_values(current_rating, "current_rating")
+    return 54.4346 * np.exp(0.0177 * current_rating)
 
 
-def battery_cost(designs: ArrayLike) -> FloatArray:
+def battery_cost(capacity: ArrayLike) -> FloatArray:
     """Estimate the cost of one battery from its capacity with an empirical linear fit.
 
     Parameters
     ----------
-    designs : array_like of shape (n_samples, 3)
-        Capacity in milliampere-hours ``[mAh]``, maximum discharge current ``[A]``, and mass
-        ``[g]``. Only the capacity enters the fit.
+    capacity : array_like of shape (n_samples,)
+        Battery capacity in milliampere-hours ``[mAh]``.
 
     Returns
     -------
@@ -243,23 +240,22 @@ def battery_cost(designs: ArrayLike) -> FloatArray:
     Raises
     ------
     ValueError
-        If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
+        If the values are not a vector or contain nonpositive, complex, or nonfinite values.
     """
 
-    capacity = _component_samples(designs, 3, "battery designs")[:, 0]
+    capacity = _positive_values(capacity, "capacity")
     return 0.0255 * capacity + 16.5971
 
 
-def propeller_cost(designs: ArrayLike) -> FloatArray:
+def propeller_cost(diameter: ArrayLike) -> FloatArray:
     """Estimate the cost of one propeller from its diameter with an empirical exponential fit.
 
     The fit gives the cost of a four-propeller set; the function divides it by four.
 
     Parameters
     ----------
-    designs : array_like of shape (n_samples, 3)
-        Propeller diameter ``[inch]``, pitch ``[inch]``, and four-propeller mass ``[g]``.
-        Only the diameter enters the fit.
+    diameter : array_like of shape (n_samples,)
+        Propeller diameter ``[inch]``.
 
     Returns
     -------
@@ -269,10 +265,10 @@ def propeller_cost(designs: ArrayLike) -> FloatArray:
     Raises
     ------
     ValueError
-        If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
+        If the values are not a vector or contain nonpositive, complex, or nonfinite values.
     """
 
-    diameter = _component_samples(designs, 3, "propeller designs")[:, 0]
+    diameter = _positive_values(diameter, "diameter")
     return 4.6038 * np.exp(0.1687 * diameter) / 4.0
 
 
@@ -293,15 +289,19 @@ class QuadrotorComponent:
     demand : int
         Number of these components in one aircraft: four motors and four propellers, one of
         each other component.
+    cost_column : int
+        Zero-based column of the component row, and index into ``properties``, of the one
+        property that the cost fit reads.
     cost : callable
         Unit cost of one component, in the source catalogue's monetary units, for positive
-        finite component rows of shape ``(n_samples, width)``.
+        finite values of the ``cost_column`` property, of shape ``(n_samples,)``.
     """
 
     columns: slice
     filename: str
     properties: tuple[str, ...]
     demand: int
+    cost_column: int
     cost: Callable[[ArrayLike], FloatArray]
 
     @property
@@ -315,19 +315,20 @@ class QuadrotorComponent:
 QUADROTOR_COMPONENTS: Mapping[ComponentName, QuadrotorComponent] = MappingProxyType(
     {
         "motor": QuadrotorComponent(
-            slice(0, 3), "motor_facets.csv", ("kv", "peak_current_a", "mass_g"), 4, motor_cost
+            slice(0, 3), "motor_facets.csv", ("kv", "peak_current_a", "mass_g"), 4, 0, motor_cost
         ),
         "frame": QuadrotorComponent(
-            slice(3, 5), "frame_facets.csv", ("size_in", "mass_g"), 1, frame_cost
+            slice(3, 5), "frame_facets.csv", ("size_in", "mass_g"), 1, 0, frame_cost
         ),
         "esc": QuadrotorComponent(
-            slice(5, 7), "esc_facets.csv", ("current_rating_a", "mass_g"), 1, esc_cost
+            slice(5, 7), "esc_facets.csv", ("current_rating_a", "mass_g"), 1, 0, esc_cost
         ),
         "battery": QuadrotorComponent(
             slice(7, 10),
             "battery_facets.csv",
             ("capacity_mah", "maximum_discharge_current_a", "mass_g"),
             1,
+            0,
             battery_cost,
         ),
         "propeller": QuadrotorComponent(
@@ -335,6 +336,7 @@ QUADROTOR_COMPONENTS: Mapping[ComponentName, QuadrotorComponent] = MappingProxyT
             "propeller_facets.csv",
             ("diameter_in", "pitch_in", "mass_g"),
             4,
+            0,
             propeller_cost,
         ),
     }
@@ -656,7 +658,7 @@ def drone_individual_design_model(
         [
             definition.demand
             * units
-            * definition.cost(samples[:, definition.columns])
+            * definition.cost(samples[:, definition.indices[definition.cost_column]])
             * (definition.demand * units) ** exponent
             for definition in QUADROTOR_COMPONENTS.values()
         ]
@@ -831,6 +833,21 @@ def _component_samples(value: ArrayLike, width: int, name: str) -> FloatArray:
     if np.any(~np.isfinite(samples)) or np.any(samples <= 0.0):
         raise ValueError(f"{name} must contain positive finite values")
     return samples
+
+
+def _positive_values(value: ArrayLike, name: str) -> FloatArray:
+    """Return ``value`` as a finite, strictly positive vector of shape (n_samples,).
+
+    Raises
+    ------
+    ValueError
+        If the value is not one-dimensional or any entry is nonpositive, NaN, or infinite.
+    """
+
+    values = as_float_array(value, name=name, ndim=1)
+    if np.any(~np.isfinite(values)) or np.any(values <= 0.0):
+        raise ValueError(f"{name} must contain positive finite values")
+    return values
 
 
 if __name__ == "__main__":

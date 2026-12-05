@@ -44,12 +44,12 @@ use designopt_examples::programming_solver_demos::{
 };
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{
-    GradientArrow, LandscapeData, LandscapeOptions, PlotOptions, PointHistoryData, PointResultData,
-    PointResultPlotOptions, SvgPlot, design_limits, objective_landscape,
+    FigureOptions, GradientArrow, LandscapeData, LandscapeOptions, PointHistoryData,
+    PointResultData, PointResultPlotOptions, SvgPlot, design_limits, objective_landscape,
     point_optimization_results_svg,
 };
 use designopt_point::PointBounds;
-use designopt_point::constrained::ConstraintResiduals;
+use designopt_point::constrained::{ConstraintResiduals, SqpHessian};
 use designopt_point::trajectory::{GradientPolicy, summary_gradient};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use serde_json::json;
@@ -178,10 +178,10 @@ fn dashboard(
             ..Default::default()
         },
         // The result dashboard keeps its panel size: the panel count sets the frame.
-        &PlotOptions {
+        &FigureOptions {
             width: PANEL_SIZE[0],
             height: PANEL_SIZE[1],
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
     )?;
     Ok(figure.figure)
@@ -340,10 +340,10 @@ fn main() -> Result<()> {
 
     // Sequential quadratic programming: BFGS updates against the finite-difference Hessian.
     let mut sqp_runs = Vec::new();
-    for use_bfgs in [true, false] {
+    for hessian in [SqpHessian::DampedBfgs, SqpHessian::default()] {
         let outcome =
             sequential_quadratic_programming_demo(&SequentialQuadraticProgrammingDemoOptions {
-                use_bfgs,
+                hessian,
                 ..Default::default()
             })?;
         say!(out, "{}", outcome.problem_line);

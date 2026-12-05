@@ -1,7 +1,12 @@
 //! Native per-output Bayesian uncertainty learning and scoped batch acquisition probes.
 use super::*;
+use designopt_core::choice_names::unknown_choice;
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+
+/// Canonical names of the `nonconvergence` option.
+const NONCONVERGENCE: &[&str] = &["use-candidate", "error"];
+
 #[path = "bayesian_learning_results.rs"]
 mod results;
 
@@ -26,17 +31,18 @@ fn options(value: Option<&Value>) -> BridgeResult<BayesianWorkflowOptions> {
                 }
                 "retain_diagnostics" => result.retain_diagnostics = checked_extract(value)?,
                 "nonconvergence" => {
-                    result.nonconvergence =
-                        match designopt_core::choice!(value.as_text()?, ["use-candidate", "error"])
-                        {
-                            Some("use-candidate") => SamplingNonconvergence::UseCandidate,
-                            Some("error") => SamplingNonconvergence::Error,
-                            _ => {
-                                return Err(BridgeError::invalid(
-                                    "nonconvergence must be use_candidate or error",
-                                ));
-                            }
+                    let given = value.as_text()?;
+                    result.nonconvergence = match designopt_core::choice!(given, NONCONVERGENCE) {
+                        Some("use-candidate") => SamplingNonconvergence::UseCandidate,
+                        Some("error") => SamplingNonconvergence::Error,
+                        _ => {
+                            return Err(BridgeError::invalid(unknown_choice(
+                                "nonconvergence",
+                                given,
+                                NONCONVERGENCE,
+                            )));
                         }
+                    }
                 }
                 _ => unreachable!(),
             }

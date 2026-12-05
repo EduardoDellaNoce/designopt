@@ -5,6 +5,7 @@ use super::callback_surrogate::ModelTemplate;
 use super::scalars::checked_extract;
 use super::surrogate::PyPrediction;
 use super::{PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
+use designopt_core::choice_names::unknown_choice;
 use designopt_surrogate::{
     AcquisitionOptimizerOptions, CandidateRequest, OptimalSamplingCallbacks,
     OptimalSamplingDiagnostics, OptimalSamplingOptions, OptimalSamplingResult, Prediction,
@@ -18,6 +19,53 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+
+/// Canonical names of the `nonconvergence` option.
+const NONCONVERGENCE: &[&str] = &["use-candidate", "error"];
+
+/// Read optimal-sampling options over the defaults; `sample_limit_optimal_acquisition` documents the keys.
+///
+/// The standalone samplers and the "optimal" method of `ScheduledSelector` share this parser. An unknown key
+/// or `nonconvergence` name raises `ValueError`.
+pub(super) fn optimal_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<OptimalSamplingOptions> {
+    let mut options = OptimalSamplingOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "trial_count" => options.trial_count = checked_extract(&value)?,
+                "exploration_factor" => options.exploration_factor = checked_extract(&value)?,
+                "optimizer" => {
+                    options.optimizer = optimizer_options(Some(value.cast::<PyDict>()?))?
+                }
+                "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
+                "nonconvergence" => {
+                    let given = value.extract::<String>()?;
+                    options.nonconvergence =
+                        match designopt_core::choice!(given.as_str(), NONCONVERGENCE) {
+                            Some("use-candidate") => SamplingNonconvergence::UseCandidate,
+                            Some("error") => SamplingNonconvergence::Error,
+                            _ => {
+                                return Err(PyValueError::new_err(unknown_choice(
+                                    "nonconvergence",
+                                    &given,
+                                    NONCONVERGENCE,
+                                )));
+                            }
+                        }
+                }
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown optimal-sampling option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
 
 /// Copy the acquisition optimizer options into the dictionary that a Python optimizer receives.
 pub(super) fn optimizer_controls<'py>(
@@ -326,39 +374,7 @@ fn sample_optimal<'py>(
     optimizer: Option<Py<PyAny>>,
     exploration: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let mut options = OptimalSamplingOptions::default();
-    if let Some(dictionary) = dictionary {
-        for (key, value) in dictionary {
-            let name: String = key.extract()?;
-            match name.as_str() {
-                "trial_count" => options.trial_count = checked_extract(&value)?,
-                "exploration_factor" => options.exploration_factor = checked_extract(&value)?,
-                "optimizer" => {
-                    options.optimizer = optimizer_options(Some(value.cast::<PyDict>()?))?
-                }
-                "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
-                "nonconvergence" => {
-                    options.nonconvergence = match designopt_core::choice!(
-                        value.extract::<String>()?.as_str(),
-                        ["use-candidate", "error"]
-                    ) {
-                        Some("use-candidate") => SamplingNonconvergence::UseCandidate,
-                        Some("error") => SamplingNonconvergence::Error,
-                        _ => {
-                            return Err(PyValueError::new_err(
-                                "nonconvergence must be use_candidate or error",
-                            ));
-                        }
-                    }
-                }
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown optimal-sampling option: {name}"
-                    )));
-                }
-            }
-        }
-    }
+    let options = optimal_options(dictionary)?;
     let ledger = evaluation_ledger.map_or_else(
         || Array2::zeros((0, bounds.inner.dimension())),
         |value| value.0,

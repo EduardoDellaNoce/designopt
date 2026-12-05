@@ -19,38 +19,40 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         values = [1.0, 10.0, 100.0, 0.0]
         self.assertEqual(history_svg(values).skipped, 0)
         # Zero has no position on a logarithmic axis.
-        self.assertEqual(history_svg(values, options={"y_scale": "log"}).skipped, 1)
-        symlog = history_svg(values, options={"y_scale": "symlog", "y_linear_threshold": 1.0})
+        self.assertEqual(history_svg(values, axes={"y_scale": "log"}).skipped, 1)
+        symlog = history_svg(values, axes={"y_scale": "symlog", "y_linear_threshold": 1.0})
         self.assertEqual(symlog.skipped, 0)
         self.assertIn("linear up to 1, logarithmic above", symlog.svg)
         with self.assertRaisesRegex(ValueError, "y_scale symlog needs y_linear_threshold"):
-            history_svg(values, options={"y_scale": "symlog"})
+            history_svg(values, axes={"y_scale": "symlog"})
         with self.assertRaisesRegex(ValueError, "x_linear_threshold needs x_scale symlog"):
-            history_svg(values, options={"x_linear_threshold": 1.0})
+            history_svg(values, axes={"x_linear_threshold": 1.0})
         with self.assertRaisesRegex(ValueError, "x_scale must be linear, log, or symlog"):
-            history_svg(values, options={"x_scale": "logarithmic"})
+            history_svg(values, axes={"x_scale": "logarithmic"})
+        with self.assertRaisesRegex(ValueError, "unknown figure option: y_scale"):
+            history_svg(values, figure={"y_scale": "log"})  # type: ignore[typeddict-unknown-key]
 
     def test_text_sizes_interpreter_and_figure_size_reach_the_svg(self) -> None:
-        """The text-size, `interpreter`, and `figure_size` keys of `PlotOptions` reach the SVG."""
+        """The text-size, `interpreter`, and `figure_size` keys of `FigureOptions` reach the SVG."""
         values = [3.0, 2.0, 1.0]
-        sized = history_svg(values, options={"title": "volume (m^3)", "title_font_size": 30.0})
+        sized = history_svg(values, figure={"title": "volume (m^3)", "title_font_size": 30.0})
         self.assertIn('font-size="30"', sized.svg)
         self.assertIn("baseline-shift", sized.svg)
-        literal = history_svg(values, options={"title": "volume (m^3)", "interpreter": "none"})
+        literal = history_svg(values, figure={"title": "volume (m^3)", "interpreter": "none"})
         self.assertIn("m^3", literal.svg)
         self.assertNotIn("baseline-shift", literal.svg)
         physical = ElementTree.fromstring(
-            history_svg(values, options={"figure_size": [4.0, 3.0], "figure_size_units": "in"}).svg)
+            history_svg(values, figure={"figure_size": [4.0, 3.0], "figure_size_units": "in"}).svg)
         # A physical size converts at 96 pixels per inch.
         self.assertEqual((float(physical.attrib["width"]), float(physical.attrib["height"])), (384.0, 288.0))
         with self.assertRaisesRegex(ValueError, "interpreter must be tex or none"):
-            history_svg(values, options={"interpreter": "latex"})
+            history_svg(values, figure={"interpreter": "latex"})
         with self.assertRaisesRegex(ValueError, "font sizes must be finite and positive"):
-            history_svg(values, options={"legend_font_size": 0.0})
+            history_svg(values, figure={"legend_font_size": 0.0})
         with self.assertRaisesRegex(ValueError, "figure_size cannot be combined with width or height"):
-            history_svg(values, options={"figure_size": [400.0, 300.0], "width": 400})
+            history_svg(values, figure={"figure_size": [400.0, 300.0], "width": 400})
         with self.assertRaisesRegex(ValueError, "figure_size_units needs figure_size"):
-            history_svg(values, options={"figure_size_units": "cm"})
+            history_svg(values, figure={"figure_size_units": "cm"})
 
     def test_history_lines_take_the_designoptpy_names(self) -> None:
         """history_xy_svg draws the "line", "stairs", and "stem" styles, and the former names raise ValueError."""

@@ -10,7 +10,7 @@ use crate::sso_frame::{
 };
 use crate::style::{BLUE, MarkerShape, PHASE_EDGE_COLOR, darker_color};
 use crate::{
-    PlotOptions, Point3d, Result, Scene3d, SceneLegendEntry, SceneSymbol, SsoPhase, SvgPlot,
+    FigureOptions, Point3d, Result, Scene3d, SceneLegendEntry, SceneSymbol, SsoPhase, SvgPlot,
     Triangle3d, invalid,
 };
 use ndarray::Array2;
@@ -464,9 +464,9 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 /// growth or before trimming (light fill), the region after trimming (darker fill), and the
 /// samples. The function draws supplied geometry and classes only; it queries no model and
 /// classifies nothing. [`component_evolution_scene`] draws three coordinates. The axis labels and
-/// limits come from the panel; `options` gives the size, `max_points`, the text sizes, and the
-/// interpreter. The note of a first iteration takes `options.text_font_size`, the legend
-/// `options.legend_font_size`, and the panel title 14/16 of `options.label_font_size`.
+/// limits come from the panel; `figure` gives the size, `max_points`, the text sizes, and the
+/// interpreter. The note of a first iteration takes `figure.text_font_size`, the legend
+/// `figure.legend_font_size`, and the panel title 14/16 of `figure.label_font_size`.
 ///
 /// Two coordinates draw, in a square data area over the panel limits (the largest square that
 /// fits the figure, centered), each region as its filled slice triangles with its outline (the
@@ -490,7 +490,7 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 ///   class and color per sample; a point size that is not finite and positive; a style opacity
 ///   outside `[0, 1]` or an edge width that is not positive; a label over 4096 bytes or with a
 ///   character that XML 1.0 forbids;
-/// - more sample rows than `options.max_points`, invalid `options`, or a scale that is not linear;
+/// - more sample rows than `figure.max_points` or invalid `figure`;
 /// - text sizes whose margins leave no data area inside the figure width or make the figure
 ///   taller than 4294967295 pixels ("figure is too small for its text sizes").
 ///
@@ -504,30 +504,30 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 pub fn component_evolution_svg(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
-    options: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    let k = validate_svg_inputs(panel, legend, options)?;
+    let k = validate_svg_inputs(panel, legend, figure)?;
     let rows = panel.sample_points.nrows();
     let finite: Vec<bool> = (0..rows)
         .map(|r| panel.sample_points.row(r).iter().all(|v| v.is_finite()))
         .collect();
     let plotted = finite.iter().filter(|&&f| f).count();
     let panel_spec = if k == 2 {
-        two_coordinate_panel(panel, &finite, options.text_font_size)
+        two_coordinate_panel(panel, &finite, figure.text_font_size)
     } else {
-        one_coordinate_panel(panel, &finite, options.text_font_size)
+        one_coordinate_panel(panel, &finite, figure.text_font_size)
     };
     let figure = FigureSpec {
-        width: f64::from(options.width),
-        title: options.title.clone(),
-        legend: legend_keys(panel, legend, k == 2, options),
+        width: f64::from(figure.width),
+        title: figure.title.clone(),
+        legend: legend_keys(panel, legend, k == 2, figure),
         rows: vec![PanelRow::single(200.0, panel_spec)],
         notes: Vec::new(),
         items: "samples",
         plotted,
         skipped: rows - plotted,
-        fixed_height: Some(f64::from(options.height)),
-        text: options.text(),
+        fixed_height: Some(f64::from(figure.height)),
+        text: figure.text(),
     };
     crate::sso_frame::render(&figure)
 }
@@ -535,10 +535,10 @@ pub fn component_evolution_svg(
 /// Return the height in pixels that the legend of [`component_evolution_svg`] takes from a figure
 /// of fixed height.
 ///
-/// The inputs are those of `component_evolution_svg(panel, legend, options)`. The result is the
+/// The inputs are those of `component_evolution_svg(panel, legend, figure)`. The result is the
 /// height of the legend rows of that figure, title lines included, from the layout code of the
-/// renderer: each legend row takes 1.5 times `options.legend_font_size` per line of its entry
-/// with the most lines, and the rows wrap at `options.width`. It is zero when `legend.show` is
+/// renderer: each legend row takes 1.5 times `figure.legend_font_size` per line of its entry
+/// with the most lines, and the rows wrap at `figure.width`. It is zero when `legend.show` is
 /// false. The figure height is fixed, so the legend reduces the data height by this value: a
 /// series panel that carries the legend and grows by this height keeps the data area of the
 /// other panels, within the rounding of the figure height to whole pixels. A count of label lines
@@ -550,13 +550,13 @@ pub fn component_evolution_svg(
 pub fn component_evolution_legend_height(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
-    options: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<f64> {
-    let k = validate_svg_inputs(panel, legend, options)?;
+    let k = validate_svg_inputs(panel, legend, figure)?;
     Ok(crate::sso_frame::legend_rows_height(
-        &legend_keys(panel, legend, k == 2, options),
-        f64::from(options.width),
-        options.text(),
+        &legend_keys(panel, legend, k == 2, figure),
+        f64::from(figure.width),
+        figure.text(),
     ))
 }
 
@@ -566,10 +566,9 @@ pub fn component_evolution_legend_height(
 fn validate_svg_inputs(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
-    options: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Result<usize> {
-    options.validate()?;
-    crate::frame::require_linear_scales(options)?;
+    figure.validate()?;
     let k = validate_panel(panel)?;
     if k == 3 {
         return Err(invalid(
@@ -577,7 +576,7 @@ fn validate_svg_inputs(
         ));
     }
     crate::diagnostic::label_check(&legend.title)?;
-    if panel.sample_points.nrows() > options.max_points {
+    if panel.sample_points.nrows() > figure.max_points {
         return Err(invalid("evolution samples exceed max_points"));
     }
     Ok(k)
@@ -586,14 +585,14 @@ fn validate_svg_inputs(
 /// Return the legend entries of a one- or two-coordinate evolution figure, none when
 /// `legend.show` is false.
 ///
-/// Inputs: the validated panel and legend, `two` (two coordinates), and the options, whose width
-/// and legend size wrap the title. Output: the title lines, then the region keys (two coordinates
-/// only, see [`region_keys`]), then the sample classes.
+/// Inputs: the validated panel and legend, `two` (two coordinates), and the figure options, whose
+/// width and legend size wrap the title. Output: the title lines, then the region keys (two
+/// coordinates only, see [`region_keys`]), then the sample classes.
 fn legend_keys(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
     two: bool,
-    options: &PlotOptions,
+    figure: &FigureOptions,
 ) -> Vec<Key> {
     let mut keys: Vec<Key> = Vec::new();
     if !legend.show {
@@ -603,8 +602,8 @@ fn legend_keys(
         // A long title wraps into lines that fit the figure, so no word is cut off.
         for line in crate::sso_frame::wrap(
             &legend.title,
-            f64::from(options.width) - 40.0,
-            options.legend_font_size,
+            f64::from(figure.width) - 40.0,
+            figure.legend_font_size,
         ) {
             keys.push(Key::Header { text: line });
             keys.push(Key::Break);

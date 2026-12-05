@@ -6,6 +6,7 @@
 use designopt_core::Result;
 use designopt_point::OptimizationStatus;
 use designopt_point::PointBounds;
+use designopt_point::differentiation::FirstDerivativeStencil;
 use designopt_point::trust_region::{CgStopReason, TrustRegionOptions, trust_region};
 use ndarray::{ArrayView1, array};
 
@@ -159,5 +160,35 @@ fn trust_budget_stop_retains_the_accepted_candidate_without_a_certificate() -> R
     assert_eq!(result.projected_gradient_norm, None);
     assert!(result.history[0].step_accepted);
     assert!(result.objective_value.is_some_and(|value| value < 1e-10));
+    Ok(())
+}
+
+/// A forward gradient stencil runs its own gradient sweep instead of the Hessian axial samples.
+#[test]
+fn forward_stencil_keeps_its_own_gradient_sweep() -> Result<()> {
+    let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2) + 2.0 * x[1].powi(2));
+    let options = TrustRegionOptions {
+        max_iterations: 1,
+        gradient_step: 1e-4.into(),
+        hessian_step: 1e-4.into(),
+        gradient_stencil: FirstDerivativeStencil::Forward,
+        retain_derivative_records: true,
+        ..Default::default()
+    };
+    let result = trust_region(
+        &mut objective,
+        array![0.0, 1.0].view(),
+        &bounds,
+        &options,
+        None,
+        None,
+        None,
+    )?;
+    let record = &result.history[0];
+    assert_ne!(
+        record.gradient_record.as_ref().unwrap().evaluation_points,
+        record.hessian_record.as_ref().unwrap().evaluation_points
+    );
     Ok(())
 }

@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::{
-    DesignOptError, PlotOptions, PopulationStage, PopulationStageHistory, PopulationStageOptions,
+    DesignOptError, FigureOptions, PopulationStage, PopulationStageHistory, PopulationStageOptions,
     PopulationStageRecord, StagePanel, population_stage_data, population_stage_svg,
 };
 use ndarray::{Array1, Array2};
@@ -522,10 +522,10 @@ fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
         final_population: None,
         records: vec![first.view(), second.view()],
     };
-    let plot = PlotOptions {
+    let plot = FigureOptions {
         width: 330,
         height: 300,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     let sizes: Vec<(String, String)> = (0..history.frame_count())
         .map(|k| {
@@ -560,7 +560,7 @@ fn absent_legend_entries_fade_in_frames_and_leave_the_static_view() {
     let still = population_stage_data(&history, None, None, &options).unwrap();
     assert_eq!(entry(&still), None);
     assert_eq!(still.panels[0].legend.len(), 8);
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let faded = population_stage_svg(&history, Some(0), None, &options, &plot).unwrap();
     assert!(
         faded
@@ -592,12 +592,12 @@ fn invalid_stage_inputs_are_rejected_before_drawing() {
     let (lower, upper, mut records) = six_member_history(PopulationStage::DifferentialEvolution, 3);
     let (_, _, genetic) = six_member_history(PopulationStage::GeneticAlgorithm, 3);
     let (_, _, swarm) = six_member_history(PopulationStage::ParticleSwarm, 3);
-    let plot = PlotOptions::default();
+    let plot = FigureOptions::default();
     let options = PopulationStageOptions::default();
     let invalid = |history: &PopulationStageHistory<'_>,
                    frame: Option<usize>,
                    options: &PopulationStageOptions,
-                   plot: &PlotOptions| {
+                   plot: &FigureOptions| {
         matches!(
             population_stage_svg(history, frame, None, options, plot),
             Err(DesignOptError::InvalidInput(_))
@@ -647,9 +647,9 @@ fn invalid_stage_inputs_are_rejected_before_drawing() {
         &small,
         &plot
     ));
-    let budget = PlotOptions {
+    let budget = FigureOptions {
         max_points: 20,
-        ..PlotOptions::default()
+        ..FigureOptions::default()
     };
     assert!(invalid(
         &history_of(&lower, &upper, vec![records[0].view()]),

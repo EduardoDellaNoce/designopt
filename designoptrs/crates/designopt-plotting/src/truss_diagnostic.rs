@@ -8,8 +8,8 @@ use crate::frame::{Colorbar, Handle, LegendEntry, line_color, number, scalar_key
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex};
 use crate::{
-    Axis, Camera3d, Label3d, Line3d, LinePattern, PlotOptions, Point3d, Result, Scene3d, SvgPlot,
-    escape, invalid,
+    AxesOptions, Axis, Camera3d, FigureOptions, Label3d, Line3d, LinePattern, Point3d, Result,
+    Scene3d, SvgPlot, escape, invalid,
 };
 use ndarray::ArrayView2;
 use std::fmt::Write;
@@ -26,10 +26,10 @@ fn member_note(members: usize, unavailable: usize) -> String {
 /// Borrowed geometry and supplied results of a truss diagram.
 pub struct TrussData<'a> {
     /// Node coordinates: one finite row per node, with two or three columns. At most
-    /// [`PlotOptions::max_points`] rows.
+    /// [`FigureOptions::max_points`] rows.
     pub node_positions: ArrayView2<'a, f64>,
     /// Zero-based node indices of the two ends of each member. The ends are distinct and in
-    /// range. At most [`PlotOptions::max_points`] members.
+    /// range. At most [`FigureOptions::max_points`] members.
     pub connectivity: &'a [[usize; 2]],
     /// Cross-section areas, one positive finite value per member. They set the stroke widths (see
     /// [`TrussPlotOptions::minimum_linewidth`]). `None` draws every member at
@@ -86,7 +86,7 @@ impl TrussLineStyle {
 pub struct TrussTextStyle {
     /// Font size in pixels, finite, in (0, 64]. In a 3D scene, the test that leaves out
     /// overlapping labels uses this size. Default: `None`, which uses
-    /// [`PlotOptions::text_font_size`] (12 pixels by default).
+    /// [`FigureOptions::text_font_size`] (12 pixels by default).
     pub fontsize: Option<f64>,
     /// Text color. A light color ([`crate::style::is_light_color`]) is drawn with its channels
     /// scaled by 0.6, with and without the chip. Default: `None`, which uses
@@ -124,8 +124,8 @@ pub struct TrussPlotOptions {
     /// Stroke width, in pixels, of the largest area, finite, in (0, 32]. Equal areas, and a truss
     /// without areas, use this width for every member. Default: `6.0`.
     pub maximum_linewidth: f64,
-    /// Write one-based member numbers at the midpoints of the displayed members. In 3D, a member
-    /// without a finite response gets no number. Default: `false`.
+    /// Write one-based member numbers at the midpoints of the displayed members, also of a member
+    /// without a finite response. Default: `false`.
     pub show_bar_numbers: bool,
     /// Draw a marker at each displayed node: radius 2.8 pixels in 2D, and
     /// `max(maximum_linewidth / 2 + 1, 2.5)` pixels in 3D, so a node stays visible at its member
@@ -143,7 +143,7 @@ pub struct TrussPlotOptions {
     /// finite responses. Default: `None`.
     pub response_limits: Option<(f64, f64)>,
     /// Camera of a 3D view. `None` draws two-column nodes on 2D Cartesian axes named by
-    /// [`PlotOptions::x_label`] and `y_label`, and three-column nodes as a 3D scene with the
+    /// [`AxesOptions::x_label`] and `y_label`, and three-column nodes as a 3D scene with the
     /// default camera. `Some` draws a 3D scene with this camera, also for a plane truss (for
     /// example an oblique view). Default: `None`.
     pub camera: Option<Camera3d>,
@@ -221,23 +221,26 @@ impl Default for TrussPlotOptions {
 /// # Errors
 ///
 /// Returns `InvalidInput`, and no figure, when:
-/// - `options` is invalid;
+/// - `figure` or `axes` is invalid;
 /// - `style.response_label` or `style.area_label` is longer than 4096 bytes or holds a
 ///   character that XML forbids;
-/// - a style line width is not finite or lies outside (0, 32];
-/// - the member-number font size is not finite or lies outside (0, 64];
+/// - a line width of a used style (`deformed_options` only with displacements) is not finite or
+///   lies outside (0, 32];
+/// - with `show_bar_numbers`, the member-number font size is not finite or lies outside (0, 64];
 /// - `data` does not satisfy the domains of [`TrussData`], `deformation_scale` is not finite,
 ///   `maximum_linewidth` lies outside (0, 32], or `minimum_linewidth` lies outside
 ///   (0, `maximum_linewidth`];
 /// - `style.response_limits` are not finite and strictly increasing;
 /// - the magnified deformed coordinates overflow;
-/// - the figure does not fit `options`, or a 3D scene holds more than `options.max_points`
+/// - the figure does not fit `figure`, or a 3D scene holds more than `figure.max_points`
 ///   primitives (members, references, markers, and member numbers).
 ///
 /// # Examples
 ///
 /// ```
-/// use designopt_plotting::{PlotOptions, TrussData, TrussPlotOptions, truss_diagnostic_svg};
+/// use designopt_plotting::{
+///     AxesOptions, FigureOptions, TrussData, TrussPlotOptions, truss_diagnostic_svg,
+/// };
 /// use ndarray::array;
 ///
 /// // A triangle of three members; the third member has no response.
@@ -251,41 +254,48 @@ impl Default for TrussPlotOptions {
 ///     element_response: Some(&stresses),
 ///     node_displacements: None,
 /// };
-/// let plot = truss_diagnostic_svg(&data, &TrussPlotOptions::default(), &PlotOptions::default())?;
+/// let style = TrussPlotOptions::default();
+/// let (figure, axes) = (FigureOptions::default(), AxesOptions::default());
+/// let plot = truss_diagnostic_svg(&data, &style, &figure, &axes)?;
 /// assert_eq!((plot.plotted, plot.skipped), (2, 1));
 /// # Ok::<(), designopt_plotting::DesignOptError>(())
 /// ```
 pub fn truss_diagnostic_svg(
     data: &TrussData<'_>,
     style: &TrussPlotOptions,
-    options: &PlotOptions,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
 ) -> Result<SvgPlot> {
-    options.validate()?;
+    figure.validate()?;
+    axes.validate()?;
     label_check(&style.response_label)?;
     label_check(&style.area_label)?;
-    if [
-        &style.truss_options,
-        &style.undeformed_options,
-        &style.deformed_options,
-    ]
-    .iter()
-    .any(|layer| {
+    // Only the styles of drawn layers and labels are checked, as in `truss_structure_svg`.
+    let used_layers = [
+        Some(&style.truss_options),
+        Some(&style.undeformed_options),
+        data.node_displacements
+            .is_some()
+            .then_some(&style.deformed_options),
+    ];
+    if used_layers.iter().flatten().any(|layer| {
         layer
             .linewidth
             .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 32.0)
     }) {
         return Err(invalid("truss line width must lie in (0,32]"));
     }
-    if style
-        .bar_number_options
-        .fontsize
-        .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 64.0)
+    if style.show_bar_numbers
+        && style
+            .bar_number_options
+            .fontsize
+            .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 64.0)
     {
         return Err(invalid("truss label font size must lie in (0,64]"));
     }
     if !(2..=3).contains(&data.node_positions.ncols())
-        || data.node_positions.nrows() > options.max_points
-        || data.connectivity.len() > options.max_points
+        || data.node_positions.nrows() > figure.max_points
+        || data.connectivity.len() > figure.max_points
         || data.node_positions.iter().any(|v| !v.is_finite())
         || !style.deformation_scale.is_finite()
         || !style.maximum_linewidth.is_finite()
@@ -393,7 +403,7 @@ pub fn truss_diagnostic_svg(
     let number_size = style
         .bar_number_options
         .fontsize
-        .unwrap_or(options.text_font_size);
+        .unwrap_or(figure.text_font_size);
     let number_color = style.bar_number_options.color.unwrap_or(NEUTRAL_COLOR);
     let response_of = |i: usize| data.element_response.map_or(0.0, |v| v[i]);
     let omitted = (0..data.connectivity.len())
@@ -462,7 +472,7 @@ pub fn truss_diagnostic_svg(
             legend.push(LegendEntry {
                 text: format!(
                     "{text} {}: {}",
-                    options.text().markup(&style.area_label),
+                    figure.text().markup(&style.area_label),
                     number(values[index])
                 ),
                 handle: Handle::Line {
@@ -495,7 +505,7 @@ pub fn truss_diagnostic_svg(
         .is_some_and(|values| values.iter().any(|v| v.is_finite()))
         .then(|| Colorbar {
             axis: responses,
-            label: options.text().markup(&style.response_label),
+            label: figure.text().markup(&style.response_label),
             map,
             integer: false,
             data: crate::frame::data_range(response_values.iter().copied()),
@@ -512,8 +522,8 @@ pub fn truss_diagnostic_svg(
                 [].iter()
             })
         };
-        let x = Axis::from_values(shown().map(|p| p[0]), options.x_limits);
-        let y = Axis::from_values(shown().map(|p| p[1]), options.y_limits);
+        let x = Axis::from_values(shown().map(|p| p[0]), axes.x_limits);
+        let y = Axis::from_values(shown().map(|p| p[1]), axes.y_limits);
         let decor = crate::Decor {
             legend,
             colorbar,
@@ -522,7 +532,7 @@ pub fn truss_diagnostic_svg(
             items: "members",
             ..crate::Decor::default()
         };
-        let mut canvas = crate::Canvas::new(options, x, y, &decor)?;
+        let mut canvas = crate::Canvas::new(figure, axes, x, y, &decor)?;
         let segment = |canvas: &crate::Canvas, a: [f64; 3], b: [f64; 3]| {
             let (x1, y1) = canvas.point(a[0], a[1]);
             let (x2, y2) = canvas.point(b[0], b[1]);
@@ -621,6 +631,13 @@ pub fn truss_diagnostic_svg(
                 pattern: reference_pattern,
             });
         }
+        // Every drawn member gets its number, also a member without a response, as in 2D.
+        if style.show_bar_numbers {
+            scene.labels.push(Label3d {
+                position: std::array::from_fn(|j| deformed[a][j] * 0.5 + deformed[b][j] * 0.5),
+                text: (i + 1).to_string(),
+            });
+        }
         if !response_of(i).is_finite() {
             // A dotted line marks the member without a response, as on 2D axes. It is heavier
             // than in 2D and sorts with the data, so other members do not hide it.
@@ -638,12 +655,6 @@ pub fn truss_diagnostic_svg(
             width: member_width(i),
             pattern: displayed_pattern,
         });
-        if style.show_bar_numbers {
-            scene.labels.push(Label3d {
-                position: std::array::from_fn(|j| deformed[a][j] * 0.5 + deformed[b][j] * 0.5),
-                text: (i + 1).to_string(),
-            });
-        }
     }
     if style.node_markers {
         // Nodes are at least as wide as the members, so they stay visible at member ends.
@@ -661,7 +672,8 @@ pub fn truss_diagnostic_svg(
     let mut plot = render_scene(
         &scene,
         &camera,
-        options,
+        figure,
+        axes,
         SceneRenderExtras {
             legend,
             colorbar,

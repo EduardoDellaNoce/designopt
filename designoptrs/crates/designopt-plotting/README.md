@@ -24,16 +24,18 @@ Two optional Cargo features add raster output. Default builds have neither depen
 
 ## Draw a figure
 
-A plot function takes `ndarray` 0.17 views of `f64` values and, in most cases, a `PlotOptions`. It returns an
-`SvgPlot`.
+A plot function takes `ndarray` 0.17 views of `f64` values and a `FigureOptions` (title, size, text, item limit).
+A view with one pair of axes also takes an `AxesOptions` (labels, limits, scales, aspect). A view that lays out its
+own panels takes only `FigureOptions`. Each view returns an `SvgPlot`.
 
 ```rust
-use designopt_plotting::{PlotOptions, scatter_svg};
+use designopt_plotting::{AxesOptions, FigureOptions, scatter_svg};
 use ndarray::array;
 
 let points = array![[0.0, 1.0], [1.0, 2.0], [f64::NAN, 3.0]];
 let good = [true, false, false];
-let plot = scatter_svg(points.view(), Some(&good), &PlotOptions::default())?;
+let (figure, axes) = (FigureOptions::default(), AxesOptions::default());
+let plot = scatter_svg(points.view(), Some(&good), &figure, &axes)?;
 // Two rows are drawn: a green circle (good) and a red cross (bad). The NaN row is counted, not drawn.
 assert_eq!((plot.plotted, plot.skipped), (2, 1));
 # Ok::<(), designopt_core::DesignOptError>(())
@@ -49,14 +51,14 @@ The `animation` module writes numbered frames that the page plays with a slider.
 ```rust,no_run
 use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
 use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
-use designopt_plotting::{PlotOptions, history_svg};
+use designopt_plotting::{AxesOptions, FigureOptions, history_svg};
 
 let folder = create_run_folder("RESULTS", "my_study")?; // RESULTS/my_study/YYYY-MM-DD_HH-MM-SS
 let values = [4.0, 2.0, 1.5, 1.2, 1.1];
-let plot = PlotOptions::default();
-history_svg(&values, &plot)?.write(folder.join("history.svg"))?;
+let (figure, axes) = (FigureOptions::default(), AxesOptions::default());
+history_svg(&values, &figure, &axes)?.write(folder.join("history.svg"))?;
 write_frame_sequence(&folder, "history", values.len(), &AnimationOptions::default(), |k| {
-    history_svg(&values[..=k], &plot)
+    history_svg(&values[..=k], &figure, &axes)
 })?;
 if let Some(index) = write_gallery_index(&folder, "My study")? {
     open_in_default_viewer(&index)?;
@@ -87,14 +89,14 @@ The adapters of the `designopt-examples` crate convert `designopt-sso` and `desi
 - **Counts.** `SvgPlot::plotted` counts the drawn finite items. `skipped` counts the items omitted because a value
   is not finite, or is zero or negative on a logarithmic axis. Every figure prints these counts in a note.
 - **Missing data stays missing.** A NaN value is never drawn as zero. It breaks the line of a history.
-- **No silent thinning.** `PlotOptions::max_points` rejects too much input with an error. No figure samples its input.
+- **No silent thinning.** `FigureOptions::max_points` rejects too much input with an error. No figure samples its input.
 - **Good and bad colors.** `style::GOOD_COLOR` (green circles) marks good, accepted, or feasible designs, and
   `style::BAD_COLOR` (red crosses) marks bad, rejected, or infeasible designs. No other series uses them: other series
   use `style::item_color`. All roles come from Paul Tol's colorblind-safe palette. The `palettes` module holds more
   categorical palettes.
-- **Sizes.** `PlotOptions::default()` is a 640 x 396 pixel landscape figure. `style::figure_size` gives the shapes
-  and the single-column widths. `PlotOptions::set_figure_size` takes a physical size.
-- **Axis scales.** `PlotOptions::x_scale` and `y_scale` select linear, logarithmic, or symmetric logarithmic axes
+- **Sizes.** `FigureOptions::default()` is a 640 x 396 pixel landscape figure. `style::figure_size` gives the shapes
+  and the single-column widths. `FigureOptions::set_figure_size` takes a physical size.
+- **Axis scales.** `AxesOptions::x_scale` and `y_scale` select linear, logarithmic, or symmetric logarithmic axes
   for `history_svg`, `history_xy_svg`, and `diagnostic_svg`. Other figures choose their own scales and reject a
   caller scale, so no scale is ignored silently.
 

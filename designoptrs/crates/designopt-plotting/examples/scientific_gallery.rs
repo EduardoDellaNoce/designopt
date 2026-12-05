@@ -21,11 +21,11 @@ use std::path::PathBuf;
 use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
 use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, YELLOW};
 use designopt_plotting::{
-    Band2d, Camera3d, ComponentPlotOptions, CoordinateOrder, DesignOptError, FieldLimits,
-    PlotOptions, ReferenceLine, Result, Series2d, SeriesStyle, TrussData, TrussPlotOptions,
-    TrussStructureData, TrussStructureOptions, component_boxes_svg, contour_svg, contours_2d,
-    diagnostic_svg, isosurface_scene, isosurfaces_3d, scatter_matrix_svg, scene3d_svg, svg_grid,
-    truss_diagnostic_svg, truss_structure_svg,
+    AxesOptions, Band2d, Camera3d, ComponentPlotOptions, CoordinateOrder, DesignOptError,
+    FieldLimits, FigureOptions, ReferenceLine, Result, Series2d, SeriesStyle, TrussData,
+    TrussPlotOptions, TrussStructureData, TrussStructureOptions, component_boxes_svg, contour_svg,
+    contours_2d, diagnostic_svg, isosurface_scene, isosurfaces_3d, scatter_matrix_svg, scene3d_svg,
+    svg_grid, truss_diagnostic_svg, truss_structure_svg,
 };
 use ndarray::{Array2, Array3, array};
 
@@ -68,11 +68,14 @@ fn main() -> Result<()> {
     let output = create_run_folder(&parent, env!("CARGO_BIN_NAME"))?;
     println!("Run folder: {}", output.display());
     // Retained records use their actual evaluation counts. Missing values break the comparison curve.
-    let options = PlotOptions {
+    let options = FigureOptions {
         title: "Retained metric comparison".into(),
+        ..FigureOptions::default()
+    };
+    let options_axes = AxesOptions {
         x_label: "Cumulative model evaluations".into(),
         y_label: "Normalized measure".into(),
-        ..PlotOptions::default()
+        ..AxesOptions::default()
     };
     let metric = diagnostic_svg(
         &[
@@ -98,6 +101,7 @@ fn main() -> Result<()> {
             color: NEUTRAL_COLOR,
         }],
         &options,
+        &options_axes,
     )?;
     metric.write(output.join("retained-metrics.svg"))?;
     // A surrogate section uses supplied mean/bounds and projected observations. Bounds are not recalibrated.
@@ -126,10 +130,11 @@ fn main() -> Result<()> {
             order: CoordinateOrder::StrictlyIncreasing,
         }],
         &[],
-        &PlotOptions {
+        &FigureOptions {
             title: "Surrogate section".into(),
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )?;
     section.write(output.join("surrogate-section.svg"))?;
     svg_grid(&[metric, section], 2)?.write(output.join("diagnostic-panels.svg"))?;
@@ -137,10 +142,12 @@ fn main() -> Result<()> {
     let contours = contours_2d(&x, &x, field.view(), &[0.25, 0.75], &FieldLimits::default())?;
     contour_svg(
         &contours,
-        &PlotOptions {
+        "",
+        &FigureOptions {
             title: "Sampled response levels".into(),
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )?
     .write(output.join("sampled-contours.svg"))?;
     let axis: Vec<_> = (0..9).map(|i| i as f64 / 4.0 - 1.0).collect();
@@ -159,10 +166,11 @@ fn main() -> Result<()> {
     scene3d_svg(
         &scene,
         &Camera3d::default(),
-        &PlotOptions {
+        &FigureOptions {
             title: "Sampled spatial response boundary".into(),
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )?
     .write(output.join("sampled-isosurface.svg"))?;
     let nodes = array![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
@@ -187,10 +195,11 @@ fn main() -> Result<()> {
             }),
             ..TrussPlotOptions::default()
         },
-        &PlotOptions {
+        &FigureOptions {
             title: "Supplied structural results".into(),
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )?
     .write(output.join("truss-response-overlay.svg"))?;
     // A 4-bar truss with one movable node (node 1): the initial and the optimized design, the
@@ -218,10 +227,11 @@ fn main() -> Result<()> {
             show_legend: true,
             ..TrussStructureOptions::default()
         },
-        &PlotOptions {
+        &FigureOptions {
             title: "Initial, optimized, and sampled trusses".into(),
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )?
     .write(output.join("truss-structure.svg"))?;
     // Component boxes in each component's own variables: one tile per truss element (thickness
@@ -241,7 +251,8 @@ fn main() -> Result<()> {
             titles: vec!["element 1".into(), "element 2".into()],
             ..ComponentPlotOptions::default()
         },
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )?;
     let node_overlay = component_boxes_svg(
         &[0.9, 0.4, 1.4, 0.7],
@@ -252,10 +263,11 @@ fn main() -> Result<()> {
             overlay: true,
             ..ComponentPlotOptions::default()
         },
-        &PlotOptions {
+        &FigureOptions {
             title: "Boxes of two movable nodes".into(),
-            ..PlotOptions::default()
+            ..FigureOptions::default()
         },
+        &AxesOptions::default(),
     )?;
     svg_grid(&[element_tiles, node_overlay], 1)?.write(output.join("component-tiles.svg"))?;
     scatter_matrix_svg(
@@ -264,7 +276,8 @@ fn main() -> Result<()> {
         None,
         None,
         true,
-        &PlotOptions::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
     )?
     .write(output.join("paired-data.svg"))?;
     // The index page shows every SVG file of the run folder through relative links.
