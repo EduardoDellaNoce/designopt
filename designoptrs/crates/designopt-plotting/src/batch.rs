@@ -872,6 +872,9 @@ pub(crate) struct PointLabels {
 /// key). Reference runs merge too, so a run under a reference marker does not get a label of its
 /// own that points at the reference marker. A label first tries the places beside, above, below,
 /// and diagonal to its point (the center of a cluster), then farther places with a thin leader.
+/// A label without a leader stands above or below its point only when no other point of the same
+/// column lies on that side; in a vertical stack, the places beside the point come first, so every
+/// name stands beside its marker.
 /// It keeps the first place whose box stays inside the panel, covers no marker and no line,
 /// keeps 3 pixels from earlier labels, and lies clearly nearer its own point than any other point
 /// (twice as near without a leader); a leader keeps 1.25 marker diameters from every other marker
@@ -990,8 +993,27 @@ pub(crate) fn label_points(
             let gy = (b[1] - q.1).max(q.1 - b[3]).max(0.0);
             gx.hypot(gy)
         };
-        let found = places.iter().find_map(|&(ox, oy, h, v)| {
+        // Points in the same column (closer than one marker diameter horizontally) above and
+        // below the group, in pixels from the top.
+        let column = |above: bool| {
+            others.iter().any(|q| {
+                (q.0 - first.0).abs() < merge && if above { q.1 < first.1 } else { q.1 > first.1 }
+            })
+        };
+        let (column_above, column_below) = (column(true), column(false));
+        // In a vertical stack, every place beside the point comes first, so the names stand left
+        // and right of the stack.
+        let mut order = places.clone();
+        if column_above || column_below {
+            order.sort_by_key(|place| place.1 != 0.0);
+        }
+        let found = order.iter().find_map(|&(ox, oy, h, v)| {
             let leader = ox.abs() > 13.0 || oy.abs() > 13.0;
+            // A label without a leader above or below its point must not stand between two
+            // points of one column: there, a reader cannot tell which one it names.
+            if !leader && ((oy < 0.0 && column_above) || (oy > 0.0 && column_below)) {
+                return None;
+            }
             let (x, y) = (first.0 + ox, first.1 + oy);
             let left = match h {
                 -1 => x,
@@ -2122,11 +2144,9 @@ fn cost_view(
             figure.legend.push(open_key());
         }
     }
-    figure.notes = scale.notes.clone();
-    figure.notes.push(
-        "non-dominated: no other run has at least its measure at no more cost, one strictly better"
-            .into(),
-    );
+    // The key comes first, directly below the plot, so a reader finds a cluster letter and its
+    // runs on a short path.
+    figure.notes = Vec::new();
     if !placed.clusters.is_empty() {
         let symbol = scale.final_label.lines().last().unwrap_or("").trim();
         figure.notes.push(format!(
@@ -2152,6 +2172,11 @@ fn cost_view(
                 .push("° in the key: last sample purity below 1".into());
         }
     }
+    figure.notes.extend(scale.notes.iter().cloned());
+    figure.notes.push(
+        "non-dominated: no other run has at least its measure at no more cost, one strictly better"
+            .into(),
+    );
     if pure_points == 1 && pure_front != front {
         let names: Vec<&str> = pure_front.iter().map(|&i| runs[i].name.as_str()).collect();
         figure.notes.push(format!(
@@ -2813,7 +2838,13 @@ fn sensitivity_figure(
         }
     }
     for (row, panel) in panels.into_iter().enumerate() {
-        figure.rows.push(PanelRow::single(heights[row], panel));
+        let mut panel_row = PanelRow::single(heights[row], panel);
+        if row == 2 {
+            // The purity panel stands a little apart, so a "+n" note above a reference marker
+            // near purity 1 stays clear of the tick marks of the evaluation panel.
+            panel_row.gap = 8.0;
+        }
+        figure.rows.push(panel_row);
     }
     // "+n": other runs hidden under the reference marker, per panel, in screen pixels.
     let width = stacked_width(&figure);

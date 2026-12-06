@@ -2035,8 +2035,10 @@ impl<'a> Ctx<'a> {
                     stroke: Stroke::exact(edge, 1.6),
                 });
             }
-            // An arrowhead points along the longest part of a segment inside the panel, at the
-            // end of that part, so every panel with a visible segment shows the direction.
+            // An arrowhead stands in the middle of the last long movement inside the panel: the
+            // last visible segment part at least half as long as the longest. So every panel
+            // with a visible segment shows the latest direction of travel, also where a path
+            // turns back on its own line, and the head stays clear of the end marker.
             let visible = |i: usize| -> Option<([f64; 2], [f64; 2])> {
                 let (a, b) = (to_screen(points[i - 1])?, to_screen(points[i])?);
                 let (enter, leave) = visible_part(a, b, [width, height])?;
@@ -2045,21 +2047,22 @@ impl<'a> Ctx<'a> {
             };
             let length =
                 |i: usize| visible(i).map_or(0.0, |(a, b)| (b[0] - a[0]).hypot(b[1] - a[1]));
-            let longest = segments
+            let longest = segments.iter().map(|&i| length(i)).fold(0.0, f64::max);
+            let chosen = segments
                 .iter()
                 .copied()
-                .max_by(|&a, &b| length(a).total_cmp(&length(b)))
+                .rfind(|&i| length(i) >= 0.5 * longest)
                 .unwrap_or(segments[0]);
-            if let Some((a, tip)) = visible(longest)
-                && length(longest) > 0.0
+            if let Some((a, b)) = visible(chosen)
+                && length(chosen) > 0.0
             {
                 let (ux, uy) = (
-                    (tip[0] - a[0]) / length(longest),
-                    (tip[1] - a[1]) / length(longest),
+                    (b[0] - a[0]) / length(chosen),
+                    (b[1] - a[1]) / length(chosen),
                 );
-                // The tip stops short of the end marker or the panel edge; the head is 8 pixels
-                // long, 7 wide.
-                let tip = [tip[0] - 4.0 * ux, tip[1] - 4.0 * uy];
+                // The tip stands in the middle of the visible part; the head is 8 pixels long,
+                // 7 wide.
+                let tip = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
                 let base = [tip[0] - 8.0 * ux, tip[1] - 8.0 * uy];
                 panel.marks.push(Mark::Polygon {
                     points: vec![
