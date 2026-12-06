@@ -1064,14 +1064,20 @@ impl<'a> Ctx<'a> {
 
     /// Return the line and marker marks of one curve between `low` and `high`, and whether an
     /// open end marker was drawn. Dense histories mark only their last finite point.
+    ///
+    /// `taken` holds the points that earlier curves of the panel marked; this curve leaves out
+    /// every second marker on them and adds its own marked points. Runs with equal values share
+    /// their points, and a marker on top would hide every marker below: so the markers of such
+    /// runs alternate along the shared points, and each run shows its marker at every second
+    /// point.
     fn curve(
         &self,
         position: usize,
         x: &[f64],
         y: &[f64],
         range: [f64; 2],
-        markers: bool,
         open_end: bool,
+        taken: Option<&mut Vec<[f64; 2]>>,
     ) -> (Vec<Mark>, bool) {
         let s = &self.series[position];
         let points: Vec<[f64; 2]> = x.iter().zip(y).map(|(a, b)| [*a, *b]).collect();
@@ -1087,19 +1093,31 @@ impl<'a> Ctx<'a> {
         };
         let inside = |i: &usize| y[*i] >= range[0] && y[*i] <= range[1];
         let radius = 3.0;
-        if markers {
-            let chosen: Vec<[f64; 2]> = marked
-                .iter()
-                .filter(|i| inside(i))
-                .map(|&i| points[i])
-                .collect();
-            marks.push(Mark::Glyphs {
-                points: chosen,
-                shape: s.marker,
-                radius,
-                paint: s.paint(false),
+        let mut chosen: Vec<[f64; 2]> = marked
+            .iter()
+            .filter(|i| inside(i))
+            .map(|&i| points[i])
+            .collect();
+        if let Some(taken) = taken {
+            // The first shared point shows this run, the next one the earlier run, and so on.
+            let mut shared = 0;
+            let own = chosen.clone();
+            chosen.retain(|p| {
+                if taken.contains(p) {
+                    shared += 1;
+                    shared % 2 == 1
+                } else {
+                    true
+                }
             });
+            taken.extend(own);
         }
+        marks.push(Mark::Glyphs {
+            points: chosen,
+            shape: s.marker,
+            radius,
+            paint: s.paint(false),
+        });
         let mut opened = false;
         if open_end
             && s.open_end()
@@ -1354,6 +1372,8 @@ impl<'a> Ctx<'a> {
             if strip.is_some() {
                 main.break_top = true;
             }
+            // Marked points per panel: runs with equal values alternate their markers.
+            let (mut taken_main, mut taken_strip) = (Vec::new(), Vec::new());
             for &i in members {
                 let (x, y) = &curves[i];
                 let threshold = scale.strip.map_or(f64::INFINITY, |s| s.0);
@@ -1363,12 +1383,19 @@ impl<'a> Ctx<'a> {
                     y,
                     [f64::NEG_INFINITY, threshold.min(f64::INFINITY)],
                     true,
-                    true,
+                    Some(&mut taken_main),
                 );
                 opened |= open;
                 main.marks.extend(marks);
                 if let Some(panel) = strip.as_mut() {
-                    let (marks, open) = self.curve(i, x, y, [threshold, f64::INFINITY], true, true);
+                    let (marks, open) = self.curve(
+                        i,
+                        x,
+                        y,
+                        [threshold, f64::INFINITY],
+                        true,
+                        Some(&mut taken_strip),
+                    );
                     opened |= open;
                     panel.marks.extend(marks);
                 }
@@ -1610,7 +1637,7 @@ impl<'a> Ctx<'a> {
                 let y = self.series[i].purity();
                 let x: Vec<f64> = (1..=y.len()).map(|k| k as f64).collect();
                 let (marks, open) =
-                    self.curve(i, &x, &y, [f64::NEG_INFINITY, f64::INFINITY], true, true);
+                    self.curve(i, &x, &y, [f64::NEG_INFINITY, f64::INFINITY], true, None);
                 opened |= open;
                 purity.marks.extend(marks);
                 count_into(&mut figure, &y);
@@ -1833,10 +1860,15 @@ impl<'a> Ctx<'a> {
             heading: String::new(),
         };
         let sizes = row_widths(&overview, figure.width, text);
+        // The grey frame hides the movements that the small panels show, so each overview
+        // arrowhead stands outside it.
+        let overview_frame =
+            (!detailed.is_empty()).then_some([[0.895, window_range[0]], [1.005, window_range[1]]]);
         for ((panel, members), width) in overview.panels.iter_mut().zip(&groups).zip(sizes) {
             for &i in members {
                 if let Some((x, y)) = &paths[i] {
-                    opened |= self.path_marks(panel, i, x, y, [width, overview_height]);
+                    opened |=
+                        self.path_marks(panel, i, x, y, [width, overview_height], overview_frame);
                     count_into(&mut figure, y);
                 }
             }
@@ -1958,7 +1990,7 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 if let Some((x, y)) = &paths[i] {
-                    opened |= self.path_marks(panel, i, x, y, [data, detail_height]);
+                    opened |= self.path_marks(panel, i, x, y, [data, detail_height], None);
                 }
             }
             figure.rows.push(row);
@@ -1988,7 +2020,8 @@ impl<'a> Ctx<'a> {
     /// whether the end marker is open.
     ///
     /// `size` is the data area of the panel in pixels: the start bar and the arrowhead keep
-    /// their pixel size and the arrowhead points along its segment on the screen.
+    /// their pixel size and the arrowhead points along its segment on the screen. `frame` holds
+    /// two opposite corners (purity, measure) of a region whose movements the arrowhead skips.
     fn path_marks(
         &self,
         panel: &mut Panel,
@@ -1996,6 +2029,7 @@ impl<'a> Ctx<'a> {
         x: &[f64],
         y: &[f64],
         [width, height]: [f64; 2],
+        frame: Option<[[f64; 2]; 2]>,
     ) -> bool {
         let s = &self.series[position];
         let points: Vec<[f64; 2]> = x.iter().zip(y).map(|(a, b)| [*a, *b]).collect();
@@ -2038,10 +2072,34 @@ impl<'a> Ctx<'a> {
             // An arrowhead stands in the middle of the last long movement inside the panel: the
             // last visible segment part at least half as long as the longest. So every panel
             // with a visible segment shows the latest direction of travel, also where a path
-            // turns back on its own line, and the head stays clear of the end marker.
+            // turns back on its own line, and the head stays clear of the end marker. A part
+            // inside `frame` is not visible; a part that crosses it keeps its longer piece
+            // outside.
+            let frame_screen =
+                frame.and_then(|[low, high]| Some((to_screen(low)?, to_screen(high)?)));
             let visible = |i: usize| -> Option<([f64; 2], [f64; 2])> {
                 let (a, b) = (to_screen(points[i - 1])?, to_screen(points[i])?);
-                let (enter, leave) = visible_part(a, b, [width, height])?;
+                let (mut enter, mut leave) = visible_part(a, b, [width, height])?;
+                if let Some((low, high)) = frame_screen {
+                    let corner = [low[0].min(high[0]), low[1].min(high[1])];
+                    let span = [(high[0] - low[0]).abs(), (high[1] - low[1]).abs()];
+                    let shift = |p: [f64; 2]| [p[0] - corner[0], p[1] - corner[1]];
+                    if let Some((inside_enter, inside_leave)) =
+                        visible_part(shift(a), shift(b), span)
+                    {
+                        // The pieces before and after the frame; the longer one stays.
+                        let before = inside_enter.min(leave) - enter;
+                        let after = leave - inside_leave.max(enter);
+                        if before >= after {
+                            leave = leave.min(inside_enter);
+                        } else {
+                            enter = enter.max(inside_leave);
+                        }
+                        if leave <= enter {
+                            return None;
+                        }
+                    }
+                }
                 let at = |t: f64| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
                 Some((at(enter), at(leave)))
             };
@@ -2164,7 +2222,7 @@ impl<'a> Ctx<'a> {
                     &y,
                     [f64::NEG_INFINITY, f64::INFINITY],
                     true,
-                    true,
+                    None,
                 );
                 opened |= open;
                 purity.marks.extend(marks);

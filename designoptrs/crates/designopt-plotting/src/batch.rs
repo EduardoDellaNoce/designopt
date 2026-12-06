@@ -211,6 +211,8 @@ const CONTEXT_PAINT: GlyphPaint = GlyphPaint {
     edge: Some((CONTEXT_COLOR, 0.8)),
     opacity: 1.0,
 };
+/// Faint row guides of the final-value view (#F3F3F3), lighter than the grid.
+const ROW_GUIDE_COLOR: [u8; 3] = [0xF3, 0xF3, 0xF3];
 /// Fill of the box-run end square (#808080).
 const BOX_FILL: [u8; 3] = [0x80, 0x80, 0x80];
 /// Dark dash-dot line of the purity-1 front (#444444), drawn over the wide light line of the
@@ -671,7 +673,7 @@ const LEADER_COLOR: [u8; 3] = [0x9A, 0x9A, 0x9A];
 ///
 /// Inputs: the panel with its final axes, the ends, the drawn lines that a name must not cover,
 /// and the data area size in pixels. Each name stands 9 pixels right of its end, at the height of
-/// the end. Ends within 4 % of the data width form one group; the names of a group stand at least
+/// the end; a name that would start just inside the right edge starts just past it. Ends within 4 % of the data width form one group; the names of a group stand at least
 /// 14 pixels apart and stay inside the panel ([`spread_labels`]). When a name of a group that is
 /// not the rightmost one would cover a point of `obstacles`, a lone name moves below or above its
 /// end, where that is free; otherwise the group joins the rightmost group, and its names stand
@@ -806,8 +808,16 @@ pub(crate) fn end_labels(
                 ],
             ]);
         }
+        // A name that would start just inside the right edge of the panel starts just past it, so
+        // its white halo does not cut into a shaded region there; this shift adds no leader.
+        let edge = width + 2.0;
+        let push = if beside && width - NAME_OFFSET < label_x && label_x < edge {
+            edge - label_x
+        } else {
+            0.0
+        };
         let right = if beside {
-            label_x + name_width(i)
+            label_x + push + name_width(i)
         } else {
             fx * width + 0.5 * name_width(i)
         };
@@ -815,7 +825,7 @@ pub(crate) fn end_labels(
         marks.push(Mark::Text {
             x: Pos::Frac(fx),
             y: Pos::Frac(fy),
-            dx: if beside { NAME_OFFSET } else { 0.0 },
+            dx: if beside { NAME_OFFSET + push } else { 0.0 },
             dy: shift,
             text: end.text.clone(),
             anchor: if beside {
@@ -875,9 +885,11 @@ pub(crate) struct PointLabels {
 /// A label without a leader stands above or below its point only when no other point of the same
 /// column lies on that side; in a vertical stack, the places beside the point come first, so every
 /// name stands beside its marker.
-/// It keeps the first place whose box stays inside the panel, covers no marker and no line,
-/// keeps 3 pixels from earlier labels, and lies clearly nearer its own point than any other point
-/// (twice as near without a leader); a leader keeps 1.25 marker diameters from every other marker
+/// It keeps the first place whose box stays inside the panel, covers no marker and no line stroke
+/// (`line_width` pixels wide), keeps 3 pixels from earlier labels, and lies clearly nearer its own
+/// point than any other point (twice as near without a leader). Beside a point in a vertical
+/// stack, a point of the same column counts by its vertical distance: the label box reaches at
+/// most one third of the way to it. A leader keeps 1.25 marker diameters from every other marker
 /// and crosses no label or earlier leader. A label without such a place is left out and
 /// reported.
 pub(crate) fn label_points(
@@ -885,6 +897,7 @@ pub(crate) fn label_points(
     points: &[([f64; 2], String)],
     extra: &[[f64; 2]],
     lines: &[Vec<[f64; 2]>],
+    line_width: f64,
     [width, height]: [f64; 2],
 ) -> PointLabels {
     let size = FigureText::STANDARD.text;
@@ -1037,9 +1050,26 @@ pub(crate) fn label_points(
                 .iter()
                 .map(|q| gap(&b, *q))
                 .fold(f64::INFINITY, f64::min);
+            // Without a leader, the label sits twice as near its own point as any other point.
+            // Beside the point, a neighbor of the same column lies above or below the label:
+            // there, the vertical distances decide, and the box reaches at most one third of
+            // the way to that neighbor.
+            let stacked = |q: &(f64, f64)| oy == 0.0 && !leader && (q.0 - first.0).abs() < merge;
+            let to_unstacked = others
+                .iter()
+                .filter(|q| !stacked(q))
+                .map(|q| gap(&b, *q))
+                .fold(f64::INFINITY, f64::min);
+            let stack_clear = others.iter().filter(|q| stacked(q)).all(|q| {
+                if q.1 < first.1 {
+                    3.0 * (first.1 - b[1]) < first.1 - q.1
+                } else {
+                    3.0 * (b[3] - first.1) < q.1 - first.1
+                }
+            });
             if to_own <= 0.6 * radius
                 || to_others <= radius
-                || (!leader && to_others <= 2.0 * to_own)
+                || (!leader && (!stack_clear || to_unstacked <= 2.0 * to_own))
             {
                 return None;
             }
@@ -1058,8 +1088,13 @@ pub(crate) fn label_points(
                     return None;
                 }
             }
+            // Half the stroke width: the distance from a sampled center point to the stroke edge.
+            let stroke = 0.5 * line_width;
             if line_points.iter().any(|q| {
-                q.0 > b[0] - 3.0 && q.0 < b[2] + 3.0 && q.1 > b[1] - 3.0 && q.1 < b[3] + 3.0
+                q.0 > b[0] - stroke
+                    && q.0 < b[2] + stroke
+                    && q.1 > b[1] - stroke
+                    && q.1 < b[3] + stroke
             }) {
                 return None;
             }
@@ -1393,7 +1428,17 @@ fn curve_marks(
             points: vec![points[last]],
             shape: style.marker,
             radius: style.radius.max(3.6),
-            paint: open(style.color),
+            // A context run keeps the light grey of its legend key: a darker ring would be a
+            // color that the legend does not show.
+            paint: if style.color == CONTEXT_COLOR {
+                GlyphPaint {
+                    fill: None,
+                    edge: Some((CONTEXT_COLOR, 1.2)),
+                    opacity: 1.0,
+                }
+            } else {
+                open(style.color)
+            },
         });
     }
     (marks, opened)
@@ -2093,6 +2138,7 @@ fn cost_view(
             .collect::<Vec<_>>(),
         &extra,
         &lines,
+        FRONT_WIDTH,
         [width, height],
     );
     panel.marks.extend(placed.marks);
@@ -2161,7 +2207,14 @@ fn cost_view(
                     let i = priority[k];
                     marked |= runs[i].open();
                     let degree = if runs[i].open() { "°" } else { "" };
-                    format!("{}{degree} {}", runs[i].name, values[i])
+                    // A reference run says so: the reference marker of the cluster belongs to
+                    // it.
+                    let role = if runs[i].reference {
+                        " (reference)"
+                    } else {
+                        ""
+                    };
+                    format!("{}{degree}{role} {}", runs[i].name, values[i])
                 })
                 .collect();
             figure.notes.push(format!("{letter}: {}", names.join(", ")));
@@ -2341,6 +2394,14 @@ fn final_view(
                         .dashed(&dash.iter().map(|d| d * 1.1).collect::<Vec<f64>>()),
                 });
             }
+        }
+        // Faint row guides help the eye follow one run across the three panels.
+        for i in 0..count {
+            panel.marks.push(Mark::HLine {
+                y: row_of(i),
+                x: [Pos::Frac(0.0), Pos::Frac(1.0)],
+                stroke: Stroke::exact(ROW_GUIDE_COLOR, 0.8),
+            });
         }
         for y in &breaks {
             panel.marks.push(Mark::HLine {
