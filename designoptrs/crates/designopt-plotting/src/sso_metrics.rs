@@ -81,6 +81,8 @@ const MARKER: f64 = 3.3;
 const AXES_HEIGHT: f64 = 320.0;
 /// Smallest axes height of a one-axes view at one column, as a fraction of the figure width.
 const SINGLE_AXES_RATIO: f64 = 1.92 / 3.4;
+/// Smallest axes height of a one-axes view at full width, as a fraction of the figure width.
+const FULL_AXES_RATIO: f64 = 1.5 / 6.4;
 
 /// Draw the single-run views of an SSO run history.
 ///
@@ -101,7 +103,8 @@ const SINGLE_AXES_RATIO: f64 = 1.92 / 3.4;
 /// times stack). A history without iterations gives no view. The item view splits 5 to 16
 /// items into stacked panels of at most four, so no item color repeats in a panel.
 /// `NormalizedMeasureSample` uses the logarithmic range rule of `TotalMeasure` (at most 8
-/// decades); a point below the axis is marked on the bottom edge and named in a caption note.
+/// decades); a point below the axis is marked on the bottom edge, with a label of its iterations
+/// beside the mark, and named in a caption note.
 ///
 /// Every view over the iterations shades the consolidation phase. Dashed lines with open markers
 /// mean "before trimming", and solid lines with filled markers mean "after trimming". Green and
@@ -126,9 +129,9 @@ const SINGLE_AXES_RATIO: f64 = 1.92 / 3.4;
 /// bar), takes the shape nearest to the height of its rows ([`crate::style::nearest_shape_height`]),
 /// and its rows fill that shape. The title, legend, and notes take their room inside the frame.
 /// When the text would leave a row less than 60 pixels, or less than the height of its stack of
-/// line-end names, the figure takes the next taller shape. At [`FigureColumn::Single`], a view
-/// with one axes keeps axes at least 0.565 times as high as the figure is wide (as in
-/// DesignOptPy), so it takes the lowest shape that holds them.
+/// line-end names, the figure takes the next taller shape. A view with one axes keeps axes at
+/// least 0.234 times as high as the figure is wide at [`FigureColumn::Full`] and 0.565 times at
+/// [`FigureColumn::Single`] (as in DesignOptPy), so it takes the lowest shape that holds them.
 ///
 /// # Target purity
 ///
@@ -185,27 +188,32 @@ pub fn sso_metric_views(
         // heights scaled to fill the frame. The bar rows of `TotalTimeElapsed` follow the stage
         // count, so that view takes the nearest shape, not the golden history frame.
         let content_height = name == "TotalTimeElapsed";
-        let single_axes_floor = |figure: &mut FigureSpec| {
-            // At one column, a view with one axes keeps axes that are 0.565 times as high as
-            // the figure is wide (1.92 of 3.4 inches, as in DesignOptPy), so its legend and
-            // caption, which take more lines there, do not flatten the data; the figure then
-            // takes the lowest shape that holds them.
-            if options.column == FigureColumn::Single
-                && !content_height
+        let axes_floor = |figure: &mut FigureSpec| {
+            // A view with one axes keeps axes that are 0.234 (full width, 1.5 of 6.4 inches)
+            // or 0.565 (one column, 1.92 of 3.4 inches) times as high as the figure is wide,
+            // as in DesignOptPy, so a long legend or caption does not flatten the data; the
+            // figure then takes the lowest shape that holds them. One column needs the larger
+            // floor: its legend and caption take more lines.
+            let ratio = if options.column == FigureColumn::Single {
+                SINGLE_AXES_RATIO
+            } else {
+                FULL_AXES_RATIO
+            };
+            if !content_height
                 && let [row] = figure.rows.as_mut_slice()
                 && let [panel] = row.panels.as_mut_slice()
             {
-                panel.min_height = panel.min_height.max(SINGLE_AXES_RATIO * figure.width);
+                panel.min_height = panel.min_height.max(ratio * figure.width);
             }
         };
-        single_axes_floor(&mut figure);
+        axes_floor(&mut figure);
         if let Some((height, factor)) = shape_frame(&figure, options.column, content_height) {
             let fitted = Run {
                 height_scale: run.height_scale * factor,
                 ..run.clone()
             };
             figure = build(&fitted).unwrap_or(figure);
-            single_axes_floor(&mut figure);
+            axes_floor(&mut figure);
             figure.fixed_height = Some(height);
         }
         if figure.plotted + figure.skipped > limit {
@@ -420,10 +428,16 @@ impl<'a> Run<'a> {
 
     /// Return the integer ticks of the iteration axis for the data width of a view. The first
     /// iteration is 1, so no tick sits at 0 or below.
+    ///
+    /// About one tick per 70 pixels of data width, fewer while the labels do not fit 12 pixels
+    /// apart. When fewer than three ticks remain at or after the first iteration, more ticks are
+    /// tried (up to eight more) and the first that fits with three ticks is used, as in
+    /// DesignOptPy.
     pub(crate) fn iteration_ticks(&self) -> Vec<(f64, String)> {
         let data_width = self.width - 110.0;
-        let mut count = ((data_width / 70.0).floor() as usize).clamp(2, 10);
-        loop {
+        // The ticks at or after the first iteration for a target count, and whether their
+        // labels fit.
+        let ticks_for = |count: usize| {
             let ticks = crate::frame::Ticks::new(
                 crate::Axis {
                     low: self.x_range[0],
@@ -438,16 +452,29 @@ impl<'a> Run<'a> {
                 .map(|t| text_width(t, FigureText::STANDARD.axes))
                 .fold(0.0, f64::max);
             let spacing = data_width * ticks.step / (self.x_range[1] - self.x_range[0]);
-            if spacing >= widest + 12.0 || count <= 2 {
-                return ticks
-                    .values
-                    .into_iter()
-                    .zip(ticks.labels)
-                    .filter(|(value, _)| *value >= 1.0)
-                    .collect();
-            }
+            let kept: Vec<(f64, String)> = ticks
+                .values
+                .into_iter()
+                .zip(ticks.labels)
+                .filter(|(value, _)| *value >= 1.0)
+                .collect();
+            (kept, spacing >= widest + 12.0)
+        };
+        let mut count = ((data_width / 70.0).floor() as usize).clamp(2, 10);
+        let (mut kept, mut fits) = ticks_for(count);
+        while !fits && count > 2 {
             count -= 1;
+            (kept, fits) = ticks_for(count);
         }
+        if kept.len() < 3 {
+            for more in count + 1..=count + 8 {
+                let (denser, fits) = ticks_for(more);
+                if fits && denser.len() >= 3 {
+                    return denser;
+                }
+            }
+        }
+        kept
     }
 
     /// Return the iteration axis, labeled or not.
@@ -720,6 +747,20 @@ pub(crate) fn off_scale_note(
         if below { "smallest" } else { "largest" },
         math_number(extreme)
     )
+}
+
+/// Return one-based iterations (ascending, at least one) as short math text: `$k = 1$ to $6$`
+/// for consecutive iterations, `$k = 2, 5$` for up to three others, and `7 iterations` for more.
+fn iteration_span(steps: &[usize]) -> String {
+    let (first, last) = (steps[0], steps[steps.len() - 1]);
+    if steps.len() > 1 && last - first == steps.len() - 1 {
+        return format!("$k = {first}$ to ${last}$");
+    }
+    if steps.len() <= 3 {
+        let parts: Vec<String> = steps.iter().map(usize::to_string).collect();
+        return format!("$k = {}$", parts.join(", "));
+    }
+    format!("{} iterations", steps.len())
 }
 
 /// Most off-scale values that get one arrow each; more get one bracket with one arrow.
@@ -1297,9 +1338,18 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 count_into(&mut figure, values);
             }
             if let Some(values) = &after {
+                let width = if run.dense { 1.0 } else { 1.8 };
+                if light {
+                    // A darker line 0.4 (long runs) or 0.5 pixels wider lies under a light line,
+                    // so a dark edge outlines it on white and on the shading (as in DesignOptPy).
+                    panel.marks.push(Mark::Line {
+                        points: run.points(values),
+                        stroke: Stroke::solid(edge, width + if run.dense { 0.4 } else { 0.5 }),
+                    });
+                }
                 panel.marks.push(Mark::Line {
                     points: run.points(values),
-                    stroke: Stroke::solid(color, if run.dense { 1.0 } else { 1.8 }),
+                    stroke: Stroke::solid(color, width),
                 });
                 let points = run.points(values);
                 let marked: Vec<[f64; 2]> = if run.dense {
@@ -1942,8 +1992,9 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
             });
             count_into(&mut figure, &evaluated);
             // Label, values, color, marker, marker paint, and marker radius. Useful samples get
-            // large open triangles and acceptable and useful samples small filled circles, drawn
-            // last: where both counts are equal, the circle sits inside the triangle.
+            // open triangles and acceptable and useful samples small filled circles, drawn last:
+            // where both counts are equal, the circle sits inside the triangle (in the size
+            // proportion of DesignOptPy).
             type Series<'a> = (
                 &'a str,
                 &'a Vec<usize>,
@@ -1971,7 +2022,7 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
                         PURPLE,
                         MarkerShape::TriangleUp,
                         open(PURPLE),
-                        MARKER + 1.6,
+                        MARKER + 0.2,
                     ));
                 }
             }
@@ -2118,11 +2169,9 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
             &series.kept,
             olive,
             MarkerShape::TriangleUp,
-            if run.dense {
-                vec![6.0 * width, 2.0 * width]
-            } else {
-                vec![6.0, 2.5, 1.5, 2.5]
-            },
+            // Long dashes at every run length, so the pattern names one series: dash-dot names
+            // the purity of a long run.
+            vec![6.0 * width, 2.0 * width],
             MARKER,
             "kept by trimming, $V_{after}/V_{before}$",
         ),
@@ -2296,6 +2345,24 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
             [0x80; 3],
             path_width,
         ));
+        // The horizontal axis is the purity, so a label beside the marks names their
+        // iterations; the downward marks then do not read as a direction of the path. It stands
+        // right of the marks, or left of them when they lie in the right part of the axes.
+        if let (Some(&low), Some(&high)) = (xs.first(), xs.last()) {
+            let right = panel.x.fraction(high).is_some_and(|f| f < 0.6);
+            let steps: Vec<usize> = off.iter().map(|&k| k + 1).collect();
+            panel.marks.push(Mark::Text {
+                x: Pos::Data(if right { high } else { low }),
+                y: Pos::Frac(0.0),
+                dx: if right { 8.0 } else { -8.0 },
+                dy: -3.0,
+                text: format!("{} below the axis", iteration_span(&steps)),
+                anchor: if right { Anchor::Start } else { Anchor::End },
+                color: NEUTRAL_COLOR,
+                size: FigureText::STANDARD.text,
+                clip: false,
+            });
+        }
     }
     let peak = values
         .iter()
@@ -2307,6 +2374,9 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         .iter()
         .map(|p| Some([panel.x.fraction(p[0])?, panel.y.fraction(p[1])?]))
         .collect();
+    // Many iterations get smaller points, so the cloud does not merge into one blot: circles 6
+    // pixels wide (4.3 points, as in DesignOptPy) and squares of the same area.
+    let radius = if run.dense { 3.0 } else { MARKER + 0.4 };
     panel.marks.push(Mark::Heads {
         segments: direction_steps(&fractions, peak, run.exploration_end)
             .into_iter()
@@ -2314,7 +2384,7 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
             .collect(),
         avoid: points.clone(),
         // Half a head length, the marker radius, and 2 pixels of space.
-        clear: 2.25 + MARKER + 0.4 + 2.0,
+        clear: 2.25 + radius + 2.0,
     });
     let consolidation_color = darker_color(BLUE, 0.7);
     for (k, point) in points.iter().enumerate() {
@@ -2331,7 +2401,20 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         } else {
             consolidation_color
         };
-        let (shape, paint) = if phase == SsoPhase::Exploration {
+        let (shape, paint) = if run.dense {
+            // Every marker of the iteration ramp has the same thin dark edge, so no lightness
+            // threshold splits the ramp into groups that the key does not name.
+            let paint = GlyphPaint {
+                fill: Some(color),
+                edge: Some((NEUTRAL_COLOR, 0.4)),
+                opacity: 1.0,
+            };
+            if phase == SsoPhase::Exploration {
+                (MarkerShape::Circle, paint)
+            } else {
+                (MarkerShape::Square, paint)
+            }
+        } else if phase == SsoPhase::Exploration {
             (MarkerShape::Circle, filled(color))
         } else {
             (
@@ -2346,7 +2429,7 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         panel.marks.push(Mark::Glyphs {
             points: vec![*point],
             shape,
-            radius: MARKER + 0.4,
+            radius,
             paint,
         });
     }
@@ -2382,7 +2465,7 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         items: callouts,
         path: points.clone(),
         ring: 6.5,
-        marker: MARKER + 0.4,
+        marker: radius,
         size: FigureText::STANDARD.text,
         color: NEUTRAL_COLOR,
     });
@@ -2416,6 +2499,12 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
             .notes
             .push("marker color: iteration $k$, from light (first) to dark (last)".into());
     }
+    if run.normalized_before.is_some() {
+        // The symbol of the axis label is defined in the caption, as in `TotalMeasure`.
+        figure
+            .notes
+            .push("$V_{ds}$: measure of the design space".into());
+    }
     if !off.is_empty() {
         let below: Vec<(usize, f64)> = off.iter().map(|&k| (k + 1, values[k])).collect();
         figure.notes.push(off_scale_note(&below, "", true, label));
@@ -2447,7 +2536,8 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
 /// Input: the axes fractions of the path points (`None` where a point has no place), the index of
 /// the largest measure, and the one-based last exploration iteration. A step length is measured
 /// in fractions of the extent of the points along each axis. The steps: the first step of at least
-/// 10 % of that extent, the step from the last exploration to the first consolidation iteration,
+/// 10 % of that extent that does not start right after a point without a place (such as a value
+/// below the axis, whose mark at the edge points the other way), the step from the last exploration to the first consolidation iteration,
 /// the step into the largest measure (where the path turns back), and the longest step of the
 /// later half of the exploration after that peak, where the path often loops over itself; each
 /// of the last three only at 5 % of the extent or more.
@@ -2484,7 +2574,9 @@ fn direction_steps(
             .is_some_and(|length| length >= least)
     };
     let mut chosen: Vec<usize> = Vec::new();
-    if let Some(first) = (0..lengths.len()).find(|&step| long(step, 0.10)) {
+    // A step that leaves a point after a gap starts next to the off-scale mark of the gap.
+    let after_gap = |step: usize| step > 0 && fractions[step - 1].is_none();
+    if let Some(first) = (0..lengths.len()).find(|&step| long(step, 0.10) && !after_gap(step)) {
         chosen.push(first);
     }
     if let Some(end) = exploration_end

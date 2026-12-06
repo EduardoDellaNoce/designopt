@@ -107,6 +107,7 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.colors import LinearSegmentedColormap, is_color_like, to_hex, to_rgba
 from matplotlib.container import Container
 from matplotlib.figure import Figure
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
@@ -3316,6 +3317,28 @@ def _off_scale_note(
     )
 
 
+def _iteration_span(steps: FloatArray) -> str:
+    """Return one-based iterations as short math text.
+
+    Parameters
+    ----------
+    steps : FloatArray
+        One-based iterations, ascending, at least one.
+
+    Returns
+    -------
+    str
+        ``"$k = 1$ to $6$"`` for consecutive iterations, ``"$k = 2, 5$"`` for up to three
+        others, and ``"7 iterations"`` for more.
+    """
+    whole = [int(step) for step in steps]
+    if len(whole) > 1 and whole[-1] - whole[0] == len(whole) - 1:
+        return f"$k = {whole[0]}$ to ${whole[-1]}$"
+    if len(whole) <= 3:
+        return "$k = " + ", ".join(str(step) for step in whole) + "$"
+    return f"{len(whole)} iterations"
+
+
 # Most off-scale values that get one arrow each; more get one bracket with one arrow.
 _MAX_OFF_SCALE_ARROWS = 5
 
@@ -3784,15 +3807,16 @@ def _add_direction_arrows(
 
     Notes
     -----
-    The steps: the first step of at least 10 % of the extent of the points along each axis,
-    the step from the last exploration to the first consolidation iteration, the step into the
-    largest value (where the path turns back), and the longest step of the later half of the
-    exploration after that peak, where the path often loops over itself; each of the last
-    three only at 5 % of the extent or more. A head sits at the middle of its step as drawn, or
-    at 40, 60, 30, or 70 % of it, at the first place that keeps ``clear`` points from the step
-    ends and from every point; a step without such a place gets no head. Each head takes the
-    grey of its step, so the arrows keep the light-to-dark order of the path. DesignOptRs uses
-    the same rule.
+    The steps: the first step of at least 10 % of the extent of the points along each axis
+    that does not start right after a point without coordinates (such as a value below the
+    axis, whose mark at the edge points the other way), the step from the last exploration to
+    the first consolidation iteration, the step into the largest value (where the path turns
+    back), and the longest step of the later half of the exploration after that peak, where
+    the path often loops over itself; each of the last three only at 5 % of the extent or
+    more. A head sits at the middle of its step as drawn, or at 40, 60, 30, or 70 % of it, at
+    the first place that keeps ``clear`` points from the step ends and from every point; a
+    step without such a place gets no head. Each head takes the grey of its step, so the
+    arrows keep the light-to-dark order of the path. DesignOptRs uses the same rule.
     """
     finite = np.isfinite(x) & np.isfinite(y)
     if np.count_nonzero(finite) < 2:
@@ -3803,7 +3827,9 @@ def _add_direction_arrows(
     span_y = float(np.ptp(points_y[finite])) or 1.0
     lengths = np.hypot(np.diff(points_x) / span_x, np.diff(points_y) / span_y)
     chosen: list[int] = []
-    long_segments = np.flatnonzero(np.isfinite(lengths) & (lengths >= 0.10))
+    # A step that leaves a point after a gap starts next to the off-scale mark of the gap.
+    after_gap = np.concatenate(([False], ~finite[:-2]))
+    long_segments = np.flatnonzero(np.isfinite(lengths) & (lengths >= 0.10) & ~after_gap)
     if long_segments.size:
         chosen.append(int(long_segments[0]))
     if exploration_end is not None and 0 < exploration_end < x.size:
@@ -4390,10 +4416,17 @@ _EVALUATED_GREY = "#bbbbbb"
 # Above this many iterations, a marker or a bar per iteration hides the data: lines lose their
 # markers and get thinner, and bars become step areas.
 _DENSE_ITERATIONS = 40
-# Height in inches of the axes of a view with one axes over the iterations (or one path view).
-# At one column, every such view has this height, whatever its legend and caption need. At the
-# full width, it is the floor: a view whose legend and caption would leave a lower axes grows.
+# Height in inches of the axes of a view with one axes over the iterations (or one path view)
+# at one column: every such view has this height, whatever its legend and caption need.
 _PLOT_HEIGHT = 1.92
+# Floor in inches of that axes height at the full width (0.234 of the width, as in
+# DesignOptRs): the legend and the caption take their room inside the golden landscape, and
+# only a view whose text would leave a lower axes grows.
+_FULL_PLOT_HEIGHT = 1.5
+# Vertical layout padding of the constrained layout in inches. The constrained layout adds it
+# three times between a figure legend and the axes decorations; the shared 0.1 inches left a
+# gap of 0.3 inches there, which took the height of the data.
+_LAYOUT_H_PAD = 0.06
 
 
 def _metric_views(
@@ -4628,7 +4661,7 @@ def _metric_views(
         """
         # At the full width, a golden landscape (designoptpy.core.plotting.style.figure_size):
         # the saved image keeps this shape, and the legend and the caption take their room
-        # from the axes, down to the floor _PLOT_HEIGHT (see finish). At one column, that
+        # from the axes, down to the floor _FULL_PLOT_HEIGHT (see finish). At one column, that
         # frame is 2.1 inches high, and the legend and the caption, which take more lines
         # there, would leave the axes almost no height; the figure starts at 3.4 by 2.55
         # inches (two rows: 3.84) and grows with them instead.
@@ -4638,6 +4671,9 @@ def _metric_views(
             else (layout.width, 2.55 if rows == 1 else 4.8 * panel_scale)
         )
         owned.append(figure)
+        engine = figure.get_layout_engine()
+        if isinstance(engine, ConstrainedLayoutEngine):
+            engine.set(h_pad=_LAYOUT_H_PAD)
         grid = figure.subplots(
             rows,
             1,
@@ -4815,9 +4851,9 @@ def _metric_views(
             At one column, set the figure height so that the first axes is ``_PLOT_HEIGHT`` inches
             high, whatever the legend and caption need, then grow it to the lowest figure shape
             that holds it. At the full width, keep the figure size, unless the first axes would be
-            lower than ``_PLOT_HEIGHT``: then the figure grows until the axes has that height, and
-            then to the lowest figure shape that holds it. Views with several stacked axes or with
-            rows of bars pass False: their own height snaps to the nearest figure shape.
+            lower than ``_FULL_PLOT_HEIGHT``: then the figure grows until the axes has that height,
+            and then to the lowest figure shape that holds it. Views with several stacked axes or
+            with rows of bars pass False: their own height snaps to the nearest figure shape.
         """
 
         # Notes (entries without a line or a marker) are definitions, not keys: they go to a
@@ -4895,8 +4931,8 @@ def _metric_views(
         # every view: the figure grows or shrinks with its legend and caption rows instead of
         # the axes. At the full width, the figure keeps its size, so the saved image keeps its
         # golden shape: the legend and the caption rows take their room from the axes. Only
-        # when the axes would be lower than _PLOT_HEIGHT, which a long legend can cause, does
-        # the figure grow to keep that height, as at one column. It also grows when a vertical
+        # when the axes would be lower than _FULL_PLOT_HEIGHT, which a long legend can cause,
+        # does the figure grow to keep that height. It also grows when a vertical
         # axis label, centered on the axes and longer than it, reaches past the canvas: each
         # inch of growth moves both label ends half an inch away from the canvas edges. The
         # layout is computed, the axes measured, and the figure height corrected, twice,
@@ -4919,7 +4955,7 @@ def _metric_views(
                         if box is not None
                     ),
                 )
-                growth = max(_PLOT_HEIGHT - drawn_height, 2.0 * label_overflow)
+                growth = max(_FULL_PLOT_HEIGHT - drawn_height, 2.0 * label_overflow)
                 if growth <= 0.0:
                     break
                 figure.set_figheight(figure.get_figheight() + growth)
@@ -4976,12 +5012,14 @@ def _metric_views(
         figure, panels = new_figure(len(groups))
         if split and (len(groups) > 2 or column == "single"):
             # Two panels keep the golden landscape of the history views. Three panels take the
-            # square shape and four the square root of two portrait (at one column, always the
-            # square root of two portrait), so each panel keeps the height of its key.
-            figure.set_size_inches(
-                layout.width,
-                layout.width * (math.sqrt(2.0) if column == "single" or len(groups) > 3 else 1.0),
-            )
+            # square shape and four the square root of two portrait, so each panel keeps the
+            # height of its key. At one column, two or three panels take the square root of two
+            # portrait and four the golden portrait, so each panel keeps three tick labels.
+            if column == "single":
+                ratio = (1.0 + math.sqrt(5.0)) / 2.0 if len(groups) > 3 else math.sqrt(2.0)
+            else:
+                ratio = math.sqrt(2.0) if len(groups) > 3 else 1.0
+            figure.set_size_inches(layout.width, layout.width * ratio)
         panel_entries: list[list[LegendHandle]] = [[] for _ in groups]
         for index in range(items):
             group_index = next(g for g, group in enumerate(groups) if index in group)
@@ -5108,6 +5146,10 @@ def _metric_views(
                 top = 1.05 * max(1.0, largest)
             for axis in panels:
                 axis.set_ylim(0.0, top)
+                if top in fit_ticks:
+                    # The fitted ticks up to the top, also on low stacked panels, as in
+                    # DesignOptRs.
+                    axis.set_yticks([float(tick) for tick in fit_ticks if 0.0 <= tick <= top])
         else:
             for axis in panels:
                 axis.set_ylim(bottom=0.0)
@@ -5927,9 +5969,10 @@ def _metric_views(
                 **styled(
                     color=kept_color,
                     marker="^",
-                    # Short dash patterns break up on a jagged line of many iterations; long
-                    # dashes stay a second cue there.
-                    linestyle=(0, (6.0, 2.0)) if dense else "-.",
+                    # Long dashes at every run length, so the pattern names one series: short
+                    # dash patterns break up on a jagged line of many iterations, and dash-dot
+                    # names the purity of a long run.
+                    linestyle=(0, (6.0, 2.0)),
                     zorder=2.2,
                     label=r"kept by trimming, $V_{\mathrm{after}}/V_{\mathrm{before}}$",
                 ),
@@ -6100,11 +6143,7 @@ def _metric_views(
             order_keys: list[LegendHandle] = [
                 path_key,
             ]
-            # Many iterations get smaller points (at least about 3.5 points wide), so the cloud
-            # does not merge into one blot.
-            point_area = (1.0 if not dense else max(0.35, _DENSE_ITERATIONS / count)) * (
-                mark_scale**2
-            )
+            point_area = mark_scale**2
             if dense:
                 # Light (early) to dark (late), as the path; one hue stays ordered in grayscale.
                 order_map = LinearSegmentedColormap.from_list(
@@ -6118,7 +6157,9 @@ def _metric_views(
                         _darker(blue, 0.4),
                     ],
                 )
-                for chosen, size, marker in ((exploring, 34, "o"), (~exploring, 52, "s")):
+                # Many iterations get smaller points, so the cloud does not merge into one blot:
+                # circles 4.3 points wide and squares of the same area (the DesignOptRs sizes).
+                for chosen, size, marker in ((exploring, 18.7, "o"), (~exploring, 14.7, "s")):
                     axis.scatter(
                         purity[chosen],
                         drawn_path[chosen],
@@ -6222,6 +6263,27 @@ def _metric_views(
                     (0.5, 0.5, 0.5),
                     0.6 if dense else 1.4,
                 )
+                # The horizontal axis is the purity, so a label beside the marks names their
+                # iterations; the downward marks then do not read as a direction of the path.
+                # It stands right of the marks, or left of them when they lie in the right
+                # part of the axes.
+                marked = purity[below_path & np.isfinite(purity)]
+                if marked.size:
+                    low, high = axis.get_xlim()
+                    right = (float(marked.max()) - low) / (high - low) < 0.6
+                    axis.annotate(
+                        f"{_iteration_span(steps[below_path])} below the axis",
+                        xy=(float(marked.max() if right else marked.min()), 0.0),
+                        xycoords=axis.get_xaxis_transform(),
+                        xytext=(6.0 if right else -6.0, 1.0),
+                        textcoords="offset points",
+                        ha="left" if right else "right",
+                        va="bottom",
+                        fontsize=10.0 * text_scale,
+                        color=_NEUTRAL_COLOR,
+                        annotation_clip=False,
+                        zorder=4,
+                    )
             # Purity lies in [0, 1], so the axis line ends there; the margin only holds labels.
             low, high = axis.get_xlim()
             axis.spines["bottom"].set_bounds(max(low, 0.0), min(high, 1.0))
@@ -6259,6 +6321,16 @@ def _metric_views(
                     edgecolors=_NEUTRAL_COLOR,
                     linewidths=0.8,
                     zorder=4,
+                )
+            if normalized_before is not None:
+                # The symbol of the axis label is defined in the caption, as in TotalMeasure.
+                entries.append(
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label="$V_{\\mathrm{ds}}$: measure of the design space",
+                    )
                 )
             if below_path.any():
                 entries.append(
@@ -6298,7 +6370,9 @@ def _metric_views(
                         if dense
                         else list(np.linspace(_PATH_LIGHTEST, _PATH_DARKEST, count - 1)),
                         axes_size=final_size,
-                        clear=1.6 * mark_scale + 0.5 * float(np.sqrt(52.0 * point_area)) + 1.5,
+                        clear=1.6 * mark_scale
+                        + 0.5 * float(np.sqrt((14.7 if dense else 52.0) * point_area))
+                        + 1.5,
                         # Arrowheads shrink with the one-column marks.
                         head_scale=mark_scale,
                     )
@@ -7128,7 +7202,8 @@ def plot_box_metrics(
       callouts at the first and the last iteration, the largest measure, and the end of
       exploration. The measure axis is logarithmic when the measure spans more than a factor of
       100, with the range rule of ``TotalMeasure``: a point below the axis is marked on the
-      bottom edge at its purity and named in a caption note, without a callout.
+      bottom edge at its purity, with a label of its iterations beside the mark, and named in
+      a caption note, without a callout.
     - ``TimeElapsed``: the time of each algorithm stage per iteration.
     - ``CumulativeTimeElapsed``: the cumulative run time over the iterations, with the cumulative
       time of each stage stacked under it when stage times are recorded, and the mean time per
