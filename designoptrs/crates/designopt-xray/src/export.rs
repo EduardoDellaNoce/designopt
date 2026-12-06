@@ -573,7 +573,7 @@ impl XRaySession {
     /// Create a new export directory with the results CSV, the session JSON, and one SVG per pair.
     ///
     /// The call is [`bundle_evidence`](Self::bundle_evidence) followed by [`BundleEvidence::write`]. Every file
-    /// is built in memory first; each SVG panel is 900 by 600 pixels. Then an owned staging directory beside
+    /// is built in memory first; each SVG panel is 900 by 636 pixels (ISO 216). Then an owned staging directory beside
     /// `path` is filled and published through one rename, so a reader never sees a partial directory. Missing
     /// parent directories are created. Return the paths of the published files.
     ///
@@ -630,7 +630,7 @@ impl BundleEvidence {
             ),
         ];
         for i in 0..self.projections.projections.len() {
-            let svg = projection_svg_of(&self.configuration, &self.projections, i, 900, 600)?
+            let svg = projection_svg_of(&self.configuration, &self.projections, i, 900, 636)?
                 .svg
                 .into_bytes();
             files.push((format!("projection-{}.svg", i + 1), svg));

@@ -344,8 +344,9 @@ def legend_valid(
 
 # Physical length units of a figure size or a window position: each accepted spelling (in
 # lowercase) maps to the number of units in one inch. 1 in = 2.54 cm = 25.4 mm = 72 pt.
-# Pixels have no fixed physical length. Their count per inch is the figure resolution
-# (``figure.dpi``), so they are handled separately.
+# Pixels have no fixed physical length, so they are handled separately: a figure size in pixels
+# counts saved-image pixels (RASTER_DPI per inch), and a window position counts screen pixels
+# (``figure.dpi`` per inch).
 _LENGTH_UNITS_PER_INCH: Final[Mapping[str, float]] = MappingProxyType(
     {
         **dict.fromkeys(("inch", "inches", "in"), 1.0),
@@ -390,22 +391,23 @@ def _figure_format(item: object, supported: tuple[str, ...]) -> str:
     return parse_choice(text, supported, name="figure format")
 
 
-def _units_per_inch(figure: Figure, units: str) -> float:
-    """Return how many of the requested length units make one inch on this figure.
+def _units_per_inch(units: str, pixels_per_inch: float) -> float:
+    """Return how many of the requested length units make one inch.
 
     Parameters
     ----------
-    figure : matplotlib.figure.Figure
-        Figure whose resolution (``figure.dpi``, pixels per inch) defines a pixel.
     units : str
         One accepted spelling of inches, centimeters, millimeters, points, or pixels, matched
         under the choice-name rule of :mod:`designoptpy.core.choices`.
+    pixels_per_inch : float
+        Positive length of an inch in pixels: :data:`RASTER_DPI` for a size, ``figure.dpi``
+        for a window position.
 
     Returns
     -------
     float
         Positive units per inch: 1 for inches, 2.54 for centimeters, 25.4 for millimeters,
-        72 for points, and ``figure.dpi`` for pixels.
+        72 for points, and ``pixels_per_inch`` for pixels.
 
     Raises
     ------
@@ -424,7 +426,7 @@ def _units_per_inch(figure: Figure, units: str) -> float:
             f"and are not supported; {_SUPPORTED_LENGTH_UNITS_TEXT}"
         )
     if unit in _PIXEL_UNIT_NAMES:
-        return float(figure.dpi)
+        return pixels_per_inch
     return _LENGTH_UNITS_PER_INCH[unit]
 
 
@@ -456,7 +458,10 @@ def set_figure_size(
         - centimeters: ``"centimeter(s)"``, ``"centimetre(s)"``, ``"cm"`` (2.54 per inch);
         - millimeters: ``"millimeter(s)"``, ``"millimetre(s)"``, ``"mm"`` (25.4 per inch);
         - points: ``"point"``, ``"points"``, ``"pt"`` (72 per inch);
-        - pixels: ``"pixel"``, ``"pixels"``, ``"px"`` (``figure.dpi`` per inch).
+        - pixels: ``"pixel"``, ``"pixels"``, ``"px"``. A size in pixels is the pixel size
+          of a raster image that :func:`save_figure` writes at its default resolution
+          (:data:`~designoptpy.core.plotting.style.RASTER_DPI` per inch). A position in
+          pixels counts screen pixels (``figure.dpi`` per inch).
 
         A point (1/72 inch) is the unit of Matplotlib text sizes, so a size in points
         relates the figure to its text.
@@ -487,7 +492,7 @@ def set_figure_size(
     Matplotlib exposes no portable screen or system-font metrics.
     """
 
-    units_per_inch = _units_per_inch(figure, units)
+    units_per_inch = _units_per_inch(units, RASTER_DPI)
     inches: FloatArray | None = None
     if size is not None:
         values = np.asarray(size, dtype=float).reshape(-1)
@@ -499,7 +504,7 @@ def set_figure_size(
         location = np.asarray(position, dtype=float).reshape(-1)
         if location.size != 2 or np.any(~np.isfinite(location)):
             raise ValueError("position must contain two finite values")
-        pixels = location * (float(figure.dpi) / units_per_inch)
+        pixels = location * (float(figure.dpi) / _units_per_inch(units, float(figure.dpi)))
     if inches is not None:
         figure.set_size_inches(float(inches[0]), float(inches[1]), forward=True)
     if pixels is not None:

@@ -915,7 +915,7 @@ def _draw_figures(
         )
         # The corner region is not convex, so its boundary is the zero level line.
         _draw_score(new_axes("corner_score", figure_size("square")), corner_grid, boundary=None)
-        figure = plt.figure(figsize=figure_size("landscape"))
+        figure = plt.figure(figsize=figure_size("golden_landscape"))
         drawn.append(("trimming_order", figure))
         _draw_trimming_order(figure, geometry, step_size)
     except BaseException:

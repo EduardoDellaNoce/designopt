@@ -45,7 +45,7 @@
 
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{FigureColumn, FigureShape};
+use designopt_plotting::style::{FigureColumn, FigureShape, nearest_shape_height};
 use designopt_plotting::{
     AxesOptions, Camera3d, CandidatePlotOptions, CandidateSliceData, ClassLabels, FigureOptions,
     candidate_slice, candidate_slice_scene, candidate_slice_svg, classifier_training_scene,
@@ -272,9 +272,17 @@ fn main() -> Result<()> {
         // 2-D: the accepted region on a 201-by-201 grid (step 0.005) and the training data, side by side with the
         // ranges of the training envelope and one screen scale.
         let envelope_2d = training_envelope(designs_2d.view())?;
+        // Two panels side by side below the figure title: the panel height makes the whole figure, title band
+        // included, a 2:1 figure.
+        let square_panel = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+        let band = (square_panel.title_font_size + 16.0).ceil();
+        let natural = band + f64::from(square_panel.height);
+        let panel_height = (f64::from(nearest_shape_height(2 * square_panel.width, natural)) - band)
+            .round() as u32;
         let panel_figure = |title: &str| FigureOptions {
             title: title.into(),
-            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+            height: panel_height,
+            ..square_panel.clone()
         };
         let panel_axes = AxesOptions {
             x_label: "x1".into(),

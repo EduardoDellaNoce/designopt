@@ -41,6 +41,7 @@ use std::str::FromStr;
 
 use designopt_core::{DesignOptError, Result, format_general};
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, RunOutput, say};
+use designopt_plotting::style::nearest_shape_height;
 use designopt_plotting::{
     AxesOptions, Camera3d, FigureOptions, SvgPlot, TrussData, TrussDeformationOptions,
     TrussPlotOptions, TrussStructureData, TrussStructureOptions, svg_grid_with_title,
@@ -471,7 +472,7 @@ fn main() -> Result<()> {
 /// Draw the deformation, geometric-strain, and stress panels of one case below the case title.
 ///
 /// Inputs: one solved case and the display magnification of the deformation panel.
-/// Output: one SVG grid of three panels. Panel (a), `truss_structure_svg`, draws the undeformed truss as the
+/// Output: one SVG grid of three panels in two rows of two cells. Panel (a), `truss_structure_svg`, draws the undeformed truss as the
 /// dashed grey reference and the magnified deformed truss as the solid blue result, with the support triangles
 /// (filled: pinned, white: roller) and the load arrows. Panels (b) and (c), `truss_diagnostic_svg`, draw the
 /// undeformed truss colored by the geometric strain and by the stress; a signed response uses the diverging map.
@@ -491,11 +492,18 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         axis_labels: ["x (mm)".into(), "y (mm)".into(), "z (mm)".into()],
         ..Camera3d::default()
     });
-    // The truss panels keep their size: a truss drawing is drawn to scale.
+    // The three panels fill a 2 x 2 grid below the case title; one row of three would be about 3.7:1. The panel
+    // height makes the whole figure, title band included, the nearest figure shape (ISO 216). A truss drawing is
+    // drawn to scale inside its panel.
+    let title_size = FigureOptions::default().title_font_size;
+    let band = (title_size + 16.0).ceil();
+    let natural = band + 2.0 * f64::from(PANEL_SIZE[1]);
+    let figure_height = f64::from(nearest_shape_height(2 * PANEL_SIZE[0], natural));
+    let panel_height = ((figure_height - band) / 2.0).round() as u32;
     let panel_figure = |title: &str| FigureOptions {
         title: title.into(),
         width: PANEL_SIZE[0],
-        height: PANEL_SIZE[1],
+        height: panel_height,
         ..Default::default()
     };
     let panel_axes = AxesOptions {
@@ -555,10 +563,5 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         "Geometric strain",
     )?;
     let stress = response(&case.stress, "stress (MPa)", "Stress")?;
-    svg_grid_with_title(
-        &[deformation, strain, stress],
-        3,
-        data.title,
-        FigureOptions::default().title_font_size,
-    )
+    svg_grid_with_title(&[deformation, strain, stress], 2, data.title, title_size)
 }

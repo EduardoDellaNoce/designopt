@@ -123,6 +123,7 @@ from designoptpy.core.plotting.style import (
     figure_style,
     is_light_color,
     item_color,
+    nearest_shape_size,
 )
 
 from ._component_orchestration import postprocess_components
@@ -651,12 +652,14 @@ def _figure_size(width: float, height: float, single_height: float) -> tuple[flo
     Returns
     -------
     tuple of float
-        ``(width, height)`` at the full width; the one-column width and ``single_height``
-        at one column.
+        At the full width, ``width`` and the height of the figure shape nearest to
+        ``(width, height)`` (see :func:`designoptpy.core.plotting.style.nearest_shape_size`):
+        the rows scale to fill that shape. At one column, the one-column width and
+        ``single_height``.
     """
     if _one_column():
         return _LAYOUT.get().width, single_height
-    return width, height
+    return nearest_shape_size(width, height)
 
 
 def _panel_label(text: str) -> str:
@@ -3123,7 +3126,10 @@ def _comparison_figures(
     # 0.6 inch higher, so the two panels keep room for their two-line axis labels. A
     # one-column figure grows by its legend and caption instead (see _grow).
     if not _one_column() and figure not in _FIXED_SHAPES:
-        figure.set_size_inches(figure.get_figwidth(), figure.get_figheight() + 0.6)
+        grown = figure.get_figheight() + 0.6
+        figure.set_size_inches(
+            nearest_shape_size(figure.get_figwidth(), grown, minimum_height=grown)
+        )
     figures.append(figure)
     top = measure_axes[-1]
     any_open = False
@@ -3722,12 +3728,20 @@ def _cost_figure(
         # The key takes its lines (9 points at the full width, line spacing 1.35) plus a
         # small margin; the figure grows by that height, so the plot keeps the size its labels
         # were placed in.
+        # At the full width, the figure then takes the lowest figure shape that holds it, and
+        # the plot takes the added height.
         key_height = lines * _text(9.0) * 1.35 / 72.0 + 0.1
         plot_height = axis.get_position().height * figure.get_figheight()
-        figure.set_size_inches(figure.get_figwidth(), figure.get_figheight() + key_height)
+        grown = figure.get_figheight() + key_height
+        size = (
+            (figure.get_figwidth(), grown)
+            if _one_column()
+            else nearest_shape_size(figure.get_figwidth(), grown, minimum_height=grown)
+        )
+        figure.set_size_inches(size)
         spec = axis.get_subplotspec()
         if spec is not None:
-            spec.get_gridspec().set_height_ratios([plot_height, key_height])
+            spec.get_gridspec().set_height_ratios([plot_height + size[1] - grown, key_height])
         # The degree sign is explained once, also when merged name labels use it.
         key_runs = [*key_numbers, *(index for _, members in cluster_runs for index in members)]
         key_marks = any(purity[index] < 1.0 for index in key_runs)
@@ -3997,7 +4011,7 @@ def _final_values_figure(
     figure, axes = _new_figure(
         1,
         3,
-        size=_figure_size(7.2, max(3.4, 1.6 + 0.24 * rows), max(1.9, 0.9 + 0.2 * rows)),
+        size=_figure_size(6.4, max(3.4, 1.6 + 0.24 * rows), max(1.9, 0.9 + 0.2 * rows)),
         # At one column, the measure and evaluation panels, which write their values
         # beside the dots, take the width that the purity panel does not need.
         width_ratios=(1.25, 0.75, 1.25) if _one_column() else None,
@@ -4879,7 +4893,7 @@ def _comparison_final_figure(
     figure, axes = _new_figure(
         1,
         3,
-        size=_figure_size(7.2, max(3.0, 1.7 + 0.32 * count), max(2.0, 1.1 + 0.22 * count)),
+        size=_figure_size(6.4, max(3.0, 1.7 + 0.32 * count), max(2.0, 1.1 + 0.22 * count)),
         # At one column, the measure and evaluation panels, which write their values
         # beside the dots, take the width that the purity panel does not need.
         width_ratios=(1.25, 0.75, 1.25) if _one_column() else None,
@@ -5085,9 +5099,8 @@ def plot_sso_comparison_box_component_metrics(
         ``general_options``.
     column : {"full", "single"}, default="full"
         Print width of every view, as in :func:`plot_batch_box_metrics`.
-        ``PurityNormalizedMeasure`` and ``ComparisonFinal`` are 7.2 inches wide at the full
-        width. At one column, ``PurityNormalizedMeasure`` has two small panels per row
-        instead of three. Caller line options keep their sizes.
+        ``PurityNormalizedMeasure`` is 7.2 inches wide at the full width. At one column, it has
+        two small panels per row instead of three. Caller line options keep their sizes.
 
     Returns
     -------

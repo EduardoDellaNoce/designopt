@@ -311,11 +311,14 @@ def run_region(
             import matplotlib.pyplot as plt
 
             from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.style import figure_style
 
             # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
             # a pyplot figure when it is created: before the show step, and also with
             # show_figures=False. plt.ioff() turns it off here and restores it on exit.
-            with plt.ioff():
+            # figure_style() gives the figure the font, the golden landscape size, and the
+            # layout of the library views.
+            with plt.ioff(), plt.rc_context(figure_style()):
                 # pyplot registers the figure, so plt.show() can display it in a window.
                 figure = plt.figure()
                 try:

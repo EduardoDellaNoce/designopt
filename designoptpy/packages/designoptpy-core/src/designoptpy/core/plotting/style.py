@@ -32,21 +32,28 @@ at the size of one column of a two-column paper, so its text keeps its size in p
 Functions that create figures take a ``column`` option with these two values and read the
 sizes from :func:`column_layout`.
 
-A figure also has one of three shapes (:func:`figure_size`). The landscape and portrait shapes
-use the golden ratio (:data:`GOLDEN_RATIO`): the side ratio whose rectangle, less a square,
-leaves a rectangle of the same shape. Many readers find it a balanced frame.
+A figure also has one of seven shapes (:func:`figure_size`). Each shape has one of four side
+ratios, in landscape or in portrait:
 
-- A landscape figure suits a history over the iterations, a bar chart, or a fit. Its long
-  horizontal coordinate shows a trend best.
-- A portrait figure suits tall content in one column.
+- The golden ratio (:data:`GOLDEN_RATIO`, 1.618) is the side ratio whose rectangle, less a
+  square, leaves a rectangle of the same shape. Many readers find it a balanced frame. A golden
+  landscape is the default figure. It suits a history over the iterations, a bar chart, or a
+  fit, whose long horizontal coordinate shows a trend best.
+- The ISO ratio (:data:`ISO_RATIO`, the square root of 2 = 1.414) is the ratio of the ISO 216
+  (A-series) paper sizes. Two ISO rectangles joined at their long sides make one ISO rectangle,
+  so a grid of 2 by 2 ISO panels is an ISO figure again. It suits a 4 by 3 grid of panels and a
+  square view with a key beside it.
+- The double ratio (2:1) suits two square panels side by side, or low and wide content such
+  as one row of value strips. No figure is wider than 2:1: a wider figure prints its panels
+  too small, so a longer row of panels wraps into a grid.
 - A square figure suits a three-dimensional (3-D) view and a two-dimensional view whose two
   axes have the same scale. A 3-D axes keeps a fixed box aspect, and an axes with equal scales
   keeps the aspect of its data ranges. In a wide frame, both leave empty space at the sides.
   A square frame avoids that loss and keeps the drawn size of a rotating 3-D view constant.
 
-Size limits keep a figure and its caption on one page and on one screen. Figures whose size
-follows their panel count or a physical aspect, such as a projection matrix or a truss drawn
-to scale, keep their own sizes.
+A figure whose natural height follows its content, such as a stack of one panel per variable,
+takes the shape nearest to that height (:func:`nearest_shape_size`), and its panels fill the
+shape. Size limits keep a figure and its caption on one page and on one screen.
 
 The save functions of :mod:`designoptpy.core.plotting.figures` save the whole canvas by
 default, so the saved image has the figure shape too. They write raster images (PNG, JPEG, or
@@ -73,11 +80,35 @@ if TYPE_CHECKING:
 type FigureColumn = Literal["full", "single"]
 """Print width of a figure: ``"full"`` (6.4 inches) or ``"single"`` (one paper column)."""
 
-type FigureShape = Literal["landscape", "square", "portrait"]
-"""Shape of a figure: golden landscape, square, or golden portrait (see :func:`figure_size`)."""
+type FigureShape = Literal[
+    "double_landscape",
+    "golden_landscape",
+    "iso_landscape",
+    "square",
+    "iso_portrait",
+    "golden_portrait",
+    "double_portrait",
+]
+"""Shape of a figure: a side ratio and an orientation (see :func:`figure_size`)."""
 
 GOLDEN_RATIO: Final[float] = (1.0 + math.sqrt(5.0)) / 2.0
 """The golden ratio, (1 + sqrt(5)) / 2 = 1.6180339887..., the side ratio of the golden shapes."""
+
+ISO_RATIO: Final[float] = math.sqrt(2.0)
+"""The ISO 216 paper ratio, sqrt(2) = 1.4142135623..., the side ratio of the ISO shapes."""
+
+SHAPE_RATIOS: Final[Mapping[FigureShape, float]] = MappingProxyType(
+    {
+        "double_landscape": 2.0,
+        "golden_landscape": GOLDEN_RATIO,
+        "iso_landscape": ISO_RATIO,
+        "square": 1.0,
+        "iso_portrait": 1.0 / ISO_RATIO,
+        "golden_portrait": 1.0 / GOLDEN_RATIO,
+        "double_portrait": 0.5,
+    }
+)
+"""Width / height of each :data:`FigureShape`, from the widest to the tallest."""
 
 RASTER_DPI: Final[int] = 200
 """Resolution of the saved raster images in dots (pixels) per inch (DPI) of figure size.
@@ -185,12 +216,14 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
 
     Parameters
     ----------
-    shape : {"landscape", "square", "portrait"}
-        Figure shape. ``"landscape"``: width / height = :data:`GOLDEN_RATIO` at the column
-        width. ``"square"``: equal sides, the column width but at most
-        :data:`SQUARE_SIDE_LIMIT`. ``"portrait"``: height / width = :data:`GOLDEN_RATIO`, at
-        most the column width wide and at most :data:`PORTRAIT_HEIGHT_LIMIT` high. The name
-        follows the choice-name rule of :mod:`designoptpy.core.choices`.
+    shape : str
+        One of the :data:`FigureShape` names. The landscape shapes take the column width and
+        the height width / ratio (:data:`SHAPE_RATIOS`). ``"square"`` takes the column width,
+        at most :data:`SQUARE_SIDE_LIMIT`. The portrait shapes take the column width, at most
+        :data:`PORTRAIT_HEIGHT_LIMIT` high. At the single-column width,
+        ``"double_landscape"`` gives the ``"golden_landscape"`` size: a 1.7-inch height
+        leaves too little room for data below a title and a legend. The name follows the
+        choice-name rule of :mod:`designoptpy.core.choices`.
     column : {"full", "single"}, default="full"
         Print width (see :data:`COLUMN_LAYOUTS`).
 
@@ -198,9 +231,10 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
     -------
     tuple of (float, float)
         Positive ``(width, height)`` in inches for ``figsize`` or
-        :meth:`matplotlib.figure.Figure.set_size_inches`. Full width: landscape
-        6.4 by 3.955, square 4.8 by 4.8, portrait 5.253 by 8.5. Single column: landscape
-        3.4 by 2.101, square 3.4 by 3.4, portrait 3.4 by 5.501.
+        :meth:`matplotlib.figure.Figure.set_size_inches`. Full width: double landscape
+        6.4 by 3.2, golden landscape 6.4 by 3.955, ISO landscape 6.4 by 4.525, square 4.8 by
+        4.8, ISO portrait 6.010 by 8.5, golden portrait 5.253 by 8.5, double portrait 4.25 by
+        8.5.
 
     Raises
     ------
@@ -210,14 +244,65 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
         If ``shape`` or ``column`` is not one of the listed values. The message lists them.
     """
     layout = column_layout(column)
-    canonical = parse_choice(shape, ("landscape", "square", "portrait"), name="shape")
-    if canonical == "landscape":
-        return (layout.width, layout.height)
+    canonical = parse_choice(shape, SHAPE_RATIOS, name="shape")
+    if canonical == "double_landscape" and layout is COLUMN_LAYOUTS["single"]:
+        canonical = "golden_landscape"
+    ratio = SHAPE_RATIOS[canonical]
     if canonical == "square":
         side = min(layout.width, SQUARE_SIDE_LIMIT)
         return (side, side)
-    width = min(layout.width, PORTRAIT_HEIGHT_LIMIT / GOLDEN_RATIO)
-    return (width, width * GOLDEN_RATIO)
+    if ratio > 1.0:
+        return (layout.width, layout.width / ratio)
+    width = min(layout.width, PORTRAIT_HEIGHT_LIMIT * ratio)
+    return (width, width / ratio)
+
+
+def nearest_shape_size(
+    width: float, height: float, *, minimum_height: float = 0.0
+) -> tuple[float, float]:
+    """Return ``width`` and the height of the shape whose side ratio is nearest to the given size.
+
+    A figure whose natural height follows its content (a height per panel row, per bar, or per
+    legend line) passes that size and takes the result instead. Its panels then fill the shape.
+    The nearest ratio is the nearest on a logarithmic scale, so 10 % too wide and 10 % too high
+    count the same. The width stays, so the text keeps its size relative to the print width.
+
+    Parameters
+    ----------
+    width, height : float
+        Natural figure size in inches, positive and finite.
+    minimum_height : float, default=0.0
+        Height in inches below which the content does not fit, finite and not negative. Only
+        shapes at least this high are candidates. Pass ``height`` to get the lowest shape that
+        holds a figure that has already grown to fit its content.
+
+    Returns
+    -------
+    tuple of (float, float)
+        ``(width, width / ratio)`` for the candidate ratio of :data:`SHAPE_RATIOS` nearest to
+        ``width / height``. If no shape is ``minimum_height`` high, ``(width, minimum_height)``:
+        that figure is taller than 1:2 and has no allowed shape.
+
+    Raises
+    ------
+    ValueError
+        If ``width`` or ``height`` is not positive and finite, or ``minimum_height`` is negative
+        or not finite.
+    """
+    if not (math.isfinite(width) and math.isfinite(height) and width > 0.0 and height > 0.0):
+        raise ValueError("width and height must be positive and finite")
+    if not (math.isfinite(minimum_height) and minimum_height >= 0.0):
+        raise ValueError("minimum_height must be finite and not negative")
+    # The difference of logarithms, because width / height can overflow or underflow.
+    natural = math.log(width) - math.log(height)
+    # A relative margin, so that a height already on a shape counts as that shape.
+    candidates = [
+        ratio for ratio in SHAPE_RATIOS.values() if width / ratio >= minimum_height * (1.0 - 1e-9)
+    ]
+    if not candidates:
+        return (width, minimum_height)
+    ratio = min(candidates, key=lambda value: abs(math.log(value) - natural))
+    return (width, width / ratio)
 
 
 TOL_BRIGHT: Final[dict[str, str]] = {

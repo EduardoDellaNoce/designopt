@@ -7,7 +7,7 @@ use super::{
     ARROW_HEAD, DENSE_POINTS, LANDMARK_COUNT, Placed, arrow_lines_3d, arrow_svg, at_end,
     box_edges_3d, check_contour, check_records, compose, coordinate_limits, draw_bounds_outline,
     draw_contour_background, entry, group, pair_panel_limits, panel_options, shown_frame,
-    variable_names,
+    snapped_cell, variable_names,
 };
 use crate::diagnostic::{halo_text, label_check};
 use crate::field::ContourData;
@@ -381,7 +381,8 @@ pub fn gradient_progress_svg(
         figure.title.clone()
     };
     let note = legend_title(step, options.arrow_scale, geometry, reserve_grey, shaded);
-    let size = (figure.width, figure.height);
+    // The two panels share the nearest figure shape (2:1 for two square-ish panels).
+    let size = snapped_cell(figure, 0, 1, 2);
     let (left, right) = if n == 2 {
         (
             local_panel(

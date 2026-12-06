@@ -597,7 +597,7 @@ def run(
                 np.all(evaluator.evaluate(start[None, :]).performance_deficit <= 0)
             )
             with plt.ioff(), plt.rc_context(figure_style()):
-                figure = plt.figure(figsize=figure_size("landscape"))
+                figure = plt.figure(figsize=figure_size("golden_landscape"))
                 figures.append(figure)
                 try:
                     axes = figure.subplots()

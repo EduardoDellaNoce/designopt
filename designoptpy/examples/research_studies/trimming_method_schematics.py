@@ -814,14 +814,15 @@ def run(
             import matplotlib.pyplot as plt
 
             from designoptpy.core.plotting.figures import save_figure
-            from designoptpy.core.plotting.style import figure_style
+            from designoptpy.core.plotting.style import figure_style, nearest_shape_size
 
             # plt.ioff() keeps an interactive session from showing the figures before the
             # show step. figure_style() gives the figures the font and sizes of the library views.
+            # Each size of the plan snaps to the nearest figure shape.
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
                     for stem, size, draw in _figure_plan(schematics):
-                        figure = plt.figure(figsize=size)
+                        figure = plt.figure(figsize=nearest_shape_size(*size))
                         figures.append(figure)
                         draw(figure)
                         if archive is not None:
@@ -1299,7 +1300,8 @@ def _figure_plan(
     Returns
     -------
     list of tuple
-        ``(stem, (width, height), draw)`` per figure, in the order of the module docstring.
+        ``(stem, (width, height), draw)`` per figure, in the order of the module docstring. The
+        size in inches is the natural size of the drawing, before it snaps to a figure shape.
         ``draw(figure)`` draws into an empty figure.
     """
     return [

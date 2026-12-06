@@ -109,9 +109,16 @@ impl FigureColumn {
 
 /// The golden ratio, (1 + √5) / 2 = 1.6180339887...
 ///
-/// A landscape figure has width / height equal to this ratio, and a portrait figure has
-/// height / width equal to it (see [`figure_size`]).
+/// The side ratio of [`FigureShape::GoldenLandscape`] and [`FigureShape::GoldenPortrait`]: the
+/// proportion whose long side relates to the short side as the sum of both sides to the long side.
 pub const GOLDEN_RATIO: f64 = std::f64::consts::GOLDEN_RATIO;
+
+/// The ISO 216 paper ratio, √2 = 1.4142135623...
+///
+/// The side ratio of [`FigureShape::IsoLandscape`] and [`FigureShape::IsoPortrait`], and of the
+/// A-series paper sizes. Two such rectangles joined at their long sides make one rectangle of the
+/// same ratio, so a 2 by 2 grid of ISO panels is an ISO figure again.
+pub const ISO_RATIO: f64 = std::f64::consts::SQRT_2;
 
 /// Side of the full-width square figure in pixels: 4.8 inches at 100 pixels per inch.
 const SQUARE_SIDE: u32 = 480;
@@ -120,55 +127,102 @@ const SQUARE_SIDE: u32 = 480;
 /// and its caption fit on a page.
 const PORTRAIT_HEIGHT_CAP: u32 = 850;
 
-/// Shape class of a figure: landscape, square, or portrait.
+/// Shape of a figure: one of four side ratios (2:1, golden, ISO 216, and 1:1), in landscape or in
+/// portrait.
 ///
 /// [`figure_size`] turns a shape and a [`FigureColumn`] into a size in pixels. The figure kinds of
-/// each class:
+/// each ratio:
 ///
-/// - `Landscape` (default): width / height is the [`GOLDEN_RATIO`]. For figures with a long
-///   horizontal coordinate: SSO metric views with one or two rows of panels, single batch
-///   histories, convergence and history plots, bar charts, fits, and cost figures.
-/// - `Square`: width equals height. For every 3D view, two-coordinate views with one screen scale
-///   on both axes, surrogate prediction-against-truth plots, and learning-progress maps. A 3D view
-///   or an equal-scale view fills a square region, so a wider frame leaves empty sides.
-/// - `Portrait`: height / width is the golden ratio, with the height capped at 850 pixels. For
-///   tall single-column content.
+/// - Golden ([`GOLDEN_RATIO`], default): figures with a long horizontal coordinate. SSO metric
+///   views, single batch histories, convergence and history plots, bar charts, fits, and cost
+///   figures.
+/// - ISO ([`ISO_RATIO`]): a 2 by 2 or 4 by 3 grid of panels, and a square view with a key beside it.
+/// - Double (2:1): two square panels side by side, and low, wide content such as one row of value
+///   strips. No figure is wider: a wider figure prints its panels too small, so a longer row of
+///   panels wraps into a grid.
+/// - Square: every 3D view, two-coordinate views with one screen scale on both axes, surrogate
+///   prediction-against-truth plots, and learning-progress maps. A 3D view or an equal-scale view
+///   fills a square region, so a wider frame leaves empty sides.
 ///
-/// Other figures keep a size that follows their content: projection matrices, multi-panel
-/// progress views, tile grids, SSO metric views with three or more rows (a height per row),
-/// side-by-side comparisons, truss drawings (drawn to scale), and rotation frames.
+/// A figure whose natural height follows its content (a height per panel row) takes the shape
+/// nearest to that height ([`nearest_shape_height`]), and its rows fill the shape.
 ///
 /// The size is the size of the saved image: the title, the legend, and the notes take their room
 /// inside it, and the data area gets the rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FigureShape {
+    /// Width / height is 2: 640 x 320 pixels at full width.
+    DoubleLandscape,
     /// Width / height is the golden ratio: 640 x 396 pixels at full width.
     #[default]
-    Landscape,
+    GoldenLandscape,
+    /// Width / height is √2: 640 x 453 pixels at full width.
+    IsoLandscape,
     /// Width equals height: 480 x 480 pixels at full width.
     Square,
+    /// Height / width is √2, the height at most 850 pixels: 601 x 850 at full width.
+    IsoPortrait,
     /// Height / width is the golden ratio, the height at most 850 pixels: 525 x 850 at full width.
-    Portrait,
+    GoldenPortrait,
+    /// Height / width is 2, the height at most 850 pixels: 425 x 850 at full width.
+    DoublePortrait,
 }
 
 impl FigureShape {
-    /// Return the interface name: `"landscape"`, `"square"`, or `"portrait"`.
+    /// Every shape, from the widest to the tallest.
+    pub const ALL: [Self; 7] = [
+        Self::DoubleLandscape,
+        Self::GoldenLandscape,
+        Self::IsoLandscape,
+        Self::Square,
+        Self::IsoPortrait,
+        Self::GoldenPortrait,
+        Self::DoublePortrait,
+    ];
+
+    /// Return the interface name, such as `"golden_landscape"` or `"square"`.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Landscape => "landscape",
+            Self::DoubleLandscape => "double_landscape",
+            Self::GoldenLandscape => "golden_landscape",
+            Self::IsoLandscape => "iso_landscape",
             Self::Square => "square",
-            Self::Portrait => "portrait",
+            Self::IsoPortrait => "iso_portrait",
+            Self::GoldenPortrait => "golden_portrait",
+            Self::DoublePortrait => "double_portrait",
         }
     }
 
     /// Return the shape that `name` selects under the choice-name rule of
     /// [`designopt_core::choice_names`], or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match designopt_core::choice!(name, ["landscape", "square", "portrait"]) {
-            Some("landscape") => Some(Self::Landscape),
-            Some("square") => Some(Self::Square),
-            Some("portrait") => Some(Self::Portrait),
-            _ => None,
+        let selected = designopt_core::choice!(
+            name,
+            [
+                "double_landscape",
+                "golden_landscape",
+                "iso_landscape",
+                "square",
+                "iso_portrait",
+                "golden_portrait",
+                "double_portrait"
+            ]
+        )?;
+        Self::ALL
+            .into_iter()
+            .find(|shape| shape.as_str() == selected)
+    }
+
+    /// Return width / height: 2, φ, √2, 1, 1/√2, 1/φ, or 1/2.
+    pub fn ratio(self) -> f64 {
+        match self {
+            Self::DoubleLandscape => 2.0,
+            Self::GoldenLandscape => GOLDEN_RATIO,
+            Self::IsoLandscape => ISO_RATIO,
+            Self::Square => 1.0,
+            Self::IsoPortrait => 1.0 / ISO_RATIO,
+            Self::GoldenPortrait => 1.0 / GOLDEN_RATIO,
+            Self::DoublePortrait => 0.5,
         }
     }
 }
@@ -180,37 +234,67 @@ impl FigureShape {
 ///
 /// | Shape | `Full` | `Single` | Rule |
 /// | --- | --- | --- | --- |
-/// | `Landscape` | 640 x 396 | 453 x 280 | column width `w`, height `w / φ` |
+/// | `DoubleLandscape` | 640 x 320 | 453 x 280 | column width `w`, height `w / 2`; golden at `Single` |
+/// | `GoldenLandscape` | 640 x 396 | 453 x 280 | column width `w`, height `w / φ` |
+/// | `IsoLandscape` | 640 x 453 | 453 x 320 | column width `w`, height `w / √2` |
 /// | `Square` | 480 x 480 | 453 x 453 | side `min(480, w)` |
-/// | `Portrait` | 525 x 850 | 453 x 733 | width `w`, height `w φ`; above 850, height 850 and width `850 / φ` |
+/// | `IsoPortrait` | 601 x 850 | 453 x 641 | width `w`, height `w √2`; above 850, height 850 |
+/// | `GoldenPortrait` | 525 x 850 | 453 x 733 | width `w`, height `w φ`; above 850, height 850 |
+/// | `DoublePortrait` | 425 x 850 | 425 x 850 | width `w`, height `2 w`; above 850, height 850 |
 ///
-/// `φ` is the [`GOLDEN_RATIO`]. At 100 pixels per inch, the full-width sizes are 6.4 x 3.955,
-/// 4.8 x 4.8, and 5.253 x 8.5 inches. [`crate::FigureOptions::default`] takes the full-width
-/// landscape size.
+/// `φ` is the [`GOLDEN_RATIO`]. A capped portrait shape keeps its ratio: its width is 850 times
+/// the ratio. At `Single`, `DoubleLandscape` takes the `GoldenLandscape` size: a 227-pixel height
+/// leaves too little room for data below a title and a legend. [`crate::FigureOptions::default`]
+/// takes the full-width golden landscape size.
 ///
-/// The golden ratio is the proportion whose long side relates to the short side as the sum of both
-/// sides to the long side. A landscape frame of this proportion gives a time series a long
-/// horizontal coordinate without a flat data area. A 3D view keeps a fixed box aspect and an
-/// equal-scale view a fixed data aspect; in a landscape frame both leave empty sides, so a square
-/// frame shows them larger. The portrait cap keeps a tall figure on one page.
+/// A 3D view keeps a fixed box aspect and an equal-scale view a fixed data aspect; in a landscape
+/// frame both leave empty sides, so a square frame shows them larger. The portrait cap keeps a tall
+/// figure on one page.
 pub fn figure_size(shape: FigureShape, column: FigureColumn) -> [u32; 2] {
     let width = column.width();
-    match shape {
-        FigureShape::Landscape => [width, (f64::from(width) / GOLDEN_RATIO).round() as u32],
-        FigureShape::Square => {
-            let side = width.min(SQUARE_SIDE);
-            [side, side]
-        }
-        FigureShape::Portrait => {
-            let height = (f64::from(width) * GOLDEN_RATIO).round() as u32;
-            if height <= PORTRAIT_HEIGHT_CAP {
-                [width, height]
-            } else {
-                let capped = (f64::from(PORTRAIT_HEIGHT_CAP) / GOLDEN_RATIO).round() as u32;
-                [capped, PORTRAIT_HEIGHT_CAP]
-            }
-        }
+    let shape = match (shape, column) {
+        (FigureShape::DoubleLandscape, FigureColumn::Single) => FigureShape::GoldenLandscape,
+        _ => shape,
+    };
+    let ratio = shape.ratio();
+    if shape == FigureShape::Square {
+        let side = width.min(SQUARE_SIDE);
+        return [side, side];
     }
+    if ratio > 1.0 {
+        return [width, (f64::from(width) / ratio).round() as u32];
+    }
+    let height = (f64::from(width) / ratio).round() as u32;
+    if height <= PORTRAIT_HEIGHT_CAP {
+        [width, height]
+    } else {
+        [
+            (f64::from(PORTRAIT_HEIGHT_CAP) * ratio).round() as u32,
+            PORTRAIT_HEIGHT_CAP,
+        ]
+    }
+}
+
+/// Return the height in pixels of the shape at `width` whose side ratio is nearest to
+/// `width / natural_height`.
+///
+/// A figure whose natural height follows its content (a height per panel row, per bar, or per
+/// legend line) takes this height instead, and its rows fill it. The nearest ratio is the nearest
+/// on a logarithmic scale, so 10 % too wide and 10 % too high count the same. The width stays, so
+/// the text keeps its size relative to the figure. Inputs: `width` positive; `natural_height`
+/// positive and finite. Output: `width / ratio`, rounded to the nearest pixel.
+pub fn nearest_shape_height(width: u32, natural_height: f64) -> u32 {
+    let natural = (f64::from(width) / natural_height).ln();
+    let ratio = FigureShape::ALL
+        .into_iter()
+        .map(FigureShape::ratio)
+        .min_by(|a, b| {
+            (a.ln() - natural)
+                .abs()
+                .total_cmp(&(b.ln() - natural).abs())
+        })
+        .unwrap_or(GOLDEN_RATIO);
+    (f64::from(width) / ratio).round() as u32
 }
 
 /// Marker glyph of a data series, named after its shape.

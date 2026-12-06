@@ -422,7 +422,7 @@ def run(
                     for stem, planar_view in (("planar_slack", True), ("corner_slack", False)):
                         # A wide figure leaves room for the square axes and the legend at
                         # their right.
-                        figure = plt.figure(figsize=figure_size("landscape"))
+                        figure = plt.figure(figsize=figure_size("golden_landscape"))
                         figures.append(figure)
                         _draw_slack(figure.subplots(), geometry, planar=planar_view)
                         if archive is not None:

@@ -313,7 +313,7 @@ def run(
                         ("signal_smoothing", _draw_smoothing),
                         ("signal_derivative", _draw_derivative),
                     ):
-                        figure = plt.figure(figsize=figure_size("landscape"))
+                        figure = plt.figure(figsize=figure_size("golden_landscape"))
                         figures.append(figure)
                         draw(figure.subplots(), comparison)
                         if archive is not None:

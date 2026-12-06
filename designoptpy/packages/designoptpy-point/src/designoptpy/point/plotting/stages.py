@@ -80,6 +80,7 @@ from designoptpy.core.plotting.style import (
     column_layout,
     darker_color,
     item_color,
+    nearest_shape_size,
 )
 from designoptpy.point.methods.differential_evolution import DifferentialEvolutionIteration
 from designoptpy.point.methods.genetic_algorithm import GeneticIteration
@@ -1506,7 +1507,8 @@ def _stage_panels(
     """Create the algorithm-stage figure of one population optimizer and its frame callback.
 
     Differential evolution and the genetic algorithm give each pair a row of four stage panels,
-    also for two variables; particle swarm gives each pair one panel. Without ``selected_pairs``,
+    and a single pair (for example the only pair of two variables) a two-by-two grid; particle
+    swarm gives each pair one panel. Without ``selected_pairs``,
     a staged figure shows at most :data:`MAX_STAGE_PAIR_ROWS` pairs and a particle-swarm figure at
     most :data:`MAX_SWARM_PANELS`; the title then names how many pairs it shows.
 
@@ -1626,11 +1628,11 @@ def _stage_panels(
                 "number_of_rows and number_of_columns apply to the particle-swarm stage only."
             )
         # One row of four square stage panels per pair, so the panels read left to right in
-        # stage order. A single selected pair takes a two-by-two grid of larger panels; at one
-        # column every pair does, one grid below the other.
+        # stage order. A single pair takes a two-by-two grid of larger panels: one row of four
+        # would be wider than 2:1. At one column every pair does, one grid below the other.
         if not full_width:
             number_rows, number_columns = 2 * len(pairs), 2
-        elif selected_pairs is not None and len(pairs) == 1:
+        elif len(pairs) == 1:
             number_rows, number_columns = 2, 2
         else:
             number_rows, number_columns = len(pairs), 4
@@ -1815,9 +1817,11 @@ def _create_stage_axes(
     two_by_two = number_rows == 2 and number_columns == 2 and not shared_legend
     untitled: float | None = None
     if _is_full_width(layout):
-        size = (
-            9.0 if two_by_two else max(6.4, 3.6 * number_columns),
-            (5.2 if two_by_two else 3.3) * number_rows
+        # The natural size follows the panel grid; the figure takes the nearest shape, and the
+        # constrained layout fits the panels into it.
+        size = nearest_shape_size(
+            7.6 if two_by_two else max(6.4, 3.6 * number_columns),
+            (4.4 if two_by_two else 3.3) * number_rows
             + (2.0 if shared_legend else 1.2)
             # The stage legends above the first row take a band of their own, so the panels
             # keep their size however many entries the legends list.

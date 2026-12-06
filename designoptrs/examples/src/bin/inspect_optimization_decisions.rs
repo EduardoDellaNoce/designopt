@@ -251,10 +251,11 @@ fn main() -> Result<()> {
             Some(&mut objective),
             &mut AcquisitionFunction::default(),
             &BayesianProgressOptions::default(),
-            // The progress frames keep their panel size: the panel count sets the frame.
+            // `height` is the prediction panel; the acquisition panel (1.6 / 3 of it) and a title band of about 44
+            // pixels stack below. A 389-pixel prediction panel makes the whole frame square (640 x 640).
             &FigureOptions {
                 width: PANEL_SIZE[0],
-                height: PANEL_SIZE[1],
+                height: 389,
                 ..FigureOptions::default()
             },
         )?;

@@ -29,8 +29,7 @@ use crate::sso_comparison::{
 };
 use crate::sso_frame::{
     Anchor, AxisSpec, FigureSpec, Fill, FrameText, Hatch, Key, Mark, Panel, PanelRow, Pos, Stroke,
-    TickSpec, label_stack_height, landscape_frame, left_margin, render, right_margin,
-    spread_labels,
+    TickSpec, label_stack_height, left_margin, render, right_margin, shape_frame, spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan, open};
@@ -891,10 +890,9 @@ pub fn batch_comparison_svgs(
     // `build` draws one view with the given factor of its row heights.
     let mut push = |name: &str, build: &dyn Fn(f64) -> FigureSpec| -> Result<()> {
         let mut figure = build(column.height_scale());
-        // A view with one or two rows of one panel each is a golden landscape figure: it is
-        // built again with its row heights scaled to fill the frame. The final view, with its
-        // side-by-side panels, keeps its row height.
-        if let Some((height, factor)) = landscape_frame(&figure, column) {
+        // Every view takes a figure shape (see `shape_frame`): it is built again with its row
+        // heights scaled to fill the frame.
+        if let Some((height, factor)) = shape_frame(&figure, column, false) {
             figure = build(column.height_scale() * factor);
             figure.fixed_height = Some(height);
         }
@@ -943,7 +941,7 @@ pub fn batch_comparison_svgs(
 /// View 1, `PerformanceComparison-Evaluations`: measure and sample purity over the evaluations.
 ///
 /// `height_scale` is the factor of every row height: the height scale of `column`, times the
-/// factor of the golden landscape frame when the view is built for it.
+/// factor of the shape frame when the view is built for it.
 fn evaluations_view(
     runs: &[Run],
     box_run: Option<&Run>,
@@ -1174,7 +1172,7 @@ fn evaluations_view(
         let unit = AxisSpec::linear(0.0, 1.0, "");
         let extent = [size - dy, dy + 0.25 * size];
         let placed = spread_labels(&fractions, &unit, main_height, 14.0, extent);
-        // A fitted frame grows the row until the stack fits (see `landscape_frame`).
+        // A fitted frame grows the row until the stack fits (see `shape_frame`).
         main.min_height = label_stack_height(placed.len(), 14.0, extent);
         let mut room: f64 = 0.0;
         for ((_, run, color), placed) in ends.into_iter().zip(placed) {
@@ -1899,7 +1897,17 @@ pub fn batch_sensitivity_svg(
     let reference_name = identifier(view.reference_id);
     crate::diagnostic::label_check(&option)?;
     crate::diagnostic::label_check(&reference_name)?;
-    let figure = sensitivity_figure(view, &option, &reference_name, scale, options.column);
+    let column = options.column;
+    let build = |height_scale: f64| {
+        sensitivity_figure(view, &option, &reference_name, scale, column, height_scale)
+    };
+    let mut figure = build(column.height_scale());
+    // The view takes a figure shape (see `shape_frame`): it is built again with its row heights
+    // scaled to fill the frame.
+    if let Some((height, factor)) = shape_frame(&figure, column, false) {
+        figure = build(column.height_scale() * factor);
+        figure.fixed_height = Some(height);
+    }
     if figure.plotted + figure.skipped > options.max_points {
         return Err(invalid("view records exceed max_points"));
     }
@@ -1917,16 +1925,17 @@ fn drawn(point: &SensitivityPoint, scale: &BatchMeasureScale) -> [f64; 4] {
     ]
 }
 
-/// Build the sensitivity figure of one selection (see [`batch_sensitivity_svg`]).
+/// Build the sensitivity figure of one selection (see [`batch_sensitivity_svg`]) with its row
+/// heights times `height_scale`.
 fn sensitivity_figure(
     view: &SensitivityView<'_>,
     option: &str,
     reference_name: &str,
     scale: &BatchMeasureScale,
     column: FigureColumn,
+    height_scale: f64,
 ) -> FigureSpec {
     let single = column == FigureColumn::Single;
-    let height_scale = column.height_scale();
     let heights = [
         210.0 * height_scale,
         140.0 * height_scale,

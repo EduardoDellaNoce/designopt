@@ -457,10 +457,11 @@ fn draw_comparison(comparison: &ProductSamplingComparison) -> Result<SvgPlot> {
             },
         ]
     };
+    // Two square panels side by side: a 2:1 figure.
     let figure = |title: String| FigureOptions {
         title,
         width: 480,
-        height: 500,
+        height: 480,
         ..Default::default()
     };
     let axes = |x_label: &str, y_label: &str| AxesOptions {

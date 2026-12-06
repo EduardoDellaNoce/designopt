@@ -336,7 +336,7 @@ def run(
                             r"volume ratio to the box $V_{c}/V_{\mathrm{box}}$",
                         ),
                     ):
-                        figure = plt.figure(figsize=figure_size("landscape"))
+                        figure = plt.figure(figsize=figure_size("golden_landscape"))
                         figures.append(figure)
                         _draw_series(
                             figure.subplots(),

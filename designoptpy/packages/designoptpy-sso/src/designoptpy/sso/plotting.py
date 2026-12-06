@@ -145,6 +145,7 @@ from designoptpy.core.plotting.style import (
     darker_color,
     figure_size,
     figure_style,
+    nearest_shape_size,
 )
 from designoptpy.core.validation import is_binary_label_array, validate_integer
 from designoptpy.sso.box_plotting import _component_targets
@@ -2567,8 +2568,10 @@ def plot_selective_projection(
         else:
             if figure is None:
                 # About 3.3 inches per square panel, plus room for the legend above; one
-                # panel gets a wider figure, so the legend fits.
-                sizing = {"figsize": (max(3.3 * grid_columns, 4.8), 3.3 * rows + 0.9)}
+                # panel gets a wider figure, so the legend fits. The grid then takes the
+                # nearest figure shape.
+                natural = (max(3.3 * grid_columns, 4.8), 3.3 * rows + 0.9)
+                sizing = {"figsize": nearest_shape_size(*natural)}
                 target_figure, axes_array = plt.subplots(
                     rows,
                     grid_columns,
@@ -2726,10 +2729,13 @@ def plot_selective_projection(
             if notes:
                 legend_title += "".join(f"\n{note}" for note in notes)
                 if owns_figure and "figsize" not in (figure_options or {}):
-                    # A figure this function sized gets room for each added title line, so
-                    # the panels keep their size.
-                    width, height = target_figure.get_size_inches()
-                    target_figure.set_size_inches(width, height + 0.25 * len(notes))
+                    # A figure this function sized gets room for each added title line, and
+                    # then the nearest figure shape. The panels lose a little height when that
+                    # shape is lower; the next taller shape would add a large empty margin.
+                    width, height = (float(value) for value in target_figure.get_size_inches())
+                    target_figure.set_size_inches(
+                        nearest_shape_size(width, height + 0.25 * len(notes))
+                    )
             if keys:
                 # The widest legend that fits the figure, with readable markers.
                 _fitted_figure_legend(
@@ -4283,7 +4289,7 @@ def _metric_views(
         # there, would leave the axes almost no height; the figure starts at 3.4 by 2.55
         # inches (two rows: 3.84) and grows with them instead.
         figure = plt.figure(
-            figsize=figure_size("landscape")
+            figsize=figure_size("golden_landscape")
             if column == "full"
             else (layout.width, 2.55 if rows == 1 else 4.8 * panel_scale)
         )
@@ -4486,8 +4492,9 @@ def _metric_views(
             At one column, set the figure height so that the first axes is ``_PLOT_HEIGHT`` inches
             high, whatever the legend and caption need. At the full width, keep the figure size,
             unless the first axes would be lower than ``_PLOT_HEIGHT``: then the figure grows until
-            the axes has that height. Views with several stacked axes or with rows of bars pass
-            False and keep their own height.
+            the axes has that height, and then to the lowest figure shape that holds it. Views with
+            several stacked axes or with rows of bars pass False: at the full width, their own
+            height snaps to the nearest figure shape.
         """
 
         # Notes (entries without a line or a marker) are definitions, not keys: they go to a
@@ -4594,6 +4601,15 @@ def _metric_views(
                 if growth <= 0.0:
                     break
                 figure.set_figheight(figure.get_figheight() + growth)
+        # At the full width, the saved image takes a figure shape (see
+        # designoptpy.core.plotting.style.nearest_shape_size). A view that grew to fit its axes
+        # takes the lowest shape that holds it; a view whose height follows its rows takes the
+        # nearest shape, and its rows scale with it. At one column, the plot height stays the
+        # same in every view instead.
+        if column == "full":
+            width, height = (float(value) for value in figure.get_size_inches())
+            minimum = height if fixed_height else 0.0
+            figure.set_size_inches(nearest_shape_size(width, height, minimum_height=minimum))
         manager = figure.canvas.manager
         if manager is not None:
             manager.set_window_title(name)
@@ -7207,15 +7223,14 @@ def plot_component_evolution(
                 panel_width, panel_height = {1: (7.6, 3.1), 2: (3.05, 2.75), 3: (3.8, 3.5)}[count]
                 # Cube panels leave an empty last cell when the iterations do not fill the
                 # grid. The legend then takes that cell instead of a band above the panels.
+                # The grid then takes the nearest figure shape; the panels scale to fill it.
                 legend_cell = plot_legend and count == 3 and len(iterations) % grid_columns != 0
+                natural = (
+                    panel_width * grid_columns + 0.3,
+                    panel_height * grid_rows + (1.5 if plot_legend and not legend_cell else 0.5),
+                )
                 with plt.rc_context(figure_style()):
-                    figure = plt.figure(
-                        figsize=(
-                            panel_width * grid_columns + 0.3,
-                            panel_height * grid_rows
-                            + (1.5 if plot_legend and not legend_cell else 0.5),
-                        )
-                    )
+                    figure = plt.figure(figsize=nearest_shape_size(*natural))
                     series_axes = [
                         figure.add_subplot(grid_rows, grid_columns, position + 1, **subplot)
                         for position in range(len(iterations))

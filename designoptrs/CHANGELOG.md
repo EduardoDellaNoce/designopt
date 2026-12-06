@@ -4,6 +4,21 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `FigureShape` has seven shapes, named by side ratio and orientation: `DoubleLandscape` (2:1),
+  `GoldenLandscape` (the default), `IsoLandscape` (the ISO 216 ratio, sqrt 2), `Square`,
+  `IsoPortrait`, `GoldenPortrait`, and `DoublePortrait` (1:2). `Landscape` and `Portrait` are
+  removed. At one column, `DoubleLandscape` gives the golden size. New constant `ISO_RATIO`.
+- New `nearest_shape_height(width, natural_height)` returns the height of the nearest figure
+  shape.
+- Views whose height follows their content snap to the nearest figure shape: the SSO run views
+  with three or more rows, the sensitivity, comparison, and final-value views, and the composed
+  progress views. The rows scale to fill the shape, down to their minimum heights.
+- The constrained progress view of two variables shows the design space on the left and the
+  objective and violation histories stacked on the right. A population stage view of one
+  variable pair uses a 2 x 2 grid.
+- X-Ray exports draw each projection SVG at 900 x 636 pixels (ISO 216) instead of 900 x 600.
+- The examples save their figures in the seven shapes: `PANEL_SIZE` is 640 x 453 (ISO 216),
+  side-by-side pairs are 2:1, and rows of three panels wrap into two rows.
 - `DifferenceScheme` has `as_str`, `from_name`, and `ALL`.
 - The UAV example `repair_seed` returns `InvalidInput` when `SeedRepairOptions::solver` has a
   changed `line_search_options`. The repair selects its steps with `line_search`.

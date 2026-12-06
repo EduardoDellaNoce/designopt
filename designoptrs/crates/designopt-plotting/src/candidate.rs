@@ -1246,6 +1246,7 @@ pub fn candidate_slice_svg(
         vertical_axis: k == 2,
         // A one-dimensional slice needs only a strip.
         max_data_height: (k == 1).then_some(70.0),
+        snap_capped_height: true,
         // Coordinates in one physical unit keep the shape of the region.
         equal_aspect: k == 2 && crate::frame::spatial_equal_aspect(axes),
         items: if k == 1 { "intervals" } else { "triangles" },

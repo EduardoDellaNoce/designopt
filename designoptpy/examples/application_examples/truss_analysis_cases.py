@@ -315,14 +315,26 @@ def run(
                 try:
                     for case in cases:
                         spatial = case.model.node_positions.shape[1] == 3
-                        # Three-dimensional panels need more width for the z label and the
-                        # colorbar beside it.
-                        figure = plt.figure(figsize=(15.0, 5.0) if spatial else (12.0, 4.4))
+                        # A square 2 x 2 grid: the three panels and, in the fourth cell, the
+                        # legend of the deformation panel. Three-dimensional panels need more
+                        # room for the z label and the colorbar beside it.
+                        side = 8.0 if spatial else 7.2
+                        figure = plt.figure(figsize=(side, side))
                         figures.append(figure)
-                        panels = figure.subplots(
-                            1, 3, subplot_kw={"projection": "3d"} if spatial else None
-                        )
-                        _draw_case(list(panels), case, deformation_scale)
+                        grid = figure.add_gridspec(2, 2)
+                        projection = {"projection": "3d"} if spatial else {}
+                        panels = [
+                            figure.add_subplot(grid[row, column], **projection)
+                            for row, column in ((0, 0), (0, 1), (1, 0))
+                        ]
+                        _draw_case(panels, case, deformation_scale)
+                        key = figure.add_subplot(grid[1, 1])
+                        key.set_axis_off()
+                        handles, labels = panels[0].get_legend_handles_labels()
+                        legend = panels[0].get_legend()
+                        if legend is not None:
+                            legend.remove()
+                        key.legend(handles, labels, loc="center")
                         figure.suptitle(case.title)
                         if archive is not None:
                             assert archive.path is not None

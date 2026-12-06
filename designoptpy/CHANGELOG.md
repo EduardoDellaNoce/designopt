@@ -4,6 +4,30 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `figure_size` has seven shapes, named by side ratio and orientation: `"double_landscape"` (2:1),
+  `"golden_landscape"` (the default), `"iso_landscape"` (the ISO 216 ratio, sqrt 2), `"square"`,
+  `"iso_portrait"`, `"golden_portrait"`, and `"double_portrait"` (1:2). The names `"landscape"`
+  and `"portrait"` are removed. At one column, `"double_landscape"` gives the golden size.
+- New `nearest_shape_size(width, height, minimum_height=0.0)` returns the width and the height of
+  the nearest figure shape. New constants `ISO_RATIO` and `SHAPE_RATIOS`.
+- `set_figure_size(..., units="pixels")` and `save_print_figure` sizes in pixels are now the
+  pixels of the saved PNG at `RASTER_DPI`. Before, they counted screen pixels, so a saved PNG
+  was twice the requested size. A window position in pixels still counts screen pixels.
+- Library figures whose height follows their content snap to the nearest figure shape at the
+  full width: the SSO run views and batch views, the point-result grids, the surrogate grids, and
+  the selective projections. A view that grew to fit its axes takes the lowest shape that holds
+  it. The batch final-value views are 6.4 inches wide instead of 7.2. Smaller default cells keep
+  most saved figures at most 9.6 inches (1920 pixels) long: the cross-validation grid, the
+  scalarized-objective grid, and the 2 x 2 population stage grid. The constrained progress view
+  is 9.6 by 6.79 inches, and the gradient progress view 9.6 by 4.8 inches.
+- The Box X-Ray exports its images at `RASTER_DPI` (200 DPI) instead of 300 DPI, so the export
+  text has the screen size of the other figures. A hidden window has 3.2-inch tiles instead of 3.6.
+- The constrained progress view of two variables shows the design space on the left and the
+  objective and violation histories stacked on the right, instead of three panels in one row.
+  A population stage view of one variable pair uses a 2 x 2 grid.
+- The examples save their figures in the seven shapes: side-by-side pairs are 2:1, rows of three
+  panels wrap into two rows, and the tutorial 04 and 06 figures are ISO 216 landscapes. Smaller
+  default panels keep most example figures at most 9.6 inches (1920 pixels) long.
 - `simplex` keeps pivoting until its dual certificate passes. When no column is material but the
   certificate fails, it enters the column with the largest attainable gain, within the pivot budget.
   SLP and the simplex no longer report NUMERICAL_ERROR when several small LP gains add up past the

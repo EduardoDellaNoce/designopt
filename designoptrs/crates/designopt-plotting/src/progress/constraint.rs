@@ -6,7 +6,8 @@
 use super::{
     ARROW_HEAD, Placed, arrow_svg, at_end, check_contour, check_records, compose,
     coordinate_limits, draw_bounds_outline, draw_contour_background, end_result, entry, group,
-    pair_panel_limits, panel_options, ring_svg, shown_frame, unavailable_entry, variable_names,
+    pair_panel_limits, panel_options, ring_svg, shown_frame, snapped_cell, unavailable_entry,
+    variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::{ContourData, FieldLimits, contours_2d};
@@ -582,8 +583,9 @@ pub fn constraint_progress_svg(
         .optimization_method
         .clone()
         .unwrap_or_else(|| "Constrained optimization".into());
-    let size = (figure.width, figure.height);
     if !two {
+        // Two history panels side by side take the nearest figure shape.
+        let size = snapped_cell(figure, 0, 1, 2);
         let title = if figure.title.is_empty() {
             format!(
                 "{method}, {} variables: history panels only",
@@ -629,7 +631,12 @@ pub fn constraint_progress_svg(
     )?;
     let iteration_axis =
         Axis::from_values(data.iterations.iter().map(|&i| i as f64), None).padded(0.04);
-    let design = design_panel(data, options, &names, k, animated, figure, size)?;
+    // The design panel spans two rows on the left; the objective and violation histories stack on
+    // the right. The 2 by 2 cells take the nearest figure shape, so no row of three panels is
+    // wider than 2:1.
+    let size = snapped_cell(figure, 0, 2, 2);
+    let design_size = (size.0, size.1 * 2);
+    let design = design_panel(data, options, &names, k, animated, figure, design_size)?;
     let objective = objective_panel(data, options, k, animated, figure, size, iteration_axis)?;
     let violation = violation_panel(
         data,
@@ -645,8 +652,8 @@ pub fn constraint_progress_svg(
         &title,
         figure.text(),
         size,
-        1,
-        3,
+        2,
+        2,
         vec![
             Placed {
                 plot: design,
@@ -660,8 +667,8 @@ pub fn constraint_progress_svg(
             },
             Placed {
                 plot: violation,
-                row: 0,
-                column: 2,
+                row: 1,
+                column: 1,
             },
         ],
     )

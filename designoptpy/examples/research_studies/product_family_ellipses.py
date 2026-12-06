@@ -779,17 +779,28 @@ def _draw_design_figure(
     Returns
     -------
     Figure
-        Figure of size ``(4.2 m + 1.6, 4.8)`` inches for ``m`` panels. Gids: ``panel-<method>``
+        Figure with ``m`` panels in rows of at most two, at the figure shape nearest to
+        ``(3.6 c + 1.6, 4.1 r)`` inches for ``c`` columns and ``r`` rows (see
+        :func:`designoptpy.core.plotting.style.nearest_shape_size`). Gids: ``panel-<method>``
         for each axes and ``design-<method>-<g>`` for the marker of group ``g``.
     """
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.style import GOOD_COLOR, NEUTRAL_COLOR
+    from designoptpy.core.plotting.style import GOOD_COLOR, NEUTRAL_COLOR, nearest_shape_size
 
-    figure = plt.figure(figsize=(4.2 * len(panels) + 1.6, 4.8))
+    # Rows of at most two panels: a row of three would be about 3:1. A third panel starts a
+    # second row, and the fourth cell stays empty.
+    columns = min(2, len(panels))
+    rows = math.ceil(len(panels) / columns)
+    figure = plt.figure(figsize=nearest_shape_size(3.6 * columns + 1.6, 4.1 * rows))
     try:
-        axes_row = figure.subplots(1, len(panels), squeeze=False, sharex=True, sharey=True)[0]
-        for axes, (method, name, candidate) in zip(axes_row, panels, strict=True):
+        grid = figure.subplots(rows, columns, squeeze=False, sharex=True, sharey=True).ravel()
+        for unused in grid[len(panels) :]:
+            unused.remove()
+        for axes, (method, name, candidate) in zip(grid[: len(panels)], panels, strict=True):
+            # Shared axes hide inner tick labels; every panel keeps its own, because each has a
+            # legend below it and the panel above the empty cell has no neighbor below.
+            axes.tick_params(labelbottom=True, labelleft=True)
             axes.set_gid(f"panel-{method}")
             _draw_outlines(axes, ellipses, labeled=False)
             if candidate is not None and _verified(candidate):
@@ -845,7 +856,7 @@ def _draw_cost_figure(
     Returns
     -------
     Figure
-        Landscape figure of ``figure_size("landscape")``. Gids: ``assignment-costs``,
+        Landscape figure of ``figure_size("golden_landscape")``. Gids: ``assignment-costs``,
         ``minimum-cost-line``, ``heuristic-cost``, and ``metaheuristic-costs``.
     """
     import matplotlib.pyplot as plt
@@ -860,7 +871,7 @@ def _draw_cost_figure(
     minima: dict[int, float] = {}
     for count, cost in zip(counts, costs, strict=True):
         minima[count] = min(cost, minima.get(count, math.inf))
-    figure = plt.figure(figsize=figure_size("landscape"))
+    figure = plt.figure(figsize=figure_size("golden_landscape"))
     try:
         axes = figure.subplots()
         axes.plot(

@@ -6,7 +6,7 @@
 use super::{
     PairLimits, Placed, check_contour, check_records, compose_with_notes, draw_bounds_outline,
     draw_contour_background, draw_unavailable_pattern, entry, group, pair_panel_limits,
-    panel_options, shown_frame, title_note_size, unavailable_entry, variable_names,
+    panel_options, shown_frame, snapped_cell, title_note_size, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::ContourData;
@@ -326,6 +326,13 @@ pub fn population_progress_svg(
             title_note_size(figure.text()),
         );
     }
+    // The matrix cells take the nearest figure shape; every frame has the same size, and only the
+    // static view with a zoom caption is taller.
+    let snapped = FigureOptions {
+        height: snapped_cell(figure, caption.len(), matrix, matrix).1,
+        ..figure.clone()
+    };
+    let figure = &snapped;
     let area = marker_area(data.initial_population.nrows());
     let radii = (
         0.5 * area.sqrt() * 4.0 / 3.0,

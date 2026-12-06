@@ -553,6 +553,30 @@ pub(crate) fn title_note_size(text: FigureText) -> f64 {
     text.text * 13.0 / 12.0
 }
 
+/// Return the cell size `(width, height)` in pixels of a composed figure of `rows` by `columns`
+/// cells whose whole size has the shape nearest to its natural size.
+///
+/// The natural size is `columns` cells of `figure.width` by the title band (with `notes` note
+/// lines, as in [`compose_with_notes`]) plus `rows` cells of `figure.height`. The cell width stays;
+/// the cell height changes so that the band plus the rows have the height of
+/// [`crate::style::nearest_shape_height`]. The cell height is at least 200 pixels, so a panel keeps
+/// room for its axes when the nearest shape is low: the 200-pixel minimum height of
+/// [`FigureOptions::validate`].
+pub(crate) fn snapped_cell(
+    figure: &FigureOptions,
+    notes: usize,
+    rows: usize,
+    columns: usize,
+) -> (u32, u32) {
+    let text = figure.text();
+    let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * notes as f64).round();
+    let width = figure.width.saturating_mul(columns as u32);
+    let natural = band + f64::from(figure.height) * rows as f64;
+    let target = f64::from(crate::style::nearest_shape_height(width, natural));
+    let height = ((target - band) / rows as f64).round().max(200.0);
+    (figure.width, height as u32)
+}
+
 /// Compose panels into one figure of `rows` by `columns` cells of `cell` pixels, below a title band
 /// that every figure reserves, so the static view and every frame of a view have one root size
 /// whatever their title. The band is the title size of `text` plus 16 pixels, rounded to whole

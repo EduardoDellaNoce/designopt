@@ -1345,13 +1345,14 @@ def run(
                         drawn.append(("model_sections", figure))
                         if solution_space is not None:
                             # The workbook pairs around the box, sampled with the fitted model.
+                            # Two panels per row: three pairs in one row would be about 2.2:1.
                             projection = plot_selective_projection(
                                 evaluator,
                                 solution_space.candidate_box,
                                 space,
                                 desired_pairs=domain.desired_pairs,
                                 number_samples=domain.number_samples_per_plot or 3_000,
-                                columns=domain.maximum_number_of_plots_per_row,
+                                columns=min(2, domain.maximum_number_of_plots_per_row),
                                 axes_labels=[
                                     variable.display_name or variable.name
                                     for variable in domain.variables

@@ -1637,17 +1637,19 @@ fn bar_region_figure(
             .iter()
             .map(|(method, _)| format!("Bar {}, {}", bar + 1, method.label()))
             .collect(),
-        columns: Some(slices.len()),
+        // One-coordinate strips stack in one column; side by side they would be about 4:1.
+        columns: Some(if divisions == 1 { 1 } else { slices.len() }),
         ..ComponentPlotOptions::default()
     };
-    // The side-by-side region panels keep their panel size: the panel count sets the frame.
+    // Two-coordinate region panels stand side by side; square panels make a 2:1 figure. A
+    // one-coordinate strip takes the nearest figure shape below its requested height.
     component_regions_svg(
         &slices,
         &vec![names; slices.len()],
         &style,
         &FigureOptions {
             width: crate::PANEL_SIZE[0],
-            height: crate::PANEL_SIZE[1],
+            height: crate::PANEL_SIZE[0],
             ..FigureOptions::default()
         },
         &AxesOptions::default(),

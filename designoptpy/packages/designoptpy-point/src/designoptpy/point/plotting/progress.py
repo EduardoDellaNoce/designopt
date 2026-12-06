@@ -47,9 +47,11 @@ from matplotlib.patheffects import withStroke
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
+    ISO_RATIO,
     NEUTRAL_COLOR,
     darker_color,
     item_color,
+    nearest_shape_size,
 )
 from designoptpy.point.problem import DEFAULT_CONSTRAINT_TOLERANCE
 from designoptpy.point.results import (
@@ -335,7 +337,9 @@ def plot_objective_value_progress_nd(
             cells = dimension - 1
             corner = max(1, cells // 2)
             figure = plt.figure(
-                figsize=(2.7 * cells + 0.8, 2.7 * cells + 0.9 + (0.4 if title else 0.0))
+                figsize=nearest_shape_size(
+                    2.7 * cells + 0.8, 2.7 * cells + 0.9 + (0.4 if title else 0.0)
+                )
             )
             grid = figure.add_gridspec(cells, cells)
             axes = (
@@ -344,7 +348,9 @@ def plot_objective_value_progress_nd(
             )
         else:
             rows, columns = _panel_grid(panel_count)
-            figure = plt.figure(figsize=(4.3 * columns, 4.1 * rows + (0.4 if title else 0.0)))
+            figure = plt.figure(
+                figsize=nearest_shape_size(4.3 * columns, 4.1 * rows + (0.4 if title else 0.0))
+            )
             grid = figure.add_gridspec(rows, columns)
             # The objective history takes the rest of the last row, so no cell stays empty.
             last = pair_count % columns if rows > 1 else pair_count
@@ -879,12 +885,13 @@ def plot_constraint_optimization_progress(
 ) -> PlotResult | AnimationController:
     """Plot the constrained design path beside the objective and violation histories.
 
-    For two variables, the figure has three panels: the design space, the objective history, and
-    the largest raw violation (see the module docstring), from zero upward. Green filled circles
-    mark feasible designs and red crosses infeasible ones, in all three panels. The start is an
-    open circle; an evaluated start has its feasibility marker inside it. Optional boundaries are
-    the zero contours of the constraint residuals, and a hatched red region shows where an
-    inequality residual is positive on the grid. Other dimensions get the two history panels only.
+    For two variables, the figure has three panels: the design space on the left, and the objective
+    history above the largest raw violation on the right (see the module docstring), from zero
+    upward. Green filled circles mark feasible designs and red crosses infeasible ones, in all
+    three panels. The start is an open circle; an evaluated start has its feasibility marker
+    inside it. Optional boundaries are the zero contours of the constraint residuals, and a
+    hatched red region shows where an inequality residual is positive on the grid. Other
+    dimensions get the two history panels only.
 
     Parameters
     ----------
@@ -1029,11 +1036,14 @@ def plot_constraint_optimization_progress(
         constrained_frames = np.concatenate(([0], constrained_frames))
 
     with _figure_context(True):
-        figure, axes_array = plt.subplots(
-            1, 3, figsize=(13.0, 5.8 if animate else 5.0), width_ratios=(1.1, 1.0, 1.0)
-        )
-        axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
-        spatial_axis, history_axis, violation_axis = axes
+        # The design space spans the left column; the two histories stack on the right. A 1 x 3
+        # strip would be about 2.6:1, wider than the widest figure shape.
+        figure = plt.figure(figsize=(9.6, 9.6 / ISO_RATIO))
+        grid = figure.add_gridspec(2, 2, width_ratios=(1.1, 1.0))
+        spatial_axis = figure.add_subplot(grid[:, 0])
+        history_axis = figure.add_subplot(grid[0, 1])
+        violation_axis = figure.add_subplot(grid[1, 1])
+        axes = (spatial_axis, history_axis, violation_axis)
         if show_contour or show_constraint_boundaries:
             # The boundaries use the constraint values that the merit batch of the grid observes.
             x_grid, y_grid, objective_grid, grid_constraints = _objective_grid(
@@ -1358,7 +1368,7 @@ def _constraint_history_plot(
         dtype=bool,
     )
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.4), sharex=True)
+        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.7), sharex=True)
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
         objectives = np.asarray([item.objective_value for item in records], dtype=np.float64)
         _plot_objective_history(

@@ -5,8 +5,8 @@
 
 use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten, text_width};
 use crate::style::{
-    AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GRID, MUTED_TEXT, MarkerShape, TEXT,
-    figure_size, hex,
+    AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, MUTED_TEXT,
+    MarkerShape, TEXT, hex, nearest_shape_height,
 };
 use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, escape, invalid, label_markup};
 use std::fmt::Write;
@@ -556,9 +556,8 @@ pub(crate) struct Panel {
     pub(crate) label_color: Option<[u8; 3]>,
     /// Smallest data height in pixels that the content of the panel needs, such as its stack of
     /// line-end names ([`label_stack_height`]); 0 for none. [`render`] keeps the row of the panel
-    /// at least this high, so the figure grows when the stack needs more room: a fitted golden
-    /// frame ([`landscape_frame`]) scales all its rows, and a figure that keeps its row heights
-    /// grows only that row.
+    /// at least this high: a fitted shape frame ([`shape_frame`]) scales all its rows, and takes
+    /// a taller shape when the stack needs more room.
     pub(crate) min_height: f64,
 }
 
@@ -1070,44 +1069,63 @@ pub(crate) fn label_stack_height(count: usize, gap: f64, [above, below]: [f64; 2
 /// Smallest data height of a row in a figure with a fixed height, in pixels.
 const MIN_FIXED_ROW_HEIGHT: f64 = 60.0;
 
-/// Return the golden landscape frame of a run-history figure, or `None` for a figure that keeps
-/// its row heights.
+/// Return the shape frame of a run-history figure, or `None` for a figure without rows to scale.
 ///
-/// Input: a figure description built at its natural row heights, and the width class of its
-/// view. Output: `Some((height, factor))` for a figure of one or two rows of one panel each at the
-/// width of `column`; `None` for three or more rows (a height per row), a row of side-by-side
-/// panels, or a wider figure. `height` is the [`FigureShape::Landscape`] height of
-/// [`figure_size`] (396 pixels at full width, 280 in a single column). `factor` scales every row
-/// height so that the rows fill what the title, legend, row bands, and notes leave of `height`.
-/// The factor keeps every row at 60 pixels or more and at least the [`Panel::min_height`] of its
-/// panels (the height of a stack of line-end names); when the frame leaves less room, `height`
-/// grows to the height of the scaled rows, and the rows keep their proportions.
+/// Input: a figure description built at its natural row heights, the width class of its view,
+/// and `content_height`: true when the row heights follow the content (one bar per stage, for
+/// example) rather than a standard history panel. Output: `Some((height, factor))`. `height` is
+/// the height of a [`FigureShape`] at the figure width: [`FigureShape::GoldenLandscape`] for one
+/// or two rows of one panel each without `content_height` (the history views), and otherwise
+/// the shape nearest to the natural height ([`nearest_shape_height`]). At the [`FigureColumn::Single`] width the 2:1 shape is not used.
+/// `factor` scales every row height so that the rows fill what the title, legend, row bands, and
+/// notes leave of `height`. The factor keeps every row at 60 pixels or more and at least the
+/// [`Panel::min_height`] of its panels (the height of a stack of line-end names); when the shape
+/// leaves less room, the next taller shape is used, and above the 1:2 shape the height grows to
+/// the scaled rows.
 ///
 /// A view builds its figure again with the row heights times `factor` and sets
 /// [`FigureSpec::fixed_height`] to `height`. Rebuilding, instead of only scaling the rows, keeps
 /// labels that a view spreads by pixel distances (line-end names, annotations) apart at the drawn
 /// height. The text bands do not depend on the row heights, so one rebuild reaches `height`.
-pub(crate) fn landscape_frame(figure: &FigureSpec, column: FigureColumn) -> Option<(f64, f64)> {
-    let [width, height] = figure_size(FigureShape::Landscape, column);
-    let stacked =
-        (1..=2).contains(&figure.rows.len()) && figure.rows.iter().all(|row| row.panels.len() == 1);
-    if !stacked || figure.width != f64::from(width) {
-        return None;
-    }
+pub(crate) fn shape_frame(
+    figure: &FigureSpec,
+    column: FigureColumn,
+    content_height: bool,
+) -> Option<(f64, f64)> {
     let data: f64 = figure.rows.iter().map(|row| row.height).sum();
-    if !(data > 0.0 && figure.rows.iter().all(|row| row.height > 0.0)) {
+    if figure.rows.is_empty() || !(data > 0.0 && figure.rows.iter().all(|row| row.height > 0.0)) {
         return None;
     }
     let bands = total_height(figure) - data;
-    let height = f64::from(height);
+    let width = figure.width.round() as u32;
+    let history = !content_height
+        && figure.rows.len() <= 2
+        && figure.rows.iter().all(|row| row.panels.len() == 1);
+    let preferred = if history {
+        f64::from(width) / GOLDEN_RATIO
+    } else {
+        f64::from(nearest_shape_height(width, bands + data))
+    };
     // The factor that gives every row its floor: 60 pixels, or what its panels need.
     let needed = figure
         .rows
         .iter()
         .map(|row| row_floor(row) / row.height)
         .fold(0.0, f64::max);
-    let factor = ((height - bands) / data).max(needed);
-    Some((height.max((bands + factor * data).round()), factor))
+    let required = bands + needed * data;
+    let lowest = if column == FigureColumn::Single {
+        FigureShape::GoldenLandscape.ratio()
+    } else {
+        FigureShape::DoubleLandscape.ratio()
+    };
+    let height = FigureShape::ALL
+        .into_iter()
+        .map(FigureShape::ratio)
+        .filter(|&ratio| ratio <= lowest)
+        .map(|ratio| (f64::from(width) / ratio).round())
+        .find(|&candidate| candidate >= preferred.round() - 0.5 && candidate >= required)
+        .unwrap_or_else(|| required.round());
+    Some((height, (height - bands) / data))
 }
 
 /// Return the smallest data height of a row in a figure with a fixed height, in pixels: 60

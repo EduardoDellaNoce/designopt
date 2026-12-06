@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import ceil, isfinite
 
+from designoptpy.core.plotting.style import RASTER_DPI
+
 
 @dataclass(frozen=True, slots=True)
 class XRayRenderPolicy:
@@ -24,10 +26,11 @@ class XRayRenderPolicy:
     ----------
     render_dpi : float, default=100.0
         Resolution of new canvases, in dots per inch (DPI). Positive and finite.
-    export_dpi : float, default=300.0
+    export_dpi : float, default=200.0
         Resolution of exported Portable Network Graphics (PNG) images, in DPI. Positive and
-        finite.
-    panel_inches : float, default=3.6
+        finite. The default is :data:`designoptpy.core.plotting.style.RASTER_DPI`, so the text
+        of an export has the screen size of the text of the other DesignOptPy figures.
+    panel_inches : float, default=3.2
         Width and height of one square projection tile on the canvas of a hidden window, in
         inches. Positive and finite. A shown window sizes its canvas from the available space,
         and its tiles stay square.
@@ -39,8 +42,8 @@ class XRayRenderPolicy:
     """
 
     render_dpi: float = 100.0
-    export_dpi: float = 300.0
-    panel_inches: float = 3.6
+    export_dpi: float = float(RASTER_DPI)
+    panel_inches: float = 3.2
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""

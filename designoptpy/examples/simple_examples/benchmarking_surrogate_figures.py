@@ -68,11 +68,13 @@ from designoptpy.core.plotting import figure_style, save_figure
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
+    ISO_RATIO,
     ITEM_LINESTYLES,
     NEUTRAL_COLOR,
     PHASE_COLOR,
     figure_size,
     item_color,
+    nearest_shape_size,
 )
 from designoptpy.core.validation import validate_integer
 from designoptpy.surrogate import classify_designs
@@ -519,7 +521,7 @@ def _comparison_figure(record: SurrogateBenchmarkRecord) -> Figure:
     item color and a line style, so the lines stay apart in grayscale print.
     """
     title = f"{record.benchmark.display_name}, run {record.run}"
-    figure = plt.figure(figsize=figure_size("landscape"))
+    figure = plt.figure(figsize=figure_size("golden_landscape"))
     figure.set_label(f"{title}: comparison")
     axes = figure.add_subplot(1, 1, 1)
     for index, method in enumerate(record.methods):
@@ -563,7 +565,7 @@ def _results_figure(
     title = f"{record.benchmark.display_name}, run {record.run}"
     count = len(record.methods)
     dimension = record.benchmark.design_space_lower_bound.size
-    figure = plt.figure(figsize=(3.0 * count + 0.6, 6.8), layout="constrained")
+    figure = plt.figure(figsize=nearest_shape_size(2.5 * count + 0.6, 6.8), layout="constrained")
     figure.set_label(f"{title}: results")
     figure.suptitle(f"{title}: {_response_label(record, output_index)}")
     body = _panel_body(figure)
@@ -614,7 +616,7 @@ def _snapshot_figure(
     title = f"{record.benchmark.display_name}, run {record.run}"
     count = int(method.sample_counts[model_index])
     dimension = record.benchmark.design_space_lower_bound.size
-    figure = plt.figure(figsize=(8.2, 5.6), layout="constrained")
+    figure = plt.figure(figsize=(8.2, 8.2 / ISO_RATIO), layout="constrained")
     figure.set_label(f"{title}: {method.name}, n={count}")
     figure.suptitle(
         f"{title}: {method.name}, checkpoint {model_index + 1} of {method.sample_counts.size}"

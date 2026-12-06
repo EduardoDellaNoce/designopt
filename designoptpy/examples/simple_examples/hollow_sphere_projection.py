@@ -285,7 +285,8 @@ def run(
                     desired_pairs=PROJECTION_PAIRS,
                     number_samples=number_samples,
                     rng=generator,
-                    plot_grid=(1, 3),
+                    # Three pairs in a 2 x 2 grid: one row of three would be about 2.2:1.
+                    plot_grid=(2, 2),
                     axes_labels=("$x_1$", "$x_2$", "$x_3$"),
                     projection_options={
                         "plot_intervals": plot_intervals,

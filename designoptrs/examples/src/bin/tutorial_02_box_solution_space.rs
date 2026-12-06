@@ -430,7 +430,7 @@ fn sphere_scene(
 /// A design is good when its deficit is at most zero; this problem has no physical feasibility requirement, so the
 /// other designs are bad (a positive-infinity deficit would be a rejected design).
 ///
-/// Output: the three panels in one row and the good count of each pair. Errors: the errors of the sampler, the
+/// Output: the three panels in a grid of two columns and the good count of each pair. Errors: the errors of the sampler, the
 /// model, and the renderer.
 fn sphere_projections(
     sphere_box: &DesignBox,
@@ -488,7 +488,7 @@ fn sphere_projections(
                     "x{} drawn inside the returned box; {PROJECTION_SAMPLES} samples",
                     hidden + 1
                 ),
-                // A row of projection panels keeps its panel size: the panel count sets the frame.
+                // The three panels fill a 2 x 2 grid of ISO 216 panels: one row of three would be 4:1.
                 width: PANEL_SIZE[0],
                 height: PANEL_SIZE[1],
                 ..Default::default()
@@ -496,5 +496,5 @@ fn sphere_projections(
             &AxesOptions::default(),
         )?);
     }
-    Ok((svg_grid(&plots, 3)?, good_counts))
+    Ok((svg_grid(&plots, 2)?, good_counts))
 }

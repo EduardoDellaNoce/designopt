@@ -134,6 +134,7 @@ from designoptpy.core.plotting.style import (
     figure_style,
     is_light_color,
     item_color,
+    nearest_shape_size,
 )
 from designoptpy.core.validation import validate_integer
 from designoptpy.surrogate.boundary_plotting import (
@@ -775,7 +776,7 @@ def _measure_variable_matrix(
     options = _with_defaults(
         {"s": area, "alpha": alpha, "color": _PREDICTION_COLOR}, scatter_options or {}
     )
-    figure_size = (max(4.8, 1.2 + 1.6 * columns), max(3.6, 1.4 + 1.6 * rows))
+    figure_size = nearest_shape_size(max(4.8, 1.2 + 1.6 * columns), max(3.6, 1.4 + 1.6 * rows))
     with plt.rc_context(cast(Any, figure_style())):
         figure, axes = plt.subplots(
             rows, columns, squeeze=False, sharex="col", sharey="row", figsize=figure_size
@@ -931,11 +932,14 @@ def plot_cross_validation_predictions(
     # With residuals, every panel takes a tall cell for the comparison and a short cell
     # below it for the residuals.
     cells_per_measure = 2 if show_residuals else 1
-    panel_height = 3.1 + (1.9 if show_residuals else 0.0)
-    figure_size = (
-        (5.0, 5.4 + (1.6 if show_residuals else 0.0))
-        if count == 1 and not per_fold
-        else (0.6 + 3.3 * columns, 0.7 + panel_height * rows)
+    panel_height = 2.8 + (1.6 if show_residuals else 0.0)
+    # The grid takes the nearest figure shape; the panels scale to fill it.
+    figure_size = nearest_shape_size(
+        *(
+            (5.0, 5.4 + (1.6 if show_residuals else 0.0))
+            if count == 1 and not per_fold
+            else (0.6 + 2.9 * columns, 0.7 + panel_height * rows)
+        )
     )
     # About one tick interval per 0.6 inch of panel side, from three to seven, so a wide
     # single panel gets finer ticks than a narrow one in a row of three.
@@ -1147,8 +1151,8 @@ def plot_surrogate_sections(
     # projections of designs whose other coordinates differ from the centroid.
     projected = designs.shape[1] > 1
     single = rows == 1 and columns == 1
-    figure_size = (
-        (6.4, 4.8) if single else (max(6.4, 1.2 + 2.0 * columns), max(4.8, 1.4 + 1.8 * rows))
+    figure_size = nearest_shape_size(
+        *((6.4, 4.8) if single else (max(6.4, 1.2 + 2.0 * columns), max(4.8, 1.4 + 1.8 * rows)))
     )
     options: dict[str, object] = {"linewidth": 1.8, "color": _PREDICTION_COLOR, "zorder": 3}
     options.update(line_options or {})
@@ -3339,7 +3343,7 @@ def plot_top_down_learning_history(
     initial = 0 if result.initial_designs is None else int(result.initial_designs.shape[0])
     with plt.rc_context(cast(Any, figure_style())):
         # Two histories over the rounds: a golden landscape.
-        figure = plt.figure(figsize=figure_size("landscape"))
+        figure = plt.figure(figsize=figure_size("golden_landscape"))
         try:
             share_axis, count_axis = figure.subplots(
                 2, 1, sharex=True, gridspec_kw={"height_ratios": [1.6, 1.0]}

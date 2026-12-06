@@ -1856,7 +1856,7 @@ def run_compensation_sweep(
                             run_folder / f"{key}-ModelEvaluations",
                             # Two stacked panels: a golden landscape.
                             units="inches",
-                            size=figure_size("landscape"),
+                            size=figure_size("golden_landscape"),
                             print_format=_FIGURE_FORMATS,
                         )
                     if not (show_figures or keep_figures):

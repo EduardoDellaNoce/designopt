@@ -130,7 +130,7 @@ _ANNULUS_LAYOUT: Final = ComponentLayout((np.array([0, 1]),), dimension=2)
 _STAGE_STEP: Final = 0.004
 
 #: Width of one stage panel in inches. It fits the longest panel title in the small text size.
-_PANEL_SIZE: Final = 4.0
+_PANEL_SIZE: Final = 3.4
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -945,10 +945,12 @@ def _stage_figure(
     """
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.style import figure_style
+    from designoptpy.core.plotting.style import figure_style, nearest_shape_size
 
     with plt.rc_context(figure_style()):
-        figure = plt.figure(figsize=(3 * _PANEL_SIZE, len(rows) * _PANEL_SIZE + 0.9))
+        figure = plt.figure(
+            figsize=nearest_shape_size(3 * _PANEL_SIZE, len(rows) * _PANEL_SIZE + 0.9)
+        )
         try:
             panels = figure.subplots(len(rows), 3, squeeze=False)
             handles: dict[str, Artist] = {}

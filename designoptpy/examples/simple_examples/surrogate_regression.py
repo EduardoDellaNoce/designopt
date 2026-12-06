@@ -285,7 +285,7 @@ def run(
                         error_axes.set_xlabel(axes.get_xlabel())
                         axes.set_xlabel("")
                         axes.tick_params(labelbottom=False)
-                        figure.set_size_inches(figure_size("landscape"))
+                        figure.set_size_inches(figure_size("golden_landscape"))
                         figure.align_ylabels()
                         # Replace the library legend with one that also names the added lines.
                         for legend in list(figure.legends):

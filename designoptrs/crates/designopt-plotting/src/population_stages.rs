@@ -278,9 +278,9 @@ pub struct PopulationStageOptions {
     /// reject `Some`. Default: `None`.
     pub number_of_columns: Option<usize>,
     /// Zero-based coordinate pairs `[across, up]` to show, in this order (repeats allowed), or
-    /// `None` for the first pairs up to [`MAX_STAGE_PAIR_ROWS`] or [`MAX_SWARM_PANELS`]. One
-    /// selected pair gives the four stages of differential evolution or the genetic algorithm a
-    /// two-by-two grid. Default: `None`.
+    /// `None` for the first pairs up to [`MAX_STAGE_PAIR_ROWS`] or [`MAX_SWARM_PANELS`]. A single
+    /// pair (selected, or the only pair of two variables) gives the four stages of differential
+    /// evolution or the genetic algorithm a two-by-two grid. Default: `None`.
     pub selected_pairs: Option<Vec<[usize; 2]>>,
 }
 
@@ -594,7 +594,7 @@ pub struct PopulationStageData {
 /// [`MAX_STAGE_PAIR_ROWS`] (differential evolution, genetic algorithm) or [`MAX_SWARM_PANELS`]
 /// (particle swarm); the title then says `", first k of m coordinate pairs"`. A selection keeps
 /// its order and orientation and the title says `", k selected of m coordinate pairs"` when
-/// `k != m`. Grid: four panels per pair in one row, or a two-by-two grid for one selected pair;
+/// `k != m`. Grid: four panels per pair in one row, or a two-by-two grid for a single pair;
 /// particle swarm takes `columns = ceil(sqrt(k))` and `rows = ceil(k / columns)`, or derives the
 /// missing size from a given one.
 ///
@@ -1827,7 +1827,9 @@ pub(crate) fn resolve_pairs(
                     "number_of_rows and number_of_columns apply to the particle-swarm stage only",
                 ));
             }
-            if options.selected_pairs.is_some() && pairs.len() == 1 {
+            // A single pair takes a two-by-two grid: one row of four panels would be wider
+            // than 2:1.
+            if pairs.len() == 1 {
                 [2, 2]
             } else {
                 [pairs.len(), 4]

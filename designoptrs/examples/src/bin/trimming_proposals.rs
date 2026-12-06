@@ -613,8 +613,10 @@ fn panel_2d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> R
         &OverlayOptions::default(),
         &FigureOptions {
             title: panel_title(cut, index)?,
+            // Three columns of two rows make an ISO 216 landscape (1260 x 890); two columns of
+            // two rows make a square (840 x 840).
             width: 420,
-            height: 520,
+            height: if lesson.kind == "planar" { 445 } else { 420 },
             ..FigureOptions::default()
         },
         &AxesOptions {

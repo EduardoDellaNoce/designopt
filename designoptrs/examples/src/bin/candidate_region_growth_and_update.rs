@@ -82,7 +82,7 @@ use designopt_core::{
 };
 use designopt_examples::sso_figures::region_slice;
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{BAD_COLOR, BLUE, GOOD_COLOR, darker_color};
+use designopt_plotting::style::{BAD_COLOR, BLUE, GOOD_COLOR, darker_color, nearest_shape_height};
 use designopt_plotting::{
     EvolutionLegend, EvolutionPanel, EvolutionRegion, EvolutionSampleClass, FigureOptions,
     RegionState, RegionStyle, SsoPhase, SvgPlot, component_evolution_legend_height,
@@ -937,7 +937,7 @@ struct Stage<'a> {
 /// are green circles, not acceptable samples red crosses. The legend names only the sample classes that the figure
 /// draws and no region state, because the same figure shows fitted, grown, trimmed, and updated regions; the panel
 /// titles name them. The first panel grows by the height of its legend, so
-/// every data area keeps one size. Errors: the errors of `region_slice`, the evolution renderer, and `svg_grid`.
+/// every data area keeps one size, and the panel height makes the grid the nearest figure shape. Errors: the errors of `region_slice`, the evolution renderer, and `svg_grid`.
 fn stage_figure(
     stages: &[Stage<'_>],
     axis_labels: [&str; 2],
@@ -968,7 +968,7 @@ fn stage_figure(
         height: 360,
         ..FigureOptions::default()
     };
-    let mut panels = Vec::new();
+    let mut drawn = Vec::new();
     for (index, stage) in stages.iter().enumerate() {
         let regions = match stage.region {
             Some((region, state)) => vec![EvolutionRegion {
@@ -1015,14 +1015,28 @@ fn stage_figure(
         };
         // The panel that carries the legend grows by the height of its legend rows, so its data area keeps the
         // size of the other panels. The height is zero without a legend.
-        let extra = component_evolution_legend_height(&panel, &legend, &base)?;
+        let extra = component_evolution_legend_height(&panel, &legend, &base)?.ceil() as u32;
+        drawn.push((panel, legend, extra));
+    }
+    // Each grid cell has the height of the tallest panel. The panel height then changes by the same amount in
+    // every row, so that the whole grid takes the nearest figure shape.
+    let columns = stages.len().clamp(1, 3);
+    let rows = stages.len().div_ceil(columns).max(1) as u32;
+    let tallest = drawn.iter().map(|(_, _, extra)| *extra).max().unwrap_or(0) + base.height;
+    let natural = f64::from(rows * tallest);
+    let target = f64::from(nearest_shape_height(columns as u32 * base.width, natural));
+    let height = (f64::from(base.height) + (target - natural) / f64::from(rows))
+        .round()
+        .max(200.0) as u32;
+    let mut panels = Vec::new();
+    for (panel, legend, extra) in &drawn {
         let options = FigureOptions {
-            height: base.height + extra.ceil() as u32,
+            height: height + extra,
             ..base.clone()
         };
-        panels.push(component_evolution_svg(&panel, &legend, &options)?);
+        panels.push(component_evolution_svg(panel, legend, &options)?);
     }
-    svg_grid(&panels, 3)
+    svg_grid(&panels, columns)
 }
 
 /// Return the first two columns of two-coordinate samples, or the columns of a component, as stage points.

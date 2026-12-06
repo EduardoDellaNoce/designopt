@@ -543,7 +543,7 @@ def _bayesian_progress_frame(
     mean_label = "surrogate mean (updated)" if with_acquisition else "surrogate mean"
     # Every frame has the acquisition panel, so the layout stays the same from frame to frame.
     figure, (axis, acquisition_axis) = plt.subplots(
-        2, 1, sharex=True, figsize=figure_size("landscape"), height_ratios=(3.0, 1.6)
+        2, 1, sharex=True, figsize=figure_size("golden_landscape"), height_ratios=(3.0, 1.6)
     )
     if figure_options is not None:
         figure.set(**dict(figure_options))
@@ -1110,7 +1110,7 @@ def plot_bayesian_history(
     )
     with _figure_context(True):
         figure, (objective_axis, acquisition_axis) = plt.subplots(
-            2, 1, sharex=True, figsize=figure_size("landscape")
+            2, 1, sharex=True, figsize=figure_size("golden_landscape")
         )
         (objective_line,) = objective_axis.plot(
             *_with_gaps(iterations, best_objective),

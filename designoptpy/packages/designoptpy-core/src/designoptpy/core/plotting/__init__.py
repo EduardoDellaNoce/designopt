@@ -67,6 +67,7 @@ if TYPE_CHECKING:
         COLUMN_LAYOUTS,
         GOLDEN_RATIO,
         GOOD_COLOR,
+        ISO_RATIO,
         ITEM_COLORS,
         ITEM_LINESTYLES,
         MAGNITUDE_COLORMAP,
@@ -74,6 +75,7 @@ if TYPE_CHECKING:
         PHASE_COLOR,
         PORTRAIT_HEIGHT_LIMIT,
         RASTER_DPI,
+        SHAPE_RATIOS,
         SIGNED_COLORMAP,
         SIGNED_ZERO_COLOR,
         SQUARE_SIDE_LIMIT,
@@ -87,6 +89,7 @@ if TYPE_CHECKING:
         figure_style,
         is_light_color,
         item_color,
+        nearest_shape_size,
     )
 
 __all__: list[str] = [
@@ -95,6 +98,7 @@ __all__: list[str] = [
     "FIGURE_FILE_SUFFIX",
     "GOLDEN_RATIO",
     "GOOD_COLOR",
+    "ISO_RATIO",
     "ITEM_COLORS",
     "ITEM_LINESTYLES",
     "MAGNITUDE_COLORMAP",
@@ -102,6 +106,7 @@ __all__: list[str] = [
     "PHASE_COLOR",
     "PORTRAIT_HEIGHT_LIMIT",
     "RASTER_DPI",
+    "SHAPE_RATIOS",
     "SIGNED_COLORMAP",
     "SIGNED_ZERO_COLOR",
     "SQUARE_SIDE_LIMIT",
@@ -130,6 +135,7 @@ __all__: list[str] = [
     "legend_valid",
     "load_figure",
     "marching_tetrahedra",
+    "nearest_shape_size",
     "plot_circle_2d",
     "plot_convex_hull_1d",
     "plot_convex_hull_2d",
@@ -190,6 +196,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "COLUMN_LAYOUTS",
         "GOLDEN_RATIO",
         "GOOD_COLOR",
+        "ISO_RATIO",
         "ITEM_COLORS",
         "ITEM_LINESTYLES",
         "MAGNITUDE_COLORMAP",
@@ -197,6 +204,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "PHASE_COLOR",
         "PORTRAIT_HEIGHT_LIMIT",
         "RASTER_DPI",
+        "SHAPE_RATIOS",
         "SIGNED_COLORMAP",
         "SIGNED_ZERO_COLOR",
         "SQUARE_SIDE_LIMIT",
@@ -210,6 +218,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "figure_style",
         "is_light_color",
         "item_color",
+        "nearest_shape_size",
     ),
 }
 _EXPORT_SUBMODULE: dict[str, str] = {

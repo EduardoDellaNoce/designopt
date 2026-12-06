@@ -146,7 +146,7 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
         "markersize": 4.5,
     }
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.0))
+        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.7))
         axes = tuple(np.asarray(axes_array).reshape(-1))
         for axis, values, title, quantity in (
             (axes[0], norms, "gradient norm at the step start", r"$\|\nabla f\|_2$"),
@@ -559,7 +559,7 @@ def plot_point_gradient_progress(
         }
 
     with _figure_context(True):
-        figure = plt.figure(figsize=(10.4, 5.2))
+        figure = plt.figure(figsize=(9.6, 4.8))
         iteration_axis = figure.add_subplot(121, projection=projection)
         progress_axis = figure.add_subplot(122, projection=projection)
         axes = (iteration_axis, progress_axis)

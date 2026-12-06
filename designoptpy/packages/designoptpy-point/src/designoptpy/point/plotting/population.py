@@ -161,7 +161,7 @@ def plot_population(
     iterations = np.asarray([0, *[item.iteration for item in result.history]])
     dense = iterations.size > DENSE_POINTS
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.3))
+        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.7))
         axes = tuple(np.asarray(axes_array).reshape(-1))
         if dimension == 1:
             axes[0].scatter(
@@ -998,7 +998,7 @@ def _current_next_panels(
     pairs, cells, shown = _population_matrix(full_dimension, selected_variables)
     matrix_size = cells[-1][0] + 1
     if matrix_size == 1:
-        figure, axis = plt.subplots(figsize=figure_size("landscape"))
+        figure, axis = plt.subplots(figsize=figure_size("golden_landscape"))
         axes = (axis,)
     else:
         cell = 2.6

@@ -66,11 +66,13 @@ from numpy.typing import ArrayLike
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.style import (
+    ISO_RATIO,
     NEUTRAL_COLOR,
     PHASE_COLOR,
     darker_color,
     figure_size,
     item_color,
+    nearest_shape_size,
 )
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
@@ -270,7 +272,9 @@ def plot_results(
     history = result.point_history
     iterations = np.asarray([0, *(item.iteration for item in result.history)])
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, panel_count, figsize=(4.4 * panel_count, 4.3))
+        figure, axes_array = plt.subplots(
+            1, panel_count, figsize=nearest_shape_size(4.4 * panel_count, 4.3)
+        )
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
         _plot_variable_histories(axes[0], iterations, history, names)
         axes[0].set_ylabel("design variable")
@@ -583,7 +587,8 @@ def plot_point_optimization_results(
     pairwise_legend = False
 
     with _figure_context(True):
-        figure = plt.figure(figsize=(4.6 * columns, 3.9 * rows))
+        # ISO 216 (sqrt 2) cells, so a 2 x 2 dashboard is an ISO 216 figure too.
+        figure = plt.figure(figsize=nearest_shape_size(4.6 * columns, 4.6 / ISO_RATIO * rows))
         axes_list: list[Axes] = []
         error_axis: Axes | None = None
         for panel_index, (panel, variable) in enumerate(panels, start=1):
@@ -1223,7 +1228,9 @@ def plot_point_design_variable_summaries(
         normalized = (values - lower) / (upper - lower) if upper > lower else np.zeros_like(values)
         with _figure_context(True):
             # Three stacked summaries of one variable: a golden portrait.
-            figure, axes_array = plt.subplots(3, 1, sharex=True, figsize=figure_size("portrait"))
+            figure, axes_array = plt.subplots(
+                3, 1, sharex=True, figsize=figure_size("golden_portrait")
+            )
             axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
             value_axis, difference_axis, normalized_axis = axes
             for axis, data in (
@@ -1578,7 +1585,7 @@ def plot_point_multiobjective_optimization_results(
         styles.optimum_candidate,
     )
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.6, 4.4))
+        figure, axes_array = plt.subplots(1, 2, figsize=(9.6, 4.8))
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
         objective_axis, design_axis = axes
         symbols: list[Artist] = []
@@ -1949,7 +1956,7 @@ def plot_point_scalarized_objective_results(
     columns = max(objective_count, 2)
 
     with _figure_context(True):
-        figure = plt.figure(figsize=(4.4 * columns, 3.6 * (objective_count + 2)))
+        figure = plt.figure(figsize=nearest_shape_size(3.6 * columns, 2.9 * (objective_count + 2)))
         grid = figure.add_gridspec(objective_count + 2, columns)
         matrix_axes: list[Axes] = []
         projection_axes: list[Axes] = []

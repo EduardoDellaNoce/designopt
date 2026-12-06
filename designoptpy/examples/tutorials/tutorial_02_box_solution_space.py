@@ -781,7 +781,8 @@ def run(
                         desired_pairs=SPHERE_PROJECTION_PAIRS,
                         number_samples=projection_samples,
                         rng=sphere_rng,
-                        columns=3,
+                        # Two panels per row: one row of three would be about 2.4:1.
+                        columns=2,
                         axes_labels=("$x_1$", "$x_2$", "$x_3$"),
                     )
                     figures.append(projection.figure)

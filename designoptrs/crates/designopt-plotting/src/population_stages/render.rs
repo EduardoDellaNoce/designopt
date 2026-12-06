@@ -81,7 +81,8 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// [`population_stage_data`](super::population_stage_data), and `figure`:
 /// - `figure.width` and `figure.height` are the size of each panel in pixels; about 330 by 300
 ///   gives balanced panels. A panel with one screen scale on both axes keeps this size; its data
-///   area is centered in the panel.
+///   area is centered in the panel. The panel height then changes so that the whole view takes
+///   the nearest figure shape ([`crate::style::nearest_shape_height`]).
 /// - `figure.max_points` bounds the total design markers of the figure.
 /// - `figure.title`, when not empty, replaces the first title line (method, pair note, iteration,
 ///   and population size). The connector, highlight, and zoom lines stay, because they explain
@@ -136,6 +137,34 @@ pub fn population_stage_svg(
     figure: &FigureOptions,
 ) -> Result<SvgPlot> {
     figure.validate()?;
+    // The view first draws its cells `figure.height` high. Then it takes the nearest figure shape
+    // (`nearest_shape_height`): the cell height changes by the height difference over the rows,
+    // and the view is drawn again. Every frame of one history has the same natural height, so
+    // every frame gets the same shape.
+    let (plot, [width, height], rows) = stage_svg_at(history, frame, contour, options, figure)?;
+    let target = f64::from(crate::style::nearest_shape_height(width as u32, height));
+    if (target - height).abs() < 1.0 {
+        return Ok(plot);
+    }
+    let cell = (f64::from(figure.height) + (target - height) / rows as f64)
+        .round()
+        .max(200.0);
+    let snapped = FigureOptions {
+        height: cell as u32,
+        ..figure.clone()
+    };
+    Ok(stage_svg_at(history, frame, contour, options, &snapped)?.0)
+}
+
+/// Draw the stage view with cells `figure.height` high. Output: the plot, its width and height in
+/// pixels, and the number of grid rows.
+fn stage_svg_at(
+    history: &PopulationStageHistory<'_>,
+    frame: Option<usize>,
+    contour: Option<&ObjectiveGrid>,
+    options: &PopulationStageOptions,
+    figure: &FigureOptions,
+) -> Result<(SvgPlot, [f64; 2], usize)> {
     let sizes = StageText::of(figure.text());
     let view = build(history, frame, contour, options)?;
     let data = &view.data;
@@ -384,12 +413,16 @@ pub fn population_stage_svg(
         sizes.axes,
         w = figure_width,
     );
-    Ok(SvgPlot {
-        svg: document,
-        plotted,
-        skipped,
-        hidden_back_faces: 0,
-    })
+    Ok((
+        SvgPlot {
+            svg: document,
+            plotted,
+            skipped,
+            hidden_back_faces: 0,
+        },
+        [figure_width, height],
+        rows,
+    ))
 }
 
 /// One drawn panel: nested SVG content, height, and marker counts.

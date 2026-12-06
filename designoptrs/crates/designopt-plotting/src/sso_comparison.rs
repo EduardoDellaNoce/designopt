@@ -6,7 +6,7 @@
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
     Anchor, AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec,
-    label_stack_height, landscape_frame, render, spread_labels,
+    label_stack_height, render, shape_frame, spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan};
@@ -158,7 +158,7 @@ struct Ctx<'a> {
     shared_start: Option<usize>,
     width: f64,
     /// Factor of every row height: the height scale of the width class, times the factor of the
-    /// golden landscape frame when a view is built for it.
+    /// shape frame when a view is built for it.
     height_scale: f64,
     /// Box and component members of the method blocks, when the runs are split.
     blocks: Option<Vec<Vec<usize>>>,
@@ -256,10 +256,9 @@ pub fn sso_comparison_views(
     // `build` draws one view from the shared comparison values.
     let mut push = |name: &str, build: &dyn Fn(&Ctx<'_>) -> FigureSpec| -> Result<()> {
         let mut figure = build(&ctx);
-        // A view with one or two rows of one panel each is a golden landscape figure: it is
-        // built again with its row heights scaled to fill the frame. Views with more rows or
-        // side-by-side panels keep their row heights.
-        if let Some((height, factor)) = landscape_frame(&figure, options.column) {
+        // Every view takes a figure shape (see `shape_frame`): it is built again with its row
+        // heights scaled to fill the frame.
+        if let Some((height, factor)) = shape_frame(&figure, options.column, false) {
             let fitted = Ctx {
                 height_scale: ctx.height_scale * factor,
                 ..ctx.clone()

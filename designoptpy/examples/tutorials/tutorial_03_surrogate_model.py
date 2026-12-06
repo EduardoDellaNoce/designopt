@@ -459,10 +459,10 @@ def _draw_incorrect_predictions(panels: list[tuple[LabelValidation, str]]) -> Fi
     """
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
+    from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color, nearest_shape_size
 
     columns = len(panels)
-    figure = plt.figure(figsize=(6.4 * columns, 9.6))
+    figure = plt.figure(figsize=nearest_shape_size(4.8 * columns, 7.2))
     try:
         angles = np.linspace(0.0, 2.0 * np.pi, 361)
         unit_circle = np.column_stack((np.cos(angles), np.sin(angles)))

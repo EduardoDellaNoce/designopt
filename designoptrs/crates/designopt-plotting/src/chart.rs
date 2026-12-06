@@ -717,8 +717,8 @@ pub(crate) fn has_position(scale: AxisScale, value: f64) -> bool {
 /// Nonfinite endpoint pairs are omitted and counted. Fixed intervals remain visible as diamonds.
 /// Input index `i` occupies row `i + 1`, so rows carry one-based variable numbers, with half a row
 /// of space at both ends; every row is labeled when rows are at least 15 pixels apart. A figure
-/// with few rows becomes shorter (at most 40 pixels per row). A row without finite bounds shows
-/// the text "interval unavailable".
+/// with few rows becomes shorter: at most 40 pixels per row, then the nearest figure shape, which
+/// spreads the rows. A row without finite bounds shows the text "interval unavailable".
 ///
 /// # Errors
 ///
@@ -779,6 +779,7 @@ pub fn intervals_svg(
         integer_y: true,
         // A few rows need little height; at most 40 pixels per row.
         max_data_height: Some(40.0 * (y.high - y.low)),
+        snap_capped_height: true,
         items: "intervals",
         ..Decor::default()
     };

@@ -271,7 +271,7 @@ def run(
             # show step. figure_style() gives the figure the font and sizes of the library views.
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
-                    figure = plt.figure(figsize=figure_size("landscape"))
+                    figure = plt.figure(figsize=figure_size("golden_landscape"))
                     figures.append(figure)
                     _draw_positions(figure.subplots(), comparison)
                     if archive is not None:

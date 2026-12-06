@@ -406,9 +406,10 @@ fn requirement_space_boxes(
                 axis_labels: ["x1".into(), "x2".into(), "x3".into()],
                 ..Default::default()
             },
+            // Square 3-D panels: the 2 x 2 grid of the four requirement spaces is a square figure.
             &FigureOptions {
                 width: 560,
-                height: 520,
+                height: 560,
                 ..FigureOptions::default()
             },
             &AxesOptions::default(),

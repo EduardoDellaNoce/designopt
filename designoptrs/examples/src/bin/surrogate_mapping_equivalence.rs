@@ -294,7 +294,7 @@ fn main() -> Result<()> {
     }
 
     // The figure: observed outputs against mapping responses, one panel per output, with the identity line. The two
-    // panels stand side by side, so each keeps the 640 x 480 panel size (a 1280 x 480 comparison).
+    // square panels stand side by side, so the comparison is a 2:1 (1280 x 640) figure.
     if out.folder().is_some() {
         let mut panels = Vec::new();
         for (output, residual) in rms.iter().enumerate() {
@@ -311,7 +311,7 @@ fn main() -> Result<()> {
                         scientific(*residual, 1)
                     ),
                     width: PANEL_SIZE[0],
-                    height: PANEL_SIZE[1],
+                    height: PANEL_SIZE[0],
                     ..FigureOptions::default()
                 },
                 &AxesOptions {

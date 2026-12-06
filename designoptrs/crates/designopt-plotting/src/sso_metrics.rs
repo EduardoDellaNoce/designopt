@@ -7,7 +7,7 @@ use crate::FigureText;
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
     Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, Mark, Panel, PanelRow, Pos,
-    Stroke, TickSpec, TopAxis, label_stack_height, landscape_frame, render, spread_labels,
+    Stroke, TickSpec, TopAxis, label_stack_height, render, shape_frame, spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_text::{general, math_number, percent_text, thousands, three_digits, time_unit};
@@ -70,9 +70,9 @@ const DENSE_ITERATIONS: usize = 40;
 const PHASE_ALPHA: f64 = 0.25;
 /// Marker radius of the lines, in pixels.
 const MARKER: f64 = 3.3;
-/// Natural data-area height of a single-axes view at full width, in pixels. A view with one or
-/// two rows is then fitted to the golden landscape frame (see [`sso_metric_views`]), so this
-/// height sets only the first layout pass and the views with three or more rows.
+/// Natural data-area height of a single-axes view at full width, in pixels. Every view is then
+/// fitted to a shape frame (see [`sso_metric_views`]), so this height sets only the first layout
+/// pass and, for views with three or more rows, the shape that the rows are nearest to.
 const AXES_HEIGHT: f64 = 320.0;
 
 /// Draw the single-run views of an SSO run history.
@@ -104,12 +104,13 @@ const AXES_HEIGHT: f64 = 320.0;
 ///
 /// # Size
 ///
-/// A view with one or two rows of panels is a golden landscape figure of
-/// [`crate::style::figure_size`]. The title, legend, and notes take their room inside that frame.
+/// A view with one or two rows of one panel each is a golden landscape figure of
+/// [`crate::style::figure_size`]. Another view, such as `IntervalBounds` with three or more
+/// variables (84 pixels per variable row at full width) or `TotalTimeElapsed` (30 pixels per stage
+/// bar), takes the shape nearest to the height of its rows ([`crate::style::nearest_shape_height`]),
+/// and its rows fill that shape. The title, legend, and notes take their room inside the frame.
 /// When the text would leave a row less than 60 pixels, or less than the height of its stack of
-/// line-end names, the figure grows instead, and the rows keep their proportions. `IntervalBounds`
-/// with three or more variables keeps 84 pixels per variable row, and `TotalTimeElapsed` keeps 30
-/// pixels per stage bar (both at full width), so their height follows their rows.
+/// line-end names, the figure takes the next taller shape.
 ///
 /// # Target purity
 ///
@@ -162,12 +163,11 @@ pub fn sso_metric_views(
         let Some(mut figure) = build(&run) else {
             return Ok(());
         };
-        // A view with one or two rows of panels is a golden landscape figure: it is built again
-        // with its row heights scaled to fill the frame. The stage-time bar chart keeps a height
-        // per stage bar.
-        if name != "TotalTimeElapsed"
-            && let Some((height, factor)) = landscape_frame(&figure, options.column)
-        {
+        // Every view takes a figure shape (see `shape_frame`): it is built again with its row
+        // heights scaled to fill the frame. The bar rows of `TotalTimeElapsed` follow the stage
+        // count, so that view takes the nearest shape, not the golden history frame.
+        let content_height = name == "TotalTimeElapsed";
+        if let Some((height, factor)) = shape_frame(&figure, options.column, content_height) {
             let fitted = Run {
                 height_scale: run.height_scale * factor,
                 ..run.clone()
@@ -274,7 +274,7 @@ pub(crate) struct Run<'a> {
     /// Figure width in pixels.
     pub(crate) width: f64,
     /// Factor of every row height: the height scale of the width class, times the factor of the
-    /// golden landscape frame when a view is built for it.
+    /// shape frame when a view is built for it.
     pub(crate) height_scale: f64,
 }
 
@@ -937,7 +937,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     let values: Vec<f64> = ends.iter().map(|(value, _, _)| *value).collect();
     let extent = [size - dy, dy + 0.25 * size];
     let placed = spread_labels(&values, &panel.y, height, 14.0, extent);
-    // A fitted frame grows the row until the stack fits (see `landscape_frame`).
+    // A fitted frame grows the row until the stack fits (see `shape_frame`).
     panel.min_height = label_stack_height(placed.len(), 14.0, extent);
     let mut room: f64 = 0.0;
     for ((value, j, end), position) in ends.iter().zip(&placed) {

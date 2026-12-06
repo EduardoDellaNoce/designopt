@@ -217,10 +217,12 @@ def test_axes_grid_disable_and_minimum_tick_sizes_are_honored(figure: Figure) ->
         assert all(label.get_visible() and label.get_fontsize() >= 20 for label in labels)
 
 
-def test_figure_size_in_pixels_uses_the_figure_resolution(figure: Figure) -> None:
-    """A size in pixels converts with the figure resolution, whatever the position."""
+def test_figure_size_in_pixels_is_the_saved_image_size(figure: Figure, tmp_path: Path) -> None:
+    """A size in pixels is the pixel size of the PNG that save_figure writes by default."""
     assert set_figure_size(figure, [320, 240], units="pixels", position=[20, 30]) is figure
-    assert_allclose(figure.get_size_inches() * figure.dpi, [320, 240])
+    save_figure(figure, tmp_path / "pixels", formats=("png",), pickle_file=False)
+    with Image.open(tmp_path / "pixels.png") as image:
+        assert image.size == (320, 240)
 
 
 def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:

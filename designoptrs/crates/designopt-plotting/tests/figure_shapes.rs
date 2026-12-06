@@ -1,10 +1,12 @@
-//! Protects the figure shape sizes: the golden-ratio landscape and portrait sizes, the square size,
-//! the shape names, the default plot size, and the requested size of an equal-scale view.
+//! Protects the figure shape sizes: the double, golden, ISO, and square sizes, the shape names,
+//! the nearest-shape height, the default plot size, and the requested size of an equal-scale view.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_plotting::style::{FigureColumn, FigureShape, GOLDEN_RATIO, figure_size, item_color};
+use designopt_plotting::style::{
+    FigureColumn, FigureShape, figure_size, item_color, nearest_shape_height,
+};
 use designopt_plotting::{AxesOptions, Camera3d, FigureOptions, Point3d, Scene3d, scene3d_svg};
 
 /// Return the number written after ` name="` in `tag`.
@@ -87,56 +89,77 @@ fn equal_scale_view_with_wide_content_keeps_its_requested_size() {
 #[test]
 fn figure_sizes_follow_the_shape_rules() {
     let expected = [
-        (FigureShape::Landscape, FigureColumn::Full, [640, 396]),
-        (FigureShape::Landscape, FigureColumn::Single, [453, 280]),
+        (FigureShape::DoubleLandscape, FigureColumn::Full, [640, 320]),
+        // A 2:1 figure at one column would be 227 pixels high, so it takes the golden size.
+        (
+            FigureShape::DoubleLandscape,
+            FigureColumn::Single,
+            [453, 280],
+        ),
+        (FigureShape::GoldenLandscape, FigureColumn::Full, [640, 396]),
+        (
+            FigureShape::GoldenLandscape,
+            FigureColumn::Single,
+            [453, 280],
+        ),
+        (FigureShape::IsoLandscape, FigureColumn::Full, [640, 453]),
+        (FigureShape::IsoLandscape, FigureColumn::Single, [453, 320]),
         (FigureShape::Square, FigureColumn::Full, [480, 480]),
         (FigureShape::Square, FigureColumn::Single, [453, 453]),
-        (FigureShape::Portrait, FigureColumn::Full, [525, 850]),
-        (FigureShape::Portrait, FigureColumn::Single, [453, 733]),
+        (FigureShape::IsoPortrait, FigureColumn::Full, [601, 850]),
+        (FigureShape::IsoPortrait, FigureColumn::Single, [453, 641]),
+        (FigureShape::GoldenPortrait, FigureColumn::Full, [525, 850]),
+        (
+            FigureShape::GoldenPortrait,
+            FigureColumn::Single,
+            [453, 733],
+        ),
+        (FigureShape::DoublePortrait, FigureColumn::Full, [425, 850]),
+        (
+            FigureShape::DoublePortrait,
+            FigureColumn::Single,
+            [425, 850],
+        ),
     ];
     for (shape, column, size) in expected {
         assert_eq!(figure_size(shape, column), size, "{shape:?} {column:?}");
+        if (shape, column) == (FigureShape::DoubleLandscape, FigureColumn::Single) {
+            continue;
+        }
         let [width, height] = size.map(f64::from);
-        let (ratio, short) = match shape {
-            FigureShape::Landscape => (width / height, height),
-            FigureShape::Portrait => (height / width, width),
-            FigureShape::Square => (1.0, 1.0),
-        };
-        let tolerance = if shape == FigureShape::Square {
-            0.0
-        } else {
-            // Whole-pixel sides move the ratio by up to half a pixel over the short side.
-            0.5 / short * GOLDEN_RATIO.max(1.0)
-        };
-        let target = if shape == FigureShape::Square {
-            1.0
-        } else {
-            GOLDEN_RATIO
-        };
+        // Whole-pixel sides move the ratio by up to half a pixel over the short side.
+        let tolerance = 0.5 / width.min(height) * 2.0;
         assert!(
-            (ratio - target).abs() <= tolerance,
-            "{shape:?} {column:?}: {ratio}"
+            (width / height - shape.ratio()).abs() <= tolerance,
+            "{shape:?} {column:?}: {}",
+            width / height
         );
     }
+}
+
+/// A content-driven height keeps the width and takes the nearest allowed side ratio.
+#[test]
+fn nearest_shape_height_takes_the_nearest_ratio() {
+    // 640 x 593 is nearly square; 640 x 430 is nearest to √2; 720 x 265 is wider than 2:1.
+    assert_eq!(nearest_shape_height(640, 593.0), 640);
+    assert_eq!(nearest_shape_height(640, 430.0), 453);
+    assert_eq!(nearest_shape_height(720, 265.0), 360);
+    assert_eq!(nearest_shape_height(610, 1455.0), 1220);
 }
 
 /// Shape names round-trip, and the default and `with_shape` sizes follow the shapes.
 #[test]
 fn shape_names_and_the_default_size_agree() {
-    for shape in [
-        FigureShape::Landscape,
-        FigureShape::Square,
-        FigureShape::Portrait,
-    ] {
+    for shape in FigureShape::ALL {
         assert_eq!(FigureShape::from_name(shape.as_str()), Some(shape));
     }
-    assert_eq!(FigureShape::from_name("golden"), None);
+    assert_eq!(FigureShape::from_name("landscape"), None);
     // The choice-name rule folds ASCII case, as for the column names.
     assert_eq!(FigureShape::from_name("Square"), Some(FigureShape::Square));
     let default = FigureOptions::default();
     assert_eq!(
         [default.width, default.height],
-        figure_size(FigureShape::Landscape, FigureColumn::Full)
+        figure_size(FigureShape::GoldenLandscape, FigureColumn::Full)
     );
     let square = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full);
     assert_eq!([square.width, square.height], [480, 480]);

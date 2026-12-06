@@ -254,7 +254,7 @@ def run(
 
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
-                    figure = plt.figure(figsize=figure_size("landscape"))
+                    figure = plt.figure(figsize=figure_size("golden_landscape"))
                     figures.append(figure)
                     _draw_observations(figure.subplots(), result, feasible)
                     if archive is not None:

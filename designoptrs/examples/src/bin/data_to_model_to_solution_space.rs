@@ -880,7 +880,8 @@ fn main() -> LessonResult<()> {
                 },
                 ..projection_style(session.domain.config())?
             };
-            // A row of projection panels keeps its panel size: the panel count sets the frame.
+            // The projection panels keep their panel size in rows of at most two: three panels in one row would be
+            // 3:1. Two rows of two ISO 216 panels make an ISO 216 figure.
             let panel = FigureOptions {
                 width: PANEL_SIZE[0],
                 height: PANEL_SIZE[1],
@@ -896,7 +897,10 @@ fn main() -> LessonResult<()> {
                     )
                 })
                 .collect::<designopt_xray::Result<Vec<_>>>()?;
-            let columns = panels.len().min(config.maximum_number_of_plots_per_row);
+            let columns = panels
+                .len()
+                .min(config.maximum_number_of_plots_per_row)
+                .min(2);
             out.write_svg("solution_box_projections.svg", &svg_grid(&panels, columns)?)?;
         }
     }

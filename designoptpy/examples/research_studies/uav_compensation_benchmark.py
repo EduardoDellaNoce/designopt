@@ -1483,7 +1483,7 @@ def run(
                         run_folder / f"{BENCHMARK_KEY}-ModelEvaluations",
                         # Two stacked panels: a golden landscape.
                         units="inches",
-                        size=figure_size("landscape"),
+                        size=figure_size("golden_landscape"),
                         print_format=_FIGURE_FORMATS,
                     )
             elapsed = time.perf_counter() - started

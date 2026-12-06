@@ -456,7 +456,8 @@ pub struct ComponentEvolutionOptions {
     pub plot_legend: bool,
     /// One figure per component and iteration, or one per component. Default `Separate`.
     pub layout: EvolutionLayout,
-    /// Positive maximum number of panel columns of a series; one coordinate uses one column. Default 2.
+    /// Positive maximum number of panel columns of a series; one coordinate uses one column. Default 3: six
+    /// iterations then fill a 3 x 2 grid near the golden ratio.
     pub columns: usize,
     /// Labels by design variable; `None` gives "x_{index+1}". They must cover every selected
     /// coordinate. Default `None`.
@@ -498,7 +499,7 @@ impl Default for ComponentEvolutionOptions {
             plot_title: true,
             plot_legend: true,
             layout: EvolutionLayout::Separate,
-            columns: 2,
+            columns: 3,
             variable_names: None,
             plot_evaluated_points: true,
             missing_evidence_policy: MissingEvidencePolicy::Error,

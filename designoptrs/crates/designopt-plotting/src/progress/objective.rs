@@ -6,8 +6,8 @@
 use super::{
     DENSE_POINTS, Placed, arrow_svg, at_end, check_contour, check_records, compose,
     draw_bounds_outline, draw_contour_background, draw_unavailable_pattern, end_result, entry,
-    group, pair_panel_limits, panel_options, ring_svg, shown_frame, unavailable_entry,
-    variable_names,
+    group, pair_panel_limits, panel_options, ring_svg, shown_frame, snapped_cell,
+    unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::ContourData;
@@ -493,6 +493,13 @@ pub fn objective_progress_svg(
     let animated = frame.is_some();
     let triangle = triangle_layout(n, options.selected_pairs.is_some(), pairs.len(), available);
     let ((grid_rows, grid_columns), pair_cells, objective_cell) = layout(n, &pairs, triangle);
+    // The cells take the nearest figure shape, so a figure of several pair panels is not a free
+    // height.
+    let snapped = FigureOptions {
+        height: snapped_cell(figure, 0, grid_rows, grid_columns).1,
+        ..figure.clone()
+    };
+    let figure = &snapped;
     let title = if !figure.title.is_empty() {
         figure.title.clone()
     } else if animated {

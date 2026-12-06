@@ -7,7 +7,14 @@ from __future__ import annotations
 
 import pytest
 
-from designoptpy.core.plotting.style import GOLDEN_RATIO, figure_size, figure_style
+from designoptpy.core.plotting.style import (
+    GOLDEN_RATIO,
+    ISO_RATIO,
+    SHAPE_RATIOS,
+    figure_size,
+    figure_style,
+    nearest_shape_size,
+)
 
 
 def test_single_column_style_draws_at_print_size() -> None:
@@ -26,23 +33,51 @@ def test_single_column_style_draws_at_print_size() -> None:
 
 
 @pytest.mark.parametrize("column", ["full", "single"])
-def test_figure_shapes_have_the_golden_and_square_ratios(column: str) -> None:
-    """The three figure shapes have the golden or square side ratio and their size limits."""
+def test_figure_shapes_have_their_side_ratios_and_size_limits(column: str) -> None:
+    """Each figure shape has its side ratio, the column width, and the size limits."""
     width = {"full": 6.4, "single": 3.4}[column]
-    landscape = figure_size("landscape", column)
-    square = figure_size("square", column)
-    portrait = figure_size("portrait", column)
     assert pytest.approx(1.6180339887, abs=1e-10) == GOLDEN_RATIO
-    assert landscape[0] == width
-    assert landscape[0] / landscape[1] == pytest.approx(GOLDEN_RATIO, rel=1e-12)
-    assert square == (min(width, 4.8), min(width, 4.8))
-    assert portrait[1] / portrait[0] == pytest.approx(GOLDEN_RATIO, rel=1e-12)
-    assert portrait[1] <= 8.5 + 1e-12
-    # At full width the 8.5-inch height limit gives 8.5 / 1.618 = 5.253 inches wide.
-    # At one column, 3.4 * 1.618 = 5.501 inches is below the limit.
+    assert pytest.approx(1.4142135624, abs=1e-10) == ISO_RATIO
+    for shape in ("golden_landscape", "iso_landscape"):
+        landscape = figure_size(shape, column)
+        assert landscape[0] == width
+        assert landscape[0] / landscape[1] == pytest.approx(SHAPE_RATIOS[shape], rel=1e-12)
+    assert figure_size("square", column) == (min(width, 4.8), min(width, 4.8))
+    for shape in ("iso_portrait", "golden_portrait", "double_portrait"):
+        portrait = figure_size(shape, column)
+        assert portrait[0] / portrait[1] == pytest.approx(SHAPE_RATIOS[shape], rel=1e-12)
+        assert portrait[0] <= width + 1e-12
+        assert portrait[1] <= 8.5 + 1e-12
+    # At full width the 8.5-inch limit sets the height; at one column, the width.
     expected_portrait = (5.253288904, 8.5) if column == "full" else (3.4, 5.501315562)
-    assert portrait == pytest.approx(expected_portrait)
+    assert figure_size("golden_portrait", column) == pytest.approx(expected_portrait)
+    # A 2:1 figure is 3.2 inches high at full width. At one column it would be 1.7 inches
+    # high, so it takes the golden size there.
+    expected_double = (6.4, 3.2) if column == "full" else figure_size("golden_landscape", column)
+    assert figure_size("double_landscape", column) == pytest.approx(expected_double)
     # Shape names ignore letter case.
-    assert figure_size("Square", column) == square
-    with pytest.raises(ValueError, match="shape must be one of 'landscape', 'square', 'portrait'"):
-        figure_size("wide", column)
+    assert figure_size("Square", column) == figure_size("square", column)
+    with pytest.raises(ValueError, match="shape must be one of 'double_landscape'"):
+        figure_size("landscape", column)
+
+
+@pytest.mark.parametrize(
+    ("natural", "expected_ratio"),
+    [((6.4, 6.82), 1.0), ((6.4, 4.4), ISO_RATIO), ((7.2, 3.0), 2.0), ((6.4, 30.0), 0.5)],
+)
+def test_nearest_shape_size_keeps_the_width_and_takes_the_nearest_ratio(
+    natural: tuple[float, float], expected_ratio: float
+) -> None:
+    """A content-driven size keeps its width and takes the nearest allowed side ratio."""
+    width, height = nearest_shape_size(*natural)
+    assert width == natural[0]
+    assert width / height == pytest.approx(expected_ratio, rel=1e-12)
+
+
+def test_nearest_shape_size_with_a_minimum_height_takes_a_shape_that_holds_it() -> None:
+    """A minimum height excludes lower shapes, and a height above 1:2 stays as it is."""
+    # 6.4 x 4.6 is nearest to the ISO shape (4.525 high), which is lower than 4.6.
+    assert nearest_shape_size(6.4, 4.6, minimum_height=4.6) == pytest.approx((6.4, 6.4))
+    assert nearest_shape_size(6.4, 4.6, minimum_height=0.0) == pytest.approx((6.4, 6.4 / ISO_RATIO))
+    assert nearest_shape_size(6.4, 3.2, minimum_height=3.2) == pytest.approx((6.4, 3.2))
+    assert nearest_shape_size(6.4, 14.0, minimum_height=14.0) == (6.4, 14.0)

@@ -347,7 +347,7 @@ def draw_comparison(comparison: ProductSamplingComparison) -> Figure:
     individual_label = r"sample$\_$individual$\_$feasible"
     joint_label = r"sample$\_$all$\_$feasible"
     with plt.rc_context(figure_style()):
-        figure = plt.figure(figsize=(9.0, 4.6))
+        figure = plt.figure(figsize=(9.0, 4.5))
         try:
             disk_axes, product_axes = figure.subplots(1, 2)
             angles = np.linspace(0.0, 2.0 * np.pi, 200)

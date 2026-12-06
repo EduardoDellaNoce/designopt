@@ -18,10 +18,10 @@
 //! role rule of the figure style, and short notes on the color scales. `palettes.svg` (900 x 640 pixels) shows
 //! one row of swatches per palette, in two tiles: the non-Tol palettes above and the Tol palettes below. Color `k`
 //! of a palette fills `[k + 0.05, k + 0.95] x [row - 0.4, row + 0.4]` with a thin grey edge, and both tiles use the
-//! column count of the longest palette. `colormaps.svg` (900 x 300 pixels) shows one bar per colormap of `N`
-//! rectangles of width `1 / N`, without edges and with the height 0.8. The lesson writes both SVG documents
-//! itself, because a swatch figure is a lesson device, not a library figure. The tile titles name the Rust calls
-//! in a monospace font, because they name code.
+//! column count of the longest palette. `colormaps.svg` (900 x 556 pixels, a golden landscape) shows one bar per
+//! colormap of `N` rectangles of width `1 / N`, without edges and with the height 0.8. The lesson writes both SVG
+//! documents itself, because a swatch figure is a lesson device, not a library figure. The tile titles name the
+//! Rust calls in a monospace font, because they name code.
 //!
 //! Theory. Use a palette for categories and a colormap for ordered values. The IBM, Okabe-Ito, and Tol palettes
 //! are designed to stay distinguishable for the common forms of color-vision deficiency. A sequential colormap
@@ -282,7 +282,7 @@ fn main() -> Result<()> {
         }];
         out.write_svg(
             "colormaps.svg",
-            &gallery_svg(&colormap_tiles, Layout::Bars, 300),
+            &gallery_svg(&colormap_tiles, Layout::Bars, 556),
         )?;
     }
     out.finish()

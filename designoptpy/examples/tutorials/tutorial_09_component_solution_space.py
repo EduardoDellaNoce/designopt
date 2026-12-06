@@ -411,7 +411,7 @@ def run(
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
                     # pyplot registers the figure, so plt.show() can display it in a window.
-                    figure = plt.figure(figsize=(9.6, 4.4))
+                    figure = plt.figure(figsize=(9.6, 4.8))
                     figures.append(figure)
                     disk_axes, interval_axes = figure.subplots(
                         1, 2, gridspec_kw={"width_ratios": (1.0, 1.0)}

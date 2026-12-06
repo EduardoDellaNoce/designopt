@@ -268,7 +268,7 @@ def run(
                         ("growth_factor_volume_versus_linear", False),
                         ("growth_factor_all_policies", True),
                     ):
-                        figure = plt.figure(figsize=figure_size("landscape"))
+                        figure = plt.figure(figsize=figure_size("golden_landscape"))
                         figures.append(figure)
                         _draw_factors(
                             figure.subplots(), curves, include_conservative=include_conservative

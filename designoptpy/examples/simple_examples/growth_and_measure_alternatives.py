@@ -421,7 +421,7 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
     if len(runs) > len(ITEM_COLORS):
         raise ValueError("draw_alternatives draws at most four runs")
     with plt.rc_context(figure_style()):
-        figure = plt.figure(figsize=(10.0, 4.6))
+        figure = plt.figure(figsize=(10.0, 5.0))
         try:
             rates_axes, boxes_axes = figure.subplots(1, 2)
             angles = np.linspace(0.0, 2.0 * np.pi, 200)

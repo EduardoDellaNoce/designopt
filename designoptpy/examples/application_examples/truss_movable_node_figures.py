@@ -63,6 +63,7 @@ from matplotlib.figure import Figure
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from matplotlib.transforms import Bbox
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import ArrayLike, NDArray
@@ -71,10 +72,16 @@ from designoptpy.core import CallableMapping
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.plotting.figures import (
+    save_figure,
     save_gif_video_3d_azimuth_rotation,
-    save_print_figure,
+    set_figure_size,
 )
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, TOL_BRIGHT, figure_style
+from designoptpy.core.plotting.style import (
+    NEUTRAL_COLOR,
+    SHAPE_RATIOS,
+    TOL_BRIGHT,
+    figure_style,
+)
 from designoptpy.sso import CandidateRegion, ComponentLayout
 from designoptpy.sso.box_plotting import plot_component_boxes
 from designoptpy.sso.plotting import plot_component_regions
@@ -128,6 +135,8 @@ _LEGEND_WIDTH_FACTOR: Final[float] = 1.6
 # of the catalogue entry. Raster files have the shared resolution of 200 dots per inch.
 _GOLDEN_RATIO: Final[float] = (1.0 + math.sqrt(5.0)) / 2.0
 _FIGURE_HEIGHT_CM: Final[float] = 8.5
+#: Widest saved frame that :func:`_shape_frame` pads to a figure shape (width over height).
+_MAXIMUM_PADDED_RATIO: Final[float] = 2.7
 
 
 class MovableNodeLayers(TypedDict, total=False):
@@ -721,20 +730,19 @@ def save_movable_node_figure(
     Notes
     -----
     The figure has the size of :func:`movable_node_figure_size`; the PNG file, at 200 dots
-    per inch, is cut to the drawn content, so the legend beside the drawing is kept. The
+    per inch, is cut to the drawn content, so the legend beside the drawing is kept. Then white
+    margins pad the cut to the nearest figure shape (see :func:`_shape_frame`). The
     rotation turns the camera, not the structure: 150 frames (5 s at 30 frames per second), from
     the azimuth 10 degrees in steps of 2.4 degrees, at the elevation of the static view, with
     no repeated end frame. The camera position of the catalogue is never passed to the
     rotation: it would replace the start azimuth, and an orthographic view has no camera
     distance that it could change. A planar figure gets no rotation.
     """
-    written = save_print_figure(
-        figure,
-        path,
-        size=movable_node_figure_size(study),
-        print_format=("png",),
-        # A drawing to scale has no fixed frame; the crop keeps the legend beside it.
-        crop=True,
+    set_figure_size(figure, movable_node_figure_size(study), units="centimeters")
+    # A drawing to scale has no fixed frame: the drawn content and the legend beside it set
+    # the frame, padded to a figure shape.
+    written = save_figure(
+        figure, path, formats=("png",), savefig_options={"bbox_inches": _shape_frame(figure)}
     )
     if not rotating_views or study.definition.node_positions.shape[1] != 3:
         return written
@@ -748,6 +756,26 @@ def save_movable_node_figure(
         save_video=rotation_video,
     )
     return (*written, *((rotation,) if isinstance(rotation, Path) else rotation))
+
+
+def _shape_frame(figure: Figure) -> Bbox:
+    """Return the drawn content of ``figure``, padded with margins to the nearest figure shape.
+
+    The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. Its
+    width or height then grows, centered, to the nearest side ratio of
+    :data:`designoptpy.core.plotting.style.SHAPE_RATIOS` on a logarithmic scale. A frame wider
+    than 2.7:1 keeps its cut: a flat bridge padded to 2:1 would be mostly empty margin.
+    """
+    # The layout runs first, as it does before a tight crop.
+    figure.draw_without_rendering()
+    frame = figure.get_tightbbox().padded(0.1)
+    ratio = frame.width / frame.height
+    if ratio > _MAXIMUM_PADDED_RATIO:
+        return frame
+    target = min(SHAPE_RATIOS.values(), key=lambda value: abs(math.log(value / ratio)))
+    width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
+    center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0
+    return Bbox.from_bounds(center_x - width / 2.0, center_y - height / 2.0, width, height)
 
 
 def _has_geometry(artists: object) -> bool:

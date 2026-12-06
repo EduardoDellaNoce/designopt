@@ -105,7 +105,7 @@ fn main() -> Result<()> {
         data.frame_count(),
         3.0,
         &GifOptions {
-            scale: 0.6,
+            scale: 0.48,
             ..GifOptions::default()
         },
         |k| gradient_progress_svg(&data, Some(k), &options, &plot),
