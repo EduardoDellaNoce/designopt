@@ -871,7 +871,7 @@ def test_positive_class_selects_the_accepted_group(
         assert_allclose(
             np.column_stack(artist.get_data()).reshape(-1, 2), samples[rows], atol=1e-12
         )
-        assert artist.get_label() == label
+        assert artist.get_label() == f"{label} ({len(rows)})"
 
 
 def test_positive_class_errors() -> None:
@@ -892,17 +892,17 @@ def test_positive_class_errors() -> None:
         )
 
 
-@pytest.mark.parametrize("skip_lower_triangle,pairs", [(True, 3), (False, 6)])
-def test_scatter_matrix_holds_one_axes_per_plotted_pair(
-    skip_lower_triangle: bool, pairs: int
+@pytest.mark.parametrize("full_grid,panels", [(False, 6), (True, 9)])
+def test_scatter_matrix_holds_one_axes_per_plotted_pair_and_column(
+    full_grid: bool, panels: int
 ) -> None:
-    """The scatter matrix has one axes per plotted pair: 3 upper-triangle or 6 off-diagonal."""
+    """The matrix has 3 histograms plus 3 lower-triangle or 6 off-diagonal scatter axes."""
     figure = plot_data_scatter_full(
         np.array([[0.0, 1.0], [1.0, 0.0]]),
         np.array([2.0, 3.0]),
-        skip_lower_triangle=skip_lower_triangle,
+        full_grid=full_grid,
     )
-    assert len(figure.axes) == pairs
+    assert len(figure.axes) == panels
     assert all(axis.has_data() for axis in figure.axes)
 
 
@@ -927,8 +927,8 @@ def test_data_cross_validation_and_section_plots_show_the_affine_data() -> None:
     data_artists = collections(scatter, "observations")
     assert data_artists
     for artist in data_artists:
-        # In the upper scatter matrix, plot response horizontally and design vertically.
-        assert_allclose(artist.get_offsets(), np.column_stack((y[:, 0], x[:, 0])), atol=1e-12)
+        # In the lower scatter matrix, plot design horizontally and response vertically.
+        assert_allclose(artist.get_offsets(), np.column_stack((x[:, 0], y[:, 0])), atol=1e-12)
     cv_artists = collections(validation_plot, "held-out")
     assert cv_artists
     for artist in cv_artists:
@@ -1066,6 +1066,18 @@ def test_three_dimensional_progress_draws_both_limit_boundaries() -> None:
         assert_surface_projects_to_polygon(selected, sum_plane_corners(level))
 
 
+def test_three_dimensional_progress_scene_is_not_cut_at_the_axes_rectangle() -> None:
+    """The enlarged progress cube draws its lines, surfaces, and markers without clipping."""
+    (figure,) = plot_top_down_iteration_progress(single_iteration_result(3), isosurface_points=6)
+    try:
+        axis = figure.axes[0]
+        scene = [*axis.lines, *axis.collections]
+        assert scene
+        assert not any(artist.get_clip_on() for artist in scene)
+    finally:
+        plt.close(figure)
+
+
 def test_two_dimensional_progress_plot_renders_multi_output_histories() -> None:
     """Each output keeps its own limits: 0.8 and 2.5 on 2s become the sums 0.4 and 1.25."""
     contours = contours_of(
@@ -1115,9 +1127,9 @@ def test_progress_plot_draws_only_the_selected_measures_and_iterations() -> None
     figures = plot_top_down_iteration_progress(
         result, interpolation_points=4, measure_indices=[1], iterations=[3, 1]
     )
-    titles = [figure.axes[0].get_title().split(",")[0] for figure in figures]
+    titles = [figure.legends[0].get_title().get_text().split(",")[0] for figure in figures]
     # The figure order follows the records, not the order of the selection.
-    assert titles == ["Iteration 1: $f_{2}$", "Iteration 3: $f_{2}$"]
+    assert titles == ["Round 1: $f_{2}$", "Round 3: $f_{2}$"]
     # An iteration that no record holds is an input error, not an empty selection.
     with pytest.raises(ValueError, match="iterations"):
         plot_top_down_iteration_progress(result, interpolation_points=4, iterations=[4])
@@ -1289,7 +1301,7 @@ def test_progress_plot_without_snapshots_warns_and_shows_observed_designs() -> N
             evaluated_options={"gid": "selected"},
         )
     assert not contours_of([figure])
-    assert "model snapshot unavailable" in figure.axes[0].get_title()
+    assert "model snapshot unavailable" in figure.legends[0].get_title().get_text()
     # The observed designs are the ones measured before the round: the initial designs.
     assert_allclose(gid_offsets(figure, "observed"), result.initial_designs, atol=1e-12)
     assert_allclose(gid_offsets(figure, "observed"), [[0.0, 0.0], [1.0, 1.0]], atol=1e-12)
@@ -1311,11 +1323,11 @@ def test_progress_plot_default_selection_and_final_checkpoint() -> None:
     options = {"training_options": {"gid": "observed"}, "interpolation_points": 5}
     with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[2\]"):
         figures = plot_top_down_iteration_progress(unit_square_history(records), **options)
-    titles = [figure.axes[0].get_title().split(",")[0] for figure in figures]
-    assert titles == ["Iteration 1: $f_{1}$", "Iteration 2: $f_{1}$"]
+    titles = [figure.legends[0].get_title().get_text().split(",")[0] for figure in figures]
+    assert titles == ["Round 1: $f_{1}$", "Round 2: $f_{1}$"]
     assert contours_of(figures[:1])
     assert not contours_of(figures[1:])
-    assert "model snapshot unavailable" in figures[1].axes[0].get_title()
+    assert "model snapshot unavailable" in figures[1].legends[0].get_title().get_text()
     # Iteration 2 observes the initial designs and the design selected in iteration 1.
     assert_allclose(
         gid_offsets(figures[1], "observed"), [[0.0, 0.0], [1.0, 1.0], [0.25, 0.5]], atol=1e-12
@@ -1333,7 +1345,7 @@ def test_progress_plot_default_selection_and_final_checkpoint() -> None:
         (explicit,) = plot_top_down_iteration_progress(
             unit_square_history(records), iterations=[3], **options
         )
-    assert "model snapshot unavailable" in explicit.axes[0].get_title()
+    assert "model snapshot unavailable" in explicit.legends[0].get_title().get_text()
     assert not contours_of([explicit])
 
 
@@ -1468,7 +1480,7 @@ def test_three_dimensional_slices_show_the_limits_at_each_slice_height() -> None
         training_options={"gid": "training"},
     )
     try:
-        maps = figure.axes[1:]
+        maps = figure.axes
         assert len(maps) == 2
         for axis, height in zip(maps, (0.25, 0.75), strict=True):
             contours = [
@@ -1628,6 +1640,22 @@ def test_three_dimensional_depth_cue_handles_two_opaque_surfaces_and_per_mark_si
         plt.close(figure)
 
 
+def test_classifier_boundary_lies_under_training_marks_drawn_before_it() -> None:
+    """The 2-D boundary lies under earlier training marks, and rejected crosses are outlined."""
+    figure = Figure()
+    axis = figure.subplots()
+    samples = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    labels = np.array([False, False, False, True])
+    marks = plot_classifier_training_data_2d(axis, PlanarClassifier(), samples, labels)
+    contour = plot_classifier_decision_boundary_2d(
+        axis, PlanarClassifier(), samples, resolution=11, show_predicted_sides=True
+    )[0]
+    assert contour.get_zorder() < min(mark.get_zorder() for mark in marks)
+    accepted, rejected, _ = marks
+    assert rejected.get_path_effects()
+    assert not accepted.get_path_effects()
+
+
 def test_classifier_predicted_sides_are_filled_and_named() -> None:
     """The accepted fill lies where x + y >= 1 and the hatched rejected fill below, both named."""
     figure = Figure()
@@ -1648,7 +1676,8 @@ def test_classifier_predicted_sides_are_filled_and_named() -> None:
     assert np.all(rejected_vertices.sum(axis=1) <= 1.0 + 1e-9)
     hatched = np.concatenate([path.vertices for path in hatch_layer.get_paths()])
     assert np.all(hatched.sum(axis=1) <= 1.0 + 1e-9)
-    assert list(hatch_layer.hatches) == ["//"]
+    (hatch,) = hatch_layer.hatches
+    assert set(hatch) == {"/"}
     labels = axis.get_legend_handles_labels()[1]
     assert any(label.startswith("predicted accepted") for label in labels)
     assert any(label.startswith("predicted rejected") for label in labels)
@@ -1809,7 +1838,7 @@ def test_classifier_slices_legend_lists_the_boundary_when_the_first_slice_has_no
         labels_shown = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
         assert any(text.startswith("decision boundary") for text in labels_shown)
         assert any(text.startswith("predicted rejected") for text in labels_shown)
-        assert "not predicted (outside training)" in labels_shown
+        assert "outside the prediction range (training extrema)" in labels_shown
         first = figure.axes[0]
         assert not [item for item in first.collections if isinstance(item, QuadContourSet)]
         # The uniform first slice still shows the grey region outside the training box.

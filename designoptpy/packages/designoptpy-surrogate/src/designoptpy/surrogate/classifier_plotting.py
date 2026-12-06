@@ -57,7 +57,7 @@ from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.patheffects import withStroke
-from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 from matplotlib.transforms import Transform
 from mpl_toolkits.mplot3d.art3d import Line3D, Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -65,14 +65,22 @@ from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core.arrays import FloatArray, as_samples
 from designoptpy.core.plotting.level_sets import crosses_level, marching_tetrahedra
-from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, NEUTRAL_COLOR, figure_style
+from designoptpy.core.plotting.style import (
+    BAD_COLOR,
+    GOOD_COLOR,
+    NEUTRAL_COLOR,
+    figure_style,
+)
 from designoptpy.surrogate.boundary_plotting import (
     _CONTOUR_STYLE,
     _SURFACE_STYLE,
     _UNPREDICTED_COLOR,
     _UNPREDICTED_EDGE,
+    _axes_width_inches,
     _camera_toward,
     _contour_legend_line,
+    _diagonal_hatch,
+    _fit_hatch_spacing,
     _hidden_behind,
     _in_row_batches,
     _number,
@@ -86,12 +94,23 @@ from designoptpy.surrogate.model_protocols import _real_numeric_array
 
 # Fraction of the training range added on each side of the two-dimensional view, so that
 # the markers of the extreme training points are not cut by the frame.
-_VIEW_MARGIN = 0.03
-# Opacity of the optional predicted-side fills, and the color of the rejected-side hatch
-# (the red of rejected designs at 45 % opacity).
+_VIEW_MARGIN = 0.06
+# Opacity of the optional predicted-side fills, and the color and line width of the
+# rejected-side hatch: the red of rejected designs, strong enough that the rejected side
+# stays recognizable without color, and lighter above 40 training designs.
 _SIDE_OPACITY = 0.12
-_SIDE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.35)
-_DENSE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.22)
+_SIDE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.6)
+_DENSE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.45)
+_HATCH_WIDTH = 1.0
+# Fill of the caps that close the three-dimensional accepted region at the training range: the
+# grey of the region outside the prediction range, more opaque, so the cap reads as a face.
+_CAP_COLOR = (*to_rgba(_UNPREDICTED_COLOR)[:3], 0.7)
+# Hatch of the legend key of the rejected side: a few stripes in the small key box.
+_KEY_HATCH = "///"
+# Drawing order of the two-dimensional decision boundary: above the predicted-side fills
+# (order 0) and below the training markers (order 2 of Matplotlib lines), so that a boundary
+# through a marker does not cover it, whatever the call order.
+_BOUNDARY_ZORDER = 1.5
 
 
 class DecisionClassifier(Protocol):
@@ -127,7 +146,7 @@ def plot_classifier_decision_boundary_2d(
 ) -> tuple[Artist, ...]:
     """Plot the decision boundary of a classifier over its two-dimensional training range.
 
-    When the scores cross ``level``, the axes limits become the training range widened by 3 %
+    When the scores cross ``level``, the axes limits become the training range widened by 6 %
     on each side, so that the markers of extreme training points stay whole. Without the
     predicted sides, a thin grey outline, labeled "prediction range (training extrema)", marks
     where the scores end. The function changes no font or axis label.
@@ -156,12 +175,15 @@ def plot_classifier_decision_boundary_2d(
     show_predicted_sides : bool, default=False
         True shades the two predicted sides: light green where the score exceeds ``level``
         (predicted accepted), light red with a red hatch below it (predicted rejected). The
+        hatch lines lie about 2.5 % of the axes width apart, at the axes size of the call. The
         hatch is fainter above 40 training designs, so that red crosses on it stay readable.
-        The axes outside the training range become grey ("not predicted (outside
-        training)"), as in the progress maps of :mod:`designoptpy.surrogate.plotting`.
+        The axes outside the training range become grey ("outside the prediction range
+        (training extrema)"), as in the progress maps of :mod:`designoptpy.surrogate.plotting`.
+        The filled axes get a closed frame and no grid.
     **artist_options : object
-        Properties for :meth:`Axes.contour`. They replace the default blue 1.8-point line; a
-        ``colors`` or ``cmap`` replaces the default color. ``label`` replaces the default
+        Properties for :meth:`Axes.contour`. They replace the default blue 1.8-point line,
+        drawn below the training markers (``zorder=1.5``); a ``colors`` or ``cmap`` replaces
+        the default color. ``label`` replaces the default
         legend label ``"decision boundary (score <level>; accepted above <level>)"``. With
         ``show_predicted_sides``, the default is ``"decision boundary (score <level>)"``,
         because the legend keys of the sides state the score rule.
@@ -198,7 +220,12 @@ def plot_classifier_decision_boundary_2d(
     ).reshape(first.shape)
     if not crosses_level(scores, level):
         return ()
-    contour_options = _with_defaults(_CONTOUR_STYLE, artist_options)
+    if show_predicted_sides:
+        # The sides fill the axes, so the frame is closed and the grid would only cover them.
+        for spine in axes.spines.values():
+            spine.set_visible(True)
+        axes.grid(False)
+    contour_options = _with_defaults({**_CONTOUR_STYLE, "zorder": _BOUNDARY_ZORDER}, artist_options)
     # A contour set cannot carry a legend entry, so the label goes to a proxy line.
     number = _number(level).strip("$")
     label = str(
@@ -274,20 +301,20 @@ def plot_classifier_decision_boundary_2d(
     )
     # A separate hatch layer without the fill opacity: an artist opacity also fades its
     # hatch, which would then vanish in grayscale.
-    with rc_context({"hatch.color": hatch_color, "hatch.linewidth": 0.8}):
+    with rc_context({"hatch.color": hatch_color, "hatch.linewidth": _HATCH_WIDTH}):
         hatch_layer = plot_axes.contourf(
             first,
             second,
             scores,
             levels=[level - reach, level],
             colors="none",
-            hatches=["//"],
+            hatches=[_diagonal_hatch(_axes_width_inches(axes))],
             zorder=0,
         )
     keys: list[Artist] = []
     for label, color, hatch in (
         (f"predicted accepted (score above ${number}$)", GOOD_COLOR, None),
-        (f"predicted rejected (score below ${number}$)", BAD_COLOR, "//"),
+        (f"predicted rejected (score below ${number}$)", BAD_COLOR, _KEY_HATCH),
     ):
         # An empty rectangle at an undefined position draws nothing and leaves the
         # limits alone; it only carries the legend entry of the filled side.
@@ -311,7 +338,7 @@ def plot_classifier_decision_boundary_2d(
         facecolor=_UNPREDICTED_COLOR,
         edgecolor=_UNPREDICTED_EDGE,
         linewidth=0.8,
-        label="not predicted (outside training)",
+        label="outside the prediction range (training extrema)",
     )
     outside.set_in_layout(False)
     axes.add_artist(outside)
@@ -334,9 +361,12 @@ def plot_classifier_decision_boundary_3d(
 
     The function sets the axes limits to the training range, the camera angles (elevation 24
     degrees, azimuth -55 degrees), and at most four round ticks per axis, so that the tick
-    labels of neighboring axes do not collide. It keeps the vertical axis and the roll of the
-    caller's camera. The shaded side of the surface faces the camera. It changes no font or
-    axis label.
+    labels of neighboring axes do not collide; the tick labels have no trailing zeros. Where
+    the accepted region reaches the training range, a grey cap on the box face closes the
+    surface, and a thin grey line marks the cut. The cap has the legend entry "accepted region
+    cut by the prediction range". The function keeps the vertical axis and
+    the roll of the caller's camera. The shaded side of the surface faces the camera. It
+    changes no font or axis label.
 
     Parameters
     ----------
@@ -421,9 +451,30 @@ def plot_classifier_decision_boundary_3d(
     # The legend key keeps one color, whatever the shading of the surface.
     collection = _ShadedSurface(faces, **surface_options)
     axes.add_collection3d(collection)
-    # At most four round ticks per axis keep the tick labels of neighbouring axes apart.
+    if len(faces) and collection.face_color[3] > 0.0:
+        from designoptpy.surrogate.plotting import _draw_box_cuts
+
+        # Where the accepted region reaches the training range, the surface ends at a box
+        # face. A cap closes it there, and a grey line marks the cut, so the opening does not
+        # read as a hole. The caps fill the accepted part of a face: the part below the
+        # negated level. They take the grey of the region outside the prediction range, not
+        # the surface color: a cap is not part of the score-zero surface.
+        if _draw_box_cuts(axes, (first, second, third), -scores, -level, _CAP_COLOR):
+            # A surface without triangles draws nothing; it carries the legend entry, whose
+            # key shows the cap color with the grey outline of the cut.
+            key = _ShadedSurface(
+                np.zeros((0, 3, 3)),
+                facecolors=[_CAP_COLOR],
+                edgecolor="none",
+                label="accepted region cut by the prediction range",
+            )
+            key.key_color, key.key_edge = _CAP_COLOR, NEUTRAL_COLOR
+            axes.add_collection3d(key)
+    # At most four round ticks per axis keep the tick labels of neighbouring axes apart. The
+    # tick labels have no trailing zeros, as in the two-dimensional views.
     for coordinate_axis in (axes.xaxis, axes.yaxis, axes.zaxis):
         coordinate_axis.set_major_locator(MaxNLocator(nbins=3, steps=[1.0, 2.0, 2.5, 5.0, 10.0]))
+        coordinate_axis.set_major_formatter(StrMethodFormatter("${x:g}$"))
     return collection
 
 
@@ -599,14 +650,15 @@ def _training_styles(
     false_options: Mapping[str, Any] | None,
     support_options: Mapping[str, Any] | None,
     texts: tuple[str, str] = ("accepted (label: true)", "rejected (label: false)"),
+    counts: tuple[int, int, int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Return the line properties of the accepted, rejected, and support-vector groups.
 
     Parameters
     ----------
     count : int
-        Number of training samples. Above 40, the markers are smaller and slightly transparent,
-        so that dense regions stay readable.
+        Number of training samples. Above 40, the markers are smaller and the circles slightly
+        transparent, so that dense regions stay readable.
     overall_options : mapping or None
         Caller properties of all groups. They replace every default except the colors, the
         support-vector marker, and its open face.
@@ -614,6 +666,10 @@ def _training_styles(
         Caller properties of one group. They replace every default of that group.
     texts : tuple of two str, default=("accepted (label: true)", "rejected (label: false)")
         Default legend labels of the accepted and the rejected group.
+    counts : tuple of three int or None, default=None
+        Sizes of the accepted group, the rejected group, and the support vectors. They follow
+        the default legend labels in parentheses, as in the Rust scene legends. None adds no
+        count.
 
     Returns
     -------
@@ -627,6 +683,7 @@ def _training_styles(
     gap around the class marker inside.
     """
     dense = count > 40
+    suffixes = ("", "", "") if counts is None else tuple(f" ({number})" for number in counts)
     base = {
         "linestyle": "none",
         "markersize": 4.0 if dense else 6.0,
@@ -640,7 +697,7 @@ def _training_styles(
     support_options = normalize_kwargs(dict(support_options or {}), Line2D)
     true_style = {
         "marker": "o",
-        "label": texts[0],
+        "label": texts[0] + suffixes[0],
         **base,
         **overall,
         "color": GOOD_COLOR,
@@ -648,16 +705,18 @@ def _training_styles(
     }
     false_style = {
         "marker": "x",
-        "label": texts[1],
+        "label": texts[1] + suffixes[1],
         "markeredgewidth": 1.2 if dense else 1.5,
         **base,
+        # A cross has little ink, so it stays opaque also in dense data.
+        "alpha": 1.0,
         **overall,
         "color": BAD_COLOR,
         **({} if false_options is None else false_options),
     }
     support_style = {
         **base,
-        "label": "support vector",
+        "label": "support vector" + suffixes[2],
         # A ring clearly larger than the class marker leaves a visible gap around it.
         "markersize": 7.5 if dense else 11.0,
         "markeredgewidth": 0.7 if dense else 0.9,
@@ -715,8 +774,9 @@ def plot_classifier_training_data_2d(
         :meth:`Axes.plot` properties of all three groups.
     true_options, false_options, support_options : mapping or None, default=None
         Properties of one group; they override ``overall_options``. By default, the accepted
-        group is green circles, the rejected group red crosses, and the support vectors grey
-        rings. A ``label`` here replaces the default legend text.
+        group is green circles, the rejected group red crosses with a thin white outline
+        (``path_effects``), and the support vectors grey rings. A ``label`` here replaces the
+        default legend text.
 
     Returns
     -------
@@ -729,7 +789,7 @@ def plot_classifier_training_data_2d(
         ``"rejected (no other label)"`` with none. Numeric or text labels without rows give
         ``"accepted (no label)"``. A label reads ``true`` or ``false``, an integral number as
         an integer (``-1``), another float as its shortest exact text (``0.5``), and text as
-        itself.
+        itself. Each default text ends with the group size, such as ``"support vector (84)"``.
 
     Raises
     ------
@@ -745,8 +805,20 @@ def plot_classifier_training_data_2d(
 
     samples, binary, texts = _training_groups(training_samples, labels, 2, positive_class)
     support = _support_vectors(classifier, support_vectors, 2)
+    counts = (int(np.count_nonzero(binary)), int(np.count_nonzero(~binary)), support.shape[0])
     true_style, false_style, support_style = _training_styles(
-        samples.shape[0], overall_options, true_options, false_options, support_options, texts
+        samples.shape[0],
+        overall_options,
+        true_options,
+        false_options,
+        support_options,
+        texts,
+        counts,
+    )
+    # The white outline keeps a cross readable on the hatch of the predicted rejected side
+    # and where the decision boundary passes; on a plain background it is invisible.
+    false_style.setdefault(
+        "path_effects", _cross_outline(float(false_style.get("markeredgewidth", 1.5)))
     )
     return (
         axes.plot(*samples[binary].T, **true_style)[0],
@@ -776,7 +848,7 @@ def plot_classifier_training_data_3d(
     If :func:`plot_classifier_decision_boundary_3d` drew a shaded surface on the same axes
     before, the markers behind it recede (see the module docstring). Draw the surface and set
     the camera first, because the test uses the camera and the limits at the time of the call.
-    The axes then also get a legend entry "behind the decision surface", whose key shows a
+    The axes then also get a legend entry "behind the decision boundary", whose key shows a
     dimmed accepted and a dimmed rejected marker side by side.
 
     Parameters
@@ -811,8 +883,15 @@ def plot_classifier_training_data_3d(
 
     samples, binary, texts = _training_groups(training_samples, labels, 3, positive_class)
     support = _support_vectors(classifier, support_vectors, 3)
+    counts = (int(np.count_nonzero(binary)), int(np.count_nonzero(~binary)), support.shape[0])
     true_style, false_style, support_style = _training_styles(
-        samples.shape[0], overall_options, true_options, false_options, support_options, texts
+        samples.shape[0],
+        overall_options,
+        true_options,
+        false_options,
+        support_options,
+        texts,
+        counts,
     )
     artists = []
     surface_color = None
@@ -856,6 +935,15 @@ def _receded(color: object, surface_color: np.ndarray) -> tuple[float, float, fl
     return (float(mixed[0]), float(mixed[1]), float(mixed[2]), float(rgba[3]))
 
 
+def _cross_outline(edge_width: float) -> list[withStroke]:
+    """Return the thin white outline of a rejected cross with stroke width ``edge_width`` points.
+
+    The outline adds 0.8 point on each side of the stroke. It cuts a hatch line or a boundary
+    line around the cross, so a stroke parallel to the hatch stays visible.
+    """
+    return [withStroke(linewidth=float(edge_width) + 1.6, foreground="white")]
+
+
 def _surface_halo(surface_color: np.ndarray) -> list[withStroke]:
     """Return a 1.6-point halo in a light tone of the surface (30 % of its color, 70 % white).
 
@@ -881,7 +969,7 @@ class _DepthKey(Line3D):  # type: ignore[misc]  # untyped base class
 
     def __init__(self, accepted: Line2D, rejected: Line2D, surface_color: np.ndarray) -> None:
         """Create the key line and its two dimmed glyphs."""
-        super().__init__([], [], [], linestyle="none", label="behind the decision surface")
+        super().__init__([], [], [], linestyle="none", label="behind the decision boundary")
         halo = _surface_halo(surface_color)
         self.glyphs: list[dict[str, Any]] = [
             {
@@ -1038,6 +1126,7 @@ def plot_classifier_slices(
     support_vectors: ArrayLike | None = None,
     design_variable_names: Sequence[str] | None = None,
     max_columns: int = 3,
+    title: str | None = None,
 ) -> Figure:
     """Plot a three-dimensional classifier as two-dimensional slices at fixed third coordinates.
 
@@ -1075,16 +1164,20 @@ def plot_classifier_slices(
     design_variable_names : sequence of str or None, default=None
         Three display names. None gives ``$x_{1}$``, ``$x_{2}$``, ``$x_{3}$``.
     max_columns : int, default=3
-        Largest number of panels per row, at least 1. The figure keeps its 6.4-inch width, so
+        Largest number of panels per row, at least 1. The figure keeps its 8-inch width, so
         fewer columns give larger panels in a taller figure, for example 2 to inspect
         individual designs.
+    title : str or None, default=None
+        Figure title, drawn as the title of the legend. None gives
+        ``"Classifier slices at fixed <third name>"``; an empty string draws no title.
 
     Returns
     -------
     matplotlib.figure.Figure
         New figure with one axes per slice, at most ``max_columns`` per row, and a legend
-        above them. Each panel title states its slab, and a footer states the approximation
-        of the projection. The caller closes the figure.
+        above them, headed by the title (``figure.legends[0].get_title()``). Each panel title
+        states its slab, and a footer states the approximation of the projection. The caller
+        closes the figure.
 
     Raises
     ------
@@ -1104,9 +1197,9 @@ def plot_classifier_slices(
     from designoptpy.core.validation import validate_integer
     from designoptpy.surrogate.plotting import (
         _figure_legend,
+        _fit_height_to_content,
         _keep_off_edges,
-        _slice_figure_height,
-        _tick_label,
+        _slice_figure_size,
     )
 
     count = validate_integer(slices, "slices", minimum=1)
@@ -1136,9 +1229,13 @@ def plot_classifier_slices(
     heights[np.abs(heights) <= 1e-3 * float(edges[-1] - edges[0])] = 0.0
     columns = min(count, column_limit)
     rows = -(-count // columns)
-    panel = (6.4 - 0.9) / columns
+    # An 8-inch width gives three slices about 2.4 inches each, so the panels, not the
+    # legend, take most of the figure.
+    panel = (8.0 - 0.9) / columns
     with plt.rc_context(cast(Any, figure_style())):
-        figure = plt.figure(figsize=(6.4, _slice_figure_height(rows, panel, 4, 0, footer_lines=2)))
+        figure = plt.figure(
+            figsize=_slice_figure_size(rows, panel, 4, 0, footer_lines=1, width=8.0)
+        )
         try:
             grid = figure.add_gridspec(rows, columns)
             axes_list: list[Axes] = []
@@ -1148,10 +1245,11 @@ def plot_classifier_slices(
             sizes = ("markersize", "alpha", "markeredgewidth")
             marks_true = {key: true_style[key] for key in sizes if key in true_style}
             # Rejected crosses at full strength: on the pink hatch, a translucent cross has
-            # the lowest contrast of the set.
+            # the lowest contrast of the set. They have the white outline of the 2-D view.
             marks_false = {
                 **{key: false_style[key] for key in sizes if key in false_style},
                 "alpha": 1.0,
+                "path_effects": _cross_outline(float(false_style["markeredgewidth"])),
             }
             marks_support = {key: support_style[key] for key in sizes if key in support_style}
             for index, height in enumerate(heights):
@@ -1188,7 +1286,7 @@ def plot_classifier_slices(
                             zorder=-2,
                             # The regions carry their legend labels, so a figure whose
                             # slices all lie on one side still lists them.
-                            label="not predicted (outside training)",
+                            label="outside the prediction range (training extrema)",
                         )
                     )
                     axis.add_patch(
@@ -1248,7 +1346,7 @@ def plot_classifier_slices(
                     support_vectors=support[support_in_slab, :2],
                     true_options={**marks_true, "label": accepted_text},
                     false_options={**marks_false, "label": rejected_text},
-                    support_options=marks_support,
+                    support_options={**marks_support, "label": "support vector"},
                 )
                 axis.set_aspect("equal", adjustable="box")
                 for spine in axis.spines.values():
@@ -1262,10 +1360,10 @@ def plot_classifier_slices(
                 # slice without a decision boundary says so in a short third line, so the
                 # note covers no design and the title keeps the width of the others.
                 axis.set_title(
-                    f"{names[2]} = {_number(float(height))} "
+                    f"{names[2]} = {_two_decimals(float(height))} "
                     f"({int(np.count_nonzero(in_slab))} designs)\n"
-                    f"slab {_tick_label(float(f'{edges[index]:.3g}'), None)} to "
-                    f"{_tick_label(float(f'{edges[index + 1]:.3g}'), None)}"
+                    f"slab {_two_decimals(float(edges[index]))} to "
+                    f"{_two_decimals(float(edges[index + 1]))}"
                     + ("" if drawn else "\nno decision boundary here"),
                     fontsize=10.0,
                 )
@@ -1278,9 +1376,8 @@ def plot_classifier_slices(
                 else:
                     axis.tick_params(labelleft=False)
             figure.supxlabel(
-                f"the slabs split the training range of {names[2]}; each slice shows the designs "
-                f"of its slab;\nregions hold at the slice's {names[2]}, labels at each design's "
-                f"own {names[2]}, so a label can differ from its region",
+                f"regions use the stated {names[2]}; points show all designs of the stated "
+                f"slab, labeled at their own {names[2]}",
                 fontsize=10.0,
                 color=NEUTRAL_COLOR,
             )
@@ -1300,12 +1397,27 @@ def plot_classifier_slices(
                 h for h, t in zip(handles, legend_labels, strict=True) if not t.startswith(marks)
             ]
             right = [h for h, t in zip(handles, legend_labels, strict=True) if t.startswith(marks)]
-            _figure_legend(figure, left, right)
+            _figure_legend(
+                figure,
+                left,
+                right,
+                title=f"Classifier slices at fixed {names[2]}" if title is None else title,
+            )
             _keep_off_edges(figure)
+            # Square panels fill the width; the figure takes the lowest shape that holds
+            # them, with the legend directly above and the footer directly below.
+            _fit_height_to_content(figure)
+            _fit_hatch_spacing(figure)
             return figure
         except BaseException:
             plt.close(figure)
             raise
+
+
+def _two_decimals(value: float) -> str:
+    """Return ``value`` with two decimals as mathematical text, with ``0.00`` for ``-0.00``."""
+    text = f"{value:.2f}"
+    return "$0.00$" if text == "-0.00" else f"${text}$"
 
 
 def _grid_intervals(
