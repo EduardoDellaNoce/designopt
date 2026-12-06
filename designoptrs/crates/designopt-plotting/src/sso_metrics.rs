@@ -538,6 +538,7 @@ pub(crate) fn figure(width: f64) -> FigureSpec {
         skipped: 0,
         fixed_height: None,
         text: FigureText::STANDARD,
+        options: Default::default(),
     }
 }
 

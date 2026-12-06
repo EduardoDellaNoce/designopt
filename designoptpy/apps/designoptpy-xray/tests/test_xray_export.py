@@ -109,18 +109,21 @@ def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path:
         controller.close()
 
 
-def test_save_accepts_a_figure_width_just_below_a_whole_pixel(tmp_path: Path) -> None:
+def test_save_accepts_a_figure_width_just_below_a_whole_pixel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A save succeeds when the export width lies a rounding error below a whole pixel."""
+    # One projection and a full legend tile: 2 * 4.02 inches at 200 DPI give 1607.9999999999998
+    # pixels. Matplotlib rounds a size within 1e-8 pixel below an integer up to 1608. The export
+    # is wider than the golden ratio, so its figure shape grows the height and keeps this width.
+    monkeypatch.setattr(gui, "_ALONE_TILE", 4.02)
+    monkeypatch.setattr(gui, "_ROW_LEGEND_SHARE", 1.0)
     controller = editing_controller(tmp_path)
     try:
-        # The export adds a legend tile: 2 * 2.51 inches at 200 DPI give 1003.9999999999999
-        # pixels. Matplotlib rounds a size within 1e-8 pixel below an integer up to 1004.
         assert controller.render_policy.export_dpi == 200
-        controller.figure.set_size_inches(2.51, 3.0, forward=False)
-        controller.refresh(evaluate=False)
         folder = controller.save(tmp_path / "export")
         with Image.open(folder / "projections.png") as image:
-            assert image.width == 1004
+            assert image.width == 1608
     finally:
         controller.close()
 

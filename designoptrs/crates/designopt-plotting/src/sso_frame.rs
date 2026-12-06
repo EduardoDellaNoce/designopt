@@ -34,6 +34,9 @@ pub(crate) struct FrameText {
     note: f64,
     /// Markup rule of the texts of the caller: titles, labels, legend entries, and notes.
     interpreter: TextInterpreter,
+    /// Draw a braced subscript `_{...}` of a caller text lowered and smaller; see
+    /// [`FrameOptions::subscripts`].
+    subscripts: bool,
 }
 
 impl FrameText {
@@ -48,18 +51,53 @@ impl FrameText {
             title: text.title,
             note: text.text,
             interpreter: text.interpreter,
+            subscripts: false,
         }
     }
 
-    /// Escape a text of the caller and apply the markup of the interpreter.
-    fn markup(self, text: &str) -> String {
-        label_markup(text, self.interpreter)
+    /// Return the frame sizes of a figure: those of its `text`, with its subscript option.
+    fn of_figure(figure: &FigureSpec) -> Self {
+        Self {
+            subscripts: figure.options.subscripts,
+            ..Self::of(figure.text)
+        }
     }
+
+    /// Escape a text of the caller and apply the markup of the interpreter, then, with
+    /// `subscripts`, the subscript markup.
+    fn markup(self, text: &str) -> String {
+        let markup = label_markup(text, self.interpreter);
+        if self.subscripts {
+            subscript_markup(&markup)
+        } else {
+            markup
+        }
+    }
+}
+
+/// Return escaped markup with each braced subscript `_{...}` as a lowered text at 85 % of the
+/// size, as the powers of [`label_markup`] are raised. The powers take 75 %; 85 % keeps a
+/// subscript of the 12-pixel notes at 10 pixels or more. Another underscore stays.
+fn subscript_markup(markup: &str) -> String {
+    let mut out = String::with_capacity(markup.len());
+    let mut rest = markup;
+    while let Some(start) = rest.find("_{") {
+        let Some(length) = rest[start + 2..].find('}') else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        out.push_str("<tspan baseline-shift=\"sub\" font-size=\"85%\">");
+        out.push_str(&rest[start + 2..start + 2 + length]);
+        out.push_str("</tspan>");
+        rest = &rest[start + 3 + length..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Escape a tick label and write its powers ("10^3") as superscripts. Tick labels are numbers
 /// that the frame writes, so their markup does not depend on the interpreter.
-fn tick_markup(text: &str) -> String {
+pub(crate) fn tick_markup(text: &str) -> String {
     label_markup(text, TextInterpreter::Tex)
 }
 
@@ -163,7 +201,7 @@ impl AxisSpec {
     }
 
     /// Return the tick values and labels of the axis for about `count` ticks.
-    fn ticks(&self, count: usize) -> Vec<(f64, String)> {
+    pub(crate) fn ticks(&self, count: usize) -> Vec<(f64, String)> {
         match &self.ticks {
             TickSpec::Fixed(ticks) => ticks
                 .iter()
@@ -546,6 +584,8 @@ pub(crate) struct Panel {
     pub(crate) right_room: f64,
     /// Draw horizontal grid lines at the vertical ticks.
     pub(crate) grid: bool,
+    /// Draw vertical grid lines at the horizontal ticks.
+    pub(crate) vertical_grid: bool,
     /// Keep the data area square: it shrinks to the largest square that fits its place and is
     /// centered there, so equal axis ranges get equal screen lengths.
     pub(crate) square: bool,
@@ -577,6 +617,7 @@ impl Panel {
             break_top: false,
             right_room: 0.0,
             grid: true,
+            vertical_grid: true,
             square: false,
             label_size: None,
             label_color: None,
@@ -709,6 +750,59 @@ pub(crate) struct FigureSpec {
     /// Text sizes and interpreter of the figure. Views with [`crate::FigureOptions`] fill it from
     /// their options; the SSO run-history views use [`FigureText::STANDARD`].
     pub(crate) text: FigureText,
+    /// Layout choices; the default keeps the legend above the panels and the count note.
+    pub(crate) options: FrameOptions,
+}
+
+/// Layout choices of a [`FigureSpec`]. The default draws the legend in centered rows above the
+/// panels, the count note, and caller texts with the markup of the interpreter only.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FrameOptions {
+    /// Draw the legend as one left-aligned column at the right of the panels, centered on them,
+    /// instead of rows above them. The caller breaks long entry texts into lines, because the
+    /// column is as wide as its widest entry.
+    pub(crate) legend_beside: bool,
+    /// Leave out the count note when no record is omitted as nonfinite, for a view whose title
+    /// or notes state the count.
+    pub(crate) quiet_count: bool,
+    /// Draw a braced subscript `_{...}` of a caller text (title, legend entry, axis label, or
+    /// note) lowered at 85 % of the size, such as `d_{1c}`. Another underscore stays.
+    pub(crate) subscripts: bool,
+}
+
+impl FigureSpec {
+    /// Return the width of the legend column of [`FrameOptions::legend_beside`] in pixels, 0
+    /// for a legend above the panels or without entries.
+    fn beside_width(&self, text: FrameText) -> f64 {
+        if !self.options.legend_beside || self.legend.is_empty() {
+            return 0.0;
+        }
+        // The widest entry without the space before a next entry, and a margin on each side.
+        let widest = self
+            .legend
+            .iter()
+            .map(|key| key_width(key, text) - 18.0)
+            .fold(0.0, f64::max);
+        widest + 16.0
+    }
+
+    /// Return whether the count note is drawn; see [`FrameOptions::quiet_count`].
+    fn count_note_shown(&self) -> bool {
+        !self.options.quiet_count || self.skipped > 0
+    }
+
+    /// Return the legend rows: one entry per row for a legend beside the panels, else the rows
+    /// of [`legend_rows`] at the figure width.
+    fn legend_layout(&self, text: FrameText) -> Vec<Vec<usize>> {
+        if self.options.legend_beside {
+            (0..self.legend.len())
+                .filter(|&index| !matches!(self.legend[index], Key::Break))
+                .map(|index| vec![index])
+                .collect()
+        } else {
+            legend_rows(&self.legend, self.width - 32.0, text)
+        }
+    }
 }
 
 /// Screen rectangle of a panel data area.
@@ -1144,13 +1238,18 @@ fn panel_need(row: &PanelRow) -> f64 {
 
 /// Return the height in pixels that [`render`] gives a figure with its row heights.
 fn total_height(figure: &FigureSpec) -> f64 {
-    let text = FrameText::of(figure.text);
+    let text = FrameText::of_figure(figure);
     let mut top = 8.0;
     if !figure.title.is_empty() {
         top += text.title + 8.0;
     }
-    let rows = legend_rows(&figure.legend, figure.width - 32.0, text);
-    top += 2.0 + legend_height(&figure.legend, &rows, text) + 6.0;
+    let rows = figure.legend_layout(text);
+    let legend = legend_height(&figure.legend, &rows, text);
+    let beside = figure.options.legend_beside;
+    let legend_bottom = top + 2.0 + legend;
+    if !beside {
+        top += 2.0 + legend + 6.0;
+    }
     for row in &figure.rows {
         top += row.gap;
         if !row.heading.is_empty() {
@@ -1168,12 +1267,25 @@ fn total_height(figure: &FigureSpec) -> f64 {
                 .map(|panel| bottom_band(panel, text))
                 .fold(0.0, f64::max);
     }
+    if beside {
+        top = top.max(legend_bottom);
+    }
     let notes: usize = figure
         .notes
         .iter()
         .map(|note| wrap(note, figure.width - 16.0, text.note).len())
         .sum();
-    (top + 4.0 + notes as f64 * (text.note + 4.0) + (text.note + 10.0)).round()
+    (top + 4.0 + notes as f64 * (text.note + 4.0) + count_band(figure, text)).round()
+}
+
+/// Return the height below the notes in pixels: the count note line, or a margin when the
+/// count note is left out.
+fn count_band(figure: &FigureSpec, text: FrameText) -> f64 {
+    if figure.count_note_shown() {
+        text.note + 10.0
+    } else {
+        10.0
+    }
 }
 
 /// Lay out and draw a figure on one SVG canvas.
@@ -1228,8 +1340,11 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         }
         return render(&grown);
     }
-    let text = FrameText::of(figure.text);
+    let text = FrameText::of_figure(figure);
     let width = figure.width;
+    // A legend beside the panels takes a column at the right; the panels share the rest.
+    let beside = figure.beside_width(text);
+    let content = width - beside;
     let mut top = 8.0;
     let mut title_y = None;
     if !figure.title.is_empty() {
@@ -1237,9 +1352,13 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         title_y = Some(top);
         top += 4.0;
     }
-    let rows = legend_rows(&figure.legend, width - 32.0, text);
-    let legend_top = top + 2.0;
-    top = legend_top + legend_height(&figure.legend, &rows, text) + 6.0;
+    let rows = figure.legend_layout(text);
+    let legend_size = legend_height(&figure.legend, &rows, text);
+    let mut legend_top = top + 2.0;
+    if !figure.options.legend_beside {
+        top = legend_top + legend_size + 6.0;
+    }
+    let rows_top = top;
     // One left and one right margin for every single-panel row, so stacked axes align.
     let single = |row: &PanelRow| row.panels.len() == 1;
     let shared_left = figure
@@ -1281,7 +1400,7 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         let total: f64 = weights.iter().sum::<f64>().max(f64::MIN_POSITIVE);
         let mut cell_left = 0.0;
         for (panel_index, panel) in row.panels.iter().enumerate() {
-            let cell_width = width * weights[panel_index] / total;
+            let cell_width = content * weights[panel_index] / total;
             let (left, right) = if single(row) {
                 (shared_left, shared_right)
             } else {
@@ -1308,6 +1427,20 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         }
         top += band_top + row.height + band_bottom;
     }
+    if figure.options.legend_beside {
+        // The legend column is centered on the panels, and starts below the title when it is
+        // taller than they are.
+        let data_top = placed
+            .iter()
+            .map(|(_, _, rect)| rect.top)
+            .fold(top, f64::min);
+        let data_bottom = placed
+            .iter()
+            .map(|(_, _, rect)| rect.top + rect.height)
+            .fold(rows_top, f64::max);
+        legend_top = (0.5 * (data_top + data_bottom - legend_size)).max(legend_top);
+        top = top.max(legend_top + legend_size);
+    }
     let note_lines: Vec<String> = figure
         .notes
         .iter()
@@ -1316,7 +1449,8 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     let notes_top = top + 4.0;
     // The count note line: 22 pixels for 12-pixel text.
     let height =
-        (notes_top + note_lines.len() as f64 * (text.note + 4.0) + (text.note + 10.0)).round();
+        (notes_top + note_lines.len() as f64 * (text.note + 4.0) + count_band(figure, text))
+            .round();
     // The text sizes set the margins and bands. Margins wider than the figure leave a data area
     // outside it, and huge sizes give a nonfinite or unbounded layout: the text does not fit.
     let inside = |rect: &Rect| {
@@ -1386,7 +1520,7 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         write!(
             svg,
             "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-            width / 2.0,
+            content / 2.0,
             text.title,
             text.markup(&figure.title)
         )
@@ -1399,7 +1533,11 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
             .map(|&i| key_width(&figure.legend[i], text))
             .sum::<f64>()
             - 18.0;
-        let mut x = ((width - total) / 2.0).max(4.0);
+        let mut x = if figure.options.legend_beside {
+            content + 8.0
+        } else {
+            ((width - total) / 2.0).max(4.0)
+        };
         for &index in row {
             let key = &figure.legend[index];
             // The handle sits at the middle of the entry's lines; each line takes one row.
@@ -1442,14 +1580,17 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         )
         .unwrap();
     }
-    write!(
-        svg,
-        "<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
-        height - 7.0,
-        text.note,
-        crate::frame::count_note(figure.items, figure.plotted, figure.skipped)
-    )
-    .unwrap();
+    if figure.count_note_shown() {
+        write!(
+            svg,
+            "<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+            height - 7.0,
+            text.note,
+            crate::frame::count_note(figure.items, figure.plotted, figure.skipped)
+        )
+        .unwrap();
+    }
+    svg.push_str("</g></svg>");
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
         plotted: figure.plotted,
@@ -1503,9 +1644,11 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: Fr
     }
     // Grid lines behind the data.
     let mut grid = String::new();
-    for (value, _) in &x_ticks {
-        if let Some(x) = px(*value) {
-            write!(grid, "M{x:.2},{:.2}v{:.2}", rect.top, rect.height).unwrap();
+    if panel.vertical_grid {
+        for (value, _) in &x_ticks {
+            if let Some(x) = px(*value) {
+                write!(grid, "M{x:.2},{:.2}v{:.2}", rect.top, rect.height).unwrap();
+            }
         }
     }
     if panel.grid {

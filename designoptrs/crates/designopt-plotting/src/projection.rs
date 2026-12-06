@@ -3,8 +3,11 @@
 
 //! Styled two-coordinate projection of sampled designs with their requirement labels.
 
-use crate::frame::GlyphPaint;
-use crate::sso_frame::{AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke};
+use crate::frame::{GlyphPaint, text_width};
+use crate::sso_frame::{
+    AxisSpec, FigureSpec, Fill, FrameOptions, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec,
+    tick_markup, wrap,
+};
 use crate::style::{
     BAD_COLOR, BLUE, GOOD_COLOR, GUIDE_COLOR, MarkerShape, NEUTRAL_COLOR, darker_color,
 };
@@ -43,6 +46,11 @@ pub struct MarkerOptions {
     pub edge_width: Option<f64>,
     /// Opacity of the marks and of their legend key, in `[0, 1]`.
     pub opacity: Option<f64>,
+    /// Outline color of a fillable shape as a share of the layer color, in `[0, 1]`: each color
+    /// channel times this share, so 0.55 draws a darker edge of the same hue, which keeps touching
+    /// marks of one class apart. `None` draws the outline in the layer color. Stroke shapes ignore
+    /// it.
+    pub edge_shade: Option<f64>,
     /// Legend label of the layer. `None` keeps the default label of the layer; `Some("")` draws
     /// the marks without a legend entry.
     pub label: Option<String>,
@@ -123,6 +131,45 @@ pub struct ProjectionStyle {
     pub axis_label_options: TextOptions,
     /// Size of the legend entries. Default: the legend text of `FigureOptions`.
     pub legend_options: LegendOptions,
+    /// Marker shape of each violated requirement by zero-based index; a later requirement takes
+    /// the shapes again from the first. Default: empty, which uses a cross, then a triangle,
+    /// square, diamond, and downward triangle. `bad_options.shape` replaces these shapes.
+    pub requirement_shapes: Vec<MarkerShape>,
+    /// Write tick labels with an International System of Units (SI) prefix, such as `250k` and
+    /// `1M`, on an axis whose larger limit magnitude is at least 10 000. Default: `false`, which
+    /// writes a power of ten, such as `2.50 × 10^5`.
+    pub engineering_ticks: bool,
+    /// Fill color of the part of the axes outside the design space, which shows where no row can
+    /// lie when the axis limits extend past the design-space bounds. Default: `None` (no fill).
+    pub outside_color: Option<[u8; 3]>,
+    /// Legend text of the interval guides. Default: `"box intervals"`.
+    pub interval_label: String,
+    /// Legend text of the solution box. Default: `"solution box"`.
+    pub box_label: String,
+    /// Plural noun of the rows in the count note below the plot, such as `"samples"`. Default:
+    /// `"rows"`.
+    pub items: &'static str,
+    /// Caption notes below the plot, one paragraph each, with the markup of the figure
+    /// interpreter. Default: empty.
+    pub notes: Vec<String>,
+    /// Legend text of the band of `outside_color`. Default: `"outside the design space"`. An
+    /// empty text draws the band without a legend entry.
+    pub outside_label: String,
+    /// Place the legend in a left-aligned column at the right of a square data area, so equal
+    /// axis spans get equal lengths and the legend does not take height from the plot. A legend
+    /// text that is longer than 40 % of the figure width breaks into lines, never inside a value
+    /// range such as `0 to 320 m/s^2` or before a count. Default: `false`,
+    /// which draws the legend in centered rows above a data area of the full width.
+    pub legend_beside: bool,
+    /// Draw vertical grid lines at the horizontal ticks. Default: `true`.
+    pub grid: bool,
+    /// Draw the count note below the notes (`"{items} shown: N; omitted as nonfinite: M"`).
+    /// `false` leaves it out while no row is omitted, for a figure whose title or notes state the
+    /// count. Default: `true`.
+    pub count_note: bool,
+    /// Draw a braced subscript `_{...}` in the axis labels, legend texts, title, and notes lowered
+    /// at 85 % of the size, such as `d_{1c}`. Another underscore stays. Default: `false`.
+    pub subscripts: bool,
 }
 
 impl Default for ProjectionStyle {
@@ -142,6 +189,18 @@ impl Default for ProjectionStyle {
             box_options: LineOptions::default(),
             axis_label_options: TextOptions::default(),
             legend_options: LegendOptions::default(),
+            requirement_shapes: Vec::new(),
+            engineering_ticks: false,
+            outside_color: None,
+            interval_label: "box intervals".into(),
+            box_label: "solution box".into(),
+            items: "rows",
+            notes: Vec::new(),
+            outside_label: "outside the design space".into(),
+            legend_beside: false,
+            grid: true,
+            count_note: true,
+            subscripts: false,
         }
     }
 }
@@ -181,6 +240,45 @@ const REQUIREMENT_SHAPES: [MarkerShape; 5] = [
     MarkerShape::TriangleDown,
 ];
 
+/// Smallest larger limit magnitude of an axis with prefixed tick labels (see
+/// [`ProjectionStyle::engineering_ticks`]). Small values keep plain labels, because the prefix
+/// `m` (milli) could be read as the unit metre.
+const PREFIX_MAGNITUDE: f64 = 1e4;
+
+/// Return `value` rounded to `digits` significant digits (at least 1), with an International
+/// System of Units (SI) prefix (k, M, G, T) from 1000 on: `250k`, `1M`, or `151.6k`. Smaller
+/// magnitudes keep plain digits, such as `2446` or `0.06543`. A negative value starts with a minus
+/// sign (U+2212); a nonfinite value reads as Rust writes it.
+fn engineering_number(value: f64, digits: usize) -> String {
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    if value == 0.0 {
+        return "0".into();
+    }
+    let digits = digits.max(1) as i32;
+    // Round first, so 999 950 with 4 digits reads 1M and not 1000k.
+    let exponent = value.abs().log10().floor() as i32;
+    let step = 10f64.powi(exponent - digits + 1);
+    let rounded = ((value / step).round() * step).abs();
+    let (scale, prefix) = [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k")]
+        .into_iter()
+        .find(|(scale, _)| rounded >= *scale * (1.0 - 1e-12))
+        .unwrap_or((1.0, ""));
+    let mantissa = rounded / scale;
+    // Digits after the point that keep `digits` significant digits of the mantissa.
+    let decimals = (digits - 1 - mantissa.log10().floor() as i32).max(0) as usize;
+    let mut text = format!("{mantissa:.decimals$}");
+    if text.contains('.') {
+        text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    let sign = if value < 0.0 { "\u{2212}" } else { "" };
+    format!("{sign}{text}{prefix}")
+}
+
+/// Edge color of the legend key of the band outside the design space.
+const OUTSIDE_EDGE: [u8; 3] = [0xB3, 0xB3, 0xB3];
+
 /// Pixels per typographic point at 100 pixels per inch.
 const PIXELS_PER_POINT: f64 = 100.0 / 72.0;
 
@@ -198,7 +296,33 @@ struct Layer {
     radius: f64,
     width: f64,
     edge_width: Option<f64>,
+    edge_shade: Option<f64>,
     opacity: f64,
+}
+
+/// Share of the axis span within which a failure outside a box without failures counts as touching
+/// the box outline: about one marker radius in a projection figure.
+const OUTLINE_MARGIN: f64 = 0.03;
+
+/// Return `text` with no-break spaces that keep a value range together: after a number (before its
+/// unit or `to`) and after a `to` that precedes a number. A wrapped legend line then breaks before
+/// a range such as `0 to 320 m/s^2`, not inside it. Input: one legend text. Output: the same text
+/// with these spaces replaced by U+00A0.
+fn unbroken_values(text: &str) -> String {
+    let words: Vec<&str> = text.split(' ').collect();
+    let numeric = |word: &str| {
+        word.trim_start_matches(['-', '+', '('])
+            .starts_with(|c: char| c.is_ascii_digit())
+    };
+    let mut joined = String::with_capacity(text.len());
+    for (index, word) in words.iter().enumerate() {
+        joined.push_str(word);
+        if let Some(next) = words.get(index + 1) {
+            let keep = numeric(word) || (*word == "to" && numeric(next));
+            joined.push(if keep { '\u{a0}' } else { ' ' });
+        }
+    }
+    joined
 }
 
 /// Return the radius in pixels of a marker of area `s` square points (the Matplotlib scatter size).
@@ -212,7 +336,8 @@ fn radius_of(area: f64) -> f64 {
 /// rings), one layer per violated performance requirement (a cross, then an open triangle,
 /// square, diamond, and downward triangle, repeated), model-rejected rows (plus signs), and valid
 /// rows (green dots). Dashed guides extend the solution-box bounds across the plot, and the
-/// solution box is drawn on top. The layers are separate diagnostics, not the acceptance set of a
+/// solution box is drawn on top. When no failure lies inside the box, the failure marks outside it
+/// within 3 % of the axis span are drawn again above the outline, so they keep their shape. The layers are separate diagnostics, not the acceptance set of a
 /// requirement space. Physical feasibility and performance are labeled independently, so a
 /// physically infeasible row that also violates a requirement shows both marks. A rejected row has
 /// an unavailable model response (a positive-infinity deficit), which is not a finite requirement
@@ -222,7 +347,8 @@ fn radius_of(area: f64) -> f64 {
 /// `figure` gives the title, the size, the text sizes, the text interpreter, and the row limit
 /// `max_points`. `axes` gives the axis labels when `style.axes_labels` is `None` and the axis
 /// limits (default: the design-space bounds). The legend above the axes names each drawn layer with
-/// its row count, such as "valid design (12)", then "box intervals" and "solution box" when drawn.
+/// its row count, the valid layer first, such as "valid design (12)", then "solution box", the
+/// band outside the design space, and "box intervals" when drawn.
 /// Without entries, no legend is drawn. `plotted` counts each row with finite coordinates once,
 /// also when it carries several marks; `skipped` counts the rows with a nonfinite coordinate.
 ///
@@ -290,6 +416,12 @@ pub fn projection_svg(
             .filter_map(|o| o.label.as_ref()),
         )
         .chain(style.axes_labels.iter().flatten())
+        .chain([
+            &style.interval_label,
+            &style.box_label,
+            &style.outside_label,
+        ])
+        .chain(&style.notes)
     {
         crate::diagnostic::label_check(label)?;
     }
@@ -312,6 +444,9 @@ pub fn projection_svg(
         }
         if marker.opacity.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
             return Err(invalid("marker opacity must lie in [0, 1]"));
+        }
+        if marker.edge_shade.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
+            return Err(invalid("marker edge shade must lie in [0, 1]"));
         }
     }
     for line in [&style.interval_options, &style.box_options] {
@@ -359,6 +494,7 @@ pub fn projection_svg(
             radius: radius_of(options.area.unwrap_or(area) * options.size.unwrap_or(1.0)),
             width: width * PIXELS_PER_POINT,
             edge_width: options.edge_width.map(|w| w * PIXELS_PER_POINT),
+            edge_shade: options.edge_shade,
             opacity: options.opacity.unwrap_or(1.0),
         }
     };
@@ -383,7 +519,11 @@ pub fn projection_svg(
         .max();
     if let Some(highest) = highest {
         for k in 0..=highest {
-            let shape = REQUIREMENT_SHAPES[k % REQUIREMENT_SHAPES.len()];
+            let shape = if style.requirement_shapes.is_empty() {
+                REQUIREMENT_SHAPES[k % REQUIREMENT_SHAPES.len()]
+            } else {
+                style.requirement_shapes[k % style.requirement_shapes.len()]
+            };
             let color = style.requirement_colors[k.min(style.requirement_colors.len() - 1)];
             let label = style
                 .requirement_labels
@@ -452,13 +592,87 @@ pub fn projection_svg(
         AxisSpec::linear(y0, y1, &y_label),
     );
     panel.grid = false;
+    panel.vertical_grid = style.grid;
+    panel.square = style.legend_beside;
     panel.label_size = style
         .axis_label_options
         .font_size
         .map(|points| points * PIXELS_PER_POINT);
     panel.label_color = style.axis_label_options.color;
+    if style.engineering_ticks {
+        // About one tick per 70 horizontal or 45 vertical pixels of the data area, as the
+        // automatic rule of the frame; the labels then take the prefixes of the X-Ray sliders.
+        let x_count = ((f64::from(figure.width) - 100.0) / 70.0).clamp(2.0, 10.0) as usize;
+        let y_count = ((f64::from(figure.height) - 200.0) / 45.0).clamp(3.0, 8.0) as usize;
+        for (axis, count, lower, upper) in [
+            (
+                &mut panel.x,
+                x_count,
+                data.design_lower[0],
+                data.design_upper[0],
+            ),
+            (
+                &mut panel.y,
+                y_count,
+                data.design_lower[1],
+                data.design_upper[1],
+            ),
+        ] {
+            if lower.abs().max(upper.abs()) >= PREFIX_MAGNITUDE {
+                let ticks = axis
+                    .ticks(count)
+                    .into_iter()
+                    .map(|(value, _)| (value, engineering_number(value, 3)))
+                    .collect();
+                axis.ticks = TickSpec::Fixed(ticks);
+            }
+        }
+    }
+    let mut outside_drawn = false;
+    if let Some(color) = style.outside_color {
+        // Bands between the axis limits and the design space, below every mark.
+        let (low, high) = (data.design_lower, data.design_upper);
+        let outside = [
+            ([x0, low[0]], [y0, y1]),
+            ([high[0], x1], [y0, y1]),
+            ([low[0], high[0]], [y0, low[1]]),
+            ([low[0], high[0]], [high[1], y1]),
+        ];
+        for (x, y) in outside {
+            if x[1] > x[0] && y[1] > y[0] {
+                outside_drawn = true;
+                panel.marks.push(Mark::Rect {
+                    x,
+                    y,
+                    fill: Fill::plain(color, 1.0),
+                });
+            }
+        }
+    }
     let mut legend = Vec::new();
-    for layer in &layers {
+    // The valid layer is drawn last but listed first: it is the class that a reader looks for.
+    let valid_layer = layers.len() - 1;
+    // In a box without failures, a failure mark that touches the outline from outside is drawn
+    // again above the outline, so it keeps its whole shape and reads as outside. Such a box holds
+    // only valid marks, so these marks cannot hide a failure inside it. "Touches" means within
+    // OUTLINE_MARGIN of the axis span, about one marker radius.
+    let inside_box = |point: [f64; 2]| {
+        (0..2).all(|c| point[c] >= data.box_lower[c] && point[c] <= data.box_upper[c])
+    };
+    let margin = [OUTLINE_MARGIN * (x1 - x0), OUTLINE_MARGIN * (y1 - y0)];
+    let near_box = |point: [f64; 2]| {
+        (0..2).all(|c| {
+            point[c] >= data.box_lower[c] - margin[c] && point[c] <= data.box_upper[c] + margin[c]
+        }) && !inside_box(point)
+    };
+    let clean_box = layers[..valid_layer].iter().all(|layer| {
+        !layer
+            .rows
+            .iter()
+            .any(|&r| finite[r] && inside_box([data.points[[r, 0]], data.points[[r, 1]]]))
+    });
+    let mut outline_marks = Vec::new();
+    for (layer_index, layer) in layers.iter().enumerate() {
         let points: Vec<[f64; 2]> = layer
             .rows
             .iter()
@@ -488,11 +702,14 @@ pub fn projection_svg(
                 None if layer.open => Some(outline_width),
                 None => layer.edge_width,
             };
+            let edge_color = layer
+                .edge_shade
+                .map_or(layer.color, |shade| darker_color(layer.color, shade));
             GlyphPaint {
                 fill: (!layer.open).then_some(layer.color),
                 edge: edge
                     .filter(|width| *width > 0.0)
-                    .map(|width| (layer.color, width)),
+                    .map(|width| (edge_color, width)),
                 opacity: layer.opacity,
             }
         };
@@ -500,16 +717,35 @@ pub fn projection_svg(
         if !layer.rows.is_empty() && !layer.label.is_empty() {
             // The key outline is at least one pixel wide, so a thin outline stays visible. A zero
             // width stays zero: a mark that draws nothing has an empty key, and the text stays.
-            legend.push(Key::Glyph {
-                text: format!("{} ({})", layer.label, points.len()),
-                shape: layer.shape,
-                paint: GlyphPaint {
-                    edge: paint.edge.map(|(color, width)| {
-                        (color, if width > 0.0 { width.max(1.0) } else { 0.0 })
-                    }),
-                    ..paint
+            let position = if layer_index == valid_layer {
+                0
+            } else {
+                legend.len()
+            };
+            legend.insert(
+                position,
+                Key::Glyph {
+                    text: format!("{} ({})", layer.label, points.len()),
+                    shape: layer.shape,
+                    paint: GlyphPaint {
+                        edge: paint.edge.map(|(color, width)| {
+                            (color, if width > 0.0 { width.max(1.0) } else { 0.0 })
+                        }),
+                        ..paint
+                    },
                 },
-            });
+            );
+        }
+        if clean_box && layer_index != valid_layer {
+            let near: Vec<[f64; 2]> = points.iter().copied().filter(|&p| near_box(p)).collect();
+            if !near.is_empty() {
+                outline_marks.push(Mark::Glyphs {
+                    points: near,
+                    shape: layer.shape,
+                    radius: layer.radius,
+                    paint,
+                });
+            }
         }
         panel.marks.push(Mark::Glyphs {
             points,
@@ -518,6 +754,8 @@ pub fn projection_svg(
             paint,
         });
     }
+    // The legend lists the sample classes, the solution box, the band, then the guides.
+    let mut guide_key = None;
     if style.plot_intervals {
         let line = &style.interval_options;
         let width = line.width.unwrap_or(1.2) * PIXELS_PER_POINT;
@@ -538,11 +776,14 @@ pub fn projection_svg(
                 stroke: stroke.clone(),
             });
         }
-        legend.push(Key::Line {
-            text: "box intervals".into(),
-            stroke,
-            glyph: None,
-        });
+        // The legend rule of the layers: an empty label names nothing, so it gets no key.
+        if !style.interval_label.is_empty() {
+            guide_key = Some(Key::Line {
+                text: style.interval_label.clone(),
+                stroke,
+                glyph: None,
+            });
+        }
     }
     if style.plot_solution_box {
         let line = &style.box_options;
@@ -592,12 +833,26 @@ pub fn projection_svg(
                 edge: Some(stroke.clone()),
             },
         });
-        legend.push(Key::Line {
-            text: "solution box".into(),
-            stroke,
-            glyph: None,
+        panel.marks.extend(outline_marks);
+        // The legend rule of the layers: an empty label names nothing, so it gets no key.
+        if !style.box_label.is_empty() {
+            legend.push(Key::Line {
+                text: style.box_label.clone(),
+                stroke,
+                glyph: None,
+            });
+        }
+    }
+    if let Some(color) = style.outside_color
+        && outside_drawn
+        && !style.outside_label.is_empty()
+    {
+        legend.push(Key::Patch {
+            text: style.outside_label.clone(),
+            fill: Fill::plain(color, 1.0).edged(OUTSIDE_EDGE, 1.0),
         });
     }
+    legend.extend(guide_key);
     let plotted = finite.iter().filter(|&&f| f).count();
     // A legend size of the style replaces the legend size of the options; the legend rows keep
     // their height of 1.5 entry sizes.
@@ -605,17 +860,53 @@ pub fn projection_svg(
     if let Some(points) = style.legend_options.font_size {
         text.legend = points * PIXELS_PER_POINT;
     }
+    // The frame keeps 14 pixels right of the panel, but the last x tick label is centered on the
+    // right end of the axis. Room for half the widest label of any tick count keeps a wide label,
+    // such as 1.00 × 10^6, inside the figure.
+    let widest = (2..=10)
+        .flat_map(|count| panel.x.ticks(count))
+        .map(|(_, label)| text_width(&tick_markup(&label), text.axes))
+        .fold(0.0, f64::max);
+    panel.right_room = (widest / 2.0 + 2.0 - 14.0).max(0.0);
+    if style.legend_beside {
+        // A text longer than 40 % of the figure width breaks into lines, so the legend column
+        // leaves the plot most of the width.
+        let limit = 0.4 * f64::from(figure.width) - 36.0;
+        for key in &mut legend {
+            if let Key::Line { text: entry, .. }
+            | Key::Glyph { text: entry, .. }
+            | Key::Patch { text: entry, .. }
+            | Key::Header { text: entry } = key
+            {
+                // The count stays on the line of the word before it, and a value range stays
+                // in one piece.
+                let joined = match entry.rfind(" (") {
+                    Some(at) => format!("{}\u{a0}{}", &entry[..at], &entry[at + 1..]),
+                    None => entry.clone(),
+                };
+                let joined = unbroken_values(&joined);
+                *entry = wrap(&joined, limit, text.legend)
+                    .join("\n")
+                    .replace('\u{a0}', " ");
+            }
+        }
+    }
     let spec = FigureSpec {
         width: f64::from(figure.width),
         title: figure.title.clone(),
         legend,
         rows: vec![PanelRow::single(200.0, panel)],
-        notes: Vec::new(),
-        items: "rows",
+        notes: style.notes.clone(),
+        items: style.items,
         plotted,
         skipped: n - plotted,
         fixed_height: Some(f64::from(figure.height)),
         text,
+        options: FrameOptions {
+            legend_beside: style.legend_beside,
+            quiet_count: !style.count_note,
+            subscripts: style.subscripts,
+        },
     };
     crate::sso_frame::render(&spec)
 }

@@ -74,19 +74,19 @@ fn hex(color: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
 }
 
-/// The layers follow the order infeasible, requirements, rejected, valid, with their row counts.
+/// The legend lists the valid layer first, then infeasible, requirements, and rejected, with their row counts.
 #[test]
 fn projection_layers_follow_the_reference_order() {
     let plot = draw(&fixture(), &two_colors()).unwrap();
     assert_eq!(plot.plotted, 6);
     assert_eq!(plot.skipped, 0);
     let labels = [
+        "valid design (1)",
         "physically infeasible (2)",
         "violates requirement 1 (1)",
         "violates requirement 2 (1)",
         "violates requirement 3 (1)",
         "model rejected (1)",
-        "valid design (1)",
     ];
     let positions: Vec<usize> = labels
         .iter()
@@ -374,8 +374,11 @@ fn projection_layers_match_the_reference_vectors() {
     ];
     let layers = vectors["cases"][0]["layers"].as_array().unwrap();
     assert_eq!(layers.len(), native_colors.len());
+    // The legend lists the valid layer, the last one, first.
+    let mut listed: Vec<_> = layers.iter().zip(native_colors).collect();
+    listed.rotate_right(1);
     let mut last = 0;
-    for (layer, native) in layers.iter().zip(native_colors) {
+    for (layer, native) in listed {
         let rows = layer["rows"].as_array().unwrap().len();
         let label = format!("{} ({rows})", layer["label"].as_str().unwrap());
         let position = plot
