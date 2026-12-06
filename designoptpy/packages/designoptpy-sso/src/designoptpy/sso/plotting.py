@@ -2169,8 +2169,11 @@ def _center_legend_and_panels(figure: Figure, legend: Legend) -> None:
     figure.draw_without_rendering()
     renderer = get_renderer()
     height = figure.bbox.height
-    panels = [axes.get_tightbbox(renderer) for axes in figure.axes if axes.get_visible()]
-    panels = [box for box in panels if box is not None]
+    panels = [
+        box
+        for axes in figure.axes
+        if axes.get_visible() and (box := axes.get_tightbbox(renderer)) is not None
+    ]
     if not panels or height <= 0.0:
         return
     top = max(box.y1 for box in panels) / height
