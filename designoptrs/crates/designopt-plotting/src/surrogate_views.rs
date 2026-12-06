@@ -9,7 +9,9 @@ use crate::frame::{
     scatter_marker, text_width,
 };
 use crate::panels::nest;
-use crate::style::{BACKGROUND, BLUE, FONT_FAMILY, MUTED_TEXT, NEUTRAL_COLOR, TEXT};
+use crate::style::{
+    BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, TEXT, nearest_shape_height,
+};
 use crate::{
     AxesOptions, Axis, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Result, SvgPlot,
     invalid,
@@ -61,9 +63,11 @@ pub struct SectionPlotOptions {
     /// label; at least 240. Panels of the other columns leave out that margin, so every data area
     /// has the same width. Default: `360`.
     pub panel_width: u32,
-    /// Height in pixels of a bottom-row panel, which holds the horizontal tick labels and the axis
-    /// label; at least 200. Panels of the other rows leave out that band, so every data area has
-    /// the same height. Default: `300`.
+    /// Natural height in pixels of a bottom-row panel, which holds the horizontal tick labels and
+    /// the axis label; at least 200. Panels of the other rows leave out that band, so every data
+    /// area has the same height. The figure then takes the nearest figure shape
+    /// ([`crate::style::nearest_shape_height`]): every data area grows or shrinks by the same
+    /// amount, but a bottom-row panel stays at least 200 pixels high. Default: `300`.
     pub panel_height: u32,
     /// Maximum number of training points over all panels (the training rows times the panel
     /// count), positive. A larger figure is an input error; nothing is subsampled. Default:
@@ -467,6 +471,130 @@ fn section_grid(
     let inner_width = (data_width + INNER_LEFT + RIGHT_MARGIN).max(0.0) as u32;
     let data_height = options.panel_height - TOP_BAND - BOTTOM_BAND;
 
+    // The grid width follows from the panel widths, so the legend, the notes, and the figure width
+    // are known before any panel is drawn.
+    let grid_width = f64::from(options.panel_width)
+        + (sections.len() - 1) as f64 * f64::from(inner_width);
+
+    // Legend above the grid, in the order line, band, training data.
+    let line_text = if projected {
+        "prediction, other variables at the training mean"
+    } else {
+        "prediction"
+    };
+    let mut legend = vec![LegendEntry {
+        text: line_text.into(),
+        handle: Handle::Line {
+            color: BLUE,
+            width: 1.8,
+            dash: None,
+            marker: None,
+        },
+    }];
+    if first_band {
+        legend.push(LegendEntry {
+            text: "prediction ±2 standard deviations".into(),
+            handle: Handle::Patch {
+                fill: rgb(BLUE),
+                opacity: 0.2,
+                stroke: Some(BLUE),
+            },
+        });
+    }
+    legend.push(LegendEntry {
+        text: if projected {
+            "training data (other variables vary)"
+        } else {
+            "training data"
+        }
+        .into(),
+        handle: Handle::Marker {
+            color: NEUTRAL_COLOR,
+            shape: Shape::Circle,
+        },
+    });
+    // One note counts the training points of all panels. The figure is wide enough for it and
+    // for the longest legend entry, also with one narrow panel.
+    let plotted = rows * measures.len() * sections.len();
+    let counts = count_note("training points", plotted, 0);
+    let widest_text = legend
+        .iter()
+        .map(|entry| text_width(&entry.text, text.legend) + 30.0 + 6.0 + 40.0)
+        .fold(text_width(&counts, text.text) + 16.0, f64::max);
+    let width = grid_width.max(widest_text).ceil();
+    let grid_left = ((width - grid_width) / 2.0).floor();
+    let legend_layout = legend_rows(&legend, width - 40.0, text.legend);
+
+    // Band note: the largest half-width per measure, the uncertainty kind, and the narrow bands.
+    let mut note_lines = Vec::new();
+    if first_band {
+        let widths: Vec<String> = measures
+            .iter()
+            .zip(&widest)
+            .map(|(&measure, &half_width)| {
+                format!(
+                    "{} ({})",
+                    number(half_width),
+                    text.markup(&y_names[measure])
+                )
+            })
+            .collect();
+        let clause = match kind {
+            Some(true) => "; band includes observation noise",
+            Some(false) => "; band excludes observation noise",
+            None => "",
+        };
+        let note = format!("maximum band half-width: {}{clause}", widths.join(", "));
+        note_lines.extend(wrap_note(&note, width - 24.0, text.text));
+        let thin: Vec<String> = measures
+            .iter()
+            .zip(&narrow)
+            .filter(|(_, narrow)| **narrow)
+            .map(|(&measure, _)| text.markup(&y_names[measure]))
+            .collect();
+        if !thin.is_empty() {
+            let note = format!(
+                "band narrower than 2 % of the axis range, hardly visible: {}",
+                thin.join(", ")
+            );
+            note_lines.extend(wrap_note(&note, width - 24.0, text.text));
+        }
+    }
+    // One panel shows the note above the panel, as its title; more panels under the grid.
+    let note_height = note_lines.len() as f64 * (text.text + 4.0);
+    let single = measures.len() * sections.len() == 1;
+    let legend_top = 8.0;
+    let header = legend_top
+        + legend_layout.len() as f64 * text.legend_row()
+        + 6.0
+        + if single { note_height } else { 0.0 };
+    let footer = if single { 0.0 } else { note_height } + 22.0;
+    // The figure takes the allowed shape nearest to its natural height (see
+    // `nearest_shape_height`): every data area grows or shrinks by the same amount. A data area
+    // keeps the height of the smallest panel (200 pixels); if the nearest shape is too low for
+    // that, the figure takes the lowest shape that is high enough.
+    let row_count = measures.len() as f64;
+    let bands = (row_count - 1.0) * f64::from(TOP_BAND + INNER_BAND)
+        + f64::from(TOP_BAND + BOTTOM_BAND)
+        - row_count * NOTE_LINE;
+    let natural = header + footer + bands + row_count * f64::from(data_height);
+    let minimum_data = f64::from(200 - TOP_BAND - BOTTOM_BAND);
+    let shaped = f64::from(nearest_shape_height(width as u32, natural));
+    let shaped = if shaped - natural >= row_count * (minimum_data - f64::from(data_height)) {
+        shaped
+    } else {
+        FigureShape::ALL
+            .into_iter()
+            .map(|shape| (width / shape.ratio()).round())
+            .filter(|&height| height >= natural)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let data_height = if shaped.is_finite() {
+        (f64::from(data_height) + (shaped - natural) / row_count).floor() as u32
+    } else {
+        data_height
+    };
+
     // Training points: smaller than in a full scatter (a fifth, as in the scatter matrix).
     // Projected points are context, not data on the section, so they stay quieter than the line.
     let (radius, opacity) = scatter_marker(rows);
@@ -610,105 +738,8 @@ fn section_grid(
         }
         top += row_height;
     }
-    let grid_width = placed
-        .iter()
-        .map(|panel| panel.left + f64::from(panel.width))
-        .fold(0.0, f64::max);
     let grid_height = top;
 
-    // Legend above the grid, in the order line, band, training data.
-    let line_text = if projected {
-        "prediction, other variables at the training mean"
-    } else {
-        "prediction"
-    };
-    let mut legend = vec![LegendEntry {
-        text: line_text.into(),
-        handle: Handle::Line {
-            color: BLUE,
-            width: 1.8,
-            dash: None,
-            marker: None,
-        },
-    }];
-    if first_band {
-        legend.push(LegendEntry {
-            text: "prediction ±2 standard deviations".into(),
-            handle: Handle::Patch {
-                fill: rgb(BLUE),
-                opacity: 0.2,
-                stroke: Some(BLUE),
-            },
-        });
-    }
-    legend.push(LegendEntry {
-        text: if projected {
-            "training data (other variables vary)"
-        } else {
-            "training data"
-        }
-        .into(),
-        handle: Handle::Marker {
-            color: NEUTRAL_COLOR,
-            shape: Shape::Circle,
-        },
-    });
-    // One note counts the training points of all panels. The figure is wide enough for it and
-    // for the longest legend entry, also with one narrow panel.
-    let plotted = rows * placed.len();
-    let counts = count_note("training points", plotted, 0);
-    let widest_text = legend
-        .iter()
-        .map(|entry| text_width(&entry.text, text.legend) + 30.0 + 6.0 + 40.0)
-        .fold(text_width(&counts, text.text) + 16.0, f64::max);
-    let width = grid_width.max(widest_text).ceil();
-    let grid_left = ((width - grid_width) / 2.0).floor();
-    let legend_layout = legend_rows(&legend, width - 40.0, text.legend);
-
-    // Band note: the largest half-width per measure, the uncertainty kind, and the narrow bands.
-    let mut note_lines = Vec::new();
-    if first_band {
-        let widths: Vec<String> = measures
-            .iter()
-            .zip(&widest)
-            .map(|(&measure, &half_width)| {
-                format!(
-                    "{} ({})",
-                    number(half_width),
-                    text.markup(&y_names[measure])
-                )
-            })
-            .collect();
-        let clause = match kind {
-            Some(true) => "; band includes observation noise",
-            Some(false) => "; band excludes observation noise",
-            None => "",
-        };
-        let note = format!("maximum band half-width: {}{clause}", widths.join(", "));
-        note_lines.extend(wrap_note(&note, width - 24.0, text.text));
-        let thin: Vec<String> = measures
-            .iter()
-            .zip(&narrow)
-            .filter(|(_, narrow)| **narrow)
-            .map(|(&measure, _)| text.markup(&y_names[measure]))
-            .collect();
-        if !thin.is_empty() {
-            let note = format!(
-                "band narrower than 2 % of the axis range, hardly visible: {}",
-                thin.join(", ")
-            );
-            note_lines.extend(wrap_note(&note, width - 24.0, text.text));
-        }
-    }
-    // One panel shows the note above the panel, as its title; more panels under the grid.
-    let note_height = note_lines.len() as f64 * (text.text + 4.0);
-    let single = placed.len() == 1;
-    let legend_top = 8.0;
-    let header = legend_top
-        + legend_layout.len() as f64 * text.legend_row()
-        + 6.0
-        + if single { note_height } else { 0.0 };
-    let footer = if single { 0.0 } else { note_height } + 22.0;
     let height = (header + grid_height + footer).ceil();
 
     let mut svg = format!(

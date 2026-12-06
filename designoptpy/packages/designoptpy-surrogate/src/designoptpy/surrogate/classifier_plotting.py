@@ -1105,7 +1105,7 @@ def plot_classifier_slices(
     from designoptpy.surrogate.plotting import (
         _figure_legend,
         _keep_off_edges,
-        _slice_figure_height,
+        _slice_figure_size,
         _tick_label,
     )
 
@@ -1138,7 +1138,7 @@ def plot_classifier_slices(
     rows = -(-count // columns)
     panel = (6.4 - 0.9) / columns
     with plt.rc_context(cast(Any, figure_style())):
-        figure = plt.figure(figsize=(6.4, _slice_figure_height(rows, panel, 4, 0, footer_lines=2)))
+        figure = plt.figure(figsize=_slice_figure_size(rows, panel, 4, 0, footer_lines=2))
         try:
             grid = figure.add_gridspec(rows, columns)
             axes_list: list[Axes] = []

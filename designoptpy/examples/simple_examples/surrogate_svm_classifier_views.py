@@ -261,9 +261,13 @@ def run(
                     # The isosurface on a 41-per-axis grid; the plotter sets the library view.
                     plot_classifier_training_data_3d(axes_3d, model_3d, designs_3d, labels_3d)
                     plot_classifier_decision_boundary_3d(axes_3d, model_3d, designs_3d)
-                    axes_3d.set_xlabel("$x_{1}$")
-                    axes_3d.set_ylabel("$x_{2}$")
+                    # The labels of the two floor axes sit further out than the default, so
+                    # they stay clear of the tick labels at the shared bottom corner.
+                    axes_3d.set_xlabel("$x_{1}$", labelpad=10.0)
+                    axes_3d.set_ylabel("$x_{2}$", labelpad=10.0)
                     axes_3d.set_zlabel("$x_{3}$")
+                    # A smaller box keeps the moved floor labels inside the square figure.
+                    axes_3d.set_box_aspect(None, zoom=0.9)
                     axes_3d.set_title("SVM classifier in 3-D")
                     # The same legend as the 2-D view, so each saved file explains its marks.
                     figure_3d.legend(loc="outside upper center", ncols=1, frameon=False)

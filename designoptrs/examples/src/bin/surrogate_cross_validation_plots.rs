@@ -236,8 +236,12 @@ fn main() -> Result<()> {
             None,
             None,
             true,
+            // The minimum size of the matrix: its natural size (1120 by 830 pixels for the four
+            // panel rows and columns) widened to the ISO landscape shape (side ratio sqrt 2).
             &FigureOptions {
                 title: "Data scatter".into(),
+                width: 1174,
+                height: 830,
                 ..FigureOptions::default()
             },
             &AxesOptions::default(),

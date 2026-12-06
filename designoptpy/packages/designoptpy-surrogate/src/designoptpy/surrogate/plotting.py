@@ -378,15 +378,15 @@ class _PairKey(_OverlayKey):
 _LEGEND_RESERVE: WeakKeyDictionary[Figure, float] = WeakKeyDictionary()
 
 
-def _slice_figure_height(
+def _slice_figure_size(
     rows: int, panel: float, legend_rows: int, title_lines: int, footer_lines: int
-) -> float:
-    """Return the height in inches of a slice figure from its legend, title, panels, and footer.
+) -> tuple[float, float]:
+    """Return the size in inches of a 6.4-inch-wide slice figure.
 
-    The figure is sized from its content, so the panels stay square at the full column width
-    whatever the legend and the title need.
+    The content height sums the legend, title, panels, and footer, so the panels stay square at
+    the full column width. The figure then takes the lowest allowed shape that holds it.
     """
-    return (
+    height = (
         0.24 * legend_rows
         + 0.08
         + 0.2 * title_lines
@@ -394,6 +394,7 @@ def _slice_figure_height(
         + 0.45
         + 0.2 * footer_lines
     )
+    return nearest_shape_size(6.4, height, minimum_height=height)
 
 
 def _tick_label(value: float, _: object) -> str:
@@ -2521,7 +2522,8 @@ def plot_top_down_iteration_progress(
                         counts += "; " + " and ".join(unreached) + " not reached"
                     axis.set_xlabel(x_names[0])
                     axis.set_ylabel(x_names[1])
-                    axis.set_title(f"{title}\n{counts}", fontsize=12.0)
+                    # A wider title gap: the top tick label of a map reaches above the frame.
+                    axis.set_title(f"{title}\n{counts}", fontsize=12.0, pad=10.0)
                     _figure_legend(
                         figure,
                         handles[:region_count],
@@ -2797,15 +2799,12 @@ def _slice_figure(
         f"{x_names[2]}, so a design can lie on the other predicted side"
     )
     figure = _new_figure(
-        (
-            6.4,
-            _slice_figure_height(
-                rows,
-                panel,
-                4 if unpredicted else 3,
-                title.count("\n") + 1,
-                footer_lines=footer.count("\n") + 1,
-            ),
+        _slice_figure_size(
+            rows,
+            panel,
+            4 if unpredicted else 3,
+            title.count("\n") + 1,
+            footer_lines=footer.count("\n") + 1,
         ),
         figure_options,
         figures,
@@ -3042,7 +3041,8 @@ def _draw_volume_view(
         # a surface that ends there reads as cut, not as open.
         _draw_cuboid(plot_axis, query[0], query[1])
         note = (
-            "grey outline: where a surface meets the dotted box "
+            # Two lines: one line is wider than the square figure.
+            "grey outline: where a surface meets the dotted box\n"
             "(prediction range = training extrema)"
         )
     # The note lies under the axes, in its own layout row, so it never meets a tick label;
@@ -3342,11 +3342,12 @@ def plot_top_down_learning_history(
     dense = numbers.size > _DENSE_POINTS
     initial = 0 if result.initial_designs is None else int(result.initial_designs.shape[0])
     with plt.rc_context(cast(Any, figure_style())):
-        # Two histories over the rounds: a golden landscape.
-        figure = plt.figure(figsize=figure_size("golden_landscape"))
+        # Two histories over the rounds: an ISO landscape. The share panel takes two thirds
+        # of the height, so its three-line label fits beside it under the four-line title.
+        figure = plt.figure(figsize=figure_size("iso_landscape"))
         try:
             share_axis, count_axis = figure.subplots(
-                2, 1, sharex=True, gridspec_kw={"height_ratios": [1.6, 1.0]}
+                2, 1, sharex=True, gridspec_kw={"height_ratios": [2.0, 1.0]}
             )
             handles: list[Artist] = []
             line_styles = ("-", "--", "-.", ":")
@@ -3419,7 +3420,7 @@ def plot_top_down_learning_history(
                     clip_on=False,
                 )
             handles.append(floor)
-            share_axis.set_ylabel("status differs from model\nafter last update ($\\%$)")
+            share_axis.set_ylabel("status differs\nfrom model after\nlast update ($\\%$)")
             # The last snapshot tells whether the boundary settled before the last update.
             reference = combined if len(columns) > 1 else shares[:, 0] if columns else combined
             finite_last = reference[np.isfinite(reference)]
@@ -3519,7 +3520,7 @@ def plot_top_down_learning_history(
             count_axis.yaxis.set_major_locator(
                 MaxNLocator(nbins=4, integer=True, steps=[1.0, 2.0, 5.0, 10.0], min_n_ticks=3)
             )
-            count_axis.set_ylabel("designs evaluated\nin the round")
+            count_axis.set_ylabel("evaluated\ndesigns")
             # The snapshot of round k is the model before its update; the reference is the
             # model after the last update, so even the last snapshot can differ from it.
             count_axis.set_xlabel("iteration $k$ (snapshot: model before the update of round $k$)")

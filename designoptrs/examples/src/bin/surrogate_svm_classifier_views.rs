@@ -346,9 +346,13 @@ fn main() -> Result<()> {
             &scene3d_svg(
                 &scene,
                 &camera,
+                // A square wider than the full column (640 pixels): the one-line count note of
+                // the scene (points, segments, and surface triangles) needs about 770 pixels.
                 &FigureOptions {
                     title: "SVM classifier in 3-D".into(),
-                    ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+                    width: 800,
+                    height: 800,
+                    ..FigureOptions::default()
                 },
                 &AxesOptions::default(),
             )?,
