@@ -474,7 +474,8 @@ def test_single_column_stage_figure_has_print_width_and_text_size() -> None:
     plotted = plot_population_progress(result, stage="differential_evolution", column="single")
     assert not isinstance(plotted, AnimationController)
     assert plotted.figure.get_figwidth() == pytest.approx(3.4)
-    tick_label = plotted.axes[0].get_xticklabels()[0]
+    # The upper row of a pair hides its x tick labels; the lower row shows them.
+    tick_label = plotted.axes[2].get_xticklabels()[0]
     # Tick labels take the base text size of the figure style.
     assert tick_label.get_fontsize() == pytest.approx(9.0)
     with pytest.raises(ValueError, match="column"):

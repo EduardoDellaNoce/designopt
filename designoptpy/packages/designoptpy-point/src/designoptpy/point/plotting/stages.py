@@ -75,6 +75,7 @@ from designoptpy.core.plotting.style import (
     GOOD_COLOR,
     NEUTRAL_COLOR,
     PHASE_COLOR,
+    SHAPE_RATIOS,
     ColumnLayout,
     FigureColumn,
     column_layout,
@@ -202,8 +203,11 @@ def _style_size(key: Literal["figure.titlesize", "legend.fontsize"]) -> float:
 TITLE_LINES = 5
 """Number of title lines that a one-column stage figure has room for until its title is fit."""
 
-_UNTITLED_HEIGHTS: WeakKeyDictionary[Figure, float] = WeakKeyDictionary()
-"""Height in inches of each one-column stage figure without its title."""
+_UNTITLED_HEIGHTS: WeakKeyDictionary[Figure, tuple[float, bool]] = WeakKeyDictionary()
+"""Height in inches of each one-column stage figure without its title, and whether it is shaped.
+
+A shaped figure has at most two panel rows; :func:`_one_column_height` gives it an allowed shape.
+"""
 
 
 def _title_height(lines: int, size: float) -> float:
@@ -224,18 +228,44 @@ def _title_height(lines: int, size: float) -> float:
     return lines * 1.25 * size / 72.0 + 0.15
 
 
+def _one_column_height(width: float, needed: float, shaped: bool) -> float:
+    """Return the height of a one-column stage figure.
+
+    A shaped figure (at most two panel rows) takes the lowest shape that holds its content, at
+    most the 2:1 portrait shape; its constrained layout shrinks the panels to fit. A figure of
+    more rows is taller than any shape at 3.4 inches and keeps the height of its content.
+
+    Parameters
+    ----------
+    width : float
+        Figure width in inches, positive.
+    needed : float
+        Height in inches of the content and the title, positive.
+    shaped : bool
+        True for a figure of at most two panel rows.
+
+    Returns
+    -------
+    float
+        Figure height in inches.
+    """
+    if not shaped:
+        return needed
+    tallest = width / min(SHAPE_RATIOS.values())
+    return min(nearest_shape_size(width, needed, minimum_height=needed)[1], tallest)
+
+
 def _set_stage_title(
     figure: Figure,
     text: str,
-    layout: ColumnLayout,
     size: float | None = None,
     *,
     fit_height: bool = False,
 ) -> None:
     """Write the figure title of a stage figure, broken into lines that fit its width.
 
-    At the full width, the text is written unchanged. At one column, each line breaks at spaces to
-    fit the figure width, and the font size is set explicitly, so every frame keeps it.
+    Each line breaks at spaces to fit the figure width, so a long decision line stays inside the
+    figure. The font size is set explicitly, so every frame keeps it.
 
     Parameters
     ----------
@@ -243,27 +273,24 @@ def _set_stage_title(
         Stage figure.
     text : str
         Title text with zero or more line breaks.
-    layout : ColumnLayout
-        Print width of the figure.
     size : float | None
         Title font size in points; None reads ``figure.titlesize`` of the current style. An
         animation writes its titles after the style context has ended, so its frame callback
         passes the size that it read when the figure was built.
     fit_height : bool
-        True sets the height of a one-column figure to its height without the title plus the
-        height of this title, so a long title does not shrink the panels. Only a static figure
-        fits its height, once its title is final: the frames of an animation keep one size.
+        True sets the height of a one-column figure from its height without the title plus the
+        height of this title (see :func:`_one_column_height`). Only a static figure fits its
+        height, once its title is final: the frames of an animation keep one size.
     """
-    if _is_full_width(layout):
-        figure.suptitle(text)
-        return
     title_size = _style_size("figure.titlesize") if size is None else size
     width = 72.0 * figure.get_figwidth() - 12.0
     wrapped = _wrap_to_width(text, width, title_size)
     figure.suptitle(wrapped, fontsize=title_size)
     if fit_height and figure in _UNTITLED_HEIGHTS:
         lines = wrapped.count("\n") + 1
-        figure.set_figheight(_UNTITLED_HEIGHTS[figure] + _title_height(lines, title_size))
+        untitled, shaped = _UNTITLED_HEIGHTS[figure]
+        needed = untitled + _title_height(lines, title_size)
+        figure.set_figheight(_one_column_height(figure.get_figwidth(), needed, shaped))
 
 
 def _entry_labels(
@@ -332,7 +359,7 @@ def _note_placement(
     panel, it fits.
     """
     if _is_full_width(layout):
-        return (10.0, 18.0, 28.0), (12.0, 20.0, 28.0), False
+        return (10.0, 18.0, 28.0, 40.0, 55.0), (12.0, 20.0, 28.0, 40.0, 55.0, 75.0), False
     return (7.5, 13.5, 21.0, 30.0), (9.0, 15.0, 21.0, 30.0, 40.0, 55.0), True
 
 
@@ -895,7 +922,7 @@ def _place_note(
 
     - a very large cost for each pixel outside ``box``;
     - a hundred times (a thousand times for a narrow note) the area shared with ``placed``, each
-      box widened by half a character, so two names never touch and read as one phrase; in a
+      box widened by one character width, so two names never touch and read as one phrase; in a
       small panel, a leader across a name is the lesser defect;
     - a marker footprint, times its weight, for each point of ``avoid`` under the text, so the
       note does not hide data or lie on a link;
@@ -947,7 +974,7 @@ def _place_note(
             texts.append("\n".join(lines))
     dpi = note.figure.dpi if note.figure else 72.0
     pixels = float(note.get_fontsize()) * dpi / 72.0
-    gap = 0.5 * 0.6 * pixels
+    gap = 0.6 * pixels
     footprint = 5.0 * pixels**2
     overlap_weight = 1000.0 if narrow else 100.0
     # The point of the note in display coordinates (notes use data coordinates for xy).
@@ -1850,7 +1877,7 @@ def _create_stage_axes(
         )
     figure = plt.figure(figsize=size)
     if untitled is not None:
-        _UNTITLED_HEIGHTS[figure] = untitled
+        _UNTITLED_HEIGHTS[figure] = (untitled, number_rows <= 2)
     # Every stage figure can count stacked designs; the footnote states once what such a
     # count includes, so each count note stays short.
     footnote_size = 0.8 * plt.rcParams["font.size"]
@@ -1932,6 +1959,11 @@ def _create_stage_axes(
                 # panels. The label stays set but hidden: the zoom finds variables by label.
                 axis.tick_params(labelleft=False)
                 axis.yaxis.label.set_visible(False)
+            if (index // number_columns) % 2 == 0:
+                # The upper row of a pair reads its x values on the row below, so its x-axis
+                # labels give their height to the panels.
+                axis.tick_params(labelbottom=False)
+                axis.xaxis.label.set_visible(False)
     return figure, axes
 
 
@@ -2503,7 +2535,6 @@ def _differential_evolution_stage_update(
             + f"\nhighlighted: target {target + 1}; its donor is built from members "
             + ", ".join(str(int(index) + 1) for index in donor_indices[target])
             + f"; its trial is {'accepted' if accepted[target] else 'rejected'}",
-            layout,
             title_size,
         )
         return tuple(updated)
@@ -2904,7 +2935,6 @@ def _genetic_algorithm_stage_update(
                 if couple_rows.size
                 else ""
             ),
-            layout,
             title_size,
         )
         return tuple(updated)
@@ -3169,7 +3199,6 @@ def _particle_swarm_stage_update(
             f"{caption}, iteration {record.iteration}, population size {following.shape[0]}"
             + _connector_note(arrow_rows.size, count, "particles", "velocity arrows")
             + f"\nhighlighted: particle {particle + 1} (largest velocity)",
-            layout,
             title_size,
         )
         return tuple(updated)

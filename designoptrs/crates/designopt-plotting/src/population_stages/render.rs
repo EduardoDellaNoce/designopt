@@ -705,6 +705,120 @@ fn polyline_path(path: &mut String, canvas: &Canvas, points: &[[f64; 2]]) {
     }
 }
 
+/// A box in SVG pixels: `[left, top, right, bottom]`.
+type Rect = [f64; 4];
+
+/// Candidate distances in pixels from a ring to its name, nearest first.
+const NAME_DISTANCES: [f64; 5] = [9.0, 16.0, 24.0, 34.0, 48.0];
+
+/// Candidate distances in pixels from a stack to its count note, nearest first.
+const STACK_DISTANCES: [f64; 6] = [14.0, 20.0, 28.0, 40.0, 55.0, 75.0];
+
+/// Position of a placed note: anchor x, baseline y, `text-anchor` value, and text box.
+struct NoteSpot {
+    x: f64,
+    baseline: f64,
+    anchor: &'static str,
+    rect: Rect,
+}
+
+/// Return the point of `rect` nearest to `point`.
+fn nearest_on(rect: Rect, point: (f64, f64)) -> (f64, f64) {
+    (
+        point.0.clamp(rect[0], rect[2]),
+        point.1.clamp(rect[1], rect[3]),
+    )
+}
+
+/// Place a one-line note of `width` pixels and font `size` beside `point` at the candidate
+/// position of lowest cost.
+///
+/// At each distance of `distances`, the candidates are the two diagonal positions, the centered
+/// position, and two positions beside the vertical through the point, below and above the point.
+/// `inward` (`right`, `top`) names the side tried first: a note toward the right or top of
+/// `point` when true. The cost adds, in square pixels: a very large cost per pixel outside
+/// `area`; a hundred times the area shared with `placed`, each box widened by one character width,
+/// so two notes never touch and read as one phrase; a marker footprint for each of `marks`
+/// under the text; and half the squared distance, so a near position wins when the other costs
+/// are equal.
+#[allow(clippy::too_many_arguments)]
+fn place_note(
+    point: (f64, f64),
+    width: f64,
+    size: f64,
+    inward: (bool, bool),
+    distances: &[f64],
+    area: Rect,
+    placed: &[Rect],
+    marks: &[(f64, f64)],
+) -> NoteSpot {
+    let (ascent, descent) = (0.8 * size, 0.25 * size);
+    let gap = 0.6 * size;
+    let footprint = 5.0 * size * size;
+    let mut best: Option<(f64, NoteSpot)> = None;
+    for &distance in distances {
+        for up in [inward.1, !inward.1] {
+            // Screen y grows downward: a note above the point ends `distance` above it.
+            let baseline = if up {
+                point.1 - distance - descent
+            } else {
+                point.1 + distance + ascent
+            };
+            for (dx, right) in [
+                (distance, inward.0),
+                (distance, !inward.0),
+                (0.0, true),
+                (3.0, inward.0),
+                (3.0, !inward.0),
+            ] {
+                let (x, anchor, left) = if dx == 0.0 {
+                    (point.0, "middle", point.0 - 0.5 * width)
+                } else if right {
+                    (point.0 + dx, "start", point.0 + dx)
+                } else {
+                    (point.0 - dx, "end", point.0 - dx - width)
+                };
+                let rect = [left, baseline - ascent, left + width, baseline + descent];
+                let outside = (area[0] - rect[0]).max(0.0)
+                    + (rect[2] - area[2]).max(0.0)
+                    + (area[1] - rect[1]).max(0.0)
+                    + (rect[3] - area[3]).max(0.0);
+                let shared: f64 = placed
+                    .iter()
+                    .map(|other| {
+                        let w = (rect[2] + gap).min(other[2]) - (rect[0] - gap).max(other[0]);
+                        let h = (rect[3] + gap).min(other[3]) - (rect[1] - gap).max(other[1]);
+                        w.max(0.0) * h.max(0.0)
+                    })
+                    .sum();
+                let covered = marks
+                    .iter()
+                    .filter(|(mx, my)| {
+                        *mx >= rect[0] && *mx <= rect[2] && *my >= rect[1] && *my <= rect[3]
+                    })
+                    .count() as f64;
+                let cost = 1.0e6 * outside
+                    + 100.0 * shared
+                    + footprint * covered
+                    + 0.5 * (dx * dx + distance * distance);
+                if best.as_ref().is_none_or(|(c, _)| cost < *c) {
+                    best = Some((
+                        cost,
+                        NoteSpot {
+                            x,
+                            baseline,
+                            anchor,
+                            rect,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    best.map(|(_, spot)| spot)
+        .expect("at least one candidate distance")
+}
+
 /// Return the panel corner `(right, top)` with the fewest markers, where a stack note points:
 /// corner zones of 65 % of the width and 20 % of the height; rings weigh 100 markers; ties keep
 /// the order upper left, lower left, upper right, lower right.
@@ -937,32 +1051,83 @@ fn draw_panel(
         draw_ring(&mut svg, ring.role, x, y, radius);
     }
     svg.push_str("</g><g class=\"ring-name\">");
+    // Names and the stack note are placed one by one (rings first, then the stack note) at the
+    // candidate position of lowest cost (see `place_note`). The rings and the marks are
+    // obstacles, and so is each text placed before.
+    let area = [
+        canvas.left,
+        canvas.top,
+        canvas.left + canvas.width,
+        canvas.top + canvas.height,
+    ];
+    let marks: Vec<(f64, f64)> = panel
+        .layers
+        .iter()
+        .flat_map(|layer| layer.points.iter())
+        .filter(|p| finite(p))
+        .map(|p| canvas.point(p[0], p[1]))
+        .collect();
+    let mut placed: Vec<Rect> = highlight
+        .rings
+        .iter()
+        .filter(|r| finite(&r.point))
+        .map(|ring| {
+            let (x, y) = canvas.point(ring.point[0], ring.point[1]);
+            [
+                x - ring_radius,
+                y - ring_radius,
+                x + ring_radius,
+                y + ring_radius,
+            ]
+        })
+        .collect();
+    let font = sizes.note;
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let Some(name) = &ring.name else { continue };
-        // The name sits toward the panel center, with a thin leader to its ring.
-        let right = ring.point[0] - panel.x_limits.0 > 0.5 * spans[0];
-        let top = ring.point[1] - panel.y_limits.0 > 0.5 * spans[1];
-        let (x, y) = canvas.point(ring.point[0], ring.point[1]);
-        let corner = (
-            x + if right { -9.0 } else { 9.0 },
-            y + if top { 9.0 } else { -9.0 },
+        // The name tries the side toward the panel center first, with a thin leader to its ring.
+        let inward = (
+            ring.point[0] - panel.x_limits.0 <= 0.5 * spans[0],
+            ring.point[1] - panel.y_limits.0 <= 0.5 * spans[1],
         );
-        let edge = (
-            x + (corner.0 - x) * ring_radius / 12.7,
-            y + (corner.1 - y) * ring_radius / 12.7,
+        let point = canvas.point(ring.point[0], ring.point[1]);
+        let width = text_width(&escape(name), font);
+        let spot = place_note(
+            point,
+            width,
+            font,
+            inward,
+            &NAME_DISTANCES,
+            area,
+            &placed,
+            &marks,
         );
+        placed.push(spot.rect);
+        // The leader runs from the ring edge to the nearest point of the text box.
+        let end = nearest_on(spot.rect, point);
+        let length = (end.0 - point.0).hypot(end.1 - point.1);
+        if length > ring_radius + 2.0 {
+            let start = (
+                point.0 + (end.0 - point.0) * ring_radius / length,
+                point.1 + (end.1 - point.1) * ring_radius / length,
+            );
+            write!(
+                svg,
+                "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\"/>",
+                start.0,
+                start.1,
+                end.0,
+                end.1,
+                hex(NEUTRAL_COLOR),
+            )
+            .unwrap();
+        }
         write!(
             svg,
-            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
-            edge.0,
-            edge.1,
-            corner.0,
-            corner.1,
-            hex(NEUTRAL_COLOR),
-            corner.0,
-            corner.1 + if top { sizes.note * 0.8 } else { 0.0 },
-            if right { "end" } else { "start" },
-            sizes.note,
+            "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
+            spot.x,
+            spot.baseline,
+            spot.anchor,
+            font,
             escape(name),
             h = hex(HIGHLIGHT_COLOR),
         )
@@ -972,22 +1137,33 @@ fn draw_panel(
     if let Some(note) = &panel.stack_note
         && finite(&note.at)
     {
+        // The count first tries the side toward the panel corner with the fewest markers.
         let (right, top) = emptiest_corner(panel);
-        let (x, y) = canvas.point(note.at[0], note.at[1]);
-        let corner = (
-            x + if right { 18.0 } else { -18.0 },
-            y + if top { -18.0 } else { 18.0 },
+        let point = canvas.point(note.at[0], note.at[1]);
+        let width = text_width(&escape(&note.text), font);
+        let spot = place_note(
+            point,
+            width,
+            font,
+            (right, top),
+            &STACK_DISTANCES,
+            area,
+            &placed,
+            &marks,
         );
+        let end = nearest_on(spot.rect, point);
         write!(
             svg,
-            "<g class=\"stack-note\"><path d=\"M{x:.2},{y:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\" stroke-dasharray=\"1.3 2\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
-            corner.0,
-            corner.1,
+            "<g class=\"stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\" stroke-dasharray=\"1.3 2\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
+            point.0,
+            point.1,
+            end.0,
+            end.1,
             hex(MEMBER_EDGE_COLOR),
-            corner.0,
-            corner.1 + if top { 0.0 } else { sizes.note * 0.8 },
-            if right { "start" } else { "end" },
-            sizes.note,
+            spot.x,
+            spot.baseline,
+            spot.anchor,
+            font,
             escape(&note.text),
             h = hex(HIGHLIGHT_COLOR),
         )

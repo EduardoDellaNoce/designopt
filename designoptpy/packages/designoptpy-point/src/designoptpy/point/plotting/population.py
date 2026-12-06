@@ -48,7 +48,6 @@ from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
     FigureColumn,
-    column_layout,
     figure_size,
     item_color,
 )
@@ -480,7 +479,6 @@ def plot_population_progress(
     """
 
     column = parse_choice(column, ("full", "single"), name="column")
-    layout = column_layout(column)
     single_column_rejected = "column='single' applies to the algorithm-stage figures only."
     if result.problem.bounds.dimension < 2 and animate:
         raise ValueError("animated population progress requires at least two variables.")
@@ -548,7 +546,7 @@ def plot_population_progress(
         # The title is final here. A one-column figure breaks it into lines and grows by its
         # height before the layout pass, so the panels keep their size and take their final
         # place.
-        _set_stage_title(figure, figure.get_suptitle(), layout, fit_height=True)
+        _set_stage_title(figure, figure.get_suptitle(), fit_height=True)
         # Names and counts are placed again in the zoomed panel geometry. The frame update
         # writes its own title, so the title with the zoom caption is restored.
         title = figure.get_suptitle()
@@ -1001,11 +999,13 @@ def _current_next_panels(
         figure, axis = plt.subplots(figsize=figure_size("golden_landscape"))
         axes = (axis,)
     else:
-        cell = 2.6
+        # A square figure: the matrix is square, and the title and legend take the band that
+        # the tick labels leave free at the left.
+        side = 2.6 * matrix_size + 1.0
         figure, axes_array = plt.subplots(
             matrix_size,
             matrix_size,
-            figsize=(cell * matrix_size + 0.6, cell * matrix_size + 1.0),
+            figsize=(side, side),
             squeeze=False,
         )
         grid = np.asarray(axes_array, dtype=object)
