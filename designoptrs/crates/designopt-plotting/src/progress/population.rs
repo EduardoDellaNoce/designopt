@@ -15,8 +15,8 @@ use crate::frame::{
     text_width,
 };
 use crate::population_stages::{ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
-use crate::style::{BLUE, FIELD_LINE_COLOR, FONT_FAMILY, MEMBER_EDGE_COLOR, TEXT, hex};
-use crate::{Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, invalid};
+use crate::style::{BACKGROUND, BLUE, FIELD_LINE_COLOR, FONT_FAMILY, MEMBER_EDGE_COLOR, TEXT, hex};
+use crate::{Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use ndarray::{ArrayView1, ArrayView2};
 use std::fmt::Write;
 
@@ -443,10 +443,23 @@ pub fn population_progress_svg(
         }
         .draw(figure, (cell.0, height))
     };
-    // The cell width follows the panels: a panel with one screen scale needs only its margins
-    // and its data area. The figure then takes the nearest figure shape by its width; the cell
-    // height stays, so one data height holds in every figure of the same cell height.
     let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * caption.len() as f64).round();
+    if matrix > 1 {
+        return compose_matrix(
+            &title,
+            &caption,
+            text,
+            band,
+            (figure.height, lower_by),
+            gutter.unwrap_or(0.0),
+            &plans,
+            &|plan: &PanelPlan, index: usize, cell: (u32, u32)| draw(plan, index, cell),
+            (!legend.is_empty()).then_some((legend.as_slice(), radii.0)),
+        );
+    }
+    // The cell width follows the panel: a panel with one screen scale needs only its margins and
+    // its data area. The figure then takes the nearest figure shape by its width; the cell height
+    // stays, so one data height holds in every figure of the same cell height.
     let probe = plans
         .iter()
         .enumerate()
@@ -482,16 +495,7 @@ pub fn population_progress_svg(
     );
     let mut panels = Vec::with_capacity(plans.len() + 1);
     for (index, plan) in plans.iter().enumerate() {
-        let (drawn, left, _) = draw(plan, index, cell)?;
-        if index == 0 && matrix > 1 && !legend.is_empty() {
-            // The legend fills the cell right of the top panel, next to the first use of its
-            // symbols and aligned with the data areas of the first row.
-            panels.push(Placed {
-                plot: legend_cell(&legend, cell, left, radii.0, text.legend),
-                row: 0,
-                column: 1,
-            });
-        }
+        let (drawn, _, _) = draw(plan, index, cell)?;
         panels.push(Placed {
             plot: drawn,
             row: plan.cell[0],
@@ -503,6 +507,171 @@ pub fn population_progress_svg(
 
 /// Note below the title of a view with an objective landscape: what the grey lines are.
 const CONTOUR_NOTE: &str = "grey lines: objective contours";
+
+/// Left margin in pixels of a matrix panel right of the left column, which has no tick labels and
+/// no axis label: room for the tick marks and a gap to the panel on its left.
+const MATRIX_INNER_MARGIN: f64 = 22.0;
+
+/// Draws one matrix panel in a cell; returns it with the left edge and width of its data area.
+type CellDraw<'a> = dyn Fn(&PanelPlan, usize, (u32, u32)) -> Result<(SvgPlot, f64, f64)> + 'a;
+
+/// Compose a population matrix of `plans` (`matrix > 1` rows) below its `title` and `notes`.
+///
+/// Each column is as wide as its panels need: the left column holds the tick labels and the
+/// vertical axis labels, the other columns only [`MATRIX_INNER_MARGIN`], the data area, and the
+/// 24-pixel right margin. Rows above the bottom row are lower by `lower_by` (no horizontal tick
+/// labels and no axis label), so the panels stand one tick band apart. The bottom-row panel of
+/// each column, drawn `cell_height` high, gives the data width of the column; the left column
+/// keeps the common left margin `gutter`. `draw` draws one panel in a cell of a given size (a
+/// panel above the bottom row is `lower_by` lower than its cell) and returns it with the left
+/// edge and the width of its data area. The legend, when given with its marker radius, fills the
+/// cell right of the top panel. The figure then takes the nearest figure shape: the grid is
+/// centered in the added width or height.
+#[allow(clippy::too_many_arguments)]
+fn compose_matrix(
+    title: &str,
+    notes: &[String],
+    text: crate::FigureText,
+    band: f64,
+    (cell_height, lower_by): (u32, f64),
+    gutter: f64,
+    plans: &[PanelPlan],
+    draw: &CellDraw<'_>,
+    legend: Option<(&[LegendEntry], f64)>,
+) -> Result<SvgPlot> {
+    let matrix = plans.iter().map(|plan| plan.cell[0]).max().unwrap_or(0) + 1;
+    let probe_width = 32768u32.min(cell_height.saturating_mul(4).max(400));
+    let mut widths = vec![0u32; matrix];
+    for (index, plan) in plans.iter().enumerate() {
+        if plan.cell[0] + 1 == matrix {
+            let (_, _, data) = draw(plan, index, (probe_width, cell_height))?;
+            let margin = if plan.cell[1] == 0 {
+                gutter
+            } else {
+                MATRIX_INNER_MARGIN
+            };
+            // A panel narrower than 174 pixels (the 70-pixel first-pass left margin of the frame,
+            // an 80-pixel data area, and the 24-pixel right margin) is refused, so small cells
+            // keep that width and a wider gap.
+            widths[plan.cell[1]] = (margin + data + 24.0).max(174.0).ceil() as u32;
+        }
+    }
+    let upper = (f64::from(cell_height) - lower_by).round().max(1.0) as u32;
+    let grid_width: f64 = widths.iter().map(|&w| f64::from(w)).sum();
+    let grid_height = f64::from(upper) * (matrix - 1) as f64 + f64::from(cell_height);
+    let natural = grid_width / (band + grid_height);
+    let ratio = crate::style::FigureShape::ALL
+        .into_iter()
+        .map(crate::style::FigureShape::ratio)
+        .min_by(|a, b| {
+            (a.ln() - natural.ln())
+                .abs()
+                .total_cmp(&(b.ln() - natural.ln()).abs())
+        })
+        .unwrap_or(1.0);
+    let width = grid_width.max(ratio * (band + grid_height)).round();
+    let height = (band + grid_height).max(width / ratio).round();
+    if width > 32768.0 || height > 32768.0 {
+        return Err(invalid("progress figure exceeds 32768 pixels per side"));
+    }
+    let (dx, dy) = (
+        ((width - grid_width) / 2.0).round(),
+        ((height - band - grid_height) / 2.0).round(),
+    );
+    let column_x: Vec<f64> = widths
+        .iter()
+        .scan(dx, |x, &w| {
+            let left = *x;
+            *x += f64::from(w);
+            Some(left)
+        })
+        .collect();
+    let row_y = |row: usize| band + dy + f64::from(upper) * row as f64;
+    let full: String = std::iter::once(title)
+        .chain(notes.iter().map(String::as_str))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
+        escape(&full)
+    );
+    if !title.is_empty() {
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">{}</text>",
+            width / 2.0,
+            text.title + 6.0,
+            text.title,
+            text.markup(title)
+        )
+        .unwrap();
+    }
+    let note_size = title_note_size(text);
+    for (index, note) in notes.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{note_size}\" fill=\"{TEXT}\">{}</text>",
+            width / 2.0,
+            text.title + 6.0 + (note_size + 5.0) * (index + 1) as f64,
+            escape(note)
+        )
+        .unwrap();
+    }
+    let (mut plotted, mut skipped) = (0usize, 0usize);
+    let mut nest = |svg: &mut String, plot: &SvgPlot, index: usize, x: f64, y: f64| -> Result<()> {
+        let document = &plot.svg;
+        let end = document
+            .find('>')
+            .ok_or_else(|| invalid("panel has no SVG root"))?;
+        let root = &document[..end];
+        let size = (
+            crate::panels::dimension(root, "width")?,
+            crate::panels::dimension(root, "height")?,
+        );
+        crate::panels::nest(
+            svg,
+            &document[end + 1..document.len() - 6],
+            index,
+            x,
+            y,
+            size,
+            size,
+        );
+        plotted += plot.plotted;
+        skipped += plot.skipped;
+        Ok(())
+    };
+    let mut count = 0;
+    for (index, plan) in plans.iter().enumerate() {
+        let [row, column] = plan.cell;
+        let (drawn, _, _) = draw(plan, index, (widths[column], cell_height))?;
+        nest(&mut svg, &drawn, count, column_x[column], row_y(row))?;
+        count += 1;
+        if index == 0
+            && let Some((entries, radius)) = legend
+        {
+            // The legend fills the cell right of the top panel, next to the first use of its
+            // symbols and aligned with the data areas of the first row.
+            let plot = legend_cell(
+                entries,
+                (widths[1], upper),
+                MATRIX_INNER_MARGIN,
+                radius,
+                text.legend,
+            );
+            nest(&mut svg, &plot, count, column_x[1], row_y(0))?;
+            count += 1;
+        }
+    }
+    svg.push_str("</svg>");
+    Ok(SvgPlot {
+        svg: crate::coordinate_band::bound_coordinates(svg),
+        plotted,
+        skipped,
+        hidden_back_faces: 0,
+    })
+}
 
 /// Return a cell document of `cell` pixels that lists the legend `entries` one per row, from
 /// `left` pixels and from the top of the data areas (26 pixels), with markers of radius `radius`.
@@ -769,7 +938,9 @@ impl PanelDraw<'_, '_> {
             items: "members",
             x_tick_labels: bottom,
             y_tick_labels: left,
-            left_margin: self.outer.map(|(_, _, margin)| margin),
+            left_margin: self
+                .outer
+                .map(|(_, left, margin)| if left { margin } else { MATRIX_INNER_MARGIN }),
             ..Decor::default()
         };
         let axis = |(low, high): (f64, f64)| Axis { low, high };

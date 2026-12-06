@@ -18,12 +18,16 @@ axis labels of all panels.
 Zoom. A converged population fills a tiny part of the design space, so on the full bounds
 every panel shows one dot. A static figure therefore zooms each variable whose designs fill a
 small part of its axis range. It zooms by variable, not by panel, so panels that share a
-variable keep one scale. Quantiles set the window, so a few far outliers do not block the
-zoom; such markers are clipped, marked by grey triangles on the nearest edge, and counted in
-the title. A variable whose designs have collapsed to a point keeps the full view, so operators
-that still reach far stay visible. Panels with equal scaling keep true arrow directions, so
-they zoom only when every shown variable zooms. An animation keeps the bounds, so its frames
-stay comparable.
+variable keep one scale. The central designs set the window, so a few far outliers of a large
+population do not block the zoom; such markers are clipped, marked by grey triangles on the
+nearest edge, and counted in the footnote. A variable whose designs have collapsed to a point
+keeps the full view, so operators that still reach far stay visible. Panels with equal scaling
+keep true arrow directions, so they zoom only when every shown variable zooms. The stages of
+one coordinate pair then zoom on their own, so the parents and children of a converged genetic
+algorithm fill their panels; there, the candidates of other couples do not count, because far
+mutated candidates would hide the decision of the highlighted couple in one glyph. A figure of
+several pairs keeps one window per variable, so the highlighted design keeps its place along a
+row. An animation keeps the bounds, so its frames stay comparable.
 
 :mod:`designoptpy.point.plotting.stages` explains the algorithm-stage views. Objective
 backgrounds are the landscapes of :mod:`designoptpy.point.plotting.base`.
@@ -93,6 +97,7 @@ from .base import (
     _variable_names,
 )
 from .stages import (
+    _CANDIDATES,
     _FOOTNOTE_LINES,
     _STAGE_NAMES,
     _UNTITLED_HEIGHTS,
@@ -607,9 +612,11 @@ def plot_population_progress(
         _zoom_to_designs(
             figure,
             axes,
-            # The four stages of a pair are panels 4k to 4k + 3, in stage order.
+            # The four stages of the one pair are the four panels, in stage order. A figure of
+            # several pairs keeps one window per variable in every stage, so the highlighted
+            # design keeps its place along each row.
             [axes[number::4] for number in range(4)]
-            if resolved_stage in ("differential_evolution", "genetic_algorithm")
+            if resolved_stage in ("differential_evolution", "genetic_algorithm") and len(axes) == 4
             else [],
             equal_scale=resolved_stage in ("none", "particle_swarm"),
         )
@@ -708,6 +715,7 @@ def _zoom_windows(
     axes: Sequence[Axes],
     equal_scale: bool = True,
     shown: Mapping[str, tuple[float, float]] | None = None,
+    leave_out: Iterable[PathCollection] = (),
 ) -> tuple[dict[str, tuple[float, float]], set[str]]:
     """Return the zoom windows of the variables that qualify in a set of panels.
 
@@ -720,6 +728,9 @@ def _zoom_windows(
     shown : Mapping[str, tuple[float, float]] | None
         Windows that replace the axis limits of their variables as the shown ranges, such as
         those of a zoom of the whole figure; None uses the axis limits.
+    leave_out : Iterable[PathCollection]
+        Marker sets that do not count for the windows, such as the genetic-algorithm candidates
+        outside the highlighted couple; empty counts every marker set.
 
     Returns
     -------
@@ -727,6 +738,7 @@ def _zoom_windows(
         The window of each zoomed variable, and the names of every shown variable. See
         :func:`_zoom_to_designs` for the rule.
     """
+    left_out = set(leave_out)
     values: dict[str, list[np.ndarray]] = {}
     highlighted: dict[str, list[np.ndarray]] = {}
     ranges: dict[str, tuple[float, float]] = {}
@@ -737,7 +749,7 @@ def _zoom_windows(
         ranges.setdefault(axis.get_ylabel(), axis.get_ylim())
         ranges.update({name: window for name, window in (shown or {}).items() if name in ranges})
         for collection in axis.collections:
-            if isinstance(collection, PathCollection):
+            if isinstance(collection, PathCollection) and collection not in left_out:
                 offsets = np.asarray(collection.get_offsets(), dtype=np.float64).reshape(-1, 2)
                 values.setdefault(axis.get_xlabel(), []).append(offsets[:, 0])
                 values.setdefault(axis.get_ylabel(), []).append(offsets[:, 1])
@@ -887,9 +899,10 @@ def _zoom_to_designs(
     count as central. The new limits are 1.2 times that span, in every panel that shows the
     variable. With ``equal_scale``, a figure with equal-scaling panels zooms only when every shown
     variable zooms, with one common window size; otherwise each zoomed variable takes its own
-    window and the zoomed panels lose equal scaling. When no variable zooms in the whole figure,
-    each stage of ``stage_groups`` tries the same rule on its own panels. The footnote then names
-    the zoomed variables (and stages) and counts the markers outside the new limits. The module
+    window and the zoomed panels lose equal scaling. Then each stage of ``stage_groups`` tries
+    the same rule on its own panels, in the ranges that the first zoom leaves, without the marker
+    sets of the genetic-algorithm candidates. The footnote then names the
+    zoomed variables (and stages) and counts the markers outside the new limits. The module
     docstring explains the reasons.
 
     Parameters
@@ -910,8 +923,13 @@ def _zoom_to_designs(
     zoomed, _ = _zoom_windows(axes, equal_scale)
     # A stage whose marks stay close (the parents and children of a converged genetic
     # algorithm) zooms further on its own, in the ranges that the zoom of the whole figure
-    # leaves, while a stage with far marks (mutated candidates) keeps them.
-    extra = [_zoom_windows(group, equal_scale, zoomed)[0] for group in stage_groups]
+    # leaves. The candidates of the genetic algorithm outside the highlighted couple do not
+    # count there: far mutated candidates would hide the decision of the couple in one glyph.
+    extra = [_zoom_windows(group, equal_scale, zoomed, _CANDIDATES)[0] for group in stage_groups]
+    without_candidates = [
+        any(collection in _CANDIDATES for axis in group for collection in axis.collections)
+        for group in stage_groups
+    ]
     if not zoomed and not any(extra):
         return
     outside = 0
@@ -924,17 +942,20 @@ def _zoom_to_designs(
                 unequal = unequal or lost
     else:
         outside, unequal = _apply_zoom(figure, axes, zoomed, equal_scale)
-    # Stages with the same further-zoomed variables share one note.
-    by_names: dict[str, list[str]] = {}
-    for number, windows in enumerate(extra, start=1):
+    # Stages with the same further-zoomed variables and the same rule share one note.
+    by_names: dict[tuple[str, bool], list[str]] = {}
+    for number, (windows, partial) in enumerate(
+        zip(extra, without_candidates, strict=True), start=1
+    ):
         if windows:
-            by_names.setdefault(_joined_names(windows), []).append(str(number))
+            by_names.setdefault((_joined_names(windows), partial), []).append(str(number))
     zoom_notes = [
         f"axes zoomed to the designs in {_joined_names(zoomed)} (not the bounds)" if zoomed else "",
         *(
             f"{'stage' if len(numbers) == 1 else 'stages'} {', '.join(numbers)}: axes zoomed to "
             f"the designs of {'this stage' if len(numbers) == 1 else 'these stages'} in {names}"
-            for names, numbers in by_names.items()
+            + (", without the candidates of other couples" if partial else "")
+            for (names, partial), numbers in by_names.items()
         ),
     ]
     notes = [

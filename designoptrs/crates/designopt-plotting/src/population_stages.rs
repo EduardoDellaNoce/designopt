@@ -47,7 +47,16 @@ const MAX_PANELS: usize = 64;
 /// Footnote of the differential-evolution views: the rule of binomial recombination, which the
 /// recombination panel shows only as a displacement from target to trial.
 const RECOMBINATION_NOTE: &str = "recombination: each trial coordinate comes from the donor vector or from the target; at least one comes from the donor vector";
-const STACK_FOOTNOTE: &str = "stack counts: designs within 0.5 % of the bound range (of the axis range on zoomed axes), in both plotted coordinates, of the most crowded point of the panel";
+const STACK_FOOTNOTE: &str = "stack counts: n ... here = n designs within 0.5 % of the axis range (at most of the bound range) of the most crowded point of the panel, in both coordinates";
+/// Footnote of the differential-evolution views that states the donor rule. The projection onto
+/// the bounds can change the length and the direction of the step, so the step arrow, which ends
+/// at the recorded donor vector, is not always F times the difference.
+const DONOR_NOTE: &str = "donor vector: x_r1 + F (x_r2 − x_r3), projected onto the bounds";
+/// Layers of genetic-algorithm candidates that the zoom of one stage leaves out. A mutation can
+/// move a candidate across the whole domain; the highlighted candidates keep their squares, so the
+/// zoom of the mutation and survivor stages shows the decision of the highlighted couple and marks
+/// the far candidates with edge glyphs.
+const CANDIDATE_LAYERS: [&str; 3] = ["mutated candidate", "candidate discarded", "candidate kept"];
 
 /// Population optimizer whose stages a view draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -727,6 +736,9 @@ pub(crate) struct StageView {
 /// A polyline of design rows in all design coordinates.
 type Polyline<'a> = Vec<ArrayView1<'a, f64>>;
 
+/// The zoom window of each design variable, or `None` where the variable keeps its range.
+type Windows = Vec<Option<(f64, f64)>>;
+
 /// A connector set: role text, dash flag, and polylines.
 type ConnectorSet<'a> = (&'static str, bool, Vec<Polyline<'a>>);
 
@@ -880,7 +892,7 @@ fn traced_particle(velocities: ArrayView2<'_, f64>) -> usize {
 }
 
 /// Return the footnote lines of a record above the stack footnote: the connector-sample note, when
-/// not every decision is joined, and the recombination rule of differential evolution.
+/// not every decision is joined, and the donor and recombination rules of differential evolution.
 pub(crate) fn record_notes(record: &PopulationStageRecord<'_>) -> Vec<String> {
     let (count, name, what) = match record {
         PopulationStageRecord::DifferentialEvolution { donor_indices, .. } => {
@@ -898,6 +910,7 @@ pub(crate) fn record_notes(record: &PopulationStageRecord<'_>) -> Vec<String> {
         .into_iter()
         .collect();
     if record.stage() == PopulationStage::DifferentialEvolution {
+        lines.push(DONOR_NOTE.to_string());
         lines.push(RECOMBINATION_NOTE.to_string());
     }
     lines
@@ -1244,9 +1257,9 @@ fn differential_evolution_panels<'a>(
     donor_panel
         .connectors
         .push(("base member x_r1 to its donor vector", false, donor_lines));
-    // The donor rule of the target: a step arrow from the base member x_r1 to the donor, and a
-    // dashed link from x_r3 to x_r2, the difference that F scales. Inside the bounds, the step is
-    // parallel to the difference in every projection.
+    // The donor rule of the target: a step arrow from the base member x_r1 to the recorded
+    // (projected) donor, and a dashed link from x_r3 to x_r2, the difference that F scales. Inside
+    // the bounds, the step is parallel to the difference in every projection.
     donor_panel.step = Some((members[0], donor_row));
     donor_panel.links = vec![vec![members[2], members[1]]];
     donor_panel.dashed_links = true;
@@ -1261,7 +1274,10 @@ fn differential_evolution_panels<'a>(
             "donor vector of the target",
             LegendSymbol::Ring(RingRole::Donor),
         ),
-        ("step F (x_r2 − x_r3)", LegendSymbol::Step),
+        (
+            "step of the target: x_r1 to its donor vector",
+            LegendSymbol::Step,
+        ),
         (
             "difference x_r3 to x_r2",
             LegendSymbol::Links { dashed: true },
@@ -2141,10 +2157,11 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 /// markers of every layer and the highlighted rings, which the windows keep.
 ///
 /// `stages` is the number of stage panels per pair whose panels zoom further on their own (four
-/// for differential evolution and the genetic algorithm, zero for particle swarm); `equal_scale`
-/// keeps one screen scale (see [`zoom_windows`]). The windows of the whole view come first; then
-/// each stage (the panels `s`, `s + stages`, ...) tries the rule in the ranges they leave. Return
-/// the zoomed variables, the count of markers outside the windows, and the footnote line, or
+/// for a differential-evolution or genetic-algorithm view of one pair, zero otherwise);
+/// `equal_scale` keeps one screen scale (see [`zoom_windows`]). The windows of the whole view come
+/// first; then each stage (the panels `s`, `s + stages`, ...) tries the rule in the ranges they
+/// leave, without the genetic-algorithm candidates of [`CANDIDATE_LAYERS`]. Return the zoomed
+/// variables, the count of markers outside the windows, and the footnote line, or
 /// `None` when no variable zooms.
 fn zoom(
     panels: &mut [StagePanel],
@@ -2179,12 +2196,35 @@ fn zoom(
         .zip(&shared)
         .map(|(limit, window)| window.unwrap_or(*limit))
         .collect();
-    let extra: Vec<Vec<Option<(f64, f64)>>> = (0..stages)
+    // The candidates of the genetic algorithm outside the highlighted couple do not count for the
+    // zoom of one stage (see `CANDIDATE_LAYERS`).
+    let without_candidates = |index: usize| -> (ZoomPanel, bool) {
+        let panel = &panels[index];
+        let mut zoom = zoomed[index].clone();
+        let candidates = panel.layers.iter().any(|layer| {
+            CANDIDATE_LAYERS.contains(&layer.role.as_str()) && !layer.points.is_empty()
+        });
+        zoom.points = panel
+            .layers
+            .iter()
+            .filter(|layer| !CANDIDATE_LAYERS.contains(&layer.role.as_str()))
+            .flat_map(|layer| layer.points.iter().copied())
+            .chain(zoom.traced.iter().copied())
+            .collect();
+        (zoom, candidates)
+    };
+    let (extra, partial): (Vec<Windows>, Vec<bool>) = (0..stages)
         .map(|s| {
-            let group: Vec<ZoomPanel> = zoomed.iter().skip(s).step_by(stages).cloned().collect();
-            zoom_windows(&group, &shown, equal_scale)
+            let (group, candidates): (Vec<ZoomPanel>, Vec<bool>) = (s..panels.len())
+                .step_by(stages)
+                .map(without_candidates)
+                .unzip();
+            (
+                zoom_windows(&group, &shown, equal_scale),
+                candidates.into_iter().any(|c| c),
+            )
         })
-        .collect();
+        .unzip();
     let any = |windows: &[Option<(f64, f64)>]| windows.iter().any(Option::is_some);
     if !any(&shared) && !extra.iter().any(|w| any(w)) {
         return None;
@@ -2220,22 +2260,27 @@ fn zoom(
             joined_names(&shared, names)
         ));
     }
-    // Stages with the same further-zoomed variables share one note.
-    let mut by_names: Vec<(String, Vec<String>)> = Vec::new();
+    // Stages with the same further-zoomed variables and the same rule share one note.
+    let mut by_names: Vec<((String, bool), Vec<String>)> = Vec::new();
     for (s, windows) in extra.iter().enumerate().filter(|(_, w)| any(w)) {
-        let text = joined_names(windows, names);
-        match by_names.iter_mut().find(|(t, _)| *t == text) {
+        let key = (joined_names(windows, names), partial[s]);
+        match by_names.iter_mut().find(|(k, _)| *k == key) {
             Some((_, numbers)) => numbers.push((s + 1).to_string()),
-            None => by_names.push((text, vec![(s + 1).to_string()])),
+            None => by_names.push((key, vec![(s + 1).to_string()])),
         }
     }
-    for (text, numbers) in by_names {
+    for ((text, without), numbers) in by_names {
         let one = numbers.len() == 1;
         parts.push(format!(
-            "{} {}: axes zoomed to the designs of {} in {text}",
+            "{} {}: axes zoomed to the designs of {} in {text}{}",
             if one { "stage" } else { "stages" },
             numbers.join(", "),
             if one { "this stage" } else { "these stages" },
+            if without {
+                ", without the candidates of other couples"
+            } else {
+                ""
+            },
         ));
     }
     let line = zoom_line(parts.join("; "), outside, unequal);
@@ -2325,7 +2370,7 @@ pub(crate) fn zoom_windows(
     panels: &[ZoomPanel],
     ranges: &[(f64, f64)],
     equal_scale: bool,
-) -> Vec<Option<(f64, f64)>> {
+) -> Windows {
     let d = ranges.len();
     let mut values: Vec<Option<Vec<f64>>> = vec![None; d];
     let mut traced: Vec<Vec<f64>> = vec![Vec::new(); d];
@@ -2549,10 +2594,10 @@ pub(crate) fn build(
                         legend.push(StageLegendEntry { text, present });
                         symbols.push(LegendSymbol::Layer(i));
                     }
-                    for (role, dashed, lines) in &content.connectors {
-                        // A connector set whose lines all have zero length in every shown pair
-                        // (parents that coincide) draws nothing, so its entry is absent.
-                        let drawn = lines.iter().any(|line| {
+                    // A line set whose lines all have zero length in every shown pair (parents
+                    // that coincide) draws nothing, so its entry is absent.
+                    let drawn = |lines: &[Vec<ArrayView1<'_, f64>>]| {
+                        lines.iter().any(|line| {
                             line.windows(2).any(|w| {
                                 pairs.iter().any(|&[p, q]| {
                                     [(p, limits[p]), (q, limits[q])]
@@ -2562,17 +2607,23 @@ pub(crate) fn build(
                                         })
                                 })
                             })
-                        });
+                        })
+                    };
+                    for (role, dashed, lines) in &content.connectors {
                         legend.push(StageLegendEntry {
                             text: (*role).into(),
-                            present: drawn,
+                            present: drawn(lines),
                         });
                         symbols.push(LegendSymbol::Connector { dashed: *dashed });
                     }
                     for (text, symbol) in &content.extras {
+                        let present = match symbol {
+                            LegendSymbol::Links { .. } => drawn(&content.links),
+                            _ => true,
+                        };
                         legend.push(StageLegendEntry {
                             text: (*text).into(),
-                            present: true,
+                            present,
                         });
                         symbols.push(*symbol);
                     }
@@ -2676,8 +2727,11 @@ pub(crate) fn build(
             let mut k = keep.iter();
             symbols.retain(|_| *k.next().expect("aligned"));
         }
+        // The stages of the one pair zoom on their own; a view of several pairs keeps one window
+        // per variable in every stage, so the highlighted design keeps its place along each row.
         let (stages, equal_scale) = match stage {
             PopulationStage::ParticleSwarm => (0, true),
+            _ if pairs.len() > 1 => (0, false),
             _ => (stage.panels_per_pair(), false),
         };
         if let Some((zoomed, outside, line)) =

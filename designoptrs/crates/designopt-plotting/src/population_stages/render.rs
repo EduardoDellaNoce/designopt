@@ -5,8 +5,8 @@
 
 use super::{
     Fill, LayerStyle, LegendSymbol, ObjectiveGrid, PopulationStage, PopulationStageHistory,
-    PopulationStageOptions, RingRole, StageLegendEntry, StagePanel, StageView, build, record_notes,
-    record_title, resolve_pairs,
+    PopulationStageOptions, RingRole, StageLegendEntry, StagePanel, StageView, build,
+    check_history, join_names, record_notes, record_title, resolve_pairs,
 };
 use crate::field::{FieldLimits, contours_2d};
 use crate::frame::{Canvas, Decor, Shape, marker_with_edge, open_marker_svg, text_width};
@@ -74,6 +74,10 @@ const LEGEND_OVERLAP: f64 = 14.0;
 const RING_DASHED: &str = "4.3 2.6";
 /// Dash array of dotted rings (donor, child), in pixels.
 const RING_DOTTED: &str = "1.7 2.3";
+/// Stroke width in pixels of the leaders from names and counts to their marks, in the grey of the
+/// connectors: thinner than the 0.8-pixel connector lines, so a leader does not read as a data
+/// line.
+const LEADER_WIDTH: f64 = 0.55;
 
 /// Draw a population stage view as one SVG figure.
 ///
@@ -83,7 +87,8 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// Inputs: `history`, `frame`, `contour`, and `options` as for
 /// [`population_stage_data`](super::population_stage_data), and `figure`:
 /// - `figure.width` and `figure.height` are the largest size of each panel in pixels; about 330 by
-///   300 gives balanced panels. A panel with one screen scale on both axes drops the empty side
+///   300 gives balanced panels. A grid of `m > 2` rows scales both by `2.5 / m` (to at least 200
+///   pixels), so a large grid keeps legible text when the figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
 ///   bands of its data area, so each grid column is as wide as its panels and its stage legend
 ///   need, and two panels are apart by the label margin only. The panel height then changes so
 ///   that the whole view takes the nearest figure shape ([`crate::style::nearest_shape_height`]).
@@ -111,10 +116,14 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// two distinct inner levels, six evenly spaced levels; none for a constant field), the thin
 /// outline of the bounds (bound limits only), the connector lines, the velocity arrows, the
 /// marker layers (kept designs and the global best on top), the dark links and the step arrow of
-/// the highlighted decision (its head ends at the edge of the ring at its end), the rings with
-/// their names, the global best again (so a ring does not hide it), the stack note, and the grey
-/// edge triangles of a zoom. Rings closer than two thirds of their diameter shrink to the marker
-/// size, so two outlines do not merge into one glyph. Trial vectors and candidates are upward triangles, and stars are as large
+/// the highlighted decision (its head ends at the edge of the ring at its end), the white ring
+/// halos, the markers under the halos again, the ring outlines with their names, the global best
+/// again (so a ring does not hide it), the stack note, and the grey edge triangles of a zoom. The
+/// halo of one ring therefore hides neither a marker nor another outline. Rings closer than two
+/// thirds of their diameter shrink to the marker size, so two outlines do not merge into one
+/// glyph, and rings that overlap share one name. A donor ring on its base member x_r1 hides the
+/// step, so its name gives the step in the two panel coordinates (`r1, donor: step (+0.05,
+/// −0.04)`). Trial vectors and candidates are upward triangles, and stars are as large
 /// as the Matplotlib stars of DesignOptPy. Green filled markers are kept designs and red open markers discarded
 /// designs. Unlike the red crosses of the other figures, the stage views keep the role shape
 /// (circle for a member, triangle for a candidate) as the second cue, because the shape tells
@@ -153,6 +162,22 @@ pub fn population_stage_svg(
     figure: &FigureOptions,
 ) -> Result<SvgPlot> {
     figure.validate()?;
+    // A grid of more than two rows keeps about the height of 2.5 cells, as a population matrix
+    // does, so its text stays legible when the figure is fit to a screen.
+    let (stage, d) = check_history(history)?;
+    let (_, grid, _) = resolve_pairs(stage, d, options)?;
+    let shrunk;
+    let figure = if grid[0] > 2 {
+        let scale = |size: u32| ((f64::from(size) * 2.5 / grid[0] as f64).round() as u32).max(200);
+        shrunk = FigureOptions {
+            width: scale(figure.width),
+            height: scale(figure.height),
+            ..figure.clone()
+        };
+        &shrunk
+    } else {
+        figure
+    };
     // The view first draws its cells `figure.height` high, each column as wide as its panels and
     // legends need. Then it takes the nearest figure shape (`nearest_shape_height`): the cell
     // height changes by the height difference over the rows, and the view is drawn again with the
@@ -705,11 +730,34 @@ fn wrap(text: &str, width: f64, size: f64) -> Vec<String> {
     }
 }
 
-/// Break a line at spaces into lines of at most `width` pixels (see [`wrap`]).
+/// Break a line at spaces into lines of at most `width` pixels (see [`wrap`]). A parenthesis of at
+/// most 40 characters stays on one line.
 fn wrap_words(text: &str, width: f64, size: f64) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut open: Option<usize> = None;
+    let mut offset = 0;
+    for word in text.split(' ') {
+        let rest = &text[offset..];
+        offset += word.len() + 1;
+        match open {
+            Some(start) => {
+                let joined = format!("{} {word}", words[start]);
+                words[start] = joined;
+            }
+            None => words.push(word.to_string()),
+        }
+        let last = words.len() - 1;
+        if word.contains('(') && !word.contains(')') {
+            // A parenthesis opens: the next words join this one until it closes.
+            let short = rest.find(')').is_some_and(|end| end <= 40);
+            open = short.then_some(last);
+        } else if word.contains(')') {
+            open = None;
+        }
+    }
     let mut lines = Vec::new();
     let mut line = String::new();
-    for word in text.split(' ') {
+    for word in &words {
         let candidate = if line.is_empty() {
             word.to_string()
         } else {
@@ -883,23 +931,58 @@ fn ring_dash(role: RingRole) -> Option<&'static str> {
 /// Draw one highlight ring of `role` at `(x, y)`: a white halo under a near-black open circle or
 /// square. A square is inscribed in a circle of `radius`.
 fn draw_ring(svg: &mut String, role: RingRole, x: f64, y: f64, radius: f64) {
+    draw_ring_part(svg, role, x, y, radius, true);
+    draw_ring_part(svg, role, x, y, radius, false);
+}
+
+/// Draw the white halo (`halo`) or the near-black outline of one highlight ring (see
+/// [`draw_ring`]). A panel draws every halo before any outline, so the halo of one ring does not
+/// erase the outline of another.
+fn draw_ring_part(svg: &mut String, role: RingRole, x: f64, y: f64, radius: f64, halo: bool) {
     let (shape, r) = if role.is_square() {
         (Shape::Square, radius / (2f64.sqrt() * 0.886))
     } else {
         (Shape::Circle, radius)
     };
-    open_marker_svg(svg, shape, x, y, r, BACKGROUND_COLOR, 4.7, None, 1.0);
-    open_marker_svg(
-        svg,
-        shape,
-        x,
-        y,
-        r,
-        HIGHLIGHT_COLOR,
-        1.73,
-        ring_dash(role),
-        1.0,
-    );
+    if halo {
+        open_marker_svg(svg, shape, x, y, r, BACKGROUND_COLOR, 4.7, None, 1.0);
+    } else {
+        open_marker_svg(
+            svg,
+            shape,
+            x,
+            y,
+            r,
+            HIGHLIGHT_COLOR,
+            1.73,
+            ring_dash(role),
+            1.0,
+        );
+    }
+}
+
+/// Return a value with its sign and two significant digits, such as `+0.012` or `−0.3`: fixed
+/// point down to 1e-6 in magnitude, scientific below; zero or a nonfinite value gives `0`.
+fn signed(value: f64) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return "0".into();
+    }
+    let digits = 1 - value.abs().log10().floor() as i32;
+    let text = if digits <= 6 {
+        format!("{value:+.*}", digits.max(0) as usize)
+    } else {
+        format!("{value:+.1e}")
+    };
+    text.replace('-', "−")
+}
+
+/// Return whether the segment `a`-`b` properly crosses the segment `c`-`d`; segments that only
+/// touch at an end point (two leaders from one ring) do not cross.
+fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+    let side = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
+        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+    };
+    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
 }
 
 /// Draw an arrow from `start` to `end` in screen coordinates with a filled head of `head` pixels.
@@ -1039,6 +1122,9 @@ fn polyline_path(path: &mut String, canvas: &Canvas, points: &[[f64; 2]]) {
 /// A box in SVG pixels: `[left, top, right, bottom]`.
 type Rect = [f64; 4];
 
+/// A leader in page pixels: from its mark to the nearest point of its text box.
+type Leader = [(f64, f64); 2];
+
 /// Candidate distances in pixels from a ring to its name, nearest first.
 const NAME_DISTANCES: [f64; 5] = [9.0, 16.0, 24.0, 34.0, 48.0];
 
@@ -1069,14 +1155,19 @@ fn nearest_on(rect: Rect, point: (f64, f64)) -> (f64, f64) {
 /// `inward` (`right`, `top`) names the side tried first: a note toward the right or top of
 /// `point` when true. The cost adds, in square pixels: a very large cost per pixel outside
 /// `area`; a hundred times the area shared with `placed`, each box widened by one character width,
-/// so two notes never touch and read as one phrase; a marker footprint times the weight of each
+/// so two notes never touch and read as one phrase, and ten times that again for the area shared
+/// without the widening, so two texts never print over each other; a marker footprint times the weight of each
 /// of `marks` (`(x, y, weight)`) under the text, where a mark counts as under the text when the
 /// text box widened by `reach` pixels (the marker radius) holds it; half that footprint per weight
 /// of each mark within `reach` of the leader (the segment from `point` to the nearest point of the
 /// text box), except the marks within `skip` pixels of `point` (its own ring or stack), and two
 /// footprints per 4 pixels of leader inside a box of `placed` that does not hold `point` (a leader
-/// through another name or ring); and half the squared distance, so a near position wins when the other
-/// costs are equal.
+/// through another name or ring); a hundred times one square text height per crossing with one
+/// of `leaders` (segments placed before), so two leaders do not form an X that swaps their names;
+/// four footprints times
+/// the squared excess, in text heights, of a leader longer than three text heights, so a long
+/// leader does not read as a data line; and half the squared distance, so a near position wins
+/// when the other costs are equal. `placed` and `leaders` come as one pair.
 #[allow(clippy::too_many_arguments)]
 fn place_note(
     point: (f64, f64),
@@ -1085,7 +1176,7 @@ fn place_note(
     inward: (bool, bool),
     distances: &[f64],
     area: Rect,
-    placed: &[Rect],
+    (placed, leaders): (&[Rect], &[Leader]),
     marks: &[(f64, f64, f64)],
     (reach, skip): (f64, f64),
 ) -> NoteSpot {
@@ -1125,6 +1216,15 @@ fn place_note(
                     .map(|other| {
                         let w = (rect[2] + gap).min(other[2]) - (rect[0] - gap).max(other[0]);
                         let h = (rect[3] + gap).min(other[3]) - (rect[1] - gap).max(other[1]);
+                        w.max(0.0) * h.max(0.0)
+                    })
+                    .sum();
+                // Text on text (without the widening) costs ten times more again.
+                let collided: f64 = placed
+                    .iter()
+                    .map(|other| {
+                        let w = rect[2].min(other[2]) - rect[0].max(other[0]);
+                        let h = rect[3].min(other[3]) - rect[1].max(other[1]);
                         w.max(0.0) * h.max(0.0)
                     })
                     .sum();
@@ -1168,9 +1268,14 @@ fn place_note(
                 } else {
                     0.0
                 };
+                let crossings = leaders
+                    .iter()
+                    .filter(|[a, b]| segments_cross(point, end, *a, *b))
+                    .count() as f64;
+                let excess = ((length2.sqrt() - 3.0 * size) / size).max(0.0);
                 let cost = 1.0e6 * outside
-                    + 100.0 * shared
-                    + footprint * (covered + crossed)
+                    + 100.0 * (shared + 10.0 * collided + size * size * crossings)
+                    + footprint * (covered + crossed + 4.0 * excess * excess)
                     + 0.5 * (dx * dx + distance * distance);
                 if best.as_ref().is_none_or(|(c, _)| cost < *c) {
                     best = Some((
@@ -1470,7 +1575,33 @@ fn draw_panel(
     svg.push_str("</g><g>");
     svg.push_str("<g class=\"highlight-ring\">");
     for &(role, (x, y), radius) in &drawn_rings {
-        draw_ring(&mut svg, role, x, y, radius);
+        draw_ring_part(&mut svg, role, x, y, radius, true);
+    }
+    svg.push_str("</g>");
+    // The markers under a halo are drawn again, so a halo hides no design; the outlines follow.
+    svg.push_str("<g class=\"under-ring\">");
+    for top in [false, true] {
+        for (layer, style) in panel
+            .layers
+            .iter()
+            .zip(styles)
+            .filter(|(_, s)| s.top == top)
+        {
+            let radius = view.base_radius * style.area.sqrt();
+            for p in layer.points.iter().filter(|p| finite(p)) {
+                let (x, y) = canvas.point(p[0], p[1]);
+                if drawn_rings
+                    .iter()
+                    .any(|(_, c, r)| (c.0 - x).hypot(c.1 - y) <= r + 2.4 + radius)
+                {
+                    draw_mark(&mut svg, style, x, y, radius);
+                }
+            }
+        }
+    }
+    svg.push_str("</g><g class=\"highlight-ring\">");
+    for &(role, (x, y), radius) in &drawn_rings {
+        draw_ring_part(&mut svg, role, x, y, radius, false);
     }
     svg.push_str("</g>");
     // The global best lies above the rings, so the ring of a particle on it does not hide it.
@@ -1551,14 +1682,54 @@ fn draw_panel(
         })
         .collect();
     let font = sizes.note;
+    // Rings that overlap on the screen (centers closer than one ring diameter) share one name, so
+    // two leaders do not end at one spot.
+    let at = |p: &[f64; 2]| canvas.point(p[0], p[1]);
+    let overlap = |p: &[f64; 2], q: &[f64; 2]| {
+        let (a, b) = (at(p), at(q));
+        (a.0 - b.0).hypot(a.1 - b.1) < 2.0 * ring_radius
+    };
+    let mut named: Vec<([f64; 2], Vec<String>)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let Some(name) = &ring.name else { continue };
+        match named.iter_mut().find(|(p, _)| overlap(p, &ring.point)) {
+            Some((_, names)) => names.push(name.clone()),
+            None => named.push((ring.point, vec![name.clone()])),
+        }
+    }
+    // The donor panel of differential evolution rings x_r1, x_r2, x_r3 (members, in this order)
+    // and the donor.
+    let ring_of = |role: RingRole| {
+        highlight
+            .rings
+            .iter()
+            .find(|ring| ring.role == role && finite(&ring.point))
+            .map(|ring| ring.point)
+    };
+    let mut leaders: Vec<Leader> = Vec::new();
+    for (point_data, names) in &named {
+        let parts: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut name = join_names(&parts);
+        if let (Some(base), Some(donor)) = (ring_of(RingRole::Member), ring_of(RingRole::Donor))
+            && overlap(&base, &donor)
+            && overlap(point_data, &donor)
+        {
+            // A donor ring on its base member x_r1 hides the step arrow, so the name gives the
+            // step from x_r1 to the donor vector in the two panel coordinates.
+            name = format!(
+                "r1, donor: step ({}, {})",
+                signed(donor[0] - base[0]),
+                signed(donor[1] - base[1])
+            );
+        }
+        let name = &name;
+        let ring_point = *point_data;
         // The name tries the side toward the panel center first, with a thin leader to its ring.
         let inward = (
-            ring.point[0] - panel.x_limits.0 <= 0.5 * spans[0],
-            ring.point[1] - panel.y_limits.0 <= 0.5 * spans[1],
+            ring_point[0] - panel.x_limits.0 <= 0.5 * spans[0],
+            ring_point[1] - panel.y_limits.0 <= 0.5 * spans[1],
         );
-        let point = canvas.point(ring.point[0], ring.point[1]);
+        let point = canvas.point(ring_point[0], ring_point[1]);
         let width = text_width(&escape(name), font);
         let spot = place_note(
             point,
@@ -1567,11 +1738,12 @@ fn draw_panel(
             inward,
             &NAME_DISTANCES,
             area,
-            &placed,
+            (&placed, &leaders),
             &marks,
             (reach, ring_radius + 2.0),
         );
         placed.push(spot.rect);
+        leaders.push([point, nearest_on(spot.rect, point)]);
         // The leader runs from the ring edge to the nearest point of the text box.
         let end = nearest_on(spot.rect, point);
         let length = (end.0 - point.0).hypot(end.1 - point.1);
@@ -1592,12 +1764,12 @@ fn draw_panel(
             }));
             write!(
                 svg,
-                "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\"/>",
+                "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"{LEADER_WIDTH}\"/>",
                 start.0,
                 start.1,
                 end.0,
                 end.1,
-                hex(NEUTRAL_COLOR),
+                hex(PHASE_COLOR),
             )
             .unwrap();
         }
@@ -1628,14 +1800,14 @@ fn draw_panel(
             (right, top),
             &STACK_DISTANCES,
             area,
-            &placed,
+            (&placed, &leaders),
             &marks,
             (reach, 2.0 * reach),
         );
         let end = nearest_on(spot.rect, point);
         write!(
             svg,
-            "<g class=\"stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{n}\" stroke-width=\"0.8\"/><circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"1.6\" fill=\"{n}\" stroke=\"{BACKGROUND}\" stroke-width=\"0.5\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
+            "<g class=\"stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{l}\" stroke-width=\"{LEADER_WIDTH}\"/><circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"1.6\" fill=\"{n}\" stroke=\"{BACKGROUND}\" stroke-width=\"0.5\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
             point.0,
             point.1,
             end.0,
@@ -1649,6 +1821,7 @@ fn draw_panel(
             escape(&note.text),
             h = hex(HIGHLIGHT_COLOR),
             n = hex(NEUTRAL_COLOR),
+            l = hex(PHASE_COLOR),
         )
         .unwrap();
     }
