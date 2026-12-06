@@ -146,9 +146,12 @@ def test_population_progress_shows_each_pair_once_with_style_overrides() -> None
                 ("next", result.history[-1].population),
             ):
                 assert_xy_data((axis,), identifier, expected[:, [first, second]])
-    # The bounds [-1, 1] are shown with a 3 % display margin on each side.
-    np.testing.assert_allclose(plotted.axes[0].get_xlim(), [-1.06, 1.06])
-    np.testing.assert_allclose(plotted.axes[0].get_ylim(), [-1.06, 1.06])
+    # The designs fill less than a third of the bounds [-1, 1], so the axes zoom to them.
+    figure = plotted.axes[0].get_figure(root=True)
+    assert figure is not None
+    assert "axes zoomed to the designs" in figure.get_suptitle()
+    for limits in (plotted.axes[0].get_xlim(), plotted.axes[0].get_ylim()):
+        assert -1.0 < limits[0] < limits[1] < 1.0
 
 
 def test_population_progress_selected_variables_show_every_selected_pair() -> None:

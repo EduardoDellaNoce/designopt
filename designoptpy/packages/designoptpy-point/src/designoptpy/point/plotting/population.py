@@ -62,6 +62,7 @@ from .animation import (
 from .base import (
     DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
     DENSE_POINTS,
+    DESIGN_MARGIN,
     LandscapeGrid,
     PlotOptions,
     PlotResult,
@@ -70,6 +71,7 @@ from .base import (
     _artist_options,
     _check_landscape_budget,
     _close_new_figures_on_error,
+    _design_limits,
     _figure_context,
     _finalize_plot,
     _finish_owned_figure,
@@ -90,9 +92,13 @@ from .base import (
     _variable_names,
 )
 from .stages import (
+    _FOOTNOTE_LINES,
     _STAGE_NAMES,
+    _UNTITLED_HEIGHTS,
     HIGHLIGHT_GID,
+    STACK_TOLERANCE,
     FrameUpdate,
+    _contour_note,
     _filled,
     _fit_stack_footnote,
     _marker_area,
@@ -100,7 +106,15 @@ from .stages import (
     _resolve_population_stage,
     _set_stage_title,
     _stage_panels,
+    _wrap_to_width,
 )
+
+ZOOM_SPAN = 1.0 / 3.0
+"""Largest spread of the central designs at which a variable zooms, as a fraction of its axis range.
+
+A third keeps a population that spreads over a fair part of the bounds in the full view, and
+zooms a swarm or a converged population that would otherwise fill a small corner of each panel.
+"""
 
 MAX_MATRIX_VARIABLES = 6
 """Default number of design variables in the generic population scatterplot matrix (the matrix cap).
@@ -118,10 +132,13 @@ def plot_population(
 ) -> PlotResult:
     """Plot the initial and final populations beside the best-objective history.
 
-    For one variable, the initial and final populations lie on two horizontal rows. Otherwise the
-    first panel projects the first two design coordinates; above two variables, the legend names
-    them. Initial members are open grey circles and final members blue filled circles. An open
-    dark diamond marks the returned best design. The second panel draws the best objective as
+    For one variable, the initial and final populations lie on two horizontal rows over the
+    bounds, each labeled with its population size, and the second panel takes the larger width.
+    Otherwise the first panel projects the first two design coordinates; above two variables, the
+    legend names them. Initial members are open grey circles and final members blue filled
+    circles. An open dark diamond, larger than the markers, marks the returned best design; a note
+    counts the final members on it. The title names the method, the last iteration, and the
+    population size. The second panel draws the best objective as
     steps over the recorded iteration numbers, because it changes only when a generation finds a
     better design. Its axis is logarithmic when its positive values span more than two decades.
 
@@ -159,9 +176,26 @@ def plot_population(
     )
     iterations = np.asarray([0, *[item.iteration for item in result.history]])
     dense = iterations.size > DENSE_POINTS
+    frames = _population_iterations(result)
+    # The record type names the method; a result without generation records keeps the generic
+    # name.
+    method = _STAGE_NAMES.get(
+        str(_resolve_population_stage("auto", frames)) if frames else "none", "Population"
+    )
+    best = np.asarray(result.point, dtype=np.float64).reshape(-1)
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.7))
+        figure, axes_array = plt.subplots(
+            1,
+            2,
+            figsize=(9.4, 4.7),
+            # The strip of one variable needs little width; the history takes the rest.
+            gridspec_kw={"width_ratios": (1.0, 1.5)} if dimension == 1 else None,
+        )
         axes = tuple(np.asarray(axes_array).reshape(-1))
+        figure.suptitle(
+            f"{method}, iteration {result.n_iterations}, "
+            f"population size {result.final_population.shape[0]}"
+        )
         if dimension == 1:
             axes[0].scatter(
                 result.initial_population[:, 0],
@@ -173,9 +207,36 @@ def plot_population(
                 np.ones(result.final_population.shape[0]),
                 **final_options,
             )
-            axes[0].set_yticks([0.0, 1.0], ["initial", "final"])
+            axes[0].set_yticks(
+                [0.0, 1.0],
+                [
+                    f"initial\n{result.initial_population.shape[0]} members",
+                    f"final\n{result.final_population.shape[0]} members",
+                ],
+            )
             axes[0].set_ylim(-0.5, 1.5)
             axes[0].set_xlabel(names[0])
+            # The strip spans the bounds, as the projections of more variables do.
+            low, high = _design_limits(result, 0)
+            margin = DESIGN_MARGIN * (high - low)
+            axes[0].set_xlim(low - margin, high + margin)
+            # Final members on the best design hide under the diamond; a note counts them,
+            # within the stack tolerance of the stage figures.
+            final = result.final_population[:, 0]
+            on_best = int(
+                np.count_nonzero(np.abs(final - best[0]) <= STACK_TOLERANCE * (high - low))
+            )
+            if on_best > 1:
+                axes[0].annotate(
+                    f"{on_best} final members here",
+                    xy=(float(best[0]), 1.0),
+                    xytext=(0.0, -16.0),
+                    textcoords="offset points",
+                    ha="center",
+                    va="top",
+                    fontsize=0.85 * plt.rcParams["font.size"],
+                    color=NEUTRAL_COLOR,
+                )
         else:
             axes[0].scatter(
                 result.initial_population[:, 0], result.initial_population[:, 1], **initial_options
@@ -186,16 +247,15 @@ def plot_population(
             axes[0].set_xlabel(names[0])
             axes[0].set_ylabel(names[1])
             _set_design_axis_limits(axes[0], result, 0, 1)
-        best = np.asarray(result.point, dtype=np.float64).reshape(-1)
         axes[0].plot(
             best[:1],
             best[1:2] if dimension > 1 else [1.0],
             linestyle="None",
             marker="D",
-            markersize=10.0,
+            markersize=13.0,
             markerfacecolor="none",
             markeredgecolor=NEUTRAL_COLOR,
-            markeredgewidth=1.6,
+            markeredgewidth=1.4,
             zorder=4.0,
             clip_on=False,
             in_layout=False,
@@ -618,11 +678,12 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
 
     The function collects the shown marker positions of every panel by variable, through the axis
     labels. A variable zooms when its central designs, between the 1 and 99 percent quantiles,
-    span at most 15 percent of its axis range and more than 1e-5 of it. The highlighted designs
-    always count as central. The new limits are 1.2 times that span, in every panel that shows
-    the variable. A figure with equal-scaling panels (particle swarm) zooms only when every shown
-    variable zooms, with one common window size. The title then names the zoomed variables and
-    counts the markers outside the new limits. The module docstring explains the reasons.
+    span at most :data:`ZOOM_SPAN` of its axis range and more than 1e-5 of it. The highlighted
+    designs always count as central. The new limits are 1.2 times that span, in every panel that
+    shows the variable. A figure with equal-scaling panels (particle swarm) zooms only when every
+    shown variable zooms, with one common window size. The title (the footnote of a one-column
+    figure) then names the zoomed variables and counts the markers outside the new limits. The
+    module docstring explains the reasons.
 
     Parameters
     ----------
@@ -663,7 +724,7 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
         if traced.size:
             central_low = min(central_low, float(traced.min()))
             central_high = max(central_high, float(traced.max()))
-        if central_high - central_low > 0.15 * span:
+        if central_high - central_low > ZOOM_SPAN * span:
             continue
         # A population collapsed to a point (spread below a hundred-thousandth of the range)
         # keeps the full view: a window that narrow would show one marker and hide the
@@ -727,21 +788,42 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
             if name in zoomed:
                 set_limits(*zoomed[name])
                 # Few ticks with full numbers: long numbers of a narrow window need room, and
-                # an offset text (a power of ten) would collide with the legend above.
-                coordinate_axis.set_major_locator(MaxNLocator(3))
+                # an offset text (a power of ten) would collide with the legend above. The small
+                # panels of a one-column figure take two ticks.
+                coordinate_axis.set_major_locator(
+                    MaxNLocator(2 if figure in _UNTITLED_HEIGHTS else 3)
+                )
                 formatter = coordinate_axis.get_major_formatter()
                 if isinstance(formatter, ScalarFormatter):
                     formatter.set_useOffset(False)
                     formatter.set_scientific(False)
     unequal = any(axis.axison and axis.get_aspect() != 1.0 for axis in equal)
+    # Mathtext names join inside one expression, so the list never breaks between names.
+    shown = sorted(zoomed)
+    if all(len(name) > 1 and name[0] == name[-1] == "$" for name in shown):
+        joined = "$" + r",\,".join(name[1:-1] for name in shown) + "$"
+    else:
+        joined = ", ".join(shown)
     notes = [
-        f"axes zoomed to the designs in {', '.join(sorted(zoomed))} (not the bounds)",
+        f"axes zoomed to the designs in {joined} (not the bounds)",
         f"{outside} markers outside the views in total (grey triangles at the edges)"
         if outside
         else "",
         "some panels not to scale" if unequal else "",
     ]
-    figure.suptitle(f"{figure.get_suptitle()}\n" + ", ".join(note for note in notes if note))
+    text = ", ".join(note for note in notes if note)
+    if figure not in _UNTITLED_HEIGHTS:
+        figure.suptitle(f"{figure.get_suptitle()}\n{text}")
+        return
+    # A one-column figure has little width for its title, so the zoom note goes to the
+    # footnote, in its smaller font. The figure grows by the added lines (up to its shape
+    # limit), so the panels keep their size.
+    size = 0.8 * plt.rcParams["font.size"]
+    note = _wrap_to_width(text, 72.0 * figure.get_figwidth() - 12.0, size)
+    contour, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
+    _FOOTNOTE_LINES[figure] = ("\n".join(line for line in (contour, note) if line), stack)
+    untitled, shaped = _UNTITLED_HEIGHTS[figure]
+    _UNTITLED_HEIGHTS[figure] = (untitled + (note.count("\n") + 1) * 1.2 * size / 72.0, shaped)
 
 
 def _progress_figure(
@@ -996,7 +1078,8 @@ def _current_next_panels(
     pairs, cells, shown = _population_matrix(full_dimension, selected_variables)
     matrix_size = cells[-1][0] + 1
     if matrix_size == 1:
-        figure, axis = plt.subplots(figsize=figure_size("golden_landscape"))
+        # One panel with equal scaling: the square shape leaves no empty side bands.
+        figure, axis = plt.subplots(figsize=figure_size("square"))
         axes = (axis,)
     else:
         # A square figure: the matrix is square, and the title and legend take the band that
@@ -1034,6 +1117,11 @@ def _current_next_panels(
             levels=6,
             options=styles.contour,
             light=True,
+        )
+        figure.supxlabel(
+            _contour_note(styles.contour),
+            fontsize=0.8 * plt.rcParams["font.size"],
+            color=NEUTRAL_COLOR,
         )
     observed: np.ndarray | None = None
     if not use_design_space_as_axis_limits:

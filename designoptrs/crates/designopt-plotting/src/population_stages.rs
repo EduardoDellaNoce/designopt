@@ -25,11 +25,16 @@ pub const MAX_SWARM_PANELS: usize = 9;
 pub const MAX_CONNECTED_GROUPS: usize = 12;
 
 /// Distance within which designs count as one stack, as a fraction of the bound range of each
-/// plotted coordinate.
+/// plotted coordinate, or of the shown axis range when the axes are zoomed and that range is
+/// smaller.
 pub const STACK_TOLERANCE: f64 = 0.005;
 
 /// Largest number of named ring groups of the highlighted decision in one panel.
 const HIGHLIGHT_NAMES: usize = 4;
+/// Largest central spread of the designs, as a fraction of the display range of a variable, that
+/// zooms the variable in a static view: one third, so a population that fills a third of a
+/// panel or less gets the panel.
+const ZOOM_SPAN: f64 = 1.0 / 3.0;
 /// Display margin around the design bounds, as a fraction of each span.
 const DESIGN_MARGIN: f64 = 0.03;
 /// Display margin around observed populations, as a fraction of each span.
@@ -39,7 +44,7 @@ const EQUAL_SCALE_SPAN_RATIO: f64 = 4.0;
 /// Largest number of panels or grid cells of one view.
 const MAX_PANELS: usize = 64;
 /// Footnote of every stage view that shows a stack note: what a stack count includes.
-const STACK_FOOTNOTE: &str = "stack counts: designs within 0.5 % of the bound range, in both plotted coordinates, of the most crowded point of the panel";
+const STACK_FOOTNOTE: &str = "stack counts: designs within 0.5 % of the bound range (of the axis range on zoomed axes), in both plotted coordinates, of the most crowded point of the panel";
 
 /// Population optimizer whose stages a view draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +103,7 @@ impl PopulationStage {
         match self {
             Self::DifferentialEvolution => &[
                 "1. donor selection",
-                "2. donor vectors",
+                "2. donor vectors: x_r1 + F (x_r2 − x_r3)",
                 "3. recombination",
                 "4. survivor selection",
             ],
@@ -398,6 +403,13 @@ impl RingRole {
         if !word.is_empty() && word.chars().all(|c| c.is_ascii_digit()) {
             return Self::Member;
         }
+        // The donor members of differential evolution are named r1, r2, and r3.
+        if let Some(digits) = word.strip_prefix('r')
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit())
+        {
+            return Self::Member;
+        }
         match word {
             "member" => Self::Member,
             "donor" => Self::Donor,
@@ -460,9 +472,11 @@ pub struct HighlightRing {
 pub struct StageHighlight {
     /// Dark polylines in data units.
     pub links: Vec<Vec<[f64; 2]>>,
-    /// True when the links are dashed (the pulls of a particle to its best positions).
+    /// True when the links are dashed: the pulls of a particle to its best positions, or the
+    /// difference from `x_r3` to `x_r2` of a differential-evolution donor.
     pub dashed_links: bool,
-    /// The step arrow `[start, end]` of the traced particle, particle swarm only.
+    /// The step arrow `[start, end]`: the move of the traced particle (particle swarm), or the
+    /// step from the base member `x_r1` to the donor of the target (differential evolution).
     pub step: Option<[[f64; 2]; 2]>,
     /// Rings in decision order.
     pub rings: Vec<HighlightRing>,
@@ -482,8 +496,9 @@ pub struct StackNote {
 pub struct StageLegendEntry {
     /// Entry text; survivor entries carry their count, such as `target kept: 57`.
     pub text: String,
-    /// False when the entry has no marker with a finite position in this frame; an animation
-    /// frame draws it faded, and the static view removes it.
+    /// False when the entry has no marker with a finite position in this frame, or, for a
+    /// connector set, no line of nonzero length; an animation frame draws it faded, and the
+    /// static view removes it.
     pub present: bool,
 }
 
@@ -599,10 +614,10 @@ pub struct PopulationStageData {
 /// missing size from a given one.
 ///
 /// Static zoom: a converged population fills a tiny part of the design space, so the static view
-/// zooms each variable whose designs fill at most 15 % of its axis range. Per variable, the 1 %
+/// zooms each variable whose designs fill at most one third of its axis range. Per variable, the 1 %
 /// to 99 % quantiles (linear interpolation) of the marker and ring positions of every panel that
 /// shows it, widened to every ring, give a central span. The quantiles keep a few far outliers
-/// from blocking the zoom. The variable qualifies when that span is at most 15 % of its axis range
+/// from blocking the zoom. The variable qualifies when that span is at most one third of its axis range
 /// and at least `1e-5` of it; its window is the span center plus or minus 0.6 times the span. The
 /// zoom works per variable, not per panel, so panels that share a variable stay comparable. When a
 /// panel has one screen scale, the view zooms only if every shown variable qualifies, and then
@@ -874,13 +889,9 @@ fn title_tail(record: &PopulationStageRecord<'_>) -> Vec<String> {
                 "lines",
             ));
             let target = traced_target(accepted);
-            let members = donor_indices[target]
-                .iter()
-                .map(|i| (i + 1).to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
+            let [r1, r2, r3] = donor_indices[target].map(|i| i + 1);
             lines.push(format!(
-                "highlighted: target {}; its donor is built from members {members}; its trial is {}",
+                "highlighted: target {}; donor members r1, r2, r3 = {r1}, {r2}, {r3}; trial {}",
                 target + 1,
                 if accepted[target] {
                     "accepted"
@@ -942,7 +953,7 @@ fn title_tail(record: &PopulationStageRecord<'_>) -> Vec<String> {
                 "velocity arrows",
             ));
             lines.push(format!(
-                "highlighted: particle {} (largest velocity)",
+                "highlighted: particle {} (largest velocity magnitude)",
                 traced_particle(*velocities) + 1
             ));
         }
@@ -1025,11 +1036,17 @@ mod styles {
         )
     }
 
-    /// Yellow star of a donor vector or offspring, with a darker yellow edge.
+    /// Area factor of a star: a star of the crate encloses the area of a circle of the same
+    /// radius, so its tips reach 1.673 radii; this factor gives tips at one radius, the size of
+    /// the Matplotlib star of DesignOptPy for the same nominal area.
+    const STAR_AREA: f64 = 1.0 / (1.673 * 1.673);
+
+    /// Yellow star of a donor vector or child, with a darker yellow edge. `area` is the nominal
+    /// area, as in DesignOptPy.
     pub(super) fn star(area: f64, opacity: f64) -> LayerStyle {
         style(
             Shape::Star,
-            area,
+            area * STAR_AREA,
             Fill::Filled {
                 color: item_color(2),
                 edge: Some(darker_color(item_color(2), 0.6)),
@@ -1039,8 +1056,8 @@ mod styles {
         )
     }
 
-    /// Blue filled downward triangle of a trial vector or mutated candidate, with a white edge.
-    /// The crate reserves the open upward triangle for missing values.
+    /// Blue filled triangle of a trial vector or mutated candidate, with a white edge. The stage
+    /// drawing points it up, as DesignOptPy does.
     pub(super) fn candidate() -> LayerStyle {
         style(
             Shape::Triangle,
@@ -1082,7 +1099,7 @@ mod styles {
         }
     }
 
-    /// Small light-grey filled circle of a member replaced by offspring.
+    /// Small light-grey filled circle of a member replaced by a child.
     pub(super) fn replaced() -> LayerStyle {
         style(
             Shape::Circle,
@@ -1114,7 +1131,7 @@ mod styles {
     pub(super) fn global_best() -> LayerStyle {
         style(
             Shape::Star,
-            4.0,
+            4.0 * STAR_AREA,
             Fill::Filled {
                 color: item_color(2),
                 edge: Some(darker_color(item_color(2), 0.55)),
@@ -1144,8 +1161,8 @@ fn differential_evolution_panels<'a>(
     let selected = masked(current, &is_donor, true);
     let sample = connector_sample(donor_indices.len());
     // Connectors: a closed polygon through the three donor members of each sampled target; a
-    // line from each of those members to the donor vector of its target; a line from each
-    // sampled target to its trial vector.
+    // line from the base member x_r1 of each sampled target to its donor vector; a line from
+    // each sampled target to its trial vector.
     let selection: Vec<Vec<_>> = sample
         .iter()
         .map(|&t| {
@@ -1160,11 +1177,7 @@ fn differential_evolution_panels<'a>(
         .collect();
     let donor_lines: Vec<Vec<_>> = sample
         .iter()
-        .flat_map(|&t| {
-            donor_indices[t]
-                .iter()
-                .map(move |&m| vec![row(current, m), row(donors, t)])
-        })
+        .map(|&t| vec![row(current, donor_indices[t][0]), row(donors, t)])
         .collect();
     let recombination: Vec<Vec<_>> = sample
         .iter()
@@ -1196,18 +1209,24 @@ fn differential_evolution_panels<'a>(
             .chain(std::iter::once(members[0]))
             .collect(),
     ];
+    // The donor members are named by their role in the donor rule; the title gives their
+    // member numbers.
+    let donor_names = ["r1", "r2", "r3"];
     selection_panel.rings = std::iter::once((target_row, format!("target {}", target + 1)))
         .chain(
-            donor_indices[target]
+            members
                 .iter()
-                .zip(&members)
-                .map(|(i, &m)| (m, (i + 1).to_string())),
+                .zip(donor_names)
+                .map(|(&m, name)| (m, name.to_string())),
         )
         .collect();
     selection_panel.stacks = vec![("members", all_rows(current))];
     selection_panel.extras = vec![
         ("highlighted target", LegendSymbol::Ring(RingRole::Target)),
-        ("its donor members", LegendSymbol::Ring(RingRole::Member)),
+        (
+            "donor members of the target",
+            LegendSymbol::Ring(RingRole::Member),
+        ),
         ("highlighted links", LegendSymbol::Links { dashed: false }),
     ];
 
@@ -1217,17 +1236,40 @@ fn differential_evolution_panels<'a>(
     donor_panel.layer("donor vector", all_rows(donors), styles::star(2.0, 1.0));
     donor_panel
         .connectors
-        .push(("member to its donor vector", false, donor_lines));
-    donor_panel.links = members.iter().map(|&m| vec![m, donor_row]).collect();
-    donor_panel.rings = vec![(donor_row, "donor".into())];
-    donor_panel.extras = vec![("its donor vector", LegendSymbol::Ring(RingRole::Donor))];
+        .push(("base member x_r1 to its donor vector", false, donor_lines));
+    // The donor rule of the target: a step arrow from the base member x_r1 to the donor, and a
+    // dashed link from x_r3 to x_r2, the difference that F scales. Inside the bounds, the step is
+    // parallel to the difference in every projection.
+    donor_panel.step = Some((members[0], donor_row));
+    donor_panel.links = vec![vec![members[2], members[1]]];
+    donor_panel.dashed_links = true;
+    donor_panel.rings = members
+        .iter()
+        .zip(donor_names)
+        .map(|(&m, name)| (m, name.to_string()))
+        .chain(std::iter::once((donor_row, "donor".into())))
+        .collect();
+    donor_panel.extras = vec![
+        (
+            "donor vector of the target",
+            LegendSymbol::Ring(RingRole::Donor),
+        ),
+        ("step F (x_r2 − x_r3)", LegendSymbol::Step),
+        (
+            "difference x_r3 to x_r2",
+            LegendSymbol::Links { dashed: true },
+        ),
+    ];
 
     let trace = |panel: &mut PanelContent<'a>| {
         panel.links = vec![vec![target_row, trial_row]];
         panel.rings = vec![(target_row, "target".into()), (trial_row, "trial".into())];
         panel.extras = vec![
             ("highlighted target", LegendSymbol::Ring(RingRole::Target)),
-            ("its trial vector", LegendSymbol::Ring(RingRole::Trial)),
+            (
+                "trial vector of the target",
+                LegendSymbol::Ring(RingRole::Trial),
+            ),
         ];
     };
     let mut recombination_panel = PanelContent::new();
@@ -1380,12 +1422,12 @@ fn genetic_algorithm_panels<'a>(
 
     let mut crossover_panel = PanelContent::new();
     crossover_panel.layer("population member", all_rows(current), styles::member());
+    crossover_panel.layer("selected parent", parents, styles::selected(1.3));
     crossover_panel.layer(
-        "offspring",
+        "child",
         masked(offspring, is_offspring, true),
         styles::star(2.0, 1.0),
     );
-    crossover_panel.layer("selected parent", parents, styles::selected(1.3));
     crossover_panel
         .connectors
         .push(("parent to child to parent", false, crossover));
@@ -1403,11 +1445,14 @@ fn genetic_algorithm_panels<'a>(
         .enumerate()
         .map(|(k, &r)| (row(offspring, r), format!("child {}", k + 1)))
         .collect();
-    crossover_panel.extras = vec![("their children", LegendSymbol::Ring(RingRole::Child))];
+    crossover_panel.extras = vec![(
+        "children of the highlighted couple",
+        LegendSymbol::Ring(RingRole::Child),
+    )];
 
     let mut mutation_panel = PanelContent::new();
     mutation_panel.layer(
-        "member replaced by offspring",
+        "member replaced by a child",
         masked(current, is_offspring, true),
         styles::replaced(),
     );
@@ -1417,14 +1462,14 @@ fn genetic_algorithm_panels<'a>(
         styles::member(),
     );
     mutation_panel.layer(
-        "offspring",
+        "child",
         masked(offspring, is_offspring, true),
         styles::star(2.0, 1.0),
     );
     mutation_panel.layer("mutated candidate", all_rows(mutated), styles::candidate());
     mutation_panel
         .connectors
-        .push(("offspring to its mutated candidate", false, mutation));
+        .push(("child to its mutated candidate", false, mutation));
     mutation_panel.links = children
         .iter()
         .map(|&r| vec![row(offspring, r), row(mutated, r)])
@@ -1434,7 +1479,10 @@ fn genetic_algorithm_panels<'a>(
         .enumerate()
         .map(|(k, &r)| (row(mutated, r), format!("candidate {}", k + 1)))
         .collect();
-    mutation_panel.extras = vec![("their candidates", LegendSymbol::Ring(RingRole::Candidate))];
+    mutation_panel.extras = vec![(
+        "candidates of the highlighted couple",
+        LegendSymbol::Ring(RingRole::Candidate),
+    )];
 
     let new = use_new.iter().filter(|&&a| a).count();
     let mut survivor_panel = PanelContent::new();
@@ -1491,7 +1539,10 @@ fn genetic_algorithm_panels<'a>(
         )
         .collect();
     survivor_panel.extras = vec![
-        ("their candidates", LegendSymbol::Ring(RingRole::Candidate)),
+        (
+            "candidates of the highlighted couple",
+            LegendSymbol::Ring(RingRole::Candidate),
+        ),
         ("competing members", LegendSymbol::Ring(RingRole::Member)),
     ];
     vec![
@@ -1542,7 +1593,7 @@ fn particle_swarm_panel<'a>(
         (now, "now".into()),
         (row(following, particle), "next".into()),
     ];
-    panel.stacks = vec![("next particles", all_rows(following))];
+    panel.stacks = vec![("next positions", all_rows(following))];
     panel
 }
 
@@ -1921,6 +1972,18 @@ fn variable_limits(
     (limits, spans)
 }
 
+/// Return the default name of one-based design variable `k`: `x` with `k` in subscript digits
+/// (`x₁`), as the mathematical text of DesignOptPy shows it.
+pub(crate) fn default_variable_name(k: usize) -> String {
+    const DIGITS: [char; 10] = ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
+    let digits: String = k
+        .to_string()
+        .chars()
+        .map(|c| DIGITS[c.to_digit(10).unwrap_or(0) as usize])
+        .collect();
+    format!("x{digits}")
+}
+
 /// Project a design row onto a coordinate pair.
 fn project(design: &ArrayView1<'_, f64>, [a, b]: [usize; 2]) -> [f64; 2] {
     [design[a], design[b]]
@@ -1928,7 +1991,8 @@ fn project(design: &ArrayView1<'_, f64>, [a, b]: [usize; 2]) -> [f64; 2] {
 
 /// Return the stack note of named, projected design groups, or `None`.
 ///
-/// Inputs: groups of projected positions, and the bound ranges of the two plotted coordinates.
+/// Inputs: groups of projected positions, and the ranges of the two plotted coordinates (the bound
+/// ranges, or the shown axis ranges where a zoom makes them smaller).
 /// The tolerance of each coordinate is `max(STACK_TOLERANCE * range, smallest positive normal)`.
 /// For each design, the neighbors are the designs within the tolerance in both coordinates,
 /// itself included; the first design with the most neighbors marks the stack. Output: `None`
@@ -2006,10 +2070,47 @@ fn name_rings(rings: &mut [HighlightRing], names: &[String], spans: [f64; 2]) {
         let text = if unique.len() == 1 && members.len() > 1 {
             format!("{} (×{})", unique[0], members.len())
         } else {
-            unique.join(", ")
+            join_names(&unique)
         };
         rings[members[0]].name = Some(text);
     }
+}
+
+/// Join different ring names with `", "`, with numbered names of one role in one plural group:
+/// `["candidate 2", "member 1", "member 2"]` gives `"candidate 2, members 1, 2"`. A shorter name
+/// keeps a crowded group readable.
+fn join_names(names: &[&str]) -> String {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for name in names {
+        match name.split_once(' ') {
+            Some((role, number))
+                if number.chars().all(|c| c.is_ascii_digit())
+                    && ["member", "candidate", "child"].contains(&role) =>
+            {
+                match groups.iter_mut().find(|(r, _)| *r == role) {
+                    Some((_, numbers)) => numbers.push(number),
+                    None => groups.push((role, vec![number])),
+                }
+            }
+            _ => groups.push((name, Vec::new())),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(role, numbers)| match numbers.len() {
+            0 => role.to_string(),
+            1 => format!("{role} {}", numbers[0]),
+            _ => {
+                let plural = if role == "child" {
+                    "children".to_string()
+                } else {
+                    format!("{role}s")
+                };
+                format!("{plural} {}", numbers.join(", "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Return the quantile `q` in `[0, 1]` of sorted finite values by linear interpolation between
@@ -2108,8 +2209,8 @@ pub(crate) fn marker_area(rows: usize) -> f64 {
 /// Inputs: the panels, the display limits of every design variable (`limits[v]`, the same in every
 /// panel that shows `v`), and the variable names. Behavior: a variable whose central designs (the
 /// 1 % and 99 % quantiles of the finite marker coordinates of every panel that shows it, with the
-/// NumPy linear rule, widened to keep every highlighted design) span at most 15 % of its display
-/// range and at least `1e-5` of it gets the window `center ± 0.6 ×` that span in every panel. When
+/// NumPy linear rule, widened to keep every highlighted design) span at most one third
+/// ([`ZOOM_SPAN`]) of its display range and at least `1e-5` of it gets the window `center ± 0.6 ×` that span in every panel. When
 /// some panel has one screen scale, the zoom applies only when every shown variable zooms, with one
 /// common half-width (the largest), so every panel with one screen scale keeps it. Markers outside
 /// a window are recorded in `outside`.
@@ -2156,7 +2257,8 @@ pub(crate) fn zoom_panels(
             central_low = central_low.min(x);
             central_high = central_high.max(x);
         }
-        if central_high - central_low > 0.15 * span || central_high - central_low < 1e-5 * span {
+        if central_high - central_low > ZOOM_SPAN * span || central_high - central_low < 1e-5 * span
+        {
             continue;
         }
         let half = 0.6 * (central_high - central_low);
@@ -2242,7 +2344,7 @@ pub(crate) fn build(
     options.validate()?;
     let (stage, d) = check_history(history)?;
     let names: Vec<String> = if options.variable_names.is_empty() {
-        (1..=d).map(|i| format!("x{i}")).collect()
+        (1..=d).map(default_variable_name).collect()
     } else if options.variable_names.len() == d {
         options.variable_names.clone()
     } else {
@@ -2282,6 +2384,7 @@ pub(crate) fn build(
     let mut layer_styles = Vec::new();
     let mut legend_symbols = Vec::new();
     let mut ring_names = Vec::new();
+    let mut panel_stacks = Vec::new();
     for (pair_index, &pair) in pairs.iter().enumerate() {
         let [a, b] = pair;
         let equal_aspect = match stage {
@@ -2326,10 +2429,23 @@ pub(crate) fn build(
                         legend.push(StageLegendEntry { text, present });
                         symbols.push(LegendSymbol::Layer(i));
                     }
-                    for (role, dashed, _) in &content.connectors {
+                    for (role, dashed, lines) in &content.connectors {
+                        // A connector set whose lines all have zero length in every shown pair
+                        // (parents that coincide) draws nothing, so its entry is absent.
+                        let drawn = lines.iter().any(|line| {
+                            line.windows(2).any(|w| {
+                                pairs.iter().any(|&[p, q]| {
+                                    [(p, limits[p]), (q, limits[q])]
+                                        .iter()
+                                        .any(|&(v, (lo, hi))| {
+                                            (w[0][v] - w[1][v]).abs() > 2e-3 * (hi - lo)
+                                        })
+                                })
+                            })
+                        });
                         legend.push(StageLegendEntry {
                             text: (*role).into(),
-                            present: true,
+                            present: drawn,
                         });
                         symbols.push(LegendSymbol::Connector { dashed: *dashed });
                     }
@@ -2342,16 +2458,14 @@ pub(crate) fn build(
                     }
                 }
             }
-            let stack_groups: Vec<(&str, Vec<[f64; 2]>)> = content
-                .stacks
-                .iter()
-                .map(|(name, rows)| (*name, rows.iter().map(|r| project(r, pair)).collect()))
-                .collect();
-            let stack = if stack_groups.is_empty() {
-                None
-            } else {
-                stack_note(&stack_groups, [ranges[a], ranges[b]])
-            };
+            // The stack notes are counted once the axis limits are final (after a zoom).
+            panel_stacks.push(
+                content
+                    .stacks
+                    .iter()
+                    .map(|(name, rows)| (*name, rows.iter().map(|r| project(r, pair)).collect()))
+                    .collect::<Vec<(&str, Vec<[f64; 2]>)>>(),
+            );
             panels.push(StagePanel {
                 cell: pair_index * stage.panels_per_pair() + stage_index,
                 pair,
@@ -2409,7 +2523,7 @@ pub(crate) fn build(
                         })
                         .collect(),
                 },
-                stack_note: stack,
+                stack_note: None,
                 legend,
                 x_limits: limits[a],
                 y_limits: limits[b],
@@ -2430,11 +2544,9 @@ pub(crate) fn build(
     let mut title = record_title(record, &pair_note);
     let mut zoomed_variables = Vec::new();
     let mut outside_markers = 0;
-    let footnote = if animated {
-        Some(STACK_FOOTNOTE.to_string())
-    } else {
-        // The static view lists only the entries with a marker; counted survivor entries,
-        // connectors, and ring roles always stay.
+    if !animated {
+        // The static view lists only the entries with a marker or a visible connector line;
+        // counted survivor entries and ring roles always stay.
         for (panel, symbols) in panels.iter_mut().zip(legend_symbols.iter_mut()) {
             let keep: Vec<bool> = panel.legend.iter().map(|e| e.present).collect();
             let mut k = keep.iter();
@@ -2447,11 +2559,23 @@ pub(crate) fn build(
             outside_markers = outside;
             title.push(line);
         }
-        panels
-            .iter()
-            .any(|p| p.stack_note.is_some())
-            .then(|| STACK_FOOTNOTE.to_string())
-    };
+    }
+    // A stack is counted within a fraction of the bound range, or of the shown axis range when
+    // the axes are zoomed: on zoomed axes, designs within 0.5 % of the bound range can lie far
+    // apart on the screen, and a count would then name designs that the panel shows apart.
+    for (panel, groups) in panels.iter_mut().zip(&panel_stacks) {
+        if groups.is_empty() {
+            continue;
+        }
+        let [a, b] = panel.pair;
+        let shown = [
+            ranges[a].min(panel.x_limits.1 - panel.x_limits.0),
+            ranges[b].min(panel.y_limits.1 - panel.y_limits.0),
+        ];
+        panel.stack_note = stack_note(groups, shown);
+    }
+    let footnote = (animated || panels.iter().any(|p| p.stack_note.is_some()))
+        .then(|| STACK_FOOTNOTE.to_string());
     // Ring names are placed in the final panel geometry: groups use the shown axis spans.
     for (panel, names) in panels.iter_mut().zip(&ring_names) {
         let spans = [

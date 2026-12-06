@@ -148,7 +148,7 @@
  "expected": {
   "title": [
    "Particle swarm, iteration 2, population size 6",
-   "highlighted: particle 4 (largest velocity)"
+   "highlighted: particle 4 (largest velocity magnitude)"
   ],
   "panels": [
    {
