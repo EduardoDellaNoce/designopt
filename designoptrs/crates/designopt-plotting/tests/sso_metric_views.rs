@@ -435,6 +435,26 @@ fn off_scale_measure_names_its_value() {
     );
 }
 
+/// Measures more than eight decades below the peak are marked on the bottom edge and named.
+#[test]
+fn tiny_early_measures_are_marked_below_the_log_axis() {
+    // The axis spans 10^-8 to 10^0 below the peak 0.5; the first two measures lie below it.
+    let measures = vec![1e-20, 1e-12, 1e-3, 0.5, 0.1];
+    let history = SsoRunHistory {
+        measure_before_trim: measures.clone(),
+        measure_after_trim: measures,
+        normalized_measure: None,
+        final_measure: Some(0.1),
+        ..shared(SsoRunKind::Box)
+    };
+    let views = sso_metric_views(&history, &SsoMetricOptions::default()).unwrap();
+    let text = visible(&views[0].plot.svg);
+    assert!(
+        text.contains("off scale, marked at the bottom: k = 1: 1.00 × 10-20; k = 2: 1.00 × 10-12"),
+        "{text}"
+    );
+}
+
 /// Misaligned series and a stage of the wrong run kind are input errors.
 #[test]
 fn misaligned_series_are_input_errors() {

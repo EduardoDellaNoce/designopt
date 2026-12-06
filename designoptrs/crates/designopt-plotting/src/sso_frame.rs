@@ -159,6 +159,40 @@ fn tick_markup(text: &str) -> String {
     label_markup(text, TextInterpreter::Tex)
 }
 
+/// Return the drawn width in pixels of SVG text markup at `size` pixels.
+///
+/// The text of a `tspan` with a relative `font-size` (a subscript or superscript of
+/// [`frame_markup`] or [`label_markup`]) counts at that smaller size, so a mathematics span is
+/// measured as drawn, not as a run of full-size characters.
+pub(crate) fn markup_width(markup: &str, size: f64) -> f64 {
+    let mut width = 0.0;
+    // Size factor of each open tspan; the base text has 1.
+    let mut factors = vec![1.0];
+    let mut rest = markup;
+    while let Some(start) = rest.find('<') {
+        let factor = *factors.last().expect("the base factor stays");
+        width += text_width(&rest[..start], size * factor);
+        let end = rest[start..]
+            .find('>')
+            .map_or(rest.len(), |e| start + e + 1);
+        let tag = &rest[start..end];
+        if tag.starts_with("</tspan") {
+            if factors.len() > 1 {
+                factors.pop();
+            }
+        } else if tag.starts_with("<tspan") {
+            let relative = tag
+                .split_once("font-size=\"")
+                .and_then(|(_, value)| value.split_once("%\""))
+                .and_then(|(percent, _)| percent.parse::<f64>().ok())
+                .map_or(1.0, |percent| percent / 100.0);
+            factors.push(factor * relative);
+        }
+        rest = &rest[end..];
+    }
+    width + text_width(rest, size * factors.last().expect("the base factor stays"))
+}
+
 /// Tick rule of one axis.
 #[derive(Clone, Debug, Default)]
 pub(crate) enum TickSpec {
@@ -187,6 +221,8 @@ pub(crate) struct AxisSpec {
     pub(crate) ticks: TickSpec,
     /// Write the tick labels (false for upper panels of a stack).
     pub(crate) tick_labels: bool,
+    /// Draw the tick marks (false for category axes, such as the stage names of bar rows).
+    pub(crate) tick_marks: bool,
 }
 
 impl AxisSpec {
@@ -200,6 +236,7 @@ impl AxisSpec {
             label: label.into(),
             ticks: TickSpec::Auto,
             tick_labels: true,
+            tick_marks: true,
         }
     }
 
@@ -222,6 +259,7 @@ impl AxisSpec {
             label: label.into(),
             ticks: TickSpec::Auto,
             tick_labels: true,
+            tick_marks: true,
         }
     }
 
@@ -234,6 +272,12 @@ impl AxisSpec {
     /// Return this axis without tick labels.
     pub(crate) fn unlabeled(mut self) -> Self {
         self.tick_labels = false;
+        self
+    }
+
+    /// Return this axis without tick marks; its tick labels stay.
+    pub(crate) fn without_tick_marks(mut self) -> Self {
+        self.tick_marks = false;
         self
     }
 
@@ -599,6 +643,20 @@ pub(crate) enum Mark {
     /// Bracket under the top edge from `x[0]` to `x[1]` with one upward arrow at its middle, for
     /// many values above the axis at neighboring positions.
     Bracket { x: [f64; 2], color: [u8; 3] },
+    /// Downward arrow whose head touches the bottom edge at `x`, for a value below the axis.
+    ArrowBelow { x: f64, color: [u8; 3] },
+    /// Bracket over the bottom edge from `x[0]` to `x[1]` with one downward arrow at its middle,
+    /// for many values below the axis at neighboring positions.
+    BracketBelow { x: [f64; 2], color: [u8; 3] },
+    /// Small open arrowheads that give the direction of path segments, each in its own color.
+    /// A head sits at the middle of its segment as drawn, or at 40, 60, 30, or 70 % of it, at
+    /// the first place at least `clear` pixels from both segment ends and from every point of
+    /// `avoid`; a segment without such a place gets no head, so no head covers a marker.
+    Heads {
+        segments: Vec<([[f64; 2]; 2], [u8; 3])>,
+        avoid: Vec<[f64; 2]>,
+        clear: f64,
+    },
     /// Open ring of a radius in pixels around a data point.
     Ring {
         point: [f64; 2],
@@ -639,6 +697,11 @@ pub(crate) struct Panel {
     pub(crate) top: Option<TopAxis>,
     /// Title at the left above the panel; empty for none.
     pub(crate) title_left: String,
+    /// Text size of the left title in pixels; `None` keeps the panel caption size (see
+    /// [`FrameText`]).
+    pub(crate) title_left_size: Option<f64>,
+    /// Color of the left title; `None` keeps the figure text color.
+    pub(crate) title_left_color: Option<[u8; 3]>,
     /// Title at the right above the panel; one entry per line.
     pub(crate) title_right: Vec<String>,
     /// Color of the right title.
@@ -652,8 +715,12 @@ pub(crate) struct Panel {
     pub(crate) break_bottom: bool,
     /// Draw two diagonal strokes on the top edge (lower panel of an axis break).
     pub(crate) break_top: bool,
-    /// Extra right margin in pixels, for direct labels beside the axes.
+    /// Extra right margin in pixels, for direct labels or the side key beside the axes.
     pub(crate) right_room: f64,
+    /// Legend entries in one column right of the axes, centered on its height, one legend row
+    /// apart; empty for none. The view gives the panel the room for them in `right_room` and
+    /// `min_height`.
+    pub(crate) side_key: Vec<Key>,
     /// Draw horizontal grid lines at the vertical ticks.
     pub(crate) grid: bool,
     /// Keep the data area square: it shrinks to the largest square that fits its place and is
@@ -680,6 +747,8 @@ impl Panel {
             right: None,
             top: None,
             title_left: String::new(),
+            title_left_size: None,
+            title_left_color: None,
             title_right: Vec::new(),
             title_right_color: crate::style::NEUTRAL_COLOR,
             title_right_size: None,
@@ -687,6 +756,7 @@ impl Panel {
             break_bottom: false,
             break_top: false,
             right_room: 0.0,
+            side_key: Vec::new(),
             grid: true,
             square: false,
             label_size: None,
@@ -761,6 +831,9 @@ pub(crate) enum Key {
         shape: MarkerShape,
         paint: GlyphPaint,
     },
+    /// A short line with a small open arrowhead at its middle, pointing right: the key of a path
+    /// with [`Mark::Heads`].
+    Arrow { text: String, stroke: Stroke },
     /// A filled patch.
     Patch { text: String, fill: Fill },
     /// Adjoining patches that share the width of one patch, one per fill: one key for the same
@@ -778,6 +851,7 @@ impl Key {
     fn markup(&self, text: FrameText) -> Option<String> {
         match self {
             Self::Line { text: entry, .. }
+            | Self::Arrow { text: entry, .. }
             | Self::Glyph { text: entry, .. }
             | Self::Patch { text: entry, .. }
             | Self::Swatches { text: entry, .. }
@@ -789,7 +863,9 @@ impl Key {
     /// Width of the entry handle in pixels.
     fn handle_width(&self) -> f64 {
         match self {
-            Self::Line { .. } | Self::Patch { .. } | Self::Swatches { .. } => 30.0,
+            Self::Line { .. } | Self::Arrow { .. } | Self::Patch { .. } | Self::Swatches { .. } => {
+                30.0
+            }
             Self::Glyph { .. } => 14.0,
             Self::Header { .. } | Self::Break => -6.0,
         }
@@ -852,7 +928,7 @@ fn tick_width(axis: &AxisSpec, count: usize, text: FrameText) -> f64 {
     }
     axis.ticks(count)
         .iter()
-        .map(|(_, label)| text_width(&tick_markup(label), text.ticks))
+        .map(|(_, label)| markup_width(&tick_markup(label), text.ticks))
         .fold(0.0, f64::max)
 }
 
@@ -883,8 +959,11 @@ pub(crate) fn right_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
 
 /// Return the band above a panel: titles and top axis.
 fn top_band(panel: &Panel, text: FrameText) -> f64 {
-    let titles =
-        lines(&panel.title_left).max(panel.title_right.len()) as f64 * (text.caption + 3.0);
+    let left =
+        lines(&panel.title_left) as f64 * (panel.title_left_size.unwrap_or(text.caption) + 3.0);
+    let right =
+        panel.title_right.len() as f64 * (panel.title_right_size.unwrap_or(text.caption) + 3.0);
+    let titles = left.max(right);
     let top = panel.top.as_ref().map_or(0.0, |top| {
         8.0 + text.ticks + 4.0 + lines(&top.label) as f64 * (panel.axis_label_size(text) + 4.0)
     });
@@ -929,7 +1008,7 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
                 format!("{line} {word}")
             };
             if !line.is_empty()
-                && text_width(&frame_markup(&candidate, TextInterpreter::Tex), size) > limit
+                && markup_width(&frame_markup(&candidate, TextInterpreter::Tex), size) > limit
             {
                 result.push(std::mem::take(&mut line));
                 line = word.to_string();
@@ -947,10 +1026,21 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
 fn key_width(key: &Key, text: FrameText) -> f64 {
     let width = key.markup(text).map_or(0.0, |m| {
         m.split('\n')
-            .map(|line| text_width(line, text.legend))
+            .map(|line| markup_width(line, text.legend))
             .fold(0.0, f64::max)
     });
     key.handle_width() + 6.0 + width + 18.0
+}
+
+/// Return the room in pixels that a [`Panel::side_key`] of `keys` needs right of the axes, and its
+/// height, with the text sizes `text`.
+pub(crate) fn side_key_size(keys: &[Key], text: FigureText) -> [f64; 2] {
+    let text = FrameText::of(text);
+    let widest = keys
+        .iter()
+        .map(|key| key_width(key, text) - 18.0)
+        .fold(0.0, f64::max);
+    [10.0 + widest, keys.len() as f64 * text.legend_row]
 }
 
 /// Return the number of text lines of a legend entry: a line break in its text starts a line.
@@ -1014,6 +1104,15 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64) {
             if let Some((shape, paint)) = glyph {
                 glyph_svg(svg, *shape, x + 15.0, middle, 4.0, *paint);
             }
+        }
+        Key::Arrow { stroke, .. } => {
+            write!(
+                svg,
+                "<path d=\"M{x:.2},{middle:.2}h30\" fill=\"none\"{}/>",
+                stroke.attributes()
+            )
+            .unwrap();
+            direction_head(svg, (x, middle), (x + 30.0, middle), &[], 0.0, stroke.color);
         }
         Key::Glyph { shape, paint, .. } => glyph_svg(svg, *shape, x + 7.0, middle, 4.5, *paint),
         Key::Patch { fill, .. } => {
@@ -1314,17 +1413,25 @@ fn total_height(figure: &FigureSpec) -> f64 {
                 .map(|panel| bottom_band(panel, text))
                 .fold(0.0, f64::max);
     }
-    let notes: usize = figure
+    let notes: f64 = figure
         .notes
         .iter()
-        .map(|note| wrap(note, figure.width - 16.0, text.note).len())
+        .flat_map(|note| wrap(note, figure.width - 16.0, text.note))
+        .map(|line| note_line_height(&line, text))
         .sum();
     let count_line = if figure.items.is_empty() {
         8.0
     } else {
         text.note + 10.0
     };
-    (top + 4.0 + notes as f64 * (text.note + 4.0) + count_line).round()
+    (top + 4.0 + notes + count_line).round()
+}
+
+/// Return the height in pixels of one caption note line: the note size and 4 pixels, and 4 more
+/// above a line with a superscript (a power of ten), which rises above the other text.
+fn note_line_height(line: &str, text: FrameText) -> f64 {
+    let raised = text.markup(line).contains("baseline-shift=\"super\"");
+    text.note + 4.0 + if raised { 4.0 } else { 0.0 }
 }
 
 /// Lay out and draw a figure on one SVG canvas.
@@ -1471,7 +1578,11 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     } else {
         text.note + 10.0
     };
-    let height = (notes_top + note_lines.len() as f64 * (text.note + 4.0) + count_line).round();
+    let note_heights: Vec<f64> = note_lines
+        .iter()
+        .map(|line| note_line_height(line, text))
+        .collect();
+    let height = (notes_top + note_heights.iter().sum::<f64>() + count_line).round();
     // The text sizes set the margins and bands. Margins wider than the figure leave a data area
     // outside it, and huge sizes give a nonfinite or unbounded layout: the text does not fit.
     let inside = |rect: &Rect| {
@@ -1596,11 +1707,12 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         let row = &figure.rows[*row_index];
         draw_panel(&mut svg, &row.panels[*panel_index], *rect, clip, text);
     }
-    for (index, line) in note_lines.iter().enumerate() {
+    let mut baseline = notes_top;
+    for (line, height) in note_lines.iter().zip(&note_heights) {
+        baseline += height;
         write!(
             svg,
-            "<text x=\"8\" y=\"{:.2}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
-            notes_top + (index as f64 + 1.0) * (text.note + 4.0),
+            "<text x=\"8\" y=\"{baseline:.2}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
             text.note,
             text.markup(line)
         )
@@ -1623,6 +1735,88 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         skipped: figure.skipped,
         hidden_back_faces: 0,
     })
+}
+
+/// Draw the off-scale mark of an edge at the screen height `edge`: an arrow whose open head
+/// touches the edge at `x[0]` when `x[0] == x[1]`, else a bracket from `x[0]` to `x[1]` with one
+/// arrow at its middle. `toward` is 1 for the top edge (the arrow points up) and -1 for the
+/// bottom edge.
+fn edge_mark(svg: &mut String, x: [f64; 2], edge: f64, toward: f64, color: [u8; 3]) {
+    // Screen height at `depth` pixels inside the axes from the edge.
+    let inside = |depth: f64| edge + toward * depth;
+    let middle = 0.5 * (x[0] + x[1]);
+    let mut d = String::new();
+    if x[0] != x[1] {
+        // The bracket lies 12 pixels inside the edge, where a single arrow starts.
+        write!(
+            d,
+            "M{:.2},{:.2}V{:.2}H{:.2}V{:.2}",
+            x[0],
+            inside(16.0),
+            inside(12.0),
+            x[1],
+            inside(16.0)
+        )
+        .unwrap();
+    }
+    write!(
+        d,
+        "M{middle:.2},{:.2}V{edge:.2}M{:.2},{:.2}L{middle:.2},{edge:.2}L{:.2},{:.2}",
+        inside(12.0),
+        middle - 3.5,
+        inside(4.5),
+        middle + 3.5,
+        inside(4.5)
+    )
+    .unwrap();
+    write!(
+        svg,
+        "<path d=\"{d}\" stroke=\"{}\" stroke-width=\"1.4\" fill=\"none\"/>",
+        hex(color)
+    )
+    .unwrap();
+}
+
+/// Draw one open arrowhead (4.5 pixels long, 6 wide) on the screen segment from `start` to
+/// `end` at the first place of [`Mark::Heads`] that keeps `clear` pixels from the segment ends
+/// and from every point of `avoid`; draw nothing when no place does.
+fn direction_head(
+    svg: &mut String,
+    start: (f64, f64),
+    end: (f64, f64),
+    avoid: &[(f64, f64)],
+    clear: f64,
+    color: [u8; 3],
+) {
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let length = dx.hypot(dy);
+    if !(length > 0.0) {
+        return;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    for fraction in [0.5_f64, 0.4, 0.6, 0.3, 0.7] {
+        if fraction.min(1.0 - fraction) * length < clear {
+            continue;
+        }
+        let (mx, my) = (start.0 + fraction * dx, start.1 + fraction * dy);
+        if avoid.iter().any(|(x, y)| (x - mx).hypot(y - my) < clear) {
+            continue;
+        }
+        // The tip lies half a head length ahead of the place; the arms reach back from it.
+        let (tx, ty) = (mx + 2.25 * ux, my + 2.25 * uy);
+        let (bx, by) = (tx - 4.5 * ux, ty - 4.5 * uy);
+        write!(
+            svg,
+            "<path d=\"M{:.2},{:.2}L{tx:.2},{ty:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"1.2\" fill=\"none\" stroke-linejoin=\"miter\"/>",
+            bx - 3.0 * uy,
+            by + 3.0 * ux,
+            bx + 3.0 * uy,
+            by - 3.0 * ux,
+            hex(color)
+        )
+        .unwrap();
+        return;
+    }
 }
 
 /// Draw one panel: grid, marks, axes, ticks, labels, and titles, with the sizes of `text`.
@@ -1654,7 +1848,7 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: Fr
         while count > 2 {
             let widest = x_ticks
                 .iter()
-                .map(|(_, t)| text_width(&tick_markup(t), text.ticks))
+                .map(|(_, t)| markup_width(&tick_markup(t), text.ticks))
                 .fold(0.0, f64::max);
             let spacing = if x_ticks.len() > 1 {
                 rect.width / (x_ticks.len() - 1) as f64
@@ -1821,39 +2015,34 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: Fr
             }
             Mark::Arrow { x, color } => {
                 if let Some(sx) = px(*x) {
-                    let top = rect.top;
-                    write!(
-                        outside,
-                        "<path d=\"M{sx:.2},{:.2}V{top:.2}M{:.2},{:.2}L{sx:.2},{top:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"1.4\" fill=\"none\"/>",
-                        top + 12.0,
-                        sx - 3.5,
-                        top + 4.5,
-                        sx + 3.5,
-                        top + 4.5,
-                        hex(*color)
-                    )
-                    .unwrap();
+                    edge_mark(&mut outside, [sx, sx], rect.top, 1.0, *color);
                 }
             }
             Mark::Bracket { x, color } => {
                 if let (Some(x0), Some(x1)) = (px(x[0]), px(x[1])) {
-                    let top = rect.top;
-                    let middle = 0.5 * (x0 + x1);
-                    // The bracket lies 12 pixels below the edge, where a single arrow starts.
-                    write!(
-                        outside,
-                        "<path d=\"M{x0:.2},{:.2}V{:.2}H{x1:.2}V{:.2}M{middle:.2},{:.2}V{top:.2}M{:.2},{:.2}L{middle:.2},{top:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"1.4\" fill=\"none\"/>",
-                        top + 16.0,
-                        top + 12.0,
-                        top + 16.0,
-                        top + 12.0,
-                        middle - 3.5,
-                        top + 4.5,
-                        middle + 3.5,
-                        top + 4.5,
-                        hex(*color)
-                    )
-                    .unwrap();
+                    edge_mark(&mut outside, [x0, x1], rect.top, 1.0, *color);
+                }
+            }
+            Mark::ArrowBelow { x, color } => {
+                if let Some(sx) = px(*x) {
+                    edge_mark(&mut outside, [sx, sx], rect.top + rect.height, -1.0, *color);
+                }
+            }
+            Mark::BracketBelow { x, color } => {
+                if let (Some(x0), Some(x1)) = (px(x[0]), px(x[1])) {
+                    edge_mark(&mut outside, [x0, x1], rect.top + rect.height, -1.0, *color);
+                }
+            }
+            Mark::Heads {
+                segments,
+                avoid,
+                clear,
+            } => {
+                let avoid: Vec<(f64, f64)> = avoid.iter().filter_map(|p| point(*p)).collect();
+                for ([a, b], color) in segments {
+                    if let (Some(start), Some(end)) = (point(*a), point(*b)) {
+                        direction_head(svg, start, end, &avoid, *clear, *color);
+                    }
                 }
             }
             Mark::Ring {
@@ -1919,7 +2108,7 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: Fr
             write!(axes, "M{x:.2},{bottom:.2}v5").unwrap();
         }
     }
-    for (value, _) in &y_ticks {
+    for (value, _) in y_ticks.iter().filter(|_| panel.y.tick_marks) {
         if let Some(y) = py(*value) {
             write!(axes, "M{:.2},{y:.2}h-5", rect.left).unwrap();
         }
@@ -2103,17 +2292,37 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: Fr
         });
     if !panel.title_left.is_empty() {
         let count = lines(&panel.title_left);
+        let left_size = panel.title_left_size.unwrap_or(text.caption);
         for (index, line) in panel.title_left.split('\n').enumerate() {
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\">{}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\"{}>{}</text>",
                 rect.left,
-                title_base - (count - 1 - index) as f64 * (text.caption + 3.0),
-                text.caption,
+                title_base - (count - 1 - index) as f64 * (left_size + 3.0),
+                size_text(left_size),
+                panel
+                    .title_left_color
+                    .map_or(String::new(), |color| format!(" fill=\"{}\"", hex(color))),
                 text.markup(line)
             )
             .unwrap();
         }
+    }
+    // The side key: one column of entries right of the axes, centered on the axes height.
+    let key_top = rect.top + 0.5 * (rect.height - panel.side_key.len() as f64 * text.legend_row);
+    for (index, key) in panel.side_key.iter().enumerate() {
+        let middle = key_top + (index as f64 + 0.5) * text.legend_row;
+        let x = right + 10.0;
+        draw_key(svg, key, x, middle);
+        write!(
+            svg,
+            "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\">{}</text>",
+            x + key.handle_width() + 6.0,
+            middle + text.legend * 0.35,
+            size_text(text.legend),
+            key.markup(text).unwrap_or_default()
+        )
+        .unwrap();
     }
     let count = panel.title_right.len();
     let right_size = panel.title_right_size.unwrap_or(text.caption);
