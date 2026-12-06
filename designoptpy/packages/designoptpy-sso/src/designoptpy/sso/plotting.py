@@ -113,6 +113,7 @@ from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.patches import Patch
+from matplotlib.textpath import TextPath
 from matplotlib.ticker import FuncFormatter, MaxNLocator, MultipleLocator
 from matplotlib.transforms import offset_copy
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
@@ -3045,6 +3046,73 @@ def _edge_exit(values: FloatArray, index: int, top: float) -> float:
     return position
 
 
+def _label_rows(
+    starts: Sequence[float], widths: Sequence[float], gap: float, arrows: Sequence[float]
+) -> list[int]:
+    """Return a text row for each off-scale label, so labels in one row do not overlap.
+
+    Each label takes the highest row where it starts at least ``gap`` after the end of the
+    previous label in that row (first fit), so isolated labels stay on the top row. The
+    off-scale arrows reach down into the top row, so a label whose span holds an arrow of a
+    later iteration takes a lower row.
+
+    Parameters
+    ----------
+    starts : sequence of float
+        Left edges of the labels in increasing order, in points.
+    widths : sequence of float
+        Label widths in points, not negative.
+    gap : float
+        Least free space between two labels in one row, and between a label and an arrow, in
+        points.
+    arrows : sequence of float
+        Horizontal positions of the off-scale arrows, in the points of ``starts``.
+
+    Returns
+    -------
+    list of int
+        Row of each label: 0 is the top row, and each further row lies one text line lower.
+    """
+    ends: list[float] = [-np.inf]
+    rows: list[int] = []
+    for start, width in zip(starts, widths, strict=True):
+        end = start + width
+        # The arrow of a label lies left of its start; a later arrow can lie under the label.
+        top_free = not any(start < arrow < end + gap for arrow in arrows)
+        row = next(
+            (
+                row
+                for row, previous in enumerate(ends)
+                if start >= previous + gap and (row > 0 or top_free)
+            ),
+            len(ends),
+        )
+        if row == len(ends):
+            ends.append(start + width)
+        else:
+            ends[row] = start + width
+        rows.append(row)
+    return rows
+
+
+def _text_width(text: str, size: float) -> float:
+    """Return the width in points of one line of Matplotlib text, math text included.
+
+    Parameters
+    ----------
+    text : str
+        Text in the current font (math text between dollar signs).
+    size : float
+        Font size in points, positive.
+
+    Returns
+    -------
+    float
+        Width of the drawn glyph outlines, in points.
+    """
+    return float(TextPath((0.0, 0.0), text, size=size).get_extents().width)
+
+
 def _wrapped(note: str, width: int) -> str:
     """Return a note broken into lines of at most ``width`` characters, outside math text.
 
@@ -4045,8 +4113,8 @@ _FRACTION_TICKS = (0.0, 0.5, 1.0)
 # markers and get thinner, and bars become step areas.
 _DENSE_ITERATIONS = 40
 # Height in inches of the axes of a view with one axes over the iterations (or one path view).
-# At one column, every such view has this height, whatever its legend and caption need. At the
-# full width, it is the floor: a view whose legend and caption would leave a lower axes grows.
+# It is the floor: a view whose legend and caption would leave a lower axes grows. At one
+# column, the figure is first fitted to this height, and the figure shape then adds height.
 _PLOT_HEIGHT = 1.92
 # Most columns of a balanced legend at the full width (see _legend_layouts).
 _BALANCED_LEGEND_COLUMNS = 3
@@ -4569,16 +4637,16 @@ def _metric_views(
             legend.remove()
         # Stacked panels share one label column.
         figure.align_ylabels()
-        # At one column, a view with one axes over the iterations keeps the same plot height in
-        # every view: the figure grows or shrinks with its legend and caption rows instead of
-        # the axes. At the full width, the figure keeps its size, so the saved image keeps its
-        # golden shape: the legend and the caption rows take their room from the axes. Only
-        # when the axes would be lower than _PLOT_HEIGHT, which a long legend can cause, does
-        # the figure grow to keep that height, as at one column. It also grows when a vertical
-        # axis label, centered on the axes and longer than it, reaches past the canvas: each
-        # inch of growth moves both label ends half an inch away from the canvas edges. The
-        # layout is computed, the axes measured, and the figure height corrected, twice,
-        # because the layout depends a little on the figure height.
+        # At one column, a view with one axes over the iterations first takes the plot height
+        # _PLOT_HEIGHT: the figure grows or shrinks with its legend and caption rows instead of the
+        # axes. The figure shape below then adds height to the axes. At the full width, the figure
+        # keeps its size, so the saved image keeps its golden shape: the legend and the caption rows
+        # take their room from the axes. Only when the axes would be lower than _PLOT_HEIGHT, which
+        # a long legend can cause, does the figure grow to keep that height, as at one column. It
+        # also grows when a vertical axis label, centered on the axes and longer than it, reaches
+        # past the canvas: each inch of growth moves both label ends half an inch away from the
+        # canvas edges. The layout is computed, the axes measured, and the figure height corrected,
+        # twice, because the layout depends a little on the figure height.
         engine = figure.get_layout_engine()
         if fixed_height and engine is not None and get_renderer is not None:
             main_axis = figure.axes[0]
@@ -4601,15 +4669,14 @@ def _metric_views(
                 if growth <= 0.0:
                     break
                 figure.set_figheight(figure.get_figheight() + growth)
-        # At the full width, the saved image takes a figure shape (see
+        # The saved image takes a figure shape (see
         # designoptpy.core.plotting.style.nearest_shape_size). A view that grew to fit its axes
-        # takes the lowest shape that holds it; a view whose height follows its rows takes the
-        # nearest shape, and its rows scale with it. At one column, the plot height stays the
-        # same in every view instead.
-        if column == "full":
-            width, height = (float(value) for value in figure.get_size_inches())
-            minimum = height if fixed_height else 0.0
-            figure.set_size_inches(nearest_shape_size(width, height, minimum_height=minimum))
+        # takes the lowest shape that holds it, so at one column its axes are at least
+        # _PLOT_HEIGHT high; a view whose height follows its rows takes the nearest shape, and
+        # its rows scale with it.
+        width, height = (float(value) for value in figure.get_size_inches())
+        minimum = height if fixed_height else 0.0
+        figure.set_size_inches(nearest_shape_size(width, height, minimum_height=minimum))
         manager = figure.canvas.manager
         if manager is not None:
             manager.set_window_title(name)
@@ -4800,7 +4867,11 @@ def _metric_views(
                 placed_ends = []
             for value, label_value, item, end in placed_ends:
                 item_color = identity[int(item) % len(identity)]
-                text_color = to_hex(_darker(item_color)) if _is_light(item_color) else item_color
+                # A light item color darkened to 0.6 reads at a contrast of at least 4.5:1 on
+                # white (WCAG AA for text); the 0.7 of the marker edges stays below that.
+                text_color = (
+                    to_hex(_darker(item_color, 0.6)) if _is_light(item_color) else item_color
+                )
                 shift = (label_value - value) * points_per_unit
                 # The label sits right of the axes; a leader joins it to the last recorded
                 # value when it moved up or down or when that value lies before the last iteration.
@@ -4946,7 +5017,24 @@ def _metric_views(
                 axis.set_ylim(0.0, max(axis.get_ylim()[1], 1.08 * reference_measure))
             if measure_cap is not None:
                 axis.set_ylim(0.0, measure_cap)
-                for step, value in zip(steps[off_scale], before[off_scale], strict=True):
+                label_size = 10.5 * text_scale
+                off_steps = steps[off_scale]
+                texts = [
+                    f"$k = {int(step)}$: ${_math_number(float(value))}$ (off scale)"
+                    for step, value in zip(off_steps, before[off_scale], strict=True)
+                ]
+                exits = [_edge_exit(before, int(step) - 1, measure_cap) for step in off_steps]
+                # Labels of close iterations take lower text rows, so they do not overlap.
+                points_per_step = _axes_points(axis)[0] / (x_high - x_low)
+                text_rows = _label_rows(
+                    [7.0 + points_per_step * position for position in exits],
+                    [_text_width(text, label_size) for text in texts],
+                    gap=6.0,
+                    arrows=[points_per_step * float(step) for step in off_steps],
+                )
+                for step, text, position, row in zip(
+                    off_steps, texts, exits, text_rows, strict=True
+                ):
                     axis.plot(
                         [step],
                         [measure_cap],
@@ -4961,13 +5049,13 @@ def _metric_views(
                         transform=offset_copy(axis.transData, fig=figure, y=-4.5, units="points"),
                     )
                     axis.annotate(
-                        f"$k = {int(step)}$: ${_math_number(float(value))}$ (off scale)",
-                        xy=(_edge_exit(before, int(step) - 1, measure_cap), measure_cap),
-                        xytext=(7.0, -2.0),
+                        text,
+                        xy=(position, measure_cap),
+                        xytext=(7.0, -2.0 - 1.3 * label_size * row),
                         textcoords="offset points",
                         ha="left",
                         va="top",
-                        fontsize=10.5 * text_scale,
+                        fontsize=label_size,
                         color=to_hex(_darker(blue)),
                         annotation_clip=False,
                         path_effects=[
@@ -5451,7 +5539,21 @@ def _metric_views(
                             clip_on=False,
                             zorder=2,
                         )
-            for step, value in zip(steps[above], change[above], strict=True):
+            label_size = 10.5 * text_scale
+            off_steps = steps[above]
+            texts = [
+                f"$k = {int(step)}$: $+{_math_number(float(value))}$ (off scale)"
+                for step, value in zip(off_steps, change[above], strict=True)
+            ]
+            # Labels of close iterations take lower text rows, so they do not overlap.
+            points_per_step = _axes_points(axis)[0] / (x_high - x_low)
+            text_rows = _label_rows(
+                [7.0 + points_per_step * float(step) for step in off_steps],
+                [_text_width(text, label_size) for text in texts],
+                gap=6.0,
+                arrows=[points_per_step * float(step) for step in off_steps],
+            )
+            for step, text, row in zip(off_steps, texts, text_rows, strict=True):
                 axis.plot(
                     [step],
                     [top],
@@ -5465,13 +5567,13 @@ def _metric_views(
                     transform=offset_copy(axis.transData, fig=figure, y=-4.5, units="points"),
                 )
                 axis.annotate(
-                    f"$k = {int(step)}$: $+{_math_number(float(value))}$ (off scale)",
+                    text,
                     xy=(float(step), top),
-                    xytext=(7.0, -2.0),
+                    xytext=(7.0, -2.0 - 1.3 * label_size * row),
                     textcoords="offset points",
                     ha="left",
                     va="top",
-                    fontsize=10.5 * text_scale,
+                    fontsize=label_size,
                     color=to_hex(_darker(blue)),
                     annotation_clip=False,
                     # The steep line from the off-scale point passes under the text.

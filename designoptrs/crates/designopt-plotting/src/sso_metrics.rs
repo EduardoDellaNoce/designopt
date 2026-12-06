@@ -682,22 +682,17 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
     }
     let dark_blue = darker_color(BLUE, 0.7);
     if let Some(cap) = cap {
+        let mut labels = Vec::new();
         for (k, value) in run.steps.iter().zip(&run.before) {
             if value.is_finite() && *value > cap {
                 panel.marks.push(Mark::Arrow { x: *k, color: BLUE });
-                panel.marks.push(Mark::Text {
-                    x: Pos::Data(*k),
-                    y: Pos::Frac(1.0),
-                    dx: 7.0,
-                    dy: 14.0,
-                    text: format!("k = {}: {} (off scale)", *k as usize, math_number(*value)),
-                    anchor: Anchor::Start,
-                    color: dark_blue,
-                    size: FigureText::STANDARD.text,
-                    clip: false,
-                });
+                labels.push((
+                    *k,
+                    format!("k = {}: {} (off scale)", *k as usize, math_number(*value)),
+                ));
             }
         }
+        panel.marks.extend(off_scale_labels(run, labels, dark_blue));
     }
     if let Some(scale) = run.scale {
         panel.right = Some(AxisSpec::linear(
@@ -942,8 +937,10 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     let mut room: f64 = 0.0;
     for ((value, j, end), position) in ends.iter().zip(&placed) {
         let color = item_color(*j);
+        // A light item color darkened to 0.6 reads at a contrast of at least 4.5:1 on white
+        // (WCAG AA for text); the 0.7 of the line edges stays below that.
         let text_color = if is_light_color(color) {
-            darker_color(color, 0.7)
+            darker_color(color, 0.6)
         } else {
             color
         };
@@ -1524,6 +1521,55 @@ pub(crate) fn relative_change_series(run: &Run<'_>) -> RelativeChange {
 /// radius, and legend text.
 type LineSpec<'a> = (&'a [f64], [u8; 3], MarkerShape, Vec<f64>, f64, &'a str);
 
+/// Return the text marks of off-scale values: `(iteration, text)` pairs in increasing iteration,
+/// each label starting 7 pixels right of its iteration below the top edge.
+///
+/// A label takes the highest text row where it starts at least 6 pixels after the end of the
+/// previous label in that row (first fit), so labels of close iterations do not overlap and an
+/// isolated label stays on the top row. The off-scale arrows reach down into the top row, so a
+/// label whose span holds the arrow of a later iteration takes a lower row. The positions use
+/// the data width estimate of [`Run::iteration_ticks`].
+fn off_scale_labels(run: &Run<'_>, labels: Vec<(f64, String)>, color: [u8; 3]) -> Vec<Mark> {
+    let size = FigureText::STANDARD.text;
+    let per_step = (run.width - 110.0) / (run.x_range[1] - run.x_range[0]);
+    let arrows: Vec<f64> = labels
+        .iter()
+        .map(|(x, _)| per_step * (x - run.x_range[0]))
+        .collect();
+    let mut ends: Vec<f64> = vec![f64::NEG_INFINITY];
+    let mut marks = Vec::new();
+    for (x, text) in labels {
+        let start = 7.0 + per_step * (x - run.x_range[0]);
+        let end = start + text_width(&crate::escape(&text), size);
+        // The arrow of a label lies left of its start; a later arrow can lie under the label.
+        let top_free = !arrows
+            .iter()
+            .any(|&arrow| start < arrow && arrow < end + 6.0);
+        let row = ends
+            .iter()
+            .enumerate()
+            .position(|(row, &previous)| start >= previous + 6.0 && (row > 0 || top_free))
+            .unwrap_or(ends.len());
+        if row == ends.len() {
+            ends.push(end);
+        } else {
+            ends[row] = end;
+        }
+        marks.push(Mark::Text {
+            x: Pos::Data(x),
+            y: Pos::Frac(1.0),
+            dx: 7.0,
+            dy: 14.0 + 1.3 * size * row as f64,
+            text,
+            anchor: Anchor::Start,
+            color,
+            size,
+            clip: false,
+        });
+    }
+    marks
+}
+
 /// View 6, `TotalMeasureRelativeChange`: the relative change after trimming, the fraction kept
 /// by trimming, and the purity, with references at 0 and 1 and off-scale marks above the axis.
 fn relative_change(run: &Run<'_>) -> FigureSpec {
@@ -1611,24 +1657,23 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
             glyph: (!run.dense).then_some((shape, filled(color))),
         });
     }
-    for &k in &off_scale {
-        let x = (k + 1) as f64;
-        panel.marks.push(Mark::Arrow { x, color: BLUE });
-        panel.marks.push(Mark::Text {
-            x: Pos::Data(x),
-            y: Pos::Frac(1.0),
-            dx: 7.0,
-            dy: 14.0,
-            text: format!(
+    let labels = off_scale
+        .iter()
+        .map(|&k| {
+            let text = format!(
                 "k = {}: +{} (off scale)",
                 k + 1,
                 math_number(series.change[k])
-            ),
-            anchor: Anchor::Start,
-            color: darker_color(BLUE, 0.7),
-            size: FigureText::STANDARD.text,
-            clip: false,
-        });
+            );
+            ((k + 1) as f64, text)
+        })
+        .collect();
+    panel
+        .marks
+        .extend(off_scale_labels(run, labels, darker_color(BLUE, 0.7)));
+    for &k in &off_scale {
+        let x = (k + 1) as f64;
+        panel.marks.push(Mark::Arrow { x, color: BLUE });
         if !run.dense {
             for neighbor in [k.checked_sub(1), Some(k + 1)].into_iter().flatten() {
                 if neighbor < run.n && drawn[neighbor].is_finite() {
