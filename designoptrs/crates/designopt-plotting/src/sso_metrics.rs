@@ -943,7 +943,7 @@ pub(crate) fn measure_log_range(values: &[f64]) -> LogRange {
     let stride = if span <= 4.0 + 1e-9 { 1 } else { 2 };
     let ticks = (0..=MEASURE_DECADES)
         .step_by(stride)
-        .map(|step| top - step as i32)
+        .map(|step| top - step)
         .map(|k| (scale_by_power_of_ten(1.0, k), k))
         .filter(|(value, _)| *value >= low * (1.0 - 1e-9))
         .map(|(value, k)| (value, format!("10^{k}")))
@@ -1463,7 +1463,7 @@ const SPLIT_PANEL_HEIGHT: f64 = 170.0;
 /// (15 items: four panels of 4, 4, 4, and 3).
 fn item_groups(items: usize) -> Vec<std::ops::Range<usize>> {
     if items <= ITEMS_PER_PANEL || items > ITEMS_PER_PANEL * MAX_ITEM_PANELS {
-        return vec![0..items];
+        return std::iter::once(0..items).collect();
     }
     let count = items.div_ceil(ITEMS_PER_PANEL);
     let (base, extra) = (items / count, items % count);
@@ -2592,7 +2592,7 @@ fn direction_steps(
             chosen.push(peak - 1);
         }
         if let Some(end) = exploration_end
-            && end >= peak + 1
+            && end > peak
         {
             let last = end - 1;
             let late = (peak + (last - peak) / 2..last)

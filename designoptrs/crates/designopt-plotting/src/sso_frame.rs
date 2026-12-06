@@ -2186,7 +2186,7 @@ fn direction_head(
 ) {
     let (dx, dy) = (end.0 - start.0, end.1 - start.1);
     let length = dx.hypot(dy);
-    if !(length > 0.0) {
+    if length.is_nan() || length <= 0.0 {
         return;
     }
     let (ux, uy) = (dx / length, dy / length);

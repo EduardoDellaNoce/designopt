@@ -112,7 +112,7 @@ from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
-from matplotlib.offsetbox import HPacker, OffsetBox, VPacker
+from matplotlib.offsetbox import HPacker, VPacker
 from matplotlib.patches import Patch
 from matplotlib.path import Path as MplPath
 from matplotlib.ticker import (
@@ -4348,8 +4348,8 @@ def _pack_legend_rows(
     legend keeps its handles and texts; only the packing boxes of its entries change, through
     the private ``_legend_handle_box`` of ``Legend._init_legend_box``.
     """
-    items = [column.get_children()[0] for column in legend._legend_handle_box.get_children()]
-    rows: list[list[OffsetBox]] = []
+    items = [column.get_children()[0] for column in legend._legend_handle_box.get_children()]  # type: ignore[attr-defined]
+    rows: list[list[Artist]] = []
     used = float("inf")
     for item, width in zip(items, widths, strict=True):
         if used + gap + width > available:
@@ -4357,23 +4357,23 @@ def _pack_legend_rows(
             used = -gap
         rows[-1].append(item)
         used += gap + width
-    fontsize = legend._fontsize
-    legend._legend_handle_box = VPacker(
+    fontsize = legend._fontsize  # type: ignore[attr-defined]
+    legend._legend_handle_box = VPacker(  # type: ignore[attr-defined]
         pad=0.0,
         sep=legend.labelspacing * fontsize,
         align="left",
         children=[HPacker(pad=0.0, sep=gap, align="baseline", children=row) for row in rows],
     )
-    legend._legend_box = VPacker(
+    legend._legend_box = VPacker(  # type: ignore[attr-defined]
         pad=legend.borderpad * fontsize,
         sep=legend.labelspacing * fontsize,
         align="center",
-        children=[legend._legend_title_box, legend._legend_handle_box],
+        children=[legend._legend_title_box, legend._legend_handle_box],  # type: ignore[attr-defined]
     )
-    legend._legend_box.set_figure(legend.get_figure(root=False))
-    legend._legend_box.axes = legend.axes
+    legend._legend_box.set_figure(legend.get_figure(root=False))  # type: ignore[attr-defined]
+    legend._legend_box.axes = legend.axes  # type: ignore[attr-defined]
     # The legend places its box through this offset function (see Legend._set_loc).
-    legend._legend_box.set_offset(legend._findoffset)
+    legend._legend_box.set_offset(legend._findoffset)  # type: ignore[attr-defined]
 
 
 # Neutral elements: the consolidation shading and its boundary, reference lines, the
@@ -4912,13 +4912,13 @@ def _metric_views(
                 renderer = get_renderer()
                 widths = [
                     column.get_children()[0].get_bbox(renderer).width * 72.0 / figure.dpi
-                    for column in legend._legend_handle_box.get_children()
+                    for column in legend._legend_handle_box.get_children()  # type: ignore[attr-defined]
                 ]
             else:
                 # About 6 points per visible character after a handle and its padding of
                 # 2.8 font sizes; mathematical text renders wider than its source.
                 widths = [
-                    2.8 * legend._fontsize
+                    2.8 * legend._fontsize  # type: ignore[attr-defined]
                     + 6.0
                     * text_scale
                     * len(re.sub(r"\\[A-Za-z]+|[${}_^\\]", "", str(handle.get_label())))
