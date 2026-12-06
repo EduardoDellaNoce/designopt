@@ -10,7 +10,8 @@ use crate::frame::{
 };
 use crate::panels::nest;
 use crate::style::{
-    BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, TEXT, nearest_shape_height,
+    BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, TEXT,
+    nearest_shape_height,
 };
 use crate::{
     AxesOptions, Axis, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Result, SvgPlot,
@@ -473,8 +474,8 @@ fn section_grid(
 
     // The grid width follows from the panel widths, so the legend, the notes, and the figure width
     // are known before any panel is drawn.
-    let grid_width = f64::from(options.panel_width)
-        + (sections.len() - 1) as f64 * f64::from(inner_width);
+    let grid_width =
+        f64::from(options.panel_width) + (sections.len() - 1) as f64 * f64::from(inner_width);
 
     // Legend above the grid, in the order line, band, training data.
     let line_text = if projected {
