@@ -331,7 +331,12 @@ def run(
                             if isinstance(engine, ConstrainedLayoutEngine):
                                 engine.set(rect=(0.05, 0.0, 0.95, 1.0))
                         grid = figure.add_gridspec(2, 2)
-                        projection = {"projection": "3d"} if spatial else {}
+                        # Without depth sorting, 3-D panels draw in the order of zorder, as
+                        # 2-D panels do. Depth sorting compares whole layers: it put all bars
+                        # above the zero-force circles and hid a support triangle.
+                        projection = (
+                            {"projection": "3d", "computed_zorder": False} if spatial else {}
+                        )
                         panels = [
                             figure.add_subplot(grid[row, column], **projection)
                             for row, column in ((0, 0), (0, 1), (1, 0))
@@ -436,9 +441,10 @@ def _draw_case(
     The first panel draws the undeformed truss as the dotted grey reference and the magnified
     deformed truss as the solid result, with the supports and loads. The two response panels
     draw the undeformed truss colored by the response; a signed response uses the signed color
-    scale, and compression bars are dashed. Open circles mark the zero-force bars in the stress
-    panel, and the key lists "zero force" only when such a bar exists. The geometric strain is
-    shown in units of 10^-6 (microstrain), so its scale needs no separate power of ten.
+    scale, and compression bars are dashed. Open circles above the bars mark the zero-force bars
+    in the stress panel, and the key lists "zero force" only when such a bar exists. The
+    geometric strain is shown in units of 10^-6 (microstrain), so its scale needs no separate
+    power of ten.
     The panels share their limits, so the three drawings have one scale.
     Three-dimensional panels use an orthographic view.
     """
@@ -466,12 +472,15 @@ def _draw_case(
         deformation_scale=deformation_scale,
         maximum_linewidth=2.0,
     )
+    # In 3-D, bars cross the support triangles in the projection, so the supports lie above the
+    # bars, as in DesignOptRs. In 2-D, the triangles hang below their nodes, clear of the bars.
     supports, _ = plot_truss_supports_and_loads(
         deformation,
         positions,
         model.prescribed_displacements,
         model.node_forces,
         connectivity=connectivity,
+        support_options={"zorder": 2.1} if positions.shape[1] == 3 else None,
     )
     deformation.set_title("Deformation")
     # The colorbar is at the right of every panel, as in DesignOptRs. A 3-D colorbar is shorter

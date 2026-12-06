@@ -59,6 +59,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
 from matplotlib.patches import Patch
@@ -816,11 +817,30 @@ def _shape_frame(figure: Figure) -> Bbox:
     sqrt(2):1 for a planar truss, 1:1 for a spatial truss (a figure with 3-D axes). Every saved
     movable-node figure of one dimension thus has one shape, as in DesignOptRs; a truss wider
     than that gets white margins above and below, a taller one at its sides.
+
+    A hidden 3-D axes reports its whole square as its tight extent, because its artists are
+    clipped to the axes and report no projected extent. The tight bounding box of a spatial
+    figure is therefore the box of its drawn (non-white) pixels, so the scene and the legend
+    fill the frame.
     """
     # The layout runs first, as it does before a tight crop.
     figure.draw_without_rendering()
-    frame = figure.get_tightbbox().padded(0.1)
     three_d = any(isinstance(axes, Axes3D) for axes in figure.axes)
+    if three_d:
+        width_px, height_px = (int(np.ceil(size)) for size in figure.bbox.size)
+        renderer = RendererAgg(width_px, height_px, figure.dpi)
+        figure.draw(renderer)
+        pixels = np.asarray(renderer.buffer_rgba())
+        rows, columns = np.nonzero(np.any(pixels[..., :3] < 250, axis=2))
+        # Pixel rows count from the top; figure inches count from the bottom.
+        frame = Bbox.from_extents(
+            columns.min() / figure.dpi,
+            (height_px - rows.max() - 1) / figure.dpi,
+            (columns.max() + 1) / figure.dpi,
+            (height_px - rows.min()) / figure.dpi,
+        ).padded(0.1)
+    else:
+        frame = figure.get_tightbbox().padded(0.1)
     target = _FIGURE_SHAPE_3D if three_d else _FIGURE_SHAPE
     width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
     center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0
