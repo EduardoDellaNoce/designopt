@@ -875,9 +875,11 @@ pub(crate) fn outline_paths(edges: &[[[f64; 2]; 2]], spans: [f64; 2]) -> Vec<Vec
             1.0
         }
     });
+    // A local origin keeps the endpoint keys small when the coordinates have a large offset.
+    let origin = edges.first().map_or([0.0, 0.0], |edge| edge[0]);
     let edges: Vec<[[f64; 2]; 2]> = edges
         .iter()
-        .map(|edge| edge.map(|p| [p[0] / scale[0], p[1] / scale[1]]))
+        .map(|edge| edge.map(|p| [(p[0] - origin[0]) / scale[0], (p[1] - origin[1]) / scale[1]]))
         .collect();
     // Endpoints match within a small fraction of the tolerance.
     let quantum = (tolerance * 1e-3).max(f64::MIN_POSITIVE);
@@ -938,7 +940,7 @@ pub(crate) fn outline_paths(edges: &[[[f64; 2]; 2]], spans: [f64; 2]) -> Vec<Vec
         let path = simplified(&path, tolerance);
         paths.push(
             path.into_iter()
-                .map(|p| [p[0] * scale[0], p[1] * scale[1]])
+                .map(|p| [p[0] * scale[0] + origin[0], p[1] * scale[1] + origin[1]])
                 .collect(),
         );
     }

@@ -1249,27 +1249,35 @@ def test_design_variable_summaries_draw_one_three_panel_figure_per_variable(
 
 
 @pytest.mark.parametrize(
-    ("step", "expected"),
-    [(0.25, ["0.00", "0.25", "0.50", "0.75", "1.00"]), (2.5, ["0.0", "2.5", "5.0", "7.5", "10.0"])],
+    ("start", "step", "expected"),
+    [
+        (0.0, 0.25, ["0.00", "0.25", "0.50", "0.75", "1.00"]),
+        (0.0, 2.5, ["0.0", "2.5", "5.0", "7.5", "10.0"]),
+        (
+            1e8,
+            0.25,
+            ["100000000.00", "100000000.25", "100000000.50", "100000000.75", "100000001.00"],
+        ),
+    ],
 )
 def test_fixed_decimal_ticks_write_each_tick_of_a_fractional_step_exactly(
-    step: float, expected: list[str]
+    start: float, step: float, expected: list[str]
 ) -> None:
     """Tick and colorbar labels keep the decimals that a step such as 0.25 or 2.5 needs."""
     from matplotlib.ticker import FixedLocator
 
     from designoptpy.point.plotting.results import _end_value_ticks, _FixedDecimalTicks
 
-    ticks = [step * index for index in range(5)]
+    ticks = [start + step * index for index in range(5)]
     figure, axis = plt.subplots()
     try:
         axis.xaxis.set_major_locator(FixedLocator(ticks))
         formatter = _FixedDecimalTicks(axis.xaxis)
         assert [formatter(tick, None) for tick in ticks] == expected
-        image = axis.imshow([[0.0, ticks[-1]]], vmin=-step, vmax=ticks[-1] + step)
+        image = axis.imshow([[start, ticks[-1]]], vmin=start - step, vmax=ticks[-1] + step)
         colorbar = figure.colorbar(image)
         colorbar.set_ticks(ticks)
-        _end_value_ticks(colorbar, -step, ticks[-1] + step)
+        _end_value_ticks(colorbar, start - step, ticks[-1] + step)
         inner = [label.get_text() for label in colorbar.ax.get_yticklabels()[1:-1]]
         assert inner == expected
     finally:
