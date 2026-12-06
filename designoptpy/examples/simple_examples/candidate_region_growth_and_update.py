@@ -908,7 +908,8 @@ def _draw_stage(
     axes.set_ylim(*limits)
     axes.set_xlabel(f"$x_{{{coordinates[0] + 1}}}$")
     axes.set_ylabel(f"$x_{{{coordinates[1] + 1}}}$")
-    axes.set_title(title, fontsize="small")
+    # Left-aligned titles start at the axes edge, so long titles stay inside the figure.
+    axes.set_title(title, loc="left", fontsize=10.5)
 
 
 def _stage_figure(
@@ -939,13 +940,20 @@ def _stage_figure(
     Notes
     -----
     The function draws inside ``matplotlib.pyplot.rc_context(figure_style())``. The legend
-    holds the two sample classes only. The region has no legend key, because the same figure
-    shows fitted, grown, trimmed, and updated regions; the panel title names each one. A figure
-    that fails to draw is closed before the error propagates.
+    holds one "candidate region" key and the two sample classes. The panel title names the
+    stage of each region: fitted, grown, trimmed, or updated. A figure that fails to draw is
+    closed before the error propagates.
     """
     import matplotlib.pyplot as plt
+    from matplotlib.colors import to_hex, to_rgba
+    from matplotlib.patches import Patch
 
-    from designoptpy.core.plotting.style import figure_style, nearest_shape_size
+    from designoptpy.core.plotting.style import (
+        ITEM_COLORS,
+        darker_color,
+        figure_style,
+        nearest_shape_size,
+    )
 
     with plt.rc_context(figure_style()):
         figure = plt.figure(
@@ -953,7 +961,13 @@ def _stage_figure(
         )
         try:
             panels = figure.subplots(len(rows), 3, squeeze=False)
-            handles: dict[str, Artist] = {}
+            # One key for every region, in the default style of plot_region.
+            handles: dict[str, Artist] = {
+                "candidate region": Patch(
+                    facecolor=to_rgba(ITEM_COLORS[0], 0.25),
+                    edgecolor=to_hex(darker_color(ITEM_COLORS[0])),
+                )
+            }
             for row_axes, stages in zip(panels, rows, strict=True):
                 for axes, (samples, labels, region, title) in zip(row_axes, stages, strict=True):
                     _draw_stage(
@@ -972,7 +986,7 @@ def _stage_figure(
                 list(handles.values()),
                 list(handles),
                 loc="outside upper center",
-                ncols=2,
+                ncols=3,
                 title=legend_title,
                 markerscale=2.0,
             )
@@ -1011,7 +1025,7 @@ def draw_growth(lessons: Sequence[GrowthLesson]) -> Figure:
                 item.samples,
                 item.labels,
                 item.grown_candidate,
-                f"{item.candidate_method}: grown region, growth rate {item.growth_rate:g}",
+                f"{item.candidate_method}: grown, growth rate {item.growth_rate:g}",
             ),
         )
         for item in lessons
@@ -1075,7 +1089,7 @@ def draw_update(lessons: Sequence[UpdateLesson]) -> Figure:
 
 
 def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
-    """Draw component 0 at the three stages of the trim, grow, and trim-again lesson.
+    """Draw the first component at the three stages of the trim, grow, and trim-again lesson.
 
     Parameters
     ----------
@@ -1085,13 +1099,14 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
     Returns
     -------
     Figure
-        Pyplot figure with three panels: component 0 trimmed with the first batch, grown, and
-        trimmed again with the second batch. The samples are projected on the full-design
-        columns ``x1`` and ``x3`` of component 0, and the axes span ``[-4, 4]^2``.
+        Pyplot figure with three panels: the first component (index 0, "component 1" in the
+        titles) trimmed with the first batch, grown, and trimmed again with the second batch.
+        The samples are projected on the full-design columns ``x1`` and ``x3`` of that
+        component, and the axes span ``[-4, 4]^2``.
 
     Notes
     -----
-    A projected not acceptable sample can lie inside the drawn region when component 1
+    A projected not acceptable sample can lie inside the drawn region when the second component
     excludes it: the product of the component regions decides membership.
     """
     rows = [
@@ -1100,19 +1115,19 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
                 lesson.samples,
                 lesson.labels,
                 lesson.candidates[0],
-                "component 0: trimmed with the first batch",
+                "component 1: trimmed with batch 1",
             ),
             (
                 lesson.samples,
                 lesson.labels,
                 lesson.grown_candidates[0],
-                f"component 0: grown, growth rate {lesson.growth_rate:g}",
+                f"component 1: grown, growth rate {lesson.growth_rate:g}",
             ),
             (
                 lesson.new_samples,
                 lesson.new_labels,
                 lesson.trimmed_candidates[0],
-                "component 0: trimmed again with the second batch",
+                "component 1: trimmed with batch 2",
             ),
         )
     ]
@@ -1121,7 +1136,10 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
         rows,
         coordinates=(first, second),
         limits=(-4.0, 4.0),
-        legend_title=f"acceptable: distance from the origin at most {lesson.acceptance_radius:g}",
+        legend_title=(
+            "acceptable: distance of $(x_1, x_2, x_3)$ from the origin at most "
+            f"{lesson.acceptance_radius:g}"
+        ),
     )
 
 

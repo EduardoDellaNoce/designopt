@@ -80,13 +80,12 @@ use std::time::Instant;
 use designopt_core::{
     DesignBox, DesignOptError, LatinHypercubeOptions, Result, sample_latin_hypercube_with_options,
 };
-use designopt_examples::sso_figures::region_slice;
+use designopt_examples::sso_figures::{evolution_grid_height, region_slice, variable_name};
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{BAD_COLOR, BLUE, GOOD_COLOR, darker_color, nearest_shape_height};
+use designopt_plotting::style::{BAD_COLOR, BLUE, GOOD_COLOR, darker_color};
 use designopt_plotting::{
     EvolutionLegend, EvolutionPanel, EvolutionRegion, EvolutionSampleClass, FigureOptions,
-    RegionState, RegionStyle, SsoPhase, SvgPlot, component_evolution_legend_height,
-    component_evolution_svg, svg_grid,
+    RegionState, RegionStyle, SsoPhase, SvgPlot,
 };
 use designopt_regions::{
     CandidateRegion, ConvexHullRegion, CornerRemovalRegion, GeometryWorkPolicy, MeasureOptions,
@@ -929,15 +928,16 @@ struct Stage<'a> {
     title: String,
 }
 
-/// Draw a grid of stage panels with three columns, with the legend of the sample classes on the first panel.
+/// Draw a grid of stage panels with three columns below one legend of the region and the sample classes.
 ///
 /// Inputs: the stages in row order (three per row), the two axis labels, the limits of both axes, and the legend title,
 /// which states the label rule. Each region is classified on a grid of its plot envelope with step [`STAGE_STEP`]
 /// (`region_slice`) and drawn as a blue fill at opacity 0.25 with a darker blue edge of width 1. Acceptable samples
-/// are green circles, not acceptable samples red crosses. The legend names only the sample classes that the figure
-/// draws and no region state, because the same figure shows fitted, grown, trimmed, and updated regions; the panel
-/// titles name them. The first panel grows by the height of its legend, so
-/// every data area keeps one size, and the panel height makes the grid the nearest figure shape. Errors: the errors of `region_slice`, the evolution renderer, and `svg_grid`.
+/// are green circles, not acceptable samples red crosses. The legend names the region once as "candidate region",
+/// because the same figure shows fitted, grown, trimmed, and updated regions and the panel titles name the stage, and
+/// it names only the sample classes that the figure draws. The figure is 1020 pixels wide, and its height is the
+/// nearest figure shape (`evolution_grid_height`). Errors: the errors of `region_slice` and of
+/// `EvolutionPanel::grid_svg`.
 fn stage_figure(
     stages: &[Stage<'_>],
     axis_labels: [&str; 2],
@@ -963,13 +963,8 @@ fn stage_figure(
     })
     .map(|(class, _)| class)
     .collect();
-    let base = FigureOptions {
-        width: 380,
-        height: 360,
-        ..FigureOptions::default()
-    };
-    let mut drawn = Vec::new();
-    for (index, stage) in stages.iter().enumerate() {
+    let mut panels = Vec::new();
+    for stage in stages {
         let regions = match stage.region {
             Some((region, state)) => vec![EvolutionRegion {
                 state,
@@ -978,7 +973,7 @@ fn stage_figure(
             }],
             None => Vec::new(),
         };
-        let panel = EvolutionPanel {
+        panels.push(EvolutionPanel {
             title: stage.title.clone(),
             axis_labels: axis_labels
                 .iter()
@@ -1006,37 +1001,28 @@ fn stage_figure(
             point_size: 8.0,
             phase: SsoPhase::Exploration,
             first_iteration: false,
-        };
-        let legend = EvolutionLegend {
-            show: index == 0,
-            title: legend_title.to_owned(),
-            states: Some(Vec::new()),
-            classes: Some(classes.clone()),
-        };
-        // The panel that carries the legend grows by the height of its legend rows, so its data area keeps the
-        // size of the other panels. The height is zero without a legend.
-        let extra = component_evolution_legend_height(&panel, &legend, &base)?.ceil() as u32;
-        drawn.push((panel, legend, extra));
+        });
     }
-    // Each grid cell has the height of the tallest panel. The panel height then changes by the same amount in
-    // every row, so that the whole grid takes the nearest figure shape.
+    let legend = EvolutionLegend {
+        show: true,
+        title: legend_title.to_owned(),
+        states: Some(Vec::new()),
+        classes: Some(classes),
+        region_label: Some("candidate region".into()),
+    };
     let columns = stages.len().clamp(1, 3);
-    let rows = stages.len().div_ceil(columns).max(1) as u32;
-    let tallest = drawn.iter().map(|(_, _, extra)| *extra).max().unwrap_or(0) + base.height;
-    let natural = f64::from(rows * tallest);
-    let target = f64::from(nearest_shape_height(columns as u32 * base.width, natural));
-    let height = (f64::from(base.height) + (target - natural) / f64::from(rows))
-        .round()
-        .max(200.0) as u32;
-    let mut panels = Vec::new();
-    for (panel, legend, extra) in &drawn {
-        let options = FigureOptions {
-            height: height + extra,
-            ..base.clone()
-        };
-        panels.push(component_evolution_svg(panel, legend, &options)?);
-    }
-    svg_grid(&panels, columns)
+    let width = 1020;
+    let height = evolution_grid_height(&panels[0], &legend, panels.len(), columns, width)?;
+    EvolutionPanel::grid_svg(
+        &panels,
+        columns,
+        &legend,
+        &FigureOptions {
+            width,
+            height,
+            ..FigureOptions::default()
+        },
+    )
 }
 
 /// Return the first two columns of two-coordinate samples, or the columns of a component, as stage points.
@@ -1066,12 +1052,12 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
             points,
             labels: &item.labels,
             region: Some((&item.grown_candidate, RegionState::Grown)),
-            title: format!("{method}: grown region, growth rate {}", item.growth_rate),
+            title: format!("{method}: grown, growth rate {}", item.growth_rate),
         });
     }
     stage_figure(
         &stages,
-        ["x1", "x2"],
+        ["x₁", "x₂"],
         [0.0, 1.0],
         "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]",
     )
@@ -1105,15 +1091,15 @@ fn draw_update(lessons: &[UpdateLesson]) -> Result<SvgPlot> {
     }
     stage_figure(
         &stages,
-        ["x1", "x2"],
+        ["x₁", "x₂"],
         [0.0, 1.0],
         "acceptable: distance from (0.5, 0.5) in [0.15, 0.3] (first batch), [0.15, 0.25] (second batch)",
     )
 }
 
-/// Draw component 0 at the three stages of the trim, grow, and trim-again lesson: trimmed with the first batch,
-/// grown, and trimmed again with the second batch. The samples are projected on the full-design columns of component 0
-/// (`x1` and `x3`), and the axes span `[-4, 4]^2`. A projected not acceptable sample can lie inside the drawn region
+/// Draw the first component (zero-based index 0, named "component 1" in the titles) at the three stages of the trim,
+/// grow, and trim-again lesson: trimmed with the first batch, grown, and trimmed again with the second batch. The
+/// samples are projected on the full-design columns of that component (`x1` and `x3`), and the axes span `[-4, 4]^2`. A projected not acceptable sample can lie inside the drawn region
 /// when component 1 excludes it: the product of the component regions decides membership.
 fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
     let columns = &lesson.layout.indices()[0];
@@ -1123,31 +1109,31 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
             points: points.clone(),
             labels: &lesson.labels,
             region: Some((&lesson.candidates[0], RegionState::Trimmed)),
-            title: "component 0: trimmed with the first batch".into(),
+            title: "component 1: trimmed with batch 1".into(),
         },
         Stage {
             points,
             labels: &lesson.labels,
             region: Some((&lesson.grown_candidates[0], RegionState::Grown)),
-            title: format!("component 0: grown, growth rate {}", lesson.growth_rate),
+            title: format!("component 1: grown, growth rate {}", lesson.growth_rate),
         },
         Stage {
             points: columns_of(&lesson.new_samples, columns),
             labels: &lesson.new_labels,
             region: Some((&lesson.trimmed_candidates[0], RegionState::Trimmed)),
-            title: "component 0: trimmed again with the second batch".into(),
+            title: "component 1: trimmed with batch 2".into(),
         },
     ];
     let names: Vec<String> = columns
         .iter()
-        .map(|column| format!("x{}", column + 1))
+        .map(|&column| variable_name(column))
         .collect();
     stage_figure(
         &stages,
         [names[0].as_str(), names[1].as_str()],
         [-4.0, 4.0],
         &format!(
-            "acceptable: distance from the origin at most {}",
+            "acceptable: distance of (x₁, x₂, x₃) from the origin at most {}",
             lesson.acceptance_radius
         ),
     )

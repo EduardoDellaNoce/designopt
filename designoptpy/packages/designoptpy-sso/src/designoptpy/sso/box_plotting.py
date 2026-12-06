@@ -371,8 +371,9 @@ def plot_intervals(
 
     One box gives the single-box view. Each variable gets a light grey bar for its design-space
     range, a blue bar for its interval on top, and the four bound values as text: the
-    design-space bounds left of the bar, the interval bounds below and above the blue bar.
+    design-space bounds left of the bar, the interval bounds right of the ends of the blue bar.
     When every variable has the same design-space bounds, the vertical axis shows them once.
+    A legend above the axes names the two bar kinds.
     Several boxes give the multi-box view, a compact comparison: per variable, one thin bar
     per box, side by side, in the color and end marker of that box. With ``domain``, a light
     band behind each group shows the design-space range.
@@ -706,6 +707,7 @@ def _plot_single_interval_box(
     configured_text.update(text_options or {})
     # Equal design-space bounds of every variable are written once, on the vertical axis.
     shared_space = bool(np.all(lower == lower[0]) and np.all(upper == upper[0]))
+    interval_label = interval_style.get("label", "box interval")
     for index, position in enumerate(positions):
         artists.extend(
             axes.plot(
@@ -714,7 +716,7 @@ def _plot_single_interval_box(
                 # One legend entry per bar kind; a supplied label names the first bar.
                 **{
                     **space_style,
-                    "label": space_style.get("label", "design space")
+                    "label": space_style.get("label", "design-space range")
                     if index == 0
                     else "_nolegend_",
                 },
@@ -726,14 +728,12 @@ def _plot_single_interval_box(
                 shown_intervals[:, index],
                 **{
                     **interval_style,
-                    "label": interval_style.get("label", "box interval")
-                    if index == 0
-                    else "_nolegend_",
+                    "label": interval_label if index == 0 else "_nolegend_",
                 },
             )
         )
-        # Design-space bounds left of the bar in grey, interval bounds right of it in the
-        # interval color, so the four numbers never overlap.
+        # Design-space bounds left of the bar in grey, interval bounds right of the bar ends in
+        # the interval color, on white beside the grey bar, so the four numbers never overlap.
         # Each entry: shown and raw value, text offset in points, alignments, color.
         annotated = (
             (shown_lower[index], lower[index], (-7.0, 0.0), ("right", "center"), NEUTRAL_COLOR),
@@ -741,15 +741,15 @@ def _plot_single_interval_box(
             (
                 shown_intervals[0, index],
                 intervals[0, index],
-                (0.0, -5.5),
-                ("center", "top"),
+                (7.0, 0.0),
+                ("left", "center"),
                 interval_color,
             ),
             (
                 shown_intervals[1, index],
                 intervals[1, index],
-                (0.0, 5.5),
-                ("center", "bottom"),
+                (7.0, 0.0),
+                ("left", "center"),
                 interval_color,
             ),
         )
@@ -760,9 +760,7 @@ def _plot_single_interval_box(
                     xy=(position, shown),
                     xytext=offset,
                     textcoords="offset points",
-                    # Caller text options override the position and color defaults. The
-                    # interval values sit below and above the ends of the blue bar, off the
-                    # path of the guide lines, which leave the bar ends sideways.
+                    # Caller text options override the position and color defaults.
                     **{
                         "horizontalalignment": across,
                         "verticalalignment": along,
@@ -773,6 +771,15 @@ def _plot_single_interval_box(
                 )
             )
     axes.set_xticks(positions, tick_labels, **(label_options or {}))
+    axes.set_xlabel("design variable")
+    # One legend entry per bar kind, above the axes, clear of the bars and their values.
+    axes.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.0),
+        ncols=2,
+        frameon=False,
+        handlelength=1.6,
+    )
     # Bound values left of the first bar need room beside the vertical axis.
     axes.set_xlim(0.4 if shared_space else 0.1, dimension + 0.6)
     # The vertical axis names its quantity, as in the several-box view, so the two views read

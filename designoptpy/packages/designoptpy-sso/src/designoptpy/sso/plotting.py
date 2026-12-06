@@ -1072,6 +1072,18 @@ def _draw_slice_3d(
         lengths = np.linalg.norm(normals, axis=1)
         light = np.array([-1.0, -1.0, 2.0]) / np.sqrt(6.0)
         facing = np.abs(normals @ light) / np.where(lengths > 0.0, lengths, 1.0)
+        # The grid surface follows a crease between two flat parts in steps of one grid cell, so
+        # flat shading draws a sawtooth along each crease. Averaging the brightness over the
+        # triangles that share a vertex, twice, turns the sawtooth into a short gradient. The
+        # brightness is averaged, not the normals, because the triangle orientation is not
+        # consistent.
+        if faces.shape[0]:
+            counts = np.bincount(faces.ravel(), minlength=vertices.shape[0]).astype(float)
+            for _ in range(2):
+                vertex_facing = np.bincount(
+                    faces.ravel(), weights=np.repeat(facing, 3), minlength=vertices.shape[0]
+                ) / np.maximum(counts, 1.0)
+                facing = vertex_facing[faces].mean(axis=1)
         base = np.asarray(to_rgba(ITEM_COLORS[0])[:3])
         style["facecolors"] = np.clip(base * (0.55 + 0.6 * facing[:, np.newaxis]), 0.0, 1.0)
     if "edgecolor" not in style and "edgecolors" not in style:
@@ -2087,6 +2099,8 @@ def _fitted_figure_legend(
             ),
             alignment="left",
         )
+        # A multi-line title gets the line spacing of the entries, so its lines stay apart.
+        legend.get_title().set_linespacing(1.4)
         for legend_handle in legend.legend_handles:
             if isinstance(legend_handle, PathCollection):
                 legend_handle.set_sizes([30.0])
@@ -2223,7 +2237,7 @@ def plot_projection(
     Returns
     -------
     tuple[PathCollection, ...]
-        Scatter collections in drawing order: physically infeasible, one per requirement index
+        Scatter collections in call order: physically infeasible, one per requirement index
         from 1 to the largest assigned index, model rejected (only when a row is rejected), and
         valid.
 
@@ -2249,7 +2263,8 @@ def plot_projection(
     The legend calls the green dots "valid design" when the problem has physical feasibility
     requirements or its requirement layout is unknown, and "good design" when it has none. Above
     400 rows, the marks shrink with the row count, so a dense projection does not become a solid
-    block.
+    block. The rings are drawn first, then the valid dots, then the requirement and rejection
+    marks, so a bad sample is never hidden under a good one.
 
     In each scatter option mapping, a supplied option replaces the default of the same name. A
     supplied color option (``c``, ``color``, ``facecolor(s)``, or ``edgecolor(s)``) replaces all
@@ -2280,9 +2295,9 @@ def plot_projection(
     if not colors:
         raise ValueError("requirement_colors must contain at least one color")
     labels = () if requirement_labels is None else tuple(requirement_labels)
-    # Above 400 rows the markers shrink with the row count (down to 30 % of their area),
+    # Above 400 rows the markers shrink with the row count (down to 15 % of their area),
     # so dense projections stay readable.
-    density = max(0.3, min(1.0, 400.0 / max(len(projection.samples), 1)))
+    density = max(0.15, min(1.0, 400.0 / max(len(projection.samples), 1)))
     # Bad marks stay a little smaller and thinner than the good dots, so a dense red field
     # does not dominate the good region and the solution box.
     bad_defaults = {"s": 18 * density, "marker": "x", "linewidths": 0.4 + 0.4 * density}
@@ -2310,6 +2325,8 @@ def plot_projection(
                 "marker": "o",
                 "linewidths": 0.5 + 0.4 * density,
                 "label": "physically infeasible",
+                # Below the valid dots and the bad marks (zorder 1).
+                "zorder": 0.98,
             },
             infeasible_options,
         ),
@@ -2350,7 +2367,17 @@ def plot_projection(
     scatter(
         valid,
         _scatter_category_style(
-            {"c": GOOD_COLOR, "s": 30 * density, "marker": ".", "label": valid_label},
+            {
+                "c": GOOD_COLOR,
+                "s": 30 * density,
+                "marker": ".",
+                # A thin edge: the default edge of the figure style would double a dense dot.
+                "linewidths": 0.5,
+                "label": valid_label,
+                # Below the requirement and rejection marks, so a bad sample is never hidden
+                # under a good one, for example inside the solution box.
+                "zorder": 0.99,
+            },
             valid_options,
         ),
     )

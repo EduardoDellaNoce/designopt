@@ -103,6 +103,55 @@ fn stage_series(kind: SsoRunKind, timings: &[&IterationTimings]) -> Vec<StageTim
         .collect()
 }
 
+/// Return the display name of a zero-based design variable: "x" with the one-based index in Unicode subscript
+/// digits, such as "x₁" for index 0, as the Python figures write `$x_1$`.
+pub fn variable_name(index: usize) -> String {
+    let digits: String = (index + 1)
+        .to_string()
+        .chars()
+        .map(|digit| char::from_u32(0x2080 + digit.to_digit(10).unwrap_or(0)).unwrap_or(digit))
+        .collect();
+    format!("x{digits}")
+}
+
+/// Return the height of a figure of [`designopt_plotting::EvolutionPanel::grid_svg`] at the nearest figure shape.
+///
+/// Inputs: the first panel and the legend of the figure, which give the legend rows
+/// ([`component_evolution_legend_height`] at the figure width), the panel count, the column count (positive), and
+/// the figure width in pixels. The natural height holds the legend, then per row the panel title, a data area, and
+/// the axis bands, then the count note. A data area of two coordinates is a square of the cell width less the axis
+/// margins (at least 120 pixels); one of one coordinate is 200 pixels high. The result is the height of the figure
+/// shape nearest to that natural height (`nearest_shape_height`), so every panel keeps about its natural size.
+///
+/// # Errors
+///
+/// The errors of [`component_evolution_legend_height`].
+pub fn evolution_grid_height(
+    first: &EvolutionPanel,
+    legend: &EvolutionLegend,
+    panels: usize,
+    columns: usize,
+    width: u32,
+) -> Result<u32> {
+    let legend_rows = component_evolution_legend_height(
+        first,
+        legend,
+        &FigureOptions {
+            width,
+            ..FigureOptions::default()
+        },
+    )?;
+    let rows = panels.div_ceil(columns.max(1)) as f64;
+    let data = if first.axis_labels.len() == 1 {
+        200.0
+    } else {
+        (f64::from(width) / columns.max(1) as f64 - 80.0).max(120.0)
+    };
+    // Bands: 16 pixels above the legend, a title band and the axis bands (77 pixels) per row, and the count note.
+    let natural = 16.0 + legend_rows + rows * (data + 77.0) + 26.0;
+    Ok(nearest_shape_height(width, natural))
+}
+
 /// Return a matrix with one row per iteration from rows of equal length, or an input error.
 fn matrix(rows: &[Vec<f64>]) -> Result<Array2<f64>> {
     let columns = rows.first().map_or(0, Vec::len);
@@ -459,7 +508,7 @@ pub struct ComponentEvolutionOptions {
     /// Positive maximum number of panel columns of a series; one coordinate uses one column. Default 3: six
     /// iterations then fill a 3 x 2 grid near the golden ratio.
     pub columns: usize,
-    /// Labels by design variable; `None` gives "x_{index+1}". They must cover every selected
+    /// Labels by design variable; `None` gives [`variable_name`] ("x₁" for index 0). They must cover every selected
     /// coordinate. Default `None`.
     pub variable_names: Option<Vec<String>>,
     /// Draw the retained samples of each iteration. Default true.
@@ -1017,13 +1066,14 @@ fn class_colors(colors: &PointColors, count: usize) -> Result<Vec<[u8; 3]>> {
 /// envelope by `candidate_slice` with the region's own `classify`, apart from the reuse of
 /// [`ComponentEvolutionOptions::reuse_trimmed_grid`].
 ///
-/// One and two coordinates draw [`component_evolution_svg`] panels; a series places them in a grid of `columns`,
-/// one column for one coordinate. Three coordinates draw [`component_evolution_scene`] with each axis normalized
-/// separately, so the design-space box is a cube. A scene draws no region at the start (a surface has no
-/// outline-only form), so that region is not classified for three coordinates. In a series, the panel that
-/// carries the legend grows by the height of its legend ([`component_evolution_legend_height`] for one and two
-/// coordinates), so its plot keeps the size of the other panels. A series names the region before trimming with
-/// one key, and a one-coordinate legend lists only the sample classes. A separate three-coordinate figure adds three
+/// One and two coordinates draw [`component_evolution_svg`] panels. A series draws them as one figure of
+/// [`EvolutionPanel::grid_svg`] with `columns` panels per row (one column for one coordinate), one legend above the
+/// grid, and the height of [`evolution_grid_height`] at a width of 340 pixels per column (760 for one coordinate).
+/// Three coordinates draw [`component_evolution_scene`] with each axis normalized separately, so the design-space
+/// box is a cube. A scene draws no region at the start (a surface has no outline-only form), so that region is not
+/// classified for three coordinates. In a three-coordinate series, the scene that carries the legend grows by the
+/// height of its legend, so its plot keeps the size of the other panels. A series names the region before
+/// trimming with one key, and a one-coordinate legend lists only the sample classes. A separate three-coordinate figure adds three
 /// slice panels: panel `p` fixes local coordinate `2 - p` at the center of the box around the trimmed region (its
 /// membership box, else its bounds; the grown region without a trimmed one), draws the grown and trimmed slices,
 /// and the samples within ±0.05 of the design range of that coordinate, with grid step 0.004 when
@@ -1082,9 +1132,7 @@ pub fn component_evolution(
             }
             names.clone()
         }
-        None => (0..layout.dimension())
-            .map(|i| format!("x_{}", i + 1))
-            .collect(),
+        None => (0..layout.dimension()).map(variable_name).collect(),
     };
     if options.layout == EvolutionLayout::Series && iterations.len() > 64 {
         return Err(invalid(
@@ -1283,6 +1331,7 @@ pub fn component_evolution(
                         title: title_rule.clone(),
                         states: None,
                         classes: None,
+                        region_label: None,
                     };
                     let plot = draw_separate(result, panel, &legend, options, (j, *i), &mut work)?;
                     figures.plots.push(NamedPlot {
@@ -1360,63 +1409,56 @@ pub fn component_evolution(
                     title: series_title.clone(),
                     states: Some(states.clone()),
                     classes: Some(classes.clone()),
+                    region_label: None,
                 };
                 let columns = if d == 1 {
                     1
                 } else {
                     options.columns.min(panels.len())
                 };
-                let mut plots = Vec::new();
                 if d <= 2 {
-                    let base = if d == 1 {
-                        size(760, 310)
+                    // One legend above the grid; every panel keeps one size, and the figure takes
+                    // the nearest figure shape.
+                    let drawn: Vec<EvolutionPanel> =
+                        panels.iter().map(|(_, panel)| panel.clone()).collect();
+                    let legend = legend_of(0);
+                    let width = if d == 1 { 760 } else { 340 * columns as u32 };
+                    let height =
+                        evolution_grid_height(&drawn[0], &legend, drawn.len(), columns, width)?;
+                    figures.plots.push(NamedPlot {
+                        name: format!("Component{j}/Iterations"),
+                        plot: EvolutionPanel::grid_svg(
+                            &drawn,
+                            columns,
+                            &legend,
+                            &FigureOptions {
+                                width,
+                                height,
+                                ..FigureOptions::default()
+                            },
+                        )?,
+                    });
+                    continue;
+                }
+                let mut plots = Vec::new();
+                for (index, (_, panel)) in panels.iter().enumerate() {
+                    let legend = legend_of(index);
+                    // The scene panel that carries the legend grows by 21 pixels (one scene
+                    // legend row) per legend entry line.
+                    let extra = if legend.show {
+                        21 * scene_rows as u32
                     } else {
-                        size(305, 275).with_min()
+                        0
                     };
-                    // The first panel carries the legend and grows by the height of its legend
-                    // rows, as the renderer lays them out, so its data area keeps the size of the
-                    // other panels. The height is zero without a legend.
-                    let extra =
-                        component_evolution_legend_height(&panels[0].1, &legend_of(0), &base)?
-                            .ceil() as u32;
-                    // Each grid cell has the height of the tallest panel. The panel height changes
-                    // by the same amount in every row, so that the grid takes the nearest figure
-                    // shape.
-                    let rows = panels.len().div_ceil(columns) as u32;
-                    let natural = f64::from(rows * (base.height + extra));
-                    let target =
-                        f64::from(nearest_shape_height(columns as u32 * base.width, natural));
-                    let height = (f64::from(base.height) + (target - natural) / f64::from(rows))
-                        .round()
-                        .max(200.0) as u32;
-                    for (index, (_, panel)) in panels.iter().enumerate() {
-                        let legend = legend_of(index);
-                        let grown = FigureOptions {
-                            height: height + if legend.show { extra } else { 0 },
-                            ..base.clone()
-                        };
-                        plots.push(component_evolution_svg(panel, &legend, &grown)?);
-                    }
-                } else {
-                    for (index, (_, panel)) in panels.iter().enumerate() {
-                        let legend = legend_of(index);
-                        // The scene panel that carries the legend grows by 21 pixels (one scene
-                        // legend row) per legend entry line.
-                        let extra = if legend.show {
-                            21 * scene_rows as u32
-                        } else {
-                            0
-                        };
-                        // The scene carries the panel title, which the renderer writes as the
-                        // plot title.
-                        let scene = component_evolution_scene(panel, &legend)?;
-                        plots.push(scene3d_svg(
-                            &scene,
-                            &camera(&labels),
-                            &size(380, 350 + extra),
-                            &AxesOptions::default(),
-                        )?);
-                    }
+                    // The scene carries the panel title, which the renderer writes as the
+                    // plot title.
+                    let scene = component_evolution_scene(panel, &legend)?;
+                    plots.push(scene3d_svg(
+                        &scene,
+                        &camera(&labels),
+                        &size(380, 350 + extra),
+                        &AxesOptions::default(),
+                    )?);
                 }
                 figures.plots.push(NamedPlot {
                     name: format!("Component{j}/Iterations"),
@@ -1436,20 +1478,6 @@ fn size(width: u32, height: u32) -> FigureOptions {
         width,
         height,
         ..FigureOptions::default()
-    }
-}
-
-/// Raise figure options to the smallest size the plotting crate accepts.
-trait MinimumSize {
-    /// Return the options with at least 240 by 200 pixels.
-    fn with_min(self) -> Self;
-}
-
-impl MinimumSize for FigureOptions {
-    fn with_min(mut self) -> Self {
-        self.width = self.width.max(240);
-        self.height = self.height.max(200);
-        self
     }
 }
 

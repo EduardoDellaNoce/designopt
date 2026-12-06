@@ -45,13 +45,15 @@ use designopt_examples::lesson_records::{
     say_reference_comparisons,
 };
 use designopt_examples::run_results::{number, unavailable};
-use designopt_examples::sso_figures::box_run_history;
-use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say, unit_disk};
-use designopt_plotting::style::{FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, item_color};
+use designopt_examples::sso_figures::{box_run_history, variable_name};
+use designopt_examples::{Capabilities, RunOptions, say, unit_disk};
+use designopt_plotting::style::{
+    FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, item_color, nearest_shape_height,
+};
 use designopt_plotting::{
     AxesOptions, BoxSceneStyle, Camera3d, FieldLimits, FigureOptions, LinePattern, Point3d,
     ProjectionData, ProjectionStyle, SceneLegendEntry, SceneSymbol, SsoMetricOptions, box_scene,
-    ellipsoid_scene, projection_svg, scatter_svg, scene3d_svg, sso_metric_views, svg_grid,
+    ellipsoid_scene, scatter_svg, scene3d_svg, sso_metric_views,
 };
 use designopt_sso::{
     BoxSsoOptions, PurityRegion, RequirementSpace, estimate_solution_space_purity,
@@ -354,7 +356,8 @@ fn sphere_scene(
     let mut scene = ellipsoid_scene([0.0; 3], radius_axes, 16, 32, &FieldLimits::default())?;
     for triangle in &mut scene.triangles {
         triangle.color = GOOD_COLOR;
-        triangle.opacity = 0.15;
+        // Without the shading of DesignOptPy, a lower opacity leaves the sphere too pale.
+        triangle.opacity = 0.25;
     }
     let returned = box_scene(
         &sphere_box.lower().to_vec(),
@@ -390,7 +393,7 @@ fn sphere_scene(
     });
     scene.legend = vec![
         SceneLegendEntry {
-            label: "limit of good designs (sphere of radius 5)".into(),
+            label: "sphere of radius 5 (good inside)".into(),
             color: GOOD_COLOR,
             symbol: SceneSymbol::Surface,
         },
@@ -414,7 +417,7 @@ fn sphere_scene(
     scene3d_svg(
         &scene,
         &Camera3d {
-            axis_labels: ["x1".into(), "x2".into(), "x3".into()],
+            axis_labels: [variable_name(0), variable_name(1), variable_name(2)],
             ..Default::default()
         },
         &FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full),
@@ -430,19 +433,20 @@ fn sphere_scene(
 /// A design is good when its deficit is at most zero; this problem has no physical feasibility requirement, so the
 /// other designs are bad (a positive-infinity deficit would be a rejected design).
 ///
-/// Output: the three panels in a grid of two columns and the good count of each pair. Errors: the errors of the sampler, the
+/// Output: one row of three square panels below one legend, and the good count of each pair. Errors: the errors of the sampler, the
 /// model, and the renderer.
 fn sphere_projections(
     sphere_box: &DesignBox,
     domain: &DesignBox,
     rng: &mut ChaCha8Rng,
 ) -> Result<(designopt_plotting::SvgPlot, [usize; 3])> {
-    let mut plots = Vec::new();
+    let mut points = Vec::new();
+    let mut good = Vec::new();
+    let mut rejected = Vec::new();
+    let mut violated = Vec::new();
     let mut good_counts = [0; 3];
     for (pair, &(i, j)) in PROJECTION_PAIRS.iter().enumerate() {
-        let hidden = (0..3)
-            .find(|&axis| axis != i && axis != j)
-            .unwrap_or_default();
+        // The two drawn variables span the design space; the third is sampled inside the box.
         let mut lower = sphere_box.lower().to_owned();
         let mut upper = sphere_box.upper().to_owned();
         for axis in [i, j] {
@@ -465,36 +469,47 @@ fn sphere_projections(
             .map(|(good, rejected)| (!good && !rejected).then_some(0))
             .collect();
         good_counts[pair] = is_good.iter().filter(|good| **good).count();
-        let points = designs.select(Axis(1), &[i, j]);
-        plots.push(projection_svg(
-            &ProjectionData {
-                points: points.view(),
-                is_good: &is_good,
-                is_physically_feasible: &vec![true; PROJECTION_SAMPLES],
-                model_rejected: &model_rejected,
-                violated_requirement: &violated_requirement,
-                design_lower: [domain.lower()[i], domain.lower()[j]],
-                design_upper: [domain.upper()[i], domain.upper()[j]],
-                box_lower: [sphere_box.lower()[i], sphere_box.lower()[j]],
-                box_upper: [sphere_box.upper()[i], sphere_box.upper()[j]],
-                physical_feasibility_required: false,
-            },
-            &ProjectionStyle {
-                axes_labels: Some([format!("x{}", i + 1), format!("x{}", j + 1)]),
-                ..Default::default()
-            },
-            &FigureOptions {
-                title: format!(
-                    "x{} drawn inside the returned box; {PROJECTION_SAMPLES} samples",
-                    hidden + 1
-                ),
-                // The three panels fill a 2 x 2 grid of ISO 216 panels: one row of three would be 4:1.
-                width: PANEL_SIZE[0],
-                height: PANEL_SIZE[1],
-                ..Default::default()
-            },
-            &AxesOptions::default(),
-        )?);
+        points.push(designs.select(Axis(1), &[i, j]));
+        good.push(is_good);
+        rejected.push(model_rejected);
+        violated.push(violated_requirement);
     }
-    Ok((svg_grid(&plots, 2)?, good_counts))
+    let feasible = vec![true; PROJECTION_SAMPLES];
+    let panels: Vec<ProjectionData<'_>> = PROJECTION_PAIRS
+        .iter()
+        .enumerate()
+        .map(|(pair, &(i, j))| ProjectionData {
+            points: points[pair].view(),
+            is_good: &good[pair],
+            is_physically_feasible: &feasible,
+            model_rejected: &rejected[pair],
+            violated_requirement: &violated[pair],
+            design_lower: [domain.lower()[i], domain.lower()[j]],
+            design_upper: [domain.upper()[i], domain.upper()[j]],
+            box_lower: [sphere_box.lower()[i], sphere_box.lower()[j]],
+            box_upper: [sphere_box.upper()[i], sphere_box.upper()[j]],
+            physical_feasibility_required: false,
+        })
+        .collect();
+    let labels: Vec<[String; 2]> = PROJECTION_PAIRS
+        .iter()
+        .map(|&(i, j)| [variable_name(i), variable_name(j)])
+        .collect();
+    // One row of three square panels below one legend, as the DesignOptPy figure draws them.
+    let width = 1020;
+    let plot = ProjectionData::grid_svg(
+        &panels,
+        &labels,
+        3,
+        &format!(
+            "{PROJECTION_SAMPLES} samples per panel; other variables sampled inside the solution box"
+        ),
+        &ProjectionStyle::default(),
+        &FigureOptions {
+            width,
+            height: nearest_shape_height(width, 450.0),
+            ..Default::default()
+        },
+    )?;
+    Ok((plot, good_counts))
 }

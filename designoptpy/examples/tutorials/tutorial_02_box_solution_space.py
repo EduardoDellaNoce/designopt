@@ -544,7 +544,10 @@ def run(
                     # full frame.
                     inset.spines[["top", "right"]].set_visible(True)
                     inset.spines[:].set_color(NEUTRAL_COLOR)
-                    inset.set_title("corner, magnified", fontsize=9, color=NEUTRAL_COLOR, pad=2)
+                    # The right-aligned title ends at the inset edge, inside the figure.
+                    inset.set_title(
+                        "corner, magnified", fontsize=9, color=NEUTRAL_COLOR, pad=2, loc="right"
+                    )
                     for target in (axes, inset):
                         # Only the main axes adds legend entries.
                         main = target is axes
@@ -627,7 +630,10 @@ def run(
                         fontsize=10,
                         color=NEUTRAL_COLOR,
                     )
-                    figure.legend(loc="outside upper center", ncols=1, frameon=False)
+                    # Two columns keep the legend short, so the axes get more of the square figure.
+                    figure.legend(
+                        loc="outside upper center", ncols=2, columnspacing=1.0, frameon=False
+                    )
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figure, archive.path / "figure.png")
@@ -706,6 +712,9 @@ def run(
                     # At most five ticks per axis keep the tick labels of the square view apart.
                     scene.locator_params(nbins=4)
                     # Green marks good designs: the ball holds every good design.
+                    # Fixed drawing order instead of depth sorting: the sphere, the box, then the
+                    # dashed cube and the initial design on top, so the box faces never hide them.
+                    scene.computed_zorder = False
                     plot_sphere_3d(scene, np.zeros(3), SPHERE_RADIUS, color=GOOD_COLOR, alpha=0.15)
                     plot_box(scene, sphere_box, color=ITEM_COLORS[0], alpha=0.25)
                     plot_box(
@@ -720,21 +729,25 @@ def run(
                         sphere_initial[0:1],
                         sphere_initial[1:2],
                         sphere_initial[2:3],
-                        marker="x",
-                        s=60,
+                        # A dot, as DesignOptRs draws the initial design: a cross marks bad designs.
+                        marker="o",
+                        s=40,
                         c=NEUTRAL_COLOR,
                         depthshade=False,
                     )
                     scene.set_xlim(-6.0, 6.0)
                     scene.set_ylim(-6.0, 6.0)
                     scene.set_zlim(-6.0, 6.0)
-                    # The larger label pad keeps the x1 and x2 labels clear of the middle tick labels.
+                    # The larger label pad keeps the x1 and x2 labels clear of the middle ticks.
                     scene.set_xlabel("$x_1$", labelpad=10)
                     scene.set_ylabel("$x_2$", labelpad=10)
                     scene.set_zlabel("$x_3$")
                     # One scale on the three axes keeps the sphere round and the cube cubic.
                     # The zoom below one keeps the tick labels inside the figure.
                     scene.set_box_aspect((1.0, 1.0, 1.0), zoom=0.85)
+                    # The orthographic view of DesignOptRs keeps parallel box edges parallel.
+                    scene.set_proj_type("ortho")
+                    scene.view_init(elev=25, azim=35)
                     # Surfaces and boxes of 3-D axes have no simple legend keys, so explicit
                     # keys stand for them.
                     sphere_figure.legend(
@@ -742,7 +755,7 @@ def run(
                             Patch(
                                 facecolor=to_rgba(GOOD_COLOR, 0.3),
                                 edgecolor="none",
-                                label="limit of good designs (sphere of radius 5)",
+                                label="sphere of radius 5 (good inside)",
                             ),
                             Patch(
                                 facecolor=to_rgba(ITEM_COLORS[0], 0.25),
@@ -760,14 +773,17 @@ def run(
                                 [],
                                 [],
                                 color=NEUTRAL_COLOR,
-                                marker="x",
+                                marker="o",
                                 linestyle="none",
                                 label="initial design",
                             ),
                         ],
                         loc="outside upper center",
-                        # One column keeps the legend inside the width of the square figure.
-                        ncols=1,
+                        # Two columns keep the legend short, so the scene gets more of the figure;
+                        # short keys and column gaps keep both columns inside the figure width.
+                        ncols=2,
+                        handlelength=1.4,
+                        columnspacing=1.0,
                         frameon=False,
                     )
                     if archive is not None and archive.path is not None:
@@ -782,8 +798,8 @@ def run(
                         desired_pairs=SPHERE_PROJECTION_PAIRS,
                         number_samples=projection_samples,
                         rng=sphere_rng,
-                        # Two panels per row: one row of three would be about 2.4:1.
-                        columns=2,
+                        # One row of three square panels, as DesignOptRs draws them.
+                        columns=3,
                         axes_labels=("$x_1$", "$x_2$", "$x_3$"),
                     )
                     figures.append(projection.figure)
