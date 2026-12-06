@@ -149,7 +149,7 @@ def test_population_progress_shows_each_pair_once_with_style_overrides() -> None
     # The designs fill less than a third of the bounds [-1, 1], so the axes zoom to them.
     figure = plotted.axes[0].get_figure(root=True)
     assert figure is not None
-    assert "axes zoomed to the designs" in figure.get_suptitle()
+    assert any("axes zoomed to the designs" in text.get_text() for text in figure.texts)
     for limits in (plotted.axes[0].get_xlim(), plotted.axes[0].get_ylim()):
         assert -1.0 < limits[0] < limits[1] < 1.0
 
@@ -795,7 +795,7 @@ def test_subplot_grid_honors_the_requested_rows_and_columns() -> None:
     )
     assert not isinstance(default_layout, AnimationController)
     default_grid = default_layout.axes[0].get_subplotspec().get_gridspec()
-    assert (default_grid.nrows, default_grid.ncols) == (2, 3)
+    assert (default_grid.nrows, default_grid.ncols) == (3, 2)
     single_row = plot_population_progress(
         result, stage="particle_swarm", show_contour=False, number_of_rows=1
     )

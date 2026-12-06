@@ -218,7 +218,9 @@ struct PanelPlan {
 /// orientation of the shown panel.
 ///
 /// `frame: None` draws the static view of the last generation; `frame: Some(k)` draws generation
-/// `k`. `figure.height` sets the height of one panel cell. The cell width follows the panels: a
+/// `k`. `figure.height` sets the height of one panel cell; a matrix of `m > 2` rows scales
+/// `figure.width` and `figure.height` by `2.5 / m` (to at least 200 pixels), so it stays about 2.5
+/// cells tall and its text stays legible when the figure is fit to a screen. The cell width follows the panels: a
 /// panel with one screen scale needs its margins and its data area only. The figure then takes the
 /// nearest figure shape whose cells hold that width, and the free width is split on both sides of
 /// each data area. `figure.width` is the cell width when a panel has no one screen scale.
@@ -236,7 +238,7 @@ struct PanelPlan {
 /// of area `a`), and the "next population" (filled blue circles of area `0.8 a`). The area `a` is
 /// 30 square points for up to 40 initial members, else `max(8, 30 sqrt(40 / count))`. One legend
 /// lists both populations, and "objective unavailable" when the contour hatches omitted cells: above
-/// the panel of two variables, or in the upper right cell of the empty upper triangle of a matrix. The title reads "{method},
+/// the panel of two variables, or in the cell right of the top panel of a matrix. The title reads "{method},
 /// iteration {i}, population size {m}", followed by ", first {k} of {n} variables" for the default
 /// selection of a larger problem or ", {k} of {n} variables" for a partial selection.
 ///
@@ -246,8 +248,9 @@ struct PanelPlan {
 /// four finite bounds, and one screen scale for spans within a factor of four. An infinite bound
 /// takes the range of the observed populations, which are the initial and every next population.
 /// Every frame keeps these limits. The static view zooms each variable whose central designs (the
-/// 1 % and 99 % quantiles of the shown members) span at most one third and at least `1e-5` of its
-/// display range, to 1.2 times that span, with the equal-scale rule of the stage views. It marks
+/// shown members without the `floor(0.01 n)` smallest and largest of `n` values) span at most one
+/// third and at least `1e-5` of its display range, to 1.2 times that span, with the equal-scale
+/// rule of the stage views. It marks
 /// each member outside a zoom window with a grey edge triangle and adds the title line "axes zoomed
 /// to the designs in {names} (not the bounds)", with ", {m} markers outside the views in total
 /// (grey triangles at the edges)" when `m > 0`. Such a static
@@ -327,6 +330,20 @@ pub fn population_progress_svg(
         figure.title.clone()
     };
     let matrix = variables.len() - 1;
+    // A large matrix keeps about the height of 2.5 cells, so its tick labels stay legible when the
+    // figure is fit to a screen.
+    let shrunk;
+    let figure = if matrix > 2 {
+        let scale = |size: u32| ((f64::from(size) * 2.5 / matrix as f64).round() as u32).max(200);
+        shrunk = FigureOptions {
+            width: scale(figure.width),
+            height: scale(figure.height),
+            ..figure.clone()
+        };
+        &shrunk
+    } else {
+        figure
+    };
     let mut plans = panel_plans(data, &variables, dimension, options)?;
     let mut caption = Vec::new();
     if frame.is_none()
@@ -467,12 +484,12 @@ pub fn population_progress_svg(
     for (index, plan) in plans.iter().enumerate() {
         let (drawn, left, _) = draw(plan, index, cell)?;
         if index == 0 && matrix > 1 && !legend.is_empty() {
-            // The legend fills the upper right cell of the empty triangle, aligned with the
-            // data areas of the first row.
+            // The legend fills the cell right of the top panel, next to the first use of its
+            // symbols and aligned with the data areas of the first row.
             panels.push(Placed {
                 plot: legend_cell(&legend, cell, left, radii.0, text.legend),
                 row: 0,
-                column: matrix - 1,
+                column: 1,
             });
         }
         panels.push(Placed {

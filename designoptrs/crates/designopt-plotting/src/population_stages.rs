@@ -44,6 +44,9 @@ const EQUAL_SCALE_SPAN_RATIO: f64 = 4.0;
 /// Largest number of panels or grid cells of one view.
 const MAX_PANELS: usize = 64;
 /// Footnote of every stage view that shows a stack note: what a stack count includes.
+/// Footnote of the differential-evolution views: the rule of binomial recombination, which the
+/// recombination panel shows only as a displacement from target to trial.
+const RECOMBINATION_NOTE: &str = "recombination: each trial coordinate comes from the donor vector or from the target; at least one comes from the donor vector";
 const STACK_FOOTNOTE: &str = "stack counts: designs within 0.5 % of the bound range (of the axis range on zoomed axes), in both plotted coordinates, of the most crowded point of the panel";
 
 /// Population optimizer whose stages a view draws.
@@ -397,12 +400,9 @@ impl RingRole {
         matches!(self, Self::Trial | Self::Candidate)
     }
 
-    /// Return the role of a ring from its name: the first word, and a bare number for a member.
+    /// Return the role of a ring from its name: the first word.
     fn of_name(name: &str) -> Self {
         let word = name.split(' ').next().unwrap_or_default();
-        if !word.is_empty() && word.chars().all(|c| c.is_ascii_digit()) {
-            return Self::Member;
-        }
         // The donor members of differential evolution are named r1, r2, and r3.
         if let Some(digits) = word.strip_prefix('r')
             && !digits.is_empty()
@@ -411,7 +411,7 @@ impl RingRole {
             return Self::Member;
         }
         match word {
-            "member" => Self::Member,
+            "member" | "parent" => Self::Member,
             "donor" => Self::Donor,
             "trial" => Self::Trial,
             "child" => Self::Child,
@@ -531,6 +531,8 @@ pub struct StagePanel {
     pub y_limits: (f64, f64),
     /// True when one data unit has the same screen length on both axes.
     pub equal_aspect: bool,
+    /// True when a zoom window of the static view replaced the limits of either axis.
+    pub zoomed: bool,
     /// Marker and ring positions outside a zoom window; empty without zoom. The drawing marks
     /// each with a small grey triangle on the nearest window edge, pointing outward.
     pub outside: Vec<[f64; 2]>,
@@ -552,9 +554,12 @@ pub struct PopulationStageData {
     pub grid: [usize; 2],
     /// Panels in cell order. Particle swarm leaves extra grid cells empty.
     pub panels: Vec<StagePanel>,
-    /// Title lines: method, pair note, iteration, and population size; the connector-sample note
-    /// when not every decision is joined; the highlighted decision; the zoom line of the static view.
+    /// Title lines: method, pair note, iteration, and population size; the highlighted decision.
     pub title: Vec<String>,
+    /// Footnote lines above the stack footnote: the connector-sample note when not every decision
+    /// is joined, the recombination rule of differential evolution, and the zoom line of the
+    /// static view.
+    pub notes: Vec<String>,
     /// Footnote that defines the stack counts. Frames always have it; the static view has it
     /// only when a panel shows a stack note.
     pub footnote: Option<String>,
@@ -583,7 +588,7 @@ pub struct PopulationStageData {
 /// an operator, so the random draws of the run are shown as they happened. Hundreds of crossing
 /// connector lines would hide the markers, so a panel joins the designs of at most
 /// [`MAX_CONNECTED_GROUPS`] decisions, evenly spaced by index; the markers still show every
-/// design, and the title says how many decisions are joined. A converged population sits on one
+/// design, and a footnote says how many decisions are joined. A converged population sits on one
 /// point and draws as one dot, so a stack note counts the designs within [`STACK_TOLERANCE`] of
 /// the bound range of the most crowded point.
 ///
@@ -602,7 +607,7 @@ pub struct PopulationStageData {
 /// - `options`: names, limits, grid, legends, panel grid, and pair selection.
 ///
 /// Output: pairs, grid, panels (layers, connectors, arrows, highlight, stack notes, legends,
-/// limits, scaling), title lines, footnote, and zoom evidence. Layer points keep nonfinite
+/// limits, scaling), title lines, footnotes, and zoom evidence. Layer points keep nonfinite
 /// positions; the drawing skips and counts them.
 ///
 /// Pairs: without `selected_pairs`, the unordered pairs in lexicographic order, at most
@@ -610,19 +615,21 @@ pub struct PopulationStageData {
 /// (particle swarm); the title then says `", first k of m coordinate pairs"`. A selection keeps
 /// its order and orientation and the title says `", k selected of m coordinate pairs"` when
 /// `k != m`. Grid: four panels per pair in one row, or a two-by-two grid for a single pair;
-/// particle swarm takes `columns = ceil(sqrt(k))` and `rows = ceil(k / columns)`, or derives the
+/// particle swarm takes `rows = ceil(sqrt(k))` and `columns = ceil(k / rows)`, or derives the
 /// missing size from a given one.
 ///
 /// Static zoom: a converged population fills a tiny part of the design space, so the static view
-/// zooms each variable whose designs fill at most one third of its axis range. Per variable, the 1 %
-/// to 99 % quantiles (linear interpolation) of the marker and ring positions of every panel that
-/// shows it, widened to every ring, give a central span. The quantiles keep a few far outliers
-/// from blocking the zoom. The variable qualifies when that span is at most one third of its axis range
-/// and at least `1e-5` of it; its window is the span center plus or minus 0.6 times the span. The
-/// zoom works per variable, not per panel, so panels that share a variable stay comparable. When a
-/// panel has one screen scale, the view zooms only if every shown variable qualifies, and then
-/// every window takes the largest half-width. The title gets the line `axes zoomed to the designs
-/// in <names> (not the bounds)`, with the count of markers outside the windows when there are any.
+/// zooms each variable whose designs fill at most one third of its axis range, with the rule of
+/// [`zoom_panels`] on the marker and ring positions. The zoom works per variable, not per panel,
+/// so panels that share a variable stay comparable. Particle swarm keeps one screen scale, so it
+/// zooms only if every shown variable qualifies, with one common half-width. The stage operators
+/// of differential evolution and the genetic algorithm keep parallel lines parallel under any axis
+/// scaling, so their zoomed panels give up one screen scale and fill their cells. Then each stage
+/// of these two methods tries the same rule on its own panels, in the ranges that the first zoom
+/// leaves: the parents and children of a converged genetic algorithm zoom further, while a stage
+/// with far mutated candidates keeps its range. A footnote line says `axes zoomed to the designs
+/// in <names> (not the bounds)` and `stage(s) <numbers>: axes zoomed to the designs of this stage
+/// (these stages) in <names>`, with the count of markers outside the windows when there are any.
 ///
 /// # Errors
 ///
@@ -818,7 +825,7 @@ fn connector_sample(count: usize) -> Vec<usize> {
     sample
 }
 
-/// Return the title line that states a connector sample, or `None` when every group is drawn.
+/// Return the footnote line that states a connector sample, or `None` when every group is drawn.
 ///
 /// Inputs: drawn and total group counts, the plural group name (`targets`, `couples`,
 /// `particles`), and the plural connector name (`lines`, `velocity arrows`).
@@ -872,8 +879,31 @@ fn traced_particle(velocities: ArrayView2<'_, f64>) -> usize {
     best.map_or(0, |(i, _)| i)
 }
 
-/// Return the lines of the title after the first line: the connector-sample note, when not every
-/// decision is joined, and the highlighted decision.
+/// Return the footnote lines of a record above the stack footnote: the connector-sample note, when
+/// not every decision is joined, and the recombination rule of differential evolution.
+pub(crate) fn record_notes(record: &PopulationStageRecord<'_>) -> Vec<String> {
+    let (count, name, what) = match record {
+        PopulationStageRecord::DifferentialEvolution { donor_indices, .. } => {
+            (donor_indices.len(), "targets", "lines")
+        }
+        PopulationStageRecord::GeneticAlgorithm { parent_indices, .. } => {
+            (parent_indices.len(), "couples", "lines")
+        }
+        PopulationStageRecord::ParticleSwarm {
+            starting_population,
+            ..
+        } => (starting_population.nrows(), "particles", "velocity arrows"),
+    };
+    let mut lines: Vec<String> = connector_note(connector_sample(count).len(), count, name, what)
+        .into_iter()
+        .collect();
+    if record.stage() == PopulationStage::DifferentialEvolution {
+        lines.push(RECOMBINATION_NOTE.to_string());
+    }
+    lines
+}
+
+/// Return the line of the title after the first line: the highlighted decision.
 fn title_tail(record: &PopulationStageRecord<'_>) -> Vec<String> {
     let mut lines = Vec::new();
     match record {
@@ -882,12 +912,6 @@ fn title_tail(record: &PopulationStageRecord<'_>) -> Vec<String> {
             accepted,
             ..
         } => {
-            lines.extend(connector_note(
-                connector_sample(donor_indices.len()).len(),
-                donor_indices.len(),
-                "targets",
-                "lines",
-            ));
             let target = traced_target(accepted);
             let [r1, r2, r3] = donor_indices[target].map(|i| i + 1);
             lines.push(format!(
@@ -907,12 +931,6 @@ fn title_tail(record: &PopulationStageRecord<'_>) -> Vec<String> {
             survivor_is_new,
             ..
         } => {
-            lines.extend(connector_note(
-                connector_sample(parent_indices.len()).len(),
-                parent_indices.len(),
-                "couples",
-                "lines",
-            ));
             if let Some((couple, children)) = traced_couple(
                 parent_indices,
                 crossover_is_offspring,
@@ -940,18 +958,7 @@ fn title_tail(record: &PopulationStageRecord<'_>) -> Vec<String> {
                 ));
             }
         }
-        PopulationStageRecord::ParticleSwarm {
-            starting_population,
-            velocities,
-            ..
-        } => {
-            let count = starting_population.nrows();
-            lines.extend(connector_note(
-                connector_sample(count).len(),
-                count,
-                "particles",
-                "velocity arrows",
-            ));
+        PopulationStageRecord::ParticleSwarm { velocities, .. } => {
             lines.push(format!(
                 "highlighted: particle {} (largest velocity magnitude)",
                 traced_particle(*velocities) + 1
@@ -980,8 +987,8 @@ fn population_size(record: &PopulationStageRecord<'_>) -> usize {
     }
 }
 
-/// Return the title lines of a record without the zoom line. The drawing uses them to reserve
-/// the same title height in every frame.
+/// Return the title lines of a record. The drawing uses them to reserve the same title height in
+/// every frame.
 pub(crate) fn record_title(record: &PopulationStageRecord<'_>, pair_note: &str) -> Vec<String> {
     let mut lines = vec![title_head(record, pair_note)];
     lines.extend(title_tail(record));
@@ -1099,7 +1106,7 @@ mod styles {
         }
     }
 
-    /// Small light-grey filled circle of a member replaced by a child.
+    /// Small light-grey filled circle of a member paired with a child.
     pub(super) fn replaced() -> LayerStyle {
         style(
             Shape::Circle,
@@ -1412,7 +1419,7 @@ fn genetic_algorithm_panels<'a>(
     selection_panel.rings = couple_rows
         .iter()
         .zip(&couple_parents)
-        .map(|(r, &p)| (p, (r + 1).to_string()))
+        .map(|(r, &p)| (p, format!("parent {}", r + 1)))
         .collect();
     selection_panel.stacks = vec![("members", all_rows(current))];
     selection_panel.extras = vec![
@@ -1452,7 +1459,7 @@ fn genetic_algorithm_panels<'a>(
 
     let mut mutation_panel = PanelContent::new();
     mutation_panel.layer(
-        "member replaced by a child",
+        "member paired with a child",
         masked(current, is_offspring, true),
         styles::replaced(),
     );
@@ -1664,9 +1671,9 @@ const SWARM_LEGEND: [(&str, LegendSymbol); 9] = [
         "highlighted particle next",
         LegendSymbol::Ring(RingRole::Next),
     ),
-    ("its step, now to next", LegendSymbol::Step),
+    ("step of the highlighted particle", LegendSymbol::Step),
     (
-        "its pulls to the bests",
+        "links to its personal and global best positions",
         LegendSymbol::Links { dashed: true },
     ),
 ];
@@ -1896,14 +1903,14 @@ pub(crate) fn resolve_pairs(
     Ok((pairs, grid, note))
 }
 
-/// Resolve the particle-swarm grid for `count` panels: `columns = ceil(sqrt(count))` and
-/// `rows = ceil(count / columns)` without sizes; a given size derives the other; both sizes are
+/// Resolve the particle-swarm grid for `count` panels: `rows = ceil(sqrt(count))` and
+/// `columns = ceil(count / rows)` without sizes, so a grid that is not square is portrait; a given size derives the other; both sizes are
 /// kept. A grid with fewer cells than panels is an input error.
 fn stage_layout(count: usize, rows: Option<usize>, columns: Option<usize>) -> Result<[usize; 2]> {
     let (rows, columns) = match (rows, columns) {
         (None, None) => {
-            let columns = (count as f64).sqrt().ceil() as usize;
-            (count.div_ceil(columns), columns)
+            let rows = (count as f64).sqrt().ceil() as usize;
+            (rows, count.div_ceil(rows))
         }
         (None, Some(columns)) => (count.div_ceil(columns), columns),
         (Some(rows), None) => (rows, count.div_ceil(rows)),
@@ -2085,7 +2092,7 @@ fn join_names(names: &[&str]) -> String {
         match name.split_once(' ') {
             Some((role, number))
                 if number.chars().all(|c| c.is_ascii_digit())
-                    && ["member", "candidate", "child"].contains(&role) =>
+                    && ["member", "parent", "candidate", "child"].contains(&role) =>
             {
                 match groups.iter_mut().find(|(r, _)| *r == role) {
                     Some((_, numbers)) => numbers.push(number),
@@ -2130,14 +2137,21 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
     }
 }
 
-/// Zoom the axes of a static stage view to its designs with the rule of [`zoom_panels`]: the
-/// markers of every layer and the highlighted rings, which the windows keep. Return the zoomed
-/// variables, the count of markers outside the windows, and the title line, or `None` when no
-/// variable zooms.
+/// Zoom the axes of a static stage view to its designs with the rule of [`zoom_windows`]: the
+/// markers of every layer and the highlighted rings, which the windows keep.
+///
+/// `stages` is the number of stage panels per pair whose panels zoom further on their own (four
+/// for differential evolution and the genetic algorithm, zero for particle swarm); `equal_scale`
+/// keeps one screen scale (see [`zoom_windows`]). The windows of the whole view come first; then
+/// each stage (the panels `s`, `s + stages`, ...) tries the rule in the ranges they leave. Return
+/// the zoomed variables, the count of markers outside the windows, and the footnote line, or
+/// `None` when no variable zooms.
 fn zoom(
     panels: &mut [StagePanel],
     limits: &[(f64, f64)],
     names: &[String],
+    stages: usize,
+    equal_scale: bool,
 ) -> Option<(Vec<usize>, usize, String)> {
     let mut zoomed: Vec<ZoomPanel> = panels
         .iter()
@@ -2159,14 +2173,100 @@ fn zoom(
             }
         })
         .collect();
-    let result = zoom_panels(&mut zoomed, limits, names)?;
-    for (panel, zoom) in panels.iter_mut().zip(zoomed) {
+    let shared = zoom_windows(&zoomed, limits, equal_scale);
+    let shown: Vec<(f64, f64)> = limits
+        .iter()
+        .zip(&shared)
+        .map(|(limit, window)| window.unwrap_or(*limit))
+        .collect();
+    let extra: Vec<Vec<Option<(f64, f64)>>> = (0..stages)
+        .map(|s| {
+            let group: Vec<ZoomPanel> = zoomed.iter().skip(s).step_by(stages).cloned().collect();
+            zoom_windows(&group, &shown, equal_scale)
+        })
+        .collect();
+    let any = |windows: &[Option<(f64, f64)>]| windows.iter().any(Option::is_some);
+    if !any(&shared) && !extra.iter().any(|w| any(w)) {
+        return None;
+    }
+    let (mut outside, mut unequal) = (0, false);
+    let mut variables = vec![false; limits.len()];
+    for (index, (panel, zoom)) in panels.iter_mut().zip(zoomed.iter_mut()).enumerate() {
+        let mut windows = shared.clone();
+        if stages > 0 {
+            for (window, own) in windows.iter_mut().zip(&extra[index % stages]) {
+                if own.is_some() {
+                    *window = *own;
+                }
+            }
+        }
+        let (count, lost) = apply_windows(std::slice::from_mut(zoom), &windows, equal_scale);
+        outside += count;
+        unequal |= lost;
+        let [a, b] = panel.pair;
+        panel.zoomed = windows[a].is_some() || windows[b].is_some();
+        for v in [a, b] {
+            variables[v] |= windows[v].is_some();
+        }
         panel.x_limits = zoom.x_limits;
         panel.y_limits = zoom.y_limits;
         panel.equal_aspect = zoom.equal_aspect;
-        panel.outside.extend(zoom.outside);
+        panel.outside.append(&mut zoom.outside);
     }
-    Some(result)
+    let mut parts = Vec::new();
+    if any(&shared) {
+        parts.push(format!(
+            "axes zoomed to the designs in {} (not the bounds)",
+            joined_names(&shared, names)
+        ));
+    }
+    // Stages with the same further-zoomed variables share one note.
+    let mut by_names: Vec<(String, Vec<String>)> = Vec::new();
+    for (s, windows) in extra.iter().enumerate().filter(|(_, w)| any(w)) {
+        let text = joined_names(windows, names);
+        match by_names.iter_mut().find(|(t, _)| *t == text) {
+            Some((_, numbers)) => numbers.push((s + 1).to_string()),
+            None => by_names.push((text, vec![(s + 1).to_string()])),
+        }
+    }
+    for (text, numbers) in by_names {
+        let one = numbers.len() == 1;
+        parts.push(format!(
+            "{} {}: axes zoomed to the designs of {} in {text}",
+            if one { "stage" } else { "stages" },
+            numbers.join(", "),
+            if one { "this stage" } else { "these stages" },
+        ));
+    }
+    let line = zoom_line(parts.join("; "), outside, unequal);
+    let variables = (0..limits.len()).filter(|&v| variables[v]).collect();
+    Some((variables, outside, line))
+}
+
+/// Return the sorted names of the variables that have a window, joined by `", "`.
+fn joined_names(windows: &[Option<(f64, f64)>], names: &[String]) -> String {
+    let mut sorted: Vec<&str> = windows
+        .iter()
+        .zip(names)
+        .filter(|(w, _)| w.is_some())
+        .map(|(_, name)| name.as_str())
+        .collect();
+    sorted.sort_unstable();
+    sorted.join(", ")
+}
+
+/// Return the zoom line `text` followed by `", {outside} markers outside the views in total (grey
+/// triangles at the edges)"` for `outside > 0` and `", some panels not to scale"` when `unequal`.
+fn zoom_line(mut text: String, outside: usize, unequal: bool) -> String {
+    if outside > 0 {
+        text.push_str(&format!(
+            ", {outside} markers outside the views in total (grey triangles at the edges)"
+        ));
+    }
+    if unequal {
+        text.push_str(", some panels not to scale");
+    }
+    text
 }
 
 /// One panel of a static population view, as the zoom rule of [`zoom_panels`] sees it.
@@ -2204,35 +2304,32 @@ pub(crate) fn marker_area(rows: usize) -> f64 {
     }
 }
 
-/// Zoom the axes of a static population view to its designs.
+/// Return the zoom windows of the variables that qualify in `panels`, indexed by variable.
 ///
-/// Inputs: the panels, the display limits of every design variable (`limits[v]`, the same in every
-/// panel that shows `v`), and the variable names. Behavior: a variable whose central designs (the
-/// 1 % and 99 % quantiles of the finite marker coordinates of every panel that shows it, with the
-/// NumPy linear rule, widened to keep every highlighted design) span at most one third
-/// ([`ZOOM_SPAN`]) of its display range and at least `1e-5` of it gets the window `center ± 0.6 ×` that span in every panel. When
-/// some panel has one screen scale, the zoom applies only when every shown variable zooms, with one
-/// common half-width (the largest), so every panel with one screen scale keeps it. Markers outside
-/// a window are recorded in `outside`.
-///
-/// Output: the zoomed variables (ascending), the count of markers outside the windows, and the
-/// title line "axes zoomed to the designs in {sorted names} (not the bounds)", followed by ", {m}
-/// markers outside the views in total (grey triangles at the edges)" for `m > 0`; `None` when no
-/// variable zooms (the panels are then unchanged).
+/// Inputs: the panels and the shown range of every design variable (`ranges[v]`, the display
+/// limits, or the window of an earlier zoom). A variable qualifies when its central designs span
+/// at most one third ([`ZOOM_SPAN`]) of its shown range and at least `1e-5` of it. The central
+/// designs are the finite marker coordinates of every panel that shows the variable, without the
+/// `floor(0.01 n)` smallest and largest of the `n` values, widened to keep every highlighted
+/// design. Its window is `center ± 0.6 ×` that span. With `equal_scale`, when some panel has one
+/// screen scale, the variables zoom only when every shown variable qualifies, with one common
+/// half-width (the largest), so every panel with one screen scale keeps it.
 ///
 /// Theory: a converged population fills a tiny part of the design space, so on the full bounds
 /// every panel shows one dot. Zooming each variable, not each panel, keeps one scale per variable,
-/// so panels that share a variable stay comparable. The quantiles keep a few far outliers from
-/// blocking the zoom; a population collapsed below `1e-5` of the range keeps the full view.
-pub(crate) fn zoom_panels(
-    panels: &mut [ZoomPanel],
-    limits: &[(f64, f64)],
-    names: &[String],
-) -> Option<(Vec<usize>, usize, String)> {
-    let d = limits.len();
+/// so panels that share a variable stay comparable. Up to 99 values, every value counts, so no
+/// design of a small population lies outside its window; a few far outliers of a large population
+/// do not block the zoom. A population collapsed below `1e-5` of the range keeps the full view: a
+/// window that narrow would show one marker and hide the operators that still reach far.
+pub(crate) fn zoom_windows(
+    panels: &[ZoomPanel],
+    ranges: &[(f64, f64)],
+    equal_scale: bool,
+) -> Vec<Option<(f64, f64)>> {
+    let d = ranges.len();
     let mut values: Vec<Option<Vec<f64>>> = vec![None; d];
     let mut traced: Vec<Vec<f64>> = vec![Vec::new(); d];
-    for panel in panels.iter() {
+    for panel in panels {
         let [a, b] = panel.pair;
         for (axis, v) in [(0, a), (1, b)] {
             let list = values[v].get_or_insert_with(Vec::new);
@@ -2244,15 +2341,16 @@ pub(crate) fn zoom_panels(
     for v in 0..d {
         let Some(list) = &values[v] else { continue };
         let mut data: Vec<f64> = list.iter().copied().filter(|x| x.is_finite()).collect();
-        let (low, high) = limits[v];
+        let (low, high) = ranges[v];
         let span = high - low;
-        // The limits are finite, so the span is a number.
+        // The ranges are finite, so the span is a number.
         if data.is_empty() || span <= 0.0 {
             continue;
         }
         data.sort_by(f64::total_cmp);
-        let mut central_low = quantile(&data, 0.01);
-        let mut central_high = quantile(&data, 0.99);
+        let trim = data.len() / 100;
+        let mut central_low = data[trim];
+        let mut central_high = data[data.len() - 1 - trim];
         for &x in traced[v].iter().filter(|x| x.is_finite()) {
             central_low = central_low.min(x);
             central_high = central_high.max(x);
@@ -2265,16 +2363,11 @@ pub(crate) fn zoom_panels(
         let center = 0.5 * (central_low + central_high);
         windows[v] = Some((center - half, center + half));
     }
-    if windows.iter().all(Option::is_none) {
-        return None;
-    }
-    let equal: Vec<bool> = panels.iter().map(|p| p.equal_aspect).collect();
-    if equal.iter().any(|&e| e) {
+    if equal_scale && panels.iter().any(|p| p.equal_aspect) && windows.iter().any(Option::is_some) {
         // One screen scale shows true directions. It survives a zoom only when every shown
         // variable zooms, with one window size for all of them.
-        let shown_all = (0..d).all(|v| values[v].is_none() || windows[v].is_some());
-        if !shown_all {
-            return None;
+        if (0..d).any(|v| values[v].is_some() && windows[v].is_none()) {
+            return vec![None; d];
         }
         let common = windows
             .iter()
@@ -2286,47 +2379,74 @@ pub(crate) fn zoom_panels(
             *window = (center - common, center + common);
         }
     }
+    windows
+}
+
+/// Set the zoom `windows` (indexed by variable) on `panels` and record the markers outside them.
+///
+/// A zoomed panel loses one screen scale unless `equal_scale` holds and both of its variables
+/// zoom. Return the count of markers outside the windows and whether a panel with one screen
+/// scale lost it.
+fn apply_windows(
+    panels: &mut [ZoomPanel],
+    windows: &[Option<(f64, f64)>],
+    equal_scale: bool,
+) -> (usize, bool) {
     let mut outside = 0;
-    for (panel, &was_equal) in panels.iter_mut().zip(&equal) {
+    let mut unequal = false;
+    for panel in panels.iter_mut() {
         let [a, b] = panel.pair;
         let (x_zoomed, y_zoomed) = (windows[a].is_some(), windows[b].is_some());
-        if (x_zoomed || y_zoomed) && !(x_zoomed && y_zoomed && was_equal) {
+        if !(x_zoomed || y_zoomed) {
+            continue;
+        }
+        if panel.equal_aspect && !(x_zoomed && y_zoomed && equal_scale) {
             panel.equal_aspect = false;
+            unequal |= equal_scale;
         }
-        if x_zoomed || y_zoomed {
-            let x_window = windows[a].unwrap_or(panel.x_limits);
-            let y_window = windows[b].unwrap_or(panel.y_limits);
-            let beyond = |p: &[f64; 2]| {
-                p[0] < x_window.0 || p[0] > x_window.1 || p[1] < y_window.0 || p[1] > y_window.1
-            };
-            let mut found: Vec<[f64; 2]> =
-                panel.points.iter().filter(|p| beyond(p)).copied().collect();
-            outside += found.len();
-            panel.outside.append(&mut found);
-            panel.x_limits = x_window;
-            panel.y_limits = y_window;
-        }
+        let x_window = windows[a].unwrap_or(panel.x_limits);
+        let y_window = windows[b].unwrap_or(panel.y_limits);
+        let beyond = |p: &[f64; 2]| {
+            p[0] < x_window.0 || p[0] > x_window.1 || p[1] < y_window.0 || p[1] > y_window.1
+        };
+        let mut found: Vec<[f64; 2]> = panel.points.iter().filter(|p| beyond(p)).copied().collect();
+        outside += found.len();
+        panel.outside.append(&mut found);
+        panel.x_limits = x_window;
+        panel.y_limits = y_window;
     }
-    let unequal = panels
-        .iter()
-        .zip(&equal)
-        .any(|(p, &e)| e && !p.equal_aspect);
-    let zoomed: Vec<usize> = (0..d).filter(|&v| windows[v].is_some()).collect();
-    let mut sorted_names: Vec<&str> = zoomed.iter().map(|&v| names[v].as_str()).collect();
-    sorted_names.sort_unstable();
-    let mut line = format!(
+    (outside, unequal)
+}
+
+/// Zoom the axes of a static population view to its designs with one screen scale kept (see
+/// [`zoom_windows`]).
+///
+/// Inputs: the panels, the display limits of every design variable (`limits[v]`, the same in every
+/// panel that shows `v`), and the variable names. Markers outside a window are recorded in
+/// `outside`.
+///
+/// Output: the zoomed variables (ascending), the count of markers outside the windows, and the
+/// line "axes zoomed to the designs in {sorted names} (not the bounds)", followed by ", {m}
+/// markers outside the views in total (grey triangles at the edges)" for `m > 0`; `None` when no
+/// variable zooms (the panels are then unchanged).
+pub(crate) fn zoom_panels(
+    panels: &mut [ZoomPanel],
+    limits: &[(f64, f64)],
+    names: &[String],
+) -> Option<(Vec<usize>, usize, String)> {
+    let windows = zoom_windows(panels, limits, true);
+    if windows.iter().all(Option::is_none) {
+        return None;
+    }
+    let (outside, unequal) = apply_windows(panels, &windows, true);
+    let zoomed: Vec<usize> = (0..limits.len())
+        .filter(|&v| windows[v].is_some())
+        .collect();
+    let text = format!(
         "axes zoomed to the designs in {} (not the bounds)",
-        sorted_names.join(", ")
+        joined_names(&windows, names)
     );
-    if outside > 0 {
-        line.push_str(&format!(
-            ", {outside} markers outside the views in total (grey triangles at the edges)"
-        ));
-    }
-    if unequal {
-        line.push_str(", some panels not to scale");
-    }
-    Some((zoomed, outside, line))
+    Some((zoomed, outside, zoom_line(text, outside, unequal)))
 }
 
 /// Return whether a projected position has two finite coordinates.
@@ -2528,6 +2648,7 @@ pub(crate) fn build(
                 x_limits: limits[a],
                 y_limits: limits[b],
                 equal_aspect,
+                zoomed: false,
                 outside: Vec::new(),
             });
             layer_styles.push(content.styles.clone());
@@ -2541,7 +2662,8 @@ pub(crate) fn build(
             );
         }
     }
-    let mut title = record_title(record, &pair_note);
+    let title = record_title(record, &pair_note);
+    let mut notes = record_notes(record);
     let mut zoomed_variables = Vec::new();
     let mut outside_markers = 0;
     if !animated {
@@ -2554,10 +2676,16 @@ pub(crate) fn build(
             let mut k = keep.iter();
             symbols.retain(|_| *k.next().expect("aligned"));
         }
-        if let Some((zoomed, outside, line)) = zoom(&mut panels, &limits, &names) {
+        let (stages, equal_scale) = match stage {
+            PopulationStage::ParticleSwarm => (0, true),
+            _ => (stage.panels_per_pair(), false),
+        };
+        if let Some((zoomed, outside, line)) =
+            zoom(&mut panels, &limits, &names, stages, equal_scale)
+        {
             zoomed_variables = zoomed;
             outside_markers = outside;
-            title.push(line);
+            notes.push(line);
         }
     }
     // A stack is counted within a fraction of the bound range, or of the shown axis range when
@@ -2593,6 +2721,7 @@ pub(crate) fn build(
             grid,
             panels,
             title,
+            notes,
             footnote,
             zoomed_variables,
             outside_markers,

@@ -5,8 +5,8 @@
 
 use super::{
     Fill, LayerStyle, LegendSymbol, ObjectiveGrid, PopulationStage, PopulationStageHistory,
-    PopulationStageOptions, RingRole, StageLegendEntry, StagePanel, StageView, build, record_title,
-    resolve_pairs,
+    PopulationStageOptions, RingRole, StageLegendEntry, StagePanel, StageView, build, record_notes,
+    record_title, resolve_pairs,
 };
 use crate::field::{FieldLimits, contours_2d};
 use crate::frame::{Canvas, Decor, Shape, marker_with_edge, open_marker_svg, text_width};
@@ -67,6 +67,9 @@ const ABSENT_ENTRY_ALPHA: f64 = 0.3;
 const CONTOUR_NOTE: &str = "grey lines: objective contours";
 /// Note of an animation frame with faded legend entries.
 const FADED_NOTE: &str = "faded legend entries: not drawn in this frame";
+/// Height in pixels by which a legend band overlaps the empty top margin of the panels below it,
+/// so the gap between a legend and its axes is about one legend row.
+const LEGEND_OVERLAP: f64 = 14.0;
 /// Dash array of dashed rings (member, next), in pixels.
 const RING_DASHED: &str = "4.3 2.6";
 /// Dash array of dotted rings (donor, child), in pixels.
@@ -86,8 +89,8 @@ const RING_DOTTED: &str = "1.7 2.3";
 ///   that the whole view takes the nearest figure shape ([`crate::style::nearest_shape_height`]).
 /// - `figure.max_points` bounds the total design markers of the figure.
 /// - `figure.title`, when not empty, replaces the first title line (method, pair note, iteration,
-///   and population size). The connector, highlight, and zoom lines stay, because they explain
-///   marks in the panels.
+///   and population size). The highlight line and the footnotes stay, because they explain marks
+///   in the panels.
 /// - The view names, limits, and scales its own panels.
 /// - The text sizes of `figure` apply: title lines are 15/18 of `title_font_size`, stage headings
 ///   15/16 of `label_font_size`, legend entries `legend_font_size`, and ring names, stack notes,
@@ -100,20 +103,25 @@ const RING_DOTTED: &str = "1.7 2.3";
 ///
 /// Drawing: the title lines on top; the legends (one column above each stage panel of the first
 /// pair, from the left edge of its axes, or one legend above all particle-swarm panels, in up to
-/// three columns filled top to bottom); the panel grid; then the footnotes (`grey lines: objective
-/// contours` with a contour, and the stack-count definition) and the count note. Each panel draws, from back to front: the contour lines of
+/// two columns filled top to bottom, from the left edge of the first axes); the panel grid; then
+/// the footnotes (`grey lines: objective contours` with a contour, the lines of
+/// [`PopulationStageData::notes`](super::PopulationStageData::notes), and the stack-count
+/// definition) and the count note. Each panel draws, from back to front: the contour lines of
 /// `contour` (six levels at the quantiles of the grid values, three significant digits; without
 /// two distinct inner levels, six evenly spaced levels; none for a constant field), the thin
 /// outline of the bounds (bound limits only), the connector lines, the velocity arrows, the
 /// marker layers (kept designs and the global best on top), the dark links and the step arrow of
-/// the highlighted decision, the rings with their names, the stack note, and the grey edge
-/// triangles of a zoom. Trial vectors and candidates are upward triangles, and stars are as large
+/// the highlighted decision (its head ends at the edge of the ring at its end), the rings with
+/// their names, the global best again (so a ring does not hide it), the stack note, and the grey
+/// edge triangles of a zoom. Rings closer than two thirds of their diameter shrink to the marker
+/// size, so two outlines do not merge into one glyph. Trial vectors and candidates are upward triangles, and stars are as large
 /// as the Matplotlib stars of DesignOptPy. Green filled markers are kept designs and red open markers discarded
 /// designs. Unlike the red crosses of the other figures, the stage views keep the role shape
 /// (circle for a member, triangle for a candidate) as the second cue, because the shape tells
 /// which design of a decision it is. Ring names and stack notes take the candidate position of
 /// lowest cost around their design (see `place_note`): they avoid the panel edges, the rings, the
-/// texts placed before, the markers, and the highlighted and grey lines. Rings of one role that
+/// texts and leaders placed before, the markers, and the highlighted and grey lines, and their
+/// leaders avoid the markers. Rings of one role that
 /// coincide on the screen are drawn once. Each data group
 /// carries a `class` attribute: its role in lowercase with hyphens (`population-member`,
 /// `donor-members-joined`, `velocity-displacement`), and `highlight-link`, `highlight-step`,
@@ -122,7 +130,8 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// Frames: every frame of one history has the same width, height, and panel geometry, because
 /// the layout depends on the history and the options only: the bound limits, the legend slots
 /// (a survivor count is measured with as many digits as the population size),
-/// the title height of the longest title of all records, and a reserved line for the note
+/// the title and footnote heights of the longest title and notes of all records, and a reserved line
+/// for the note
 /// `faded legend entries: not drawn in this frame`, which a frame with faded entries shows. Pass
 /// `|k| population_stage_svg(&history, Some(k), contour, &options, &figure)` to
 /// [`write_frame_sequence`](crate::animation::write_frame_sequence) to write an animation.
@@ -353,10 +362,10 @@ fn stage_svg_at(
             legend_part[c] = legend_part[c].max(body.axes_left + legend + 12.0);
         }
     }
-    // The particle-swarm legend needs room for two columns beside one panel column, else three.
+    // The particle-swarm legend needs room for two columns.
     let legend_floor = match data.panels.first() {
         Some(first) if data.stage == PopulationStage::ParticleSwarm && !first.legend.is_empty() => {
-            let n = (columns + 1).min(3).min(first.legend.len());
+            let n = 2.min(first.legend.len());
             swarm_legend_columns(&first.legend, n, sizes.entry)
                 .1
                 .iter()
@@ -440,25 +449,29 @@ fn stage_svg_at(
         .unwrap();
     }
     y += sizes.title_line * reserved as f64 + 6.0;
-    // Legend of the whole particle-swarm figure: entries in columns, filled top to bottom, so
-    // the base marks come before the marks of the highlighted particle. The view takes the most
-    // columns (at most three) that fit the figure width.
+    // The legends are drawn after the panels, because each band overlaps the empty top margin
+    // of the panels below it (`LEGEND_OVERLAP`) and a panel paints its own background.
+    let mut legends = String::new();
+    // Legend of the whole particle-swarm figure: entries in two columns, filled top to bottom, so
+    // the five base marks form one column and the four marks of the highlighted particle the
+    // other. It starts at the left edge of the first axes, as the stage legends do.
     let swarm = data.stage == PopulationStage::ParticleSwarm;
     if swarm && let Some(first) = data.panels.first() {
         let count = first.legend.len();
         let layout = |n: usize| swarm_legend_columns(&first.legend, n, sizes.entry);
-        let (rows, widths) = (1..=3.min(count.max(1)))
+        let (rows, widths) = (1..=2.min(count.max(1)))
             .rev()
             .map(layout)
             .find(|(_, w)| w.iter().sum::<f64>() - 22.0 <= figure_width - 24.0 + 0.5)
             .unwrap_or_else(|| layout(1));
         let total = widths.iter().sum::<f64>() - 22.0;
-        let mut x = (figure_width - total) / 2.0;
+        let start = column_x[first.cell % columns] + drawn.first().map_or(12.0, |d| d.axes_left);
+        let mut x = start.min(figure_width - 12.0 - total).max(12.0);
         for (c, column_width) in widths.iter().enumerate() {
             for (r, i) in (c * rows..((c + 1) * rows).min(count)).enumerate() {
                 let middle = y + r as f64 * sizes.legend_row + sizes.legend_row / 2.0;
                 draw_entry(
-                    &mut svg,
+                    &mut legends,
                     &view,
                     (0, i),
                     (x, middle),
@@ -469,7 +482,7 @@ fn stage_svg_at(
             x += column_width;
         }
         if count > 0 {
-            y += rows as f64 * sizes.legend_row + 8.0;
+            y += rows as f64 * sizes.legend_row + 8.0 - LEGEND_OVERLAP;
         }
     }
     // Stage legends: one column above each stage panel of the first pair, all of one height.
@@ -494,20 +507,32 @@ fn stage_svg_at(
             0.0
         }
     };
+    let mut band_top = Vec::with_capacity(rows);
     let mut row_top = Vec::with_capacity(rows);
     for (r, height) in row_height.iter().enumerate() {
-        row_top.push(y + band(r));
-        y += band(r) + height;
+        let overlap = if band(r) > 0.0 { LEGEND_OVERLAP } else { 0.0 };
+        band_top.push(y);
+        row_top.push(y + band(r) - overlap);
+        y += band(r) - overlap + height;
     }
     for (index, (panel, body)) in data.panels.iter().zip(&drawn).enumerate() {
         let r = panel.cell / columns;
         let x = column_x[panel.cell % columns];
+        crate::panels::nest(
+            &mut svg,
+            &body.content,
+            index,
+            x,
+            row_top[r],
+            (body.width as u32, body.height as u32),
+            (body.width as u32, body.height as u32),
+        );
         // The heading and the legend start at the left edge of the axes.
         let axes_left = x + body.axes_left;
         if let Some(heading) = &panel.heading {
-            let top = row_top[r] - band(r);
+            let top = band_top[r];
             write!(
-                svg,
+                legends,
                 "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\">{}</text>",
                 axes_left,
                 top + sizes.legend_row / 2.0 + sizes.heading * 0.35,
@@ -518,7 +543,7 @@ fn stage_svg_at(
             for (i, entry) in panel.legend.iter().enumerate() {
                 let middle = top + (i + 1) as f64 * sizes.legend_row + sizes.legend_row / 2.0;
                 draw_entry(
-                    &mut svg,
+                    &mut legends,
                     &view,
                     (index, i),
                     (axes_left, middle),
@@ -527,48 +552,71 @@ fn stage_svg_at(
                 );
             }
         }
-        crate::panels::nest(
-            &mut svg,
-            &body.content,
-            index,
-            x,
-            row_top[r],
-            (body.width as u32, body.height as u32),
-            (body.width as u32, body.height as u32),
-        );
     }
+    svg.push_str(&legends);
     y += 6.0;
     let faded = view.animated
         && data
             .panels
             .iter()
             .any(|p| p.legend.iter().any(|e| !e.present));
-    // Footnotes: the stack-count definition, and in frames a reserved line for the faded-entry
-    // note, drawn only when this frame fades an entry.
-    let mut notes: Vec<(&str, bool)> = Vec::new();
+    // Footnotes: the contour note, the notes of the record, the stack-count definition, and in
+    // frames a reserved line for the faded-entry note, drawn only when this frame fades an entry.
+    // Frames also reserve the lines of the longest notes of all records.
+    let mut lines: Vec<(String, bool)> = Vec::new();
     if contour.is_some() {
-        notes.push((CONTOUR_NOTE, true));
+        lines.extend(
+            wrap(CONTOUR_NOTE, text_room, sizes.note)
+                .into_iter()
+                .map(|l| (l, true)),
+        );
     }
+    let record_lines = |notes: &[String]| -> Vec<String> {
+        notes
+            .iter()
+            .flat_map(|note| wrap(note, text_room, sizes.note))
+            .collect()
+    };
+    let shown_notes = record_lines(&data.notes);
+    let blank = if view.animated {
+        history
+            .records
+            .iter()
+            .map(|record| record_lines(&record_notes(record)).len())
+            .max()
+            .unwrap_or(0)
+            .saturating_sub(shown_notes.len())
+    } else {
+        0
+    };
+    lines.extend(shown_notes.into_iter().map(|l| (l, true)));
+    lines.extend((0..blank).map(|_| (String::new(), false)));
     if let Some(footnote) = &data.footnote {
-        notes.push((footnote, true));
+        lines.extend(
+            wrap(footnote, text_room, sizes.note)
+                .into_iter()
+                .map(|l| (l, true)),
+        );
     }
     if view.animated {
-        notes.push((FADED_NOTE, faded));
+        lines.extend(
+            wrap(FADED_NOTE, text_room, sizes.note)
+                .into_iter()
+                .map(|l| (l, faded)),
+        );
     }
     let mut foot = String::new();
-    for &(note, shown) in &notes {
-        for line in wrap(note, text_room, sizes.note) {
-            y += sizes.foot_line;
-            if shown {
-                write!(
-                    foot,
-                    "<text x=\"{:.1}\" y=\"{y:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
-                    figure_width / 2.0,
-                    sizes.note,
-                    escape(&line)
-                )
-                .unwrap();
-            }
+    for (line, shown) in lines {
+        y += sizes.foot_line;
+        if shown {
+            write!(
+                foot,
+                "<text x=\"{:.1}\" y=\"{y:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+                figure_width / 2.0,
+                sizes.note,
+                escape(&line)
+            )
+            .unwrap();
         }
     }
     // The count note appears only when a marker has a nonfinite coordinate; its line is always
@@ -624,7 +672,8 @@ struct DrawnPanel {
     axes_left: f64,
     /// Height of the data area in pixels.
     data_height: f64,
-    /// True when the panel has one screen scale, so its width follows its data height.
+    /// True when the panel has one screen scale or a square zoomed data area, so its width
+    /// follows its data height.
     fitted: bool,
     /// Finite drawn markers.
     plotted: usize,
@@ -633,8 +682,8 @@ struct DrawnPanel {
 }
 
 /// Break a line into lines of at most `width` pixels in a serif font of `size`. A line breaks
-/// after its semicolons, so each clause stays whole, when that takes no more lines than breaks
-/// at spaces; otherwise it breaks at spaces. A word wider than `width` keeps its own line.
+/// after its semicolons, so each clause stays whole, when that takes at most one line more than
+/// breaks at spaces; otherwise it breaks at spaces. A word wider than `width` keeps its own line.
 fn wrap(text: &str, width: f64, size: f64) -> Vec<String> {
     let fits = |line: &str| text_width(&escape(line), size) <= width;
     let mut lines: Vec<String> = Vec::new();
@@ -649,7 +698,7 @@ fn wrap(text: &str, width: f64, size: f64) -> Vec<String> {
         }
     }
     let plain = wrap_words(text, width, size);
-    if lines.is_empty() || lines.len() > plain.len() {
+    if lines.is_empty() || lines.len() > plain.len() + 1 {
         plain
     } else {
         lines
@@ -1022,8 +1071,12 @@ fn nearest_on(rect: Rect, point: (f64, f64)) -> (f64, f64) {
 /// `area`; a hundred times the area shared with `placed`, each box widened by one character width,
 /// so two notes never touch and read as one phrase; a marker footprint times the weight of each
 /// of `marks` (`(x, y, weight)`) under the text, where a mark counts as under the text when the
-/// text box widened by `reach` pixels (the marker radius) holds it; and half the squared distance,
-/// so a near position wins when the other costs are equal.
+/// text box widened by `reach` pixels (the marker radius) holds it; half that footprint per weight
+/// of each mark within `reach` of the leader (the segment from `point` to the nearest point of the
+/// text box), except the marks within `skip` pixels of `point` (its own ring or stack), and two
+/// footprints per 4 pixels of leader inside a box of `placed` that does not hold `point` (a leader
+/// through another name or ring); and half the squared distance, so a near position wins when the other
+/// costs are equal.
 #[allow(clippy::too_many_arguments)]
 fn place_note(
     point: (f64, f64),
@@ -1034,7 +1087,7 @@ fn place_note(
     area: Rect,
     placed: &[Rect],
     marks: &[(f64, f64, f64)],
-    reach: f64,
+    (reach, skip): (f64, f64),
 ) -> NoteSpot {
     let (ascent, descent) = (0.8 * size, 0.25 * size);
     let gap = 0.6 * size;
@@ -1085,9 +1138,39 @@ fn place_note(
                     })
                     .map(|(_, _, weight)| weight)
                     .sum();
+                let end = nearest_on(rect, point);
+                let (lx, ly) = (end.0 - point.0, end.1 - point.1);
+                let length2 = lx * lx + ly * ly;
+                let crossed: f64 = if length2 > skip * skip {
+                    let near: f64 = marks
+                        .iter()
+                        .filter(|(mx, my, _)| {
+                            let (px, py) = (mx - point.0, my - point.1);
+                            let t = ((px * lx + py * ly) / length2).clamp(0.0, 1.0);
+                            px.hypot(py) > skip && (px - t * lx).hypot(py - t * ly) <= reach
+                        })
+                        .map(|(_, _, weight)| weight)
+                        .sum();
+                    let inside = |r: &Rect, (x, y): (f64, f64)| {
+                        x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]
+                    };
+                    let length = length2.sqrt();
+                    let steps = (length / 4.0).ceil() as usize;
+                    let through = (1..steps)
+                        .map(|k| k as f64 / steps as f64)
+                        .filter(|t| t * length > skip)
+                        .filter(|t| {
+                            let at = (point.0 + t * lx, point.1 + t * ly);
+                            placed.iter().any(|r| !inside(r, point) && inside(r, at))
+                        })
+                        .count();
+                    0.5 * near + 2.0 * through as f64
+                } else {
+                    0.0
+                };
                 let cost = 1.0e6 * outside
                     + 100.0 * shared
-                    + footprint * covered
+                    + footprint * (covered + crossed)
                     + 0.5 * (dx * dx + distance * distance);
                 if best.as_ref().is_none_or(|(c, _)| cost < *c) {
                     best = Some((
@@ -1153,7 +1236,6 @@ fn draw_panel(
     let panel = &view.data.panels[index];
     let styles = &view.layer_styles[index];
     let [a, b] = panel.pair;
-    let zoomed = view.data.zoomed_variables.contains(&a) || view.data.zoomed_variables.contains(&b);
     // The panels show the size, the text sizes, and the markup rule of the figure.
     let mut panel_options = FigureOptions {
         title: String::new(),
@@ -1174,7 +1256,9 @@ fn draw_panel(
         pad: false,
         grid: options.show_grid,
         items: "design markers",
-        tick_count: zoomed.then_some(3),
+        // About three ticks on zoomed axes, whose long numbers need room, and five on the bounds,
+        // so no axis gets minor-looking steps of half a unit.
+        tick_count: Some(if panel.zoomed { 3 } else { 5 }),
         ..Decor::default()
     };
     let x_axis = Axis {
@@ -1186,13 +1270,19 @@ fn draw_panel(
         high: panel.y_limits.1,
     };
     let mut canvas = Canvas::new(&panel_options, &panel_axes, x_axis, y_axis, &decor)?;
-    if fit && panel.equal_aspect {
+    // A zoomed panel without one screen scale has no natural shape, so it takes a square data
+    // area, as a panel with one screen scale on a square window does.
+    let square = !panel.equal_aspect && panel.zoomed;
+    if fit && (panel.equal_aspect || square) {
         // One screen scale centers a narrow data area between empty side bands. The panel then
         // drops these bands: its width is the left margin, the data area, and the 24-pixel right
         // margin. Centering adds half the free width to the left margin, so the left margin
         // without it is `2 left + width + 24 - cell width`.
-        let needed =
-            (2.0 * canvas.left + 2.0 * canvas.width + 48.0 - f64::from(panel_options.width)).ceil();
+        let needed = if square {
+            (canvas.left + canvas.height + 24.0).ceil()
+        } else {
+            (2.0 * canvas.left + 2.0 * canvas.width + 48.0 - f64::from(panel_options.width)).ceil()
+        };
         if needed + 1.0 < f64::from(panel_options.width) {
             panel_options.width = needed as u32;
             canvas = Canvas::new(&panel_options, &panel_axes, x_axis, y_axis, &decor)?;
@@ -1308,42 +1398,23 @@ fn draw_panel(
         }
     )
     .unwrap();
-    if let Some([start, end]) = highlight.step
-        && start.iter().chain(&end).all(|v| v.is_finite())
-    {
-        svg.push_str("<g class=\"highlight-step\">");
-        draw_arrow(
-            &mut svg,
-            canvas.point(start[0], start[1]),
-            canvas.point(end[0], end[1]),
-            HIGHLIGHT_COLOR,
-            2.4,
-            9.0,
-            1.0,
-        );
-        svg.push_str("</g>");
-    }
-    // Rings, names, notes, and edge marks are not clipped, so a design on a bound keeps them.
-    svg.push_str("</g><g>");
+    // Rings of one role that coincide on the screen (within 2 pixels) are drawn once, so two
+    // outlines do not read as one mark with bars inside.
     let spans = [
         panel.x_limits.1 - panel.x_limits.0,
         panel.y_limits.1 - panel.y_limits.0,
     ];
     let ring_radius = view.base_radius * RING_AREA.sqrt();
     let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
-    svg.push_str("<g class=\"highlight-ring\">");
-    let mut drawn_rings: Vec<(RingRole, (f64, f64))> = Vec::new();
+    let mut drawn_rings: Vec<(RingRole, (f64, f64), f64)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
-        // Rings of one role that coincide on the screen (within 2 pixels) are drawn once, so two
-        // outlines do not read as one mark with bars inside.
         let at = canvas.point(ring.point[0], ring.point[1]);
         if drawn_rings
             .iter()
-            .any(|(role, p)| *role == ring.role && (p.0 - at.0).hypot(p.1 - at.1) <= 2.0)
+            .any(|(role, p, _)| *role == ring.role && (p.0 - at.0).hypot(p.1 - at.1) <= 2.0)
         {
             continue;
         }
-        drawn_rings.push((ring.role, at));
         // A ring on a square (a trial on its target) is drawn larger, so both stay visible.
         let on_square = !ring.role.is_square()
             && highlight.rings.iter().any(|other| {
@@ -1356,10 +1427,63 @@ fn draw_panel(
         } else {
             ring_radius
         };
-        let (x, y) = canvas.point(ring.point[0], ring.point[1]);
-        draw_ring(&mut svg, ring.role, x, y, radius);
+        drawn_rings.push((ring.role, at, radius));
     }
-    svg.push_str("</g><g class=\"ring-name\">");
+    // Two rings that overlap by more than a third of their diameter (centers closer than two
+    // thirds of it, but not coincident) merge into one glyph that hides the marks inside, so both
+    // shrink to about the marker size.
+    let centers: Vec<(f64, f64)> = drawn_rings.iter().map(|(_, p, _)| *p).collect();
+    for (k, (_, at, radius)) in drawn_rings.iter_mut().enumerate() {
+        let crowded = centers.iter().enumerate().any(|(j, p)| {
+            let d = (p.0 - at.0).hypot(p.1 - at.1);
+            j != k && d > 0.25 * ring_radius && d < 4.0 / 3.0 * ring_radius
+        });
+        if crowded {
+            *radius = 0.75 * ring_radius;
+        }
+    }
+    if let Some([start, end]) = highlight.step
+        && start.iter().chain(&end).all(|v| v.is_finite())
+    {
+        // The head ends at the edge of the ring at the end of the step (with its white halo),
+        // so the ring does not hide the direction.
+        let from = canvas.point(start[0], start[1]);
+        let mut to = canvas.point(end[0], end[1]);
+        let length = (to.0 - from.0).hypot(to.1 - from.1);
+        if let Some((_, _, radius)) = drawn_rings
+            .iter()
+            .find(|(_, p, _)| (p.0 - to.0).hypot(p.1 - to.1) <= 2.0)
+        {
+            let cut = radius + 2.4;
+            if length > cut + 10.0 {
+                to = (
+                    to.0 - (to.0 - from.0) * cut / length,
+                    to.1 - (to.1 - from.1) * cut / length,
+                );
+            }
+        }
+        svg.push_str("<g class=\"highlight-step\">");
+        draw_arrow(&mut svg, from, to, HIGHLIGHT_COLOR, 2.4, 9.0, 1.0);
+        svg.push_str("</g>");
+    }
+    // Rings, names, notes, and edge marks are not clipped, so a design on a bound keeps them.
+    svg.push_str("</g><g>");
+    svg.push_str("<g class=\"highlight-ring\">");
+    for &(role, (x, y), radius) in &drawn_rings {
+        draw_ring(&mut svg, role, x, y, radius);
+    }
+    svg.push_str("</g>");
+    // The global best lies above the rings, so the ring of a particle on it does not hide it.
+    for (layer, style) in panel.layers.iter().zip(styles) {
+        if layer.role == "global best position" {
+            let radius = view.base_radius * style.area.sqrt();
+            for p in layer.points.iter().filter(|p| finite(p)) {
+                let (x, y) = canvas.point(p[0], p[1]);
+                draw_mark(&mut svg, style, x, y, radius);
+            }
+        }
+    }
+    svg.push_str("<g class=\"ring-name\">");
     // Names and the stack note are placed one by one (rings first, then the stack note) at the
     // candidate position of lowest cost (see `place_note`). The rings and the marks are
     // obstacles, and so is each text placed before.
@@ -1445,7 +1569,7 @@ fn draw_panel(
             area,
             &placed,
             &marks,
-            reach,
+            (reach, ring_radius + 2.0),
         );
         placed.push(spot.rect);
         // The leader runs from the ring edge to the nearest point of the text box.
@@ -1456,6 +1580,16 @@ fn draw_panel(
                 point.0 + (end.0 - point.0) * ring_radius / length,
                 point.1 + (end.1 - point.1) * ring_radius / length,
             );
+            // Later names and the stack note avoid this leader.
+            let steps = (length / 4.0).ceil().clamp(1.0, 500.0) as usize;
+            marks.extend((1..steps).map(|k| {
+                let t = k as f64 / steps as f64;
+                (
+                    start.0 + t * (end.0 - start.0),
+                    start.1 + t * (end.1 - start.1),
+                    1.0,
+                )
+            }));
             write!(
                 svg,
                 "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\"/>",
@@ -1496,7 +1630,7 @@ fn draw_panel(
             area,
             &placed,
             &marks,
-            reach,
+            (reach, 2.0 * reach),
         );
         let end = nearest_on(spot.rect, point);
         write!(
@@ -1540,7 +1674,7 @@ fn draw_panel(
         height,
         axes_left,
         data_height,
-        fitted: panel.equal_aspect,
+        fitted: panel.equal_aspect || square,
         plotted,
         skipped,
     })
