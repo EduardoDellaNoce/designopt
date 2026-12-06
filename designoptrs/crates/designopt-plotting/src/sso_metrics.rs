@@ -79,6 +79,8 @@ const MARKER: f64 = 3.3;
 /// fitted to a shape frame (see [`sso_metric_views`]), so this height sets only the first layout
 /// pass and, for views with three or more rows, the shape that the rows are nearest to.
 const AXES_HEIGHT: f64 = 320.0;
+/// Smallest axes height of a one-axes view at one column, as a fraction of the figure width.
+const SINGLE_AXES_RATIO: f64 = 1.92 / 3.4;
 
 /// Draw the single-run views of an SSO run history.
 ///
@@ -96,7 +98,10 @@ const AXES_HEIGHT: f64 = 320.0;
 /// `NormalizedMeasureSample` (always); `PaddingRatio` (component, with `padding_ratio`);
 /// `TimeElapsed` (some stage series or the iteration time recorded); `CumulativeTimeElapsed` (the
 /// stage times stack, or `cumulative_time` has a finite value); and `TotalTimeElapsed` (the stage
-/// times stack). A history without iterations gives no view.
+/// times stack). A history without iterations gives no view. The item view splits 5 to 16
+/// items into stacked panels of at most four, so no item color repeats in a panel.
+/// `NormalizedMeasureSample` uses the logarithmic range rule of `TotalMeasure` (at most 8
+/// decades); a point below the axis is marked on the bottom edge and named in a caption note.
 ///
 /// Every view over the iterations shades the consolidation phase. Dashed lines with open markers
 /// mean "before trimming", and solid lines with filled markers mean "after trimming". Green and
@@ -121,7 +126,9 @@ const AXES_HEIGHT: f64 = 320.0;
 /// bar), takes the shape nearest to the height of its rows ([`crate::style::nearest_shape_height`]),
 /// and its rows fill that shape. The title, legend, and notes take their room inside the frame.
 /// When the text would leave a row less than 60 pixels, or less than the height of its stack of
-/// line-end names, the figure takes the next taller shape.
+/// line-end names, the figure takes the next taller shape. At [`FigureColumn::Single`], a view
+/// with one axes keeps axes at least 0.565 times as high as the figure is wide (as in
+/// DesignOptPy), so it takes the lowest shape that holds them.
 ///
 /// # Target purity
 ///
@@ -178,12 +185,27 @@ pub fn sso_metric_views(
         // heights scaled to fill the frame. The bar rows of `TotalTimeElapsed` follow the stage
         // count, so that view takes the nearest shape, not the golden history frame.
         let content_height = name == "TotalTimeElapsed";
+        let single_axes_floor = |figure: &mut FigureSpec| {
+            // At one column, a view with one axes keeps axes that are 0.565 times as high as
+            // the figure is wide (1.92 of 3.4 inches, as in DesignOptPy), so its legend and
+            // caption, which take more lines there, do not flatten the data; the figure then
+            // takes the lowest shape that holds them.
+            if options.column == FigureColumn::Single
+                && !content_height
+                && let [row] = figure.rows.as_mut_slice()
+                && let [panel] = row.panels.as_mut_slice()
+            {
+                panel.min_height = panel.min_height.max(SINGLE_AXES_RATIO * figure.width);
+            }
+        };
+        single_axes_floor(&mut figure);
         if let Some((height, factor)) = shape_frame(&figure, options.column, content_height) {
             let fitted = Run {
                 height_scale: run.height_scale * factor,
                 ..run.clone()
             };
             figure = build(&fitted).unwrap_or(figure);
+            single_axes_floor(&mut figure);
             figure.fixed_height = Some(height);
         }
         if figure.plotted + figure.skipped > limit {
@@ -657,20 +679,30 @@ pub(crate) fn measure_cap(run: &Run<'_>, reference: Option<f64>) -> Option<f64> 
 /// Return the caption note that names the values beyond the top (or bottom) edge of a view.
 ///
 /// Input: the `(iteration, value)` pairs of the off-scale values in iteration order (at least
-/// one, finite values), the text before each value (`"+"` for a signed change, else `""`), and
-/// `below`: the values lie below the bottom edge. Output: up to three values, each iteration with
-/// its value (`off scale, marked at the top: $k = 2$: $+5.29$; $k = 3$: $+1.91$`); more values
-/// give their count, the first and last iteration, and the largest value (the smallest below the
-/// axis). A label at each arrow stacks illegibly at adjacent iterations, and a long label does
-/// not fit at one column; the caption wraps at any width.
-pub(crate) fn off_scale_note(values: &[(usize, f64)], sign: &str, below: bool) -> String {
+/// one, finite values), the text before each value (`"+"` for a signed change, else `""`),
+/// `below`: the values lie below the bottom edge, and `quantity`: the name of the series, such as
+/// `"$V$ after trimming"`, because a view can draw several series on two scales. Output: up to
+/// three values, each iteration with its value (`off scale, marked at the top: relative change at
+/// $k = 2$: $+5.29$; $k = 3$: $+1.91$`); more values give their count, the first and last
+/// iteration, and the largest value (the smallest below the axis). A label at each arrow stacks
+/// illegibly at adjacent iterations, and a long label does not fit at one column; the caption
+/// wraps at any width.
+pub(crate) fn off_scale_note(
+    values: &[(usize, f64)],
+    sign: &str,
+    below: bool,
+    quantity: &str,
+) -> String {
     let edge = if below { "bottom" } else { "top" };
     if values.len() <= 3 {
         let parts: Vec<String> = values
             .iter()
             .map(|(k, v)| format!("$k = {k}$: ${sign}{}$", math_number(*v)))
             .collect();
-        return format!("off scale, marked at the {edge}: {}", parts.join("; "));
+        return format!(
+            "off scale, marked at the {edge}: {quantity} at {}",
+            parts.join("; ")
+        );
     }
     // The value farthest beyond the edge.
     let (extreme_k, extreme) = values.iter().copied().fold(values[0], |best, item| {
@@ -681,7 +713,7 @@ pub(crate) fn off_scale_note(values: &[(usize, f64)], sign: &str, below: bool) -
         }
     });
     format!(
-        "off scale, marked at the {edge}: {} values, $k = {}$ to ${}$; {} ${sign}{}$ at $k = {extreme_k}$",
+        "off scale, marked at the {edge}: {quantity} at {} iterations, $k = {}$ to ${}$; {} ${sign}{}$ at $k = {extreme_k}$",
         values.len(),
         values[0].0,
         values[values.len() - 1].0,
@@ -694,23 +726,22 @@ pub(crate) fn off_scale_note(values: &[(usize, f64)], sign: &str, below: bool) -
 const MAX_OFF_SCALE_ARROWS: usize = 5;
 
 /// Return the marks of values above the top edge (below the bottom edge when `below`) at the
-/// iterations `ks` (one-based, ascending): an arrow per value, or, for more than
-/// [`MAX_OFF_SCALE_ARROWS`] values, one bracket over their iterations with one arrow, so the heads
-/// of adjacent arrows do not merge.
-fn off_scale_marks(ks: &[usize], color: [u8; 3], below: bool) -> Vec<Mark> {
-    match (ks.first(), ks.last()) {
-        (Some(&first), Some(&last)) if ks.len() > MAX_OFF_SCALE_ARROWS => {
-            let x = [first as f64, last as f64];
+/// horizontal positions `xs` (ascending, such as one-based iterations): an arrow per value, or,
+/// for more than [`MAX_OFF_SCALE_ARROWS`] values, one bracket over their positions with one
+/// arrow, so the heads of adjacent arrows do not merge.
+fn off_scale_marks(xs: &[f64], color: [u8; 3], below: bool) -> Vec<Mark> {
+    match (xs.first(), xs.last()) {
+        (Some(&first), Some(&last)) if xs.len() > MAX_OFF_SCALE_ARROWS => {
+            let x = [first, last];
             vec![if below {
                 Mark::BracketBelow { x, color }
             } else {
                 Mark::Bracket { x, color }
             }]
         }
-        _ => ks
+        _ => xs
             .iter()
-            .map(|&k| {
-                let x = k as f64;
+            .map(|&x| {
                 if below {
                     Mark::ArrowBelow { x, color }
                 } else {
@@ -721,21 +752,28 @@ fn off_scale_marks(ks: &[usize], color: [u8; 3], below: bool) -> Vec<Mark> {
     }
 }
 
-/// Return the dotted connectors of a line whose values at the zero-based iterations `off` lie
+/// Return the short-dashed connectors of a line whose values at the zero-based indices `off` lie
 /// beyond an edge at the height `edge`: each in-range neighbor of an off-scale value joins the
-/// edge at that iteration, so the line visibly continues off the axes instead of seeming to
-/// start or end there. `drawn` is the line without its off-scale values.
-fn off_scale_connectors(off: &[usize], drawn: &[f64], edge: f64, color: [u8; 3]) -> Vec<Mark> {
+/// edge at the horizontal position of that value, so the line visibly continues off the axes
+/// instead of seeming to start or end there. `x` holds the horizontal positions of the points,
+/// `drawn` the line without its off-scale values, and `width` the width of the line in pixels.
+/// Dotted lines are references in these views, so the connectors are short dashes of 2.5 and 2
+/// line widths, as in DesignOptPy.
+fn off_scale_connectors(
+    x: &[f64],
+    off: &[usize],
+    drawn: &[f64],
+    edge: f64,
+    color: [u8; 3],
+    width: f64,
+) -> Vec<Mark> {
     let mut marks = Vec::new();
     for &k in off {
         for neighbor in [k.checked_sub(1), Some(k + 1)].into_iter().flatten() {
-            if neighbor < drawn.len() && drawn[neighbor].is_finite() {
+            if neighbor < drawn.len() && drawn[neighbor].is_finite() && x[neighbor].is_finite() {
                 marks.push(Mark::Line {
-                    points: vec![
-                        [(neighbor + 1) as f64, drawn[neighbor]],
-                        [(k + 1) as f64, edge],
-                    ],
-                    stroke: Stroke::solid(color, 1.2).dashed(&[2.0, 2.0]),
+                    points: vec![[x[neighbor], drawn[neighbor]], [x[k], edge]],
+                    stroke: Stroke::solid(color, width).dashed(&[2.5 * width, 2.0 * width]),
                 });
             }
         }
@@ -833,8 +871,10 @@ pub(crate) struct LogRange {
     /// Lower and upper limit; the upper limit is a power of ten.
     pub(crate) limits: [f64; 2],
     /// Decade ticks from the upper limit down, every decade up to four decades, else every
-    /// second decade.
+    /// second decade, each written as a power of ten.
     pub(crate) ticks: Vec<(f64, String)>,
+    /// Decades between two ticks: 1 or 2.
+    pub(crate) stride: i32,
     /// The lower limit when values lie below it (they are marked off scale), else `None`.
     pub(crate) floor: Option<f64>,
 }
@@ -865,20 +905,28 @@ pub(crate) fn measure_log_range(values: &[f64]) -> LogRange {
         .map(|step| top - step as i32)
         .map(|k| (scale_by_power_of_ten(1.0, k), k))
         .filter(|(value, _)| *value >= low * (1.0 - 1e-9))
-        .map(|(value, k)| {
-            let label = if (-3..4).contains(&k) {
-                math_number(value)
-            } else {
-                format!("10^{k}")
-            };
-            (value, label)
-        })
+        .map(|(value, k)| (value, format!("10^{k}")))
         .collect();
     LogRange {
         limits: [low, scale_by_power_of_ten(1.0, top)],
         ticks,
+        stride: stride as i32,
         floor,
     }
+}
+
+/// Return the decade ticks of a logarithmic axis from `low` to `high` (positive, ordered) whose
+/// exponents are multiples of `stride`, each written as a power of ten. A right axis that scales
+/// a [`LogRange`] uses the stride of that range, so both axes read the same.
+pub(crate) fn decade_ticks(low: f64, high: f64, stride: i32) -> Vec<(f64, String)> {
+    let first = low.log10().floor() as i32;
+    let last = high.log10().ceil() as i32;
+    (first..=last)
+        .filter(|k| k.rem_euclid(stride.max(1)) == 0)
+        .map(|k| (scale_by_power_of_ten(1.0, k), k))
+        .filter(|(value, _)| *value >= low * (1.0 - 1e-9) && *value <= high * (1.0 + 1e-9))
+        .map(|(value, k)| (value, format!("10^{k}")))
+        .collect()
 }
 
 /// Return the power of ten that a linear axis from 0 to `top` moves into its label, or `None`
@@ -961,9 +1009,10 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         points: run.points(&before),
         stroke: before_stroke.clone(),
     });
+    let after_width = if run.dense { 1.1 } else { 1.8 };
     panel.marks.push(Mark::Line {
         points: run.points(&after),
-        stroke: Stroke::solid(BLUE, if run.dense { 1.1 } else { 1.8 }),
+        stroke: Stroke::solid(BLUE, after_width),
     });
     if !run.dense {
         panel.marks.push(Mark::Glyphs {
@@ -989,10 +1038,10 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             .filter(|(_, value)| value.is_finite() && **value > cap)
             .map(|(k, value)| (*k as usize, *value))
             .collect();
-        let ks: Vec<usize> = above.iter().map(|(k, _)| *k).collect();
+        let ks: Vec<f64> = above.iter().map(|(k, _)| *k as f64).collect();
         panel.marks.extend(off_scale_marks(&ks, BLUE, false));
         if !above.is_empty() {
-            off_scale = Some(off_scale_note(&above, "", false));
+            off_scale = Some(off_scale_note(&above, "", false, "$V$ before trimming"));
         }
     }
     if let Some(floor) = floor {
@@ -1001,20 +1050,27 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         let off: Vec<usize> = (0..run.n)
             .filter(|&k| run.after[k].is_finite() && run.after[k] < floor)
             .collect();
-        let ks: Vec<usize> = off.iter().map(|k| k + 1).collect();
+        let ks: Vec<f64> = off.iter().map(|&k| run.steps[k]).collect();
         panel.marks.extend(off_scale_marks(&ks, BLUE, true));
-        panel
-            .marks
-            .extend(off_scale_connectors(&off, &after, floor, BLUE));
+        panel.marks.extend(off_scale_connectors(
+            &run.steps,
+            &off,
+            &after,
+            floor,
+            BLUE,
+            after_width,
+        ));
         let below: Vec<(usize, f64)> = off.iter().map(|&k| (k + 1, run.after[k])).collect();
         if !below.is_empty() {
-            off_scale = Some(off_scale_note(&below, "", true));
+            off_scale = Some(off_scale_note(&below, "", true, "$V$ after trimming"));
         }
     }
     if let Some(scale) = run.scale {
         let normalized = "normalized measure $V/V_{ds}$";
-        panel.right = Some(if log {
-            AxisSpec::log(low * scale, top * scale, normalized)
+        panel.right = Some(if let Some(range) = &log_range {
+            AxisSpec::log(low * scale, top * scale, normalized).with_ticks(TickSpec::Fixed(
+                decade_ticks(low * scale, top * scale, range.stride),
+            ))
         } else if let Some(power) = axis_power(top * scale) {
             // A power of ten in every tick label crowds the margin; the label names it once.
             AxisSpec::linear(
@@ -1178,19 +1234,21 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     let groups = item_groups(items);
     let split = groups.len() > 1;
     let height = if split {
-        // Three rows of this height take the square frame.
         SPLIT_PANEL_HEIGHT * run.height_scale
     } else {
         run.axes_height()
     };
     for (g, group) in groups.iter().enumerate() {
         let last_panel = g + 1 == groups.len();
+        // Stacked panels share one label at the middle of the stack: on the middle panel of an
+        // odd stack, else on the gap between the two middle panels.
+        let label_panel = (groups.len() - 1) / 2;
         let mut panel = Panel::new(
             run.iteration_axis(last_panel),
             AxisSpec::linear(
                 0.0,
                 top,
-                if !split || g == groups.len() / 2 {
+                if !split || g == label_panel {
                     series.label
                 } else {
                     // Every panel keeps the room of the shared label, so the axes align.
@@ -1198,12 +1256,13 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 },
             ),
         );
+        panel.label_on_gap_below = split && g == label_panel && groups.len().is_multiple_of(2);
         panel.marks.extend(run.shading());
         let mut ends: Vec<(f64, usize, f64)> = Vec::new();
         let mut keys: Vec<Key> = Vec::new();
         for j in group.clone() {
-            // Colors and markers follow the position in the panel: within a panel of up to six
-            // items, every item has its own marker.
+            // Colors and markers follow the position in the panel: within a panel of up to four
+            // items, every item has its own color and marker.
             let position = j - group.start;
             let color = item_color(position);
             let shape = ITEM_MARKERS[position % ITEM_MARKERS.len()];
@@ -1338,23 +1397,25 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     Some(figure)
 }
 
-/// Most items in one panel of the item view.
-const ITEMS_PER_PANEL: usize = 6;
-/// Panel count of a split item view. More items than the split panels hold stay in one panel,
-/// where only the highest and lowest lines are named.
-const MAX_ITEM_PANELS: usize = 3;
-/// Natural data height of one panel of a split item view at full width, in pixels.
-const SPLIT_PANEL_HEIGHT: f64 = 150.0;
+/// Most items in one panel of the item view: the four item colors, so no color repeats in a
+/// panel.
+const ITEMS_PER_PANEL: usize = 4;
+/// Most panels of a split item view. More items than these panels hold stay in one panel, where
+/// only the highest and lowest lines are named.
+const MAX_ITEM_PANELS: usize = 4;
+/// Natural data height of one panel of a split item view at full width, in pixels: three rows
+/// take the square frame, and four rows the square root of two portrait frame.
+const SPLIT_PANEL_HEIGHT: f64 = 170.0;
 
 /// Return the zero-based item ranges of the panels of the item view: one panel for up to
 /// [`ITEMS_PER_PANEL`] items or for more than [`MAX_ITEM_PANELS`] such panels hold, otherwise
-/// [`MAX_ITEM_PANELS`] panels with sizes as equal as possible (15 items: three panels of five).
-/// Three panels keep the shared axis label on the middle panel, centered on the stack.
+/// the fewest panels that hold [`ITEMS_PER_PANEL`] items each, with sizes as equal as possible
+/// (15 items: four panels of 4, 4, 4, and 3).
 fn item_groups(items: usize) -> Vec<std::ops::Range<usize>> {
     if items <= ITEMS_PER_PANEL || items > ITEMS_PER_PANEL * MAX_ITEM_PANELS {
         return vec![0..items];
     }
-    let count = MAX_ITEM_PANELS;
+    let count = items.div_ceil(ITEMS_PER_PANEL);
     let (base, extra) = (items / count, items % count);
     let mut start = 0;
     (0..count)
@@ -1868,9 +1929,10 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
             count_into(&mut figure, &bad);
         }
         _ => {
-            // Light grey bars without edges: the evaluated count is the frame of the counts,
-            // so the lines stay the strongest marks.
-            let fill = Fill::plain(EVALUATED_GREY, 0.55);
+            // Light grey bars: the evaluated count is the frame of the counts, so the lines stay
+            // the strongest marks. A thin darker edge keeps the bars visible on the phase
+            // shading.
+            let fill = Fill::plain(EVALUATED_GREY, 0.55).edged(PHASE_EDGE_COLOR, 0.6);
             panel
                 .marks
                 .extend(columns(run, &zeros, &evaluated, fill.clone()));
@@ -1945,10 +2007,7 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
                 });
                 count_into(&mut figure, &values);
             }
-            // The legend lists the good counts first, as drawn last.
-            keys.rotate_right(usize::from(
-                h.number_acceptable_and_useful_designs.is_some(),
-            ));
+            // The legend lists the two parts before the combined count, as drawn.
             figure.legend.extend(keys);
         }
     }
@@ -2071,7 +2130,13 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
             &run.purity,
             PURPLE,
             MarkerShape::Diamond,
-            Vec::new(),
+            // Without markers, a dash-dot pattern keeps the purity apart from the solid change
+            // line, also where the two hues look alike to a color-blind reader.
+            if run.dense {
+                vec![4.0 * width, 1.5 * width, 1.0 * width, 1.5 * width]
+            } else {
+                Vec::new()
+            },
             2.6,
             "sample purity",
         ),
@@ -2096,11 +2161,11 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
             glyph: (!run.dense).then_some((shape, filled(color))),
         });
     }
-    let ks: Vec<usize> = off_scale.iter().map(|k| k + 1).collect();
+    let ks: Vec<f64> = off_scale.iter().map(|&k| run.steps[k]).collect();
     panel.marks.extend(off_scale_marks(&ks, BLUE, false));
-    panel
-        .marks
-        .extend(off_scale_connectors(&off_scale, &drawn, top, BLUE));
+    panel.marks.extend(off_scale_connectors(
+        &run.steps, &off_scale, &drawn, top, BLUE, width,
+    ));
     figure.legend.push(Key::Line {
         text: "references: change 0; kept fraction and purity 1".into(),
         stroke: Stroke::solid(NEUTRAL_COLOR, 1.2).dashed(&DOTTED),
@@ -2114,7 +2179,9 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
             .iter()
             .map(|&k| (k + 1, series.change[k]))
             .collect();
-        figure.notes.push(off_scale_note(&above, "+", false));
+        figure
+            .notes
+            .push(off_scale_note(&above, "+", false, "relative change"));
     }
     let before_name = format!("{} measure before trimming", run.region);
     let after_name = format!("{} measure after trimming", run.region);
@@ -2131,7 +2198,9 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
 }
 
 /// View 7, `NormalizedMeasureSample`: the path of (purity, normalized measure before trimming)
-/// in iteration order, with the phases as marker shapes and named milestones.
+/// in iteration order, with the phases as marker shapes and named milestones. A logarithmic
+/// measure axis follows the range rule of `TotalMeasure` ([`measure_log_range`]): smaller
+/// measures are marked on the bottom edge at their purity and named in a caption note.
 fn measure_sample(run: &Run<'_>) -> FigureSpec {
     let mut figure = figure(run.width);
     let (values, label) = match &run.normalized_before {
@@ -2143,35 +2212,49 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         && finite.iter().all(|v| *v > 0.0)
         && finite_max(finite.iter().copied()).unwrap_or(0.0)
             > 100.0 * finite_min(finite.iter().copied()).unwrap_or(f64::INFINITY);
+    let mut floor = None;
     let y = if log {
-        let low = finite_min(finite.iter().copied()).unwrap_or(1.0);
-        let high = finite_max(finite.iter().copied()).unwrap_or(10.0);
-        let span = (high / low).log10();
-        AxisSpec::log(
-            low / 10f64.powf(0.05 * span),
-            high * 10f64.powf(0.05 * span),
-            label,
-        )
+        let range = measure_log_range(&finite);
+        floor = range.floor;
+        AxisSpec::log(range.limits[0], range.limits[1], label)
+            .with_ticks(TickSpec::Fixed(range.ticks))
     } else {
         AxisSpec::linear(0.0, top_from(values.iter().copied()), label)
     };
-    let x = AxisSpec::linear(-0.08, 1.08, "sample purity").with_ticks(TickSpec::Fixed(vec![
-        (0.0, "0.00".into()),
-        (0.25, "0.25".into()),
-        (0.5, "0.50".into()),
-        (0.75, "0.75".into()),
-        (1.0, "1.00".into()),
-    ]));
+    // The purity axis fits the purities with 8 % of their range on each side, so the points
+    // fill the width; a range under 0.1 is widened to 0.1 around its middle.
+    let x = {
+        let low = finite_min(run.purity.iter().copied()).unwrap_or(0.0);
+        let high = finite_max(run.purity.iter().copied()).unwrap_or(1.0);
+        let (low, high) = if high - low < 0.1 {
+            let middle = 0.5 * (low + high);
+            (middle - 0.05, middle + 0.05)
+        } else {
+            (low, high)
+        };
+        let margin = 0.08 * (high - low);
+        AxisSpec::linear(low - margin, high + margin, "sample purity")
+    };
     let mut panel = Panel::new(x, y);
+    // Measures below the floor leave the path; they are marked on the bottom edge.
+    let off: Vec<usize> = (0..run.n)
+        .filter(|&k| floor.is_some_and(|f| values[k].is_finite() && values[k] < f))
+        .collect();
+    let drawn: Vec<f64> = values
+        .iter()
+        .enumerate()
+        .map(|(k, v)| if off.contains(&k) { f64::NAN } else { *v })
+        .collect();
     let points: Vec<[f64; 2]> = run
         .purity
         .iter()
-        .zip(&values)
+        .zip(&drawn)
         .map(|(p, v)| [*p, *v])
         .collect();
     // Path segments from light grey (first) to dark grey (last).
     let segments = run.n.saturating_sub(1);
     let mut segment_colors = Vec::with_capacity(segments);
+    let path_width = if run.dense { 0.6 } else { 1.4 };
     for k in 0..segments {
         let fraction = if segments > 1 {
             k as f64 / (segments - 1) as f64
@@ -2183,9 +2266,9 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         // Over many iterations the path is a thin grey line at half opacity: visible, but under
         // the points.
         let stroke = if run.dense {
-            Stroke::solid([0x80; 3], 0.6).faded(0.5)
+            Stroke::solid([0x80; 3], path_width).faded(0.5)
         } else {
-            Stroke::solid(grey, 1.4)
+            Stroke::solid(grey, path_width)
         };
         panel.marks.push(Mark::Line {
             points: vec![points[k], points[k + 1]],
@@ -2193,6 +2276,26 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         });
         // A head takes the grey of its segment at full opacity.
         segment_colors.push(if run.dense { [0x80; 3] } else { grey });
+    }
+    if let Some(floor) = floor {
+        let mut xs: Vec<f64> = off
+            .iter()
+            .map(|&k| run.purity[k])
+            .filter(|p| p.is_finite())
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs.dedup();
+        panel
+            .marks
+            .extend(off_scale_marks(&xs, NEUTRAL_COLOR, true));
+        panel.marks.extend(off_scale_connectors(
+            &run.purity,
+            &off,
+            &drawn,
+            floor,
+            [0x80; 3],
+            path_width,
+        ));
     }
     let peak = values
         .iter()
@@ -2247,7 +2350,8 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
             paint,
         });
     }
-    // Milestones: one label per point; the first named label wins.
+    // Milestones: one callout per point; the first named label wins. A point below the axis has
+    // no callout: the caption note names it.
     let mut milestones: Vec<(usize, String)> = vec![(0, "first, $k = 1$".into())];
     if let Some(peak) = peak {
         milestones.push((peak, format!("largest measure, $k = {}$", peak + 1)));
@@ -2261,33 +2365,27 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
     if run.n > 1 {
         milestones.push((run.n - 1, format!("last, $k = {}$", run.n)));
     }
-    let mut labeled: Vec<usize> = Vec::new();
+    let mut callouts: Vec<(usize, String)> = Vec::new();
     for (index, text) in milestones {
-        if labeled.contains(&index) || !points[index].iter().all(|v| v.is_finite()) {
+        if callouts.iter().any(|(i, _)| *i == index) || !points[index].iter().all(|v| v.is_finite())
+        {
             continue;
         }
-        labeled.push(index);
         panel.marks.push(Mark::Ring {
             point: points[index],
             radius: 6.5,
             color: NEUTRAL_COLOR,
         });
-        panel.marks.push(Mark::Text {
-            x: Pos::Data(points[index][0]),
-            y: Pos::Data(points[index][1]),
-            dx: if points[index][0] > 0.6 { -9.0 } else { 9.0 },
-            dy: -8.0,
-            text,
-            anchor: if points[index][0] > 0.6 {
-                Anchor::End
-            } else {
-                Anchor::Start
-            },
-            color: NEUTRAL_COLOR,
-            size: FigureText::STANDARD.text,
-            clip: false,
-        });
+        callouts.push((index, text));
     }
+    panel.marks.push(Mark::Callouts {
+        items: callouts,
+        path: points.clone(),
+        ring: 6.5,
+        marker: MARKER + 0.4,
+        size: FigureText::STANDARD.text,
+        color: NEUTRAL_COLOR,
+    });
     figure.legend.push(Key::Arrow {
         text: if run.dense {
             "path in iteration order".into()
@@ -2318,14 +2416,20 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
             .notes
             .push("marker color: iteration $k$, from light (first) to dark (last)".into());
     }
+    if !off.is_empty() {
+        let below: Vec<(usize, f64)> = off.iter().map(|&k| (k + 1, values[k])).collect();
+        figure.notes.push(off_scale_note(&below, "", true, label));
+    }
     figure.notes.extend(missing_note(&[
         (label, &values),
         ("sample purity", &run.purity),
     ]));
-    let pairs: Vec<f64> = points
+    let pairs: Vec<f64> = run
+        .purity
         .iter()
-        .map(|p| {
-            if p[0].is_finite() && p[1].is_finite() && (!log || p[1] > 0.0) {
+        .zip(&values)
+        .map(|(p, v)| {
+            if p.is_finite() && v.is_finite() && (!log || *v > 0.0) {
                 0.0
             } else {
                 f64::NAN

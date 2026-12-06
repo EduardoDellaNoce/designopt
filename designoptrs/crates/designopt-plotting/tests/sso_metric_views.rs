@@ -298,8 +298,9 @@ fn one_and_two_row_views_fill_the_golden_frame() {
         let size = root_size(&view.plot.svg);
         assert!(size[0] == 453 && size[1] >= 280, "{}: {size:?}", view.name);
         if view.name == "TotalMeasure" {
-            // The top cost axis and the final-value title need the square-root-of-two frame.
-            assert_eq!(size, [453, 320]);
+            // One axes at least 0.565 times the width high, with its legend, cost axis, and
+            // final-value title, takes the square-root-of-two portrait frame.
+            assert_eq!(size, [453, 641]);
         }
     }
     // A third variable that repeats the first one.
@@ -429,7 +430,8 @@ fn off_scale_measure_names_its_value() {
     let total = &views[0];
     assert_eq!(total.name, "TotalMeasure");
     assert!(
-        visible(&total.plot.svg).contains("off scale, marked at the top: k = 1: 100"),
+        visible(&total.plot.svg)
+            .contains("off scale, marked at the top: V before trimming at k = 1: 100"),
         "{}",
         visible(&total.plot.svg)
     );
@@ -450,7 +452,7 @@ fn tiny_early_measures_are_marked_below_the_log_axis() {
     let views = sso_metric_views(&history, &SsoMetricOptions::default()).unwrap();
     let text = visible(&views[0].plot.svg);
     assert!(
-        text.contains("off scale, marked at the bottom: k = 1: 1.00 × 10-20; k = 2: 1.00 × 10-12"),
+        text.contains("off scale, marked at the bottom: V after trimming at k = 1: 1.00 × 10-20; k = 2: 1.00 × 10-12"),
         "{text}"
     );
 }

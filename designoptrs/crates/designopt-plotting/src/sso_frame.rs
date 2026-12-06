@@ -657,6 +657,17 @@ pub(crate) enum Mark {
         avoid: Vec<[f64; 2]>,
         clear: f64,
     },
+    /// Callouts: each text names one point of `path` (by its index) and stands away from it with
+    /// a thin leader to a ring of radius `ring` pixels around the point. The placement runs after
+    /// the layout, at the drawn size; see [`place_callouts`].
+    Callouts {
+        items: Vec<(usize, String)>,
+        path: Vec<[f64; 2]>,
+        ring: f64,
+        marker: f64,
+        size: f64,
+        color: [u8; 3],
+    },
     /// Open ring of a radius in pixels around a data point.
     Ring {
         point: [f64; 2],
@@ -736,6 +747,10 @@ pub(crate) struct Panel {
     /// at least this high: a fitted shape frame ([`shape_frame`]) scales all its rows, and takes
     /// a taller shape when the stack needs more room.
     pub(crate) min_height: f64,
+    /// Center the vertical axis label on the gap between this panel and the panel of the next
+    /// row, not on this panel: the shared label of an even stack of panels then sits at the
+    /// middle of the stack.
+    pub(crate) label_on_gap_below: bool,
 }
 
 impl Panel {
@@ -762,6 +777,7 @@ impl Panel {
             label_size: None,
             label_color: None,
             min_height: 0.0,
+            label_on_gap_below: false,
         }
     }
 
@@ -1704,8 +1720,16 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         .unwrap();
     }
     for (clip, (row_index, panel_index, rect)) in placed.iter().enumerate() {
-        let row = &figure.rows[*row_index];
-        draw_panel(&mut svg, &row.panels[*panel_index], *rect, clip, text);
+        let panel = &figure.rows[*row_index].panels[*panel_index];
+        let mut label_y = rect.top + rect.height / 2.0;
+        if panel.label_on_gap_below
+            && let Some((_, _, next)) = placed
+                .iter()
+                .find(|(row, index, _)| *row == row_index + 1 && *index == *panel_index)
+        {
+            label_y = 0.5 * (rect.top + rect.height + next.top);
+        }
+        draw_panel(&mut svg, panel, *rect, clip, text, label_y);
     }
     let mut baseline = notes_top;
     for (line, height) in note_lines.iter().zip(&note_heights) {
@@ -1735,6 +1759,378 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         skipped: figure.skipped,
         hidden_back_faces: 0,
     })
+}
+
+/// Sizes of [`Mark::Callouts`] in pixels: the ring radius, the marker radius, and the text size.
+#[derive(Clone, Copy, Debug)]
+struct CalloutStyle {
+    ring: f64,
+    marker: f64,
+    size: f64,
+}
+
+/// Horizontal anchor of a callout text at the end of its leader.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CalloutSide {
+    Left,
+    Center,
+    Right,
+}
+
+/// A placed callout in screen pixels: the leader from the ring edge `start` to the text anchor
+/// `end`, the horizontal anchor, and the center and half sizes of the text box.
+#[derive(Clone, Debug)]
+struct PlacedCallout {
+    text: String,
+    start: (f64, f64),
+    end: (f64, f64),
+    side: CalloutSide,
+    center: (f64, f64),
+    half: (f64, f64),
+}
+
+/// A path segment in screen pixels: its index (from point `i` to point `i + 1`) and its ends.
+type IndexedSegment = (usize, (f64, f64), (f64, f64));
+
+/// Return the distance from `p` to the segment from `a` to `b`.
+fn segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = dx * dx + dy * dy;
+    let t = if length > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a.0 + t * dx - p.0).hypot(a.1 + t * dy - p.1)
+}
+
+/// Return whether the segment from `a` to `b` has a part inside the box with `center` and half
+/// sizes `half` (the Liang-Barsky clipping test: the parameter interval on the inner side of all
+/// four edges is not empty).
+fn segment_crosses_box(a: (f64, f64), b: (f64, f64), center: (f64, f64), half: (f64, f64)) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut low, mut high) = (0.0_f64, 1.0_f64);
+    for (direction, distance) in [
+        (-dx, a.0 - (center.0 - half.0)),
+        (dx, center.0 + half.0 - a.0),
+        (-dy, a.1 - (center.1 - half.1)),
+        (dy, center.1 + half.1 - a.1),
+    ] {
+        if direction == 0.0 {
+            if distance < 0.0 {
+                return false;
+            }
+        } else if direction < 0.0 {
+            low = low.max(distance / direction);
+        } else {
+            high = high.min(distance / direction);
+        }
+    }
+    low <= high
+}
+
+/// Return whether the segments `a`-`b` and `c`-`d` cross: the ends of each lie on opposite sides
+/// of the line through the other (the orientation test). Collinear touching counts as no crossing.
+fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+    let side = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
+        ((q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)).signum()
+    };
+    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+}
+
+/// Place callouts at the free positions around their points, in the order given.
+///
+/// Inputs: the callouts as (point index, text); the screen positions of the path points (`None`
+/// for a point without a place on the axes, which also breaks the path); the data rectangle; the
+/// screen positions of the vertical and horizontal grid lines; the sizes; and the text rule.
+/// Output: the placed callouts, without the ones whose point has no place.
+///
+/// This is the placement of DesignOptPy (`_label_iterations`), in pixels. A callout tries twelve
+/// directions at six leader lengths from 36 to 152 pixels. Positions rank first by whether the
+/// text box stays inside the axes, then by their weighted violations, then by their clearance.
+/// Text on a path segment, on another callout or leader, or on a marker weighs 3, because it
+/// hides words. A leader that crosses a segment not ending at its point, or another leader,
+/// weighs 2, because it can point to the wrong place. A leader that touches markers weighs 1 per
+/// marker, at most 3. Among positions of equal weight, the callout takes the one whose box lies
+/// farthest from the path and the placed callouts, with a small preference for short leaders off
+/// the major grid lines.
+fn place_callouts(
+    items: &[(usize, String)],
+    path: &[Option<(f64, f64)>],
+    rect: Rect,
+    grid: &(Vec<f64>, Vec<f64>),
+    style: CalloutStyle,
+    text: FrameText,
+) -> Vec<PlacedCallout> {
+    let segments: Vec<IndexedSegment> = path
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, pair)| Some((i, pair[0]?, pair[1]?)))
+        .collect();
+    let clearance_to_path = |p: (f64, f64), skip: &[usize]| {
+        segments
+            .iter()
+            .filter(|(i, _, _)| !skip.contains(i))
+            .map(|(_, a, b)| segment_distance(p, *a, *b))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let marker = style.marker;
+    // Twelve directions (right and up positive) with their horizontal anchors and whether the
+    // text sits above (1), beside (0), or below (-1) the leader end.
+    let directions: [(f64, f64, &[CalloutSide], i32); 12] = [
+        (1.0, 0.7, &[CalloutSide::Left], 1),
+        (-1.0, 0.7, &[CalloutSide::Right], 1),
+        (1.0, -0.7, &[CalloutSide::Left], -1),
+        (-1.0, -0.7, &[CalloutSide::Right], -1),
+        (1.2, 0.0, &[CalloutSide::Left], 0),
+        (-1.2, 0.0, &[CalloutSide::Right], 0),
+        (0.35, 1.0, &[CalloutSide::Left, CalloutSide::Center], 1),
+        (-0.35, 1.0, &[CalloutSide::Right, CalloutSide::Center], 1),
+        (0.35, -1.0, &[CalloutSide::Left, CalloutSide::Center], -1),
+        (-0.35, -1.0, &[CalloutSide::Right, CalloutSide::Center], -1),
+        (
+            0.0,
+            1.0,
+            &[CalloutSide::Left, CalloutSide::Center, CalloutSide::Right],
+            1,
+        ),
+        (
+            0.0,
+            -1.0,
+            &[CalloutSide::Left, CalloutSide::Center, CalloutSide::Right],
+            -1,
+        ),
+    ];
+    let mut placed: Vec<PlacedCallout> = Vec::new();
+    for (index, label) in items {
+        let Some(anchor) = path.get(*index).copied().flatten() else {
+            continue;
+        };
+        // The text box with 3 pixels of halo on each side.
+        let half = (
+            0.5 * markup_width(&text.markup(label), style.size) + 3.0,
+            0.55 * style.size + 1.0,
+        );
+        let adjacent: Vec<usize> = [index.checked_sub(1), Some(*index)]
+            .into_iter()
+            .flatten()
+            .collect();
+        let others: Vec<(f64, f64)> = path
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i != index)
+            .filter_map(|(_, p)| *p)
+            .collect();
+        // A leader starts at the ring edge; markers under the ring do not count against it.
+        let outside_ring: Vec<(f64, f64)> = others
+            .iter()
+            .copied()
+            .filter(|p| (p.0 - anchor.0).hypot(p.1 - anchor.1) > style.ring + marker)
+            .collect();
+        let mut best: Option<((bool, i32, f64), PlacedCallout)> = None;
+        for reach in [36.0, 58.0, 80.0, 102.0, 125.0, 152.0] {
+            for (step_x, step_y, sides, vertical) in directions {
+                for &side in sides {
+                    let (offset_x, offset_y) = (reach * step_x, -reach * step_y);
+                    let end = (anchor.0 + offset_x, anchor.1 + offset_y);
+                    let center = (
+                        end.0
+                            + match side {
+                                CalloutSide::Left => half.0,
+                                CalloutSide::Right => -half.0,
+                                CalloutSide::Center => 0.0,
+                            },
+                        end.1 - f64::from(vertical) * half.1,
+                    );
+                    let mut violations = 0;
+                    let box_gaps: Vec<f64> = placed
+                        .iter()
+                        .map(|other| {
+                            ((center.0 - other.center.0).abs() - half.0 - other.half.0)
+                                .max((center.1 - other.center.1).abs() - half.1 - other.half.1)
+                        })
+                        .collect();
+                    let mut clearance = f64::INFINITY;
+                    for sx in [-1.0, 0.0, 1.0] {
+                        for sy in [-1.0, 0.0, 1.0] {
+                            let sample = (center.0 + sx * half.0, center.1 + sy * half.1);
+                            clearance = clearance.min(clearance_to_path(sample, &[]));
+                        }
+                    }
+                    clearance = box_gaps.iter().copied().fold(clearance, f64::min);
+                    if segments
+                        .iter()
+                        .any(|(_, a, b)| segment_crosses_box(*a, *b, center, half))
+                    {
+                        violations += 3;
+                    }
+                    if box_gaps.iter().any(|gap| *gap < 4.0) {
+                        violations += 3;
+                    }
+                    if placed
+                        .iter()
+                        .any(|other| segment_crosses_box(other.start, other.end, center, half))
+                    {
+                        violations += 3;
+                    }
+                    let length = offset_x.hypot(offset_y);
+                    let start = (
+                        anchor.0 + style.ring * offset_x / length,
+                        anchor.1 + style.ring * offset_y / length,
+                    );
+                    if placed
+                        .iter()
+                        .any(|other| segment_crosses_box(start, end, other.center, other.half))
+                    {
+                        violations += 3;
+                    }
+                    if placed
+                        .iter()
+                        .any(|other| segments_cross(start, end, other.start, other.end))
+                    {
+                        violations += 2;
+                    }
+                    if !others.is_empty() {
+                        // The text box keeps clear of every other marker, not only of the lines.
+                        let box_gap = others
+                            .iter()
+                            .map(|p| {
+                                ((p.0 - center.0).abs() - half.0)
+                                    .max((p.1 - center.1).abs() - half.1)
+                            })
+                            .fold(f64::INFINITY, f64::min);
+                        clearance = clearance.min(box_gap - marker);
+                        violations += if box_gap < 0.0 {
+                            3
+                        } else if box_gap < marker {
+                            1
+                        } else {
+                            0
+                        };
+                    }
+                    // The leader keeps clear of segments that do not end at its point and of
+                    // markers outside the ring, or it would seem to point there.
+                    let mut leader_clearance = f64::INFINITY;
+                    for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                        let sample = (
+                            start.0 + fraction * (end.0 - start.0),
+                            start.1 + fraction * (end.1 - start.1),
+                        );
+                        leader_clearance =
+                            leader_clearance.min(clearance_to_path(sample, &adjacent));
+                        for p in &outside_ring {
+                            leader_clearance = leader_clearance
+                                .min((p.0 - sample.0).hypot(p.1 - sample.1) - marker);
+                        }
+                    }
+                    let distances: Vec<f64> = outside_ring
+                        .iter()
+                        .map(|p| segment_distance(*p, start, end))
+                        .collect();
+                    let through = distances.iter().filter(|d| **d < marker).count() as i32;
+                    let near = distances.iter().filter(|d| **d < marker + 2.8).count() as i32;
+                    let touched = 3 * through + near - through;
+                    let crosses = segments
+                        .iter()
+                        .filter(|(i, _, _)| !adjacent.contains(i))
+                        .any(|(_, a, b)| segments_cross(start, end, *a, *b));
+                    if crosses {
+                        violations += 2;
+                    } else if leader_clearance < 2.8 && touched == 0 {
+                        violations += 1;
+                    }
+                    violations += touched.min(3);
+                    clearance = clearance.min(leader_clearance).min(14.0) - 0.05 * (length - 36.0);
+                    // A leader on a major grid line looks like a highlighted grid line.
+                    let on_grid = (offset_x == 0.0
+                        && grid.0.iter().any(|x| (x - anchor.0).abs() < 2.0))
+                        || (offset_y == 0.0 && grid.1.iter().any(|y| (y - anchor.1).abs() < 2.0));
+                    if on_grid {
+                        clearance -= 7.0;
+                    }
+                    let inside = center.0 - half.0 >= rect.left
+                        && center.0 + half.0 <= rect.left + rect.width
+                        && center.1 - half.1 >= rect.top
+                        && center.1 + half.1 <= rect.top + rect.height;
+                    let score = (!inside, violations, -clearance);
+                    let better = best.as_ref().is_none_or(|(current, _)| {
+                        (score.0, score.1)
+                            .cmp(&(current.0, current.1))
+                            .then(score.2.total_cmp(&current.2))
+                            .is_lt()
+                    });
+                    if better {
+                        best = Some((
+                            score,
+                            PlacedCallout {
+                                text: label.clone(),
+                                start,
+                                end,
+                                side,
+                                center,
+                                half,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some((_, callout)) = best {
+            placed.push(callout);
+        }
+    }
+    placed
+}
+
+/// Draw one placed callout: a thin leader with a white edge, so a crossing that no position
+/// avoids reads as one line over the other, and the text with a white halo.
+fn draw_callout(
+    svg: &mut String,
+    callout: &PlacedCallout,
+    size: f64,
+    color: [u8; 3],
+    text: FrameText,
+) {
+    let (start, end) = (callout.start, callout.end);
+    let length = (end.0 - start.0).hypot(end.1 - start.1);
+    // The leader stops 1.5 pixels short of the text.
+    let stop = if length > 0.0 {
+        (
+            end.0 - 1.5 * (end.0 - start.0) / length,
+            end.1 - 1.5 * (end.1 - start.1) / length,
+        )
+    } else {
+        end
+    };
+    write!(
+        svg,
+        "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"#ffffff\" stroke-width=\"2.6\" fill=\"none\"/><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"#555555\" stroke-width=\"1\" fill=\"none\"/>",
+        start.0, start.1, stop.0, stop.1, start.0, start.1, stop.0, stop.1
+    )
+    .unwrap();
+    let anchor = match callout.side {
+        CalloutSide::Left => Anchor::Start,
+        CalloutSide::Center => Anchor::Middle,
+        CalloutSide::Right => Anchor::End,
+    };
+    // The leader end is a corner or an edge middle of the text box; the box holds the text
+    // with its halo.
+    let x = match callout.side {
+        CalloutSide::Left => callout.center.0 - callout.half.0 + 3.0,
+        CalloutSide::Center => callout.center.0,
+        CalloutSide::Right => callout.center.0 + callout.half.0 - 3.0,
+    };
+    text_lines(
+        svg,
+        x,
+        callout.center.1 + 0.35 * size,
+        &callout.text,
+        anchor,
+        size,
+        color,
+        true,
+        text.interpreter,
+    );
 }
 
 /// Draw the off-scale mark of an edge at the screen height `edge`: an arrow whose open head
@@ -1819,8 +2215,16 @@ fn direction_head(
     }
 }
 
-/// Draw one panel: grid, marks, axes, ticks, labels, and titles, with the sizes of `text`.
-fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: FrameText) {
+/// Draw one panel: grid, marks, axes, ticks, labels, and titles, with the sizes of `text`. The
+/// vertical axis label is centered at the screen height `label_y`.
+fn draw_panel(
+    svg: &mut String,
+    panel: &Panel,
+    rect: Rect,
+    clip: usize,
+    text: FrameText,
+    label_y: f64,
+) {
     let px = |value: f64| panel.x.fraction(value).map(|f| rect.left + rect.width * f);
     let py = |value: f64| {
         panel
@@ -2043,6 +2447,34 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: Fr
                     if let (Some(start), Some(end)) = (point(*a), point(*b)) {
                         direction_head(svg, start, end, &avoid, *clear, *color);
                     }
+                }
+            }
+            Mark::Callouts {
+                items,
+                path,
+                ring,
+                marker,
+                size,
+                color,
+            } => {
+                let screen: Vec<Option<(f64, f64)>> = path.iter().map(|p| point(*p)).collect();
+                let grid = (
+                    x_ticks
+                        .iter()
+                        .filter_map(|(v, _)| px(*v))
+                        .collect::<Vec<f64>>(),
+                    y_ticks
+                        .iter()
+                        .filter_map(|(v, _)| py(*v))
+                        .collect::<Vec<f64>>(),
+                );
+                let callouts = CalloutStyle {
+                    ring: *ring,
+                    marker: *marker,
+                    size: *size,
+                };
+                for placed in place_callouts(items, &screen, rect, &grid, callouts, text) {
+                    draw_callout(&mut outside, &placed, *size, *color, text);
                 }
             }
             Mark::Ring {
@@ -2278,7 +2710,7 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: Fr
                 svg,
                 "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\"{}>{}</text>",
                 rect.left - 8.0 - gap - 4.0 - offset,
-                rect.top + rect.height / 2.0,
+                label_y,
                 label_attributes,
                 text.markup(line)
             )

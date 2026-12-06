@@ -117,6 +117,7 @@ from matplotlib.path import Path as MplPath
 from matplotlib.ticker import (
     FixedLocator,
     FuncFormatter,
+    LogFormatterSciNotation,
     MaxNLocator,
     MultipleLocator,
     NullLocator,
@@ -2923,9 +2924,9 @@ def _labeled_sample_counts(
     Returns
     -------
     tuple[tuple[str, FloatArray], ...]
-        ``(label, counts)`` pairs: the recorded acceptable-and-useful counts and, under
-        requirement spaces, the acceptable and the useful counts. The sample size is
-        not part of the result; the count view draws it separately.
+        ``(label, counts)`` pairs in legend order: under requirement spaces, the acceptable and
+        the useful counts, then the recorded acceptable-and-useful counts, which combine both.
+        The sample size is not part of the result; the count view draws it separately.
 
     Notes
     -----
@@ -2935,11 +2936,6 @@ def _labeled_sample_counts(
     """
     requirement_spaces = bool(getattr(metrics, "is_using_requirement_spaces", False))
     series: list[tuple[str, FloatArray]] = []
-    acceptable_useful = _metric_series(metrics, "number_acceptable_and_useful_designs")
-    if acceptable_useful is not None:
-        # Acceptable and useful is not the same as good: a good design can be physically
-        # infeasible. The series keeps its own name.
-        series.append(("acceptable and useful samples", acceptable_useful))
     if requirement_spaces:
         acceptable = _metric_series(metrics, "number_acceptable_designs")
         if acceptable is not None:
@@ -2947,6 +2943,11 @@ def _labeled_sample_counts(
         useful = _metric_series(metrics, "number_useful_designs")
         if useful is not None:
             series.append(("useful samples", useful))
+    acceptable_useful = _metric_series(metrics, "number_acceptable_and_useful_designs")
+    if acceptable_useful is not None:
+        # Acceptable and useful is not the same as good: a good design can be physically
+        # infeasible. The series keeps its own name.
+        series.append(("acceptable and useful samples", acceptable_useful))
     return tuple(series)
 
 
@@ -3268,7 +3269,7 @@ def _math_number(value: float) -> str:
 
 
 def _off_scale_note(
-    steps: FloatArray, values: FloatArray, sign: str = "", *, below: bool = False
+    steps: FloatArray, values: FloatArray, quantity: str, sign: str = "", *, below: bool = False
 ) -> str:
     """Return the caption note that names the values beyond the top (or bottom) edge of a view.
 
@@ -3278,6 +3279,9 @@ def _off_scale_note(
         One-based iterations of the off-scale values, ascending; at least one.
     values : FloatArray
         The off-scale values, finite, in the same order.
+    quantity : str
+        Name of the series, such as ``"$V$ after trimming"``. A view can draw several series on
+        two scales, so the note names the one that it reports.
     sign : str
         Text before each value, such as ``"+"`` for a signed change.
     below : bool, default=False
@@ -3287,9 +3291,9 @@ def _off_scale_note(
     -------
     str
         Up to three values: each iteration with its value, such as
-        ``"off scale, marked at the top: $k = 2$: $+5.29$; $k = 3$: $+1.91$"``. More values:
-        their count, the first and last iteration, and the largest value (the smallest below
-        the axis).
+        ``"off scale, marked at the top: relative change at $k = 2$: $+5.29$; $k = 3$: $+1.91$"``.
+        More values: their count, the first and last iteration, and the largest value (the
+        smallest below the axis).
 
     Notes
     -----
@@ -3302,11 +3306,11 @@ def _off_scale_note(
             f"$k = {int(step)}$: ${sign}{_math_number(float(value))}$"
             for step, value in zip(steps, values, strict=True)
         ]
-        return f"off scale, marked at the {edge}: " + "; ".join(parts)
+        return f"off scale, marked at the {edge}: {quantity} at " + "; ".join(parts)
     # The value farthest beyond the edge.
     extreme = int(np.argmin(values) if below else np.argmax(values))
     return (
-        f"off scale, marked at the {edge}: {steps.size} values, "
+        f"off scale, marked at the {edge}: {quantity} at {steps.size} iterations, "
         f"$k = {int(steps[0])}$ to ${int(steps[-1])}$; {'smallest' if below else 'largest'} "
         f"${sign}{_math_number(float(values[extreme]))}$ at $k = {int(steps[extreme])}$"
     )
@@ -3400,42 +3404,57 @@ def _mark_off_scale(axis: Axes, steps: FloatArray, color: str, *, below: bool = 
 
 
 def _connect_off_scale(
-    axis: Axes, off: BoolArray, drawn: FloatArray, edge: float, color: str, width: float
+    axis: Axes,
+    x: FloatArray,
+    off: BoolArray,
+    drawn: FloatArray,
+    edge: float,
+    color: str | tuple[float, float, float],
+    width: float,
 ) -> None:
     """Join a line to the edge where its neighboring values lie off scale.
 
     Parameters
     ----------
     axis : Axes
-        Axes whose horizontal coordinate is the one-based iteration.
+        Axes of the line.
+    x : FloatArray
+        Horizontal coordinate of each point, such as the one-based iteration.
     off : BoolArray
-        Whether the value of each iteration lies beyond the edge.
+        Whether the value of each point lies beyond the edge.
     drawn : FloatArray
         The drawn line, without its off-scale values (NaN there).
     edge : float
         Data value of the edge: the top or bottom limit of the axes.
-    color : str
+    color : str or tuple of float
         Line color.
     width : float
-        Connector width in points.
+        Width in points: the width of the drawn line.
 
     Notes
     -----
     Each in-range neighbor of an off-scale value gets a short-dashed connector to the edge at
-    the iteration of that value, so the line visibly continues off the axes instead of seeming
-    to start or end there. Dotted lines are references in these views, so the connectors are
-    short dashes. A clipped solid segment would leave the edge near the next iteration and read
-    as a spike of that iteration.
+    the horizontal position of that value, so the line visibly continues off the axes instead
+    of seeming to start or end there. Dotted lines are references in these views, so the
+    connectors are short dashes of 2.5 and 2 line widths (as in DesignOptRs). A clipped solid
+    segment would leave the edge near the next point and read as a spike there.
     """
     count = drawn.size
     for index in np.flatnonzero(off).tolist():
         for neighbor in (index - 1, index + 1):
-            if 0 <= neighbor < count and np.isfinite(drawn[neighbor]) and not off[neighbor]:
+            if (
+                0 <= neighbor < count
+                and np.isfinite(drawn[neighbor])
+                and np.isfinite(x[neighbor])
+                and not off[neighbor]
+            ):
                 axis.plot(
-                    [neighbor + 1.0, index + 1.0],
+                    [float(x[neighbor]), float(x[index])],
                     [float(drawn[neighbor]), edge],
                     color=color,
+                    # Dash lengths in line widths, whatever the line width.
                     linestyle=(0, (2.5, 2.0)),
+                    dash_capstyle="butt",
                     linewidth=width,
                     clip_on=False,
                     zorder=2,
@@ -4216,11 +4235,38 @@ def _measure_log_range(values: FloatArray) -> tuple[float, float, list[float], f
     return low, 10.0**top, ticks, off_floor
 
 
-# Most items in one panel of an item view, and the panel count of a split item view: more
-# items than the split panels hold stay in one panel, where only the highest and lowest lines
-# are named.
-_ITEMS_PER_PANEL = 6
-_MAX_ITEM_PANELS = 3
+def _decade_ticks(low: float, high: float, decade_ticks: Sequence[float]) -> list[float]:
+    """Return the decade ticks of a log axis that scales a ``TotalMeasure`` range.
+
+    Parameters
+    ----------
+    low, high : float
+        Positive limits of the scaled axis, ``low < high``.
+    decade_ticks : sequence of float
+        Ticks of the measure axis (see :func:`_measure_log_range`); their spacing gives the stride.
+
+    Returns
+    -------
+    list of float
+        The powers of ten inside ``[low, high]`` whose exponents are multiples of the stride of
+        the measure axis (1 or 2 decades), so both axes read the same.
+    """
+    stride = (
+        max(1, round(math.log10(decade_ticks[0] / decade_ticks[1]))) if len(decade_ticks) > 1 else 1
+    )
+    first, last = math.floor(math.log10(low)), math.ceil(math.log10(high))
+    return [
+        10.0**exponent
+        for exponent in range(first, last + 1)
+        if exponent % stride == 0 and low * (1.0 - 1e-9) <= 10.0**exponent <= high * (1.0 + 1e-9)
+    ]
+
+
+# Most items in one panel of an item view: the four item colors, so no color repeats in a
+# panel. Most panels of a split item view: more items than these panels hold stay in one panel,
+# where only the highest and lowest lines are named.
+_ITEMS_PER_PANEL = 4
+_MAX_ITEM_PANELS = 4
 
 
 def _item_groups(items: int) -> list[range]:
@@ -4235,13 +4281,12 @@ def _item_groups(items: int) -> list[range]:
     -------
     list of range
         One range for up to ``_ITEMS_PER_PANEL`` items, or for more than ``_MAX_ITEM_PANELS``
-        such panels hold. Otherwise ``_MAX_ITEM_PANELS`` panels with sizes as equal as
-        possible: 15 items give three panels of five. Three panels keep the shared axis label
-        on the middle panel, centered on the stack.
+        such panels hold. Otherwise the fewest panels that hold ``_ITEMS_PER_PANEL`` items each,
+        with sizes as equal as possible: 15 items give four panels of 4, 4, 4, and 3.
     """
     if items <= _ITEMS_PER_PANEL or items > _ITEMS_PER_PANEL * _MAX_ITEM_PANELS:
         return [range(items)]
-    count = _MAX_ITEM_PANELS
+    count = -(-items // _ITEMS_PER_PANEL)
     base, extra = divmod(items, count)
     groups: list[range] = []
     start = 0
@@ -4337,6 +4382,9 @@ _BAND_ALPHA = 0.22
 # Headroom of a bar view above its tallest bar: the consolidation shading stays visible above
 # the bars, which cover it.
 _BAR_HEADROOM = 1.08
+# "< 2 %" in mathematical text. A relation symbol at the start of a formula gets its full
+# space on both sides; the negative thin spaces give it the word spacing of plain text.
+_UNDER_TWO_PERCENT = r"$\!<\!\;2\,\%$"
 # Grey of the bars of the evaluated samples, drawn at 0.55 opacity.
 _EVALUATED_GREY = "#bbbbbb"
 # Above this many iterations, a marker or a bar per iteration hides the data: lines lose their
@@ -4926,19 +4974,21 @@ def _metric_views(
         groups = _item_groups(items)
         split = len(groups) > 1
         figure, panels = new_figure(len(groups))
-        if split:
-            # Three panels take the square shape (at one column, the taller square root of two
-            # portrait), so each keeps the height of its key.
+        if split and (len(groups) > 2 or column == "single"):
+            # Two panels keep the golden landscape of the history views. Three panels take the
+            # square shape and four the square root of two portrait (at one column, always the
+            # square root of two portrait), so each panel keeps the height of its key.
             figure.set_size_inches(
-                layout.width, layout.width * (math.sqrt(2.0) if column == "single" else 1.0)
+                layout.width,
+                layout.width * (math.sqrt(2.0) if column == "single" or len(groups) > 3 else 1.0),
             )
         panel_entries: list[list[LegendHandle]] = [[] for _ in groups]
         for index in range(items):
             group_index = next(g for g, group in enumerate(groups) if index in group)
             axis = panels[group_index]
             entries = panel_entries[group_index]
-            # Colors and markers follow the position in the panel: within a panel of up to six
-            # items, every item has its own marker.
+            # Colors and markers follow the position in the panel: within a panel of up to four
+            # items, every item has its own color and marker.
             position = index - groups[group_index].start
             color = identity[position % len(identity)]
             marker = _ITEM_MARKERS[position % len(_ITEM_MARKERS)]
@@ -5061,8 +5111,11 @@ def _metric_views(
         else:
             for axis in panels:
                 axis.set_ylim(bottom=0.0)
-        # Stacked panels share one label, beside the middle panel.
-        panels[len(panels) // 2].set_ylabel(ylabel)
+        # Stacked panels share one label at the middle of the stack: beside the middle panel
+        # of an odd stack, else on the gap between the two middle panels (placed after the
+        # layout, below).
+        label_axis = panels[(len(panels) - 1) // 2]
+        label_axis.set_ylabel(ylabel)
         for row, axis in enumerate(panels):
             iteration_axis(axis, label=row == len(panels) - 1)
         if split:
@@ -5170,6 +5223,15 @@ def _metric_views(
         if missing is not None:
             key.append(Line2D([], [], linestyle="none", label=missing))
         finish(name, figure, [[] if split else panel_entries[0], key], fixed_height=not split)
+        if len(panels) % 2 == 0:
+            # The label is centered on the gap below its panel, in axes coordinates of that
+            # panel, at the final layout. Its horizontal place stays automatic.
+            engine = figure.get_layout_engine()
+            if engine is not None:
+                engine.execute(figure)
+            upper = label_axis.get_position()
+            lower = panels[len(panels) // 2].get_position()
+            label_axis.yaxis.label.set_y(-0.5 * (upper.y0 - lower.y1) / upper.height)
 
     # Each figure and axes takes its font, sizes, layout, and color cycle from the settings
     # active when it is created, so the settings stay with the figure after this context.
@@ -5313,7 +5375,13 @@ def _metric_views(
             if measure_floor is not None:
                 _mark_off_scale(axis, steps[below_floor], blue, below=True)
                 _connect_off_scale(
-                    axis, below_floor, drawn_after, measure_floor, blue, 1.2 * line_scale
+                    axis,
+                    steps,
+                    below_floor,
+                    drawn_after,
+                    measure_floor,
+                    blue,
+                    after_line.get_linewidth(),
                 )
             if scale is not None:
                 normalized_label = "normalized measure $V/V_{\\mathrm{ds}}$"
@@ -5330,7 +5398,12 @@ def _metric_views(
                     )
                     normalized_label += f" ($\\times 10^{{{power}}}$)"
                 if log_range is not None:
-                    # Decade ticks only, as on the measure axis.
+                    # Decade ticks at the stride of the measure axis, without minor ticks. Ticks
+                    # set with set_yticks survive the scale that the secondary axis sets again
+                    # when it is drawn.
+                    low, high, decade_ticks, _ = log_range
+                    secondary.set_yticks(_decade_ticks(low * scale, high * scale, decade_ticks))
+                    secondary.yaxis.set_major_formatter(LogFormatterSciNotation())
                     secondary.yaxis.set_minor_locator(NullLocator())
                 # Read from top to bottom, as in DesignOptRs.
                 secondary.set_ylabel(normalized_label, rotation=270, va="bottom")
@@ -5350,7 +5423,9 @@ def _metric_views(
                         [],
                         [],
                         linestyle="none",
-                        label=_off_scale_note(steps[off_scale], before[off_scale]),
+                        label=_off_scale_note(
+                            steps[off_scale], before[off_scale], "$V$ before trimming"
+                        ),
                     )
                 )
             if below_floor.any():
@@ -5359,7 +5434,9 @@ def _metric_views(
                         [],
                         [],
                         linestyle="none",
-                        label=_off_scale_note(steps[below_floor], after[below_floor], below=True),
+                        label=_off_scale_note(
+                            steps[below_floor], after[below_floor], "$V$ after trimming", below=True
+                        ),
                     )
                 )
             missing = _missing_note(
@@ -5762,15 +5839,17 @@ def _metric_views(
                     )
                 )
             else:
-                # Light grey bars without edges: the evaluated count frames the counts, so the
-                # lines stay the strongest marks.
+                # Light grey bars: the evaluated count frames the counts, so the lines stay the
+                # strongest marks. A thin darker edge keeps the bars visible on the phase
+                # shading.
                 entries.append(
                     columns(
                         axis,
                         np.zeros(evaluated.size),
                         evaluated,
                         color=to_hex(to_rgba(_EVALUATED_GREY)),
-                        linewidth=0.0,
+                        edgecolor=_GREY_EDGE_COLOR,
+                        linewidth=0.4,
                         label="samples evaluated",
                     )
                 )
@@ -5862,6 +5941,9 @@ def _metric_views(
                     color=purple,
                     marker="D",
                     markersize=4.0,
+                    # Without markers, a dash-dot pattern keeps the purity apart from the solid
+                    # change line, also where the two hues look alike to a color-blind reader.
+                    linestyle=(0, (4.0, 1.5, 1.0, 1.5)) if dense else "-",
                     zorder=1.9,
                     label="sample purity",
                 ),
@@ -5903,14 +5985,22 @@ def _metric_views(
                         [],
                         [],
                         linestyle="none",
-                        label=_off_scale_note(steps[above], change[above], sign="+"),
+                        label=_off_scale_note(
+                            steps[above], change[above], "relative change", sign="+"
+                        ),
                     )
                 ]
                 if above.any()
                 else []
             )
             _connect_off_scale(
-                axis, above, np.where(above, np.nan, change), top, blue, 1.2 * line_scale
+                axis,
+                steps,
+                above,
+                np.where(above, np.nan, change),
+                top,
+                blue,
+                change_line.get_linewidth(),
             )
             axis.set_ylabel("relative value")
             iteration_axis(axis)
@@ -5937,6 +6027,26 @@ def _metric_views(
             else:
                 path = before
                 path_label = "$V$ before trimming"
+            # With many design variables, the measure can fall by orders of magnitude; on a
+            # linear scale the late iterations would then lie on the axis. A positive measure
+            # that spans more than a factor of 100 is drawn on a log scale, with the range rule
+            # of TotalMeasure (see _measure_log_range): measures below its floor are marked on
+            # the bottom edge at their purity and named in the caption.
+            finite_path = path[np.isfinite(path)]
+            log_scale = (
+                finite_path.size > 1
+                and bool(np.all(finite_path > 0.0))
+                and float(finite_path.max()) > 100.0 * float(finite_path.min())
+            )
+            path_range = _measure_log_range(finite_path) if log_scale else None
+            path_floor = path_range[3] if path_range is not None else None
+            below_path = (
+                np.isfinite(path) & (path < path_floor)
+                if path_floor is not None
+                else np.zeros(count, dtype=bool)
+            )
+            # The path as drawn: without the measures below the axis.
+            drawn_path = np.where(below_path, np.nan, path)
             figure, (axis,) = new_figure()
             # The path segments darken from the first to the last iteration, and a few
             # arrowheads (see _add_direction_arrows) give the direction. Over many iterations
@@ -5945,8 +6055,8 @@ def _metric_views(
             if count > 1:
                 segments = np.stack(
                     (
-                        np.column_stack((purity[:-1], path[:-1])),
-                        np.column_stack((purity[1:], path[1:])),
+                        np.column_stack((purity[:-1], drawn_path[:-1])),
+                        np.column_stack((purity[1:], drawn_path[1:])),
                     ),
                     axis=1,
                 )
@@ -6008,10 +6118,10 @@ def _metric_views(
                         _darker(blue, 0.4),
                     ],
                 )
-                colored = [
+                for chosen, size, marker in ((exploring, 34, "o"), (~exploring, 52, "s")):
                     axis.scatter(
                         purity[chosen],
-                        path[chosen],
+                        drawn_path[chosen],
                         c=steps[chosen],
                         cmap=order_map,
                         vmin=1.0,
@@ -6022,11 +6132,6 @@ def _metric_views(
                         linewidths=0.3,
                         zorder=3,
                     )
-                    for chosen, size, marker in ((exploring, 34, "o"), (~exploring, 52, "s"))
-                ]
-                colorbar = figure.colorbar(colored[0], ax=axis, pad=0.02, fraction=0.05)
-                colorbar.set_label("iteration $k$")
-                colorbar.ax.tick_params(labelfontfamily="cmr10", labelsize=11.0 * text_scale)
                 # Legend keys at full size, in a neutral color: the shape gives the phase.
                 entries = [
                     Line2D(
@@ -6043,6 +6148,16 @@ def _metric_views(
                         ("s", 6.0, "consolidation"),
                     )
                 ]
+                # A caption note, not a colorbar, explains the colors (as in DesignOptRs): the
+                # callouts give the iterations that matter, and the axes keep the full width.
+                entries.append(
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label="marker color: iteration $k$, from light (first) to dark (last)",
+                    )
+                )
                 order_keys = [
                     _OverlayKey(
                         (
@@ -6056,7 +6171,7 @@ def _metric_views(
                 entries = [
                     axis.scatter(
                         purity[exploring],
-                        path[exploring],
+                        drawn_path[exploring],
                         s=34 * point_area,
                         color=blue,
                         zorder=3,
@@ -6064,7 +6179,7 @@ def _metric_views(
                     ),
                     axis.scatter(
                         purity[~exploring],
-                        path[~exploring],
+                        drawn_path[~exploring],
                         # The white edge separates the squares from the dark path; a larger
                         # size keeps their visible fill equal to the exploration points.
                         s=52 * point_area,
@@ -6078,22 +6193,35 @@ def _metric_views(
                 ]
             axis.set_xlabel("sample purity")
             axis.set_ylabel(path_label)
-            # Room beside the extreme points, so their numbers fit inside the axes.
-            # With many design variables, the measure can fall by orders of magnitude; on a
-            # linear scale the late iterations would then lie on the axis. A positive measure
-            # that spans more than a factor of 100 is drawn on a log scale.
-            finite_path = path[np.isfinite(path)]
-            log_scale = (
-                finite_path.size > 1
-                and bool(np.all(finite_path > 0.0))
-                and float(finite_path.max()) > 100.0 * float(finite_path.min())
-            )
-            if log_scale:
-                axis.set_yscale("log")
+            # Room beside the extreme points, so their callouts fit inside the axes.
             axis.set_xmargin(0.08)
             axis.autoscale_view()
-            if not log_scale:
+            if path_range is not None:
+                axis.set_yscale("log")
+                low, high, decade_ticks, _ = path_range
+                axis.set_ylim(low, high)
+                axis.yaxis.set_major_locator(FixedLocator(decade_ticks))
+                axis.yaxis.set_minor_locator(NullLocator())
+            else:
                 axis.set_ylim(bottom=0.0)
+            if path_floor is not None and below_path.any():
+                # One mark per purity of the measures below the axis, and short-dashed
+                # connectors from the path to them.
+                _mark_off_scale(
+                    axis,
+                    np.unique(purity[below_path & np.isfinite(purity)]),
+                    _NEUTRAL_COLOR,
+                    below=True,
+                )
+                _connect_off_scale(
+                    axis,
+                    purity,
+                    below_path,
+                    drawn_path,
+                    path_floor,
+                    (0.5, 0.5, 0.5),
+                    0.6 if dense else 1.4,
+                )
             # Purity lies in [0, 1], so the axis line ends there; the margin only holds labels.
             low, high = axis.get_xlim()
             axis.spines["bottom"].set_bounds(max(low, 0.0), min(high, 1.0))
@@ -6118,16 +6246,30 @@ def _metric_views(
                 labeled: dict[int, str] = {}
                 for index, label in milestones:
                     labeled.setdefault(index, label)
-                rings = [index for index in labeled if np.isfinite(purity[index] + path[index])]
+                # A point below the axis has no ring and no callout: the caption names it.
+                rings = [
+                    index for index in labeled if np.isfinite(purity[index] + drawn_path[index])
+                ]
                 ring_area = (110.0 if not dense else 70.0) * mark_scale**2
                 axis.scatter(
                     purity[rings],
-                    path[rings],
+                    drawn_path[rings],
                     s=ring_area,
                     facecolors="none",
                     edgecolors=_NEUTRAL_COLOR,
                     linewidths=0.8,
                     zorder=4,
+                )
+            if below_path.any():
+                entries.append(
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label=_off_scale_note(
+                            steps[below_path], path[below_path], path_label, below=True
+                        ),
+                    )
                 )
             missing = _missing_note([(path_label, path), ("sample purity", purity)])
             if missing is not None:
@@ -6150,7 +6292,7 @@ def _metric_views(
                     _add_direction_arrows(
                         axis,
                         purity,
-                        path,
+                        drawn_path,
                         exploration_end,
                         [0.5] * (count - 1)
                         if dense
@@ -6163,7 +6305,7 @@ def _metric_views(
                 _label_iterations(
                     axis,
                     purity,
-                    path,
+                    drawn_path,
                     [],
                     callouts=list(labeled.items()),
                     font_scale=text_scale,
@@ -6358,7 +6500,10 @@ def _metric_views(
                                 color=_OTHER_STAGES_COLOR,
                                 edgecolor=_GREY_EDGE_COLOR,
                                 linewidth=0.5,
-                                label=f"{len(minor)} minor stages (each $<2\\,\\%$ of the run)",
+                                label=(
+                                    f"{len(minor)} minor stages "
+                                    f"(each {_UNDER_TWO_PERCENT} of the run)"
+                                ),
                             )
                         )
                         bottom = bottom + other
@@ -6435,7 +6580,7 @@ def _metric_views(
                     if minor:
                         layers.append(
                             (
-                                f"{len(minor)} minor stages (each $<2\\,\\%$ of the run)",
+                                f"{len(minor)} minor stages (each {_UNDER_TWO_PERCENT} of the run)",
                                 np.sum([values for _, values in minor], axis=0),
                                 _OTHER_STAGES_COLOR,
                                 None,
@@ -6693,7 +6838,7 @@ def _metric_views(
                     # The lower panel names its rule where the reader sees it, in the words of
                     # the TimeElapsed legend.
                     detail_title = (
-                        "minor stages (each $<2\\,\\%$ of the run)"
+                        f"minor stages (each {_UNDER_TWO_PERCENT} of the run)"
                         + (" and time not attributed" if small_unattributed else "")
                         + ", summed in the grey bar above"
                     )
@@ -6958,11 +7103,14 @@ def plot_box_metrics(
       normalized measure on the right axis, and the optional reference measure. The final
       measure is written above the right end of the axes and its point ringed. The measure axis
       is logarithmic when every measure is positive and the measure after trimming spans more
-      than a factor of 100. On a linear axis, a measure before trimming above five times the
+      than a factor of 100. A logarithmic axis spans at most 8 decades below a decade tick at or
+      above the peak; smaller measures are marked on the bottom edge and named in a caption
+      note. On a linear axis, a measure before trimming above five times the
       largest measure after trimming is marked on the top edge and named with its value in a
       caption note; the axis stops at 2.5 times that largest measure.
     - ``IntervalSizeNormalized``: the interval width of each design variable before and after
-      trimming, divided by its design-space width.
+      trimming, divided by its design-space width. From 5 to 16 variables, the lines split into
+      stacked panels of at most four variables, so no item color repeats in a panel.
     - ``IntervalBounds``: where the box sits in the design space, one panel per variable (up to
       six; the figure grows 1.1 inch for each panel beyond two). It needs a
       :class:`~designoptpy.sso.BoxOptimizationResult` whose iterations keep their candidate boxes
@@ -6977,8 +7125,10 @@ def plot_box_metrics(
       over more than five values), joined to its in-range neighbors by short-dashed lines, and
       named with its value in a caption note.
     - ``NormalizedMeasureSample``: the size-purity path of the run, in iteration order, with
-      callouts at the first and the last iteration. The measure axis is logarithmic when the
-      measure spans more than a factor of 100.
+      callouts at the first and the last iteration, the largest measure, and the end of
+      exploration. The measure axis is logarithmic when the measure spans more than a factor of
+      100, with the range rule of ``TotalMeasure``: a point below the axis is marked on the
+      bottom edge at its purity and named in a caption note, without a callout.
     - ``TimeElapsed``: the time of each algorithm stage per iteration.
     - ``CumulativeTimeElapsed``: the cumulative run time over the iterations, with the cumulative
       time of each stage stacked under it when stage times are recorded, and the mean time per
