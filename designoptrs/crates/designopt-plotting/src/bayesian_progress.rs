@@ -1078,9 +1078,11 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 /// largest acquisition value of each iteration below, on one iteration axis.
 ///
 /// The history needs no model and no objective call, so it works for any design dimension. Each
-/// panel is `figure.width` by `figure.height`; about 640 by 260 pixels give the intended
-/// proportions. The lower panel title takes one text line between them. `figure.title`, when not
-/// empty, replaces the title `Bayesian optimization history, <k> of <n_iterations> iterations
+/// panel is `figure.width` wide; `figure.height` is the natural panel height. The panel height
+/// changes so that the whole figure takes the figure shape nearest to its natural size
+/// ([`crate::style::nearest_shape_height`]), at least 200 pixels per panel. The lower panel title
+/// takes one or two text lines between the panels. `figure.title`, when not empty, replaces the
+/// title `Bayesian optimization history, <k> of <n_iterations> iterations
 /// retained`, where `k` is the record count. `figure.max_points` bounds the points of both panels.
 /// The view names, limits, and scales its own axes. The lower panel title and the note are 13/12
 /// of `figure.text_font_size` (13 pixels by default), and the vertical labels take
@@ -1137,6 +1139,16 @@ pub fn bayesian_history_svg(
     let modeled = series
         .iter()
         .any(|(kind, _)| *kind != BayesianScoreKind::Acquisition);
+    // The two panels, the band of the lower panel title (two lines with modeled feasibility), and
+    // the 4-pixel bottom gap of `stacked_figure` take the figure shape nearest to their natural
+    // height.
+    let band = 6.0 + (note_size(figure.text()) + 4.0) * if modeled { 2.0 } else { 1.0 } + 4.0;
+    let natural = 2.0 * f64::from(figure.height) + band;
+    let target = f64::from(crate::style::nearest_shape_height(figure.width, natural));
+    let figure = &FigureOptions {
+        height: ((target - band) / 2.0).round().max(200.0) as u32,
+        ..figure.clone()
+    };
     let items = objective_points.len() + acquisition_points.len();
     if items > figure.max_points {
         return Err(invalid(&format!(

@@ -3315,10 +3315,12 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 /// establish a Pareto front (see [`pareto_archive_svg`]) or a known optimum.
 ///
 /// Inputs: `data` holds the iterations, the raw objective rows, and the recorded scalars; `style`
-/// holds the names and the drawing choices; `figure` sets the size (`width`, `height`) and the
+/// holds the names and the drawing choices; `figure` sets the width, the natural height, and the
 /// item limit (`max_points`) of each panel, and its `title`, when not empty, titles the first
 /// panel. Output: one figure grid of `max(k, 2)` columns for `k` objectives; the empty cells of
-/// the last row stay empty.
+/// the last row stay empty. The panel height changes so that the whole grid takes the figure
+/// shape nearest to its natural size ([`crate::style::nearest_shape_height`]), at least 200
+/// pixels per panel.
 ///
 /// | Panels | Content |
 /// | --- | --- |
@@ -3370,6 +3372,12 @@ pub fn scalarized_objectives_svg(
     figure: &FigureOptions,
 ) -> Result<SvgPlot> {
     figure.validate()?;
+    let k = data.base_objectives.ncols();
+    let grid_columns = k.max(2);
+    let figure = &FigureOptions {
+        height: snapped_panel_height(figure, (k * k + k + 2).div_ceil(grid_columns), grid_columns),
+        ..figure.clone()
+    };
     let (iterations, base, scalars) = (
         data.iterations,
         data.base_objectives,
@@ -3387,7 +3395,6 @@ pub fn scalarized_objectives_svg(
     if iterations.iter().any(|v| !v.is_finite()) || iterations.windows(2).any(|w| w[1] <= w[0]) {
         return Err(invalid("iterations must be finite and strictly increasing"));
     }
-    let k = base.ncols();
     if k < 2 {
         return Err(invalid(
             "scalarized objective views require at least two objective columns",
@@ -3570,7 +3577,20 @@ pub fn scalarized_objectives_svg(
         &history_figure(plots.len()),
         "iteration",
     )?);
-    svg_grid(&plots, k.max(2))
+    svg_grid(&plots, grid_columns)
+}
+
+/// Return the panel height that gives a grid of `rows` by `columns` panels the figure shape nearest
+/// to its natural size ([`crate::style::nearest_shape_height`]).
+///
+/// The natural size is `columns` panels of `figure.width` by `rows` panels of `figure.height`. The
+/// width stays, so the text keeps its size relative to the figure. The height is at least 200
+/// pixels, the minimum of [`FigureOptions::validate`], so a panel keeps room for its axes.
+fn snapped_panel_height(figure: &FigureOptions, rows: usize, columns: usize) -> u32 {
+    let width = figure.width.saturating_mul(columns as u32);
+    let natural = f64::from(figure.height) * rows as f64;
+    let target = f64::from(crate::style::nearest_shape_height(width, natural));
+    (target / rows as f64).round().max(200.0) as u32
 }
 
 /// Recorded designs of one point-optimization run, borrowed from the caller: the input of
@@ -3626,10 +3646,12 @@ impl Default for DesignVariableSummaryPlotOptions {
 /// Draw one three-panel summary figure per design variable.
 ///
 /// Inputs: `history` holds the iterations (row 0 the initial design), the designs, and the bounds;
-/// `style` holds the names and the drawing choices; `figure` sets the size (`width`, `height`) and
-/// the item limit (`max_points`) of each panel, and its `title`, when not empty, titles the first
-/// panel of each figure; the two lower panels then keep an empty band of the same height, so every
-/// data area of the stack keeps one height. Output: one composed figure per design variable, in
+/// `style` holds the names and the drawing choices; `figure` sets the width, the natural height,
+/// and the item limit (`max_points`) of each panel, and its `title`, when not empty, titles the
+/// first panel of each figure; the two lower panels then keep an empty band of the same height, so
+/// every data area of the stack keeps one height. The panel height changes so that each figure
+/// takes the figure shape nearest to three natural panel heights
+/// ([`crate::style::nearest_shape_height`]), at least 200 pixels per panel. Output: one composed figure per design variable, in
 /// variable order. Each figure stacks three panels in one column that share the iteration axis;
 /// only the bottom panel shows the iteration label and tick labels, and the three data areas are
 /// aligned.
@@ -3681,6 +3703,10 @@ pub fn design_variable_summaries_svg(
     figure: &FigureOptions,
 ) -> Result<Vec<SvgPlot>> {
     figure.validate()?;
+    let figure = &FigureOptions {
+        height: snapped_panel_height(figure, 3, 1),
+        ..figure.clone()
+    };
     let iterations = history.iterations;
     let designs = history.designs;
     if designs.nrows() != iterations.len() {
