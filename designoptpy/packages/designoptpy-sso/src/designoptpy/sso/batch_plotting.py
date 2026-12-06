@@ -1549,7 +1549,7 @@ def _end_labels(
     to_display = axis.transData
     ends = [to_display.transform((entry[0], entry[1])) for entry in kept]
     frame = axis.get_window_extent()
-    renderer = cast(FigureCanvasAgg, figure.canvas).get_renderer()
+    renderer = figure.canvas.get_renderer()  # type: ignore[attr-defined]
     widths = [
         Text(text=entry[2], fontsize=size, figure=figure).get_window_extent(renderer).width
         for entry in kept
