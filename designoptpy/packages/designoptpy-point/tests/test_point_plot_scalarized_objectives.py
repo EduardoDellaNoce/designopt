@@ -113,7 +113,8 @@ def test_scalarized_view_uses_supplied_rows_without_calling_the_objective() -> N
         for collection in axis.collections
         if collection.get_gid() == "scalarized-objective-projection"
     ]
-    assert len(projections) == 2
+    # Two objectives give one objective pair.
+    assert len(projections) == 1
     for projection in projections:
         assert_allclose(np.asarray(projection.get_array()), result.objective_history, atol=1e-12)
 
@@ -195,7 +196,7 @@ def test_scalarized_projections_mark_only_designs_with_a_recorded_scalar() -> No
             for axis in plotted.axes
             if any(line.get_label() == "recorded order" for line in axis.get_lines())
         ]
-        assert len(projections) == 2
+        assert len(projections) == 1
         for axis in projections:
             labels = [line.get_label() for line in axis.get_lines()]
             assert ("start" in labels, "final" in labels) == (False, "final" in expected)

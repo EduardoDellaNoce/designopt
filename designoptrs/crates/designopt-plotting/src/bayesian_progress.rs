@@ -25,6 +25,12 @@ const NEW_LABEL: &str = "new design";
 /// frame. The initial frame uses one of them.
 const TITLE_LINES: usize = 2;
 
+/// Height in pixels of the empty band above the lower panel of a stack that the title band
+/// overlaps. A panel without title or legend has a 26-pixel band above its data area; 12 pixels
+/// of it stay, about one text line between the title lines and the data area. The lower panel
+/// is this much taller, so the figure keeps its size.
+const LOWER_BAND_OVERLAP: f64 = 14.0;
+
 /// Multiplication sign of the score texts (U+00D7).
 const TIMES: &str = "\u{d7}";
 /// Second title line of a frame whose score uses the feasibility models.
@@ -106,7 +112,7 @@ impl BayesianScoreKind {
         match self {
             Self::Acquisition => "largest acquisition value".into(),
             Self::FeasibilityWeighted => format!("largest acquisition {TIMES} PF"),
-            Self::Feasibility => "largest PF (no feasible observation yet)".into(),
+            Self::Feasibility => "largest PF (none feasible yet)".into(),
         }
     }
 }
@@ -337,9 +343,9 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// notes are 13/12 of `figure.text_font_size` (13 pixels by default), and the vertical labels take
 /// `figure.label_font_size`.
 ///
-/// The legend (with `include_legend`) lists the prediction panel only: `95 % interval, mean ±
-/// 1.96 σ`, the objective label, `mean_label`, `earlier_label`, and `new design` (left out
-/// without new designs). An empty objective label, `mean_label`, or `earlier_label` gives no
+/// The legend (with `include_legend`) lists the prediction panel only: `mean_label`,
+/// `earlier_label`, `new design` (left out without new designs), `95 % interval, mean ± 1.96 σ`,
+/// and the objective label. An empty objective label, `mean_label`, or `earlier_label` gives no
 /// legend entry; the curve or designs stay drawn. The vertical labels are `objective` and the
 /// acquisition name with its last space as a line break (`expected` / `improvement`); the
 /// horizontal label is `x1`. The acquisition panel title is `acquisition` in the initial frame,
@@ -354,10 +360,11 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// models; dotted line: selected design`, and the zero-note name `A × PF`. `Feasibility` gives
 /// `probability of` / `feasibility`, `acquisition: probability of feasibility (PF); no feasible
 /// observation yet` with the same second line, and `probability of feasibility`. A numerically
-/// zero acquisition ([`BayesianAcquisitionPanel::is_numerically_zero`]) notes `<name>
-/// numerically zero on the whole grid` / `(largest <v>, <scale_label> <s>);` / `the search still
-/// returns its candidate with the largest value` on the axis range `[0, 1]` without vertical tick
-/// labels (numbers with three significant digits).
+/// zero acquisition ([`BayesianAcquisitionPanel::is_numerically_zero`]) notes `largest <name>` /
+/// `on the grid: <v>, numerically zero` / `(<scale_label> <s>);` / `the search still selects` /
+/// `a highest-scoring candidate` on the axis range `[0, 1]` without vertical tick labels (numbers with
+/// three significant digits). The note stands in the widest gap between
+/// the selected-design lines and the panel edges.
 ///
 /// `plotted` counts the finite grid points, objective-curve points, and designs; `skipped` the
 /// nonfinite objective-curve points and designs.
@@ -467,30 +474,8 @@ pub fn bayesian_frame_svg(
     // Prediction panel: title and legend above, no horizontal tick labels (shared axis).
     let mut legend = Vec::new();
     if options.include_legend {
-        legend.push(LegendEntry {
-            text: escape(BAND_LABEL),
-            handle: Handle::Patch {
-                fill: hex(item_color(0)),
-                opacity: 0.2,
-                stroke: None,
-            },
-        });
-        // The legend rule: an entry without text names nothing, so it gets no key.
-        if let Some(curve) = frame
-            .objective_curve
-            .as_ref()
-            .filter(|c| !c.label.is_empty())
-        {
-            legend.push(LegendEntry {
-                text: escape(&curve.label),
-                handle: Handle::Line {
-                    color: NEUTRAL_COLOR,
-                    width: 1.7,
-                    dash: Some("5 3"),
-                    marker: None,
-                },
-            });
-        }
+        // Order, as in DesignOptPy: the model (mean), the designs, then the band and the
+        // objective. The legend rule: an entry without text names nothing, so it gets no key.
         if !frame.mean_label.is_empty() {
             legend.push(LegendEntry {
                 text: escape(&frame.mean_label),
@@ -517,6 +502,29 @@ pub fn bayesian_frame_svg(
                 handle: Handle::Marker {
                     color: item_color(2),
                     shape: Shape::Diamond,
+                },
+            });
+        }
+        legend.push(LegendEntry {
+            text: escape(BAND_LABEL),
+            handle: Handle::Patch {
+                fill: hex(item_color(0)),
+                opacity: 0.2,
+                stroke: None,
+            },
+        });
+        if let Some(curve) = frame
+            .objective_curve
+            .as_ref()
+            .filter(|c| !c.label.is_empty())
+        {
+            legend.push(LegendEntry {
+                text: escape(&curve.label),
+                handle: Handle::Line {
+                    color: NEUTRAL_COLOR,
+                    width: 1.7,
+                    dash: Some("5 3"),
+                    marker: None,
                 },
             });
         }
@@ -662,9 +670,12 @@ pub fn bayesian_frame_svg(
     // Acquisition panel: title lines above it, the curve or a note inside it.
     let zero = acquisition.is_numerically_zero();
     let curve = acquisition.values.as_ref().filter(|_| !zero);
+    // The stack overlaps part of the empty band above the lower panel (`LOWER_BAND_OVERLAP`),
+    // so the panel is that much taller and the figure keeps its size.
     let lower_options = FigureOptions {
         title: String::new(),
-        height: (figure.height as f64 * 1.6 / 3.0).round().max(160.0) as u32,
+        height: (figure.height as f64 * 1.6 / 3.0).round().max(160.0) as u32
+            + LOWER_BAND_OVERLAP as u32,
         ..figure.clone()
     };
     let lower_axes = AxesOptions {
@@ -710,8 +721,8 @@ pub fn bayesian_frame_svg(
         )
         .unwrap();
     }
-    if acquisition.values.is_some() {
-        // A dotted line at each selected design.
+    let selected_line = |lower: &mut Canvas| {
+        // A dotted line at each selected design, above the numerically-zero note.
         let mut path = String::new();
         for p in frame.new_designs.iter().filter(|p| p[0].is_finite()) {
             let (x, top) = lower.point(p[0], acquisition.upper_limit());
@@ -724,7 +735,7 @@ pub fn bayesian_frame_svg(
             hex(NEUTRAL_COLOR)
         )
         .unwrap();
-    }
+    };
     // The initial frame has no record, so it keeps the P23 texts of the acquisition.
     let (score_label, score_title, score_name) = if acquisition.values.is_some() {
         acquisition.score_texts()
@@ -746,20 +757,42 @@ pub fn bayesian_frame_svg(
                 .as_ref()
                 .expect("a numerically zero panel has a zero test");
             vec![
-                format!("{score_name} numerically zero on the whole grid"),
+                format!("largest {score_name}"),
                 format!(
-                    "(largest {}, {} {});",
-                    crate::field::number_text(values.iter().copied().fold(0.0, f64::max)),
+                    "on the grid: {}, numerically zero",
+                    crate::field::number_text(values.iter().copied().fold(0.0, f64::max))
+                ),
+                format!(
+                    "({} {});",
                     test.scale_label,
                     crate::field::number_text(test.scale)
                 ),
-                "the search still returns its candidate with the largest value".into(),
+                "the search still selects".into(),
+                "a highest-scoring candidate".into(),
             ]
         }
         Some(_) => Vec::new(),
     };
     if !note.is_empty() {
-        centered_note(&mut lower, &note, note_size(figure.text()));
+        // The note takes the widest gap between the selected-design lines and the panel edges,
+        // so no line crosses it.
+        let mut edges: Vec<f64> = frame
+            .new_designs
+            .iter()
+            .filter(|p| p[0].is_finite())
+            .map(|p| lower.point(p[0], 0.0).0)
+            .filter(|x| (lower.left..=lower.left + lower.width).contains(x))
+            .chain([lower.left, lower.left + lower.width])
+            .collect();
+        edges.sort_by(f64::total_cmp);
+        let center = edges
+            .windows(2)
+            .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
+            .map(|gap| (gap[0] + gap[1]) / 2.0);
+        centered_note(&mut lower, &note, note_size(figure.text()), center);
+    }
+    if acquisition.values.is_some() {
+        selected_line(&mut lower);
     }
     let lower = Panel::new(lower, score_label);
 
@@ -767,7 +800,26 @@ pub fn bayesian_frame_svg(
     let title_lines: Vec<String> = if acquisition.values.is_none() {
         vec!["acquisition".into()]
     } else {
-        score_title.to_vec()
+        // One selected design: the title names its coordinate.
+        let selected: Vec<f64> = frame
+            .new_designs
+            .iter()
+            .map(|p| p[0])
+            .filter(|x| x.is_finite())
+            .collect();
+        score_title
+            .iter()
+            .map(|line| match selected[..] {
+                [x] => line.replace(
+                    "dotted line: selected design",
+                    &format!(
+                        "dotted line: selected design, x1 = {}",
+                        crate::field::number_text(x)
+                    ),
+                ),
+                _ => line.clone(),
+            })
+            .collect()
     };
     // Every frame reserves the two lines of an iteration title, so the initial frame and the
     // iteration frames of one run have one size and the acquisition panel keeps its place. A
@@ -780,7 +832,7 @@ pub fn bayesian_frame_svg(
         upper,
         (&title_lines[..], TITLE_LINES),
         lower,
-        &crate::frame::count_note("curve points and designs", plotted, skipped),
+        &design_count_note(&frame.earlier_designs, &frame.new_designs, skipped),
     )?;
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
@@ -788,6 +840,25 @@ pub fn bayesian_frame_svg(
         skipped,
         hidden_back_faces: 0,
     })
+}
+
+/// Return the count note of a frame: the drawn designs and the designs omitted as nonfinite,
+/// followed by "; curve points omitted as nonfinite: M" when the objective curve lost points.
+/// Inputs: the earlier and the new designs, and the total omitted count of the frame.
+fn design_count_note(earlier: &[[f64; 2]], new: &[[f64; 2]], skipped: usize) -> String {
+    let designs = earlier.len() + new.len();
+    let shown = earlier
+        .iter()
+        .chain(new)
+        .filter(|p| p[0].is_finite() && p[1].is_finite())
+        .count();
+    let omitted_designs = designs - shown;
+    let mut note = crate::frame::count_note("designs", shown, omitted_designs);
+    let omitted_curve = skipped - omitted_designs;
+    if omitted_curve > 0 {
+        write!(note, "; curve points omitted as nonfinite: {omitted_curve}").unwrap();
+    }
+    note
 }
 
 /// One drawn panel of a two-panel figure.
@@ -857,7 +928,11 @@ fn stacked_figure(
     let note_size = note_size(text);
     let title_band = 6.0 + (note_size + 4.0) * band_lines as f64;
     let first_title_line = band_lines - title_lines.len();
-    let lower_top = upper.height + title_band;
+    // The lower panel has no title or legend, so its band above the data area is empty; the
+    // stack overlaps part of it, and about one text line stays between the title lines and the
+    // data area.
+    let overlap = LOWER_BAND_OVERLAP.min(lower.data_box.0);
+    let lower_top = upper.height + title_band - overlap;
     let height = (lower_top + lower.height + 4.0).round();
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
@@ -873,15 +948,7 @@ fn stacked_figure(
         (width, upper.height as u32),
         (width, upper.height as u32),
     );
-    for (i, line) in title_lines.iter().enumerate() {
-        write!(
-            svg,
-            "<text x=\"{left:.2}\" y=\"{:.2}\" font-size=\"{note_size}\">{}</text>",
-            upper.height + 4.0 + (note_size + 4.0) * ((first_title_line + i) as f64 + 0.8),
-            escape(line)
-        )
-        .unwrap();
-    }
+    // The title lines come after the lower panel, whose background covers the overlapped band.
     crate::panels::nest(
         &mut svg,
         &panel_body(&lower.document)?,
@@ -891,6 +958,15 @@ fn stacked_figure(
         (width, lower.height as u32),
         (width, lower.height as u32),
     );
+    for (i, line) in title_lines.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{left:.2}\" y=\"{:.2}\" font-size=\"{note_size}\">{}</text>",
+            upper.height + 4.0 + (note_size + 4.0) * ((first_title_line + i) as f64 + 0.8),
+            escape(line)
+        )
+        .unwrap();
+    }
     let label_x = (left - 75.0).max(18.0);
     for (panel, offset) in [(&upper, 0.0), (&lower, lower_top)] {
         let (top, data_height) = panel.data_box;
@@ -917,10 +993,11 @@ fn stacked_figure(
     Ok(svg)
 }
 
-/// Draw centered note lines of `size` pixels on a white box in the middle of the data area of a
-/// panel, so the note stays readable where a line crosses it.
-fn centered_note(canvas: &mut Canvas, lines: &[String], size: f64) {
-    let center = canvas.left + canvas.width / 2.0;
+/// Draw centered note lines of `size` pixels on a white box at mid height of the data area of a
+/// panel, so the note stays readable where a line crosses it. `center` is the horizontal center
+/// in pixels; `None` centers the note on the data area.
+fn centered_note(canvas: &mut Canvas, lines: &[String], size: f64, center: Option<f64>) {
+    let center = center.unwrap_or(canvas.left + canvas.width / 2.0);
     let middle = canvas.top + canvas.height / 2.0;
     let line = size + 4.0;
     let box_width = lines
@@ -1061,6 +1138,27 @@ impl BayesianHistory {
         segments
     }
 
+    /// Return the indices into [`BayesianHistory::objective_points`] of the incumbents that are not
+    /// a feasible observation.
+    ///
+    /// A record scored by PF alone (`Feasibility`) had no feasible observation before it, so the
+    /// incumbent of the iteration just before it is not one. Only an incumbent whose next
+    /// iteration is retained has this evidence, so a sparse history can mark fewer incumbents.
+    pub fn incumbents_without_feasible_observation(&self) -> Vec<usize> {
+        let points = self.objective_points();
+        points
+            .iter()
+            .enumerate()
+            .filter(|(_, point)| {
+                self.records.iter().any(|record| {
+                    record.acquisition_kind == BayesianScoreKind::Feasibility
+                        && record.iteration as f64 - 1.0 == point[0]
+                })
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     /// Return whether the best-objective panel uses a logarithmic axis: the rule of
     /// [`AxisScale::log_if_wide`] on the values of [`BayesianHistory::objective_points`].
     pub fn objective_axis_is_logarithmic(&self) -> bool {
@@ -1074,43 +1172,54 @@ const HISTORY_LINE_WIDTH: f64 = 2.0;
 /// Radius of the history markers, in pixels.
 const HISTORY_MARKER_RADIUS: f64 = 3.0;
 
-/// Draw the scalar history of a Bayesian run as an SVG figure: the best objective above, the
-/// largest acquisition value of each iteration below, on one iteration axis.
+/// Draw the scalar history of a Bayesian run as an SVG figure: the incumbent objective above,
+/// the largest acquisition value of each iteration below, on one iteration axis.
 ///
 /// The history needs no model and no objective call, so it works for any design dimension. Each
-/// panel is `figure.width` by `figure.height`; about 640 by 260 pixels give the intended
-/// proportions. The lower panel title takes one text line between them. `figure.title`, when not
-/// empty, replaces the title `Bayesian optimization history, <k> of <n_iterations> iterations
+/// panel is `figure.width` wide; `figure.height` is the natural panel height. The panel height
+/// changes so that the whole figure takes the figure shape nearest to its natural size
+/// ([`crate::style::nearest_shape_height`]), at least 200 pixels per panel; the two data areas
+/// take one height, and each value axis takes about four ticks. The lower panel title
+/// takes one or two text lines between the panels. `figure.title`, when not empty, replaces the
+/// title `Bayesian optimization history, <k> of <n_iterations> iterations
 /// retained`, where `k` is the record count. `figure.max_points` bounds the points of both panels.
 /// The view names, limits, and scales its own axes. The lower panel title and the note are 13/12
 /// of `figure.text_font_size` (13 pixels by default), and the vertical labels take
 /// `figure.label_font_size`.
 ///
 /// The upper panel draws [`BayesianHistory::objective_points`] as a blue
-/// step line (each value holds until the next record) with circle markers, y label `best
-/// objective`, on a logarithmic axis exactly when
+/// step line (each value holds until the next record) with circle markers, y label `incumbent
+/// objective` / `after the iteration`, on a logarithmic axis exactly when
 /// [`BayesianHistory::objective_axis_is_logarithmic`] is true, else on a linear axis. The lower
 /// panel draws [`BayesianHistory::acquisition_points`] as a purple straight line with circle
-/// markers from 0 upward (scores are nonnegative by the solver contract), y label `largest` /
-/// `acquisition`, panel title `largest acquisition value among the candidates of each
-/// iteration`, and x label `iteration` with whole-number ticks. Lines follow
+/// markers from 0 upward (scores are nonnegative by the solver contract; the axis starts
+/// slightly below 0 so markers at 0 stay whole), y label `largest` /
+/// `acquisition`, panel title `largest acquisition value of the candidates of each iteration,
+/// before evaluation`, and x label `iteration (0: initial designs)` with whole-number ticks. Lines follow
 /// [`BayesianHistory::segments`], so retention gaps break both lines, and an unavailable value
 /// breaks only its own line: a record without candidate scores breaks the acquisition line, not
-/// the best-objective line. Without records, the lower panel notes `no retained acquisition
-/// iteration`. The legend (with `include_legend`) lists `best objective` and `largest acquisition
-/// value` above the upper panel. `plotted` counts the drawn points of both panels, `skipped` the
-/// points with a nonfinite value, such as a missing initial value or a record without candidates.
+/// the incumbent line. Without records, the lower panel notes `no retained acquisition
+/// iteration`. The legend (with `include_legend`) lists `incumbent: best feasible design` and
+/// `largest acquisition value` above the upper panel. `plotted` counts the drawn points of both
+/// panels, `skipped` the points with a nonfinite value, such as a missing initial value or a
+/// record without candidates. The count note counts the incumbents of the initial designs and the
+/// retained iterations.
 ///
 /// When a record has another `acquisition_kind` than `Acquisition` (modeled feasibility), the lower
 /// panel draws one series of [`BayesianHistory::acquisition_series`] per kind present, in purple, with
 /// circles (`Acquisition`), diamonds (`FeasibilityWeighted`), or squares (`Feasibility`); the gap rule
 /// applies inside each series, and no line joins two kinds. The y label is `largest` / `search score`.
-/// The panel title is `largest search score among the candidates of each iteration`, with a second
+/// The panel title is `largest search score of the candidates of each iteration, before
+/// evaluation`, with a second
 /// line: `score: S; PF: probability of feasibility` for one kind, or the present kinds as
 /// `<marks>: S` joined by `; ` and then `; PF: probability of feasibility`, where `S` is
-/// `acquisition`, `acquisition × PF`, or `PF alone`. The legend lists `best objective` and one entry
-/// per present kind (`largest acquisition value`, `largest acquisition × PF`, `largest PF (no feasible
-/// observation yet)`).
+/// `acquisition`, `acquisition × PF`, or `PF alone`. The squares are 1.5 times larger than the
+/// other markers, so a PF-alone search is seen first. An open marker on the upper line marks each
+/// incumbent from before the first feasible observation
+/// ([`BayesianHistory::incumbents_without_feasible_observation`]). The legend lists `incumbent:
+/// best feasible design`, `incumbent: best design (none feasible yet)` when such a marker is
+/// drawn, and one entry per present kind (`largest acquisition value`, `largest acquisition × PF`,
+/// `largest PF (none feasible yet)`).
 ///
 /// # Errors
 ///
@@ -1119,8 +1228,9 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 ///
 /// # Notes
 ///
-/// The best objective is the incumbent of the run after each iteration, the best observation with
-/// feasible designs first, so the step line holds it until the next retained record. The largest
+/// The incumbent objective is the incumbent of the run after each iteration: the best feasible
+/// observation, or the best observation while none is feasible. The step line holds it until the
+/// next retained record. Iteration 0 is the incumbent of the initial designs. The largest
 /// acquisition value is the largest score of the round's candidates under the run's acquisition,
 /// computed with the model before the round's evaluations; it shows how much the model still
 /// expects to gain.
@@ -1132,11 +1242,22 @@ pub fn bayesian_history_svg(
     figure.validate()?;
     let objective_points = history.objective_points();
     let acquisition_points = history.acquisition_points();
+    let without_feasible = history.incumbents_without_feasible_observation();
     let series = history.acquisition_series();
     // Without a modeled-feasibility record, every P23 text and mark stays.
     let modeled = series
         .iter()
         .any(|(kind, _)| *kind != BayesianScoreKind::Acquisition);
+    // The two panels, the band of the lower panel title (two lines with modeled feasibility), and
+    // the 4-pixel bottom gap of `stacked_figure` take the figure shape nearest to their natural
+    // height.
+    let band = 6.0 + (note_size(figure.text()) + 4.0) * if modeled { 2.0 } else { 1.0 } + 4.0;
+    let natural = 2.0 * f64::from(figure.height) + band;
+    let target = f64::from(crate::style::nearest_shape_height(figure.width, natural));
+    let figure = &FigureOptions {
+        height: ((target - band) / 2.0).round().max(200.0) as u32,
+        ..figure.clone()
+    };
     let items = objective_points.len() + acquisition_points.len();
     if items > figure.max_points {
         return Err(invalid(&format!(
@@ -1148,7 +1269,7 @@ pub fn bayesian_history_svg(
     let left = (0.18 * figure.width as f64).max(90.0);
     let mut legend = Vec::new();
     if options.include_legend {
-        let mut entries = vec![("best objective".to_string(), item_color(0), Shape::Circle)];
+        let mut entries = vec![(INCUMBENT_LABEL.to_string(), item_color(0), Shape::Circle)];
         if modeled {
             entries.extend(
                 series
@@ -1162,16 +1283,32 @@ pub fn bayesian_history_svg(
                 Shape::Circle,
             ));
         }
-        for (text, color, shape) in entries {
-            legend.push(LegendEntry {
-                text: escape(&text),
-                handle: Handle::Line {
+        for (index, (text, color, shape)) in entries.into_iter().enumerate() {
+            // The squares of PF alone stand alone in the panel, so their key has no line.
+            let handle = if text == BayesianScoreKind::Feasibility.legend_label() {
+                Handle::Marker { color, shape }
+            } else {
+                Handle::Line {
                     color,
                     width: HISTORY_LINE_WIDTH,
                     dash: None,
                     marker: Some(shape),
-                },
+                }
+            };
+            legend.push(LegendEntry {
+                text: escape(&text),
+                handle,
             });
+            if index == 0 && !without_feasible.is_empty() {
+                legend.push(LegendEntry {
+                    text: escape(WITHOUT_FEASIBLE_LABEL),
+                    handle: Handle::OpenMarker {
+                        color: item_color(0),
+                        shape: Shape::Circle,
+                        width: 1.5,
+                    },
+                });
+            }
         }
     }
     let panel_options = |title: String| FigureOptions {
@@ -1205,30 +1342,33 @@ pub fn bayesian_history_svg(
     };
     let upper_options = panel_options(title);
     let upper_axes = panel_axes("", None, y_scale);
-    let mut upper = Canvas::new(
-        &upper_options,
-        &upper_axes,
-        x_axis,
-        Axis::from_scaled_values(objective_points.iter().map(|p| p[1]), None, y_scale),
-        &Decor {
-            legend,
-            x_tick_labels: false,
-            integer_x: true,
-            left_margin: Some(left),
-            items: "points",
-            axis_scales: true,
-            ..Decor::default()
-        },
-    )?;
-    let (mut plotted, mut skipped) = history_line(
-        &mut upper,
-        &objective_points,
-        item_color(0),
-        true,
-        "best-objective",
-        Shape::Circle,
-    );
-    let upper = Panel::new(upper, vec!["best objective".into()]);
+    let upper_y = Axis::from_scaled_values(objective_points.iter().map(|p| p[1]), None, y_scale);
+    let upper_decor = Decor {
+        legend,
+        x_tick_labels: false,
+        integer_x: true,
+        left_margin: Some(left),
+        items: "points",
+        axis_scales: true,
+        tick_count: Some(HISTORY_VALUE_TICKS),
+        ..Decor::default()
+    };
+    // `ticks` gives the iteration ticks; `None` keeps the automatic ones.
+    let upper_canvas = |height: u32, ticks: Option<&Vec<f64>>| {
+        Canvas::new(
+            &FigureOptions {
+                height,
+                ..upper_options.clone()
+            },
+            &upper_axes,
+            x_axis,
+            upper_y,
+            &Decor {
+                x_ticks: ticks.cloned(),
+                ..upper_decor.clone()
+            },
+        )
+    };
 
     // Acquisition panel from 0 upward; the top leaves 4 % above the largest drawn value.
     let largest = acquisition_points
@@ -1242,22 +1382,103 @@ pub fn bayesian_history_svg(
         _ => 1.0,
     };
     let lower_options = panel_options(String::new());
-    let lower_axes = panel_axes("iteration", Some((0.0, top)), AxisScale::Linear);
-    let mut lower = Canvas::new(
-        &lower_options,
-        &lower_axes,
+    // The axis starts 5 % below zero, so the marks of zero scores stay whole.
+    let bottom = -0.05 * top;
+    let lower_axes = panel_axes(
+        "iteration (0: initial designs)",
+        Some((bottom, top)),
+        AxisScale::Linear,
+    );
+    let lower_decor = Decor {
+        integer_x: true,
+        left_margin: Some(left),
+        items: "points",
+        tick_count: Some(HISTORY_VALUE_TICKS),
+        ..Decor::default()
+    };
+    let lower_canvas = |height: u32, ticks: Option<&Vec<f64>>| {
+        Canvas::new(
+            &FigureOptions {
+                height,
+                ..lower_options.clone()
+            },
+            &lower_axes,
+            x_axis,
+            Axis {
+                low: bottom,
+                high: top,
+            },
+            &Decor {
+                x_ticks: ticks.cloned(),
+                ..lower_decor.clone()
+            },
+        )
+    };
+    // Both data areas take one height: the two panels share twice the panel height, and the upper
+    // panel gets the extra height of its title and legend from the lower panel.
+    let trial = (
+        upper_canvas(figure.height, None)?,
+        lower_canvas(figure.height, None)?,
+    );
+    // `tick_count` sets the value ticks of both axes, so the iteration ticks are explicit: the
+    // automatic count of about one tick per 70 pixels of the data width.
+    let iteration_ticks = crate::frame::Ticks::new(
         x_axis,
-        Axis {
-            low: 0.0,
-            high: top,
-        },
-        &Decor {
-            integer_x: true,
-            left_margin: Some(left),
-            items: "points",
-            ..Decor::default()
-        },
-    )?;
+        ((trial.1.width / 70.0).floor() as usize).clamp(2, 10),
+        true,
+    )
+    .values;
+    let ticks = Some(&iteration_ticks);
+    // The stack overlaps part of the empty band above the lower panel (`LOWER_BAND_OVERLAP`);
+    // the two panels share that height, so the figure keeps its size.
+    let shift = ((trial.1.height - trial.0.height) / 2.0).round();
+    let total = 2 * figure.height + LOWER_BAND_OVERLAP as u32;
+    let upper_height = (f64::from(figure.height) + shift + LOWER_BAND_OVERLAP / 2.0)
+        .clamp(0.0, f64::from(total)) as u32;
+    let (mut upper, mut lower) = match (
+        upper_canvas(upper_height, ticks),
+        lower_canvas(total - upper_height, ticks),
+    ) {
+        (Ok(upper), Ok(lower)) => (upper, lower),
+        // A figure too small for the shift keeps two panels of one figure height.
+        _ => (
+            upper_canvas(figure.height, ticks)?,
+            lower_canvas(figure.height + LOWER_BAND_OVERLAP as u32, ticks)?,
+        ),
+    };
+    let (shown_incumbents, skipped_incumbents) = history_line(
+        &mut upper,
+        &objective_points,
+        item_color(0),
+        true,
+        "best-objective",
+        Shape::Circle,
+        HISTORY_MARKER_RADIUS,
+    );
+    // Open markers: incumbents that are not yet a feasible observation.
+    upper.svg.push_str("<g class=\"without-feasible\">");
+    for &index in &without_feasible {
+        let point = objective_points[index];
+        if let Some((x, y)) = upper.try_point(point[0], point[1]) {
+            marker_with_edge(
+                &mut upper.svg,
+                Shape::Circle,
+                x,
+                y,
+                HISTORY_MARKER_RADIUS + 1.0,
+                BACKGROUND_COLOR,
+                1.0,
+                Some(item_color(0)),
+            );
+        }
+    }
+    upper.svg.push_str("</g>");
+    let (mut plotted, mut skipped) = (shown_incumbents, skipped_incumbents);
+    let upper = Panel::new(
+        upper,
+        vec!["incumbent objective".into(), "after the iteration".into()],
+    );
+
     if modeled {
         // One series per score kind, so no line joins the scores of two kinds.
         for (kind, points) in &series {
@@ -1269,6 +1490,12 @@ pub fn bayesian_history_svg(
                 false,
                 &class,
                 kind.history_shape(),
+                // The PF-alone squares are larger, so this result signal is seen first.
+                if *kind == BayesianScoreKind::Feasibility {
+                    1.5 * HISTORY_MARKER_RADIUS
+                } else {
+                    HISTORY_MARKER_RADIUS
+                },
             );
             plotted += shown;
             skipped += omitted;
@@ -1281,6 +1508,7 @@ pub fn bayesian_history_svg(
             false,
             "largest-acquisition",
             Shape::Circle,
+            HISTORY_MARKER_RADIUS,
         );
         plotted += shown;
         skipped += omitted;
@@ -1290,6 +1518,7 @@ pub fn bayesian_history_svg(
             &mut lower,
             &["no retained acquisition iteration".to_string()],
             note_size(figure.text()),
+            None,
         );
     }
     let (score_label, panel_title) = if modeled {
@@ -1305,14 +1534,18 @@ pub fn bayesian_history_svg(
         (
             "search score",
             vec![
-                "largest search score among the candidates of each iteration".to_string(),
+                "largest search score of the candidates of each iteration, before evaluation"
+                    .to_string(),
                 format!("{scores_line}; PF: probability of feasibility"),
             ],
         )
     } else {
         (
             "acquisition",
-            vec!["largest acquisition value among the candidates of each iteration".to_string()],
+            vec![
+                "largest acquisition value of the candidates of each iteration, before evaluation"
+                    .to_string(),
+            ],
         )
     };
     let lower = Panel::new(lower, vec!["largest".into(), score_label.into()]);
@@ -1324,7 +1557,12 @@ pub fn bayesian_history_svg(
         upper,
         (&panel_title[..], panel_title.len()),
         lower,
-        &crate::frame::count_note("points", plotted, skipped),
+        &history_count_note(
+            shown_incumbents,
+            skipped_incumbents,
+            skipped - skipped_incumbents,
+            history.records.len(),
+        ),
     )?;
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
@@ -1334,14 +1572,39 @@ pub fn bayesian_history_svg(
     })
 }
 
+/// Legend text of the incumbent line of the history.
+const INCUMBENT_LABEL: &str = "incumbent: best feasible design";
+/// Legend text of the open markers of the history: incumbents without a feasible observation.
+const WITHOUT_FEASIBLE_LABEL: &str = "incumbent: best design (none feasible yet)";
+/// About how many value ticks each history panel takes.
+const HISTORY_VALUE_TICKS: usize = 4;
+
+/// Return the count note of the history: the drawn and the omitted incumbents of the upper panel,
+/// which come from the initial designs and the `records` retained iterations, followed by
+/// "; scores omitted as nonfinite: M" when the score panel omits values.
+fn history_count_note(
+    shown: usize,
+    omitted: usize,
+    omitted_scores: usize,
+    records: usize,
+) -> String {
+    let mut note = format!(
+        "incumbents shown: {shown} (of the initial designs and {records} iterations); omitted as nonfinite: {omitted}"
+    );
+    if omitted_scores > 0 {
+        write!(note, "; scores omitted as nonfinite: {omitted_scores}").unwrap();
+    }
+    note
+}
+
 /// Draw one history line and its markers on a panel and return the drawn and the omitted
 /// point counts.
 ///
 /// Each segment of [`BayesianHistory::segments`] with at least two points becomes one path:
 /// straight segments, or, with `step`, a horizontal segment to the next iteration and a vertical
 /// jump there (Matplotlib `steps-post`). Every point with a position gets a `shape` marker in the
-/// group `class`; the path has the class `<class>-line`. A point without a position (a nonfinite
-/// value) is omitted and counted.
+/// group `class`, of `radius` pixels; the path has the class `<class>-line`. A point without a
+/// position (a nonfinite value) is omitted and counted.
 fn history_line(
     canvas: &mut Canvas,
     points: &[[f64; 2]],
@@ -1349,6 +1612,7 @@ fn history_line(
     step: bool,
     class: &str,
     shape: Shape,
+    radius: f64,
 ) -> (usize, usize) {
     let mut path = String::new();
     for segment in BayesianHistory::segments(points)
@@ -1375,15 +1639,7 @@ fn history_line(
     let mut drawn = 0;
     for point in points {
         if let Some((x, y)) = canvas.try_point(point[0], point[1]) {
-            marker_svg(
-                &mut canvas.svg,
-                shape,
-                x,
-                y,
-                HISTORY_MARKER_RADIUS,
-                color,
-                1.0,
-            );
+            marker_svg(&mut canvas.svg, shape, x, y, radius, color, 1.0);
             drawn += 1;
         }
     }

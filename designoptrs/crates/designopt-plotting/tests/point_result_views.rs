@@ -365,7 +365,7 @@ fn pareto_archive_counts_archive_rows_and_skips_invalid_members() {
     // Two archive markers and one ring in the objective panel, two archive markers in the design
     // panel; the NaN row is skipped.
     assert_eq!((plot.plotted, plot.skipped), (5, 1));
-    assert!(plot.svg.contains("final member not in the archive"));
+    assert!(plot.svg.contains("final member, not archived"));
     parse(&plot.svg);
     let logarithmic = pareto_archive_svg(
         &data,
@@ -378,7 +378,7 @@ fn pareto_archive_counts_archive_rows_and_skips_invalid_members() {
     .unwrap();
     // The ring at f1 = 0 has no position on the logarithmic first-objective axis.
     assert_eq!((logarithmic.plotted, logarithmic.skipped), (4, 2));
-    assert!(!logarithmic.svg.contains("final member not in the archive"));
+    assert!(!logarithmic.svg.contains("final member, not archived"));
     assert!(
         logarithmic
             .svg
@@ -514,7 +514,7 @@ fn visibility_switches_hide_supplied_data() {
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (4, 0));
-    assert!(!plot.svg.contains("final member not in the archive"));
+    assert!(!plot.svg.contains("final member, not archived"));
     parse(&plot.svg);
 }
 
@@ -820,8 +820,8 @@ fn scalarized_projections_mark_only_designs_with_a_recorded_scalar() {
     ] {
         assert!(drawn.svg.contains(text), "{text}");
     }
-    // The two projections draw three colored designs each.
-    assert_eq!(drawn.plotted, unavailable.plotted + 6);
+    // Two objectives give one projection, which draws three colored designs.
+    assert_eq!(drawn.plotted, unavailable.plotted + 3);
 }
 
 /// A large constant recorded scalar still gives every projection key a span of colors.

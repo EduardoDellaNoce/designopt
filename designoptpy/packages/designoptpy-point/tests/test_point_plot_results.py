@@ -504,10 +504,11 @@ def test_contour_keys_name_quantiles_only_when_the_quantile_rule_set_the_levels(
     )
     # A constant field has no quantile levels, so Matplotlib chooses the levels. The quadratic
     # gives the levels [0.25, 0.341, 0.5, 0.864, 1.0, 1.25].
-    # The key is the y label of the inset colorbar axes of each contour axes.
+    # The key is the y label of the inset colorbar axes of each contour axes. The dashboard
+    # breaks the label into two lines.
     for contour_axis in (dashboard.axes[2], standalone.axes[0]):
         (colorbar_axis,) = contour_axis.child_axes
-        assert colorbar_axis.get_ylabel() == expected
+        assert colorbar_axis.get_ylabel().replace("\n", ", ") == expected
 
 
 def test_contour_overlay_on_supplied_axes_keeps_the_existing_contours() -> None:

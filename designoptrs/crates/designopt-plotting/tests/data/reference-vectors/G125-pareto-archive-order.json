@@ -80,7 +80,7 @@
      0.75
     ],
     "magnification": null,
-    "design_title": "design space of the Pareto designs\naxis ranges fitted to the designs (not the bounds)"
+    "design_title": "design space of the archive designs\naxis ranges fitted to the designs (not the bounds)"
    }
   },
   {
@@ -128,7 +128,7 @@
      1.0
     ],
     "magnification": null,
-    "design_title": "design space of the Pareto designs\naxis ranges fitted to the designs (not the bounds)"
+    "design_title": "design space of the archive designs\naxis ranges fitted to the designs (not the bounds)"
    }
   },
   {
@@ -183,7 +183,7 @@
      "wide": 0,
      "ratio": 10.0
     },
-    "design_title": "design space of the Pareto designs\naxis ranges fitted to the designs (not the bounds)\nx2 axis magnified 10 times against x1"
+    "design_title": "design space of the archive designs\naxis ranges fitted to the designs (not the bounds)\nx2 axis magnified 10 times against x1"
    }
   },
   {
@@ -229,7 +229,7 @@
      "wide": 1,
      "ratio": 10.0
     },
-    "design_title": "design space of the Pareto designs\naxis ranges fitted to the designs (not the bounds)\nx1 axis magnified 10 times against x2"
+    "design_title": "design space of the archive designs\naxis ranges fitted to the designs (not the bounds)\nx1 axis magnified 10 times against x2"
    }
   }
  ]
