@@ -414,8 +414,14 @@ _MANY_RUNS = 6
 # Line styles and markers of the colored runs of a batch. Dashed lines and squares are left
 # out: they belong to the box run in the component batch views.
 _LINE_STYLES: tuple[LineStyleType, ...] = ("-", "-.", ":", (0.0, (5.0, 1.5, 1.0, 1.5, 1.0, 1.5)))
-# Line styles of the reference runs, in order. Dashed lines belong to the box run.
+# Line styles and markers of the reference runs, in order. Dashed lines belong to the box
+# run. The last-value views mark every reference run with a diamond.
 _REFERENCE_LINE_STYLES: tuple[LineStyleType, ...] = ("-", "-.", ":")
+_REFERENCE_MARKERS = ("D", "p", "d")
+# Channel factor of the line of a light color, such as Tol cyan or yellow: the darker shade
+# raises the contrast of a thin line on white and keeps the hue. Markers keep the light
+# color inside a darker edge.
+_LINE_SHADE = 0.8
 _RUN_MARKERS = ("o", "^", "v", "P", "X", "h")
 # Default line styles of the box (first) and component (second) runs, one per run position,
 # so runs of one method differ also without color. Box runs have dashed patterns, as the box
@@ -481,6 +487,21 @@ _IDENTIFIER_ESCAPES = {
     "^": r"$\hat{\,}$",
     "$": r"\$",
 }
+
+
+def _label_color(style: Mapping[str, Any]) -> str:
+    """Return the text color of a run name: a 0.6 shade of a light run color, else the line color.
+
+    A light run color keeps its marker face and gets a darker line (``_line_shade``). Text
+    needs more contrast than a line, so it takes a darker shade of the face.
+    """
+    face = str(style.get("markerfacecolor", style["color"]))
+    return to_hex(darker_color(face, 0.6)) if is_light_color(face) else str(style["color"])
+
+
+def _line_shade(color: str) -> str:
+    """Return the line color of ``color``: its darker shade (``_LINE_SHADE``) when it is light."""
+    return to_hex(darker_color(color, _LINE_SHADE)) if is_light_color(color) else color
 
 
 def _series_color(position: int) -> str:
@@ -815,6 +836,7 @@ def _legend_above(figure: Figure, handles: Sequence[Artist], notes: Sequence[str
                 borderpad=0.1,
                 columnspacing=0.8 if narrow else 1.2,
                 handlelength=key_length,
+                handletextpad=0.5,
             )
             if columns == 1 or legend.get_window_extent().width <= 0.97 * figure.bbox.width:
                 fitted = True
@@ -910,7 +932,9 @@ def _grouped_legend(
     as one line and the component runs as the next. Then each extra row lets every group
     fill fewer columns, until the drawn width fits 97 % of the figure width. A group never
     shares a column with another group, so a reader finds all box runs in one block and
-    all component runs in the next. At one column, side-by-side groups leave most rows
+    all component runs in the next. Groups that start with a header keep each group in one
+    column below its header instead: a group spread over several columns would leave its
+    header above only one of them. At one column, side-by-side groups leave most rows
     half empty, so after one row per group the groups stand one above the other: each group
     fills its own rows of a shared column count, which drops by one until the legend fits.
     The keys are shorter there, and the figure grows by the height of the legend and the
@@ -957,8 +981,16 @@ def _grouped_legend(
                 grid.append(([group[0] if start == 0 else blank] if header else []) + row)
         return [grid[row][column] for column in range(columns) for row in range(len(grid))], columns
 
+    headed = any(
+        isinstance(group[0], Line2D)
+        and str(group[0].get_linestyle()) in ("None", "none")
+        and str(group[0].get_marker()) in ("None", "none")
+        for group in used
+    )
     layouts: list[tuple[list[Artist], int]] = []
     for rows in range(1, tallest + 1):
+        if headed and 1 < rows < tallest:
+            continue
         ordered: list[Artist] = []
         for group in used:
             span = -(-len(group) // rows)
@@ -1255,20 +1287,22 @@ def _break_axes(strip: Axes, main: Axes, threshold: float, values: Sequence[np.n
         low = max(smallest - 0.15 * spread, threshold + 0.5 * (smallest - threshold))
         top = largest + 0.1 * spread
         strip.set_ylim(low, top)
-        # Two round ticks (steps of 1, 2, or 5) as far apart as the short panel allows give
-        # it a readable scale: the lowest and the highest inside the panel. The lowest tick
-        # keeps a quarter of the panel height from the bottom, so its label clears the break
-        # mark. The panel is about 30 points high after the layout, so two labels less than
-        # half the panel apart would touch: then only the top tick is kept.
+        # Round ticks (steps of 1, 2, or 5) inside the short panel give it a readable
+        # scale. The lowest tick keeps an eighth of the panel height from the bottom, so its
+        # label clears the break mark. The panel is 35 to 45 points high after the layout,
+        # so labels less than 40 % of the panel apart would touch: then only the lowest and
+        # the highest tick are kept, or the highest alone.
         ticks = MaxNLocator(nbins=4, steps=[1, 2, 5, 10]).tick_values(low, top)
         inside = [
             float(tick)
             for tick in ticks
-            if low + 0.25 * (top - low) <= tick <= top - 0.02 * (top - low)
+            if low + 0.12 * (top - low) <= tick <= top - 0.02 * (top - low)
         ]
-        if len(inside) > 1 and (inside[-1] - inside[0]) / (top - low) < 0.45:
+        if len(inside) > 2 and (inside[1] - inside[0]) / (top - low) < 0.4:
+            inside = [inside[0], inside[-1]]
+        if len(inside) > 1 and (inside[-1] - inside[0]) / (top - low) < 0.4:
             inside = inside[-1:]
-        strip.set_yticks(sorted({inside[0], inside[-1]}) if inside else [])
+        strip.set_yticks(inside)
     strip.spines["bottom"].set_visible(False)
     strip.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
     main.spines["top"].set_visible(False)
@@ -1379,8 +1413,12 @@ def _open_name(name: str, purity: np.ndarray, *, method_tag: bool = True) -> str
     return base + r"$^{\circ}$" + separator + tag
 
 
-def _end_labels(axis: Axes, entries: Sequence[tuple[float, float, str, str]]) -> None:
-    """Name each history at the right edge of the axes, spread so that no names overlap.
+def _end_labels(
+    axis: Axes,
+    entries: Sequence[tuple[float, float, str, str]],
+    obstacles: Sequence[tuple[np.ndarray, np.ndarray]] = (),
+) -> None:
+    """Name each history at its end, spread so that no names overlap.
 
     Parameters
     ----------
@@ -1389,6 +1427,9 @@ def _end_labels(axis: Axes, entries: Sequence[tuple[float, float, str, str]]) ->
     entries : sequence of (float, float, str, str)
         Last point (horizontal and vertical position), name, and color of each history.
         Points outside the vertical limits are skipped.
+    obstacles : sequence of (numpy.ndarray, numpy.ndarray), default=()
+        Drawn lines (positions and values) that a name should not cover, such as the named
+        histories.
 
     Notes
     -----
@@ -1396,14 +1437,18 @@ def _end_labels(axis: Axes, entries: Sequence[tuple[float, float, str, str]]) ->
     history's end, at the height of that end. Names whose ends lie close together (within
     4 % of the axes width, 7.5 % at one column) form a group; within a group, names closer
     than one line are pushed apart, in order of height, and a thin leader joins a moved name
-    to its end point. Light colors are written in a darker shade. A thin white halo keeps a
-    name readable over other lines; the line spacing leaves room for it.
+    to its end point. When a name of a group other than the rightmost one would cover a
+    point of ``obstacles``, a lone name moves below or above its end where that is free;
+    otherwise its group joins the rightmost group and its names stand right of the
+    rightmost end there. Light colors are written in a darker shade. A thin white halo
+    keeps a name readable over other lines; the line spacing leaves room for it.
     """
     low, high = sorted(axis.get_ylim())
     kept = [entry for entry in entries if np.isfinite(entry[1]) and low <= float(entry[1]) <= high]
     if not kept:
         return
-    dpi = cast(Figure, axis.get_figure(root=True)).dpi
+    figure = cast(Figure, axis.get_figure(root=True))
+    dpi = figure.dpi
     size = _text(8.5)
     # One line of 8.5-point text plus the halo on both sides, so a halo never cuts into
     # the next name; smaller text needs a smaller gap.
@@ -1412,6 +1457,24 @@ def _end_labels(axis: Axes, entries: Sequence[tuple[float, float, str, str]]) ->
     to_display = axis.transData
     ends = [to_display.transform((entry[0], entry[1])) for entry in kept]
     frame = axis.get_window_extent()
+    renderer = cast(FigureCanvasAgg, figure.canvas).get_renderer()
+    widths = [
+        Text(text=entry[2], fontsize=size, figure=figure).get_window_extent(renderer).width
+        for entry in kept
+    ]
+    line_height = size * dpi / 72.0
+    # Points along the obstacle lines in display coordinates, at most 4 pixels apart.
+    samples: list[np.ndarray] = []
+    for xs, ys in obstacles:
+        points = to_display.transform(
+            np.column_stack((np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)))
+        )
+        for start, stop in pairwise(points):
+            if np.all(np.isfinite(start)) and np.all(np.isfinite(stop)):
+                steps = int(min(max(np.ceil(np.hypot(*(stop - start)) / 4.0), 1.0), 2000.0))
+                fractions = np.linspace(0.0, 1.0, steps + 1)[:, None]
+                samples.append(start + fractions * (stop - start))
+    sampled = np.vstack(samples) if samples else np.empty((0, 2))
     # Groups of ends that lie close together horizontally: within 4 % of the full-width
     # axes. One-column axes are about half as wide, while the names keep most of their size,
     # so the share grows by the width ratio there (7.5 %). A larger group only stacks more
@@ -1423,8 +1486,9 @@ def _end_labels(axis: Axes, entries: Sequence[tuple[float, float, str, str]]) ->
             groups[-1].append(index)
         else:
             groups.append([index])
-    placed: dict[int, float] = {}
-    for group in groups:
+
+    def spread(group: Sequence[int]) -> dict[int, float]:
+        """Return the display height of each name of a group, pushed apart and kept inside."""
         order = sorted(group, key=lambda position: float(ends[position][1]))
         heights = [float(ends[position][1]) for position in order]
         # Push names up until each one is a line above the previous one, then shift the
@@ -1436,24 +1500,102 @@ def _end_labels(axis: Axes, entries: Sequence[tuple[float, float, str, str]]) ->
             heights = [height - overflow for height in heights]
             for position in range(len(heights) - 2, -1, -1):
                 heights[position] = min(heights[position], heights[position + 1] - gap)
-        placed.update(zip(order, heights, strict=True))
+        return dict(zip(order, heights, strict=True))
+
+    def covers(index: int, left: float, center: float) -> bool:
+        """Return whether the box of a name at ``left`` and ``center`` covers an obstacle."""
+        if not sampled.size:
+            return False
+        box = (left - 2.0, center - 0.6 * line_height, left + widths[index] + 2.0)
+        top = center + 0.6 * line_height
+        return bool(
+            np.any(
+                (sampled[:, 0] > box[0])
+                & (sampled[:, 0] < box[2])
+                & (sampled[:, 1] > box[1])
+                & (sampled[:, 1] < top)
+            )
+        )
+
+    # Each name: horizontal anchor position, display height, and alignment
+    # ("beside" right of the anchor, "below" or "above" centered on it).
+    placed: dict[int, tuple[float, float, str]] = {}
+    rightmost = list(groups[-1])
+    joined = False
+    for group in groups[:-1]:
+        heights = spread(group)
+        if not any(
+            covers(index, float(ends[index][0]) + offset, heights[index]) for index in group
+        ):
+            placed.update(
+                {index: (float(ends[index][0]), heights[index], "beside") for index in group}
+            )
+            continue
+        index = group[0]
+        x_end, y_end = float(ends[index][0]), float(ends[index][1])
+        shift = line_height + 6.0 * dpi / 72.0
+        free = next(
+            (
+                (where, y_end + sign * shift)
+                for where, sign in (("below", -1.0), ("above", 1.0))
+                if len(group) == 1
+                and frame.y0 < y_end + sign * shift - 0.6 * line_height
+                and y_end + sign * shift + 0.6 * line_height < frame.y1
+                and not covers(index, x_end - 0.5 * widths[index], y_end + sign * shift)
+            ),
+            None,
+        )
+        if free is not None:
+            placed[index] = (x_end, free[1], free[0])
+        else:
+            rightmost.extend(group)
+            joined = True
+    heights = spread(rightmost)
+    anchor = max(float(ends[index][0]) for index in rightmost)
+    placed.update(
+        {
+            index: (anchor if joined else float(ends[index][0]), heights[index], "beside")
+            for index in rightmost
+        }
+    )
     for index, (x_end, y_end, name, color) in enumerate(kept):
+        x_anchor, height, where = placed[index]
+        shade = (
+            to_hex(darker_color(color, 0.6))
+            if isinstance(color, str) and is_light_color(color)
+            else color
+        )
+        if where != "beside":
+            axis.annotate(
+                name,
+                xy=(x_end, y_end),
+                xycoords="data",
+                xytext=(0.0, (height - float(ends[index][1])) * 72.0 / dpi),
+                textcoords="offset points",
+                ha="center",
+                va="center",
+                fontsize=size,
+                color=shade,
+                path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
+                zorder=7,
+                annotation_clip=False,
+            )
+            continue
         # The name stands at an offset in points from its end, so the spacing stays when the
         # layout later changes the axes height.
-        lift = (placed[index] - float(ends[index][1])) * 72.0 / dpi
-        moved = abs(lift) > 0.5
+        shift_x = (x_anchor - float(ends[index][0])) * 72.0 / dpi
+        lift = (height - float(ends[index][1])) * 72.0 / dpi
+        moved = abs(lift) > 0.5 or shift_x > 0.5
         axis.annotate(
             name,
             xy=(x_end, y_end),
             xycoords="data",
-            xytext=(offset * 72.0 / dpi, lift),
+            xytext=(offset * 72.0 / dpi + shift_x, lift),
             textcoords="offset points",
             ha="left",
             va="center",
             fontsize=size,
-            color=to_hex(darker_color(color, 0.6))
-            if isinstance(color, str) and is_light_color(color)
-            else color,
+            color=shade,
             arrowprops={
                 "arrowstyle": "-",
                 "color": "#9a9a9a",
@@ -1476,7 +1618,7 @@ type HistoryBlock = tuple[list[Axes], list[Axes], list[int]]
 
 
 def _range_band(curves: Sequence[Curve]) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    """Return the lowest and the highest value of several histories at each position.
+    """Return the lowest and the highest value of several histories along their drawn lines.
 
     Parameters
     ----------
@@ -1488,106 +1630,69 @@ def _range_band(curves: Sequence[Curve]) -> tuple[np.ndarray, np.ndarray, np.nda
     -------
     tuple of three numpy.ndarray or None
         Positions, lowest values, and highest values, or ``None`` when no history draws a
-        line segment. Each history counts only where its drawn line exists: between two
-        neighboring recorded points that both have a value, interpolated linearly. Between
-        two positions where no history draws a segment, a NaN position breaks the band, so
-        the fill and its edges leave the gap open, as the lines do.
+        line segment. A position can repeat, where the band edge steps vertically. A NaN
+        position breaks the band, so the fill and its edges leave a gap open, as the lines
+        do.
+
+    Notes
+    -----
+    Each history counts only where its drawn line exists: on a segment between two
+    neighboring recorded points at different positions that both have a value. The grid
+    holds every segment end. On each interval between neighboring grid positions, the band
+    spans the lowest and the highest of the segments that cover the whole interval, taken at
+    both ends and where two of them cross, so the band edges follow the drawn lines. Where
+    the covering segments change, such as at the end of a run, the edge steps vertically.
+    An interval that no segment covers breaks the band.
     """
-    finite_curves = []
+    segments: list[tuple[float, float, float, float]] = []
     for x, y, _ in curves:
         xs = np.asarray(x, dtype=float)
         ys = np.asarray(y, dtype=float)
         keep = np.isfinite(xs)
-        if np.count_nonzero(keep & np.isfinite(ys)) >= 2:
-            order = np.argsort(xs[keep], kind="stable")
-            finite_curves.append((xs[keep][order], ys[keep][order]))
-    if not finite_curves:
+        order = np.argsort(xs[keep], kind="stable")
+        xs, ys = xs[keep][order], ys[keep][order]
+        for index in range(xs.size - 1):
+            x0, x1, y0, y1 = xs[index], xs[index + 1], ys[index], ys[index + 1]
+            if x1 > x0 and np.isfinite(y0) and np.isfinite(y1):
+                segments.append((float(x0), float(y0), float(x1), float(y1)))
+    if not segments:
         return None
-    # Every recorded position of every history, also one without a value.
-    grid = np.unique(np.concatenate([xs for xs, _ in finite_curves]))
+    grid = np.unique([end for x0, _, x1, _ in segments for end in (x0, x1)])
 
-    def on_line(xs: np.ndarray, ys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return the drawn values of one history at the grid positions and its drawn intervals.
+    def at(segment: tuple[float, float, float, float], position: float) -> float:
+        """Return the value of a segment at a position, by linear interpolation."""
+        x0, y0, x1, y1 = segment
+        return y0 + (position - x0) / (x1 - x0) * (y1 - y0)
 
-        Parameters
-        ----------
-        xs, ys : numpy.ndarray
-            Sorted positions (at least two, possibly repeated) and values of the history;
-            values may be NaN.
-
-        Returns
-        -------
-        tuple of two numpy.ndarray
-            Two rows of values at each grid position (from the drawn segment that starts at
-            or before it, and from the drawn segment that ends at or after it), NaN where no
-            drawn segment reaches it; and, for each interval between neighboring grid
-            positions, whether a drawn segment covers it.
-
-        Notes
-        -----
-        A segment joins two neighboring recorded points at different positions that both
-        have a value, as the drawn line does. Bisection finds the segment of each grid
-        position, so the work grows linearly with the points. With a repeated position,
-        the segment that ends there and the one that starts there are both looked up, so a
-        missing value at one copy does not hide the segment of the other.
-        """
-
-        def segment_values(index: np.ndarray, valid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            """Return the values on segments ``index`` at the grid positions, and where drawn.
-
-            Parameters
-            ----------
-            index : numpy.ndarray
-                Segment (start point) of each grid position.
-            valid : numpy.ndarray
-                Whether that segment exists.
-
-            Returns
-            -------
-            tuple of two numpy.ndarray
-                Interpolated values (NaN off a drawn segment) and the drawn mask.
-            """
-            segment = np.clip(index, 0, xs.size - 2)
-            x0, x1 = xs[segment], xs[segment + 1]
-            y0, y1 = ys[segment], ys[segment + 1]
-            drawn = (
-                valid & (x1 > x0) & np.isfinite(y0) & np.isfinite(y1) & (grid >= x0) & (grid <= x1)
-            )
-            step = np.where(x1 > x0, x1 - x0, 1.0)
-            with np.errstate(invalid="ignore"):
-                values = np.where(drawn, y0 + (grid - x0) / step * (y1 - y0), np.nan)
-            return values, drawn
-
-        after = np.searchsorted(xs, grid, side="right") - 1
-        before = np.searchsorted(xs, grid, side="left") - 1
-        from_start, drawn_start = segment_values(after, (after >= 0) & (after <= xs.size - 2))
-        from_end, _ = segment_values(before, (before >= 0) & (before <= xs.size - 2))
-        # The segment that starts at the last point at or before a grid position reaches the
-        # next grid position, because the grid holds every point of the history.
-        return np.vstack((from_start, from_end)), drawn_start[:-1]
-
-    lines = [on_line(xs, ys) for xs, ys in finite_curves]
-    stack = np.vstack([values for values, _ in lines])
-    finite = np.isfinite(stack)
-    # An interval between neighboring positions is drawn when one history draws a segment
-    # over it.
-    covered = np.any(np.vstack([drawn for _, drawn in lines]), axis=0)
-    if not np.any(covered):
-        return None
-    # A position counts only next to a drawn interval; an isolated value draws nothing.
-    used = np.zeros(grid.shape, dtype=bool)
-    used[:-1] |= covered
-    used[1:] |= covered
-    low = np.where(used, np.min(np.where(finite, stack, np.inf), axis=0), np.nan)
-    high = np.where(used, np.max(np.where(finite, stack, -np.inf), axis=0), np.nan)
-    # A NaN position in the middle of each undrawn interval breaks the band there.
-    gaps = np.flatnonzero(~covered)
-    middle = 0.5 * (grid[gaps] + grid[gaps + 1])
-    return (
-        np.insert(grid, gaps + 1, middle),
-        np.insert(low, gaps + 1, np.nan),
-        np.insert(high, gaps + 1, np.nan),
-    )
+    positions: list[float] = []
+    lows: list[float] = []
+    highs: list[float] = []
+    for left, right in pairwise(grid):
+        covering = [s for s in segments if s[0] <= left and s[2] >= right]
+        if not covering:
+            if lows and np.isfinite(lows[-1]):
+                positions.append(0.5 * (left + right))
+                lows.append(np.nan)
+                highs.append(np.nan)
+            continue
+        # Breakpoints: both ends and every crossing of two covering segments inside.
+        stops = [float(left), float(right)]
+        for number, first in enumerate(covering):
+            for second in covering[number + 1 :]:
+                at_left = at(first, left) - at(second, left)
+                at_right = at(first, right) - at(second, right)
+                if at_left * at_right < 0.0:
+                    stops.append(float(left + at_left / (at_left - at_right) * (right - left)))
+        for stop in sorted(stops):
+            values = [at(segment, stop) for segment in covering]
+            positions.append(stop)
+            lows.append(min(values))
+            highs.append(max(values))
+    while positions and not np.isfinite(lows[-1]):
+        positions.pop()
+        lows.pop()
+        highs.pop()
+    return np.asarray(positions), np.asarray(lows), np.asarray(highs)
 
 
 def _history_figure(
@@ -1672,8 +1777,9 @@ def _history_figure(
             single = above[0]
             peaks = (peaks[0], peaks[0])
     strip_used = peaks is not None and single is None
-    # The peak panel is a quarter of the history height: it shows a few start values only.
-    ratios = ((0.4 * below[0] / 1.6,) if strip_used else ()) + tuple(below)
+    # The peak panel is about a third of the history height: it shows a few start values
+    # only, with room for three tick labels.
+    ratios = ((0.6 * below[0] / 1.6,) if strip_used else ()) + tuple(below)
     count = len(blocks)
     # The peak panel adds height instead of taking it from the history. Stacked blocks
     # are lower than one block alone, so a figure of two blocks stays at most 8.5 inches
@@ -1727,8 +1833,10 @@ def _history_figure(
             if band is not None:
                 banded = True
                 grid, low, high = band
+                # The band is darker than the consolidation shading, so it stays visible on
+                # top of it.
                 block_axes[-1].fill_between(
-                    grid, low, high, color="#bdbdbd", alpha=0.35, linewidth=0.0, zorder=0.6
+                    grid, low, high, color="#bdbdbd", alpha=0.55, linewidth=0.0, zorder=0.6
                 )
                 # Thin edges keep the range visible where it narrows to one run.
                 for edge in (low, high):
@@ -1736,7 +1844,7 @@ def _history_figure(
                         grid,
                         edge,
                         color="#a6a6a6",
-                        linewidth=_line(0.6),
+                        linewidth=_line(0.8),
                         zorder=0.65,
                         label="_nolegend_",
                     )
@@ -2226,10 +2334,10 @@ def _history_styles(
         else:
             reference = index in references
             if reference:
-                # A reference run is the baseline of the others: dark grey with a diamond,
-                # as in the final-value views, not an item color. Several reference runs
-                # differ in line style.
-                color, marker = _REFERENCE_RUN_COLOR, "D"
+                # A reference run is the baseline of the others: dark grey, not an item
+                # color. Several reference runs differ in line style and marker.
+                color = _REFERENCE_RUN_COLOR
+                marker = _REFERENCE_MARKERS[reference_position % len(_REFERENCE_MARKERS)]
                 line_style = _REFERENCE_LINE_STYLES[
                     reference_position % len(_REFERENCE_LINE_STYLES)
                 ]
@@ -2247,7 +2355,8 @@ def _history_styles(
                 else ""
             )
             style = {
-                "color": color,
+                "color": _line_shade(color),
+                "markerfacecolor": color,
                 "linestyle": line_style,
                 "linewidth": _line(1.5 if dense else 1.7),
                 "marker": marker,
@@ -2673,9 +2782,9 @@ def _box_run_style(points: int) -> dict[str, Any]:
         "linestyle": "--",
         "linewidth": _line(1.4 if points > _DENSE_POINTS else 1.6),
         "marker": "s",
-        # Larger than the run markers, with a mid-grey fill (white below purity 1): the end
-        # square frames a run marker at the same place without hiding it.
-        "markersize": _mark(10.0),
+        # The size of the run markers, with a mid-grey fill (white below purity 1), drawn
+        # below the run markers, so a run that ends at the same place stays visible.
+        "markersize": _mark(7.0),
         "markerfacecolor": "#808080",
         "markeredgewidth": _line(1.2),
         "markevery": [-1],
@@ -3188,10 +3297,11 @@ def _comparison_figures(
                     float(item.cumulative_evaluations[-1]),
                     float(measure(item)[-1]),
                     _open_name(name, item.purity, method_tag=False),
-                    style["color"],
+                    _label_color(style),
                 )
                 for item, style, name in named
             ],
+            [(item.cumulative_evaluations, measure(item)) for item, _, _ in named],
         )
     # The unit rule reads the finite counts only: an unavailable count draws nothing.
     _thousands_axis(
@@ -3519,9 +3629,10 @@ def _cost_figure(
     -----
     A grey ring marks each non-dominated run (see the module docstring), and the caption
     states the rule. Runs with equal cost and equal measure share one point. When the
-    non-dominated runs lie at two or more points, a thin grey step line joins them into the
-    front; its legend key says that it ignores the sample purity. When the runs that reached
-    purity 1 form another front of two or more points, a dash-dot line shows it. Points are
+    non-dominated runs lie at two or more points, a wide light grey step line joins them into
+    the front; its legend key says that it ignores the sample purity. When the runs that
+    reached purity 1 form a front of two or more points, a dark dash-dot line on top shows
+    it, so both fronts stay visible where they share a path. Points are
     labeled with their case IDs where the labels fit (see :func:`_label_points`); the
     reference and non-dominated runs come first. With more than ``_MANY_RUNS`` runs, a
     cluster of overlapping points gets a capital letter, and a run whose name finds no room
@@ -3558,8 +3669,8 @@ def _cost_figure(
     front_points = len(set(zip(evaluations[front].tolist(), measure[front].tolist(), strict=True)))
     ring: dict[str, Any] = {
         "linestyle": "-" if front_points > 1 else "none",
-        "linewidth": _line(1.0),
-        "color": NEUTRAL_COLOR,
+        "linewidth": _line(3.8),
+        "color": "#c4c4c4",
         "marker": "o",
         "markersize": _mark(12.0),
         "markerfacecolor": "none",
@@ -3569,13 +3680,13 @@ def _cost_figure(
     }
     front_x = np.repeat(evaluations[front], 2)[1:]
     front_y = np.repeat(measure[front], 2)[:-1]
-    axis.plot(front_x, front_y, **{**ring, "marker": "none"})
+    axis.plot(front_x, front_y, **{**ring, "marker": "none", "zorder": 1.8})
     axis.plot(evaluations[front], measure[front], **{**ring, "linestyle": "none"})
     # The front ignores the sample purity; its key says so where the reader looks first.
     handles.append(Line2D([], [], **{**ring, "label": "non-dominated (purity ignored)"}))
-    # The front above ignores the sample purity. When the runs that reached purity 1 form
-    # another front, a dash-dot line shows it, so a reader sees which tradeoffs hold with
-    # full sample purity.
+    # The front above ignores the sample purity. When the runs that reached purity 1 form a
+    # front, a dark dash-dot line on top of the wide light one shows it, so a reader sees
+    # which tradeoffs hold with full sample purity, also where both fronts share a path.
     pure_measure = np.where(purity >= 1.0, measure, np.nan)
     pure_front = _non_dominated(pure_measure, evaluations)
     pure_x = np.repeat(evaluations[pure_front], 2)[1:]
@@ -3585,13 +3696,13 @@ def _cost_figure(
     )
     # A front of one point (one run, or exactly tied runs) is already ringed or plain: no
     # line to draw.
-    if pure_points > 1 and pure_front != front:
+    if pure_points > 1:
         axis.plot(
             pure_x,
             pure_y,
             linestyle="-.",
-            linewidth=_line(1.0),
-            color="#666666",
+            linewidth=_line(1.2),
+            color=NEUTRAL_COLOR,
             marker="none",
             zorder=1.9,
         )
@@ -3600,8 +3711,8 @@ def _cost_figure(
                 [],
                 [],
                 linestyle="-.",
-                linewidth=_line(1.0),
-                color="#666666",
+                linewidth=_line(1.2),
+                color=NEUTRAL_COLOR,
                 label="front of the runs with purity 1",
             )
         )
@@ -3674,7 +3785,7 @@ def _cost_figure(
         else ((float(box_final[2][0]), float(box_final[0][0])),),
         [
             *(_sample_path(front_x, front_y) if len(front) > 1 else ()),
-            *(_sample_path(pure_x, pure_y) if len(pure_front) > 1 and pure_front != front else ()),
+            *(_sample_path(pure_x, pure_y) if pure_points > 1 else ()),
             # The box-run guide: no label may sit on it.
             *(
                 _sample_path(np.asarray(axis.get_xlim()), np.full(2, measure_reference[0]))
@@ -3989,9 +4100,9 @@ def _final_values_figure(
     Notes
     -----
     A dot chart names every run on the vertical axis, so it stays readable for many runs,
-    where colors cannot identify runs. Each last measure and each total is also written
+    where colors cannot identify runs. Each last measure, purity, and total is also written
     beside its dot, for exact lookup. Reference runs have a dark diamond; runs whose last
-    sample purity is below 1 have an open marker and their purity written beside it. The
+    sample purity is below 1 have an open marker. The
     box run, when given, has a row of its own at the top with a grey square, and a dashed
     line in the measure panel marks its measure; a dotted line there marks the measure of
     the reference run when the batch has exactly one. The purity and evaluation panels
@@ -4100,19 +4211,9 @@ def _final_values_figure(
             axes[0].xaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
     _write_row_values(axes[0], measures, row_positions, _fixed_decimals(measures))
     _fraction_axis(axes[1], "x")
-    for row, purity in zip(row_positions, purities, strict=True):
-        if purity < 1.0:
-            axes[1].annotate(
-                f"{purity:.3f}",
-                xy=(float(purity), float(row)),
-                xytext=(-7.0, 0.0),
-                textcoords="offset points",
-                ha="right",
-                va="center",
-                fontsize=_text(9.5),
-                color="#222222",
-                path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
-            )
+    _write_row_values(
+        axes[1], purities, row_positions, [f"{float(purity):.3f}" for purity in purities]
+    )
     # Evaluations are counts: the axis starts at zero, with room for the largest marker.
     # Only finite totals set the axis; an unavailable total has no dot and no text.
     largest = max([0.0, *(float(total) for total in totals if np.isfinite(total))])
@@ -4847,6 +4948,9 @@ def _series_styles(
             style["linewidth"] = 1.35 * float(style["linewidth"])
         if isinstance(color, str) and is_light_color(color) and "markeredgecolor" not in common:
             style["markeredgecolor"] = darker_color(color, 0.6)
+        if isinstance(color, str) and is_light_color(color) and "color" not in common:
+            style["color"] = _line_shade(color)
+            style["markerfacecolor"] = color
         output.append(style)
     return tuple(output)
 
@@ -4883,8 +4987,8 @@ def _comparison_final_figure(
     -----
     The history views end in one crowded point per run near purity 1. This view lists the
     end values by name instead. Each row keeps the color and marker of its run in the other
-    views. An open marker means a last sample purity below 1, and the purity is written
-    beside it. A run without a last normalized measure shows "unavailable" in that panel,
+    views. An open marker means a last sample purity below 1. Every value is written beside
+    its dot. A run without a last normalized measure shows "unavailable" in that panel,
     and so does a total evaluation count that is NaN or infinite. Only the finite totals set
     the range of the evaluation axis.
     """
@@ -4918,9 +5022,7 @@ def _comparison_final_figure(
         ],
         dtype=float,
     )
-    for column, (axis, values) in enumerate(
-        zip(axes, (last_measure, purity, evaluations), strict=True)
-    ):
+    for axis, values in zip(axes, (last_measure, purity, evaluations), strict=True):
         for row, (_, _, style) in enumerate(rows):
             if not np.isfinite(values[row]):
                 axis.annotate(
@@ -4957,22 +5059,6 @@ def _comparison_final_figure(
         axis.grid(visible=True, axis="y", alpha=0.15)
         axis.grid(visible=True, axis="x")
         axis.tick_params(axis="y", length=0)
-        if column == 1:
-            for row, value in enumerate(purity):
-                if value < 1.0:
-                    axis.annotate(
-                        f"{value:.3f}",
-                        xy=(float(value), float(positions[row])),
-                        xytext=(-8.0, 0.0),
-                        textcoords="offset points",
-                        ha="right",
-                        va="center",
-                        fontsize=_text(9.5),
-                        color="#222222",
-                        path_effects=[
-                            patheffects.withStroke(linewidth=_line(2.0), foreground="white")
-                        ],
-                    )
     axes[0].set_yticks(positions, [label for label, _, _ in rows])
     axes[0].set_ylim(-0.7, count - 0.3)
     # Two short lines: one line "last normalized measure" is wider than the panel and runs
@@ -5006,6 +5092,7 @@ def _comparison_final_figure(
     _thousands_axis(axes[2], largest, _panel_label("total evaluations"))
     # Exact end values for lookup, as in the batch final-value view.
     _write_row_values(axes[0], last_measure, positions, _fixed_decimals(last_measure))
+    _write_row_values(axes[1], purity, positions, [f"{float(value):.3f}" for value in purity])
     _write_row_values(
         axes[2],
         evaluations,
@@ -5479,7 +5566,10 @@ def plot_sso_comparison_box_component_metrics(
             for (block_axes, _, _), title in zip(
                 layout, ("box runs", "component runs"), strict=False
             ):
-                block_axes[0].set_title(title, fontsize=_text(11.0), color="#222222")
+                # Computer Modern bold, as the regular figure font has no bold weight.
+                block_axes[0].set_title(
+                    title, fontsize=_text(10.5), color="#222222", loc="left", fontname="cmb10"
+                )
 
         for name, ylabel, values, from_zero, notes in iteration_views:
             if name == "NumberSamples" and constant_counts:
@@ -5560,11 +5650,12 @@ def plot_sso_comparison_box_component_metrics(
                                     else str(curves[position][2]["label"]),
                                     series[position][0].purity,
                                 ),
-                                curves[position][2]["color"],
+                                _label_color(curves[position][2]),
                             )
                             for position in members
                             if np.size(curves[position][0])
                         ],
+                        [(curves[position][0], curves[position][1]) for position in members],
                     )
             title_blocks(layout)
             labeled_open = name in ("Measure", "NormalizedMeasure", "TotalTime") and any(
@@ -5624,11 +5715,18 @@ def plot_sso_comparison_box_component_metrics(
             for axis in ratio_axes:
                 iteration_axis(axis, label=False)
             phase = iteration_axis(bottom, label=block == len(layout) - 1)
-            _name_guide(
-                top,
-                1.0,
+            # The guide name stands right of the panel, where no line passes.
+            top.annotate(
                 r"$V_k = V_{k-1}$",
-                [(ratios[position][0], ratios[position][1]) for position in members],
+                xy=(1.0, 1.0),
+                xycoords=("axes fraction", "data"),
+                xytext=(4.0, 0.0),
+                textcoords="offset points",
+                ha="left",
+                va="center",
+                fontsize=_text(8.5),
+                color=NEUTRAL_COLOR,
+                annotation_clip=False,
             )
             if len(members) <= 8:
                 # The runs end together near purity 1, where their end markers overlap: names
@@ -5646,10 +5744,14 @@ def plot_sso_comparison_box_component_metrics(
                                 else str(series[position][1]["label"]),
                                 series[position][0].purity,
                             ),
-                            series[position][1]["color"],
+                            _label_color(series[position][1]),
                         )
                         for position in members
                         if series[position][0].purity.size
+                    ],
+                    [
+                        (iterations(series[position][0]), series[position][0].purity)
+                        for position in members
                     ],
                 )
         title_blocks(layout)
@@ -5783,12 +5885,13 @@ def plot_sso_comparison_box_component_metrics(
         if not window:
             # No point reaches purity 0.9: there is no crowded end region to detail.
             detailed = []
-        # Three small panels per row at most (two at one column), so each path keeps a
-        # readable width; each method starts a new row.
+        # Four small panels per row at most (two at one column), so each path keeps a
+        # readable width; each method starts a new row, and its rows hold about equal
+        # numbers of panels.
         columns = max(
             1,
             min(
-                2 if _one_column() else 3,
+                2 if _one_column() else 4,
                 max(
                     len([position for position in members if position in detailed])
                     for members in path_groups
@@ -5800,12 +5903,15 @@ def plot_sso_comparison_box_component_metrics(
         detail_rows = 0
         for members in path_groups:
             shown = [position for position in members if position in detailed]
+            if not shown:
+                continue
+            per_row = -(-len(shown) // -(-len(shown) // columns))
             cells.extend(
-                (detail_rows + order // columns, order % columns) for order in range(len(shown))
+                (detail_rows + order // per_row, order % per_row) for order in range(len(shown))
             )
-            detail_rows += -(-len(shown) // columns)
+            detail_rows += -(-len(shown) // per_row)
         figure = Figure(
-            figsize=_figure_size(7.2, 4.4 + 1.75 * detail_rows, 2.2 + 1.35 * detail_rows)
+            figsize=_figure_size(7.2, 4.4 + 2.5 * detail_rows, 2.2 + 1.35 * detail_rows)
         )
         FigureCanvasAgg(figure)
         # One grid for all panels: with an odd count of small panels per row and two
@@ -5849,8 +5955,9 @@ def plot_sso_comparison_box_component_metrics(
             if len(path_groups) > 1:
                 axis.set_title(
                     ("box runs", "component runs")[group],
-                    fontsize=_text(11.0),
+                    fontsize=_text(10.0),
                     color="#222222",
+                    loc="left",
                 )
         _fraction_axis(overviews[0], "x")
         _log_if_wide(overviews[0], _last_values([normalized_series(item) for item, _ in series]))
@@ -5883,14 +5990,31 @@ def plot_sso_comparison_box_component_metrics(
                             label="_nolegend_",
                         )
                 draw_path(axis, position)
-                axis.set_title(end_names[position], fontsize=_text(10.0), color="#222222", pad=3.0)
+                # With method blocks, the first panel of a row names the method in its axis
+                # label, and each title names the variant alone.
+                method = next(
+                    (
+                        ("box runs", "component runs")[group]
+                        for group, members in enumerate(path_groups)
+                        if position in members
+                    ),
+                    "",
+                )
+                blocks = len(path_groups) > 1
+                axis.set_title(
+                    str(series[position][1]["label"]) if blocks else end_names[position],
+                    fontsize=_text(10.0),
+                    color="#222222",
+                    pad=3.0,
+                    loc="left",
+                )
                 if cell == 0:
-                    axis.set_ylabel(normalized_label_short)
+                    axis.set_ylabel((method + "\n" if blocks else "") + normalized_label_short)
                 else:
                     axis.tick_params(labelleft=False)
                 # Every small panel shows its purity ticks, so each path reads on its own and
-                # the rows keep equal gaps; the bottom panel of each column names the axis.
-                if (row + 1, cell) not in cells:
+                # the rows keep equal gaps; the bottom row names the axis.
+                if row == detail_rows - 1:
                     axis.set_xlabel("sample purity")
             # A little room below 0.9, so a path at 0.9 does not lie on the spine.
             details[0].set_xlim(detail_low - 0.005, 1.005)
@@ -5987,10 +6111,17 @@ def plot_sso_comparison_box_component_metrics(
                                 _open_name(
                                     str(series[position][1]["label"]), series[position][0].purity
                                 ),
-                                series[position][1]["color"],
+                                _label_color(series[position][1]),
                             )
                             for position in members
                             if series[position][0].cumulative_evaluations.size
+                        ],
+                        [
+                            (
+                                series[position][0].cumulative_evaluations,
+                                normalized_series(series[position][0]),
+                            )
+                            for position in members
                         ],
                     )
             title_blocks(layout)

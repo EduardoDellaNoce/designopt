@@ -3,14 +3,16 @@
 
 //! Comparison views of several box and component SSO run histories.
 
+use crate::batch::{EndName, VALUE_TEXT, count_axis, end_labels, row_widths};
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
-    Anchor, AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec,
-    label_stack_height, render, shape_frame, spread_labels,
+    Anchor, AxisSpec, FigureSpec, Fill, FrameText, Key, Mark, Panel, PanelRow, Pos, Stroke,
+    TickSpec, left_margin, render, right_margin, shape_frame,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan};
-use crate::sso_text::{general, number, thousands, time_unit};
+use crate::sso_text::{general, number, time_unit};
+use crate::style::FigureShape;
 use crate::style::{
     CONTEXT_RUN_COLOR, FigureColumn, GUIDE_COLOR, MarkerShape, NEUTRAL_COLOR, OTHER_METHOD_BAND,
     OTHER_METHOD_EDGE, PHASE_COLOR, PHASE_EDGE_COLOR, RATIO_REFERENCE_COLOR, darker_color,
@@ -95,6 +97,9 @@ pub(crate) const COMPONENT_DASHES: [&[f64]; 6] = [
 ];
 /// Caption of the degree sign after a run name.
 pub(crate) const DEGREE_NOTE: &str = "° after a name: last sample purity below 1";
+/// Opacity of the grey band of the other method's runs: darker than the consolidation shading
+/// (opacity 0.25 of a lighter grey), so the band stays visible on top of it.
+const BAND_OPACITY: f64 = 0.55;
 /// Iterations of the longest run above which only the last point keeps its marker.
 const DENSE_POINTS: usize = 40;
 
@@ -253,30 +258,36 @@ pub fn sso_comparison_views(
     }
     let ctx = Ctx::new(box_runs, component_runs, options.column, longest);
     let mut views = Vec::new();
-    // `build` draws one view from the shared comparison values.
-    let mut push = |name: &str, build: &dyn Fn(&Ctx<'_>) -> FigureSpec| -> Result<()> {
-        let mut figure = build(&ctx);
-        // Every view takes a figure shape (see `shape_frame`): it is built again with its row
-        // heights scaled to fill the frame.
-        if let Some((height, factor)) = shape_frame(&figure, options.column, false) {
-            let fitted = Ctx {
-                height_scale: ctx.height_scale * factor,
-                ..ctx.clone()
+    // `build` draws one view from the shared comparison values; `ratio` asks for one figure
+    // shape when the rows fit it.
+    let mut push =
+        |name: &str, ratio: Option<f64>, build: &dyn Fn(&Ctx<'_>) -> FigureSpec| -> Result<()> {
+            let mut figure = build(&ctx);
+            // Every view takes a figure shape (see `shape_frame` and `fit_shape`): it is built again
+            // with its row heights scaled to fill the frame.
+            let frame = match ratio {
+                Some(ratio) => fit_shape(&figure, options.column, ratio),
+                None => shape_frame(&figure, options.column, false),
             };
-            figure = build(&fitted);
-            figure.fixed_height = Some(height);
-        }
-        if figure.plotted + figure.skipped > options.max_points {
-            return Err(invalid("view records exceed max_points"));
-        }
-        views.push(NamedPlot {
-            name: name.into(),
-            plot: render(&figure)?,
-        });
-        Ok(())
-    };
+            if let Some((height, factor)) = frame {
+                let fitted = Ctx {
+                    height_scale: ctx.height_scale * factor,
+                    ..ctx.clone()
+                };
+                figure = build(&fitted);
+                figure.fixed_height = Some(height);
+            }
+            if figure.plotted + figure.skipped > options.max_points {
+                return Err(invalid("view records exceed max_points"));
+            }
+            views.push(NamedPlot {
+                name: name.into(),
+                plot: render(&figure)?,
+            });
+            Ok(())
+        };
     let (samples_note, constant_counts, varying) = ctx.samples_note();
-    push("Measure", &|ctx| {
+    push("Measure", ctx.blocks.is_some().then_some(1.0), &|ctx| {
         ctx.history_view(&HistoryView {
             ylabel: "measure V".into(),
             values: Box::new(|s: &Series<'_>| finite_or_nan(&s.history.measure_before_trim)),
@@ -286,20 +297,26 @@ pub fn sso_comparison_views(
             blocks: true,
             end_names: true,
             growth: false,
+            counts: false,
         })
     })?;
-    push("NormalizedMeasure", &|ctx| {
-        ctx.history_view(&HistoryView {
-            ylabel: "normalized measure\nV_after / V_ds".into(),
-            values: Box::new(normalized),
-            allow_break: true,
-            log_rule: true,
-            notes: vec![NORMALIZED_NOTE.into()],
-            blocks: true,
-            end_names: true,
-            growth: false,
-        })
-    })?;
+    push(
+        "NormalizedMeasure",
+        ctx.blocks.is_some().then_some(1.0),
+        &|ctx| {
+            ctx.history_view(&HistoryView {
+                ylabel: "normalized measure\nV_after / V_ds".into(),
+                values: Box::new(normalized),
+                allow_break: true,
+                log_rule: true,
+                notes: vec![NORMALIZED_NOTE.into()],
+                blocks: true,
+                end_names: true,
+                growth: false,
+                counts: false,
+            })
+        },
+    )?;
     let growth_note = ctx
         .series
         .iter()
@@ -313,7 +330,7 @@ pub fn sso_comparison_views(
     } else {
         Vec::new()
     };
-    push("GrowthRate", &|ctx| {
+    push("GrowthRate", ctx.blocks.is_some().then_some(1.0), &|ctx| {
         ctx.history_view(&HistoryView {
             ylabel: "growth rate".into(),
             values: Box::new(|s: &Series<'_>| s.history.growth_rate.clone()),
@@ -323,10 +340,11 @@ pub fn sso_comparison_views(
             blocks: true,
             end_names: false,
             growth: true,
+            counts: false,
         })
     })?;
     if !constant_counts {
-        push("NumberSamples", &|ctx| {
+        push("NumberSamples", None, &|ctx| {
             ctx.history_view(&HistoryView {
                 ylabel: "samples per iteration".into(),
                 values: Box::new(|s: &Series<'_>| {
@@ -338,6 +356,7 @@ pub fn sso_comparison_views(
                 blocks: false,
                 end_names: false,
                 growth: false,
+                counts: true,
             })
         })?;
     }
@@ -353,7 +372,7 @@ pub fn sso_comparison_views(
     if constant_counts {
         time_notes.extend(samples_note.clone());
     }
-    push("TotalTime", &|ctx| {
+    push("TotalTime", None, &|ctx| {
         ctx.history_view(&HistoryView {
             ylabel: format!("cumulative time ({unit})"),
             values: Box::new(move |s: &Series<'_>| {
@@ -368,19 +387,129 @@ pub fn sso_comparison_views(
             blocks: false,
             end_names: true,
             growth: false,
+            counts: false,
         })
     })?;
-    push("MeasureRatioPurity", &|ctx| ctx.ratio_view())?;
-    push("PurityNormalizedMeasure", &|ctx| ctx.path_view())?;
+    push(
+        "MeasureRatioPurity",
+        ctx.blocks
+            .is_some()
+            .then_some(FigureShape::IsoPortrait.ratio()),
+        &|ctx| ctx.ratio_view(),
+    )?;
+    push("PurityNormalizedMeasure", None, &|ctx| ctx.path_view())?;
     if varying {
-        push("EvaluationsPurityNormalizedMeasure", &|ctx| {
-            ctx.evaluations_view()
-        })?;
+        push(
+            "EvaluationsPurityNormalizedMeasure",
+            ctx.blocks
+                .is_some()
+                .then_some(FigureShape::IsoPortrait.ratio()),
+            &|ctx| ctx.evaluations_view(),
+        )?;
     }
-    push("ComparisonFinal", &|ctx| ctx.final_view())?;
+    push("ComparisonFinal", None, &|ctx| ctx.final_view())?;
     Ok(views)
 }
 
+/// Return the height and the row-height factor of a figure frame with the shape `ratio` (width
+/// over height, one of [`crate::FigureShape::ratio`]), or the frame of [`shape_frame`] when that
+/// shape would push a row below its floor (60 pixels, or its [`Panel::min_height`]).
+///
+/// Views whose content reads better in a taller frame than the default of [`shape_frame`] use it,
+/// such as stacked history blocks (1:1).
+pub(crate) fn fit_shape(
+    figure: &FigureSpec,
+    column: FigureColumn,
+    ratio: f64,
+) -> Option<(f64, f64)> {
+    let (height, factor) = shape_frame(figure, column, false)?;
+    let data: f64 = figure.rows.iter().map(|row| row.height).sum();
+    let bands = height - factor * data;
+    let target = (figure.width / ratio).round();
+    let fitted = (target - bands) / data;
+    let fits = figure.rows.iter().all(|row| {
+        let need = row
+            .panels
+            .iter()
+            .map(|panel| panel.min_height)
+            .fold(60.0, f64::max);
+        fitted * row.height >= need - 0.5
+    });
+    Some(if fits {
+        (target, fitted)
+    } else {
+        (height, factor)
+    })
+}
+
+/// Return integer iteration ticks over `[low, high]` for a data area about `width` pixels wide:
+/// the smallest step of 1, 2, or 5 times a power of ten that keeps the labels at least 42 pixels
+/// apart, with ticks at its multiples (and at 1 for the step 1).
+pub(crate) fn iteration_ticks(low: f64, high: f64, width: f64) -> TickSpec {
+    let bins = (width / 42.0).floor().clamp(2.0, 12.0);
+    let span = (high - low).max(1.0);
+    let mut step = 1.0;
+    'search: for magnitude in [1.0, 10.0, 100.0, 1e3, 1e4, 1e5, 1e6] {
+        for m in [1.0, 2.0, 5.0] {
+            step = m * magnitude;
+            if span / step <= bins {
+                break 'search;
+            }
+        }
+    }
+    let first = (low / step).ceil().max(1.0);
+    let ticks = (0..)
+        .map(|k| (first + k as f64) * step)
+        .take_while(|v| *v <= high)
+        .take(200)
+        .map(|v| (v, format!("{v:.0}")))
+        .collect();
+    TickSpec::Fixed(ticks)
+}
+
+/// Return round ticks over `[low, high]` with about `bins` intervals.
+///
+/// Rule (Matplotlib `MaxNLocator(nbins, steps=[1, 2, 2.5, 5, 10])`): the step is the smallest of
+/// 1, 2, 2.5, 5, or 10 times a power of ten that is at least `(high - low) / bins`; the ticks are
+/// its multiples inside the range, written with one number of decimals.
+pub(crate) fn nice_ticks(low: f64, high: f64, bins: usize) -> TickSpec {
+    let raw = (high - low) / bins.max(1) as f64;
+    if !(raw.is_finite() && raw > 0.0) {
+        return TickSpec::Auto;
+    }
+    let magnitude = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .iter()
+        .map(|m| m * magnitude)
+        .find(|s| *s >= raw * (1.0 - 1e-9))
+        .unwrap_or(10.0 * magnitude);
+    let first = (low / step - 1e-9).ceil() as i64;
+    let last = (high / step + 1e-9).floor() as i64;
+    let values: Vec<f64> = (first..=last.min(first + 100))
+        .map(|k| {
+            let value = k as f64 * step;
+            if value.abs() < 1e-9 * step {
+                0.0
+            } else {
+                value
+            }
+        })
+        .collect();
+    let texts = crate::batch::tick_texts(&values);
+    TickSpec::Fixed(values.into_iter().zip(texts).collect())
+}
+
+/// Return the ticks of a sample purity axis from 0 to 1.05, written with one decimal.
+pub(crate) fn purity_ticks() -> TickSpec {
+    TickSpec::Fixed(vec![
+        (0.0, "0.0".into()),
+        (0.5, "0.5".into()),
+        (1.0, "1.0".into()),
+    ])
+}
+
+/// Name of the guide line of the measure ratio 1.
+const GUIDE_NAME: &str = "V_k = V_(k-1)";
 /// Caption of the normalized measure.
 const NORMALIZED_NOTE: &str = "V_after: measure after trimming; V_ds: design-space measure";
 
@@ -408,6 +537,8 @@ struct HistoryView<'f> {
     blocks: bool,
     end_names: bool,
     growth: bool,
+    /// The values are counts: the linear axis gets integer ticks.
+    counts: bool,
 }
 
 /// Return the linear percentile `q` of values: sort the `N` values, take `h = (N - 1) q / 100`,
@@ -824,12 +955,17 @@ impl<'a> Ctx<'a> {
 
     /// Return the iteration axis.
     fn iteration_axis(&self, labeled: bool) -> AxisSpec {
+        // The data area is about the figure width less the tick labels and the end names.
         let axis = AxisSpec::linear(
             self.x_range[0],
             self.x_range[1],
             if labeled { "iteration k" } else { "" },
         )
-        .with_ticks(TickSpec::Integer);
+        .with_ticks(iteration_ticks(
+            self.x_range[0],
+            self.x_range[1],
+            self.width - 190.0,
+        ));
         if labeled { axis } else { axis.unlabeled() }
     }
 
@@ -851,32 +987,53 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Return the legend: headers when the runs are headed, one key per run.
+    /// Return the legend: one key per run. Headed runs of both methods form two columns, box runs
+    /// left and component runs right, under their headers, one variant per row.
     fn legend(&self, line_only: bool) -> Vec<Key> {
+        let key = |s: &Series<'_>, text: String| Key::Line {
+            text,
+            stroke: s.stroke(),
+            glyph: (!line_only).then_some((s.marker, s.paint(false))),
+        };
+        let families: [Vec<&Series<'_>>; 2] =
+            [0, 1].map(|family| self.series.iter().filter(|s| s.family == family).collect());
+        if !(self.headed && families.iter().all(|members| !members.is_empty())) {
+            let mut keys = Vec::new();
+            for members in families.iter().filter(|members| !members.is_empty()) {
+                if !keys.is_empty() {
+                    keys.push(Key::Break);
+                }
+                keys.extend(members.iter().map(|s| key(s, s.label.clone())));
+            }
+            return keys;
+        }
+        // The legend centers each row, so every row gets the same width: each text is padded
+        // to the widest entry of its column (see `padded`).
+        let size = FigureText::STANDARD.legend;
+        let headers = ["box runs:", "component runs:"];
+        let widths: Vec<f64> = (0..2)
+            .map(|family| {
+                families[family]
+                    .iter()
+                    .map(|s| 36.0 + text_width(&crate::escape(&s.label), size))
+                    .fold(text_width(headers[family], size), f64::max)
+            })
+            .collect();
+        let rows = families[0].len().max(families[1].len());
         let mut keys = Vec::new();
-        for family in 0..2 {
-            let members: Vec<&Series<'_>> =
-                self.series.iter().filter(|s| s.family == family).collect();
-            if members.is_empty() {
-                continue;
-            }
-            if !keys.is_empty() {
-                keys.push(Key::Break);
-            }
-            if self.headed {
-                keys.push(Key::Header {
-                    text: if family == 0 {
-                        "box runs:".into()
-                    } else {
-                        "component runs:".into()
+        for (family, header) in headers.iter().enumerate() {
+            keys.push(Key::Header {
+                text: padded(header, widths[family], size),
+            });
+        }
+        for row in 0..rows {
+            keys.push(Key::Break);
+            for family in 0..2 {
+                keys.push(match families[family].get(row) {
+                    Some(s) => key(s, padded(&s.label, widths[family] - 36.0, size)),
+                    None => Key::Header {
+                        text: padded("", widths[family], size),
                     },
-                });
-            }
-            for s in members {
-                keys.push(Key::Line {
-                    text: s.label.clone(),
-                    stroke: s.stroke(),
-                    glyph: (!line_only).then_some((s.marker, s.paint(false))),
                 });
             }
         }
@@ -942,85 +1099,86 @@ impl<'a> Ctx<'a> {
     /// Return the grey band of the minimum-to-maximum range of other curves.
     ///
     /// Each curve counts only where its drawn line exists: on a segment between two neighboring
-    /// recorded points at different positions that both have a finite value, interpolated
-    /// linearly. The grid holds every recorded position of the curves. An interval between two
-    /// neighboring grid positions that no segment covers breaks the band, so the fill and its
-    /// edges leave the gap open, as the lines do. A curve without a drawn segment, such as
+    /// recorded points at different positions that both have a finite value. The grid holds every
+    /// recorded position of the curves. On each interval between neighboring grid positions, the
+    /// band spans the lowest and the highest of the segments that cover the whole interval, taken
+    /// at both ends and where two of them cross, so the band edges follow the drawn lines. Where
+    /// the covering segments change, such as at the end of a run, the band edge steps
+    /// vertically. An interval that no segment covers breaks the band, so the fill and its edges
+    /// leave the gap open, as the lines do. A curve without a drawn segment, such as
     /// `[1, NaN, 2]`, adds nothing; without any drawn segment, no band is drawn.
     fn range_band(&self, curves: &[(Vec<f64>, Vec<f64>)], others: &[usize]) -> Vec<Mark> {
-        // Recorded points with a finite position, sorted by position; a value may be NaN. A curve
-        // with fewer than two finite values draws no segment and adds no grid position.
-        let lines: Vec<Vec<[f64; 2]>> = others
-            .iter()
-            .map(|&i| {
-                let mut line: Vec<[f64; 2]> = curves[i]
-                    .0
-                    .iter()
-                    .zip(&curves[i].1)
-                    .filter(|(x, _)| x.is_finite())
-                    .map(|(x, y)| [*x, *y])
-                    .collect();
-                line.sort_by(|a, b| a[0].total_cmp(&b[0]));
-                line
-            })
-            .filter(|line| line.iter().filter(|p| p[1].is_finite()).count() >= 2)
-            .collect();
-        let mut grid: Vec<f64> = lines.iter().flatten().map(|p| p[0]).collect();
-        grid.sort_by(f64::total_cmp);
-        grid.dedup();
-        // Lowest and highest drawn value at each grid position, and whether a drawn segment
-        // covers each interval between neighboring grid positions.
-        let mut low = vec![f64::INFINITY; grid.len()];
-        let mut high = vec![f64::NEG_INFINITY; grid.len()];
-        let mut covered = vec![false; grid.len().saturating_sub(1)];
-        for line in &lines {
-            // Segments of one line run left to right, so the grid search only moves forward.
-            let mut start = 0;
+        // Drawn segments `[x0, y0, x1, y1]` of the other curves, from recorded points with a
+        // finite position sorted by position.
+        let mut segments: Vec<[f64; 4]> = Vec::new();
+        for &i in others {
+            let mut line: Vec<[f64; 2]> = curves[i]
+                .0
+                .iter()
+                .zip(&curves[i].1)
+                .filter(|(x, _)| x.is_finite())
+                .map(|(x, y)| [*x, *y])
+                .collect();
+            line.sort_by(|a, b| a[0].total_cmp(&b[0]));
             for pair in line.windows(2) {
                 let ([x0, y0], [x1, y1]) = (pair[0], pair[1]);
-                if !(x1 > x0 && y0.is_finite() && y1.is_finite()) {
-                    continue;
-                }
-                while grid[start] < x0 {
-                    start += 1;
-                }
-                let mut j = start;
-                while j < grid.len() && grid[j] <= x1 {
-                    let y = y0 + (grid[j] - x0) / (x1 - x0) * (y1 - y0);
-                    low[j] = low[j].min(y);
-                    high[j] = high[j].max(y);
-                    if grid[j] < x1 {
-                        covered[j] = true;
-                    }
-                    j += 1;
+                if x1 > x0 && y0.is_finite() && y1.is_finite() {
+                    segments.push([x0, y0, x1, y1]);
                 }
             }
         }
-        // Each run of grid positions joined by covered intervals is one piece of the band.
-        let mut marks = Vec::new();
-        let mut piece: Vec<usize> = Vec::new();
-        for j in 0..=grid.len() {
-            if j < grid.len() && (piece.is_empty() || covered[j - 1]) {
-                piece.push(j);
+        let mut grid: Vec<f64> = segments.iter().flat_map(|s| [s[0], s[2]]).collect();
+        grid.sort_by(f64::total_cmp);
+        grid.dedup();
+        let at = |s: &[f64; 4], x: f64| s[1] + (x - s[0]) / (s[2] - s[0]) * (s[3] - s[1]);
+        // Pieces of the band: lower and upper edges over joined covered intervals.
+        type Piece = (Vec<[f64; 2]>, Vec<[f64; 2]>);
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut open = false;
+        for pair in grid.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let covering: Vec<&[f64; 4]> =
+                segments.iter().filter(|s| s[0] <= a && s[2] >= b).collect();
+            if covering.is_empty() {
+                open = false;
                 continue;
             }
-            if piece.len() >= 2 {
-                let lower: Vec<[f64; 2]> = piece.iter().map(|&k| [grid[k], low[k]]).collect();
-                let upper: Vec<[f64; 2]> = piece.iter().map(|&k| [grid[k], high[k]]).collect();
-                let mut polygon = lower.clone();
-                polygon.extend(upper.iter().rev());
-                marks.push(Mark::Polygon {
-                    points: polygon,
-                    fill: Fill::plain(OTHER_METHOD_BAND, 0.35),
-                });
-                for edge in [lower, upper] {
-                    marks.push(Mark::Line {
-                        points: edge,
-                        stroke: Stroke::solid(OTHER_METHOD_EDGE, 0.6),
-                    });
+            // Breakpoints: both ends and every crossing of two covering segments inside.
+            let mut stops = vec![a, b];
+            for (k, s) in covering.iter().enumerate() {
+                for t in &covering[k + 1..] {
+                    let (da, db) = (at(s, a) - at(t, a), at(s, b) - at(t, b));
+                    if da * db < 0.0 {
+                        stops.push(a + da / (da - db) * (b - a));
+                    }
                 }
             }
-            piece = if j < grid.len() { vec![j] } else { Vec::new() };
+            stops.sort_by(f64::total_cmp);
+            if !open {
+                pieces.push((Vec::new(), Vec::new()));
+                open = true;
+            }
+            let (lower, upper) = pieces.last_mut().expect("a piece is open");
+            for x in stops {
+                let values = covering.iter().map(|s| at(s, x));
+                lower.push([x, values.clone().fold(f64::INFINITY, f64::min)]);
+                upper.push([x, values.fold(f64::NEG_INFINITY, f64::max)]);
+            }
+        }
+        let mut marks = Vec::new();
+        for (lower, upper) in pieces {
+            let mut polygon = lower.clone();
+            polygon.extend(upper.iter().rev());
+            marks.push(Mark::Polygon {
+                points: polygon,
+                fill: Fill::plain(OTHER_METHOD_BAND, BAND_OPACITY),
+            });
+            for edge in [lower, upper] {
+                marks.push(Mark::Line {
+                    points: edge,
+                    stroke: Stroke::solid(OTHER_METHOD_EDGE, 0.8),
+                });
+            }
         }
         marks
     }
@@ -1040,64 +1198,66 @@ impl<'a> Ctx<'a> {
     /// Return the end-name marks of the curves of a panel, the right room they need, and the data
     /// height their stack needs.
     ///
-    /// Inputs: the drawn runs, their curves, the vertical axis of the panel, its drawn data height
-    /// in pixels, and whether a name gives the method. The names of the curves that end inside the
-    /// axis limits stand 14 pixels apart and stay inside the panel ([`spread_labels`]) when the
-    /// panel is at least the stack height ([`label_stack_height`]); the caller sets that height as
-    /// the [`Panel::min_height`] of the panel.
+    /// Inputs: the drawn runs, their curves, the panel with its final axes, its drawn data height
+    /// in pixels, and whether a name gives the method. The names stand at the line ends and keep
+    /// clear of each other and of the lines ([`crate::batch::end_labels`]); the caller sets the
+    /// returned height as the [`Panel::min_height`] of the panel.
     fn end_names(
         &self,
         members: &[usize],
         curves: &[(Vec<f64>, Vec<f64>)],
-        axis: &AxisSpec,
+        panel: &Panel,
         height: f64,
         shared: bool,
     ) -> (Vec<Mark>, f64, f64) {
-        let mut ends: Vec<(f64, usize)> = members
+        let size = FigureText::STANDARD.text;
+        let ends: Vec<EndName> = members
             .iter()
             .filter_map(|&i| {
-                let y = curves[i].1.last().copied()?;
-                (y.is_finite() && y >= axis.low && y <= axis.high).then_some((y, i))
+                let (x, y) = &curves[i];
+                let last = (0..y.len().min(x.len()))
+                    .rev()
+                    .find(|&k| x[k].is_finite() && y[k].is_finite())?;
+                // Only a curve that reaches its last record gets a name.
+                (last + 1 == y.len()).then_some(())?;
+                let s = &self.series[i];
+                let mut text = if shared {
+                    s.end_name.clone()
+                } else {
+                    s.label.clone()
+                };
+                if s.open_end() {
+                    text.push('°');
+                }
+                Some(EndName {
+                    point: [x[last], y[last]],
+                    text,
+                    color: s.color,
+                })
             })
             .collect();
-        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // The baseline lies `dy` below the anchor: one font size of text above the baseline and
-        // a quarter font size below it.
-        let (size, dy) = (FigureText::STANDARD.text, 4.0);
-        let values: Vec<f64> = ends.iter().map(|(y, _)| *y).collect();
-        let extent = [size - dy, dy + 0.25 * size];
-        let placed = spread_labels(&values, axis, height, 14.0, extent);
-        let mut marks = Vec::new();
-        let mut room: f64 = 0.0;
-        for ((_, i), &position) in ends.iter().zip(&placed) {
-            let s = &self.series[*i];
-            let mut name = if shared {
-                s.end_name.clone()
-            } else {
-                s.label.clone()
-            };
-            if s.open_end() {
-                name.push('°');
-            }
-            room = room.max(text_width(&crate::escape(&name), size) + 10.0);
-            let color = if is_light_color(s.color) {
-                darker_color(s.color, 0.6)
-            } else {
-                s.color
-            };
-            marks.push(Mark::Text {
-                x: Pos::Frac(1.0),
-                y: Pos::Data(position),
-                dx: 5.0,
-                dy,
-                text: name,
-                anchor: Anchor::Start,
-                color,
-                size,
-                clip: false,
-            });
-        }
-        (marks, room, label_stack_height(placed.len(), 14.0, extent))
+        let obstacles: Vec<Vec<[f64; 2]>> = members
+            .iter()
+            .map(|&i| {
+                curves[i]
+                    .0
+                    .iter()
+                    .zip(&curves[i].1)
+                    .map(|(a, b)| [*a, *b])
+                    .collect()
+            })
+            .collect();
+        // The data width before the names set the right room: the room of the longest name.
+        let mut sized = panel.clone();
+        sized.right_room = ends
+            .iter()
+            .map(|end| text_width(&crate::escape(&end.text), size) + 10.0)
+            .fold(0.0, f64::max);
+        let text = FrameText::of(FigureText::STANDARD);
+        let width =
+            (self.width - left_margin(&sized, height, text) - right_margin(&sized, height, text))
+                .max(20.0);
+        end_labels(panel, &ends, &obstacles, width, height)
     }
 
     /// Return the open-marker and degree captions of a view.
@@ -1141,7 +1301,11 @@ impl<'a> Ctx<'a> {
             let y = if scale.log {
                 AxisSpec::log(scale.main[0], scale.main[1], ylabel)
             } else {
-                AxisSpec::linear(scale.main[0], scale.main[1], ylabel)
+                AxisSpec::linear(scale.main[0], scale.main[1], ylabel).with_ticks(nice_ticks(
+                    scale.main[0],
+                    scale.main[1],
+                    7,
+                ))
             };
             let mut main = Panel::new(x_axis(labeled), y);
             if self.blocks.is_some() && blocks {
@@ -1299,20 +1463,23 @@ impl<'a> Ctx<'a> {
             if line_only {
                 main.marks.retain(|m| !matches!(m, Mark::Glyphs { .. }));
             }
+            if view.counts && !main.y.log {
+                main.y.ticks = TickSpec::Integer;
+            }
             shading.append(&mut main.marks);
             main.marks = shading;
             if view.end_names && members.len() <= 8 {
                 let drawn = main_height * self.height_scale;
-                let (marks, room, needed) =
-                    self.end_names(&members, &curves, &main.y, drawn, shared);
+                let (marks, room, needed) = self.end_names(&members, &curves, &main, drawn, shared);
                 named |= self.series.iter().any(|s| s.open_end());
                 main.marks.extend(marks);
                 main.right_room = room;
                 main.min_height = needed;
             }
             if view.growth && self.shared_start.is_some() {
-                main.y = AxisSpec::linear(0.0, growth_top(&curves), &view.ylabel)
-                    .with_ticks(main.y.ticks.clone());
+                let top = growth_top(&curves);
+                main.y =
+                    AxisSpec::linear(0.0, top, &view.ylabel).with_ticks(nice_ticks(0.0, top, 7));
                 main.y.tick_labels = true;
             }
             let mut panels = Vec::new();
@@ -1378,11 +1545,7 @@ impl<'a> Ctx<'a> {
         let shared = count == 1;
         let mut panel_blocks = Vec::new();
         let mut heights = Vec::new();
-        let fraction = TickSpec::Fixed(vec![
-            (0.0, "0".into()),
-            (0.5, "0.5".into()),
-            (1.0, "1".into()),
-        ]);
+        let fraction = purity_ticks();
         for (index, (strip, mut main, members)) in blocks.into_iter().enumerate() {
             let mut marks = self.shading();
             marks.push(Mark::HLine {
@@ -1390,17 +1553,18 @@ impl<'a> Ctx<'a> {
                 x: [Pos::Frac(0.0), Pos::Frac(1.0)],
                 stroke: Stroke::solid(RATIO_REFERENCE_COLOR, 0.8),
             });
+            // The guide name stands right of the panel, where no line passes.
             marks.push(Mark::Text {
-                x: Pos::Frac(0.0),
+                x: Pos::Frac(1.0),
                 y: Pos::Data(1.0),
-                dx: 4.0,
-                dy: -4.0,
-                text: "V_k = V_(k-1)".into(),
+                dx: 5.0,
+                dy: 4.0,
+                text: GUIDE_NAME.into(),
                 anchor: Anchor::Start,
                 // Dark text, as the other guide names: the line grey is too light for text.
                 color: NEUTRAL_COLOR,
                 size: FigureText::STANDARD.text,
-                clip: true,
+                clip: false,
             });
             marks.append(&mut main.marks);
             main.marks = marks;
@@ -1429,25 +1593,28 @@ impl<'a> Ctx<'a> {
                         ((1..=y.len()).map(|k| k as f64).collect(), y)
                     })
                     .collect();
-                let drawn = 120.0 * self.height_scale;
-                let (marks, room, needed) =
-                    self.end_names(&members, &all, &purity.y, drawn, shared);
+                let drawn = 95.0 * self.height_scale;
+                let (marks, room, needed) = self.end_names(&members, &all, &purity, drawn, shared);
                 purity.marks.extend(marks);
                 purity.right_room = room;
                 purity.min_height = needed;
                 main.right_room = room;
             }
+            let guide_room = text_width(GUIDE_NAME, FigureText::STANDARD.text) + 10.0;
+            main.right_room = main.right_room.max(guide_room);
+            purity.right_room = purity.right_room.max(guide_room);
             heights.clear();
             let mut panels = Vec::new();
             if let Some(mut strip) = strip {
                 strip.marks.splice(0..0, self.shading());
+                // Tall enough that the shape frame keeps it at the 60-pixel floor.
                 panels.push(strip);
-                heights.push(50.0);
+                heights.push(80.0);
             }
             panels.push(main);
-            heights.push(180.0);
+            heights.push(130.0);
             panels.push(purity);
-            heights.push(120.0);
+            heights.push(95.0);
             panel_blocks.push(panels);
         }
         self.block_rows(&mut figure, panel_blocks, &heights);
@@ -1528,21 +1695,9 @@ impl<'a> Ctx<'a> {
         }
         .unwrap_or(0.0);
         let high = finite_max(all_y.iter().copied()).unwrap_or(1.0);
-        let y_axis = |label: &str| {
-            if log {
-                AxisSpec::log(low / 1.3, high * 1.3, label)
-            } else {
-                let top = if high > 0.0 { high * 1.08 } else { 1.0 };
-                AxisSpec::linear(0.0_f64.min(low), top, label)
-            }
-        };
         let groups = self.view_blocks(true);
         let mut opened = false;
-        let fraction = TickSpec::Fixed(vec![
-            (0.0, "0".into()),
-            (0.5, "0.5".into()),
-            (1.0, "1".into()),
-        ]);
+        let fraction = purity_ticks();
         let mut overviews = Vec::new();
         let detailed: Vec<usize> = if window.is_empty() {
             Vec::new()
@@ -1565,7 +1720,26 @@ impl<'a> Ctx<'a> {
             };
             [a - pad, b + pad]
         };
-        for (index, members) in groups.iter().enumerate() {
+        // The overview axis spans the drawn values and the detail window, 5 % beyond them.
+        let y_axis = |label: &str| {
+            if log {
+                AxisSpec::log(low / 1.3, high * 1.3, label)
+            } else {
+                let (a, b) = (low.min(window_range[0]), high.max(window_range[1]));
+                let pad = if b > a {
+                    0.05 * (b - a)
+                } else {
+                    0.05 * b.abs().max(1e-12)
+                };
+                AxisSpec::linear(a - pad, b + pad, label).with_ticks(nice_ticks(
+                    a - pad,
+                    b + pad,
+                    6,
+                ))
+            }
+        };
+        let overview_height = 230.0 * self.height_scale;
+        for index in 0..groups.len() {
             let mut panel = Panel::new(
                 AxisSpec::linear(0.0, 1.05, "sample purity").with_ticks(fraction.clone()),
                 y_axis(if index == 0 {
@@ -1581,12 +1755,6 @@ impl<'a> Ctx<'a> {
                     "component runs"
                 }
                 .into();
-            }
-            for &i in members {
-                if let Some((x, y)) = &paths[i] {
-                    opened |= self.path_marks(&mut panel, i, x, y);
-                    count_into(&mut figure, y);
-                }
             }
             if !detailed.is_empty() {
                 panel.marks.push(Mark::Polygon {
@@ -1607,68 +1775,144 @@ impl<'a> Ctx<'a> {
             }
             overviews.push(panel);
         }
-        figure.rows.push(PanelRow {
-            height: 230.0 * self.height_scale,
+        let mut overview = PanelRow {
+            height: overview_height,
             panels: overviews,
             weights: Vec::new(),
             gap: 0.0,
             heading: String::new(),
-        });
-        // Small panels: one run each, at most three per row (two at one column); each method
-        // starts a new row.
-        let columns = if self.single { 2 } else { 3 };
+        };
+        let sizes = row_widths(&overview, figure.width, FrameText::of(figure.text));
+        for ((panel, members), width) in overview.panels.iter_mut().zip(&groups).zip(sizes) {
+            for &i in members {
+                if let Some((x, y)) = &paths[i] {
+                    opened |= self.path_marks(panel, i, x, y, [width, overview_height]);
+                    count_into(&mut figure, y);
+                }
+            }
+        }
+        figure.rows.push(overview);
+        // Small panels: one run each, at most four per row (two at one column); each method
+        // starts a new row, and its rows hold about equal numbers of panels. The first panel
+        // of a row names the method in its axis label and writes the shared tick labels.
+        let columns = if self.single { 2 } else { 4 };
         let detail_ticks = TickSpec::Fixed(vec![
             (0.90, "0.90".into()),
             (0.95, "0.95".into()),
             (1.00, "1.00".into()),
         ]);
-        for members in &groups {
+        let detail_height = 120.0 * self.height_scale;
+        let text = FrameText::of(figure.text);
+        let mut detail_rows: Vec<(PanelRow, Vec<usize>)> = Vec::new();
+        for (index, members) in groups.iter().enumerate() {
             let shown: Vec<usize> = members
                 .iter()
                 .copied()
                 .filter(|i| detailed.contains(i))
                 .collect();
-            let per_row = columns.min(shown.len().max(1));
+            if shown.is_empty() {
+                continue;
+            }
+            let count = shown.len().div_ceil(columns);
+            let per_row = shown.len().div_ceil(count);
+            let method = match (groups.len() > 1, index) {
+                (false, _) => "",
+                (true, 0) => "box runs\n",
+                (true, _) => "component runs\n",
+            };
             for chunk in shown.chunks(per_row) {
                 let mut panels = Vec::new();
-                for &i in chunk {
+                for (position, &i) in chunk.iter().enumerate() {
+                    let y = AxisSpec::linear(
+                        window_range[0],
+                        window_range[1],
+                        &if position == 0 {
+                            format!("{method}V_after / V_ds")
+                        } else {
+                            String::new()
+                        },
+                    )
+                    .with_ticks(nice_ticks(
+                        window_range[0],
+                        window_range[1],
+                        4,
+                    ));
                     let mut panel = Panel::new(
                         AxisSpec::linear(0.895, 1.005, "").with_ticks(detail_ticks.clone()),
-                        AxisSpec::linear(window_range[0], window_range[1], ""),
+                        if position == 0 { y } else { y.unlabeled() },
                     );
-                    panel.title_left = self.series[i].run_name.clone();
-                    for (j, path) in paths.iter().enumerate() {
-                        if j != i
-                            && let Some((x, y)) = path
-                        {
-                            panel.marks.push(Mark::Line {
-                                points: x.iter().zip(y).map(|(a, b)| [*a, *b]).collect(),
-                                stroke: Stroke::solid(CONTEXT_RUN_COLOR, 0.7),
-                            });
-                        }
-                    }
-                    if let Some((x, y)) = &paths[i] {
-                        opened |= self.path_marks(&mut panel, i, x, y);
-                    }
+                    let s = &self.series[i];
+                    panel.title_left = if method.is_empty() {
+                        s.run_name.clone()
+                    } else {
+                        s.label.clone()
+                    };
                     panels.push(panel);
                 }
-                while panels.len() < per_row {
-                    // Empty cells keep the panel widths of the row.
-                    let mut blank = Panel::new(
-                        AxisSpec::linear(0.0, 1.0, "").unlabeled(),
-                        AxisSpec::linear(0.0, 1.0, "").unlabeled(),
-                    );
-                    blank.grid = false;
-                    panels.push(blank);
-                }
-                figure.rows.push(PanelRow {
-                    height: 120.0 * self.height_scale,
-                    panels,
-                    weights: Vec::new(),
-                    gap: 6.0,
-                    heading: String::new(),
-                });
+                detail_rows.push((
+                    PanelRow {
+                        height: detail_height,
+                        panels,
+                        weights: Vec::new(),
+                        gap: 6.0,
+                        heading: String::new(),
+                    },
+                    chunk.to_vec(),
+                ));
             }
+        }
+        // Every small panel gets the data width of a full row of `columns` panels: a panel
+        // weight is that width plus its own margins, and a short row leaves the rest empty.
+        let widest = detail_rows
+            .iter()
+            .map(|(row, _)| row.panels.len())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let rows_count = detail_rows.len();
+        for (number, (mut row, members)) in detail_rows.into_iter().enumerate() {
+            if number + 1 == rows_count {
+                for panel in &mut row.panels {
+                    panel.x.label = "sample purity".into();
+                }
+            }
+            let margins: Vec<f64> = row
+                .panels
+                .iter()
+                .map(|panel| {
+                    left_margin(panel, detail_height, text)
+                        + right_margin(panel, detail_height, text)
+                })
+                .collect();
+            let first = margins.first().copied().unwrap_or(0.0);
+            let other = margins.get(1).copied().unwrap_or(first);
+            let data =
+                ((figure.width - first - (widest - 1) as f64 * other) / widest as f64).max(20.0);
+            row.weights = margins.iter().map(|m| data + m).collect();
+            let rest = figure.width - row.weights.iter().sum::<f64>();
+            if rest > 1.0
+                && let (Some(panel), Some(weight)) = (row.panels.last_mut(), row.weights.last_mut())
+            {
+                // A short row: the last panel keeps the rest as empty room at its right.
+                panel.right_room += rest;
+                *weight += rest;
+            }
+            for (panel, &i) in row.panels.iter_mut().zip(&members) {
+                for (j, path) in paths.iter().enumerate() {
+                    if j != i
+                        && let Some((x, y)) = path
+                    {
+                        panel.marks.push(Mark::Line {
+                            points: x.iter().zip(y).map(|(a, b)| [*a, *b]).collect(),
+                            stroke: Stroke::exact(CONTEXT_RUN_COLOR, 0.7),
+                        });
+                    }
+                }
+                if let Some((x, y)) = &paths[i] {
+                    opened |= self.path_marks(panel, i, x, y, [data, detail_height]);
+                }
+            }
+            figure.rows.push(row);
         }
         figure.legend = self.legend(false);
         figure.notes.push(NORMALIZED_NOTE.into());
@@ -1693,7 +1937,17 @@ impl<'a> Ctx<'a> {
 
     /// Add the path of one run to a panel: line, start bar, arrowhead, and end marker. Return
     /// whether the end marker is open.
-    fn path_marks(&self, panel: &mut Panel, position: usize, x: &[f64], y: &[f64]) -> bool {
+    ///
+    /// `size` is the data area of the panel in pixels: the start bar and the arrowhead keep
+    /// their pixel size and the arrowhead points along its segment on the screen.
+    fn path_marks(
+        &self,
+        panel: &mut Panel,
+        position: usize,
+        x: &[f64],
+        y: &[f64],
+        [width, height]: [f64; 2],
+    ) -> bool {
         let s = &self.series[position];
         let points: Vec<[f64; 2]> = x.iter().zip(y).map(|(a, b)| [*a, *b]).collect();
         let drawn: Vec<bool> = points
@@ -1703,54 +1957,72 @@ impl<'a> Ctx<'a> {
         let segments: Vec<usize> = (1..points.len())
             .filter(|&i| drawn[i - 1] && drawn[i])
             .collect();
+        // Pixel position of a data point from the bottom left corner, and back.
+        let to_screen = |p: [f64; 2]| -> Option<[f64; 2]> {
+            Some([
+                panel.x.fraction(p[0])? * width,
+                panel.y.fraction(p[1])? * height,
+            ])
+        };
+        let to_data = |q: [f64; 2]| -> [f64; 2] {
+            [
+                crate::batch::axis_value(&panel.x, q[0] / width),
+                crate::batch::axis_value(&panel.y, q[1] / height),
+            ]
+        };
         if !segments.is_empty() {
             panel.marks.push(Mark::Line {
                 points: points.clone(),
                 stroke: s.stroke(),
             });
-            // A short vertical bar marks the start, an arrowhead the longest segment.
-            let span = (finite_max(y.iter().copied()).unwrap_or(1.0)
-                - finite_min(y.iter().copied()).unwrap_or(0.0))
-            .max(1e-12);
+            let edge = darker_color(s.color, 0.6);
+            // A short vertical bar marks the start.
+            if let Some(start) = to_screen(points[0]) {
+                panel.marks.push(Mark::Segments {
+                    segments: vec![[
+                        to_data([start[0], start[1] - 5.0]),
+                        to_data([start[0], start[1] + 5.0]),
+                    ]],
+                    stroke: Stroke::exact(edge, 1.6),
+                });
+            }
+            // An arrowhead points along the longest segment on the screen, at its end.
+            let length = |i: usize| match (to_screen(points[i - 1]), to_screen(points[i])) {
+                (Some(a), Some(b)) => (b[0] - a[0]).hypot(b[1] - a[1]),
+                _ => 0.0,
+            };
             let longest = segments
                 .iter()
                 .copied()
-                .max_by(|&a, &b| {
-                    let length = |i: usize| {
-                        ((points[i][0] - points[i - 1][0]).powi(2)
-                            + ((points[i][1] - points[i - 1][1]) / span).powi(2))
-                        .sqrt()
-                    };
-                    length(a).total_cmp(&length(b))
-                })
+                .max_by(|&a, &b| length(a).total_cmp(&length(b)))
                 .unwrap_or(segments[0]);
-            let tip = points[longest];
-            panel.marks.push(Mark::Glyphs {
-                points: vec![tip],
-                shape: if points[longest][0] >= points[longest - 1][0] {
-                    MarkerShape::TriangleRight
-                } else {
-                    MarkerShape::TriangleLeft
-                },
-                radius: 3.2,
-                paint: GlyphPaint {
-                    fill: Some(s.color),
-                    edge: None,
-                    opacity: 1.0,
-                },
-            });
-            panel.marks.push(Mark::Text {
-                x: Pos::Data(points[0][0]),
-                y: Pos::Data(points[0][1]),
-                dx: 0.0,
-                dy: 5.0,
-                text: "|".into(),
-                anchor: Anchor::Middle,
-                color: darker_color(s.color, 0.6),
-                // The bar mark: 14 pixels beside the 12-pixel general text.
-                size: FigureText::STANDARD.text * 14.0 / 12.0,
-                clip: true,
-            });
+            if let (Some(a), Some(tip)) =
+                (to_screen(points[longest - 1]), to_screen(points[longest]))
+                && length(longest) > 0.0
+            {
+                let (ux, uy) = (
+                    (tip[0] - a[0]) / length(longest),
+                    (tip[1] - a[1]) / length(longest),
+                );
+                // The tip stops short of the end marker; the head is 8 pixels long, 7 wide.
+                let tip = [tip[0] - 4.0 * ux, tip[1] - 4.0 * uy];
+                let base = [tip[0] - 8.0 * ux, tip[1] - 8.0 * uy];
+                panel.marks.push(Mark::Polygon {
+                    points: vec![
+                        to_data(tip),
+                        to_data([base[0] - 3.5 * uy, base[1] + 3.5 * ux]),
+                        to_data([base[0] + 3.5 * uy, base[1] - 3.5 * ux]),
+                    ],
+                    fill: Fill::plain(
+                        if is_light_color(s.color) {
+                            edge
+                        } else {
+                            s.color
+                        },
+                        1.0,
+                    ),
+                });
+            }
         }
         let last = points.len() - 1;
         let open = x[last] < 1.0;
@@ -1788,11 +2060,16 @@ impl<'a> Ctx<'a> {
         }
         let largest = finite_max(curves.iter().flat_map(|c| c.0.iter().copied())).unwrap_or(1.0);
         let top = if largest > 0.0 { largest * 1.04 } else { 1.0 };
-        let ticks = count_ticks(top);
+        let bins = if self.single { 3 } else { 6 };
         let x_axis = |labeled: bool| {
-            let axis = AxisSpec::linear(0.0, top, if labeled { "total evaluations" } else { "" })
-                .with_ticks(TickSpec::Fixed(ticks.clone()));
-            if labeled { axis } else { axis.unlabeled() }
+            let axis = count_axis(top, largest, "total evaluations", bins, false);
+            if labeled {
+                axis
+            } else {
+                let mut axis = axis.unlabeled();
+                axis.label = String::new();
+                axis
+            }
         };
         let (blocks, block_notes, mut opened) = self.history_blocks(
             &curves,
@@ -1803,15 +2080,21 @@ impl<'a> Ctx<'a> {
             true,
             false,
         );
-        let fraction = TickSpec::Fixed(vec![
-            (0.0, "0".into()),
-            (0.5, "0.5".into()),
-            (1.0, "1".into()),
-        ]);
+        let fraction = purity_ticks();
         let count = blocks.len();
+        let shared = count == 1;
+        let mut named = false;
         let mut panel_blocks = Vec::new();
         let mut heights = Vec::new();
-        for (index, (strip, main, members)) in blocks.into_iter().enumerate() {
+        for (index, (strip, mut main, members)) in blocks.into_iter().enumerate() {
+            if members.len() <= 8 {
+                let drawn = 180.0 * self.height_scale;
+                let (marks, room, needed) = self.end_names(&members, &curves, &main, drawn, shared);
+                named |= members.iter().any(|&i| self.series[i].open_end());
+                main.marks.extend(marks);
+                main.right_room = room;
+                main.min_height = needed;
+            }
             let mut purity = Panel::new(
                 x_axis(index + 1 == count),
                 AxisSpec::linear(0.0, 1.05, "sample purity").with_ticks(fraction.clone()),
@@ -1830,23 +2113,24 @@ impl<'a> Ctx<'a> {
                 purity.marks.extend(marks);
                 count_into(&mut figure, &y);
             }
+            purity.right_room = main.right_room;
             heights.clear();
             let mut panels = Vec::new();
             if let Some(strip) = strip {
                 panels.push(strip);
-                heights.push(50.0);
+                heights.push(60.0);
             }
             panels.push(main);
             heights.push(180.0);
             panels.push(purity);
-            heights.push(120.0);
+            heights.push(110.0);
             panel_blocks.push(panels);
         }
         self.block_rows(&mut figure, panel_blocks, &heights);
         figure.legend = self.legend(false);
         figure.notes.push(NORMALIZED_NOTE.into());
         figure.notes.extend(block_notes);
-        figure.notes.extend(Self::status_notes(opened, false));
+        figure.notes.extend(Self::status_notes(opened, named));
         figure
     }
 
@@ -1904,32 +2188,26 @@ impl<'a> Ctx<'a> {
         };
         let largest = finite_max(evaluations.iter().copied()).unwrap_or(0.0);
         let evaluations_top = if largest > 0.0 { 1.12 * largest } else { 1.0 };
-        let evaluation_ticks = count_ticks(evaluations_top);
+
         let mut panels = vec![
             Panel::new(measure_axis, rows_axis(true)),
             Panel::new(
-                AxisSpec::linear(0.0, 1.05, "last sample purity").with_ticks(TickSpec::Fixed(
-                    vec![(0.0, "0".into()), (0.5, "0.5".into()), (1.0, "1".into())],
-                )),
+                AxisSpec::linear(0.0, 1.05, "last sample purity").with_ticks(purity_ticks()),
                 rows_axis(false),
             ),
             Panel::new(
-                AxisSpec::linear(0.0, evaluations_top, "total evaluations")
-                    .with_ticks(TickSpec::Fixed(evaluation_ticks)),
+                count_axis(
+                    evaluations_top,
+                    largest,
+                    "total evaluations",
+                    if self.single { 3 } else { 5 },
+                    false,
+                ),
                 rows_axis(false),
             ),
         ];
         let measure_texts = fixed_decimals(&measure);
-        let count_texts: Vec<String> = evaluations
-            .iter()
-            .map(|v| {
-                if v.is_finite() {
-                    format!("{v:.0}")
-                } else {
-                    "unavailable".into()
-                }
-            })
-            .collect();
+        let count_texts = crate::batch::count_texts(&evaluations);
         for (column, values) in [&measure, &purity, &evaluations].into_iter().enumerate() {
             let panel = &mut panels[column];
             panel.grid = false;
@@ -1962,12 +2240,19 @@ impl<'a> Ctx<'a> {
                     radius: 3.0 * 1.35,
                     paint: s.paint(purity[row] < 1.0),
                 });
+                // Each value stands right of its dot, or left of a dot in the right quarter.
                 let text = match column {
-                    0 => Some((measure_texts[row].clone(), Anchor::Start, 8.0)),
-                    1 => (value < 1.0).then(|| (format!("{value:.3}"), Anchor::End, -8.0)),
-                    _ => Some((count_texts[row].clone(), Anchor::Start, 8.0)),
+                    0 => measure_texts[row].clone(),
+                    1 => format!("{value:.3}"),
+                    _ => count_texts[row].clone(),
                 };
-                if let Some((text, anchor, dx)) = text {
+                let right = panel.x.fraction(value).is_some_and(|f| f < 0.75);
+                let (anchor, dx) = if right {
+                    (Anchor::Start, 8.0)
+                } else {
+                    (Anchor::End, -8.0)
+                };
+                {
                     panel.marks.push(Mark::Text {
                         x: Pos::Data(value),
                         y: Pos::Data(positions[row]),
@@ -1975,7 +2260,7 @@ impl<'a> Ctx<'a> {
                         dy: 4.0,
                         text,
                         anchor,
-                        color: [0x22; 3],
+                        color: VALUE_TEXT,
                         size: FigureText::STANDARD.text,
                         clip: false,
                     });
@@ -2010,21 +2295,20 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// Return about five nice integer ticks from zero to `top`, labeled with thousands separators.
-fn count_ticks(top: f64) -> Vec<(f64, String)> {
-    let ticks = crate::frame::Ticks::new(
-        crate::Axis {
-            low: 0.0,
-            high: top,
-        },
-        5,
-        true,
-    );
-    ticks
-        .values
-        .into_iter()
-        .map(|value| (value, thousands(value)))
-        .collect()
+/// Return a text padded with trailing spaces to about `width` pixels at the text size `size`, as
+/// [`text_width`] measures it: spaces (0.67 of a digit) and thin spaces (one digit) together come
+/// within a fraction of a pixel. The padding is invisible; it sets the width of a legend entry.
+fn padded(text: &str, width: f64, size: f64) -> String {
+    let units = ((width - text_width(&crate::escape(text), size)) / (0.5 * size)).max(0.0);
+    let mut best = (f64::INFINITY, 0, 0);
+    for thin in 0..=(units.floor() as usize) {
+        let spaces = ((units - thin as f64) / 0.67).round() as usize;
+        let error = (thin as f64 + 0.67 * spaces as f64 - units).abs();
+        if error < best.0 {
+            best = (error, thin, spaces);
+        }
+    }
+    format!("{text}{}{}", "\u{2009}".repeat(best.1), " ".repeat(best.2))
 }
 
 /// Return the top of a growth-rate axis that starts at zero.

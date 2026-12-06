@@ -226,7 +226,7 @@ fn method_band_leaves_unavailable_iterations_open() {
         .collect();
     let bands = |components: &[SsoComparisonRun]| {
         view_svg(&boxes, components, "Measure")
-            .matches("fill=\"#bdbdbd\" fill-opacity=\"0.35\"")
+            .matches("fill=\"#bdbdbd\" fill-opacity=\"0.55\"")
             .count()
     };
     // No drawn component segment: only the component block shows the band of the box runs.
