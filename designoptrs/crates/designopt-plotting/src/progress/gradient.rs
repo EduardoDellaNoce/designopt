@@ -12,7 +12,7 @@ use super::{
 use crate::diagnostic::{halo_text, label_check};
 use crate::field::ContourData;
 use crate::frame::{Handle, OpenShape, Shape, count_note, marker_svg, number, open_shape_svg};
-use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, darker_color, hex, item_color};
+use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
 use crate::{
     Axis, Camera3d, Canvas, Decor, FigureOptions, Label3d, Line3d, LinePattern, Point3d, Result,
     Scene3d, SvgPlot, invalid,
@@ -268,16 +268,19 @@ pub(crate) fn frame_geometry(
 ///   norms of both vectors and of the step, and the arrow rule. With a contour, the space outside
 ///   the bounds is grey, and the legend title says so when the window passes a bound; every frame
 ///   then reserves that line.
-/// - Whole-space panel: the contour, the accepted path through path rows `0..=k+1` (the start,
+/// - Whole-space panel: the contour, the design path through path rows `0..=k+1` (the start,
 ///   then the end of each step), landmark designs ("accepted design", or "1 of every {stride}"
-///   above 40 path rows), the open "start" circle, the "final design" diamond on the last frame,
-///   and the dashed outline of the local window, at least 3 % of the span wide.
+///   above 40 path rows) below the path, the open "start" circle, the "final design" diamond on
+///   the last frame, and the dashed outline of the local window, at least 6 % of the span wide,
+///   named "local view" beside it.
 ///
 /// The local window is 1.4 times as wide as the step and the drawn arrows (an omitted arrow takes
 /// no part), with one half-width for all coordinates. With three variables, both panels are 3D
-/// scenes with filled markers: the step start is light grey, and a dark disk marks the final
-/// design. The local scene draws its cubic window and the whole-space scene its axis box as dashed
-/// grey edges, so the scale does not change between frames.
+/// scenes seen from azimuth -60° and elevation 30° (the Matplotlib default view), with the same
+/// open circles and diamonds as the two-variable view. The arrow names have the colors of their
+/// arrows. An animation frame before the last fades the "final design" entry. The local scene
+/// draws its cubic window and the whole-space scene its axis box as dashed grey edges, so the
+/// scale does not change between frames.
 ///
 /// # Counts
 ///
@@ -439,13 +442,13 @@ fn legend_title(
     let mut lines = vec![
         format!("local view of iteration {}:", step.iteration),
         format!(
-            "‖∇f‖₂ = {}, ‖d‖₂ = {}, step length {}",
+            "‖∇f‖₂ = {}, ‖d‖₂ = {}, step length ‖αd‖₂ = {}",
             number(norm(step.gradient.iter().copied())),
             number(norm(step.search_direction.iter().copied())),
             number(displacement)
         ),
         match arrow_scale {
-            None => "arrows: directions only, drawn as long as the step".to_string(),
+            None => "arrows: directions only, as long as the step".to_string(),
             Some(scale) => format!("arrows drawn at {} × their vectors", number(scale)),
         },
     ];
@@ -601,53 +604,8 @@ fn local_panel(
     .unwrap();
     group(&mut canvas.svg, "step-line", &line);
     let (mut plotted, mut skipped) = (2usize, 0usize);
-    for (index, (class, name, color)) in [
-        ("gradient-arrow", "∇f", item_color(3)),
-        ("search-direction-arrow", "d", item_color(0)),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let Some(tip) = &geometry.tips[index] else {
-            skipped += 1;
-            continue;
-        };
-        let tip_screen = canvas.point(tip[0], tip[1]);
-        let mut arrow = String::new();
-        if arrow_svg(&mut arrow, start, tip_screen, color, 1.5, ARROW_HEAD) {
-            plotted += 1;
-            // The name sits past the tip along the arrow, so it covers neither shaft nor head.
-            let (dx, dy) = (tip_screen.0 - start.0, tip_screen.1 - start.1);
-            let length = dx.hypot(dy);
-            let (ux, uy) = (dx / length, dy / length);
-            let anchor = if ux > 0.3 {
-                "start"
-            } else if ux < -0.3 {
-                "end"
-            } else {
-                "middle"
-            };
-            // The baseline offsets are 10 and 4 pixels for 12-pixel text; they follow the size.
-            let size = canvas.text.text;
-            let baseline = if uy < -0.3 {
-                0.0
-            } else if uy > 0.3 {
-                size * 10.0 / 12.0
-            } else {
-                size * 4.0 / 12.0
-            };
-            halo_text(
-                &mut arrow,
-                tip_screen.0 + 9.0 * ux,
-                tip_screen.1 + 9.0 * uy + baseline,
-                anchor,
-                name,
-                color,
-                size,
-            );
-        }
-        group(&mut canvas.svg, class, &arrow);
-    }
+    // The markers come first: the arrows lie above them, so the head of a search direction
+    // that ends at the step end stays visible.
     let mut marks = String::new();
     open_shape_svg(
         &mut marks,
@@ -682,6 +640,54 @@ fn local_panel(
             1.4,
         );
         group(&mut canvas.svg, "final-design", &marks);
+    }
+    for (index, (class, name, color)) in [
+        ("gradient-arrow", "∇f", item_color(3)),
+        ("search-direction-arrow", "d", item_color(0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Some(tip) = &geometry.tips[index] else {
+            skipped += 1;
+            continue;
+        };
+        let tip_screen = canvas.point(tip[0], tip[1]);
+        let mut arrow = String::new();
+        if arrow_svg(&mut arrow, start, tip_screen, color, 1.5, ARROW_HEAD) {
+            plotted += 1;
+            // The name sits past the tip along the arrow, so it covers neither shaft nor head.
+            let (dx, dy) = (tip_screen.0 - start.0, tip_screen.1 - start.1);
+            let length = dx.hypot(dy);
+            let (ux, uy) = (dx / length, dy / length);
+            let anchor = if ux > 0.3 {
+                "start"
+            } else if ux < -0.3 {
+                "end"
+            } else {
+                "middle"
+            };
+            // The names have the tick-label size, so they read as part of the panel. The baseline
+            // offsets are 10 and 4 pixels for 12-pixel text; they follow the size.
+            let size = canvas.text.axes;
+            let baseline = if uy < -0.3 {
+                0.0
+            } else if uy > 0.3 {
+                size * 10.0 / 12.0
+            } else {
+                size * 4.0 / 12.0
+            };
+            halo_text(
+                &mut arrow,
+                tip_screen.0 + 9.0 * ux,
+                tip_screen.1 + 9.0 * uy + baseline,
+                anchor,
+                name,
+                color,
+                size,
+            );
+        }
+        group(&mut canvas.svg, class, &arrow);
     }
     Ok(canvas.finish(plotted, skipped))
 }
@@ -749,7 +755,7 @@ fn whole_panel(
     let dense = rows > DENSE_POINTS;
     let legend = vec![
         entry(
-            "accepted path",
+            "design path",
             Handle::Line {
                 color: BLUE,
                 width: if dense { 1.0 } else { 1.4 },
@@ -779,7 +785,7 @@ fn whole_panel(
             },
         ),
         entry(
-            "local view (left panel), at least 3 % wide",
+            "local view (left panel), at least 6 % wide",
             Handle::Outline {
                 color: NEUTRAL_COLOR,
                 dashed: true,
@@ -831,7 +837,6 @@ fn whole_panel(
         if dense { 1.0 } else { 1.4 }
     )
     .unwrap();
-    group(&mut canvas.svg, "accepted-path", &line);
     let mut marks = String::new();
     for row in (stride..revealed).step_by(stride) {
         let (px, py) = points[row];
@@ -847,6 +852,8 @@ fn whole_panel(
         );
     }
     group(&mut canvas.svg, "accepted-design", &marks);
+    // The path lies above the landmark markers, so a zig-zag finer than a marker stays visible.
+    group(&mut canvas.svg, "accepted-path", &line);
     let mut marks = String::new();
     open_shape_svg(
         &mut marks,
@@ -872,8 +879,9 @@ fn whole_panel(
         );
         group(&mut canvas.svg, "final-design", &marks);
     }
-    // A window narrower than 3 % of the whole-space span is drawn at that width around its center.
-    let shown = |c: usize| geometry.half.max(0.015 * spans[c]);
+    // A window narrower than 6 % of the whole-space span is drawn at that width around its center,
+    // so it stays larger than the final-design marker inside it.
+    let shown = |c: usize| geometry.half.max(0.03 * spans[c]);
     let (a, b) = (
         canvas.point(geometry.center[0] - shown(0), geometry.center[1] + shown(1)),
         canvas.point(geometry.center[0] + shown(0), geometry.center[1] - shown(1)),
@@ -893,31 +901,143 @@ fn whole_panel(
         hex(NEUTRAL_COLOR)
     )
     .unwrap();
+    // A short leader names the window off the corner that points to the middle of the panel,
+    // clear of the markers inside the window.
+    let toward = [
+        if geometry.center[0] <= (x_limits.0 + x_limits.1) / 2.0 {
+            1.0
+        } else {
+            -1.0
+        },
+        if geometry.center[1] <= (y_limits.0 + y_limits.1) / 2.0 {
+            1.0
+        } else {
+            -1.0
+        },
+    ];
+    let corner = canvas.point(
+        geometry.center[0] + toward[0] * shown(0),
+        geometry.center[1] + toward[1] * shown(1),
+    );
+    // Screen y grows downward.
+    let tip = (corner.0 + 16.0 * toward[0], corner.1 - 16.0 * toward[1]);
+    write!(
+        window,
+        "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\" fill=\"none\"/>",
+        corner.0,
+        corner.1,
+        tip.0,
+        tip.1,
+        hex(NEUTRAL_COLOR)
+    )
+    .unwrap();
+    let size = canvas.text.text * 11.0 / 12.0;
+    halo_text(
+        &mut window,
+        tip.0 + 2.0 * toward[0],
+        if toward[1] > 0.0 {
+            tip.1
+        } else {
+            tip.1 + size * 0.8
+        },
+        if toward[0] > 0.0 { "start" } else { "end" },
+        "local view",
+        NEUTRAL_COLOR,
+        size,
+    );
     group(&mut canvas.svg, "local-window", &window);
     Ok(canvas.finish(revealed, 0))
 }
 
-/// Return the legend entries of a gradient scene: scene markers are filled, so the step start is
-/// a light grey marker and the final design a dark ring.
-fn scene_marker_entries(start: &str, final_text: &str) -> Vec<crate::frame::LegendEntry> {
-    vec![
-        entry(
-            start,
-            Handle::Marker {
-                color: PHASE_COLOR,
-                shape: Shape::Circle,
-            },
-        ),
-        entry(final_text, Handle::Ring),
-    ]
+/// Camera of the gradient scenes: azimuth -60° and elevation 30°, the default view of
+/// Matplotlib 3-D axes, so both implementations show a run from the same side.
+fn scene_camera(names: &[String]) -> Camera3d {
+    Camera3d {
+        azimuth: -60.0,
+        elevation: 30.0,
+        axis_labels: [names[0].clone(), names[1].clone(), names[2].clone()],
+        ..Camera3d::default()
+    }
 }
 
-/// Return the dark disk of a final design in a scene, drawn under the step-end marker.
-fn final_point(position: [f64; 3]) -> Point3d {
-    Point3d {
+/// Return the legend entry of a start marker: an open circle, as in the two-variable view.
+fn start_entry(text: &str) -> crate::frame::LegendEntry {
+    entry(
+        text,
+        Handle::OpenShapeMarker {
+            edge: NEUTRAL_COLOR,
+            shape: OpenShape::Circle,
+        },
+    )
+}
+
+/// Return the legend entry of the final design: an open diamond, as in the two-variable view.
+/// An animation frame before the last draws no final design, so its entry is faded: grey text
+/// with the contrast ratio of the faded Python entries (about 4.7:1 on white) and a light
+/// outline.
+fn final_entry(animated: bool, shown: bool) -> crate::frame::LegendEntry {
+    let text = final_label(animated);
+    if shown {
+        return entry(
+            &text,
+            Handle::OpenShapeMarker {
+                edge: NEUTRAL_COLOR,
+                shape: OpenShape::Diamond,
+            },
+        );
+    }
+    crate::frame::LegendEntry {
+        text: format!("<tspan fill=\"#737373\">{}</tspan>", crate::escape(&text)),
+        handle: Handle::OpenShapeMarker {
+            edge: [196, 196, 196],
+            shape: OpenShape::Diamond,
+        },
+    }
+}
+
+/// Add an open circle to a scene: a dark disk with a white disk on top. Scene markers are filled,
+/// and the stable depth order draws the second disk of one position after the first.
+fn push_open_circle(scene: &mut Scene3d, position: [f64; 3]) {
+    scene.points.push(Point3d {
         position,
-        color: darker_color(NEUTRAL_COLOR, 0.5),
-        radius: 7.0,
+        color: NEUTRAL_COLOR,
+        radius: 5.5,
+    });
+    scene.points.push(Point3d {
+        position,
+        color: [255, 255, 255],
+        radius: 4.0,
+    });
+}
+
+/// Add an open diamond around `position` to a scene: four segments in the screen plane of
+/// [`scene_camera`], with a half diagonal of `size` data units. The scenes keep the relative
+/// physical lengths, so the diamond is square on the screen.
+fn push_diamond(scene: &mut Scene3d, position: [f64; 3], size: f64) {
+    let (azimuth, elevation) = ((-60.0f64).to_radians(), 30.0f64.to_radians());
+    // Screen right and screen up of the camera, in data coordinates.
+    let right = [-azimuth.sin(), azimuth.cos(), 0.0];
+    let up = [
+        -elevation.sin() * azimuth.cos(),
+        -elevation.sin() * azimuth.sin(),
+        elevation.cos(),
+    ];
+    let corner = |axis: [f64; 3], sign: f64| -> [f64; 3] {
+        std::array::from_fn(|c| position[c] + sign * size * axis[c])
+    };
+    let corners = [
+        corner(right, 1.0),
+        corner(up, 1.0),
+        corner(right, -1.0),
+        corner(up, -1.0),
+    ];
+    for index in 0..4 {
+        scene.lines.push(Line3d {
+            points: [corners[index], corners[(index + 1) % 4]],
+            color: NEUTRAL_COLOR,
+            width: 1.4,
+            pattern: LinePattern::Solid,
+        });
     }
 }
 
@@ -958,6 +1078,8 @@ fn local_scene(
         pattern: LinePattern::Dashed,
     });
     let (mut plotted, mut skipped) = (2usize, 0usize);
+    // Each arrow name has the color of its arrow and the tick-label size, without a chip.
+    let mut label_styles = Vec::new();
     for (index, (name, color)) in [("∇f", item_color(3)), ("d", item_color(0))]
         .into_iter()
         .enumerate()
@@ -980,21 +1102,23 @@ fn local_scene(
             position: label,
             text: name.into(),
         });
+        label_styles.push(crate::scene::SceneLabelStyle {
+            font_size: figure.text().axes,
+            color,
+            chip: false,
+        });
     }
-    if k + 1 == data.steps.len() {
-        scene.points.push(final_point(end));
+    let last = k + 1 == data.steps.len();
+    if last {
+        push_diamond(&mut scene, end, 0.12 * geometry.half);
     }
-    scene.points.push(Point3d {
-        position: start,
-        color: PHASE_COLOR,
-        radius: 5.0,
-    });
+    push_open_circle(&mut scene, start);
     scene.points.push(Point3d {
         position: end,
         color: NEUTRAL_COLOR,
         radius: 4.0,
     });
-    let mut legend = scene_marker_entries("step start", &final_label(animated));
+    let mut legend = vec![start_entry("step start")];
     if options.arrow_scale.is_some() {
         legend.push(entry(
             "step",
@@ -1026,11 +1150,13 @@ fn local_scene(
                 color: item_color(0),
             },
         ),
+        final_entry(animated, last),
     ]);
     render(
         &scene,
         names,
         legend,
+        label_styles,
         &format!("\n{note}"),
         figure,
         size,
@@ -1071,8 +1197,13 @@ fn whole_scene(
         });
     }
     let stride = landmark_stride(rows);
-    if k + 1 == data.steps.len() {
-        scene.points.push(final_point(path[revealed - 1]));
+    let last = k + 1 == data.steps.len();
+    if last {
+        let span = full
+            .iter()
+            .map(|(low, high)| high - low)
+            .fold(0.0, f64::max);
+        push_diamond(&mut scene, path[revealed - 1], 0.035 * span);
     }
     for row in (stride..revealed).step_by(stride) {
         scene.points.push(Point3d {
@@ -1081,13 +1212,9 @@ fn whole_scene(
             radius: 3.6,
         });
     }
-    scene.points.push(Point3d {
-        position: path[0],
-        color: PHASE_COLOR,
-        radius: 5.0,
-    });
+    push_open_circle(&mut scene, path[0]);
     let mut legend = vec![entry(
-        "accepted path",
+        "design path",
         Handle::Line {
             color: BLUE,
             width: 1.4,
@@ -1095,7 +1222,7 @@ fn whole_scene(
             marker: None,
         },
     )];
-    legend.extend(scene_marker_entries("start", &final_label(animated)));
+    legend.push(start_entry("start"));
     legend.push(entry(
         &landmark_label(stride),
         Handle::Marker {
@@ -1103,28 +1230,38 @@ fn whole_scene(
             shape: Shape::Circle,
         },
     ));
-    render(&scene, names, legend, "", figure, size, revealed, 0)
+    legend.push(final_entry(animated, last));
+    render(
+        &scene,
+        names,
+        legend,
+        Vec::new(),
+        "",
+        figure,
+        size,
+        revealed,
+        0,
+    )
 }
 
-/// Render one gradient scene with the default camera and the given legend, note, and counts.
+/// Render one gradient scene with [`scene_camera`] and the given legend, label styles, note, and
+/// counts.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Scene, names, legend, note, figure options, size, and both counts are distinct panel inputs."
+    reason = "Scene, names, legend, label styles, note, figure options, size, and both counts are distinct panel inputs."
 )]
 fn render(
     scene: &Scene3d,
     names: &[String],
     legend: Vec<crate::frame::LegendEntry>,
+    label_styles: Vec<crate::scene::SceneLabelStyle>,
     note: &str,
     figure: &FigureOptions,
     size: (u32, u32),
     plotted: usize,
     skipped: usize,
 ) -> Result<SvgPlot> {
-    let camera = Camera3d {
-        axis_labels: [names[0].clone(), names[1].clone(), names[2].clone()],
-        ..Camera3d::default()
-    };
+    let camera = scene_camera(names);
     let (panel, panel_axes) = panel_options(figure, size, ("", ""), (None, None));
     let mut svg = crate::scene::render_scene(
         scene,
@@ -1135,6 +1272,7 @@ fn render(
             legend,
             extra_note: note.to_string(),
             count_note: Some(count_note("records", plotted, skipped)),
+            label_styles,
             ..crate::scene::SceneRenderExtras::default()
         },
     )?;

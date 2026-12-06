@@ -361,11 +361,10 @@ pub(crate) fn objective_scales(
 /// objective history in the upper-right block. Otherwise a grid of up to three columns holds the
 /// pairs, and the objective history takes the rest of the last row.
 /// - Pair panel: the contour slice; the "final population" (open grey circles); the blue "design
-///   path" ("best-so-far design sequence" for population results); the recorded designs, colored
-///   from light to dark by iteration ("recorded design", or "1 of every {stride}" above 40
-///   designs); the open "start" circle; the open "final" diamond; and an arrow on the last step. A
-///   background with unavailable values adds the legend entry "objective unavailable" for its grey
-///   hatch.
+///   path" ("best-design path" for population results); the recorded designs, colored from light
+///   to dark by iteration ("recorded design", or "1 of every {stride}" above 40 designs); the open
+///   "start" circle; the open "final design" diamond; and an arrow on the last step. A background
+///   with unavailable values adds the legend entry "objective unavailable" for its grey hatch.
 /// - Objective panel: the objective against the iteration with the renderer `line_type`, in the
 ///   same iteration colors, and the dotted line "final value, {v}". `Stem` draws a stem from 0 to
 ///   each value above a grey baseline at 0, with the objective axis including 0.
@@ -494,10 +493,22 @@ pub fn objective_progress_svg(
     let triangle = triangle_layout(n, options.selected_pairs.is_some(), pairs.len(), available);
     let ((grid_rows, grid_columns), pair_cells, objective_cell) = layout(n, &pairs, triangle);
     // The cells take the nearest figure shape, so a figure of several pair panels is not a free
-    // height.
+    // height. The triangle has square cells of at most 420 pixels for four cells (a square
+    // figure), so its square pair panels fill their cells and the text keeps its size relative
+    // to the figure.
+    let cell = if triangle {
+        let side = figure.width.min((1680 / grid_columns as u32).max(320));
+        FigureOptions {
+            width: side,
+            height: side,
+            ..figure.clone()
+        }
+    } else {
+        figure.clone()
+    };
     let snapped = FigureOptions {
-        height: snapped_cell(figure, 0, grid_rows, grid_columns).1,
-        ..figure.clone()
+        height: snapped_cell(&cell, 0, grid_rows, grid_columns).1,
+        ..cell
     };
     let figure = &snapped;
     let title = if !figure.title.is_empty() {
@@ -582,15 +593,20 @@ pub fn objective_progress_svg(
     let objective_legend = if !options.include_legend {
         None
     } else if triangle {
+        // The path of the pair panels and the objective history have the same line style; each
+        // keeps its own entry, so one entry does not name two quantities.
         let mut entries = pair_entries(&context);
-        entries[0] = entry(
-            "design path (pair panels), objective (history)",
-            Handle::Line {
-                color: BLUE,
-                width: 1.5,
-                dash: None,
-                marker: None,
-            },
+        entries.insert(
+            1,
+            entry(
+                "objective",
+                Handle::Line {
+                    color: BLUE,
+                    width: 1.5,
+                    dash: None,
+                    marker: None,
+                },
+            ),
         );
         entries.extend(objective_extras(&context));
         Some((entries, background))
@@ -691,7 +707,7 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
     let mut entries = vec![
         entry(
             if population {
-                "best-so-far design sequence"
+                "best-design path"
             } else {
                 "design path"
             },
@@ -703,18 +719,21 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
             },
         ),
         recorded_entry(context.data.path.nrows()),
+        // A heavy outline for the start and a thin one for the final population, as the panels
+        // draw them, so the key tells the two open circles apart.
         entry(
             "start",
-            Handle::OpenShapeMarker {
-                edge: NEUTRAL_COLOR,
-                shape: OpenShape::Circle,
+            Handle::OpenMarker {
+                color: NEUTRAL_COLOR,
+                shape: Shape::Circle,
+                width: 2.0,
             },
         ),
         entry(
             &if context.animated {
-                at_end("final")
+                at_end("final design")
             } else {
-                "final".into()
+                "final design".into()
             },
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
@@ -725,9 +744,10 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
     if population {
         entries.push(entry(
             "final population",
-            Handle::OpenShapeMarker {
-                edge: NEUTRAL_COLOR,
-                shape: OpenShape::Circle,
+            Handle::OpenMarker {
+                color: NEUTRAL_COLOR,
+                shape: Shape::Circle,
+                width: 0.8,
             },
         ));
     }
@@ -851,6 +871,10 @@ fn pair_panel(
         equal_aspect: equal,
         note: note.unwrap_or_default(),
         items: "records",
+        // Inner panels of the triangle share the tick labels of the bottom row and the left
+        // column, as they share the axis labels.
+        x_tick_labels: bottom,
+        y_tick_labels: left,
         reserve_x_label: outer.is_some(),
         left_margin: outer.map(|(_, _, margin)| margin),
         ..Decor::default()
@@ -907,12 +931,14 @@ fn pair_panel(
         )
         .unwrap();
     }
+    // A white casing under the path keeps it apart from the contour lines of the same hue.
+    let width = if dense { 1.3 } else { 1.8 };
     let mut line = String::new();
     write!(
         line,
-        "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{}\" stroke-opacity=\"{}\" fill=\"none\" stroke-linejoin=\"round\"/>",
+        "<path d=\"{path}\" stroke=\"#ffffff\" stroke-width=\"{}\" stroke-opacity=\"0.9\" fill=\"none\" stroke-linejoin=\"round\"/><path d=\"{path}\" stroke=\"{}\" stroke-width=\"{width}\" stroke-opacity=\"{}\" fill=\"none\" stroke-linejoin=\"round\"/>",
+        width + 2.0,
         hex(BLUE),
-        if dense { 1.0 } else { 1.5 },
         if dense { 0.85 } else { 1.0 }
     )
     .unwrap();

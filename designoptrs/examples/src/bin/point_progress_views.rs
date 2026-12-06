@@ -17,7 +17,7 @@
 //!    `[1.5, -1]` in `[-2, 2]^2`; the sum is minimal at `[0.5, 0.5]`.
 //!
 //! The views: (1) gradient progress of run 1, the gradient and the search direction at each iterate and
-//! the accepted path on the objective contours; (2) line-search progress of the first line search of
+//! the design path on the objective contours; (2) line-search progress of the first line search of
 //! run 1, the trial step lengths, their objective values, and the accepted step; (3) constraint progress
 //! of run 2, the objective contours, the constraint boundary, and the path to the constrained minimum;
 //! (4) scalarized objectives of run 3, each objective column along the path while their sum decreases.

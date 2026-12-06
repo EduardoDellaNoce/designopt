@@ -74,10 +74,12 @@ from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
+from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, MultipleLocator
 from matplotlib.transforms import blended_transform_factory
+from mpl_toolkits.mplot3d.art3d import Line3D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
@@ -1418,7 +1420,7 @@ def _fit_legends(figure: Figure) -> None:
                 figure.draw_without_rendering()
 
 
-END_OF_RUN_ENTRIES: tuple[str, ...] = ("final", "accepted step", "selected")
+END_OF_RUN_ENTRIES: tuple[str, ...] = ("final", "accepted step", "accepted trial", "selected")
 """Starts of legend entries that name a result of the whole run or search."""
 
 
@@ -1438,9 +1440,9 @@ def _mark_persistent(artist: Artist) -> None:
 def _mark_end_of_run_entries(figure: Figure) -> None:
     """Mark the legend entries of an animation that describe the end of the run, in place.
 
-    An entry that starts with one of :data:`END_OF_RUN_ENTRIES`, ``"accepted ("``, or
-    ``"no-motion"``, or that equals ``"accepted"``, gets ``" (end result)"`` for an artist of
-    :func:`_mark_persistent` and ``" (at end)"`` otherwise. Then :func:`_fit_legends` runs.
+    An entry that starts with one of :data:`END_OF_RUN_ENTRIES` or ``"no-motion"`` gets
+    ``" (end result)"`` for an artist of :func:`_mark_persistent` and ``" (at end)"`` otherwise.
+    Then :func:`_fit_legends` runs.
 
     Notes
     -----
@@ -1459,12 +1461,8 @@ def _mark_end_of_run_entries(figure: Figure) -> None:
         }
         for text in legend.get_texts():
             label = text.get_text()
-            end_of_run = label.startswith(END_OF_RUN_ENTRIES) or label.startswith(
-                ("accepted (", "no-motion")
-            )
-            if (end_of_run or label == "accepted") and not label.endswith(
-                ("(at end)", "(end result)")
-            ):
+            end_of_run = label.startswith((*END_OF_RUN_ENTRIES, "no-motion"))
+            if end_of_run and not label.endswith(("(at end)", "(end result)")):
                 text.set_text(f"{label} ({'end result' if label in persistent else 'at end'})")
     # The longer entries can push a legend past the figure edge.
     _fit_legends(figure)
@@ -1638,9 +1636,9 @@ def _plot_objective_contour(
             corner_mask=False,
         )
     defaults: dict[str, object] = {
-        "linewidths": 0.35 if light else 0.5,
+        "linewidths": 0.45 if light else 0.5,
         "zorder": 0.2,
-        "alpha": 0.6 if light else 1.0,
+        "alpha": 0.85 if light else 1.0,
         # Whole-cell masking, as in the field, so no line enters a hatched cell.
         "corner_mask": False,
     }
@@ -1744,12 +1742,23 @@ def _field_colorbar(
 def _scalar_name(result: OptimizationResult) -> str:
     """Return the name of the plotted scalar: ``"merit"`` or ``"objective"``.
 
-    The name is ``"merit"`` when the result has ``evaluation_options`` and the problem has
-    constraints.
+    The name is ``"merit"`` when the problem has constraints and ``evaluation_options`` add a
+    constraint term: a positive ``penalty_constant``, or a nonzero multiplier or merit weight.
+    Without such a term the merit equals the objective, so the background is named the objective.
     """
-    if result.evaluation_options is not None and result.problem.has_constraints:
-        return "merit"
-    return "objective"
+    options = result.evaluation_options
+    if options is None or not result.problem.has_constraints:
+        return "objective"
+    constraint_term = options.penalty_constant > 0.0 or any(
+        np.any(np.asarray(getattr(options, name)) != 0.0)
+        for name in (
+            "inequality_lagrange",
+            "equality_lagrange",
+            "inequality_merit_weight",
+            "equality_merit_weight",
+        )
+    )
+    return "merit" if constraint_term else "objective"
 
 
 def _legend_above(
@@ -1933,6 +1942,9 @@ def _build_legend(
         handletextpad=0.5,
         columnspacing=1.2,
         alignment="left",
+        # A tuple of symbols shows them side by side, for example the first and the last color
+        # of an order.
+        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.2)},
     )
     if title is not None:
         legend.set_title(
@@ -1942,6 +1954,8 @@ def _build_legend(
                 size=plt.rcParams["axes.titlesize" if heading else "legend.fontsize"]
             ),
         )
+        # Lines of a note title get room for subscripts and superscripts.
+        legend.get_title().set_linespacing(1.3)
     _show_legend_symbols(legend)
     _LEGEND_SOURCES[legend] = (list(handles), columns, heading)
     if start is not None:
@@ -2043,9 +2057,14 @@ def _artist_has_data(artist: Artist) -> bool:
         )
         return bool(np.any(np.all(np.isfinite(offsets), axis=1)))
     if isinstance(artist, Line2D):
-        points = np.ma.filled(
-            np.ma.asarray(artist.get_xydata(), dtype=np.float64).reshape(-1, 2), np.nan
+        # A 3-D line projects its data to 2-D only at draw time, so its 2-D data can still
+        # hold an earlier frame; its 3-D data is the current frame.
+        data, dimension = (
+            (np.column_stack(artist.get_data_3d()), 3)
+            if isinstance(artist, Line3D)
+            else (artist.get_xydata(), 2)
         )
+        points = np.ma.filled(np.ma.asarray(data, dtype=np.float64).reshape(-1, dimension), np.nan)
         finite = np.all(np.isfinite(points), axis=1)
         # A marker shows at one finite point; a line without markers needs a segment of two
         # consecutive finite points.
@@ -3227,7 +3246,7 @@ def _plot_objective_history(
                 linestyle=":",
                 linewidth=1.0,
                 zorder=1.0,
-                label=f"final value, {_number(float(values[-1]))}",
+                label=f"final value, {_number(float(values[-1]), trailing_zeros=False)}",
             )
         )
     axis.set_ylabel(label)

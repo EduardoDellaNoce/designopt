@@ -214,10 +214,12 @@ pub(crate) fn violation_axis(violations: &[f64], tolerance: Option<f64>) -> Resu
         _ => AxisScale::Linear,
     };
     let symmetric = scale != AxisScale::Linear;
+    // Without a positive violation, twice the tolerance keeps the tolerance line apart from the
+    // zero line.
     let limit = if top > 0.0 {
         (if symmetric { 30.0 } else { 1.05 }) * top.max(tolerance.unwrap_or(0.0))
     } else {
-        1.0
+        shared.map_or(1.0, |t| 2.0 * t)
     };
     if !limit.is_finite() {
         return Err(invalid(
@@ -496,8 +498,8 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 ///   dash-dot, dotted, dash-dot-dot) and equality boundaries (dashed purple), named "{kind}
 ///   boundary {k}", or one entry "{kind} boundaries ({count})" above four of a kind; the blue
 ///   "design path" from the open "start" circle; green "feasible design" circles and red
-///   "infeasible design" crosses; the open "final" diamond on the last frame, around the marker
-///   that tells the final status; a smaller marker inside the start circle for an evaluated
+///   "infeasible design" crosses; the open "final design" diamond on the last frame, around the
+///   marker that tells the final status; a smaller marker inside the start circle for an evaluated
 ///   start; and the schematic "reference direction" arrow. The legend title names the background
 ///   and the feasibility test.
 /// - Objective panel: the objective of each path row against its iteration, with the dotted
@@ -878,9 +880,9 @@ fn design_panel(
         ));
         legend.push(entry(
             &if animated {
-                at_end("final")
+                at_end("final design")
             } else {
-                "final".into()
+                "final design".into()
             },
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
@@ -888,11 +890,12 @@ fn design_panel(
             },
         ));
         if !region.is_empty() {
+            // The key uses the hatch pattern of the region, so the pattern cue holds in the key.
             legend.push(entry(
                 "infeasible region",
                 Handle::Patch {
-                    fill: hex(BAD_COLOR),
-                    opacity: 0.15,
+                    fill: "url(#infeasible)".into(),
+                    opacity: 1.0,
                     stroke: Some(BAD_COLOR),
                 },
             ));
@@ -1270,13 +1273,15 @@ fn violation_panel(
         )
         .padded(0.04)
     });
-    // The axis starts at 0; a symmetric logarithmic axis maps 0 to the scaled value 0.
+    // The axis starts just below 0, so the markers at zero stay whole; a symmetric logarithmic
+    // axis maps 0 to the scaled value 0.
+    let high = axis
+        .scale
+        .scaled(axis.top)
+        .expect("a finite limit has a position on a linear or symmetric logarithmic axis");
     let y = Axis {
-        low: 0.0,
-        high: axis
-            .scale
-            .scaled(axis.top)
-            .expect("a finite limit has a position on a linear or symmetric logarithmic axis"),
+        low: -0.04 * high,
+        high,
     };
     let (panel, panel_axes) = panel_options(
         figure,

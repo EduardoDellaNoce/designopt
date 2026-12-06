@@ -10,8 +10,12 @@ use super::{
 use crate::diagnostic::label_check;
 use crate::frame::{Handle, OpenShape, Shape, marker_svg, number, open_shape_svg};
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
-use crate::{Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
+use crate::{Axis, AxisScale, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
+
+/// Ratio of the largest to the smallest positive trial step above which the step axis is
+/// symmetric logarithmic: about six halvings or doublings of the step.
+const WIDE_STEP_RATIO: f64 = 50.0;
 
 /// One trial of a line search.
 #[derive(Clone, Debug)]
@@ -80,8 +84,8 @@ impl LineSearchSelection {
     /// Return the legend text of the selection marker.
     fn label(self) -> &'static str {
         match self {
-            Self::Accepted => "accepted",
-            Self::CriterionUnmet => "accepted (criterion unmet)",
+            Self::Accepted => "accepted trial",
+            Self::CriterionUnmet => "accepted trial (criterion unmet)",
             Self::NoMotionFallback => "no-motion fallback (search rejected)",
         }
     }
@@ -143,8 +147,10 @@ impl LineSearchTrace<'_> {
             .fold(self.search_step_size.max(0.0), f64::max)
     }
 
-    /// Return the step sizes of a reference curve: `discretization` equally spaced values from 0 to
-    /// the maximum step (the largest of the finite trial steps, the returned step, and zero).
+    /// Return the step sizes of a reference curve: `discretization` values from 0 to the maximum
+    /// step (the largest of the finite trial steps, the returned step, and zero), equally spaced
+    /// on the step axis of [`line_search_progress_svg`]. On a symmetric logarithmic step axis they
+    /// are equally spaced in its scaled values, so the logarithmic part of the curve is smooth too.
     ///
     /// The caller evaluates its objective at `starting_point + step * search_direction` for each
     /// value and passes the values as `curve` to [`line_search_progress_svg`].
@@ -160,7 +166,33 @@ impl LineSearchTrace<'_> {
         if !self.search_step_size.is_finite() {
             return Err(invalid("search_step_size must be finite"));
         }
-        Ok(linspace(self.maximum_step(), discretization))
+        Ok(step_samples(
+            self.maximum_step(),
+            self.step_scale(),
+            discretization,
+        ))
+    }
+
+    /// Return the scale of the step axis: symmetric logarithmic, linear up to the smallest
+    /// positive finite trial step, when the largest such step is more than [`WIDE_STEP_RATIO`]
+    /// times it; else linear. Without the logarithmic part, the trials after a bracketing
+    /// expansion press onto zero.
+    fn step_scale(&self) -> AxisScale {
+        let (low, high) = self
+            .trials
+            .iter()
+            .map(|trial| trial.step_size)
+            .filter(|step| step.is_finite() && *step > 0.0)
+            .fold((f64::INFINITY, 0.0f64), |(low, high), step| {
+                (low.min(step), high.max(step))
+            });
+        if high > WIDE_STEP_RATIO * low {
+            AxisScale::SymmetricLog {
+                linear_threshold: low,
+            }
+        } else {
+            AxisScale::Linear
+        }
     }
 }
 
@@ -171,6 +203,21 @@ fn linspace(end: f64, count: usize) -> Vec<f64> {
     let mut values: Vec<f64> = (0..count).map(|i| i as f64 * step).collect();
     values[count - 1] = end;
     values
+}
+
+/// Return `count >= 2` steps from 0 to a finite `end`, equally spaced in the scaled values of
+/// `scale`; the first step is 0 and the last is `end` exactly.
+fn step_samples(end: f64, scale: AxisScale, count: usize) -> Vec<f64> {
+    let high = scale
+        .scaled(end)
+        .expect("a finite step has a position on a linear or symmetric logarithmic axis");
+    let mut steps: Vec<f64> = linspace(high, count)
+        .into_iter()
+        .map(|value| scale.unscaled(value))
+        .collect();
+    steps[0] = 0.0;
+    steps[count - 1] = end;
+    steps
 }
 
 /// Return the phase category of a saved phase name: case-folded names that start with `bracket`
@@ -216,7 +263,11 @@ fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
 ///
 /// # Panel
 ///
-/// The axes are "step size α", from 0 to the maximum step, and "objective". Each trial is a
+/// The axes are "step size α", from 0 to the maximum step with 2 % of the span added on each
+/// side, and "objective". The step axis is symmetric logarithmic when the trial steps span a wide
+/// range (see [`LineSearchTrace::curve_step_sizes`]); its threshold is the smallest positive trial
+/// step, and the legend title then adds "step axis: linear up to {t}, logarithmic above". Each
+/// trial is a
 /// marker of its phase category, with the legend "{phase} trial": bracketing cyan circles,
 /// sectioning yellow squares, backtracking purple downward triangles, and other phases grey
 /// diamonds. A faint dotted vertical guide marks each trial step ("trial step size"). The selected
@@ -283,7 +334,14 @@ pub fn line_search_progress_svg(
     let selected = trace.selected_trial();
     let selected_step = trace.selected_step();
     let maximum = trace.maximum_step();
-    let curve_steps = curve.map(|values| linspace(maximum, values.len()));
+    let scale = trace.step_scale();
+    let curve_steps = curve.map(|values| step_samples(maximum, scale, values.len()));
+    // Scaled position of a finite step on the step axis.
+    let at = |step: f64| {
+        scale
+            .scaled(step)
+            .expect("a finite step has a position on a linear or symmetric logarithmic axis")
+    };
     // Categories in the order of their first trial; the selected trial leaves its group.
     let mut categories: Vec<String> = Vec::new();
     let trial_categories: Vec<String> = trace
@@ -310,13 +368,21 @@ pub fn line_search_progress_svg(
         .chain(curve.into_iter().flatten().copied())
         .chain(marker_value)
         .collect();
+    // Two percent of the scaled span on each side keeps the markers at zero and at the largest
+    // step whole.
     let x_limits = finite_limits(0.0, maximum);
-    let (panel, panel_axes) = panel_options(
+    let (low, high) = (at(x_limits.0), at(x_limits.1));
+    let x = Axis {
+        low: low - 0.02 * (high - low),
+        high: high + 0.02 * (high - low),
+    };
+    let (panel, mut panel_axes) = panel_options(
         figure,
         (figure.width, figure.height),
         ("step size α", "objective"),
-        (Some(x_limits), None),
+        (Some((scale.unscaled(x.low), scale.unscaled(x.high))), None),
     );
+    panel_axes.x_scale = scale;
     let mut panel = panel;
     panel.title = figure.title.clone();
     let reference_text = match selection {
@@ -343,6 +409,21 @@ pub fn line_search_progress_svg(
             },
         ));
     }
+    // The reference line comes next, so the two long entries share the first column.
+    // The reference markup keeps the number markup of its value.
+    legend.push(crate::frame::LegendEntry {
+        text: if animated {
+            end_result(&reference_text)
+        } else {
+            reference_text
+        },
+        handle: Handle::Line {
+            color: reference_color,
+            width: 1.4,
+            dash: Some("5 3"),
+            marker: None,
+        },
+    });
     for category in &categories {
         let (shape, color) = phase_marker(category);
         legend.push(entry(
@@ -370,20 +451,13 @@ pub fn line_search_progress_svg(
     if animated {
         legend.push(entry("current trial", Handle::Ring));
     }
-    // The reference markup keeps the number markup of its value.
-    legend.push(crate::frame::LegendEntry {
-        text: if animated {
-            end_result(&reference_text)
-        } else {
-            reference_text
-        },
-        handle: Handle::Line {
-            color: reference_color,
-            width: 1.4,
-            dash: Some("5 3"),
-            marker: None,
-        },
-    });
+    let scale_note = match scale {
+        AxisScale::SymmetricLog { linear_threshold } => format!(
+            "\nstep axis: linear up to {}, logarithmic above",
+            number(linear_threshold)
+        ),
+        _ => String::new(),
+    };
     let note = if animated {
         format!(
             "iteration {}, trial {} of {count}: {}",
@@ -393,16 +467,14 @@ pub fn line_search_progress_svg(
         )
     } else {
         format!("iteration {}: {count} trials", trace.iteration)
-    };
+    } + &scale_note;
     let decor = Decor {
         legend,
         note,
-        items: "records",
+        // The count note counts the trials and the samples of the reference curve.
+        items: "trials and curve samples",
+        axis_scales: true,
         ..Decor::default()
-    };
-    let x = Axis {
-        low: x_limits.0,
-        high: x_limits.1,
     };
     let y = Axis::from_values(y_values.iter().copied(), None);
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
@@ -414,7 +486,7 @@ pub fn line_search_progress_svg(
         if !trial.step_size.is_finite() {
             continue;
         }
-        let (px, _) = canvas.point(trial.step_size, y.low);
+        let (px, _) = canvas.point(at(trial.step_size), y.low);
         write!(
             guides,
             "<path d=\"M{px:.2},{:.2}v{:.2}\" stroke=\"{}\" stroke-width=\"0.9\" stroke-dasharray=\"1.5 3\" fill=\"none\"/>",
@@ -435,7 +507,7 @@ pub fn line_search_progress_svg(
                 continue;
             }
             plotted += 1;
-            let (px, py) = canvas.point(step, value);
+            let (px, py) = canvas.point(at(step), value);
             write!(path, "{}{px:.2},{py:.2}", if active { "L" } else { "M" }).unwrap();
             active = true;
         }
@@ -448,7 +520,7 @@ pub fn line_search_progress_svg(
         .unwrap();
         group(&mut canvas.svg, "line-curve", &line);
     }
-    let (rx, _) = canvas.point(selected_step, y.low);
+    let (rx, _) = canvas.point(at(selected_step), y.low);
     let mut reference = String::new();
     write!(
         reference,
@@ -476,7 +548,7 @@ pub fn line_search_progress_svg(
                 continue;
             }
             if let (true, Some(value)) = (trial.step_size.is_finite(), objective(trial)) {
-                let (px, py) = canvas.point(trial.step_size, value);
+                let (px, py) = canvas.point(at(trial.step_size), value);
                 marker_svg(&mut marks, shape, px, py, 4.0, color, 1.0);
             }
         }
@@ -508,7 +580,7 @@ pub fn line_search_progress_svg(
     };
     let mut marks = String::new();
     if let Some((step, value)) = marker {
-        let (px, py) = canvas.point(step, value);
+        let (px, py) = canvas.point(at(step), value);
         match selection {
             LineSearchSelection::Accepted => {
                 crate::frame::marker_with_edge(
@@ -534,7 +606,7 @@ pub fn line_search_progress_svg(
     if animated {
         let newest = &trace.trials[j];
         if let (true, Some(value)) = (newest.step_size.is_finite(), objective(newest)) {
-            let (px, py) = canvas.point(newest.step_size, value);
+            let (px, py) = canvas.point(at(newest.step_size), value);
             let mut ring = String::new();
             ring_svg(&mut ring, px, py);
             group(&mut canvas.svg, "current-trial", &ring);
