@@ -28,6 +28,172 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The examples save their figures in the seven shapes: side-by-side pairs are 2:1, rows of three
   panels wrap into two rows, and the tutorial 04 and 06 figures are ISO 216 landscapes. Smaller
   default panels keep most example figures at most 9.6 inches (1920 pixels) long.
+- plot_box_metrics: TotalMeasure uses a logarithmic measure axis when all measures are positive and
+  span more than a factor of 100 (at most 8 decades below a power-of-ten top tick), and always shows
+  the cumulative-evaluation axis on top.
+- plot_box_metrics: off-scale values get thin arrows or one bracket, a dashed connector, and one
+  caption note that names the series.
+- plot_box_metrics: a caption note names the iterations where a recorded value is not finite.
+- plot_box_metrics: item views of 5 to 16 items split into stacked panels of at most four items,
+  each with its own key; interval-width axes fit the data; interval bounds show the trimmed-away
+  band.
+- plot_box_metrics: NormalizedMeasureSample uses the 8-decade log range, marks smaller measures at
+  the bottom edge, draws open direction heads, and explains the iteration colors in a caption note
+  instead of a colorbar.
+- plot_box_metrics: stage colors follow the stage identity; legends fill left-aligned rows in a
+  centered block; iteration axes have no tick at 0; fraction ticks read 0.0, 0.5, 1.0.
+- plot_box_metrics: sample-count bars are light grey with a thin edge, with nested markers; the
+  legend lists acceptable and useful counts before their combined count.
+- plot_box_metrics: full-width one-axes views take the golden landscape unless the axes would be
+  lower than 0.234 times the width.
+- plot_projection draws bad marks above the valid dots, shrinks dense markers to 15 % of their area,
+  draws valid dots with a thin edge, and draws dashed interval guides over a white under-stroke.
+- plot_selective_projection places the legend and the panels as one block, spaces its legend title
+  lines, keys a plain ring as 'physically infeasible and good', and adds the key 'physically
+  infeasible and bad' when such designs are drawn.
+- plot_component_evolution uses one tick rule on both axes, left-aligned panel titles, a dashed
+  'region at the start' key, the series title '(panels span the design space)', acceptable dots
+  without an edge, and a two-row series legend when it fits.
+- plot_intervals (one box) adds a legend, the x label 'design variable', and the interval values
+  beside the bar ends.
+- Three-dimensional candidate slices shade planar facets flat and give crease triangles the nearest
+  facet brightness, so creases are sharp lines.
+- Examples: tutorial 02 names the sphere requirement and draws the 3-D box in the orthographic view
+  of DesignOptRs; tutorial 09 shows component regions with row names and matches the DesignOptRs
+  mark weights; the growth example states the growth distance as a share of the design-space width.
+- Batch cost view: the purity-ignored front is a light underlay and the purity-1 front a dark
+  dash-dot line on top.
+- Batch cost view: names avoid lines and each other, overlapping points share a cluster letter, and
+  a short cluster key with '(reference)' marks is written in the caption; the many-run view is
+  square.
+- Batch and comparison views: open markers (last sample purity below 1) have a white face and a ring
+  no heavier than the run line.
+- End labels avoid drawn lines, carry leaders when moved, and use darker text for light run colors.
+- History views: runs with equal values alternate their markers along shared points, and a caption
+  line explains it.
+- Comparison views: block titles take the axis-label size; the range band follows crossings, stops
+  at run ends, and continues into the peak panel.
+- Measure ratio view: two diagonal break strokes per axis end; the axis label is centered on the
+  whole broken axis.
+- Purity path view: four small panels per row, one y label per method row, and one arrowhead on the
+  last long movement of each path.
+- Final-value views write the last sample purity beside every dot and keep row ticks on the first
+  panel.
+- Option sensitivity view: equal total evaluations of all joined runs are written once; the
+  reference marker is drawn whole.
+- Legends: a marker-only key stands next to its text.
+- Point progress views use one term per concept: 'design path', 'best-design path', 'final design',
+  and 'accepted trial'. The accepted-trial entry names its recorded phase.
+- plot_gradients and plot_line_search take optimization_method for the figure title. The trial-order
+  view states the iteration and trial count, and labels the first and last trial.
+- Line-search progress uses a symmetric-logarithmic step axis for wide step ranges and a logarithmic
+  objective axis for wide positive ranges, starting at a power of ten. It adds 2 % step padding.
+  Animations name the ringed trial in the legend title.
+- Animation sliders show 'frame / count', and the faded-entries note sits below the slider. Faded
+  labels keep readable contrast. SliderOptions.bottom defaults to 0.07.
+- Gradient progress uses a golden 2-D figure. It draws the local-view window at its true size and
+  marks the step end in the whole-space panel. With three variables it uses an ISO figure, an
+  orthographic projection, closed pane outlines, and filled arrow heads.
+- Constraint progress names the background 'merit' only when the evaluation options add a constraint
+  term. An all-zero violation axis shows 0 and the tolerance with one shared power of ten. The
+  tolerance and off-scale start entries state their values. Static legends list only the marker
+  kinds they draw.
+- Objective progress draws a wider cased path with the final population above it. It has equal
+  pair-matrix gaps for five or six variables, solid negative contour levels, and the start ring
+  below the recorded designs.
+- Fix: 3-D animation legends fade the final-design entry before the last frame.
+- Differential-evolution stage figures name the donor members r1, r2 and r3, and title the donor
+  panel with x_r1 + F (x_r2 - x_r3). They draw the step and the difference apart. The footnote
+  states the bound projection and the recombination rule.
+- Population figures zoom a variable when its central designs span at most one third of the axis
+  range (was 15 %). The central designs leave out the floor(0.01 n) smallest and largest values.
+- Stage views zoom each stage after the zoom of the whole figure when there is one variable pair.
+  With several pairs, they use one window per row. Genetic-algorithm stages 3 and 4 leave out the
+  candidates of other couples. Zoomed DE and GA panels give up equal scaling.
+- Stack counts on zoomed axes use the axis range. The footnote defines stack counts.
+- Zoom, sample and count notes are footnotes. Titles hold the method and the decision.
+- One-column stage figures use one shared legend, grouped by stage.
+- Names avoid leader crossings, long leaders, velocity arrows and other names. Overlapping rings
+  share one name. Leaders are thin and light grey, and step arrows end at the ring edge.
+- Particle-swarm stage views default to rows = ceil(sqrt(n)) and a two-column legend.
+- New texts: 'child' in all GA texts, 'member paired with a child', 'step of the highlighted
+  particle', 'links to its personal and global best positions', and 'parent 1'.
+- plot_population for one variable spans the bounds and adds a title and member counts per row. The
+  single-population progress view uses the square shape.
+- Scalarized objectives view: each objective pair is drawn once, with one shared color key. The key
+  handles a start value beyond the scale and uses a log scale for wide positive ranges. The bottom
+  row states its normalization.
+- Optimization dashboard: one shared colorbar for the projections. The landscape legend is outside
+  the layout. The 3-D surface is orthographic (azimuth 35 degrees, elevation 25 degrees), with box
+  edges, angle shading and horizontal axis names. The dashboard shows one variable legend when the
+  normalized row repeats the same variables.
+- Infeasible designs in history panels are stroked red crosses with a white halo.
+- Normalized panels use the range [-0.05, 1.05], so markers at zero stay whole.
+- Pareto view: centered headings and the legend entry 'archive design'. The archive is joined by a
+  line only for at most 40 designs. Final members are marked as archived (open circle) or not
+  archived (open square), with counts. The magnification is measured on the drawn panel.
+- Bayesian history: the incumbent line reads 'incumbent: best design so far', with open markers
+  before the first feasible observation, the x label 'iteration (0: initial designs)', larger
+  PF-alone squares, and a lower axis that starts below 0.
+- Bayesian frame: saved at 1:1. A shorter zero-acquisition note stands beside the selected-design
+  lines.
+- plot_results uses 10 quantile levels, as the dashboard does. The quick summary has equal panel
+  heights and a level key.
+- Iteration and value axes use ticks of 1, 2 or 5 times a power of ten.
+- Design-variable summary: 2:1 portrait with ticks on round bounds. Contour view: square figure with
+  the grid under the fill.
+- Legends of result and Bayesian figures are centered on their panel. Colorbar end labels use the
+  decimals of the inner labels. Tick labels of a fractional step, such as 0.25, keep every decimal.
+- plot_data_scatter_full draws the lower triangle with a histogram of each column on the diagonal,
+  all on one count scale; full_grid replaces skip_lower_triangle.
+- plot_cross_validation_predictions defaults to max_columns=5; per-fold figures add a footer with
+  the pooled metrics, and pooled panel titles name the measure.
+- Classifier and top-down progress figures place a two-column legend, titled with the figure title,
+  above a square plot.
+- Classifier views use the term 'outside the prediction range (training extrema)', a closed frame,
+  opaque rejected crosses with a white outline, and hatch lines at least 0.1 inch apart.
+- plot_classifier_decision_boundary_2d draws the boundary under the training markers by default
+  (zorder=1.5).
+- plot_classifier_decision_boundary_3d closes the accepted region at the training range with grey
+  caps and writes tick labels without trailing zeros.
+- plot_classifier_slices has a title parameter and is 8 inches wide.
+- Top-down progress figures are titled 'Round k', name the region within the limits, and name the
+  open marker 'observed within the <measure> limits'; the 3-D view no longer clips its box at the
+  axes rectangle.
+- plot_top_down_learning_history ends its share axis at the first power of ten above the largest
+  share and labels the resolution tick.
+- plot_truss_response_ranking labels the limit lines and hatches bars beyond a limit, with an 'over
+  limit' legend entry. It adds sign counts (new option count_labels) and titles the bar-number
+  legend 'labels: bar numbers'.
+- plot_truss_element_response gets mark_zero (open rings at zero-response bars) and sign_key (a
+  positive/negative line key). It draws wider bars by default and centers a flat truss with its
+  colorbar above it. Colorbars label both ends of the scale (COLORBAR_END_GAP).
+- Truss views draw every undeformed reference dotted and wider (REFERENCE_WIDTH_FACTOR 0.75), with
+  light colors darkened. The optimized reference is blue, and the initial truss is thinner
+  (INITIAL_MAXIMUM_LINEWIDTH).
+- Truss figures on 2-D axes have no relative Matplotlib margins.
+- A structure legend with one sample reads 'sampled truss'. A single truss reads 'undeformed' and
+  'deformed'.
+- Fixed: on 3-D axes, a later truss layer no longer replaces the axes limits of earlier layers.
+  Magnified deformed nodes stay inside the axes box.
+- Examples: truss case grids share one key cell, one set of limits, and one tick step. They use
+  microstrain units and an orthographic 3-D camera, mark zero-force bars, and draw 3-D panels in a
+  fixed order.
+- Examples: movable-node figures put the legend above the drawing and use an orthographic camera.
+  Spatial figures are saved square, cropped to the drawn content. The 38-bar figure has a legend.
+- X-Ray: every export image has one of the seven figure shapes.
+- X-Ray: a single-projection export has its own key with the mark count of each class. A note below
+  the plot gives the samples, box bounds, evidence caveat and marker rule.
+- X-Ray: a single stored-data export states the solution-box result in its title and the shown rows
+  in its note.
+- X-Ray: a one-projection export has the plot size of a single export and puts its legend at the
+  right.
+- X-Ray: matrix exports use a portrait shape with a legend band below the grid and larger tiles.
+- X-Ray: legend entries of an export wrap at one measured width.
+- X-Ray: a requirement with the default violation text is labeled by its name and limit.
+- X-Ray: in a box without failures, failures that touch the box outline from outside are drawn above
+  it.
+- X-Ray: the enlarged-mark legend entry and the Class shares note use the defined terms.
 - `simplex` keeps pivoting until its dual certificate passes. When no column is material but the
   certificate fails, it enters the column with the largest attainable gain, within the pivot budget.
   SLP and the simplex no longer report NUMERICAL_ERROR when several small LP gains add up past the
