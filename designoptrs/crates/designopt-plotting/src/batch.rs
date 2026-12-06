@@ -24,8 +24,8 @@
 
 use crate::frame::{GlyphPaint, Ticks, text_width};
 use crate::sso_comparison::{
-    BOX_DASHES, COMPONENT_DASHES, DEGREE_NOTE, count_into, fit_shape, fixed_decimals,
-    history_scale, is_wide, log_limits, nice_ticks, purity_ticks,
+    ALTERNATE_NOTE, BOX_DASHES, COMPONENT_DASHES, DEGREE_NOTE, SharedMarks, count_into, fit_shape,
+    fixed_decimals, history_scale, is_wide, log_limits, nice_ticks, purity_ticks,
 };
 use crate::sso_frame::{
     Anchor, AxisSpec, FigureSpec, Fill, FrameText, Hatch, Key, Mark, Panel, PanelRow, Pos, Stroke,
@@ -1398,12 +1398,16 @@ impl CurveStyle {
 
 /// Return the line and marker marks of one curve inside a value range, and whether an open end
 /// marker was drawn (last purity below 1 and the last value inside the range).
+///
+/// `taken` holds the points that earlier curves of the panel marked: runs with equal values
+/// alternate their markers along the shared points (see `SharedMarks`).
 fn curve_marks(
     style: &CurveStyle,
     x: &[f64],
     y: &[f64],
     range: [f64; 2],
     open_end: bool,
+    taken: &mut SharedMarks,
 ) -> (Vec<Mark>, bool) {
     let points: Vec<[f64; 2]> = x.iter().zip(y).map(|(a, b)| [*a, *b]).collect();
     let inside = |i: usize| y[i].is_finite() && y[i] >= range[0] && y[i] <= range[1];
@@ -1412,10 +1416,26 @@ fn curve_marks(
         stroke: style.stroke(),
     }];
     let last = points.len().saturating_sub(1);
-    let marked: Vec<[f64; 2]> = (0..points.len())
+    let own: Vec<[f64; 2]> = (0..points.len())
         .filter(|&i| (style.every || i == last) && inside(i))
         .map(|i| points[i])
         .collect();
+    // The first shared point shows this run, the next one the earlier run, and so on.
+    let mut shared = 0;
+    let marked: Vec<[f64; 2]> = own
+        .iter()
+        .copied()
+        .filter(|p| {
+            if taken.points.contains(p) {
+                shared += 1;
+                shared % 2 == 1
+            } else {
+                true
+            }
+        })
+        .collect();
+    taken.alternated |= marked.len() < own.len();
+    taken.points.extend(own);
     marks.push(Mark::Glyphs {
         points: marked,
         shape: style.marker,
@@ -1739,6 +1759,12 @@ fn evaluations_view(
     };
     let mut drawing: Vec<&(&Run, CurveStyle)> = curves.iter().collect();
     drawing.sort_by_key(|curve| layer(curve));
+    // Marked points per panel: runs with equal values alternate their markers.
+    let (mut taken_main, mut taken_strip, mut taken_purity) = (
+        SharedMarks::default(),
+        SharedMarks::default(),
+        SharedMarks::default(),
+    );
     for (run, style) in drawing {
         let open_end = run.open();
         let (marks, opened) = curve_marks(
@@ -1747,6 +1773,7 @@ fn evaluations_view(
             &run.measure,
             [f64::NEG_INFINITY, threshold],
             open_end && !run.is_box,
+            &mut taken_main,
         );
         any_open |= opened || (run.is_box && open_end && run.last()[0].is_finite());
         main.marks.extend(marks);
@@ -1757,6 +1784,7 @@ fn evaluations_view(
                 &run.measure,
                 [threshold, f64::INFINITY],
                 open_end && !run.is_box,
+                &mut taken_strip,
             );
             any_open |= opened;
             panel.marks.extend(marks);
@@ -1767,6 +1795,7 @@ fn evaluations_view(
             &run.purity,
             [f64::NEG_INFINITY, f64::INFINITY],
             open_end && !run.is_box,
+            &mut taken_purity,
         );
         purity.marks.extend(marks);
         count_into(&mut figure, &run.measure);
@@ -1898,6 +1927,9 @@ fn evaluations_view(
             .push("grey: other runs; colored: the non-dominated runs of the cost view".into());
     }
     figure.notes.extend(rule.note);
+    if taken_main.alternated || taken_strip.alternated || taken_purity.alternated {
+        figure.notes.push(ALTERNATE_NOTE.into());
+    }
     if marked_names {
         figure.notes.push(DEGREE_NOTE.into());
     }
@@ -2897,6 +2929,34 @@ fn sensitivity_figure(
                 clip: false,
             });
         }
+    }
+    // Equal totals of the joined runs form a flat line: its value is written once, above the
+    // last joined point, so it reads without an estimate between the ticks.
+    let costs: Vec<f64> = individual
+        .iter()
+        .map(|p| p[2])
+        .chain([reference[2]])
+        .collect();
+    if costs.len() > 2
+        && costs.iter().all(|c| c.is_finite() && *c == costs[0])
+        && let Some(last) = individual
+            .iter()
+            .filter(|p| p[0].is_finite())
+            .max_by(|a, b| a[0].total_cmp(&b[0]))
+    {
+        let totals: Vec<f64> = related.iter().map(|p| p[2]).chain([costs[0]]).collect();
+        let text = count_texts(&totals).pop().unwrap_or_default();
+        panels[1].marks.push(Mark::Text {
+            x: Pos::Data(last[0]),
+            y: Pos::Data(costs[0]),
+            dx: 0.0,
+            dy: -8.0,
+            text: format!("all: {text}"),
+            anchor: Anchor::Middle,
+            color: DARK_TEXT,
+            size: FigureText::STANDARD.text,
+            clip: false,
+        });
     }
     for (row, panel) in panels.into_iter().enumerate() {
         let mut panel_row = PanelRow::single(heights[row], panel);

@@ -1398,7 +1398,7 @@ def _plot_curve(
     low: float = -np.inf,
     high: float = np.inf,
     taken: set[tuple[float, float]] | None = None,
-) -> None:
+) -> bool:
     """Draw one history line and mark only the points that lie in a value range.
 
     Parameters
@@ -1415,6 +1415,12 @@ def _plot_curve(
         Points that earlier curves of the panel marked. This curve leaves out every second
         marker on them and adds its own marked points.
 
+    Returns
+    -------
+    bool
+        True when the curve left out a marker on a point of ``taken``; the caption then
+        needs :data:`_ALTERNATE_NOTE`.
+
     Notes
     -----
     Runs with equal values share their points: a marker on top would hide every marker
@@ -1430,7 +1436,7 @@ def _plot_curve(
     axis.plot(x, values, **{**style, "marker": "none"})
     marker = style.get("marker")
     if marker in (None, "none", "", " ") or not values.size:
-        return
+        return False
     selected = np.asarray(
         [
             index
@@ -1439,6 +1445,7 @@ def _plot_curve(
         ],
         dtype=int,
     )
+    alternated = False
     if taken is not None:
         points = [(float(np.asarray(x)[index]), float(values[index])) for index in selected]
         shared = np.asarray([point in taken for point in points], dtype=bool)
@@ -1446,12 +1453,20 @@ def _plot_curve(
         drop = shared & (np.cumsum(shared) % 2 == 0)
         taken.update(points)
         selected = selected[~drop]
+        alternated = bool(drop.any())
     if selected.size:
         axis.plot(
             np.asarray(x)[selected],
             values[selected],
             **{**style, "linestyle": "none", "markevery": None, "label": "_nolegend_"},
         )
+    return alternated
+
+
+# A point without a marker could be read as a missing iteration: the caption says it is not.
+_ALTERNATE_NOTE = (
+    "runs with equal values alternate their markers; an unmarked point is still recorded"
+)
 
 
 _DEGREE_NOTE = r"$^{\circ}$ after a name: last sample purity below 1"
@@ -1878,7 +1893,8 @@ def _history_figure(
     tuple of (Figure, list of (list of Axes, list of Axes, list of int), list of str)
         The figure; per block from top to bottom, the axes that hold its curves (a peak
         panel first when the axis is broken), its further panels, and the positions of its
-        curves; and the caption lines of the break and the range band.
+        curves; and the caption lines of the range band, the break, and the alternating
+        markers (see :func:`_plot_curve`).
 
     Notes
     -----
@@ -1959,6 +1975,7 @@ def _history_figure(
     for index in range(len(ratios), len(axes)):
         axes[index].sharey(axes[index % len(ratios)])
     layout: list[HistoryBlock] = []
+    alternated = False
     for block, members in enumerate(blocks):
         stack = axes[block * len(ratios) : (block + 1) * len(ratios)]
         curve_axes = stack[:2] if strip_used else stack[:1]
@@ -1969,13 +1986,13 @@ def _history_figure(
         for position in members:
             x, y, style = curves[position]
             if single is not None and peaks is not None:
-                _plot_curve(main, x, y, style, high=peaks[0], taken=taken[-1])
+                alternated |= _plot_curve(main, x, y, style, high=peaks[0], taken=taken[-1])
             elif peaks is None:
-                _plot_curve(main, x, y, style, taken=taken[-1])
+                alternated |= _plot_curve(main, x, y, style, taken=taken[-1])
             else:
                 # Each panel marks the points on its side of the break; the panel limits
                 # leave room for the whole marker (see _break_axes).
-                _plot_curve(
+                alternated |= _plot_curve(
                     curve_axes[0],
                     x,
                     y,
@@ -1983,7 +2000,7 @@ def _history_figure(
                     low=np.nextafter(peaks[0], np.inf),
                     taken=taken[0],
                 )
-                _plot_curve(main, x, y, style, high=peaks[0], taken=taken[-1])
+                alternated |= _plot_curve(main, x, y, style, high=peaks[0], taken=taken[-1])
     notes: list[str] = []
     if count > 1:
         # Each block shows the range of the other blocks' runs as a grey band behind its
@@ -2087,6 +2104,8 @@ def _history_figure(
             if len(layout) > 1
             else break_notes[0]
         )
+    if alternated:
+        notes.append(_ALTERNATE_NOTE)
     return figure, layout, notes
 
 
@@ -3319,6 +3338,22 @@ def _sensitivity_figures(
                     color="#222222",
                     path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
                 )
+        # Equal totals of the joined runs form a flat line: its value is written once, above
+        # the last joined point, so it reads without an estimate between the ticks.
+        costs = np.append(individual_values[2], reference_values[2])
+        if costs.size > 2 and np.all(np.isfinite(costs)) and np.all(costs == costs[0]):
+            last = int(np.nanargmax(individual_values[0]))
+            axes[1].annotate(
+                "all: " + _count_texts(np.append(all_values[2], costs[0]))[-1],
+                xy=(float(individual_values[0][last]), float(costs[0])),
+                xytext=(0.0, 6.0),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=_text(9.5),
+                color="#222222",
+                path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
+            )
         figure.align_ylabels(axes)
         context = [index for index in related if index not in individual]
         if _count_hidden(axes, reference_values, values(context, option_value)):
@@ -3503,8 +3538,13 @@ def _comparison_figures(
     figures.append(figure)
     top = measure_axes[-1]
     any_open = False
+    # The purity panel alternates the markers of equal values as the measure panel does.
+    purity_taken: set[tuple[float, float]] = set()
+    alternated = False
     for item, style in runs:
-        bottom.plot(item.cumulative_evaluations, item.purity, **style)
+        alternated |= _plot_curve(
+            bottom, item.cumulative_evaluations, item.purity, style, taken=purity_taken
+        )
         for axis in measure_axes:
             any_open |= _mark_open_end(
                 axis, item.cumulative_evaluations, measure(item), item.purity, style
@@ -3582,6 +3622,8 @@ def _comparison_figures(
         narrow=False,
     )
     figure.align_ylabels(figure.axes)
+    if alternated and _ALTERNATE_NOTE not in peak_notes:
+        peak_notes.append(_ALTERNATE_NOTE)
     many_notes = (
         ("grey: other runs; colored: the non-dominated runs of the cost view",)
         if len(cases) > _MANY_RUNS and highlighted
@@ -3754,10 +3796,13 @@ def _mark_open_end(
     marker = style.get("marker", "o")
     layer = float(style.get("zorder", 3.0))
     # The white face and the outline are separate layers: every face of a layer lies below
-    # every outline, so two open ends close together stay two separate rings.
+    # every outline, so two open ends close together stay two separate rings. The ring is
+    # no heavier than the line of its run: the rings of thin grey context runs that end
+    # close together keep a gap between their outlines.
+    ring = min(_line(1.2), float(style.get("linewidth", _line(1.2))))
     for face, edge, width, above in (
         ("white", "none", 0.0, 0.1),
-        ("none", style.get("markeredgecolor", color), _line(1.2), 0.15),
+        ("none", style.get("markeredgecolor", color), ring, 0.15),
     ):
         axis.plot(
             np.asarray(x)[-1:],
@@ -6090,10 +6135,15 @@ def plot_sso_comparison_box_component_metrics(
             top = ratio_axes[-1]
             # A thin solid grey line: dotted lines are runs here.
             top.axhline(1.0, color="#777777", linestyle="-", linewidth=_line(0.8), zorder=1)
+            purity_taken: set[tuple[float, float]] = set()
             for position in members:
                 steps, ratio, style = ratios[position]
                 item = series[position][0]
-                bottom.plot(iterations(item), item.purity, **style)
+                if (
+                    _plot_curve(bottom, iterations(item), item.purity, style, taken=purity_taken)
+                    and _ALTERNATE_NOTE not in ratio_notes
+                ):
+                    ratio_notes.append(_ALTERNATE_NOTE)
                 for axis in ratio_axes:
                     opened |= _mark_open_end(axis, steps, ratio, item.purity, style)
                 opened |= _mark_open_end(bottom, iterations(item), item.purity, item.purity, style)
@@ -6523,8 +6573,8 @@ def plot_sso_comparison_box_component_metrics(
                 *(
                     (
                         "lines: recorded consolidation path, from the last exploration "
-                        "iteration (short bar) to the last iteration (run marker); arrowhead: "
-                        "direction of travel",
+                        "iteration (short bar) to the last iteration (run marker)",
+                        "arrowhead: direction of travel",
                     )
                     if any_path
                     else ("markers: last iteration of each run",)
@@ -6572,9 +6622,20 @@ def plot_sso_comparison_box_component_metrics(
             )
             for block, (normalized_axes, (bottom,), members) in enumerate(layout):
                 top = normalized_axes[-1]
+                purity_taken = set()
                 for position in members:
                     item, style = series[position]
-                    bottom.plot(item.cumulative_evaluations, item.purity, **style)
+                    if (
+                        _plot_curve(
+                            bottom,
+                            item.cumulative_evaluations,
+                            item.purity,
+                            style,
+                            taken=purity_taken,
+                        )
+                        and _ALTERNATE_NOTE not in peak_notes
+                    ):
+                        peak_notes.append(_ALTERNATE_NOTE)
                     for axis in normalized_axes:
                         opened |= _mark_open_end(
                             axis,

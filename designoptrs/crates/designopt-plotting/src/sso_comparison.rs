@@ -97,6 +97,18 @@ pub(crate) const COMPONENT_DASHES: [&[f64]; 6] = [
 ];
 /// Caption of the degree sign after a run name.
 pub(crate) const DEGREE_NOTE: &str = "° after a name: last sample purity below 1";
+
+/// Caption of alternating markers: a point without a marker could be read as a missing iteration.
+pub(crate) const ALTERNATE_NOTE: &str =
+    "runs with equal values alternate their markers; an unmarked point is still recorded";
+
+/// Points that earlier curves of a panel marked, and whether a later curve left out a marker on
+/// one of them (see `curve`).
+#[derive(Default)]
+pub(crate) struct SharedMarks {
+    pub(crate) points: Vec<[f64; 2]>,
+    pub(crate) alternated: bool,
+}
 /// Opacity of the grey band of the other method's runs: darker than the consolidation shading
 /// (opacity 0.25 of a lighter grey), so the band stays visible on top of it.
 const BAND_OPACITY: f64 = 0.55;
@@ -1066,10 +1078,10 @@ impl<'a> Ctx<'a> {
     /// open end marker was drawn. Dense histories mark only their last finite point.
     ///
     /// `taken` holds the points that earlier curves of the panel marked; this curve leaves out
-    /// every second marker on them and adds its own marked points. Runs with equal values share
-    /// their points, and a marker on top would hide every marker below: so the markers of such
-    /// runs alternate along the shared points, and each run shows its marker at every second
-    /// point.
+    /// every second marker on them, adds its own marked points, and sets `taken.alternated` when
+    /// it left out a marker. Runs with equal values share their points, and a marker on top would
+    /// hide every marker below: so the markers of such runs alternate along the shared points,
+    /// and each run shows its marker at every second point.
     fn curve(
         &self,
         position: usize,
@@ -1077,7 +1089,7 @@ impl<'a> Ctx<'a> {
         y: &[f64],
         range: [f64; 2],
         open_end: bool,
-        taken: Option<&mut Vec<[f64; 2]>>,
+        taken: Option<&mut SharedMarks>,
     ) -> (Vec<Mark>, bool) {
         let s = &self.series[position];
         let points: Vec<[f64; 2]> = x.iter().zip(y).map(|(a, b)| [*a, *b]).collect();
@@ -1103,14 +1115,15 @@ impl<'a> Ctx<'a> {
             let mut shared = 0;
             let own = chosen.clone();
             chosen.retain(|p| {
-                if taken.contains(p) {
+                if taken.points.contains(p) {
                     shared += 1;
                     shared % 2 == 1
                 } else {
                     true
                 }
             });
-            taken.extend(own);
+            taken.alternated |= chosen.len() < own.len();
+            taken.points.extend(own);
         }
         marks.push(Mark::Glyphs {
             points: chosen,
@@ -1334,6 +1347,7 @@ impl<'a> Ctx<'a> {
         let mut notes = Vec::new();
         let mut opened = false;
         let mut banded = false;
+        let mut alternated = false;
         let mut result = Vec::new();
         let count = groups.len();
         for (index, members) in groups.iter().enumerate() {
@@ -1373,7 +1387,8 @@ impl<'a> Ctx<'a> {
                 main.break_top = true;
             }
             // Marked points per panel: runs with equal values alternate their markers.
-            let (mut taken_main, mut taken_strip) = (Vec::new(), Vec::new());
+            let (mut taken_main, mut taken_strip) =
+                (SharedMarks::default(), SharedMarks::default());
             for &i in members {
                 let (x, y) = &curves[i];
                 let threshold = scale.strip.map_or(f64::INFINITY, |s| s.0);
@@ -1417,6 +1432,7 @@ impl<'a> Ctx<'a> {
                     clip: false,
                 });
             }
+            alternated |= taken_main.alternated || taken_strip.alternated;
             result.push((strip, main, members.clone()));
         }
         if banded {
@@ -1435,6 +1451,9 @@ impl<'a> Ctx<'a> {
             } else {
                 note
             });
+        }
+        if alternated {
+            notes.push(ALTERNATE_NOTE.into());
         }
         (result, notes, opened)
     }
@@ -1633,15 +1652,26 @@ impl<'a> Ctx<'a> {
             );
             purity.marks = self.shading();
             let mut purity_curves = Vec::new();
+            // The purity panel alternates the markers of equal values as the ratio panel does.
+            let mut taken = SharedMarks::default();
             for &i in &members {
                 let y = self.series[i].purity();
                 let x: Vec<f64> = (1..=y.len()).map(|k| k as f64).collect();
-                let (marks, open) =
-                    self.curve(i, &x, &y, [f64::NEG_INFINITY, f64::INFINITY], true, None);
+                let (marks, open) = self.curve(
+                    i,
+                    &x,
+                    &y,
+                    [f64::NEG_INFINITY, f64::INFINITY],
+                    true,
+                    Some(&mut taken),
+                );
                 opened |= open;
                 purity.marks.extend(marks);
                 count_into(&mut figure, &y);
                 purity_curves.push((x, y));
+            }
+            if taken.alternated && !notes.iter().any(|note| note == ALTERNATE_NOTE) {
+                notes.push(ALTERNATE_NOTE.into());
             }
             if members.len() <= 8 {
                 let all: Vec<(Vec<f64>, Vec<f64>)> = self
@@ -1998,7 +2028,10 @@ impl<'a> Ctx<'a> {
         figure.legend = self.legend(false);
         figure.notes.push(NORMALIZED_NOTE.into());
         if any_path {
-            figure.notes.push("lines: recorded consolidation path, from the last exploration iteration (short bar) to the last iteration (run marker); arrowhead: direction of travel".into());
+            figure.notes.push(
+                "lines: recorded consolidation path, from the last exploration iteration (short bar) to the last iteration (run marker)".into(),
+            );
+            figure.notes.push("arrowhead: direction of travel".into());
         } else if any_end {
             figure
                 .notes
@@ -2198,6 +2231,7 @@ impl<'a> Ctx<'a> {
         let fraction = purity_ticks();
         let count = blocks.len();
         let shared = count == 1;
+        let mut purity_alternated = false;
         let mut named = false;
         let mut panel_blocks = Vec::new();
         let mut heights = Vec::new();
@@ -2214,6 +2248,8 @@ impl<'a> Ctx<'a> {
                 x_axis(index + 1 == count),
                 AxisSpec::linear(0.0, 1.05, "sample purity").with_ticks(fraction.clone()),
             );
+            // The purity panel alternates the markers of equal values as the measure panel does.
+            let mut taken = SharedMarks::default();
             for &i in &members {
                 let y = self.series[i].purity();
                 let (marks, open) = self.curve(
@@ -2222,12 +2258,13 @@ impl<'a> Ctx<'a> {
                     &y,
                     [f64::NEG_INFINITY, f64::INFINITY],
                     true,
-                    None,
+                    Some(&mut taken),
                 );
                 opened |= open;
                 purity.marks.extend(marks);
                 count_into(&mut figure, &y);
             }
+            purity_alternated |= taken.alternated;
             purity.right_room = main.right_room;
             heights.clear();
             let mut panels = Vec::new();
@@ -2245,6 +2282,9 @@ impl<'a> Ctx<'a> {
         figure.legend = self.legend(false);
         figure.notes.push(NORMALIZED_NOTE.into());
         figure.notes.extend(block_notes);
+        if purity_alternated && !figure.notes.iter().any(|note| note == ALTERNATE_NOTE) {
+            figure.notes.push(ALTERNATE_NOTE.into());
+        }
         figure.notes.extend(Self::status_notes(opened, named));
         figure
     }
