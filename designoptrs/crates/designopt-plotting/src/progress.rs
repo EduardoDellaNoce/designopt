@@ -441,7 +441,7 @@ pub(crate) fn check_contour(data: &ContourData) -> Result<()> {
 /// Return the legend entry of the grey hatch over unavailable objective values: "objective
 /// unavailable". A view adds it once, to the legend that names its
 /// background, when a drawn background has an omitted cell. The panel that draws that legend
-/// defines the hatch pattern ([`draw_contour_background`] or [`draw_unavailable_pattern`]).
+/// defines the hatch pattern ([`draw_neutral_contour_background`] or [`draw_unavailable_pattern`]).
 pub(crate) fn unavailable_entry() -> LegendEntry {
     entry(
         "objective unavailable",
@@ -454,7 +454,8 @@ pub(crate) fn unavailable_entry() -> LegendEntry {
 }
 
 /// Define the grey hatch pattern of [`unavailable_entry`] in a panel that draws that entry, unless
-/// its own background `own` has omitted cells, for which [`draw_contour_background`] defines it.
+/// its own background `own` has omitted cells, for which [`draw_neutral_contour_background`]
+/// defines it.
 pub(crate) fn draw_unavailable_pattern(canvas: &mut Canvas, own: Option<&ContourData>) {
     if own.is_none_or(|data| data.omitted_cells.is_empty()) {
         crate::chart::missing_pattern(&mut canvas.svg);
@@ -463,17 +464,10 @@ pub(crate) fn draw_unavailable_pattern(canvas: &mut Canvas, own: Option<&Contour
 
 /// Draw a contour background into the data group of `canvas`: the omitted source cells (cells with
 /// an unavailable or nonfinite corner) as a grey hatch in a group of class `objective-unavailable`,
-/// then thin lines of each level in the level colors of `contour_svg`. Contours are references,
-/// not records, so they add no count.
-pub(crate) fn draw_contour_background(canvas: &mut Canvas, data: &ContourData) {
-    draw_contour_lines(canvas, data, |index, levels| {
-        crate::field::contour_color(index, levels)
-    });
-}
-
-/// Draw a contour background as [`draw_contour_background`] does, with neutral grey lines: light
-/// for low levels and darker for high levels, as the light-to-slate field of the Python views.
-/// The design path, the arrows, and the feasibility markers keep their colors to themselves.
+/// then thin neutral grey lines of each level, light for low levels and darker for high levels, as
+/// the light-to-slate field of the Python views. The design path, the arrows, and the feasibility
+/// markers keep their colors to themselves. Contours are references, not records, so they add no
+/// count.
 pub(crate) fn draw_neutral_contour_background(canvas: &mut Canvas, data: &ContourData) {
     // Low and high ends of the grey ramp: #C8CFD7 and #7F8995.
     const LOW: [f64; 3] = [200.0, 207.0, 215.0];
