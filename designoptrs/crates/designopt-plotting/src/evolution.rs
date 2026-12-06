@@ -468,13 +468,13 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 /// interpreter. The note of a first iteration takes `figure.text_font_size`, the legend
 /// `figure.legend_font_size`, and the panel title 14/16 of `figure.label_font_size`.
 ///
-/// Two coordinates draw, in a square data area over the panel limits (the largest square that
-/// fits the figure, centered), each region as its filled slice triangles with its outline (the
-/// edges used by one triangle only), the samples by class, and "no region before the first
-/// iteration" at the top center of a first iteration. One coordinate draws one row per state
-/// (rows 5 to 3: at the start, after growth or before trimming, after trimming) and three sample
-/// rows (2: acceptable; 1: not acceptable outside the trimmed region, or with the trimmed regions
-/// not retained; 0: not acceptable inside the trimmed region), each row named with its count of
+/// Two coordinates draw, in a square data area over the panel limits (the largest square that fits
+/// the figure, centered), each region as its filled slice triangles with its outline (the edges
+/// used by one triangle only), the samples by class, and "no region before the first iteration" in
+/// two lines at the top center of a first iteration. One coordinate draws one row per state (rows 5
+/// to 3: at the start, after growth or before trimming, after trimming) and three sample rows (2:
+/// acceptable; 1: not acceptable outside the trimmed region, or with the trimmed regions not
+/// retained; 0: not acceptable inside the trimmed region), each row named with its count of
 /// samples. The legend above the panel wraps its title to the figure width, then lists the region
 /// keys (two coordinates only, because the rows of one coordinate name the states) and the sample
 /// classes; a key with a line break in its label takes one legend row per line. The legend takes
@@ -781,17 +781,23 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
         [panel.sample_points[[row, 0]], panel.sample_points[[row, 1]]]
     }));
     if panel.first_iteration {
-        spec.marks.push(Mark::Text {
-            x: Pos::Frac(0.5),
-            y: Pos::Frac(1.0),
-            dx: 0.0,
-            dy: 16.0,
-            text: "no region before the first iteration".into(),
-            anchor: Anchor::Middle,
-            color: crate::style::NEUTRAL_COLOR,
-            size: note_size,
-            clip: true,
-        });
+        // Two lines keep the note inside the narrow square data area of a grid panel.
+        for (line, text) in ["no region before", "the first iteration"]
+            .into_iter()
+            .enumerate()
+        {
+            spec.marks.push(Mark::Text {
+                x: Pos::Frac(0.5),
+                y: Pos::Frac(1.0),
+                dx: 0.0,
+                dy: 16.0 + 1.25 * note_size * line as f64,
+                text: text.into(),
+                anchor: Anchor::Middle,
+                color: crate::style::NEUTRAL_COLOR,
+                size: note_size,
+                clip: true,
+            });
+        }
     }
     spec
 }

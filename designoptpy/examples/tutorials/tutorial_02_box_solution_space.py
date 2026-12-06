@@ -728,8 +728,9 @@ def run(
                     scene.set_xlim(-6.0, 6.0)
                     scene.set_ylim(-6.0, 6.0)
                     scene.set_zlim(-6.0, 6.0)
-                    scene.set_xlabel("$x_1$")
-                    scene.set_ylabel("$x_2$")
+                    # The larger label pad keeps the x1 and x2 labels clear of the middle tick labels.
+                    scene.set_xlabel("$x_1$", labelpad=10)
+                    scene.set_ylabel("$x_2$", labelpad=10)
                     scene.set_zlabel("$x_3$")
                     # One scale on the three axes keeps the sphere round and the cube cubic.
                     # The zoom below one keeps the tick labels inside the figure.

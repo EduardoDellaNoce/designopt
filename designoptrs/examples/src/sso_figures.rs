@@ -37,7 +37,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
-use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
+use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, nearest_shape_height};
 use designopt_plotting::{
     AxesOptions, Camera3d, CandidatePlotOptions, CandidateSliceData, EvolutionLegend,
     EvolutionPanel, EvolutionRegion, EvolutionSampleClass, FieldLimits, FigureOptions,
@@ -1355,56 +1355,69 @@ pub fn component_evolution(
                     .chain(classes.iter().map(|class| class.label().lines().count()))
                     .sum();
                 let scene_rows = series_title.lines().count() + key_lines + 2;
-                let mut plots = Vec::new();
-                for (index, (_, panel)) in panels.iter().enumerate() {
-                    let legend = EvolutionLegend {
-                        show: options.plot_legend && index == 0,
-                        title: series_title.clone(),
-                        states: Some(states.clone()),
-                        classes: Some(classes.clone()),
-                    };
-                    plots.push(match d {
-                        1 | 2 => {
-                            let base = if d == 1 {
-                                size(760, 310)
-                            } else {
-                                size(305, 275).with_min()
-                            };
-                            // The panel that carries the legend grows by the height of its legend
-                            // rows, as the renderer lays them out, so its data area keeps the size
-                            // of the other panels. The height is zero without a legend.
-                            let extra = component_evolution_legend_height(panel, &legend, &base)?;
-                            let grown = FigureOptions {
-                                height: base.height + extra.ceil() as u32,
-                                ..base
-                            };
-                            component_evolution_svg(panel, &legend, &grown)?
-                        }
-                        _ => {
-                            // The scene panel that carries the legend grows by 21 pixels (one
-                            // scene legend row) per legend entry line.
-                            let extra = if legend.show {
-                                21 * scene_rows as u32
-                            } else {
-                                0
-                            };
-                            // The scene carries the panel title, which the renderer writes as
-                            // the plot title.
-                            let scene = component_evolution_scene(panel, &legend)?;
-                            scene3d_svg(
-                                &scene,
-                                &camera(&labels),
-                                &size(380, 350 + extra),
-                                &AxesOptions::default(),
-                            )?
-                        }
-                    });
-                }
+                let legend_of = |index: usize| EvolutionLegend {
+                    show: options.plot_legend && index == 0,
+                    title: series_title.clone(),
+                    states: Some(states.clone()),
+                    classes: Some(classes.clone()),
+                };
                 let columns = if d == 1 {
                     1
                 } else {
-                    options.columns.min(plots.len())
+                    options.columns.min(panels.len())
                 };
+                let mut plots = Vec::new();
+                if d <= 2 {
+                    let base = if d == 1 {
+                        size(760, 310)
+                    } else {
+                        size(305, 275).with_min()
+                    };
+                    // The first panel carries the legend and grows by the height of its legend
+                    // rows, as the renderer lays them out, so its data area keeps the size of the
+                    // other panels. The height is zero without a legend.
+                    let extra =
+                        component_evolution_legend_height(&panels[0].1, &legend_of(0), &base)?
+                            .ceil() as u32;
+                    // Each grid cell has the height of the tallest panel. The panel height changes
+                    // by the same amount in every row, so that the grid takes the nearest figure
+                    // shape.
+                    let rows = panels.len().div_ceil(columns) as u32;
+                    let natural = f64::from(rows * (base.height + extra));
+                    let target =
+                        f64::from(nearest_shape_height(columns as u32 * base.width, natural));
+                    let height = (f64::from(base.height) + (target - natural) / f64::from(rows))
+                        .round()
+                        .max(200.0) as u32;
+                    for (index, (_, panel)) in panels.iter().enumerate() {
+                        let legend = legend_of(index);
+                        let grown = FigureOptions {
+                            height: height + if legend.show { extra } else { 0 },
+                            ..base.clone()
+                        };
+                        plots.push(component_evolution_svg(panel, &legend, &grown)?);
+                    }
+                } else {
+                    for (index, (_, panel)) in panels.iter().enumerate() {
+                        let legend = legend_of(index);
+                        // The scene panel that carries the legend grows by 21 pixels (one scene
+                        // legend row) per legend entry line.
+                        let extra = if legend.show {
+                            21 * scene_rows as u32
+                        } else {
+                            0
+                        };
+                        // The scene carries the panel title, which the renderer writes as the
+                        // plot title.
+                        let scene = component_evolution_scene(panel, &legend)?;
+                        plots.push(scene3d_svg(
+                            &scene,
+                            &camera(&labels),
+                            &size(380, 350 + extra),
+                            &AxesOptions::default(),
+                        )?);
+                    }
+                }
                 figures.plots.push(NamedPlot {
                     name: format!("Component{j}/Iterations"),
                     plot: svg_grid(&plots, columns)?,
