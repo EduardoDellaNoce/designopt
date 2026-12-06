@@ -107,7 +107,7 @@ fn layer_styles_override_shared_and_default_styles() {
                 &[
                     ("stroke", "#223344"),
                     ("stroke-dasharray", "1.5 3"),
-                    ("stroke-width", "1.2"),
+                    ("stroke-width", "1.6"),
                 ]
             )),
             "styled undeformed reference missing"

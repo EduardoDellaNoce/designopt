@@ -23,8 +23,8 @@
 //! check beside the computed values. Each figure has a case title, three panels, and a key: the undeformed reference
 //! and the magnified deformed truss with its supports and loads (`truss_structure_svg`), the bars colored by
 //! geometric strain, and the bars colored by stress (`truss_diagnostic_svg`). The key cell names the layers
-//! "undeformed" and "deformed, displacement × s", the supports, the load, and the line styles of tension,
-//! compression, and zero force.
+//! "undeformed" and "deformed, displacement × s", the supports, the load, the line styles of tension and
+//! compression, and, when a bar carries no force, the open circle of a zero-force bar.
 //!
 //! Theory: the direct stiffness method assembles one axial stiffness `E A / L` per bar into the equilibrium
 //! equations `K u = f` of the free node coordinates. The solved displacements `u` give the bar extensions, the
@@ -42,11 +42,11 @@ use std::str::FromStr;
 
 use designopt_core::{DesignOptError, Result, format_general};
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{diverging_color, nearest_shape_height};
+use designopt_plotting::style::{NEUTRAL_COLOR, diverging_color, nearest_shape_height};
 use designopt_plotting::{
     AxesOptions, Camera3d, FigureOptions, LinePattern, SvgPlot, TrussData, TrussDeformationOptions,
-    TrussLineStyle, TrussPlotOptions, TrussStructureData, TrussStructureOptions,
-    svg_grid_with_title, truss_diagnostic_svg, truss_structure_svg,
+    TrussPlotOptions, TrussStructureData, TrussStructureOptions, svg_grid_with_title,
+    truss_diagnostic_svg, truss_structure_svg,
 };
 use designopt_truss::{
     TrussModel, TrussResult, analyze_truss, prescribed_displacements_from_mask, truss_strain,
@@ -474,9 +474,9 @@ fn main() -> Result<()> {
 /// doubles.
 const CASE_PANEL_SIZE: [u32; 2] = [480, 340];
 
-/// Panel size of the spatial case grids, in pixels. A 3D scene needs more room than a plane drawing for its tick
-/// axes and its three axis names.
-const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [560, 400];
+/// Panel size of the spatial case grids, in pixels. A 3D scene needs more height than a plane drawing for its tick
+/// axes and its three axis names; the width keeps the PNG copy at most 1920 pixels wide.
+const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [480, 380];
 
 /// Draw the deformation, geometric-strain, and stress panels of one case below the case title, with a key cell.
 ///
@@ -486,8 +486,9 @@ const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [560, 400];
 /// triangles (filled: pinned, white: roller) and the load arrows. The reference is dotted, not dashed, because
 /// dashes mean compression in the response panels. Panels (b) and (c), `truss_diagnostic_svg`, draw the undeformed
 /// truss colored by the geometric strain and by the stress; a signed response uses the diverging map, and on 2D axes
-/// compression bars are dashed. The geometric strain is shown in units of 10^-6 (microstrain), so its key needs no
-/// separate power of ten. The fourth cell is the shared key (`legend_only`). Every bar has the same area, so no
+/// compression bars are dashed. Open circles mark the zero-force bars in the stress panel. The geometric strain is
+/// shown in units of 10^-6 (microstrain), so its key needs no separate power of ten. Planar panels share explicit
+/// limits, so the three drawings have one scale. The fourth cell is the shared key (`legend_only`). Every bar has the same area, so no
 /// area widths are given. Spatial cases use an orthographic camera at azimuth -60 degrees and elevation 30 degrees,
 /// the default view of the DesignOptPy example, with the axis names `x (mm)`, `y (mm)`, and `z (mm)`.
 /// Errors: the input errors of the three figure functions and of `svg_grid_with_title`.
@@ -525,9 +526,54 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         height: panel_height,
         ..Default::default()
     };
+    // One scale for the three planar drawings: the panels share the limits of the deformation panel, which holds
+    // the undeformed and deformed nodes and the load arrows. Both possible arrow ends count, so an arrow fits
+    // whether it pushes or pulls; the margin of 3 % of the largest span keeps the thick bars inside the frame.
+    let (x_limits, y_limits) = if spatial {
+        (None, None)
+    } else {
+        let positions = &data.node_positions;
+        let deformed = positions + &(deformation_scale * &case.result.displacements);
+        let span = |j: usize| {
+            let column = positions.column(j);
+            column.fold(f64::NEG_INFINITY, |m, &v| m.max(v))
+                - column.fold(f64::INFINITY, |m, &v| m.min(v))
+        };
+        let largest_force = data
+            .node_forces
+            .rows()
+            .into_iter()
+            .fold(0.0_f64, |m, f| m.max(f[0].hypot(f[1])));
+        let arrow = if largest_force > 0.0 {
+            0.08 * span(0).max(span(1)) / largest_force
+        } else {
+            0.0
+        };
+        let mut points: Vec<[f64; 2]> = Vec::new();
+        for (node, force) in data.node_forces.rows().into_iter().enumerate() {
+            let p = [positions[[node, 0]], positions[[node, 1]]];
+            points.push(p);
+            points.push([deformed[[node, 0]], deformed[[node, 1]]]);
+            points.push([p[0] - arrow * force[0], p[1] - arrow * force[1]]);
+            points.push([p[0] + arrow * force[0], p[1] + arrow * force[1]]);
+        }
+        let bounds = |j: usize| {
+            let low = points.iter().fold(f64::INFINITY, |m, p| m.min(p[j]));
+            let high = points.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p[j]));
+            (low, high)
+        };
+        let ((x0, x1), (y0, y1)) = (bounds(0), bounds(1));
+        let margin = 0.03 * (x1 - x0).max(y1 - y0);
+        (
+            Some((x0 - margin, x1 + margin)),
+            Some((y0 - margin, y1 + margin)),
+        )
+    };
     let panel_axes = AxesOptions {
         x_label: "x (mm)".into(),
         y_label: "y (mm)".into(),
+        x_limits,
+        y_limits,
         ..Default::default()
     };
     let prescribed = prescribed_displacements_from_mask(data.fixed.view());
@@ -541,10 +587,6 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
     let structure_style = TrussStructureOptions {
         initial_options: TrussDeformationOptions {
             deformation_scale,
-            undeformed_options: TrussLineStyle {
-                linestyle: Some(LinePattern::Dotted),
-                ..Default::default()
-            },
             ..Default::default()
         },
         show_wall: false,
@@ -561,8 +603,8 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         &panel_axes,
     )?;
     // The key cell: the entries of the deformation panel, then the line styles of the response panels. The sign
-    // colors are the two ends and the center of the diverging map. A 3D scene draws dashed segments as references
-    // below the data, so its compression bars stay solid.
+    // colors are the two ends of the diverging map. A 3D scene draws dashed segments as references below the data,
+    // so its compression bars stay solid.
     let compression = if spatial {
         LinePattern::Solid
     } else {
@@ -573,29 +615,36 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
     } else {
         ("tension (solid)", "compression (dashed)")
     };
+    let mut extra_legend = vec![
+        (
+            tension_text.to_string(),
+            diverging_color(1.0),
+            Some(LinePattern::Solid),
+        ),
+        (
+            compression_text.to_string(),
+            diverging_color(0.0),
+            Some(compression),
+        ),
+    ];
+    // The zero-force entry appears only when a bar carries no force, with the open circle of the stress panel
+    // (the tolerance of `TrussPlotOptions::mark_zero` decides, as in that panel).
+    let largest_stress = case.stress.fold(0.0_f64, |m, s| m.max(s.abs()));
+    if case.stress.iter().any(|s| s.abs() <= 1e-6 * largest_stress) {
+        extra_legend.push(("zero force".to_string(), NEUTRAL_COLOR, None));
+    }
     let key = truss_structure_svg(
         &structure,
         &TrussStructureOptions {
             legend_only: true,
-            extra_legend: vec![
-                (
-                    tension_text.into(),
-                    diverging_color(1.0),
-                    LinePattern::Solid,
-                ),
-                (compression_text.into(), diverging_color(0.0), compression),
-                (
-                    "zero force".into(),
-                    diverging_color(0.5),
-                    LinePattern::Solid,
-                ),
-            ],
+            extra_legend,
             ..structure_style.clone()
         },
         &panel_figure(""),
         &panel_axes,
     )?;
-    let response = |values: &Array1<f64>, label: &str, title: &str| {
+    // The shared key names the line styles, so the panels draw no sign keys of their own.
+    let response = |values: &Array1<f64>, label: &str, title: &str, mark_zero: bool| {
         truss_diagnostic_svg(
             &TrussData {
                 node_positions: data.node_positions.view(),
@@ -613,6 +662,8 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
                 // The width of the deformed truss, so the three drawings match.
                 maximum_linewidth: 4.2,
                 camera: camera.clone(),
+                mark_zero,
+                sign_key: false,
                 ..Default::default()
             },
             &panel_figure(title),
@@ -620,8 +671,14 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         )
     };
     let microstrain = &case.geometric_strain * 1e6;
-    let strain = response(&microstrain, "geometric strain (10^-6)", "Geometric strain")?;
-    let stress = response(&case.stress, "stress (MPa)", "Stress")?;
+    let strain = response(
+        &microstrain,
+        "geometric strain (10^-6)",
+        "Geometric strain",
+        false,
+    )?;
+    // Open circles mark the zero-force bars: a small stress is also grey on the diverging map.
+    let stress = response(&case.stress, "stress (MPa)", "Stress", true)?;
     svg_grid_with_title(
         &[deformation, strain, stress, key],
         2,

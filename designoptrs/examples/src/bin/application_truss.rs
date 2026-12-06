@@ -113,6 +113,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(&result.axial_force.to_vec()),
                 Some(result.displacements.view()),
                 100.0,
+                Some(model.prescribed_displacements().view()),
+                Some(model.node_forces().view()),
                 "axial force (N)",
                 // A truss drawing keeps its size: it is drawn to scale, and its geometry sets the frame. The legend
                 // states the magnification of the deformed shape.

@@ -71,7 +71,10 @@ proportions, also on three-dimensional axes.
 Colors and drawing order. The functions keep the font and sizes of the caller's axes and use
 the color roles of :mod:`designoptpy.core.plotting.style`. Tol blue marks the main geometry,
 light grey a reference geometry, and dark grey the inputs of the analysis (supports and
-loads). The colormaps have no green or red, because green and red mean good and bad
+loads). A light geometry line color (relative luminance above :data:`LIGHT_LINE_LUMINANCE`) is
+drawn with its red, green, and blue channels scaled by :data:`LIGHT_LINE_FACTOR`, so thin grey
+and yellow lines stay visible on white. DesignOptRs draws light truss lines with the same rule.
+The colormaps have no green or red, because green and red mean good and bad
 designs in every DesignOptPy figure. From back to front, the layers are the 2-D wall
 (:data:`WALL_ZORDER`), the undeformed reference (:data:`REFERENCE_ZORDER`), supports and
 loads (:data:`SUPPORT_ZORDER`), the result lines, and the text labels.
@@ -144,11 +147,24 @@ A response within this tolerance is rounding noise of a zero-force member, so it
 sign cue (no dashes).
 """
 
+ZERO_MARKER_SIZE = 5.0
+"""Size, in points, of the open circle that ``mark_zero`` draws at a zero-response element."""
+
 REFERENCE_ZORDER = 1.5
 """Drawing order of the undeformed reference layer: behind the deformed lines (order 2)."""
 
-REFERENCE_WIDTH_FACTOR = 0.5
-"""Line-width factor of the undeformed reference geometry when a deformed geometry is drawn."""
+REFERENCE_WIDTH_FACTOR = 0.75
+"""Line-width factor of the undeformed reference geometry when a deformed geometry is drawn.
+
+The dotted reference needs about three quarters of the result width, so its dots stay visible.
+"""
+
+LIGHT_LINE_LUMINANCE = 0.6
+"""Relative luminance above which a geometry line color counts as light (see the module
+docstring)."""
+
+LIGHT_LINE_FACTOR = 0.8
+"""Factor of the red, green, and blue channels of a light geometry line color."""
 
 REFERENCE_MARKER_FACTOR = 0.7
 """Endpoint-marker size factor of the undeformed reference geometry, so its joints stay small."""
@@ -400,10 +416,13 @@ def plot_truss_deformation(
     Without displacements, the elements are solid Tol blue lines. With displacements, the
     deformed geometry is the solid Tol blue result. The undeformed geometry then becomes a light
     grey (``PHASE_COLOR``) reference: :data:`REFERENCE_WIDTH_FACTOR` times the area-scaled widths,
-    joints of :data:`REFERENCE_MARKER_FACTOR` times the marker size, and dashed lines. A truss
-    with more than :data:`DENSE_ELEMENT_COUNT` elements gets a solid reference, because short
-    dashes break up into speckle. Color, lightness, width, and line style tell the two geometries
-    apart, also in grayscale. Mark supports and loads with :func:`plot_truss_supports_and_loads`.
+    joints of :data:`REFERENCE_MARKER_FACTOR` times the marker size, and dotted lines. The
+    reference is dotted, not dashed, because dashes mark negative responses (compression) in
+    :func:`plot_truss_element_response`. A truss with more than :data:`DENSE_ELEMENT_COUNT`
+    elements gets a solid reference, because short dots break up into speckle. Color, lightness,
+    width, and line style tell the two geometries apart, also in grayscale. A light line color is
+    drawn darker (see the module docstring). Mark supports and loads with
+    :func:`plot_truss_supports_and_loads`.
 
     Parameters
     ----------
@@ -465,7 +484,7 @@ def plot_truss_deformation(
     main_style: dict[str, object] = {"colors": TOL_BRIGHT["blue"], "linestyles": "-"}
     reference_style: dict[str, object] = {
         "colors": PHASE_COLOR,
-        "linestyles": "-" if len(indices) > DENSE_ELEMENT_COUNT else "--",
+        "linestyles": "-" if len(indices) > DENSE_ELEMENT_COUNT else ":",
         "linewidths": REFERENCE_WIDTH_FACTOR * linewidths,
         "markersize": REFERENCE_MARKER_FACTOR * DEFAULT_MARKER_SIZE,
         "zorder": REFERENCE_ZORDER,
@@ -489,6 +508,9 @@ def plot_truss_deformation(
             _default_marker(len(indices)), style, truss_options, specific_options
         )
         options.setdefault("linewidths", linewidths)
+        color = options.get("colors")
+        if color is not None and is_color_like(color):
+            options["colors"] = _line_color(cast(ColorType, color))
         segments = coordinates[indices]
         layers.append((segments, *_build_layer(segments, options)))
 
@@ -524,6 +546,8 @@ def plot_truss_element_response(
     show_values: bool = False,
     value_options: ArtistOptions | None = None,
     value_orientation: Literal["horizontal", "along"] = "horizontal",
+    mark_zero: bool = False,
+    sign_key: bool | None = None,
     **collection_options: object,
 ) -> TrussLineCollection:
     """Color the elements of a two- or three-dimensional truss by a scalar response.
@@ -580,6 +604,17 @@ def plot_truss_element_response(
         read. ``"along"`` turns each label to the direction of its bar, kept upright, so labels of
         neighboring inclined bars do not collide in a narrow figure, such as one column of a
         paper. A ``rotation`` entry in ``value_options`` replaces this choice.
+    mark_zero : bool, default=False
+        Draw a small open circle at the midpoint of each element whose response counts as zero
+        (within :data:`ZERO_RESPONSE_TOLERANCE` times the largest magnitude), such as a
+        zero-force bar. The diverging colormap is grey near zero, so a small response and a zero
+        response look alike; the circle marks the zeros. Use it for forces and stresses, not for
+        a quantity whose small values matter, such as the geometric strain.
+    sign_key : bool or None, default=None
+        Add a key of two line samples next to the colorbar: "positive" (solid) and "negative"
+        (``negative_linestyle``). None adds it when the colorbar is drawn and some element is
+        drawn with ``negative_linestyle``. Pass False when a shared figure key names the line
+        styles.
     **collection_options : object
         Direct options. They override ``plot_options``.
 
@@ -609,7 +644,8 @@ def plot_truss_element_response(
     bar to the right of the axes box, as tall as the box but at least
     :data:`COLORBAR_MINIMUM_LENGTH`, and centered on the box. A flat truss (see
     :data:`FLAT_TRUSS_RATIO`) gets a horizontal colorbar above the box instead, 0.6 times the box
-    width, because an equal-aspect flat truss leaves little height but free width. A placement
+    width, because an equal-aspect flat truss leaves little height but free width. The box is then
+    anchored lower in its cell, so the box and the colorbar are centered together. A placement
     entry in ``colorbar_options`` (``location``, ``orientation``, ``cax``, ``ax``, ``shrink``,
     ``pad``, ``fraction``, ``aspect``, ``anchor``, or ``panchor``) selects
     Matplotlib's own placement, so that the entry takes effect. With constrained layout and an
@@ -643,13 +679,13 @@ def plot_truss_element_response(
     options.setdefault("linewidths", linewidths)
     lower, upper = float(np.min(response)), float(np.max(response))
     signed = lower < 0.0 < upper if signed_scale is None else signed_scale
-    if lower < 0.0 and negative_linestyle is not None:
-        # A response within the tolerance is rounding noise of a zero-force member.
-        zero_limit = ZERO_RESPONSE_TOLERANCE * float(np.max(np.abs(response)))
-        options.setdefault(
-            "linestyles",
-            [negative_linestyle if value < -zero_limit else "-" for value in response],
-        )
+    # A response within the tolerance is rounding noise of a zero-force member.
+    zero_limit = ZERO_RESPONSE_TOLERANCE * float(np.max(np.abs(response)))
+    dashed = False
+    if lower < 0.0 and negative_linestyle is not None and "linestyles" not in options:
+        styles = [negative_linestyle if value < -zero_limit else "-" for value in response]
+        options["linestyles"] = styles
+        dashed = any(value < -zero_limit for value in response)
     default_cmap, default_norm = _response_color_scale(
         response, signed=signed, include_zero=include_zero
     )
@@ -672,6 +708,36 @@ def plot_truss_element_response(
             show_colorbar,
             colorbar_options,
         )
+        zeros = np.abs(response) <= zero_limit
+        if mark_zero and np.any(zeros):
+            # White face and dark edge: a ring that differs from the grey bar and the dark joints.
+            middles = segments[zeros].mean(axis=1)
+            area = ZERO_MARKER_SIZE**2
+            zorder = collection.get_zorder() + 0.2
+            if isinstance(axes, Axes3D):
+                axes.scatter(
+                    *middles.T,
+                    depthshade=False,
+                    marker="o",
+                    s=area,
+                    facecolors="white",
+                    edgecolors=NEUTRAL_COLOR,
+                    linewidths=1.0,
+                    zorder=zorder,
+                )
+            else:
+                axes.scatter(
+                    middles[:, 0],
+                    middles[:, 1],
+                    marker="o",
+                    s=area,
+                    facecolors="white",
+                    edgecolors=NEUTRAL_COLOR,
+                    linewidths=1.0,
+                    zorder=zorder,
+                )
+        if show_colorbar and (dashed if sign_key is None else sign_key):
+            _add_sign_key(collection, negative_linestyle or "--")
     return collection
 
 
@@ -803,12 +869,13 @@ def plot_truss_response_ranking(
                 path_effects=halo,
             )
             # The label sits at the middle of the ranking, where the sorted bars are shortest,
-            # on the outer side of its line.
-            axes.text(
-                0.5,
-                level,
+            # on the outer side of its line, 3 points clear of the line and its white casing.
+            axes.annotate(
                 f"limit ${level:+g}$",
-                transform=level_axes,
+                (0.5, level),
+                xycoords=level_axes,
+                xytext=(0.0, 3.0 if level > 0.0 else -3.0),
+                textcoords="offset points",
                 ha="center",
                 va="bottom" if level > 0.0 else "top",
                 fontsize="small",
@@ -2346,6 +2413,37 @@ def _add_colorbar(
         figure.colorbar(collection, cax=cax, **cast(dict[str, Any], {**placement, **caller}))
 
 
+def _add_sign_key(collection: TrussLineCollection, negative_linestyle: LineStyleType) -> None:
+    """Add the key of the sign line styles next to the colorbar of ``collection``.
+
+    The key has two line samples in the end colors of the colormap: "positive" (solid) and
+    "negative" (``negative_linestyle``). It sits at the right end of a horizontal colorbar and
+    below a vertical one, so it does not cover the truss.
+    """
+    colorbar = collection.colorbar
+    if colorbar is None:
+        return
+    cmap = collection.get_cmap()
+    handles = [
+        Line2D([], [], color=cmap(1.0), linestyle="-", linewidth=2.0),
+        Line2D([], [], color=cmap(0.0), linestyle=negative_linestyle, linewidth=2.0),
+    ]
+    placement: dict[str, object] = (
+        {"loc": "center left", "bbox_to_anchor": (1.03, 0.5)}
+        if colorbar.orientation == "horizontal"
+        else {"loc": "upper left", "bbox_to_anchor": (0.0, -0.02)}
+    )
+    colorbar.ax.legend(
+        handles,
+        ["positive", "negative"],
+        fontsize="small",
+        frameon=False,
+        handlelength=2.4,
+        borderaxespad=0.0,
+        **cast(dict[str, Any], placement),
+    )
+
+
 class _ColorbarBoxLocator:
     """Place a colorbar to the right of, or above, the final box of its parent axes.
 
@@ -2392,6 +2490,7 @@ class _ColorbarBoxLocator:
         box = self.parent.get_position(original=False).transformed(figure.transSubfigure)
         dpi = figure.dpi
         if self.above:
+            self._center_block(colorbar_axes, renderer, box)
             length = max(0.6 * box.width, COLORBAR_MINIMUM_LENGTH * dpi)
             display = Bbox.from_bounds(
                 box.x0 + 0.5 * (box.width - length),
@@ -2408,6 +2507,33 @@ class _ColorbarBoxLocator:
             length,
         )
         return display.transformed(figure.transSubfigure.inverted())
+
+    def _center_block(self, colorbar_axes: Axes, renderer: RendererBase, box: Bbox) -> None:
+        """Anchor a flat parent box so that it and the colorbar above it are centered together.
+
+        An equal-aspect flat box is much lower than its layout cell, and Matplotlib centers the
+        box alone. The colorbar above it then leaves a wide empty band below the drawing. The
+        vertical anchor of the parent moves the box down by half the difference between the
+        colorbar band above the box and the x-axis band below it. The box size does not depend
+        on the anchor, so the next layout pass or draw places the block centered.
+        """
+        figure = self.parent.get_figure(root=False)
+        assert figure is not None
+        cell = self.parent.get_position(original=True).transformed(figure.transSubfigure)
+        free = cell.height - box.height
+        if free <= 0.0:
+            return
+        # The colorbar axes still have their previous box here, so only the height of its tick
+        # labels and label (the tight box less the axes box) is taken from it.
+        bar = colorbar_axes.get_tightbbox(renderer, call_axes_locator=False)
+        labels = 0.0 if bar is None else bar.height - colorbar_axes.get_window_extent().height
+        axis = self.parent.xaxis.get_tightbbox(renderer)
+        above = (COLORBAR_GAP + COLORBAR_WIDTH) * figure.dpi + max(labels, 0.0)
+        below = 0.0 if axis is None else max(box.y0 - axis.y0, 0.0)
+        bottom = 0.5 * free + 0.5 * (below - above)
+        anchor = self.parent.get_anchor()
+        horizontal = Bbox.coefs[anchor][0] if isinstance(anchor, str) else anchor[0]
+        self.parent.set_anchor((horizontal, min(max(bottom / free, 0.0), 1.0)))
 
 
 def _format_signed(values: FloatArray) -> list[str]:
@@ -2558,6 +2684,21 @@ def _line_widths(
     if area_range == 0.0:
         return np.full(number_elements, maximum)
     return minimum + (maximum - minimum) * (areas - minimum_area) / area_range
+
+
+def _line_color(color: ColorType) -> ColorType:
+    """Return a light geometry line color with darker channels; keep any other color.
+
+    A color whose relative luminance (of the gamma-encoded channels) exceeds
+    :data:`LIGHT_LINE_LUMINANCE` gets its red, green, and blue channels multiplied by
+    :data:`LIGHT_LINE_FACTOR` and rounded to 8 bits, as DesignOptRs rounds them. The alpha value
+    stays.
+    """
+    red, green, blue, alpha = to_rgba(color)
+    if 0.2126 * red + 0.7152 * green + 0.0722 * blue <= LIGHT_LINE_LUMINANCE:
+        return color
+    darker = [round(channel * 255.0 * LIGHT_LINE_FACTOR) / 255.0 for channel in (red, green, blue)]
+    return (darker[0], darker[1], darker[2], alpha)
 
 
 def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:

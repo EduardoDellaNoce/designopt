@@ -23,11 +23,12 @@ use crate::{
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, Axis as ArrayAxis};
 use std::fmt::Write;
 
-/// Member count above which the reference layer is solid instead of dashed and node markers are
-/// off, so dense trusses stay legible (short dashes of many bars break up into speckle).
+/// Member count above which the reference layer is solid instead of dotted and node markers are
+/// off, so dense trusses stay legible (short dots of many bars break up into speckle).
 const DENSE_MEMBER_COUNT: usize = 60;
-/// Width factor of the undeformed reference layer: half the area-scaled widths.
-const REFERENCE_WIDTH_FACTOR: f64 = 0.5;
+/// Width factor of the undeformed reference layer: three quarters of the area-scaled widths, so
+/// the dots stay visible next to the deformed bars.
+const REFERENCE_WIDTH_FACTOR: f64 = 0.75;
 /// Default width, in pixels, of the largest area of the initial truss (2 points at 1.4 pixels per
 /// point): thinner than the optimized and sampled trusses (3 points), so line width tells the
 /// initial truss apart also when the colors look alike (grayscale, color vision deficiency).
@@ -184,10 +185,11 @@ impl<'a> TrussStructureData<'a> {
 /// The defaults suit the structure figure and differ from those of [`crate::TrussPlotOptions`].
 ///
 /// Without displacements, a truss is one displayed layer (`BLUE`, area-scaled widths, solid).
-/// With displacements, the undeformed layer becomes the reference (`PHASE_COLOR`, half the
-/// area-scaled widths, dashed for at most 60 members and solid for more, because short dashes of
-/// many bars break up into speckle). The deformed layer is then the displayed truss (`BLUE`,
-/// area-scaled widths, solid). [`TrussLineStyle`] states how the layer, shared, and default values
+/// With displacements, the undeformed layer becomes the reference (`PHASE_COLOR`, three quarters
+/// of the area-scaled widths, dotted for at most 60 members and solid for more, because short dots
+/// of many bars break up into speckle). Dotted marks every undeformed reference of the truss
+/// figures; dashed marks a negative member response in [`crate::truss_diagnostic_svg`]. The
+/// deformed layer is then the displayed truss (`BLUE`, area-scaled widths, solid). [`TrussLineStyle`] states how the layer, shared, and default values
 /// combine.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrussDeformationOptions {
@@ -285,12 +287,14 @@ pub struct TrussStructureOptions {
     pub show_axes: bool,
     /// Draw a legend of the drawn groups above the data area. Default: `false`.
     pub show_legend: bool,
-    /// Line keys appended to the legend: `(text, color, pattern)`, each drawn as a 3-pixel line.
-    /// They name the line styles of response panels that share the figure, such as the tension
-    /// and compression lines of [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panels.
+    /// Keys appended to the legend: `(text, color, pattern)`. `Some(pattern)` draws a 3-pixel line
+    /// with that pattern; `None` draws an open ring in `color`, the zero-response mark of
+    /// [`crate::TrussPlotOptions::mark_zero`]. They name the styles of response panels that share
+    /// the figure, such as the tension and compression lines of
+    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panels.
     /// Each text is at most 4096 bytes without a character that XML forbids. Used only with
     /// `show_legend` or `legend_only`. Default: empty.
-    pub extra_legend: Vec<(String, [u8; 3], LinePattern)>,
+    pub extra_legend: Vec<(String, [u8; 3], Option<LinePattern>)>,
     /// Draw only the legend, centered in the figure, without trusses, axes, or count note: the
     /// key cell of a figure grid whose other panels draw the trusses. The data and options are
     /// still checked as for a full figure. Default: `false`.
@@ -503,8 +507,8 @@ pub fn truss_structure_svg(
 ///
 /// With `style.show_legend`, the legend holds the entries of [`truss_structure_svg`], then one
 /// entry per layer with a nonempty label, in layer order: a patch in the layer color and opacity
-/// for a layer with slices (in 3D, the scene surface key), and a 2.8-pixel line for a layer with
-/// boxes only. `plotted` adds one per slice triangle (2D) or slice face (3D) and one per box to the
+/// for a layer with slices (in 3D, in the tones of the scene surface key), and an outlined
+/// rectangle in the layer color for a layer with boxes only. `plotted` adds one per slice triangle (2D) or slice face (3D) and one per box to the
 /// count of [`truss_structure_svg`]. With at least one layer, the count note ends with
 /// `"; solution space layers: k"`, where `k` is the number of layers.
 ///
@@ -551,10 +555,10 @@ pub fn truss_structure_with_regions_svg(
                 marker: None,
             }
         } else {
-            wall_patch()
+            wall_patch(style.camera.as_ref())
         };
         let mut legend = legend_entries(&plan, data, style, wall);
-        legend.extend(region_legend_entries(layers));
+        legend.extend(region_legend_entries(layers, plan.dimension == 3));
         return Ok(legend_panel(&legend, figure));
     }
     if plan.dimension == 2 {
@@ -570,7 +574,7 @@ pub fn truss_structure_with_regions_svg(
 /// `data` and `style` are as for [`truss_structure_svg`], with three-column node rows; `layers` is
 /// as for [`truss_structure_with_regions_svg`]. The [`Scene3d`] holds exactly the primitives of the
 /// 3D view of [`truss_structure_with_regions_svg`]: the member segments and node markers of every
-/// drawn truss layer (dashed references included), the member numbers of trusses with
+/// drawn truss layer (references included), the member numbers of trusses with
 /// `show_bar_numbers`, the wall triangles and edges, the load-arrow segments, and the layer
 /// triangles and box edges. With `style.show_legend`, [`Scene3d::legend`] names the drawn groups:
 /// the truss entries of [`truss_structure_svg`] (a solid layer as [`SceneSymbol::Line`], a dashed
@@ -612,10 +616,11 @@ pub fn truss_structure_scene(
     validate_layers(layers, data.node_positions)?;
     let (mut scene, _) = spatial_scene(&plan, data, style, layers, &FigureOptions::default());
     if style.show_legend {
-        let mut legend: Vec<SceneLegendEntry> = legend_entries(&plan, data, style, wall_patch())
-            .into_iter()
-            .filter_map(|entry| scene_legend_entry(&entry))
-            .collect();
+        let mut legend: Vec<SceneLegendEntry> =
+            legend_entries(&plan, data, style, wall_patch(style.camera.as_ref()))
+                .into_iter()
+                .filter_map(|entry| scene_legend_entry(&entry))
+                .collect();
         legend.append(&mut scene.legend);
         scene.legend = legend;
     } else {
@@ -749,9 +754,15 @@ fn box_edges_3d(lower: &[f64], upper: &[f64]) -> Vec<[[f64; 3]; 2]> {
 }
 
 /// Return the legend key of the 3D wall: a light grey patch with its edge color.
-fn wall_patch() -> Handle {
+///
+/// The scene shades a face by how directly it faces the viewer (see
+/// [`scene3d_svg`](crate::scene3d_svg)). The wall lies in a plane x = constant, so it faces the
+/// viewer by `|cos(elevation) cos(azimuth)|`, and the key takes the same shade as the drawn wall.
+fn wall_patch(camera: Option<&Camera3d>) -> Handle {
+    let camera = camera.cloned().unwrap_or_default();
+    let facing = (camera.elevation.to_radians().cos() * camera.azimuth.to_radians().cos()).abs();
     Handle::Patch {
-        fill: hex(PHASE_COLOR),
+        fill: hex(crate::style::darker_color(PHASE_COLOR, 0.5 + 0.5 * facing)),
         opacity: WALL_FACE_OPACITY,
         stroke: Some(NEUTRAL_COLOR),
     }
@@ -759,8 +770,8 @@ fn wall_patch() -> Handle {
 
 /// Map one legend entry of the structure figure to a scene legend entry, for
 /// [`truss_structure_scene`]: a line key keeps its color and becomes a solid, dashed, or dotted
-/// line by its dash; the wall patch becomes a surface in `PHASE_COLOR`; the load arrow becomes a
-/// line. A support key has no scene symbol and gives `None` (the scene holds no supports).
+/// line by its dash; the wall patch becomes a surface in `PHASE_COLOR`; the load arrow and a box
+/// outline become a line. A support key has no scene symbol and gives `None` (the scene holds no supports).
 fn scene_legend_entry(entry: &LegendEntry) -> Option<SceneLegendEntry> {
     let (color, symbol) = match &entry.handle {
         Handle::Line { color, dash, .. } => (
@@ -774,7 +785,7 @@ fn scene_legend_entry(entry: &LegendEntry) -> Option<SceneLegendEntry> {
             },
         ),
         Handle::Patch { .. } => (PHASE_COLOR, SceneSymbol::Surface),
-        Handle::Arrow { color } => (*color, SceneSymbol::Line),
+        Handle::Arrow { color } | Handle::Outline { color, .. } => (*color, SceneSymbol::Line),
         _ => return None,
     };
     Some(SceneLegendEntry {
@@ -1329,7 +1340,7 @@ fn truss_layers<'g>(
                         .unwrap_or(if members > DENSE_MEMBER_COUNT {
                             LinePattern::Solid
                         } else {
-                            LinePattern::Dashed
+                            LinePattern::Dotted
                         }),
                     marker_radius: markers.then_some(REFERENCE_MARKER_RADIUS),
                 }),
@@ -1432,11 +1443,18 @@ fn legend_entries(
             .iter()
             .map(|(text, color, pattern)| LegendEntry {
                 text: escape(text),
-                handle: Handle::Line {
-                    color: *color,
-                    width: 3.0,
-                    dash: pattern.dash_array(),
-                    marker: None,
+                handle: match pattern {
+                    Some(pattern) => Handle::Line {
+                        color: *color,
+                        width: 3.0,
+                        dash: pattern.dash_array(),
+                        marker: None,
+                    },
+                    None => Handle::OpenMarker {
+                        color: *color,
+                        shape: Shape::Circle,
+                        width: 1.2,
+                    },
                 },
             }),
     );
@@ -1522,19 +1540,25 @@ fn structure_counts(
 }
 
 /// Return the legend entries of the labeled region layers, in layer order: a patch in the layer
-/// color and opacity for a layer with slices, a 2.8-pixel line for a layer with boxes only.
-fn region_legend_entries(layers: &[TrussRegionLayer]) -> Vec<LegendEntry> {
+/// color and opacity for a layer with slices, an outlined rectangle for a layer with boxes only,
+/// because the layer draws box edges. In a 3D view (`spatial`), the patch takes the mid tone and
+/// edge tone of the shaded surface, as the scene legend draws a surface key.
+fn region_legend_entries(layers: &[TrussRegionLayer], spatial: bool) -> Vec<LegendEntry> {
     layers
         .iter()
         .filter(|layer| !layer.label.is_empty())
         .map(|layer| LegendEntry {
             text: escape(&layer.label),
             handle: if layer.slices.is_empty() {
-                Handle::Line {
+                Handle::Outline {
                     color: layer.color,
-                    width: REGION_BOX_WIDTH,
-                    dash: None,
-                    marker: None,
+                    dashed: false,
+                }
+            } else if spatial {
+                Handle::Patch {
+                    fill: hex(crate::style::darker_color(layer.color, 0.8)),
+                    opacity: layer.opacity,
+                    stroke: Some(crate::style::darker_color(layer.color, 0.6)),
                 }
             } else {
                 Handle::Patch {
@@ -1609,7 +1633,7 @@ fn draw_plane(
                 marker: None,
             },
         );
-        legend.extend(region_legend_entries(regions));
+        legend.extend(region_legend_entries(regions, false));
         legend
     } else {
         Vec::new()
@@ -1805,7 +1829,7 @@ fn draw_plane_layer(
 /// `start` for a pulling one (`pull`). A head longer than the remaining arrow shrinks with it. An
 /// arrow that leaves less than half a pixel after the gap, or has a nonfinite end, draws nothing,
 /// because it has no visible direction.
-fn load_arrow_svg(svg: &mut String, start: (f64, f64), end: (f64, f64), pull: bool) {
+pub(crate) fn load_arrow_svg(svg: &mut String, start: (f64, f64), end: (f64, f64), pull: bool) {
     let (dx, dy) = (end.0 - start.0, end.1 - start.1);
     let length = dx.hypot(dy);
     if !length.is_finite() || length - LOAD_NODE_GAP < 0.5 {
@@ -2002,11 +2026,14 @@ fn draw_spatial(
             filled,
         })
         .collect();
-    // The truss entries keep their exact keys; the scene legend adds the region entries after them.
+    // The truss and region entries keep the keys of the figure: a box layer is an outline, which no
+    // scene symbol draws, so the region entries replace those of the scene legend.
+    scene.legend.clear();
     let legend = if style.show_legend {
-        legend_entries(plan, data, style, wall_patch())
+        let mut legend = legend_entries(plan, data, style, wall_patch(style.camera.as_ref()));
+        legend.extend(region_legend_entries(regions, true));
+        legend
     } else {
-        scene.legend.clear();
         Vec::new()
     };
     let (note, plotted) = structure_counts(plan, members, regions);
@@ -2065,15 +2092,15 @@ fn arrow_segments_3d(start: [f64; 3], vector: [f64; 3], pull: bool) -> [[[f64; 3
 /// Load arrows of the figure before the drawing adjustments (the 3D tip gap and the 2D gap at the
 /// node marker).
 #[derive(Debug, Default)]
-struct LoadArrows {
+pub(crate) struct LoadArrows {
     /// Zero-based indices of the nodes with a nonzero load, in increasing order.
-    loaded: Vec<usize>,
+    pub(crate) loaded: Vec<usize>,
     /// Tail of each arrow, one row per loaded node.
-    starts: Array2<f64>,
+    pub(crate) starts: Array2<f64>,
     /// Head of each arrow; `ends - starts` is parallel to the load.
-    ends: Array2<f64>,
+    pub(crate) ends: Array2<f64>,
     /// True where the arrow pulls on its node (starts at the node) instead of pushing (ends there).
-    pulls: Vec<bool>,
+    pub(crate) pulls: Vec<bool>,
 }
 
 /// Return the geometry of the load arrows: which nodes, where each arrow starts and ends, and
@@ -2092,7 +2119,7 @@ struct LoadArrows {
 /// Errors (`InvalidInput`): a given `load_length` that is not positive and finite, also without
 /// loads; a default length that is not positive and finite while a load exists, for example when
 /// all nodes coincide ("load_length must be positive and finite; a single node needs one").
-fn load_arrows(
+pub(crate) fn load_arrows(
     positions: ArrayView2<'_, f64>,
     forces: ArrayView2<'_, f64>,
     connectivity: &[[usize; 2]],

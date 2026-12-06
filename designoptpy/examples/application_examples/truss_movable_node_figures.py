@@ -61,7 +61,6 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
-from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.transforms import Bbox
 from mpl_toolkits.mplot3d import Axes3D
@@ -134,15 +133,16 @@ _CORNER_LABEL: Final[str] = "corner-removal component solution spaces"
 # initial truss, and the boxes stay visible through them. One sampled truss keeps the defaults.
 _SAMPLE_CLOUD_OPTIONS: Final[TrussDeformationOptions] = {
     "maximum_linewidth": 1.5,
-    "truss_options": {"alpha": 0.5},
+    "truss_options": {"alpha": 0.65},
 }
 # A spatial wall covers the supports with a small margin, so it does not dominate the scene.
 _WALL_MARGIN_3D: Final[float] = 0.2
-# Figures are drawn 2:1 with a height of 8.5 cm, times the figure size multiplier of the
-# catalogue entry, so two legend columns fit above the truss. The saved file is cut to the drawn
-# content and padded to the nearest figure shape. Raster files have the shared resolution of 200
-# dots per inch.
-_FIGURE_HEIGHT_CM: Final[float] = 8.5
+# Figures are drawn in the ISO 216 landscape shape (sqrt(2):1), 17 cm wide times the figure size
+# multiplier of the catalogue entry, so two legend columns fit above the truss and the truss gets
+# the full width. The saved file is cut to the drawn content and padded back to this shape. Raster
+# files have the shared resolution of 200 dots per inch.
+_FIGURE_WIDTH_CM: Final[float] = 17.0
+_FIGURE_SHAPE: Final[float] = SHAPE_RATIOS["iso_landscape"]
 
 
 class MovableNodeLayers(TypedDict, total=False):
@@ -442,7 +442,7 @@ def plot_movable_node_truss(
        ``"box solution space"``, ``"planar-trimming component solution spaces"``, and
        ``"corner-removal component solution spaces"``.
 
-    The axes stay hidden. The legend is a figure legend in rows above the axes (two columns in a
+    The axes stay hidden. The legend is a figure legend in rows above the axes (rows of two in a
     planar figure, three in a spatial one), so it covers no bar and no region. Its placement
     (``"outside upper center"``) needs a figure with constrained layout, as
     :func:`movable_node_figure` creates.
@@ -586,7 +586,10 @@ def plot_movable_node_truss(
     legend = structure.legend
     proxies: list[Artist] = []
     if box is not None:
-        proxies.append(Line2D([], [], color=NEUTRAL_COLOR, linewidth=2.0, label=_BOX_LABEL))
+        # An outlined rectangle, the shape that the reader looks for around each movable node.
+        proxies.append(
+            Patch(facecolor="none", edgecolor=NEUTRAL_COLOR, linewidth=2.0, label=_BOX_LABEL)
+        )
     for artists, color, label in layers:
         if any(_has_geometry(item) for item in artists):
             proxies.append(Patch(color=color, alpha=region_alpha, label=label))
@@ -603,8 +606,17 @@ def plot_movable_node_truss(
         texts = [text for _, text in entries] + [str(proxy.get_label()) for proxy in proxies]
         legend.remove()
         structure = replace(structure, legend=None)
+        # Rows of two in 2-D, so each truss has one row (undeformed, deformed), as DesignOptRs
+        # draws it. Matplotlib fills a legend column by column, so the row order is transposed.
+        columns = 3 if three_d else 2
+        order = [
+            index for column in range(columns) for index in range(column, len(handles), columns)
+        ]
         legend = axes.get_figure(root=True).legend(
-            handles, texts, loc="outside upper center", ncols=3 if three_d else 2
+            [handles[index] for index in order],
+            [texts[index] for index in order],
+            loc="outside upper center",
+            ncols=columns,
         )
     return MovableNodeTrussArtists(
         structure=structure,
@@ -626,12 +638,11 @@ def movable_node_figure_size(study: MovableNodeTrussStudy) -> tuple[float, float
     Returns
     -------
     tuple of float
-        ``(m * 2 * 8.5, m * 8.5)`` with the figure size multiplier ``m`` of the entry. The
+        ``(m * 17, m * 17 / sqrt(2))`` with the figure size multiplier ``m`` of the entry. The
         width holds two legend columns above the truss.
     """
-    multiplier = study.figure_size_multiplier
-    height = multiplier * _FIGURE_HEIGHT_CM
-    return SHAPE_RATIOS["double_landscape"] * height, height
+    width = study.figure_size_multiplier * _FIGURE_WIDTH_CM
+    return width, width / _FIGURE_SHAPE
 
 
 def movable_node_figure(study: MovableNodeTrussStudy) -> tuple[Figure, Axes]:
@@ -743,7 +754,7 @@ def save_movable_node_figure(
     -----
     The figure has the size of :func:`movable_node_figure_size`; the PNG file, at 200 dots
     per inch, is cut to the drawn content, so the legend above the drawing is kept. Then white
-    margins pad the cut to the nearest figure shape (see :func:`_shape_frame`). The
+    margins pad the cut to the sqrt(2):1 landscape shape (see :func:`_shape_frame`). The
     rotation turns the camera, not the structure: 150 frames (5 s at 30 frames per second), from
     the azimuth 10 degrees in steps of 2.4 degrees, at the elevation of the static view, with
     no repeated end frame. The camera position of the catalogue is never passed to the
@@ -771,19 +782,17 @@ def save_movable_node_figure(
 
 
 def _shape_frame(figure: Figure) -> Bbox:
-    """Return the drawn content of ``figure``, padded with margins to the nearest figure shape.
+    """Return the drawn content of ``figure``, padded with margins to the ISO 216 landscape shape.
 
     The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. Its
-    width or height then grows, centered, to the nearest side ratio of
-    :data:`designoptpy.core.plotting.style.SHAPE_RATIOS` on a logarithmic scale. Every saved
-    figure thus has one of the shared figure shapes; a flat truss wider than 2:1 gets white
-    margins above and below.
+    width or height then grows, centered, to the side ratio sqrt(2):1 of the movable-node
+    figures. Every saved movable-node figure thus has one shape, as in DesignOptRs; a truss wider
+    than that gets white margins above and below, a taller one at its sides.
     """
     # The layout runs first, as it does before a tight crop.
     figure.draw_without_rendering()
     frame = figure.get_tightbbox().padded(0.1)
-    ratio = frame.width / frame.height
-    target = min(SHAPE_RATIOS.values(), key=lambda value: abs(math.log(value / ratio)))
+    target = _FIGURE_SHAPE
     width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
     center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0
     return Bbox.from_bounds(center_x - width / 2.0, center_y - height / 2.0, width, height)

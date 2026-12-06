@@ -4,7 +4,9 @@ use crate::frame::{
     ColorMap, Colorbar, Handle, LegendEntry, Shape, marker_svg, number, scalar_key, scatter_marker,
 };
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex};
-use crate::{AxesOptions, Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
+use crate::{
+    AxesOptions, Axis, Canvas, Decor, FigureOptions, LinePattern, Result, SvgPlot, escape, invalid,
+};
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
@@ -508,13 +510,21 @@ pub fn surrogate_residual_svg(
 /// Each member holds two distinct zero-based node indices. Optional `member_values` color the
 /// members; a nonfinite value omits its member and counts in `skipped`. Values with both signs use
 /// a diverging map centered at zero (blue negative, ochre positive); one-signed values use a
-/// light-to-dark blue ramp. A color key gives the scale; `color_label` names it with its units,
-/// such as "axial force (kN)", and empty text gives "member value". Optional `displacement` rows
-/// match the nodes; `deformation_scale` multiplies them before projection, and the undeformed
-/// members stay visible as dashed grey lines. Up to 40 nodes get node markers; denser trusses show
-/// members only. Both screen axes use one scale, so the drawn geometry keeps its shape; the figure
-/// keeps its requested size, and a wide structure gets a lower data area centered in the figure.
-/// The figure draws supplied geometry; it does no structural analysis.
+/// light-to-dark blue ramp. A member with a negative value (below -1e-6 times the largest finite
+/// magnitude) is dashed, a second cue for the sign, and the legend names the patterns ("positive",
+/// "negative"). A color key gives the scale; `color_label` names it with its units, such as "axial
+/// force (kN)", and empty text gives "member value". Optional `displacement` rows match the nodes;
+/// `deformation_scale` multiplies them before projection, and the undeformed members stay visible
+/// as dotted grey lines. Optional `prescribed_displacements` (one row per node, NaN for a free
+/// coordinate) draw a support triangle at the undeformed position of each supported node: filled
+/// when every coordinate of the node is prescribed (pinned), white otherwise (roller). Optional
+/// `node_forces` draw the nonzero projected loads as dark grey arrows at the undeformed nodes,
+/// with the arrow rules of [`truss_structure_svg`](crate::truss_structure_svg): the largest load
+/// gets 0.08 times the largest coordinate span, and an arrow along a bar pulls instead of pushing.
+/// Up to 40 nodes get node markers; denser trusses show members only. Both screen axes use one
+/// scale, so the drawn geometry keeps its shape; the figure keeps its requested size, and a wide
+/// structure gets a lower data area centered in the figure. The figure draws supplied geometry; it
+/// does no structural analysis.
 ///
 /// # Errors
 ///
@@ -522,11 +532,13 @@ pub fn surrogate_residual_svg(
 /// 4096 bytes or with a character that XML 1.0 forbids, more nodes or members than
 /// `figure.max_points`, projection columns that are equal or out of range, a nonfinite node or
 /// displacement, a nonfinite `deformation_scale`, `member_values` without one value per member,
-/// `displacement` of another shape than `nodes`, a member index that is out of range or repeats
-/// its node, or deformed coordinates that overflow.
+/// `displacement`, `prescribed_displacements`, or `node_forces` of another shape than `nodes`, an
+/// infinite prescribed displacement or a nonfinite load, a member index that is out of range or
+/// repeats its node, deformed coordinates that overflow, or a nonzero load on nodes that all
+/// coincide.
 #[allow(
     clippy::too_many_arguments,
-    reason = "The geometry, member values, displacement, color key, figure, and axes are distinct inputs."
+    reason = "The geometry, member values, displacement, supports, loads, color key, figure, and axes are distinct inputs."
 )]
 pub fn truss_svg(
     nodes: ArrayView2<'_, f64>,
@@ -535,6 +547,8 @@ pub fn truss_svg(
     member_values: Option<&[f64]>,
     displacement: Option<ArrayView2<'_, f64>>,
     deformation_scale: f64,
+    prescribed_displacements: Option<ArrayView2<'_, f64>>,
+    node_forces: Option<ArrayView2<'_, f64>>,
     color_label: &str,
     figure: &FigureOptions,
     axes: &AxesOptions,
@@ -551,6 +565,9 @@ pub fn truss_svg(
         || !deformation_scale.is_finite()
         || member_values.is_some_and(|v| v.len() != members.len())
         || displacement.is_some_and(|d| d.dim() != nodes.dim() || d.iter().any(|v| !v.is_finite()))
+        || prescribed_displacements
+            .is_some_and(|p| p.dim() != nodes.dim() || p.iter().any(|v| v.is_infinite()))
+        || node_forces.is_some_and(|f| f.dim() != nodes.dim() || f.iter().any(|v| !v.is_finite()))
     {
         return Err(invalid(
             "truss requires finite matching geometry, valid projection axes, bounded members, and matching scalar values",
@@ -578,17 +595,69 @@ pub fn truss_svg(
         }
         projected.push((x, y));
     }
-    // With a displacement, the undeformed geometry stays visible as a dashed grey reference.
+    // Supports: any prescribed coordinate; pinned when every coordinate is prescribed.
+    let supports: Vec<(usize, bool)> = prescribed_displacements.map_or_else(Vec::new, |p| {
+        p.rows()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, row)| row.iter().any(|v| v.is_finite()))
+            .map(|(node, row)| (node, row.iter().all(|v| v.is_finite())))
+            .collect()
+    });
+    // Loads: the projected components, with the arrow rules of the structure figure.
+    let arrows = match node_forces {
+        Some(forces) => {
+            let plane = ndarray::Array2::from_shape_fn((nodes.nrows(), 2), |(row, column)| {
+                if column == 0 {
+                    original[row].0
+                } else {
+                    original[row].1
+                }
+            });
+            let loads = ndarray::Array2::from_shape_fn((nodes.nrows(), 2), |(row, column)| {
+                forces[[row, projection[column]]]
+            });
+            Some(crate::truss_structure::load_arrows(
+                plane.view(),
+                loads.view(),
+                members,
+                None,
+                false,
+            )?)
+        }
+        None => None,
+    };
+    let arrow_points: Vec<(f64, f64)> = arrows.as_ref().map_or_else(Vec::new, |a| {
+        a.starts
+            .rows()
+            .into_iter()
+            .chain(a.ends.rows())
+            .map(|r| (r[0], r[1]))
+            .collect()
+    });
+    // With a displacement, the undeformed geometry stays visible as a dotted grey reference.
     let deformed = displacement.is_some();
     let shown = || {
         projected
             .iter()
-            .chain(if deformed { original.iter() } else { [].iter() })
+            .chain(if deformed || !supports.is_empty() {
+                original.iter()
+            } else {
+                [].iter()
+            })
+            .chain(arrow_points.iter())
     };
     let x = Axis::from_values(shown().map(|p| p.0), axes.x_limits);
     let y = Axis::from_values(shown().map(|p| p.1), axes.y_limits);
     let values = member_values.unwrap_or(&[]);
     let (z, map) = scalar_key(values.iter().copied(), None);
+    // A value within the tolerance is rounding noise of a zero-force member and stays solid.
+    let zero_limit = 1e-6
+        * values
+            .iter()
+            .filter(|v| v.is_finite())
+            .fold(0.0_f64, |largest, v| largest.max(v.abs()));
+    let dashed = |value: f64| member_values.is_some() && value < -zero_limit;
     let mut decor = Decor {
         equal_aspect: true,
         items: "bars",
@@ -601,7 +670,7 @@ pub fn truss_svg(
                 handle: Handle::Line {
                     color: PHASE_COLOR,
                     width: 1.6,
-                    dash: Some("6 4"),
+                    dash: LinePattern::Dotted.dash_array(),
                     marker: None,
                 },
             },
@@ -625,13 +694,46 @@ pub fn truss_svg(
             },
         ];
     }
+    if values.iter().any(|&v| dashed(v)) {
+        for (text, fraction, dash) in [
+            ("positive", 1.0, None),
+            ("negative", 0.0, LinePattern::Dashed.dash_array()),
+        ] {
+            decor.legend.push(LegendEntry {
+                text: text.into(),
+                handle: Handle::Line {
+                    color: map.color(fraction),
+                    width: 3.0,
+                    dash,
+                    marker: None,
+                },
+            });
+        }
+    }
+    for (filled, text) in [(true, "pinned support"), (false, "roller support")] {
+        if supports.iter().any(|&(_, pinned)| pinned == filled) {
+            decor.legend.push(LegendEntry {
+                text: text.into(),
+                handle: Handle::Support { filled },
+            });
+        }
+    }
+    if arrows.as_ref().is_some_and(|a| !a.loaded.is_empty()) {
+        decor.legend.push(LegendEntry {
+            text: "applied load".into(),
+            handle: Handle::Arrow {
+                color: NEUTRAL_COLOR,
+            },
+        });
+    }
     if values.iter().any(|v| v.is_finite()) {
         decor.colorbar = Some(Colorbar {
             axis: z,
             label: crate::frame::color_label(figure, color_label, "member value"),
             map,
             integer: false,
-            data: crate::frame::data_range(values.iter().copied()),
+            // A symmetric key states its ends; the members show where the data lie.
+            data: None,
             bands: None,
         });
     }
@@ -645,10 +747,25 @@ pub fn truss_svg(
         }
         write!(
             canvas.svg,
-            "<path d=\"{reference}\" stroke=\"{}\" stroke-width=\"1.2\" stroke-dasharray=\"6 4\" fill=\"none\"/>",
-            hex(crate::frame::line_color(PHASE_COLOR))
+            "<path d=\"{reference}\" stroke=\"{}\" stroke-width=\"1.6\"{} fill=\"none\"/>",
+            hex(crate::frame::line_color(PHASE_COLOR)),
+            crate::truss_diagnostic::dash_attribute(LinePattern::Dotted)
         )
         .unwrap();
+    }
+    // Supports and loads sit at the undeformed nodes, below the members.
+    for &(node, filled) in &supports {
+        let (px, py) = canvas.point(original[node].0, original[node].1);
+        crate::frame::support_svg(&mut canvas.svg, px, py, filled);
+    }
+    if let Some(arrows) = &arrows {
+        for (index, &pull) in arrows.pulls.iter().enumerate() {
+            let start = arrows.starts.row(index);
+            let end = arrows.ends.row(index);
+            let start = canvas.point(start[0], start[1]);
+            let end = canvas.point(end[0], end[1]);
+            crate::truss_structure::load_arrow_svg(&mut canvas.svg, start, end, pull);
+        }
     }
     let mut plotted = 0;
     for (index, pair) in members.iter().enumerate() {
@@ -661,12 +778,18 @@ pub fn truss_svg(
         } else {
             BLUE
         };
+        let pattern = if dashed(value) {
+            LinePattern::Dashed
+        } else {
+            LinePattern::Solid
+        };
         let (x1, y1) = canvas.point(projected[pair[0]].0, projected[pair[0]].1);
         let (x2, y2) = canvas.point(projected[pair[1]].0, projected[pair[1]].1);
         write!(
             canvas.svg,
-            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"3\" stroke-linecap=\"round\"><title>member {index}: {value}</title></path>",
-            hex(color)
+            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"3\"{}><title>member {index}: {value}</title></path>",
+            hex(color),
+            crate::truss_diagnostic::member_stroke(pattern, 3.0)
         )
         .unwrap();
         plotted += 1;

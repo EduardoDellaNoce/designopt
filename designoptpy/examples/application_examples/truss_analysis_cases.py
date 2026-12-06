@@ -306,6 +306,7 @@ def run(
         if archive is not None or show_figures or keep_figures:
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
+            from matplotlib.layout_engine import ConstrainedLayoutEngine
 
             from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import figure_style
@@ -316,12 +317,19 @@ def run(
                 try:
                     for case in cases:
                         spatial = case.model.node_positions.shape[1] == 3
-                        # A square 2 x 2 grid: the three panels and, in the fourth cell, the
-                        # legend of the deformation panel. Three-dimensional panels need more
-                        # room for the z label and the colorbar beside it.
-                        side = 8.0 if spatial else 7.2
-                        figure = plt.figure(figsize=(side, side))
+                        # A 2 x 2 grid: the three panels and, in the fourth cell, the legend of
+                        # the deformation panel. A planar figure is square for the tall planar
+                        # trusses. A spatial figure has the sqrt(2):1 landscape shape, as in
+                        # DesignOptRs, because the 3-D boxes are flat.
+                        size = (9.6, 9.6 / np.sqrt(2.0)) if spatial else (7.2, 7.2)
+                        figure = plt.figure(figsize=size)
                         figures.append(figure)
+                        if spatial:
+                            # The layout does not count 3-D axis labels; a left band keeps the z
+                            # labels of the left column inside the figure.
+                            engine = figure.get_layout_engine()
+                            if isinstance(engine, ConstrainedLayoutEngine):
+                                engine.set(rect=(0.05, 0.0, 0.95, 1.0))
                         grid = figure.add_gridspec(2, 2)
                         projection = {"projection": "3d"} if spatial else {}
                         panels = [
@@ -425,20 +433,22 @@ def _draw_case(
 
     Notes
     -----
-    The first panel draws the undeformed truss as a light dotted reference and the magnified
-    deformed truss as the solid result, with the supports and loads. The reference is dotted,
-    not dashed, because dashes mean compression in the response panels. The two response panels
+    The first panel draws the undeformed truss as the dotted grey reference and the magnified
+    deformed truss as the solid result, with the supports and loads. The two response panels
     draw the undeformed truss colored by the response; a signed response uses the signed color
-    scale, and compression bars are dashed. The geometric strain is shown in units of 10^-6
-    (microstrain), so its scale needs no separate power of ten. Two-dimensional panels share
-    their limits, so the three drawings have one scale. Three-dimensional panels use an
-    orthographic view.
+    scale, and compression bars are dashed. Open circles mark the zero-force bars in the stress
+    panel, and the key lists "zero force" only when such a bar exists. The geometric strain is
+    shown in units of 10^-6 (microstrain), so its scale needs no separate power of ten.
+    Two-dimensional panels share their limits, so the three drawings have one scale.
+    Three-dimensional panels use an orthographic view.
     """
     from matplotlib.lines import Line2D
     from mpl_toolkits.mplot3d.axes3d import Axes3D
 
     from designoptpy.core.plotting.style import NEUTRAL_COLOR, SIGNED_COLORMAP
     from designoptpy.truss.plotting import (
+        ZERO_MARKER_SIZE,
+        ZERO_RESPONSE_TOLERANCE,
         plot_truss_deformation,
         plot_truss_element_response,
         plot_truss_supports_and_loads,
@@ -454,7 +464,6 @@ def _draw_case(
         node_displacements=case.result.displacements,
         deformation_scale=deformation_scale,
         maximum_linewidth=2.0,
-        undeformed_options={"linestyles": ":"},
     )
     supports, _ = plot_truss_supports_and_loads(
         deformation,
@@ -464,27 +473,32 @@ def _draw_case(
         connectivity=connectivity,
     )
     deformation.set_title("Deformation")
-    # A three-dimensional panel leaves free height below its flat box, and a colorbar at its
-    # side would cover the z label, so the colorbar lies below the panel.
+    # The colorbar is at the right of every panel, as in DesignOptRs. A 3-D colorbar is shorter
+    # than the panel, so it stays about as long as the drawn truss.
     gap = (
-        {"location": "bottom", "shrink": 0.7, "aspect": 30, "pad": 0.08}
+        {"location": "right", "shrink": 0.6, "aspect": 25, "pad": 0.25}
         if positions.shape[1] == 3
         else {}
     )
+    # The shared key names the line styles, so the panels draw no sign key of their own.
     plot_truss_element_response(
         strain,
         positions,
         connectivity,
         1e6 * case.geometric_strain,
         colorbar_options={"label": "geometric strain ($10^{-6}$)", **gap},
+        sign_key=False,
     )
     strain.set_title("Geometric strain")
+    # Open circles mark the zero-force bars: a small stress is also grey on the signed scale.
     plot_truss_element_response(
         stress,
         positions,
         connectivity,
         case.result.stress,
         colorbar_options={"label": "stress (MPa)", **gap},
+        mark_zero=True,
+        sign_key=False,
     )
     stress.set_title("Stress")
     if positions.shape[1] == 2:
@@ -497,12 +511,18 @@ def _draw_case(
         axes.set_ylabel("y (mm)")
         if isinstance(axes, Axes3D):
             axes.set_zlabel("z (mm)")
+            # The z axis at the left edge, as in DesignOptRs, keeps the right side free for the
+            # colorbar.
+            axes.zaxis.set_ticks_position("lower")
+            axes.zaxis.set_label_position("lower")
             axes.set_proj_type("ortho")
             # The rotated x and y labels move outward, clear of the tick labels.
             for axis in (axes.xaxis, axes.yaxis):
                 axis.labelpad = 10
             limits = (axes.get_xlim(), axes.get_ylim(), axes.get_zlim())
-            axes.set_box_aspect([upper - lower for lower, upper in limits])
+            # A zoom below one keeps the tick and axis labels inside the axes area, where the
+            # layout leaves room for them; the layout does not count 3-D axis labels.
+            axes.set_box_aspect([upper - lower for lower, upper in limits], zoom=0.9)
             # Few ticks: the orthographic view foreshortens the depth axis, and dense tick
             # labels there would overlap.
             axes.locator_params(nbins=3)
@@ -510,8 +530,7 @@ def _draw_case(
             axes.set_xlim(low[0], high[0])
             axes.set_ylim(low[1], high[1])
     # The shared key: the geometries and the analysis inputs of the first panel, then the line
-    # styles of the response panels. The sign colors are the two ends and the center of the
-    # signed color scale.
+    # styles of the response panels. The sign colors are the two ends of the signed color scale.
     handles: list[Artist] = [undeformed]
     labels = ["undeformed"]
     if deformed is not None:
@@ -525,12 +544,27 @@ def _draw_case(
     for fraction, style, label in (
         (1.0, "-", "tension (solid)"),
         (0.0, "--", "compression (dashed)"),
-        (0.5, "-", "zero force"),
     ):
         handles.append(
             Line2D([], [], color=SIGNED_COLORMAP(fraction), linestyle=style, linewidth=2.0)
         )
         labels.append(label)
+    # The zero-force entry appears only when a bar carries no force, with the circle of the
+    # stress panel (ZERO_RESPONSE_TOLERANCE decides, as in that panel).
+    stresses = np.abs(case.result.stress)
+    if np.any(stresses <= ZERO_RESPONSE_TOLERANCE * np.max(stresses)):
+        handles.append(
+            Line2D(
+                [],
+                [],
+                linestyle="none",
+                marker="o",
+                markersize=ZERO_MARKER_SIZE,
+                markerfacecolor="white",
+                markeredgecolor=NEUTRAL_COLOR,
+            )
+        )
+        labels.append("zero force")
     return handles, labels
 
 

@@ -15,7 +15,10 @@ use ndarray::ArrayView2;
 use std::fmt::Write;
 
 /// Width, in pixels, of the undeformed reference lines when no style sets one.
-const REFERENCE_WIDTH: f64 = 1.2;
+const REFERENCE_WIDTH: f64 = 1.6;
+
+/// Radius, in pixels, of the open circle that [`TrussPlotOptions::mark_zero`] draws.
+const ZERO_MARKER_RADIUS: f64 = 3.5;
 
 /// Return the count note of a truss diagram. Members without a finite response are drawn as
 /// dotted lines, so the note counts them as "response unavailable", not as omitted.
@@ -174,6 +177,17 @@ pub struct TrussPlotOptions {
     /// dashed segment is drawn as reference geometry below the data (see
     /// [`LinePattern::Dashed`]). Default: `Some(LinePattern::Dashed)`.
     pub negative_linestyle: Option<LinePattern>,
+    /// Draw an open circle (white inside, dark grey outline) at the midpoint of each displayed
+    /// member whose response counts as zero (within 1e-6 times the largest finite magnitude),
+    /// such as a zero-force bar. The diverging map is grey near zero, so a small response and a
+    /// zero response look alike; the circle marks the zeros. Use it for forces and stresses, not
+    /// for a quantity whose small values matter, such as the geometric strain. Default: `false`.
+    pub mark_zero: bool,
+    /// On 2D axes, add two legend keys that name the line patterns of the signs: "positive"
+    /// (solid) and "negative" (`negative_linestyle`), in the end colors of the color key. They are
+    /// drawn only when some member takes `negative_linestyle`. Set `false` when a shared figure
+    /// key names the patterns. Default: `true`.
+    pub sign_key: bool,
 }
 
 impl Default for TrussPlotOptions {
@@ -194,6 +208,8 @@ impl Default for TrussPlotOptions {
             deformed_options: TrussLineStyle::default(),
             bar_number_options: TrussTextStyle::default(),
             negative_linestyle: Some(LinePattern::Dashed),
+            mark_zero: false,
+            sign_key: true,
         }
     }
 }
@@ -216,18 +232,21 @@ impl Default for TrussPlotOptions {
 /// Without displacements, the undeformed layer is the displayed truss. With displacements, the
 /// deformed layer is the displayed truss, and the undeformed layer is the reference. The layer
 /// defaults are `BLUE`, area-scaled widths, and solid lines for the displayed truss, and
-/// `PHASE_COLOR`, 1.2 pixels, and dashed lines for the reference. [`TrussLineStyle`] fields
+/// `PHASE_COLOR`, 1.6 pixels, and dotted lines for the reference; dotted, because dashes mark
+/// negative responses (compression). [`TrussLineStyle`] fields
 /// replace these defaults. With responses, a member with a finite response keeps its response
 /// color, so a style color applies only to the reference. A member without a finite response is
 /// a dotted grey line: 1.2 pixels in 2D, and 2.2 pixels in 3D, where it sorts with the data so
 /// other members do not hide it. On 2D axes, members with a negative response are dashed by
-/// default ([`TrussPlotOptions::negative_linestyle`]).
+/// default ([`TrussPlotOptions::negative_linestyle`]); the dashes of a member grow with its width
+/// (dash three widths, gap two widths, square ends), so wide members keep visible gaps.
 ///
 /// # Legend and counts
 ///
 /// With displacements, the legend names the reference ("undeformed") and the displayed truss
 /// ("deformed, displacement × s"). These keys copy the effective styles, with 1.6 and 3 pixels
-/// when no width is set. With unequal areas and no explicit width of the displayed truss, two keys
+/// when no width is set. On 2D axes, "positive" and "negative" keys name the sign patterns (see
+/// [`TrussPlotOptions::sign_key`]). With unequal areas and no explicit width of the displayed truss, two keys
 /// show the widths of the smallest and the largest area. A "response unavailable (k)" key counts
 /// the members without a finite response. In the returned [`SvgPlot`], `plotted` counts the
 /// members with a finite response (every member without responses), and `skipped` counts the
@@ -411,7 +430,7 @@ pub fn truss_diagnostic_svg(
     // The undeformed reference, drawn only with a displacement.
     let reference_color = undeformed_style.color.unwrap_or(PHASE_COLOR);
     let reference_width = undeformed_style.linewidth.unwrap_or(REFERENCE_WIDTH);
-    let reference_pattern = undeformed_style.linestyle.unwrap_or(LinePattern::Dashed);
+    let reference_pattern = undeformed_style.linestyle.unwrap_or(LinePattern::Dotted);
     let displayed_pattern = displayed.linestyle.unwrap_or(LinePattern::Solid);
     // Pattern of each displayed member on 2D axes: negative responses beyond the zero tolerance
     // take `negative_linestyle`, unless the displayed layer sets its own pattern.
@@ -524,6 +543,33 @@ pub fn truss_diagnostic_svg(
             },
         });
     }
+    // Sign keys: only on 2D axes, where negative members take `negative_linestyle`.
+    let plane = data.node_positions.ncols() == 2 && style.camera.is_none();
+    let negative_drawn = data.element_response.is_some()
+        && displayed.linestyle.is_none()
+        && (0..data.connectivity.len()).any(|i| response_of(i) < -zero_limit);
+    if let (true, true, true, Some(pattern)) = (
+        style.sign_key,
+        plane,
+        negative_drawn,
+        style.negative_linestyle,
+    ) {
+        for (text, fraction, dash) in [
+            ("positive", 1.0, displayed_pattern.dash_array()),
+            ("negative", 0.0, pattern.dash_array()),
+        ] {
+            legend.push(LegendEntry {
+                text: text.into(),
+                handle: Handle::Line {
+                    color: map.color(fraction),
+                    width: 3.0,
+                    dash,
+                    marker: None,
+                },
+            });
+        }
+    }
+    let zero_of = |i: usize| response_of(i).abs() <= zero_limit;
     let mut note = String::new();
     if style.response_limits.is_some() {
         note.push_str("colors saturate outside the key range");
@@ -536,13 +582,14 @@ pub fn truss_diagnostic_svg(
             label: figure.text().markup(&style.response_label),
             map,
             integer: false,
-            data: crate::frame::data_range(response_values.iter().copied()),
+            // A symmetric key states its ends; the members show where the data lie.
+            data: None,
             bands: None,
         });
     let plotted = data.connectivity.len() - omitted;
     // Two-column nodes without a camera are a plane truss: draw it on Cartesian axes, as
     // `truss_svg` does, so axes, ticks, and the color key match the other 2D figures.
-    if data.node_positions.ncols() == 2 && style.camera.is_none() {
+    if plane {
         let shown = || {
             deformed.iter().chain(if data.node_displacements.is_some() {
                 original.iter()
@@ -592,10 +639,10 @@ pub fn truss_diagnostic_svg(
                 };
                 write!(
                     canvas.svg,
-                    "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{:.2}\"{} stroke-linecap=\"round\"><title>member {}: {}</title></path>",
+                    "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{:.2}\"{}><title>member {}: {}</title></path>",
                     hex(color),
                     member_width(i),
-                    dash_attribute(plane_pattern(response_of(i))),
+                    member_stroke(plane_pattern(response_of(i)), member_width(i)),
                     i + 1,
                     crate::field::number_text(response_of(i))
                 )
@@ -607,6 +654,22 @@ pub fn truss_diagnostic_svg(
                     hex(NEUTRAL_COLOR)
                 )
                 .unwrap();
+            }
+        }
+        if style.mark_zero && data.element_response.is_some() {
+            for (i, &[a, b]) in data.connectivity.iter().enumerate() {
+                if zero_of(i) {
+                    let (x1, y1) = canvas.point(deformed[a][0], deformed[a][1]);
+                    let (x2, y2) = canvas.point(deformed[b][0], deformed[b][1]);
+                    write!(
+                        canvas.svg,
+                        "<circle cx=\"{:.3}\" cy=\"{:.3}\" r=\"{ZERO_MARKER_RADIUS}\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"1.2\"/>",
+                        (x1 + x2) / 2.0,
+                        (y1 + y2) / 2.0,
+                        hex(NEUTRAL_COLOR)
+                    )
+                    .unwrap();
+                }
             }
         }
         if style.node_markers {
@@ -677,6 +740,27 @@ pub fn truss_diagnostic_svg(
             });
             continue;
         }
+        if style.mark_zero && data.element_response.is_some() && zero_of(i) {
+            // Two halves meet at the midpoint, so the circle there is a member end and the
+            // renderer draws it above both halves.
+            let middle: [f64; 3] =
+                std::array::from_fn(|j| deformed[a][j] * 0.5 + deformed[b][j] * 0.5);
+            for half in [[deformed[a], middle], [middle, deformed[b]]] {
+                scene.lines.push(Line3d {
+                    points: half,
+                    color: color_of(i),
+                    width: member_width(i),
+                    pattern: displayed_pattern,
+                });
+            }
+            // A white marker gets a grey outline from the shared marker rule: an open circle.
+            scene.points.push(Point3d {
+                position: middle,
+                color: [0xFF, 0xFF, 0xFF],
+                radius: ZERO_MARKER_RADIUS,
+            });
+            continue;
+        }
         scene.lines.push(Line3d {
             points: [deformed[a], deformed[b]],
             color: color_of(i),
@@ -716,6 +800,21 @@ pub fn truss_diagnostic_svg(
     plot.plotted = plotted;
     plot.skipped = omitted;
     Ok(plot)
+}
+
+/// Return the SVG stroke attributes of one displayed 2D member of `width` pixels, with a leading
+/// space: a dashed member gets a dash of three widths and a gap of two widths with flat (butt) ends, so
+/// a wide member keeps visible gaps; a solid or dotted member keeps its pattern with round ends.
+pub(crate) fn member_stroke(pattern: LinePattern, width: f64) -> String {
+    if pattern == LinePattern::Dashed {
+        format!(
+            " stroke-dasharray=\"{:.2} {:.2}\" stroke-linecap=\"butt\"",
+            3.0 * width,
+            2.0 * width
+        )
+    } else {
+        format!("{} stroke-linecap=\"round\"", dash_attribute(pattern))
+    }
 }
 
 /// Return the SVG dash attribute of a stroke pattern, with a leading space, or an empty string
