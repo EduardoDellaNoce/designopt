@@ -41,7 +41,8 @@ training accuracy. It records this console output and two figures in a new
 - ``svm_classifier_3d.png``: the same for the 3-D case, with the decision isosurface, in the
   library view (elevation 24 degrees, azimuth -55 degrees). Markers behind the surface recede.
 
-A legend beside the axes of each figure names the marks and counts the designs of each group.
+A legend in two columns above the axes of each figure names the marks and counts the designs of
+each group.
 
 Then it shows the figures in windows. ``results_folder=None``, or the script option
 ``--no-save``, writes no file. ``show_figures=False``, or the script option ``--no-show``, opens
@@ -218,10 +219,11 @@ def run(
             # Matplotlib and the plotting views load only when a figure is drawn, so a run
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
-            from matplotlib.ticker import MultipleLocator
+            from matplotlib.lines import Line2D
+            from matplotlib.ticker import MultipleLocator, StrMethodFormatter
 
             from designoptpy.core.plotting.figures import save_figure
-            from designoptpy.core.plotting.style import figure_style, nearest_shape_size
+            from designoptpy.core.plotting.style import figure_style
             from designoptpy.surrogate.classifier_plotting import (
                 plot_classifier_decision_boundary_2d,
                 plot_classifier_decision_boundary_3d,
@@ -236,9 +238,9 @@ def run(
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
                     # pyplot registers the figures, so plt.show() can display them in windows.
-                    # A landscape figure with the legend beside the square axes: the legend
-                    # has seven entries, which above the axes would take a third of the height.
-                    figure_2d = plt.figure(figsize=nearest_shape_size(8.4, 5.2))
+                    # A square figure with the legend in two columns above the square axes:
+                    # lines and regions on the left, design marks on the right.
+                    figure_2d = plt.figure(figsize=(6.4, 6.4))
                     figures.append(figure_2d)
                     axes_2d = figure_2d.subplots()
                     # Training designs and support vectors first, then the zero-score contour
@@ -251,15 +253,27 @@ def run(
                     axes_2d.set_aspect("equal")
                     for coordinate_axis in (axes_2d.xaxis, axes_2d.yaxis):
                         coordinate_axis.set_major_locator(MultipleLocator(0.5))
+                        # Tick labels without trailing zeros, as mathematical text (the text
+                        # font has no minus sign). A format string keeps the figure picklable.
+                        coordinate_axis.set_major_formatter(StrMethodFormatter("${x:g}$"))
                     axes_2d.set_xlabel("$x_{1}$")
                     axes_2d.set_ylabel("$x_{2}$")
                     axes_2d.set_title("SVM classifier in 2-D")
-                    figure_2d.legend(loc="outside right upper", ncols=1, frameon=False)
+                    # The training marks come first in the axes, then the boundary and the
+                    # region keys. A legend fills its columns from the top, so the regions
+                    # take the left column and the marks the right one.
+                    handles, _ = axes_2d.get_legend_handles_labels()
+                    figure_2d.legend(
+                        handles=[*handles[3:], *handles[:3]],
+                        loc="outside upper center",
+                        ncols=2,
+                        frameon=False,
+                    )
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figure_2d, archive.path / "svm_classifier_2d.png")
 
-                    figure_3d = plt.figure(figsize=nearest_shape_size(8.4, 5.2))
+                    figure_3d = plt.figure(figsize=(6.4, 6.4))
                     figures.append(figure_3d)
                     axes_3d = figure_3d.add_subplot(projection="3d")
                     # At most five ticks per axis keep the tick labels of the square view apart.
@@ -273,12 +287,23 @@ def run(
                     axes_3d.set_xlabel("$x_{1}$", labelpad=10.0)
                     axes_3d.set_ylabel("$x_{2}$", labelpad=10.0)
                     axes_3d.set_zlabel("$x_{3}$")
-                    # A smaller box keeps the moved floor labels inside the square figure.
-                    axes_3d.set_box_aspect(None, zoom=0.9)
+                    # A slightly larger box fills the square cell below the legend; the moved
+                    # floor labels stay inside the figure.
+                    axes_3d.set_box_aspect(None, zoom=1.05)
                     axes_3d.set_title("SVM classifier in 3-D")
-                    # The same legend place as the 2-D view, so each saved file explains its
-                    # marks.
-                    figure_3d.legend(loc="outside right upper", ncols=1, frameon=False)
+                    # The legend of the 2-D view: the surface and the depth key on the left,
+                    # the design marks on the right. The axes list the surface first, then
+                    # the marks, then the depth key (when a marker is hidden). An empty entry
+                    # fills the left column.
+                    handles, _ = axes_3d.get_legend_handles_labels()
+                    left = [handles[0], *handles[4:]]
+                    left += [Line2D([], [], linestyle="none", label=" ")] * (3 - len(left))
+                    figure_3d.legend(
+                        handles=[*left, *handles[1:4]],
+                        loc="outside upper center",
+                        ncols=2,
+                        frameon=False,
+                    )
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figure_3d, archive.path / "svm_classifier_3d.png")

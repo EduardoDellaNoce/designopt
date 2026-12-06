@@ -310,7 +310,11 @@ fn main() -> Result<()> {
             .legend
             .retain(|entry| entry.symbol == SceneSymbol::Surface);
         for entry in &mut scene.legend {
-            entry.label = "decision boundary (accepted inside)".into();
+            // The label of the Python view. The translucent surface covers the markers behind it, so a
+            // second line explains why they look darker.
+            entry.label =
+                "decision boundary (score 0; accepted above 0)\nmarkers behind it look darker"
+                    .into();
             entry.color = BLUE;
         }
         let training_scene = classifier_training_scene(

@@ -209,7 +209,6 @@ def run(
                     (gaussian_line,) = axes.get_lines()
                     band, training_points = axes.collections
                     gaussian_line.set_label("Gaussian-process prediction")
-                    band.set_label("Gaussian process $\\pm 2$ standard deviations")
                     # A thinner prediction line and a darker band keep the band visible where
                     # the prediction and the true response lie on top of it.
                     gaussian_line.set_linewidth(1.2)
@@ -252,7 +251,9 @@ def run(
                         # whether each Gaussian-process error lies within its own uncertainty.
                         grid_prediction = gaussian.predict(grid)
                         # The lower band lies about zero, not about the prediction: a dotted
-                        # edge sets it apart, and its legend entry defines it.
+                        # edge sets it apart, and its legend entry defines it. The upper band
+                        # is too narrow to see here, so only the lower band has an entry; the
+                        # subtitle of the upper panel gives its largest half-width.
                         error_band = None
                         if grid_prediction.standard_deviation is not None:
                             half_width = 2.0 * grid_prediction.standard_deviation[:, 0]
@@ -266,7 +267,11 @@ def run(
                                 edgecolor=(*to_rgba(gaussian_line.get_color())[:3], 0.6),
                                 linewidth=0.8,
                                 linestyle=":",
-                                label=r"lower panel: $\pm 2$ standard deviations about zero",
+                                label=(
+                                    "$\\pm 2$ Gaussian-process\n"
+                                    "standard deviations\n"
+                                    "about zero (lower panel)"
+                                ),
                             )
                         error_axes.plot(
                             grid[:, 0],
@@ -297,19 +302,22 @@ def run(
                         # Replace the library legend with one that also names the added lines.
                         for legend in list(figure.legends):
                             legend.remove()
-                        # Reading order: the data, the truth, then each model.
+                        # Reading order, column by column: the data and the truth, the two
+                        # models, then the error band, whose entry has three short lines so
+                        # that three columns fit the figure width.
                         figure.legend(
                             handles=[
                                 training_points,
                                 true_line,
                                 gaussian_line,
-                                band,
                                 polynomial_line,
                                 *([] if error_band is None else [error_band]),
                             ],
                             loc="outside upper center",
-                            ncols=2,
+                            ncols=3,
                             frameon=False,
+                            borderpad=0.1,
+                            columnspacing=1.0,
                         )
                     if archive is not None:
                         assert archive.path is not None

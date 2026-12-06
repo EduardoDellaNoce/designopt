@@ -10,7 +10,7 @@ use crate::frame::{
 };
 use crate::panels::nest;
 use crate::style::{
-    BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, TEXT,
+    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, TEXT,
     nearest_shape_height,
 };
 use crate::{
@@ -1150,14 +1150,19 @@ fn accepted_tint() -> [u8; 3] {
 /// the envelope, the rejected side has a light red fill with a red hatch, and the accepted region
 /// an opaque green tint. A wide blue stroke under the opaque fill leaves only its outer half
 /// visible: the decision boundary, without the inner triangle edges. A thin grey outline marks the
-/// envelope, the prediction range.
-fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData) {
+/// envelope, the prediction range, and a closed frame marks the plot area. With `dense` (more than
+/// 40 training designs), the hatch is fainter, so the red crosses on it stay readable.
+fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData, dense: bool) {
     let (left, top) = canvas.point(canvas.x.low, canvas.y.high);
     let (right, bottom) = canvas.point(canvas.x.high, canvas.y.low);
     let red = rgb(BAD_COLOR);
+    // The hatch of the Python view: lines 6 pixels apart (12 pixels in the PNG export, as the
+    // Python hatch at its raster resolution), about 1 point wide, and strong enough that the
+    // rejected side is recognizable without color.
+    let hatch_opacity = if dense { 0.45 } else { 0.6 };
     write!(
         canvas.svg,
-        "<defs><pattern id=\"classifier-rejected\" width=\"8\" height=\"8\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"8\" height=\"8\" fill=\"{red}\" fill-opacity=\"0.12\"/><path d=\"M0,0v8\" stroke=\"{red}\" stroke-opacity=\"0.4\" stroke-width=\"0.8\"/></pattern></defs><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"{}\" fill-opacity=\"{OUTSIDE_RANGE_OPACITY}\"/>",
+        "<defs><pattern id=\"classifier-rejected\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{red}\" fill-opacity=\"0.12\"/><path d=\"M0,0v6\" stroke=\"{red}\" stroke-opacity=\"{hatch_opacity}\" stroke-width=\"1.4\"/></pattern></defs><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"{}\" fill-opacity=\"{OUTSIDE_RANGE_OPACITY}\"/>",
         right - left,
         bottom - top,
         rgb(PHASE_COLOR)
@@ -1191,11 +1196,73 @@ fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData) {
     let tint = rgb(accepted_tint());
     write!(
         canvas.svg,
-        "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"3.6\" stroke-linejoin=\"round\"/><path d=\"{path}\" fill=\"{tint}\" stroke=\"{tint}\" stroke-width=\"0.3\"/><rect {envelope} fill=\"none\" stroke=\"{}\" stroke-width=\"1\"/>",
+        "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"/><path d=\"{path}\" fill=\"{tint}\" stroke=\"{tint}\" stroke-width=\"0.3\"/><rect {envelope} fill=\"none\" stroke=\"{}\" stroke-width=\"1\"/><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"none\" stroke=\"{AXIS}\" stroke-width=\"1\"/>",
         rgb(BLUE),
-        rgb(PHASE_EDGE_COLOR)
+        2.0 * BOUNDARY_WIDTH,
+        rgb(PHASE_EDGE_COLOR),
+        right - left,
+        bottom - top
     )
     .unwrap();
+}
+
+/// Visible width in pixels of the decision boundary of a two-dimensional classifier view and of
+/// its legend key: the outer half of a stroke twice as wide. About the line width of the Python
+/// view relative to the figure.
+const BOUNDARY_WIDTH: f64 = 2.5;
+
+/// Width in pixels of a legend entry with this handle and text, as the legend layout measures it:
+/// the handle, a 6-pixel gap, the text, and a 22-pixel gap to the next entry.
+fn legend_entry_width(entry: &LegendEntry, size: f64) -> f64 {
+    let handle = match entry.handle {
+        Handle::Line { .. } | Handle::Patch { .. } => 30.0,
+        _ => 14.0,
+    };
+    handle + 6.0 + text_width(&entry.text, size) + 22.0
+}
+
+/// Arrange legend entries in two aligned columns, row by row: `left` in the first column and
+/// `right` in the second.
+///
+/// The legend centers each row, so the function pads each text with trailing spaces until all
+/// entries of a column have the same measured width, and fills a missing entry with an invisible
+/// one. Every row then has the same width, and the columns start at the same place in each row.
+/// SVG does not draw trailing spaces. The caller keeps a figure wide enough for two entries per
+/// row.
+fn two_column_legend(
+    left: Vec<LegendEntry>,
+    right: Vec<LegendEntry>,
+    size: f64,
+) -> Vec<LegendEntry> {
+    let pad = || LegendEntry {
+        text: String::new(),
+        handle: Handle::Patch {
+            fill: "none".into(),
+            opacity: 0.0,
+            stroke: None,
+        },
+    };
+    let rows = left.len().max(right.len());
+    let mut columns = [left, right];
+    for column in &mut columns {
+        column.resize_with(rows, pad);
+        let widest = column
+            .iter()
+            .map(|entry| legend_entry_width(entry, size))
+            .fold(0.0, f64::max);
+        // One space measures 0.67 em halves: 0.335 times the text size.
+        let space = 0.335 * size;
+        for entry in column.iter_mut() {
+            let missing = widest - legend_entry_width(entry, size);
+            let spaces = (missing / space).round() as usize;
+            entry.text.push_str(&" ".repeat(spaces));
+        }
+    }
+    let [left, right] = columns;
+    left.into_iter()
+        .zip(right)
+        .flat_map(|(first, second)| [first, second])
+        .collect()
 }
 
 /// Draw two-column classifier training designs as the accepted group, the rejected group, and
@@ -1211,15 +1278,20 @@ fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData) {
 /// two coordinates. It is drawn under the markers, so the reader can check whether the boundary
 /// separates the two groups: an opaque light green tint where the classifier accepts, a light red
 /// fill with a red hatch where it rejects, a blue decision boundary between them, and grey outside
-/// the queried envelope, the prediction range, which a thin grey outline marks.
+/// the queried envelope, the prediction range, which a thin grey outline marks. The plot area then
+/// has a closed frame and no grid. Above 40 samples, the hatch is fainter.
 /// `figure` sets the title, size, and `max_points`; `axes` sets the axis labels, axis limits, and
 /// `equal_aspect`, as for [`crate::scatter_svg`]. The accepted group is drawn as green filled
 /// circles, the rejected group as red crosses, and each support vector as a dark grey open ring
 /// about 1.8 times the class-marker radius, drawn last. Above 40 samples, the markers and rings are
-/// smaller and the rings lighter, so dense regions stay readable. The legend names the region
-/// keys (with a region), `accepted (label: <p>)`, the rejected text (`rejected (label: <o>)`,
-/// `rejected (other labels)`, or `rejected (no other label)`), and `support vector` when one is
-/// supplied; each group text ends with its count in parentheses, as in the scene legends.
+/// smaller and the rings lighter, so dense regions stay readable. The legend names
+/// `accepted (label: <p>)`, the rejected text (`rejected (label: <o>)`, `rejected (other labels)`,
+/// or `rejected (no other label)`), and `support vector` when one is supplied; each group text ends
+/// with its count in parentheses, as in the scene legends. With a region, the legend has two
+/// aligned columns: the region keys (`decision boundary (score 0)`,
+/// `predicted accepted (score above 0)`, `predicted rejected (score below 0)`, and
+/// `outside the prediction range (training extrema)`) on the left and the group texts on the
+/// right.
 /// Automatic axes include the support vectors and the envelope of the region. With
 /// `axes.equal_aspect` set to `None`, the axes share one screen scale when both axis labels end
 /// with the same unit in parentheses. `plotted` counts the training rows; `skipped` is zero,
@@ -1309,20 +1381,20 @@ pub fn classifier_training_svg(
     } else {
         (NEUTRAL_COLOR, 1.25)
     };
-    let mut legend = Vec::new();
+    let mut regions = Vec::new();
     if decision_region.is_some() {
         for (text, handle) in [
             (
-                "decision boundary",
+                "decision boundary (score 0)",
                 Handle::Line {
                     color: BLUE,
-                    width: 1.8,
+                    width: BOUNDARY_WIDTH,
                     dash: None,
                     marker: None,
                 },
             ),
             (
-                "predicted accepted",
+                "predicted accepted (score above 0)",
                 Handle::Patch {
                     fill: rgb(accepted_tint()),
                     opacity: 1.0,
@@ -1330,7 +1402,7 @@ pub fn classifier_training_svg(
                 },
             ),
             (
-                "predicted rejected",
+                "predicted rejected (score below 0)",
                 Handle::Patch {
                     fill: "url(#classifier-rejected)".into(),
                     opacity: 1.0,
@@ -1346,12 +1418,13 @@ pub fn classifier_training_svg(
                 },
             ),
         ] {
-            legend.push(LegendEntry {
+            regions.push(LegendEntry {
                 text: text.into(),
                 handle,
             });
         }
     }
+    let mut legend = Vec::new();
     let accepted_count = groups.accepted.iter().filter(|&&accepted| accepted).count();
     legend.push(LegendEntry {
         text: escape(&format!("{} ({accepted_count})", groups.accepted_text)),
@@ -1381,17 +1454,26 @@ pub fn classifier_training_svg(
             },
         });
     }
+    // With a region, the region keys take the first legend column and the design marks the
+    // second, as in the Python view.
+    let legend = if regions.is_empty() {
+        legend
+    } else {
+        two_column_legend(regions, legend, figure.text().legend)
+    };
     let decor = Decor {
         legend,
         // One opaque key marker of at least 3.5 pixels, as in the Python view.
         legend_marker: Some((radius.max(3.5), 1.0)),
         equal_aspect: spatial_equal_aspect(axes),
+        // A filled plot area has a closed frame and no grid, as in the Python view.
+        grid: decision_region.is_none(),
         items: "training samples",
         ..Decor::default()
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     if let Some(region) = decision_region {
-        draw_decision_region(&mut canvas, region);
+        draw_decision_region(&mut canvas, region, rows > 40);
     }
     // The accepted group first, then the rejected group, then the rings above both.
     for group in [true, false] {
@@ -1687,12 +1769,13 @@ struct FoldCell {
 /// screen scale. All panels of one measure share one range: the finite observed and predicted
 /// values, padded by 5 % of their span (5 % of `max(|value|, 1)` for a constant value). With
 /// `show_metrics`, the panel title holds `R² = <value>, RMSE = <value>` with three significant
-/// digits (with `PerFold` after `fold <k + 1>: `). `R² = 1 − <gap>` is written for
+/// digits, after `<name>: ` (`Pooled`) or `fold <k + 1>: ` (`PerFold`). In a grid of four or more
+/// columns, the RMSE takes a second title line. `R² = 1 − <gap>` is written for
 /// `0.995 <= R² < 1`, so the digits of a near-perfect fit stay visible. A nonfinite value or a
 /// `None` fold record reads `unavailable`. Without `show_metrics`, a `PerFold` panel title is
-/// `fold <k + 1>`, and a `Pooled` panel has none. With `PerFold` and `show_metrics`, a note above
-/// the panels gives the pooled metrics of each measure: `<name>, all folds pooled: R² = ...`. The
-/// count note below the panels appears only when a marker was omitted. The axes read
+/// `fold <k + 1>`, and a `Pooled` panel has none. With `PerFold` and `show_metrics`, a note line
+/// under the panels gives the pooled metrics of each measure:
+/// `all folds pooled: <name>: R² = ..., RMSE = ...; ...`. The count note below the panels appears only when a marker was omitted. The axes read
 /// `predicted <name>` and
 /// `observed <name>`. The legend reads `held-out prediction (<n> samples, <K> folds)` and, with
 /// the identity line, `predicted = observed`.
@@ -1886,8 +1969,18 @@ pub fn cross_validation_svg(
         + 10.0)
         .ceil();
     let titled = per_fold || options.show_metrics;
+    // Rows of four or more panels break each metrics title after R², as in the Python view, so a
+    // row of five folds keeps the panel width of a smaller grid.
+    let grid_columns = cells.iter().map(|cell| cell.column + 1).max().unwrap_or(1);
+    let two_line = options.show_metrics && grid_columns >= 4;
     // The fit title uses the tick-label size, so the fold metrics read as well as the axes.
-    let top_band = f64::from(TOP_BAND) + if titled { text.axes + 4.0 } else { 0.0 };
+    let title_lines = if two_line { 2.0 } else { 1.0 };
+    let top_band = f64::from(TOP_BAND)
+        + if titled {
+            title_lines * (text.axes + 4.0)
+        } else {
+            0.0
+        };
     let bottom_band = f64::from(if residuals { INNER_BAND } else { BOTTOM_BAND });
     let side = (f64::from(options.panel_width) - gutter - RIGHT_MARGIN)
         .min(f64::from(options.panel_height) - top_band - bottom_band)
@@ -1921,10 +2014,15 @@ pub fn cross_validation_svg(
             .collect();
         let axis = ranges[measure].unwrap_or(unit);
         let fit = |metrics: Option<&RegressionMetricsView<'_>>| {
-            fit_text(metrics.map(|m| (m.r_squared[measure], m.rmse[measure])))
+            let fit = fit_text(metrics.map(|m| (m.r_squared[measure], m.rmse[measure])));
+            if two_line {
+                fit.replacen(", ", "\n", 1)
+            } else {
+                fit
+            }
         };
         let note = match (cell.fold, options.show_metrics) {
-            (None, true) => fit(Some(&data.metrics)),
+            (None, true) => format!("{name}: {}", fit(Some(&data.metrics))),
             (None, false) => String::new(),
             (Some(fold), true) => format!(
                 "fold {}: {}",
@@ -2115,37 +2213,39 @@ pub fn cross_validation_svg(
             },
         });
     }
+    // Per-fold panels show the metrics of one fold; the footer line under the panels gives the
+    // pooled metrics of every measure, as in the Python view, so the reader can compare each
+    // fold with the whole.
+    let mut footer = Vec::new();
+    if per_fold && options.show_metrics {
+        footer.push(format!(
+            "all folds pooled: {}",
+            (0..measures)
+                .map(|measure| format!(
+                    "{}: {}",
+                    names[measure],
+                    fit_text(Some((
+                        data.metrics.r_squared[measure],
+                        data.metrics.rmse[measure]
+                    )))
+                ))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    if residuals {
+        footer.push("error = held-out prediction − observation".into());
+    }
     let svg = compose_figure(ComposedFigure {
         name: "Cross-validation predictions",
         text,
         title: String::new(),
-        // Per-fold panels show the metrics of one fold; one note line per measure gives the
-        // pooled metrics, so the reader can compare each fold with the whole.
-        header_notes: if per_fold && options.show_metrics {
-            (0..measures)
-                .map(|measure| {
-                    format!(
-                        "{}, all folds pooled: {}",
-                        names[measure],
-                        fit_text(Some((
-                            data.metrics.r_squared[measure],
-                            data.metrics.rmse[measure]
-                        )))
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        },
+        header_notes: Vec::new(),
         legend,
         legend_marker: Some((radius, opacity)),
         definitions: String::new(),
         cells: grid,
-        footer_notes: if residuals {
-            vec!["error = held-out prediction − observation".into()]
-        } else {
-            Vec::new()
-        },
+        footer_notes: footer,
         // The count note appears only when a row was omitted, so a complete figure carries no
         // implementation counts.
         count_note: if skipped > 0 {
@@ -2405,7 +2505,14 @@ pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
         top += line_step;
         note_line(&mut body, top, &line);
     }
-    let height = (top + 22.0).ceil();
+    // The count note takes the last line; without one, a small margin stays.
+    let height = (top
+        + if figure.count_note.is_empty() {
+            10.0
+        } else {
+            22.0
+        })
+    .ceil();
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>{}<g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">{body}<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
         escape(figure.name),

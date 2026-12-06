@@ -119,7 +119,6 @@ from matplotlib.ticker import (
     NullLocator,
     ScalarFormatter,
 )
-from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
@@ -130,6 +129,7 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     NEUTRAL_COLOR,
     PHASE_COLOR,
+    SHAPE_RATIOS,
     darker_color,
     figure_style,
     is_light_color,
@@ -380,9 +380,9 @@ class _PairKey(_OverlayKey):
 _LEGEND_RESERVE: WeakKeyDictionary[Figure, float] = WeakKeyDictionary()
 
 
-# A map or a volume view of one round: a square plot and a one-column legend beside it fill a
-# golden landscape figure. A legend above a square figure would take a third of its height.
-_PROGRESS_FIGURE_SIZE = nearest_shape_size(8.0, 8.0 / ((1.0 + 5.0**0.5) / 2.0))
+# A map or a volume view of one round: a square figure with the two-column legend above the
+# plot, the layout of the classifier views. Seven inches hold the two legend columns.
+_PROGRESS_FIGURE_SIZE = (7.0, 7.0)
 
 
 def _slice_figure_size(
@@ -470,11 +470,112 @@ def _keep_off_edges(figure: Figure) -> None:
         engine.set(rect=(0.015, 0.015, 0.97, top - 0.015))
 
 
+def _content_excess(figure: Figure, *, minimum_gap: float = 0.1) -> float:
+    """Return the empty height of a drawn figure beyond the gaps that its layout needs, in inches.
+
+    The function draws the figure without rendering and collects the vertical extents of the
+    axes (with titles, tick labels, and axis labels), the legends, and the figure texts. Each
+    empty band between them and at the top and bottom edge counts with the part above
+    ``minimum_gap`` inches.
+    """
+    figure.draw_without_rendering()
+    renderer = cast(Any, figure.canvas).get_renderer()
+    boxes = [axis.get_tightbbox(renderer) for axis in figure.axes if axis.get_visible()]
+    boxes += [legend.get_window_extent(renderer) for legend in figure.legends]
+    texts = [*figure.texts, getattr(figure, "_supxlabel", None)]
+    boxes += [
+        text.get_window_extent(renderer)
+        for text in texts
+        if text is not None and text.get_visible() and text.get_text()
+    ]
+    intervals = sorted((box.y0, box.y1) for box in boxes if box is not None)
+    gap = minimum_gap * figure.dpi
+    excess, reached = 0.0, 0.0
+    for low, high in intervals:
+        excess += max(0.0, low - reached - gap)
+        reached = max(reached, high)
+    excess += max(0.0, figure.bbox.height - reached - gap)
+    return excess / figure.dpi
+
+
+def _fit_height_to_content(figure: Figure, *, lower_shape: bool = True) -> None:
+    """Remove the empty bands of a figure whose panels keep their aspect ratio.
+
+    A panel with a fixed aspect ratio cannot grow into spare height, so the constrained layout
+    leaves empty bands between the legend above the panels, the panels, and the footer below
+    them. With ``lower_shape``, the figure first takes the lowest allowed shape of the same
+    width that holds the drawn content; the panels then shrink by at most 3 %. The legend and
+    the footer then move next to the panels, and the remaining spare height becomes equal
+    margins at the top and bottom edge.
+
+    Parameters
+    ----------
+    figure : Figure
+        Complete figure with the constrained layout of :func:`figure_style`, after
+        :func:`_keep_off_edges`, with at most one legend.
+    lower_shape : bool, default=True
+        Allow a lower figure shape of the same width.
+    """
+    engine = figure.get_layout_engine()
+    if not isinstance(engine, ConstrainedLayoutEngine):
+        return
+    width, height = figure.get_size_inches()
+    if lower_shape:
+        needed = height - _content_excess(figure)
+        shapes = sorted(width / ratio for ratio in SHAPE_RATIOS.values())
+        lower = [shaped for shaped in shapes if 0.97 * needed <= shaped < height - 1e-6]
+        if lower:
+            figure.set_size_inches(width, lower[0])
+            height = lower[0]
+    if len(figure.legends) > 1:
+        return
+    # The constrained layout keeps a legend above the layout at the top edge and a footer at
+    # the bottom edge; a legend with a reserved band (see _figure_legend) also sits at the top
+    # edge. Both are placed by hand here instead: the legend directly above the panels and
+    # the footer directly below them. The layout rectangle then spans the band between them,
+    # which the panels fill.
+    figure.draw_without_rendering()
+    renderer = cast(Any, figure.canvas).get_renderer()
+    pixels = figure.dpi * height
+    boxes = [axis.get_tightbbox(renderer) for axis in figure.axes if axis.get_visible()]
+    panels = [box for box in boxes if box is not None]
+    if not panels:
+        return
+    content = max(box.y1 for box in panels) - min(box.y0 for box in panels)
+    legend = figure.legends[0] if figure.legends else None
+    legend_height = 0.0 if legend is None else legend.get_window_extent(renderer).height
+    footer = getattr(figure, "_supxlabel", None)
+    if footer is not None and not (footer.get_visible() and footer.get_text()):
+        footer = None
+    footer_height = 0.0 if footer is None else footer.get_window_extent(renderer).height
+    # The layout pads its rectangle by h_pad on each side, which is the gap to the legend
+    # and to the footer.
+    pad = 2.0 * float(engine.get()["h_pad"]) * figure.dpi
+    margin = max(0.015 * pixels, 0.5 * (pixels - legend_height - footer_height - content - pad))
+    top = pixels - margin - legend_height
+    bottom = margin + footer_height
+    if legend is not None:
+        # The legend keeps its border padding below the anchor point.
+        shift = legend.borderaxespad * legend.prop.get_size_in_points() * figure.dpi / 72.0
+        legend.set_bbox_to_anchor(
+            (0.5, 1.0 - (margin - shift) / pixels), transform=figure.transFigure
+        )
+    if footer is not None:
+        figure.supxlabel(
+            footer.get_text(),
+            y=margin / pixels,
+            va="bottom",
+            fontsize=footer.get_fontsize(),
+            color=footer.get_color(),
+        )
+    left, _, rect_width, _ = engine.get()["rect"]
+    engine.set(rect=(left, bottom / pixels, rect_width, (top - bottom) / pixels))
+
+
 def _figure_legend(
     figure: Figure,
     *groups: Sequence[Artist | _OverlayKey],
     rows: int = 0,
-    beside: bool = False,
 ) -> None:
     """Add the legend above the axes, in the most compact layout that fits the figure width.
 
@@ -496,28 +597,10 @@ def _figure_legend(
         inch plus 0.12 inch, or the drawn legend height when that is larger. Rows with
         subscripts are slightly taller than plain rows, so a legend sized by its content would
         move the axes by a few pixels between figures.
-    beside : bool, default=False
-        True places all entries in one column at the upper right, beside the axes, and
-        ignores ``rows``. A landscape figure with a square plot then uses its width.
     """
     used = [list(group) for group in groups if group]
     flat = [handle for group in used for handle in group]
     layouts: list[tuple[list[Artist | _OverlayKey], int]] = []
-    if beside:
-        side_legend = figure.legend(
-            handles=flat,
-            labels=[str(handle.get_label()) for handle in flat],
-            handler_map={
-                _OverlayKey: HandlerTuple(ndivide=1),
-                _PairKey: HandlerTuple(ndivide=None),
-            },
-            loc="outside right upper",
-            ncols=1,
-            frameon=False,
-            borderpad=0.1,
-        )
-        _opaque_scatter_keys(side_legend)
-        return
     if len(used) > 1:
         rows = max(rows, *(len(group) for group in used))
         padded: list[Artist | _OverlayKey] = []
@@ -626,8 +709,9 @@ def plot_data_scatter_full(
     matplotlib.figure.Figure
         New figure. ``figure.axes`` holds one axes per drawn grid cell, in row-major grid
         order; unused grid cells hold no axes. With ``pairs="all"``, the diagonal cells hold
-        the histograms (sample count against value, without count ticks), and the panels of
-        one grid column share the horizontal axis. Only the bottom row and the left column
+        the histograms (sample count against value, on one count scale marked at the right
+        of the first histogram, or of the last one with ``full_grid``), and the panels of one
+        grid column share the horizontal axis. Only the bottom row and the left column
         carry labels. A note states the sample, design-variable, and measure counts. The
         figure grows with the grid, so many columns stay readable.
 
@@ -678,6 +762,9 @@ def plot_data_scatter_full(
             )
             column_axes: dict[int, Axes] = {}
             row_axes: dict[int, Axes] = {}
+            histograms: list[Axes] = []
+            # Largest count of any histogram bin.
+            peak = 0.0
             for row, column in cells:
                 place = grid[
                     row + int(split and row >= variable_count),
@@ -695,14 +782,15 @@ def plot_data_scatter_full(
                     row_axes.setdefault(row, axis)
                 if diagonal:
                     values = data[:, column]
-                    axis.hist(
+                    counts, _, _ = axis.hist(
                         values[np.isfinite(values)],
                         bins="auto",
                         color=to_rgba(_PREDICTION_COLOR, 0.45),
                         edgecolor=darker_color(_PREDICTION_COLOR),
                         linewidth=0.6,
                     )
-                    # The counts need no scale: the shape of the spread is the message.
+                    histograms.append(axis)
+                    peak = max(peak, float(np.max(counts, initial=0.0)))
                     axis.yaxis.set_major_locator(NullLocator())
                     axis.spines["left"].set_visible(False)
                 else:
@@ -725,11 +813,24 @@ def plot_data_scatter_full(
                     axis.set_ylabel(names[row])
                 if diagonal and row == 0 and full_grid:
                     axis.set_ylabel(names[0])
+            # Every column has the same samples, so one count scale serves all histograms.
+            # It is marked once, at the right of a histogram with no panel to its right: the
+            # first one in the lower triangle, the last one in the full grid.
+            for axis in histograms:
+                axis.set_ylim(0.0, 1.05 * max(peak, 1.0))
+            if histograms:
+                scale_axis = histograms[-1 if full_grid else 0]
+                scale_axis.yaxis.set_major_locator(FixedLocator([0.0, peak]))
+                scale_axis.yaxis.set_major_formatter(FuncFormatter(_general_math_tick))
+                scale_axis.yaxis.tick_right()
+                scale_axis.tick_params(axis="y", labelright=True, labelleft=False)
+            marked = "last" if full_grid else "first"
             note = (
                 f"{_count(data.shape[0], 'sample')}, "
                 f"{_count(designs.shape[1], 'design variable')}, "
                 f"{_count(outputs.shape[1], 'measure')}\n"
-                "diagonal: histogram of each column (sample count)\n"
+                "diagonal: histogram of each column on one count scale\n"
+                f"(0 to {int(peak)} samples, marked on the {marked} histogram)\n"
                 "tinted: measure against design variable"
             )
             if full_grid or size < 3:
@@ -843,11 +944,14 @@ def plot_cross_validation_predictions(
         values that :func:`~designoptpy.surrogate.validation.cross_validate` computed, with
         any diagnostic weights of that call: ``result.metrics``, or with
         ``panels="per-fold"`` the record of the panel's fold in ``result.fold_metrics``. A
-        metric that is not finite reads "unavailable".
+        pooled title starts with the measure name. With ``panels="per-fold"``, a line under
+        the panels also gives the pooled metrics of every measure, the reference for the fold
+        spread. A metric that is not finite reads "unavailable".
     show_residuals : bool, default=False
         True adds a residual panel below each panel: predicted minus observed, against the
         observed value, on the same horizontal axis. Its vertical range is symmetric about
-        zero.
+        zero. It is 0.8 times as high as wide, or higher, up to square, when the figure has
+        spare height.
     panels : {"pooled", "per-fold"}, default="pooled"
         ``"pooled"`` draws one panel per measure with the held-out rows of all folds.
         ``"per-fold"`` draws one panel per measure and fold, with the rows whose
@@ -1039,7 +1143,9 @@ def plot_cross_validation_predictions(
                     if narrow:
                         # A narrow panel takes the RMSE on a second title line.
                         fit = fit.replace(", ", "\n")
-                    title = fit if fold is None else f"{title}: {fit}"
+                    # A pooled title starts with the measure, so each column is named at
+                    # its top.
+                    title = f"{name}: {fit}" if fold is None else f"{title}: {fit}"
                 if title:
                     axis.set_title(title, fontsize=11.0, color=NEUTRAL_COLOR)
                 if left:
@@ -1080,15 +1186,39 @@ def plot_cross_validation_predictions(
                     residual_axis.set_ylabel(f"error in {name}")
             if handles:
                 _figure_legend(figure, handles)
+            footer = []
+            if per_fold and show_metrics:
+                # The pooled metrics of every measure, under the panels: the reference for
+                # the spread of the fold metrics.
+                footer.append(
+                    "all folds pooled: "
+                    + "; ".join(
+                        f"{names[index]}: "
+                        + _fit_text(
+                            float(result.metrics.r_squared[index]),
+                            float(result.metrics.rmse[index]),
+                        )
+                        for index in range(count)
+                    )
+                )
             if show_residuals:
                 # The residual panels share one definition, stated once under the panels.
-                figure.supxlabel(
-                    "error = held-out prediction $-$ observation",
-                    fontsize=11.0,
-                    color=NEUTRAL_COLOR,
-                )
+                footer.append("error = held-out prediction $-$ observation")
+            if footer:
+                figure.supxlabel("\n".join(footer), fontsize=11.0, color=NEUTRAL_COLOR)
             figure.align_ylabels()
             _keep_off_edges(figure)
+            if show_residuals:
+                # The square panels fill their width, so spare height goes to the residual
+                # panels, up to square ones.
+                residual_axes = figure.axes[1::2]
+                spare = _content_excess(figure) / rows
+                width = residual_axes[0].get_position().width * figure.get_figwidth()
+                aspect = min(1.0, _RESIDUAL_ASPECT + 0.9 * spare / width)
+                for residual_axis in residual_axes:
+                    residual_axis.set_box_aspect(aspect)
+                grid.set_height_ratios([1.0, aspect] * rows)
+            _fit_height_to_content(figure)
             return figure
         except BaseException:
             plt.close(figure)
@@ -2468,8 +2598,8 @@ def plot_top_down_iteration_progress(
                             figures,
                         )
                         continue
-                    # A map of two design variables or a cube: a square plot with the
-                    # legend beside it, in a landscape figure.
+                    # A map of two design variables or a cube: a square figure with the
+                    # legend above the plot.
                     figure = _new_figure(_PROGRESS_FIGURE_SIZE, figure_options, figures)
                     handles: list[Artist | _OverlayKey] = []
                     unreached: list[str] = []
@@ -2555,12 +2685,14 @@ def plot_top_down_iteration_progress(
                     axis.set_ylabel(x_names[1])
                     # A wider title gap: the top tick label of a map reaches above the frame.
                     axis.set_title(f"{title}\n{counts}", fontsize=12.0, pad=10.0)
-                    # Regions and limits first, then the designs.
-                    _figure_legend(
-                        figure, handles[:region_count], handles[region_count:], beside=True
-                    )
+                    # Regions and limits in the left legend column, the designs in the right.
+                    _figure_legend(figure, handles[:region_count], handles[region_count:])
         for figure in figures:
             _keep_off_edges(figure)
+            # A square map leaves spare height; the legend then sits directly above it. The
+            # shape stays, so every iteration has the same figure size, and the legend rows
+            # and title lines are the same in every iteration, so the axes keep their place.
+            _fit_height_to_content(figure, lower_shape=False)
         return tuple(figures)
     except BaseException:
         for figure in figures:
@@ -2704,8 +2836,8 @@ def _observation_figure(
     # The second title line is long; with many observed designs it wraps instead of
     # leaving the figure.
     axis.set_title(title, fontsize=12.0, wrap=True)
-    # The legend lies beside the plot, as in the predicted figures.
-    _figure_legend(figure, regions, [points, chosen], beside=True)
+    # The legend lies above the plot, as in the predicted figures.
+    _figure_legend(figure, regions, [points, chosen])
     return figure
 
 
@@ -3290,17 +3422,19 @@ def plot_top_down_learning_history(
         visible where it meets a measure line. A round without a snapshot leaves a gap, and a
         comparison design with a nonfinite prediction is left out of that round's share. The
         vertical axis is linear from zero to the resolution (one comparison design, drawn
-        dotted) and logarithmic above it, so a change of a few designs stays visible next to a
-        large early change. It ends at the first power of ten above the largest share, at most
-        100 %.
+        dotted, with a labeled tick) and logarithmic above it, so a change of a few designs
+        stays visible next to a large early change. Its top tick is the first power of ten at
+        or above the largest share, at most 100 %. A grey line under the title says how to
+        read the axis.
         The title calls the status of the last snapshot settled only when no comparison
         design differs; otherwise it states the share that still differs. With several
         measures, the status is the combined one, and the title names each measure whose own
         last share is at or above the resolution.
 
         ``figure.axes[1]`` holds the number of designs evaluated in each round: a filled
-        yellow bar for a limit round and an open bar with a purple outline and dot hatch for
-        an exploration round, so the kinds differ also without color. Above 40 rounds, steps
+        yellow bar for a limit round (designs near a predicted limit) and an open bar with a
+        purple outline and dot hatch for an exploration round, so the kinds differ also
+        without color. Above 40 rounds, steps
         replace the bars. The title states the initial design count.
 
     Raises
@@ -3429,22 +3563,26 @@ def plot_top_down_learning_history(
             # shows the full range from 0 to 100 % and keeps small late changes visible.
             resolution = 100.0 / sample_count
             share_axis.set_yscale("symlog", linthresh=resolution, linscale=0.6)
-            # The axis ends at the first power of ten above the largest share, so small
-            # shares use the height of the panel. Zero lies a little above the frame, so a
-            # zero line stays visible.
+            # The top tick is the first power of ten at or above the largest share, so small
+            # shares use the height of the panel; the axis ends a little above it, so a
+            # marker at the top stays whole. Zero lies a little above the frame, so a zero
+            # line stays visible.
             drawn_shares = np.concatenate((shares.ravel(), combined.ravel()))
             drawn_shares = drawn_shares[np.isfinite(drawn_shares)]
-            peak = max(float(np.max(drawn_shares, initial=0.0)) * 1.2, 2.0 * resolution)
+            peak = max(float(np.max(drawn_shares, initial=0.0)), 2.0 * resolution)
             top = min(100.0, 10.0 ** np.ceil(np.log10(peak)))
-            share_axis.set_ylim(-0.3 * resolution, top)
+            share_axis.set_ylim(-0.3 * resolution, 1.3 * top)
+            # The resolution has a labeled tick: the linear part ends there. A power of ten
+            # less than a factor of 2.5 above it is left out, so the labels do not touch.
             share_axis.yaxis.set_major_locator(
                 FixedLocator(
                     [
                         0.0,
+                        resolution,
                         *(
                             value
                             for value in (0.01, 0.1, 1.0, 10.0, 100.0)
-                            if resolution <= value <= top
+                            if 2.5 * resolution <= value <= top
                         ),
                     ]
                 )
@@ -3461,21 +3599,8 @@ def plot_top_down_learning_history(
                 label=f"counting resolution: ${resolution:.3g}$ $\\%$ (1 of {sample_count})",
             )
             share_axis.axhline(resolution, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0)
-            # Two short slanted strokes on the vertical axis mark the change from the linear
-            # part (zero to the resolution) to the logarithmic part.
-            mark = blended_transform_factory(share_axis.transAxes, share_axis.transData)
-            for offset in (0.35, 0.65):
-                height = offset * resolution
-                share_axis.plot(
-                    [-0.012, 0.012],
-                    [height * 0.8, height * 1.2],
-                    transform=mark,
-                    color="black",
-                    linewidth=0.8,
-                    clip_on=False,
-                )
             handles.append(floor)
-            share_axis.set_ylabel("status differs\nfrom model after\nlast update ($\\%$)")
+            share_axis.set_ylabel("status differs from\nthe final model ($\\%$)")
             # The last snapshot tells whether the boundary settled before the last update.
             reference = combined if len(columns) > 1 else shares[:, 0] if columns else combined
             finite_last = reference[np.isfinite(reference)]
@@ -3525,10 +3650,17 @@ def plot_top_down_learning_history(
                 settled += " " + "\n".join(
                     ", ".join(moving[start : start + 3]) for start in range(0, len(moving), 3)
                 )
-            share_axis.set_title(
-                f"{settled}\n"
+            # The result is the title; the grey line under it says how to read the axis.
+            share_axis.set_title(settled, fontsize=12.0, pad=20.0)
+            share_axis.annotate(
                 f"share of {sample_count} random designs (stability, not accuracy); "
-                "logarithmic above the resolution",
+                "linear up to the resolution, logarithmic above",
+                xy=(0.5, 1.0),
+                xycoords="axes fraction",
+                xytext=(0.0, 5.0),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
                 fontsize=10.0,
                 color=NEUTRAL_COLOR,
             )
@@ -3541,14 +3673,17 @@ def plot_top_down_learning_history(
                     ha="center",
                     color=NEUTRAL_COLOR,
                 )
-            # Limit rounds are filled bars. Exploration rounds are open bars: a white face
+            # A limit round evaluates designs near a predicted limit; an exploration round
+            # also evaluates designs predicted inside and outside the limits (see
+            # designoptpy.surrogate.top_down). Limit rounds are filled bars.
+            # Exploration rounds are open bars: a white face
             # with a dark purple outline and dot hatch (not the diagonal hatch of predicted
             # violations). The round kinds then differ by fill and texture, not only by
             # color, and the open bars carry no pink mass that could read as "bad".
             for kind, chosen, color, hatch, fill in (
-                ("evaluated in a limit round", limit_rounds, _LIMIT_ROUND_COLOR, None, 0.5),
+                ("evaluated near a predicted limit", limit_rounds, _LIMIT_ROUND_COLOR, None, 0.5),
                 (
-                    "evaluated in an exploration round",
+                    "evaluated for exploration",
                     ~limit_rounds,
                     _EXPLORATION_ROUND_COLOR,
                     "..",

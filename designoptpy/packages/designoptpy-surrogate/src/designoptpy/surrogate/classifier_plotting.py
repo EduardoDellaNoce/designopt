@@ -49,7 +49,7 @@ from matplotlib import rc_context
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.cbook import normalize_kwargs
-from matplotlib.colors import to_rgba
+from matplotlib.colors import to_hex, to_rgba
 from matplotlib.figure import Figure
 from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.legend import Legend
@@ -65,7 +65,13 @@ from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core.arrays import FloatArray, as_samples
 from designoptpy.core.plotting.level_sets import crosses_level, marching_tetrahedra
-from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, NEUTRAL_COLOR, figure_style
+from designoptpy.core.plotting.style import (
+    BAD_COLOR,
+    GOOD_COLOR,
+    NEUTRAL_COLOR,
+    darker_color,
+    figure_style,
+)
 from designoptpy.surrogate.boundary_plotting import (
     _CONTOUR_STYLE,
     _SURFACE_STYLE,
@@ -87,11 +93,13 @@ from designoptpy.surrogate.model_protocols import _real_numeric_array
 # Fraction of the training range added on each side of the two-dimensional view, so that
 # the markers of the extreme training points are not cut by the frame.
 _VIEW_MARGIN = 0.06
-# Opacity of the optional predicted-side fills, and the color of the rejected-side hatch
-# (the red of rejected designs at 45 % opacity).
+# Opacity of the optional predicted-side fills, and the color and line width of the
+# rejected-side hatch: the red of rejected designs, strong enough that the rejected side
+# stays recognizable without color, and lighter above 40 training designs.
 _SIDE_OPACITY = 0.12
-_SIDE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.35)
-_DENSE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.22)
+_SIDE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.6)
+_DENSE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.45)
+_HATCH_WIDTH = 1.0
 
 
 class DecisionClassifier(Protocol):
@@ -159,6 +167,7 @@ def plot_classifier_decision_boundary_2d(
         hatch is fainter above 40 training designs, so that red crosses on it stay readable.
         The axes outside the training range become grey ("outside the prediction range
         (training extrema)"), as in the progress maps of :mod:`designoptpy.surrogate.plotting`.
+        The filled axes get a closed frame and no grid.
     **artist_options : object
         Properties for :meth:`Axes.contour`. They replace the default blue 1.8-point line; a
         ``colors`` or ``cmap`` replaces the default color. ``label`` replaces the default
@@ -198,6 +207,11 @@ def plot_classifier_decision_boundary_2d(
     ).reshape(first.shape)
     if not crosses_level(scores, level):
         return ()
+    if show_predicted_sides:
+        # The sides fill the axes, so the frame is closed and the grid would only cover them.
+        for spine in axes.spines.values():
+            spine.set_visible(True)
+        axes.grid(False)
     contour_options = _with_defaults(_CONTOUR_STYLE, artist_options)
     # A contour set cannot carry a legend entry, so the label goes to a proxy line.
     number = _number(level).strip("$")
@@ -274,7 +288,7 @@ def plot_classifier_decision_boundary_2d(
     )
     # A separate hatch layer without the fill opacity: an artist opacity also fades its
     # hatch, which would then vanish in grayscale.
-    with rc_context({"hatch.color": hatch_color, "hatch.linewidth": 0.8}):
+    with rc_context({"hatch.color": hatch_color, "hatch.linewidth": _HATCH_WIDTH}):
         hatch_layer = plot_axes.contourf(
             first,
             second,
@@ -334,9 +348,10 @@ def plot_classifier_decision_boundary_3d(
 
     The function sets the axes limits to the training range, the camera angles (elevation 24
     degrees, azimuth -55 degrees), and at most four round ticks per axis, so that the tick
-    labels of neighboring axes do not collide. It keeps the vertical axis and the roll of the
-    caller's camera. The shaded side of the surface faces the camera. It changes no font or
-    axis label.
+    labels of neighboring axes do not collide. Where the accepted region reaches the training
+    range, a cap on the box face closes the surface and a thin grey line marks the cut. It
+    keeps the vertical axis and the roll of the caller's camera. The shaded side of the
+    surface faces the camera. It changes no font or axis label.
 
     Parameters
     ----------
@@ -421,6 +436,20 @@ def plot_classifier_decision_boundary_3d(
     # The legend key keeps one color, whatever the shading of the surface.
     collection = _ShadedSurface(faces, **surface_options)
     axes.add_collection3d(collection)
+    if len(faces) and collection.face_color[3] > 0.0:
+        from designoptpy.surrogate.plotting import _draw_box_cuts
+
+        # Where the accepted region reaches the training range, the surface ends at a box
+        # face. A cap in a darker tone of the surface closes it there, and a grey line marks
+        # the cut, so the opening does not read as a hole. The caps fill the accepted part of
+        # a face: the part below the negated level.
+        _draw_box_cuts(
+            axes,
+            (first, second, third),
+            -scores,
+            -level,
+            (*darker_color(to_hex(collection.face_color), 0.85), collection.face_color[3]),
+        )
     # At most four round ticks per axis keep the tick labels of neighbouring axes apart.
     for coordinate_axis in (axes.xaxis, axes.yaxis, axes.zaxis):
         coordinate_axis.set_major_locator(MaxNLocator(nbins=3, steps=[1.0, 2.0, 2.5, 5.0, 10.0]))
@@ -1126,6 +1155,7 @@ def plot_classifier_slices(
     from designoptpy.core.validation import validate_integer
     from designoptpy.surrogate.plotting import (
         _figure_legend,
+        _fit_height_to_content,
         _keep_off_edges,
         _slice_figure_size,
     )
@@ -1326,6 +1356,9 @@ def plot_classifier_slices(
             right = [h for h, t in zip(handles, legend_labels, strict=True) if t.startswith(marks)]
             _figure_legend(figure, left, right)
             _keep_off_edges(figure)
+            # Square panels fill the width; the figure takes the lowest shape that holds
+            # them, with the legend directly above and the footer directly below.
+            _fit_height_to_content(figure)
             return figure
         except BaseException:
             plt.close(figure)
