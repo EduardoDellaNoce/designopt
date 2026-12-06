@@ -83,9 +83,10 @@ use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
 use designopt_plotting::style::{CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
     AxesOptions, AzimuthRotationOptions, Camera3d, CandidateSliceData, FigureOptions, NamedPlot,
-    Scene3d, SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SvgPlot, TrussRegionLayer,
-    TrussStructureData, TrussStructureOptions, azimuth_rotation_frame, sso_comparison_views,
-    sso_metric_views, truss_structure_scene, truss_structure_with_regions_svg,
+    Scene3d, SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SvgPlot,
+    TrussDeformationOptions, TrussRegionLayer, TrussStructureData, TrussStructureOptions,
+    azimuth_rotation_frame, sso_comparison_views, sso_metric_views, truss_structure_scene,
+    truss_structure_with_regions_svg,
 };
 use designopt_point::accounting::EvaluationBudget;
 use designopt_point::constrained::{ConstrainedOptions, SqpOptions};
@@ -2096,7 +2097,9 @@ pub struct MovableNodeTrussFigure {
 ///
 /// Each region is classified on a grid over its plot envelope with the step 0.01 (2D) or 0.05
 /// (3D) of each envelope width (`sso_figures::region_slice`). The figure size is
-/// [`crate::PANEL_SIZE`] times `study.figure_size_multiplier`. The primitive limit is raised to
+/// [`crate::PANEL_SIZE`] times `study.figure_size_multiplier`; a spatial figure is square, with
+/// the panel height as its side, because a spatial scene is about as tall as it is wide. The
+/// primitive limit is raised to
 /// the primitive count of the figure, so a large figure is never subsampled. A spatial study is
 /// viewed orthographically from [`movable_node_view_angles`], else from the default camera, and
 /// the figure keeps the scene and camera for the rotation of [`write_movable_node_figure`].
@@ -2234,9 +2237,18 @@ pub fn movable_node_truss_figure(
         }
         camera
     });
+    // Many overlaid sampled trusses are drawn at half the width (1.5 points), so the spread of the samples, the
+    // initial truss, and the boxes stay visible between them. One sampled truss keeps the default width. A spatial
+    // wall covers the supports with a margin of 0.2 of their range, so it does not dominate the scene.
+    let mut sample_options = TrussDeformationOptions::default();
+    if sample_count > 1 {
+        sample_options.maximum_linewidth = 2.1;
+    }
     let style = TrussStructureOptions {
+        sample_options,
         sample_colors: vec![YELLOW; sample_count],
         show_wall: true,
+        wall_margin_fraction: three_d.then_some(0.2),
         show_loads: true,
         show_legend: true,
         camera: camera.clone(),
@@ -2267,8 +2279,14 @@ pub fn movable_node_truss_figure(
         })
         .sum();
     let primitives = members_and_markers + region_primitives + 6 + 3 * positions.nrows();
+    // A square spatial figure keeps the scale of the scene and has no blank side bands.
+    let width = if three_d {
+        defaults.height
+    } else {
+        defaults.width
+    };
     let options = FigureOptions {
-        width: (f64::from(defaults.width) * multiplier).round() as u32,
+        width: (f64::from(width) * multiplier).round() as u32,
         height: (f64::from(defaults.height) * multiplier).round() as u32,
         max_points: defaults.max_points.max(primitives),
         ..defaults

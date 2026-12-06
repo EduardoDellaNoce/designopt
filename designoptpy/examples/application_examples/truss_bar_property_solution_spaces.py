@@ -126,8 +126,10 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from matplotlib.transforms import Bbox
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import NDArray
@@ -143,7 +145,7 @@ from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
-from designoptpy.core.plotting.figures import save_print_figure
+from designoptpy.core.plotting.figures import save_print_figure, set_figure_size
 from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
     TOL_BRIGHT,
@@ -222,6 +224,9 @@ _VALIDATION_SEED_OFFSET: Final[int] = 104_729
 # square (designoptpy.core.plotting.style.figure_size). Raster files have the shared
 # resolution of 200 dots per inch.
 _FIGURE_SIZE_CM: Final[tuple[float, float]] = ((1.0 + math.sqrt(5.0)) / 2.0 * 8.5, 8.5)
+# A planar truss of a bar-property study is long and flat, so its figure is 2:1 at the same
+# height: the truss then fills more of the frame.
+_PLANAR_TRUSS_FIGURE_SIZE_CM: Final[tuple[float, float]] = (2.0 * 8.5, 8.5)
 _ELEMENT_LABELS: Final[dict[int, tuple[str, ...]]] = {
     3: ("Element radius [m]", "Element thickness [m]", "Young's modulus [Pa]"),
     2: ("Element thickness [m]", "Young's modulus [Pa]"),
@@ -661,7 +666,7 @@ def run(
                     save_print_figure(
                         figure,
                         run_folder / stem,
-                        size=_FIGURE_SIZE_CM,
+                        size=_truss_figure_size(study) if stem == "Truss" else _FIGURE_SIZE_CM,
                         print_format=("png",),
                     )
 
@@ -1353,6 +1358,16 @@ def _plot_material_figures(
     return figures
 
 
+def _truss_figure_size(study: BarPropertyTrussStudy) -> tuple[float, float]:
+    """Return the saved size, in centimeters, of the truss figure of :func:`_plot_truss_figure`.
+
+    A planar truss gets the 2:1 size, a spatial truss the golden size of the other figures.
+    """
+    if study.definition.node_positions.shape[1] == 2:
+        return _PLANAR_TRUSS_FIGURE_SIZE_CM
+    return _FIGURE_SIZE_CM
+
+
 def _plot_truss_figure(study: BarPropertyTrussStudy) -> Figure:
     """Plot the truss with its bar numbers, the support wall, and the load.
 
@@ -1360,24 +1375,51 @@ def _plot_truss_figure(study: BarPropertyTrussStudy) -> Figure:
     -------
     matplotlib.figure.Figure
         Pyplot figure with two-dimensional axes for a planar truss and three-dimensional axes for
-        a spatial truss. The axes are hidden.
+        a spatial truss. The axes are hidden. A legend in one row above the truss names the
+        truss, the support wall, and the load, as in DesignOptRs. A planar truss and its legend
+        are centered together in the figure. Save it at :func:`_truss_figure_size`.
     """
     with plt.rc_context(figure_style()):
         figure = plt.figure()
         try:
             spatial = study.definition.node_positions.shape[1] == 3
             axes = figure.add_subplot(projection="3d") if spatial else figure.subplots()
-            plot_truss_structure(
+            structure = plot_truss_structure(
                 axes,
                 study.definition,
                 initial_options={"show_bar_numbers": True},
                 show_wall=True,
                 show_loads=True,
+                show_legend=True,
+                legend_options={"loc": "lower center", "bbox_to_anchor": (0.5, 1.0), "ncols": 3},
             )
+            if not spatial and structure.legend is not None:
+                set_figure_size(figure, _truss_figure_size(study), units="centimeters")
+                _center_with_legend(axes, structure.legend)
         except BaseException:
             plt.close(figure)
             raise
     return figure
+
+
+def _center_with_legend(axes: Axes, legend: Legend) -> None:
+    """Anchor an equal-aspect axes box so that it and its legend are centered in the layout cell.
+
+    Matplotlib centers the box alone in its cell, so a legend above a flat truss leaves a wide
+    empty band below it. The box size does not depend on the anchor, so one layout pass at the
+    saved figure size gives the anchor of the centered block.
+    """
+    figure = axes.get_figure(root=True)
+    assert figure is not None
+    figure.draw_without_rendering()
+    cell = axes.get_position(original=True).transformed(figure.transFigure)
+    box = axes.get_position(original=False).transformed(figure.transFigure)
+    free = cell.height - box.height
+    if free <= 0.0:
+        return
+    block = Bbox.union([box, legend.get_window_extent()])
+    bottom = box.y0 - cell.y0 + (cell.y0 + 0.5 * cell.height) - (block.y0 + 0.5 * block.height)
+    axes.set_anchor((0.5, min(max(bottom / free, 0.0), 1.0)))
 
 
 def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:

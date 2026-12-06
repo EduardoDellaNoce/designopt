@@ -176,6 +176,8 @@ fn main() -> Result<()> {
         Some(&[-1.0, 0.5, 1.0]),
         None,
         1.0,
+        None,
+        None,
         "member scalar",
         &figure("Generic truss geometry and member scalars"),
         &axes("x", "y"),
