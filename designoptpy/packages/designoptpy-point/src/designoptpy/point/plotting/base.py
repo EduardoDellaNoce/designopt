@@ -2056,7 +2056,14 @@ def _artist_has_data(artist: Artist) -> bool:
 
 
 ABSENT_ENTRY_ALPHA = 0.3
-"""Opacity of an animation legend entry whose feature is absent in the shown frame."""
+"""Opacity of the symbol of an absent animation legend entry (no data in the shown frame)."""
+
+ABSENT_ENTRY_TEXT_ALPHA = 0.55
+"""Opacity of the label of an absent animation legend entry.
+
+Black text at this opacity on white is gray #737373, with a contrast ratio of about 4.7:1, so
+the faded label still meets the 4.5:1 minimum of the Web Content Accessibility Guidelines.
+"""
 
 
 def _sync_legend_entries(figure: Figure, *, keep_slots: bool) -> int:
@@ -2072,7 +2079,8 @@ def _sync_legend_entries(figure: Figure, *, keep_slots: bool) -> int:
         Figure whose legends :func:`_build_legend` built.
     keep_slots : bool
         True (animations) keeps every entry in its built slot, so no entry moves between frames. An
-        absent entry stays readable but faded (:data:`ABSENT_ENTRY_ALPHA`), so the reader sees that
+        absent entry stays readable but faded (:data:`ABSENT_ENTRY_ALPHA` for the symbol,
+        :data:`ABSENT_ENTRY_TEXT_ALPHA` for the label), so the reader sees that
         its feature appears in a later frame. False (static figures) lists the shown entries in
         their built order and moves the absent entries to the end as transparent rows.
 
@@ -2125,11 +2133,11 @@ def _sync_legend_entries(figure: Figure, *, keep_slots: bool) -> int:
         ):
             if not shown:
                 padding = artist.get_gid() == LEGEND_PADDING_GID
-                alpha = ABSENT_ENTRY_ALPHA if keep_slots and not padding else 0.0
-                faded += alpha > 0.0
-                text.set_alpha(alpha)
+                fade = keep_slots and not padding
+                faded += fade
+                text.set_alpha(ABSENT_ENTRY_TEXT_ALPHA if fade else 0.0)
                 if symbol is not None:
-                    symbol.set_alpha(alpha)
+                    symbol.set_alpha(ABSENT_ENTRY_ALPHA if fade else 0.0)
     return faded
 
 
