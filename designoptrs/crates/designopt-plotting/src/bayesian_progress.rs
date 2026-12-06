@@ -710,8 +710,8 @@ pub fn bayesian_frame_svg(
         )
         .unwrap();
     }
-    if acquisition.values.is_some() {
-        // A dotted line at each selected design.
+    let selected_line = |lower: &mut Canvas| {
+        // A dotted line at each selected design, above the numerically-zero note.
         let mut path = String::new();
         for p in frame.new_designs.iter().filter(|p| p[0].is_finite()) {
             let (x, top) = lower.point(p[0], acquisition.upper_limit());
@@ -724,7 +724,7 @@ pub fn bayesian_frame_svg(
             hex(NEUTRAL_COLOR)
         )
         .unwrap();
-    }
+    };
     // The initial frame has no record, so it keeps the P23 texts of the acquisition.
     let (score_label, score_title, score_name) = if acquisition.values.is_some() {
         acquisition.score_texts()
@@ -761,13 +761,35 @@ pub fn bayesian_frame_svg(
     if !note.is_empty() {
         centered_note(&mut lower, &note, note_size(figure.text()));
     }
+    if acquisition.values.is_some() {
+        selected_line(&mut lower);
+    }
     let lower = Panel::new(lower, score_label);
 
     // Compose: prediction panel, acquisition title lines, acquisition panel, count note.
     let title_lines: Vec<String> = if acquisition.values.is_none() {
         vec!["acquisition".into()]
     } else {
-        score_title.to_vec()
+        // One selected design: the title names its coordinate.
+        let selected: Vec<f64> = frame
+            .new_designs
+            .iter()
+            .map(|p| p[0])
+            .filter(|x| x.is_finite())
+            .collect();
+        score_title
+            .iter()
+            .map(|line| match selected[..] {
+                [x] => line.replace(
+                    "dotted line: selected design",
+                    &format!(
+                        "dotted line: selected design, x1 = {}",
+                        crate::field::number_text(x)
+                    ),
+                ),
+                _ => line.clone(),
+            })
+            .collect()
     };
     // Every frame reserves the two lines of an iteration title, so the initial frame and the
     // iteration frames of one run have one size and the acquisition panel keeps its place. A
@@ -780,7 +802,7 @@ pub fn bayesian_frame_svg(
         upper,
         (&title_lines[..], TITLE_LINES),
         lower,
-        &crate::frame::count_note("curve points and designs", plotted, skipped),
+        &design_count_note(&frame.earlier_designs, &frame.new_designs, skipped),
     )?;
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
@@ -788,6 +810,25 @@ pub fn bayesian_frame_svg(
         skipped,
         hidden_back_faces: 0,
     })
+}
+
+/// Return the count note of a frame: the drawn designs and the designs omitted as nonfinite,
+/// followed by "; curve points omitted as nonfinite: M" when the objective curve lost points.
+/// Inputs: the earlier and the new designs, and the total omitted count of the frame.
+fn design_count_note(earlier: &[[f64; 2]], new: &[[f64; 2]], skipped: usize) -> String {
+    let designs = earlier.len() + new.len();
+    let shown = earlier
+        .iter()
+        .chain(new)
+        .filter(|p| p[0].is_finite() && p[1].is_finite())
+        .count();
+    let omitted_designs = designs - shown;
+    let mut note = crate::frame::count_note("designs", shown, omitted_designs);
+    let omitted_curve = skipped - omitted_designs;
+    if omitted_curve > 0 {
+        write!(note, "; curve points omitted as nonfinite: {omitted_curve}").unwrap();
+    }
+    note
 }
 
 /// One drawn panel of a two-panel figure.
@@ -1061,6 +1102,27 @@ impl BayesianHistory {
         segments
     }
 
+    /// Return the indices into [`BayesianHistory::objective_points`] of the incumbents that are not
+    /// a feasible observation.
+    ///
+    /// A record scored by PF alone (`Feasibility`) had no feasible observation before it, so the
+    /// incumbent of the iteration just before it is not one. Only an incumbent whose next
+    /// iteration is retained has this evidence, so a sparse history can mark fewer incumbents.
+    pub fn incumbents_without_feasible_observation(&self) -> Vec<usize> {
+        let points = self.objective_points();
+        points
+            .iter()
+            .enumerate()
+            .filter(|(_, point)| {
+                self.records.iter().any(|record| {
+                    record.acquisition_kind == BayesianScoreKind::Feasibility
+                        && record.iteration as f64 - 1.0 == point[0]
+                })
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     /// Return whether the best-objective panel uses a logarithmic axis: the rule of
     /// [`AxisScale::log_if_wide`] on the values of [`BayesianHistory::objective_points`].
     pub fn objective_axis_is_logarithmic(&self) -> bool {
@@ -1074,8 +1136,8 @@ const HISTORY_LINE_WIDTH: f64 = 2.0;
 /// Radius of the history markers, in pixels.
 const HISTORY_MARKER_RADIUS: f64 = 3.0;
 
-/// Draw the scalar history of a Bayesian run as an SVG figure: the best objective above, the
-/// largest acquisition value of each iteration below, on one iteration axis.
+/// Draw the scalar history of a Bayesian run as an SVG figure: the incumbent objective above,
+/// the largest acquisition value of each iteration below, on one iteration axis.
 ///
 /// The history needs no model and no objective call, so it works for any design dimension. Each
 /// panel is `figure.width` wide; `figure.height` is the natural panel height. The panel height
@@ -1089,18 +1151,19 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 /// `figure.label_font_size`.
 ///
 /// The upper panel draws [`BayesianHistory::objective_points`] as a blue
-/// step line (each value holds until the next record) with circle markers, y label `best
+/// step line (each value holds until the next record) with circle markers, y label `incumbent
 /// objective`, on a logarithmic axis exactly when
 /// [`BayesianHistory::objective_axis_is_logarithmic`] is true, else on a linear axis. The lower
 /// panel draws [`BayesianHistory::acquisition_points`] as a purple straight line with circle
-/// markers from 0 upward (scores are nonnegative by the solver contract), y label `largest` /
+/// markers from 0 upward (scores are nonnegative by the solver contract; the axis starts
+/// slightly below 0 so markers at 0 stay whole), y label `largest` /
 /// `acquisition`, panel title `largest acquisition value among the candidates of each
 /// iteration`, and x label `iteration` with whole-number ticks. Lines follow
 /// [`BayesianHistory::segments`], so retention gaps break both lines, and an unavailable value
 /// breaks only its own line: a record without candidate scores breaks the acquisition line, not
-/// the best-objective line. Without records, the lower panel notes `no retained acquisition
-/// iteration`. The legend (with `include_legend`) lists `best objective` and `largest acquisition
-/// value` above the upper panel. `plotted` counts the drawn points of both panels, `skipped` the
+/// the incumbent line. Without records, the lower panel notes `no retained acquisition
+/// iteration`. The legend (with `include_legend`) lists `incumbent objective (feasible designs
+/// first)` and `largest acquisition value` above the upper panel. `plotted` counts the drawn points of both panels, `skipped` the
 /// points with a nonfinite value, such as a missing initial value or a record without candidates.
 ///
 /// When a record has another `acquisition_kind` than `Acquisition` (modeled feasibility), the lower
@@ -1110,9 +1173,12 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 /// The panel title is `largest search score among the candidates of each iteration`, with a second
 /// line: `score: S; PF: probability of feasibility` for one kind, or the present kinds as
 /// `<marks>: S` joined by `; ` and then `; PF: probability of feasibility`, where `S` is
-/// `acquisition`, `acquisition × PF`, or `PF alone`. The legend lists `best objective` and one entry
-/// per present kind (`largest acquisition value`, `largest acquisition × PF`, `largest PF (no feasible
-/// observation yet)`).
+/// `acquisition`, `acquisition × PF`, or `PF alone`. An open marker on the upper line marks each
+/// incumbent from before the first feasible observation
+/// ([`BayesianHistory::incumbents_without_feasible_observation`]). The legend lists `incumbent
+/// objective (feasible designs first)`, `incumbent without a feasible observation` when such a
+/// marker is drawn, and one entry per present kind (`largest acquisition value`, `largest
+/// acquisition × PF`, `largest PF (no feasible observation yet)`).
 ///
 /// # Errors
 ///
@@ -1121,8 +1187,8 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 ///
 /// # Notes
 ///
-/// The best objective is the incumbent of the run after each iteration, the best observation with
-/// feasible designs first, so the step line holds it until the next retained record. The largest
+/// The incumbent objective is the incumbent of the run after each iteration, the best observation
+/// with feasible designs first, so the step line holds it until the next retained record. The largest
 /// acquisition value is the largest score of the round's candidates under the run's acquisition,
 /// computed with the model before the round's evaluations; it shows how much the model still
 /// expects to gain.
@@ -1134,6 +1200,7 @@ pub fn bayesian_history_svg(
     figure.validate()?;
     let objective_points = history.objective_points();
     let acquisition_points = history.acquisition_points();
+    let without_feasible = history.incumbents_without_feasible_observation();
     let series = history.acquisition_series();
     // Without a modeled-feasibility record, every P23 text and mark stays.
     let modeled = series
@@ -1160,7 +1227,11 @@ pub fn bayesian_history_svg(
     let left = (0.18 * figure.width as f64).max(90.0);
     let mut legend = Vec::new();
     if options.include_legend {
-        let mut entries = vec![("best objective".to_string(), item_color(0), Shape::Circle)];
+        let mut entries = vec![(
+            "incumbent objective (feasible designs first)".to_string(),
+            item_color(0),
+            Shape::Circle,
+        )];
         if modeled {
             entries.extend(
                 series
@@ -1174,7 +1245,7 @@ pub fn bayesian_history_svg(
                 Shape::Circle,
             ));
         }
-        for (text, color, shape) in entries {
+        for (index, (text, color, shape)) in entries.into_iter().enumerate() {
             legend.push(LegendEntry {
                 text: escape(&text),
                 handle: Handle::Line {
@@ -1184,6 +1255,16 @@ pub fn bayesian_history_svg(
                     marker: Some(shape),
                 },
             });
+            if index == 0 && !without_feasible.is_empty() {
+                legend.push(LegendEntry {
+                    text: escape(WITHOUT_FEASIBLE_LABEL),
+                    handle: Handle::OpenMarker {
+                        color: item_color(0),
+                        shape: Shape::Circle,
+                        width: 1.5,
+                    },
+                });
+            }
         }
     }
     let panel_options = |title: String| FigureOptions {
@@ -1232,7 +1313,7 @@ pub fn bayesian_history_svg(
             ..Decor::default()
         },
     )?;
-    let (mut plotted, mut skipped) = history_line(
+    let (shown_incumbents, skipped_incumbents) = history_line(
         &mut upper,
         &objective_points,
         item_color(0),
@@ -1240,7 +1321,26 @@ pub fn bayesian_history_svg(
         "best-objective",
         Shape::Circle,
     );
-    let upper = Panel::new(upper, vec!["best objective".into()]);
+    // Open markers: incumbents that are not yet a feasible observation.
+    upper.svg.push_str("<g class=\"without-feasible\">");
+    for &index in &without_feasible {
+        let point = objective_points[index];
+        if let Some((x, y)) = upper.try_point(point[0], point[1]) {
+            marker_with_edge(
+                &mut upper.svg,
+                Shape::Circle,
+                x,
+                y,
+                HISTORY_MARKER_RADIUS + 1.0,
+                BACKGROUND_COLOR,
+                1.0,
+                Some(item_color(0)),
+            );
+        }
+    }
+    upper.svg.push_str("</g>");
+    let (mut plotted, mut skipped) = (shown_incumbents, skipped_incumbents);
+    let upper = Panel::new(upper, vec!["incumbent objective".into()]);
 
     // Acquisition panel from 0 upward; the top leaves 4 % above the largest drawn value.
     let largest = acquisition_points
@@ -1254,13 +1354,15 @@ pub fn bayesian_history_svg(
         _ => 1.0,
     };
     let lower_options = panel_options(String::new());
-    let lower_axes = panel_axes("iteration", Some((0.0, top)), AxisScale::Linear);
+    // The axis starts 5 % below zero, so the marks of zero scores stay whole.
+    let bottom = -0.05 * top;
+    let lower_axes = panel_axes("iteration", Some((bottom, top)), AxisScale::Linear);
     let mut lower = Canvas::new(
         &lower_options,
         &lower_axes,
         x_axis,
         Axis {
-            low: 0.0,
+            low: bottom,
             high: top,
         },
         &Decor {
@@ -1336,7 +1438,11 @@ pub fn bayesian_history_svg(
         upper,
         (&panel_title[..], panel_title.len()),
         lower,
-        &crate::frame::count_note("points", plotted, skipped),
+        &history_count_note(
+            shown_incumbents,
+            skipped_incumbents,
+            skipped - skipped_incumbents,
+        ),
     )?;
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
@@ -1344,6 +1450,19 @@ pub fn bayesian_history_svg(
         skipped,
         hidden_back_faces: 0,
     })
+}
+
+/// Legend text of the open markers of the history: incumbents without a feasible observation.
+const WITHOUT_FEASIBLE_LABEL: &str = "incumbent without a feasible observation";
+
+/// Return the count note of the history: the drawn and the omitted iterations of the incumbent
+/// panel, followed by "; scores omitted as nonfinite: M" when the score panel omits values.
+fn history_count_note(shown: usize, omitted: usize, omitted_scores: usize) -> String {
+    let mut note = crate::frame::count_note("iterations", shown, omitted);
+    if omitted_scores > 0 {
+        write!(note, "; scores omitted as nonfinite: {omitted_scores}").unwrap();
+    }
+    note
 }
 
 /// Draw one history line and its markers on a panel and return the drawn and the omitted

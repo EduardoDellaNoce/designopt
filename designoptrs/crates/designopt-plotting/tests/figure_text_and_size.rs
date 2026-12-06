@@ -809,10 +809,10 @@ fn bayesian_history_text_follows_the_size_options() {
     ] {
         let drawn = texts(&bayesian_history_svg(&history, &options, &plot).unwrap().svg);
         assert_eq!(size_of(&drawn, title), Some(title_size));
-        assert_eq!(size_of(&drawn, "best objective"), Some(label_size));
+        assert_eq!(size_of(&drawn, "incumbent objective"), Some(label_size));
         let note = drawn
             .iter()
-            .find(|item| item.text.starts_with("points shown: "))
+            .find(|item| item.text.starts_with("iterations shown: "))
             .expect("count note");
         assert_eq!(note.size, Some(note_size));
     }

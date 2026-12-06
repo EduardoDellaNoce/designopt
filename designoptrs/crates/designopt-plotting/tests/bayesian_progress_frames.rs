@@ -174,7 +174,7 @@ fn initial_and_iteration_frames_have_one_size() {
         bayesian_frame_svg(&small_frame(0.1, Some(vec![0.1, 0.2])), &options, &plot).unwrap();
     // The initial panel title has one line and the iteration title two.
     assert!(initial.svg.contains(">acquisition<"));
-    assert!(iteration.svg.contains(">dotted line: selected design<"));
+    assert!(iteration.svg.contains(">dotted line: selected design"));
     assert_eq!(root(&initial.svg), root(&iteration.svg));
 }
 
@@ -265,8 +265,10 @@ fn frame_band_and_acquisition_decisions_match_the_reference_vector() {
                     "{what}: legend {entry}"
                 );
             }
+            // A title line may end with the value of the one selected design, written with the
+            // crate number text, so only the start of each line is compared.
             for line in text(&expected["acquisition_title"]).split('\n') {
-                assert!(svg.contains(&format!(">{line}<")), "{what}: title {line}");
+                assert!(svg.contains(&format!(">{line}")), "{what}: title {line}");
             }
             // The number line of a zero note uses the crate number text, so it is not compared.
             let notes = expected["acquisition_notes"].as_array().expect("notes");

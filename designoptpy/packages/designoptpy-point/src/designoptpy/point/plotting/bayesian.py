@@ -86,6 +86,10 @@ no objective curve. A finite real array of shape ``(n, 2)``, ``n >= 2``, supplie
 column 0 holds the designs and column 1 the objective values.
 """
 
+_SQUARE_SIZE = (figure_size("golden_landscape")[0],) * 2
+"""Size of the progress frames and of the history: a square at the full print width, so the
+panel titles keep their size and fit."""
+
 _BAND_ALPHA = 0.2
 """Opacity of a prediction uncertainty band."""
 
@@ -306,6 +310,12 @@ def _acquisition_text(
 
 _TIMES = r"$\times$"
 """Multiplication sign of the score texts, as math text: the text font has no such glyph."""
+
+
+def _whole_iteration_ticks() -> MaxNLocator:
+    """Return the locator of an iteration axis: whole steps of 1, 2, or 5 times a power of ten."""
+    return MaxNLocator(nbins=8, steps=[1, 2, 5, 10], integer=True)
+
 
 _SCORE_KIND_ORDER: tuple[BayesianAcquisitionKind, ...] = (
     "acquisition",
@@ -543,7 +553,7 @@ def _bayesian_progress_frame(
     mean_label = "surrogate mean (updated)" if with_acquisition else "surrogate mean"
     # Every frame has the acquisition panel, so the layout stays the same from frame to frame.
     figure, (axis, acquisition_axis) = plt.subplots(
-        2, 1, sharex=True, figsize=figure_size("golden_landscape"), height_ratios=(3.0, 1.6)
+        2, 1, sharex=True, figsize=_SQUARE_SIZE, height_ratios=(3.0, 1.6)
     )
     if figure_options is not None:
         figure.set(**dict(figure_options))
@@ -627,6 +637,27 @@ def _frame_panel_texts(
     """
     texts = _score_texts(acquisition, kind)
     return texts.y_label, texts.panel_title if with_acquisition else "acquisition"
+
+
+def _name_selected_design(acquisition_axis: Axes, design: float) -> None:
+    """Add the coordinate of the one selected design to the acquisition panel title.
+
+    Parameters
+    ----------
+    acquisition_axis : Axes
+        Acquisition panel whose left title holds ``"dotted line: selected design"``.
+    design : float
+        Coordinate of the selected design.
+    """
+    title = acquisition_axis.get_title(loc="left")
+    acquisition_axis.set_title(
+        title.replace(
+            "dotted line: selected design",
+            f"dotted line: selected design, $x_{{1}}$ = {_number(design)}",
+        ),
+        loc="left",
+        fontsize=plt.rcParams["legend.fontsize"],
+    )
 
 
 def _supplied_objective_curve(objective_curve: ObjectiveCurve) -> FloatArray | None:
@@ -967,10 +998,13 @@ def plot_bayesian_progress_1d(
                     label="new design",
                     **cast(dict[str, Any], _NEW_POINT),
                 )
+                # The line stays above the numerically-zero note, so the selection stays visible.
                 for design in record.evaluated_points[:, 0]:
                     acquisition_axis.axvline(
-                        float(design), color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0
+                        float(design), color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0, zorder=4.0
                     )
+                if record.evaluated_points.shape[0] == 1:
+                    _name_selected_design(acquisition_axis, float(record.evaluated_points[0, 0]))
             top = float(np.max(scores))
             zero_test = score_texts.zero_test
             # An acquisition far below its scale is rounding noise of the normal distribution
@@ -1057,7 +1091,7 @@ def plot_bayesian_history(
     include_legend: bool = True,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult:
-    """Plot the best objective and the largest acquisition value of each retained iteration.
+    """Plot the incumbent objective and the largest acquisition value of each retained iteration.
 
     The function reads only ``initial_objective_value``, ``n_iterations``, and the scalar fields
     of the retained ``BayesianIteration`` records. It accepts any number of design variables,
@@ -1084,7 +1118,7 @@ def plot_bayesian_history(
     -------
     PlotResult
         The figure, titled ``Bayesian optimization history, <k> of <n> iterations retained``,
-        and its two axes, best objective first. Both share the iteration axis.
+        and its two axes, incumbent objective first. Both share the iteration axis.
 
     Notes
     -----
@@ -1110,7 +1144,7 @@ def plot_bayesian_history(
     )
     with _figure_context(True):
         figure, (objective_axis, acquisition_axis) = plt.subplots(
-            2, 1, sharex=True, figsize=figure_size("golden_landscape")
+            2, 1, sharex=True, figsize=_SQUARE_SIZE
         )
         (objective_line,) = objective_axis.plot(
             *_with_gaps(iterations, best_objective),
@@ -1119,11 +1153,34 @@ def plot_bayesian_history(
             color=item_color(0),
             linewidth=1.5,
             markersize=4.0,
-            label="best objective",
+            label="incumbent objective (feasible designs first)",
         )
         _log_if_wide(objective_axis, best_objective)
-        objective_axis.set_ylabel("best objective")
+        objective_axis.set_ylabel("incumbent objective")
         kinds = np.asarray([record.acquisition_kind for record in records], dtype=object)
+        # A record scored by PF alone had no feasible observation before it, so the incumbent of
+        # the retained iteration just before it is not a feasible observation.
+        without_feasible = np.isin(
+            iterations,
+            [
+                record.iteration - 1
+                for record in records
+                if record.acquisition_kind == "feasibility"
+            ],
+        )
+        open_markers = []
+        if np.any(without_feasible):
+            open_markers = objective_axis.plot(
+                iterations[without_feasible],
+                best_objective[without_feasible],
+                "o",
+                color=item_color(0),
+                markerfacecolor="white",
+                markeredgewidth=1.3,
+                markersize=6.0,
+                zorder=3.0,
+                label="incumbent without a feasible observation",
+            )
         present: list[BayesianAcquisitionKind] = [
             kind for kind in _SCORE_KIND_ORDER if np.any(kinds == kind)
         ]
@@ -1153,7 +1210,9 @@ def plot_bayesian_history(
                 color=NEUTRAL_COLOR,
                 fontsize=0.9 * plt.rcParams["font.size"],
             )
-        acquisition_axis.set_ylim(bottom=0.0)
+        # The axis starts a little below zero, so the marks of zero scores stay whole.
+        top = acquisition_axis.get_ylim()[1] if records else 1.0
+        acquisition_axis.set_ylim(-0.05 * top, top)
         if modeled:
             if len(present) == 1:
                 scores_line = f"score: {_HISTORY_SCORE_NAMES[present[0]]}"
@@ -1175,13 +1234,14 @@ def plot_bayesian_history(
             fontsize=plt.rcParams["legend.fontsize"],
         )
         _iteration_axis(acquisition_axis)
+        acquisition_axis.xaxis.set_major_locator(_whole_iteration_ticks())
         figure.align_ylabels((objective_axis, acquisition_axis))
         figure.suptitle(
             f"Bayesian optimization history, {len(records)} of {result.n_iterations} "
             "iterations retained"
         )
         if include_legend:
-            _legend_above(objective_axis, [objective_line, *score_lines])
+            _legend_above(objective_axis, [objective_line, *open_markers, *score_lines])
     _finish_owned_figure(figure)
     return _finalize_plot(
         PlotResult(figure=figure, axes=(objective_axis, acquisition_axis)),

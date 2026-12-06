@@ -454,7 +454,13 @@ fn main() -> Result<()> {
                     scalar_objectives: &scalars,
                 },
                 &ScalarizedObjectivePlotOptions::default(),
-                &plot,
+                // Smaller panels: the grid has four rows of two panels, so the figure keeps a
+                // readable text size at page width.
+                &FigureOptions {
+                    width: 320,
+                    height: 320,
+                    ..plot
+                },
             )?,
         )?;
     }

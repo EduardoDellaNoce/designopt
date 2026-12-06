@@ -9,14 +9,12 @@ use crate::field::{
     ContourSegment, FieldLimits, contours_2d, isosurfaces_3d, number_text, polylines,
 };
 use crate::frame::{
-    Handle, LegendEntry, Shape, Ticks, count_note, marker_svg, marker_with_edge, number,
-    open_marker_svg,
+    Handle, LegendEntry, Shape, Ticks, count_note, marker_svg, number, open_marker_svg,
 };
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
-    AXIS, BACKGROUND, BACKGROUND_COLOR, BAD_COLOR, FigureColumn, FigureShape, GUIDE_COLOR,
-    NEUTRAL_COLOR, PHASE_COLOR, PHASE_EDGE_COLOR, TRAINING_EDGE_COLOR, darker_color, figure_size,
-    hex, item_color,
+    AXIS, BACKGROUND, BAD_COLOR, FigureColumn, FigureShape, GUIDE_COLOR, NEUTRAL_COLOR,
+    PHASE_COLOR, PHASE_EDGE_COLOR, TRAINING_EDGE_COLOR, darker_color, figure_size, hex, item_color,
 };
 use crate::surrogate_views::{
     ComposedFigure, GridCell, column_names, column_selection, compose_figure, counted,
@@ -421,7 +419,8 @@ struct FigureSpec<'v> {
 ///   (`predicted <f> = <limit> (lower)` and `(upper)`, a key for every finite limit, also when the
 ///   prediction does not reach it). Training designs are grey open circles (`training design`); an
 ///   observed violation of a limit adds a red cross (`observed <f> violation (bad)`, with observed
-///   measures only); the selected designs are yellow diamonds (`selected (for any measure)`).
+///   measures only); the selected designs are open yellow diamonds drawn last
+///   (`selected (for any measure)`).
 ///   The title is `Iteration <n>: <f>, model before the update`, with the training-design count, the
 ///   count of observed violations, and, for `DesignSpace`, `predicted over the whole design-space
 ///   box` below it.
@@ -1327,33 +1326,8 @@ fn draw_map(canvas: &mut Canvas, layers: &MapLayers<'_>) -> Result<()> {
             1.0,
         );
     }
-    // Selected designs: yellow diamonds with a darker edge on a white halo.
-    let yellow = item_color(2);
-    for design in &layers.selected {
-        let (px, py) = canvas.point(design[0], design[1]);
-        marker_with_edge(
-            &mut canvas.svg,
-            Shape::Diamond,
-            px,
-            py,
-            6.2,
-            BACKGROUND_COLOR,
-            1.0,
-            None,
-        );
-        marker_with_edge(
-            &mut canvas.svg,
-            Shape::Diamond,
-            px,
-            py,
-            5.0,
-            yellow,
-            1.0,
-            Some(darker_color(yellow, 0.55)),
-        );
-    }
-    // Observed violations: red crosses with a white halo, above the diamonds, so a diamond never
-    // hides a cross and the cross stays visible on the red hatch.
+    // Observed violations: red crosses with a white halo, so a cross stays visible on the red
+    // hatch.
     for (design, _) in layers
         .designs
         .iter()
@@ -1362,6 +1336,23 @@ fn draw_map(canvas: &mut Canvas, layers: &MapLayers<'_>) -> Result<()> {
     {
         let (px, py) = canvas.point(design[0], design[1]);
         cross_with_halo(&mut canvas.svg, px, py, 4.2);
+    }
+    // Selected designs: open dark-yellow diamonds, drawn last and larger than a cross. A
+    // selected design never hides an observation at the same place: the observation shows
+    // inside the open diamond. A white halo would cut a cross that lies under the outline.
+    for design in &layers.selected {
+        let (px, py) = canvas.point(design[0], design[1]);
+        open_marker_svg(
+            &mut canvas.svg,
+            Shape::Diamond,
+            px,
+            py,
+            SELECTED_RADIUS,
+            selected_color(),
+            SELECTED_WIDTH,
+            None,
+            1.0,
+        );
     }
     canvas.svg.push_str("<g>");
     Ok(())
@@ -1481,12 +1472,26 @@ fn map_legend(spec: &FigureSpec<'_>, training_range: bool) -> Vec<LegendEntry> {
     }
     legend.push(LegendEntry {
         text: "selected (for any measure)".into(),
-        handle: Handle::OutlinedMarker {
-            color: item_color(2),
+        handle: Handle::OpenMarker {
+            color: selected_color(),
             shape: Shape::Diamond,
+            width: SELECTED_WIDTH,
         },
     });
     legend
+}
+
+/// Radius-equivalent in pixels of the open diamond of a selected design: larger than a cross
+/// (4.2), so the diamond surrounds an observation at the same place.
+const SELECTED_RADIUS: f64 = 7.0;
+
+/// Line width in pixels of the open diamond of a selected design.
+const SELECTED_WIDTH: f64 = 2.0;
+
+/// Return the edge color of a selected design: the yellow of the palette, darkened so a thin
+/// outline keeps its contrast on white.
+fn selected_color() -> [u8; 3] {
+    darker_color(item_color(2), 0.7)
 }
 
 /// Return the selected rows of a design matrix in its first two columns, the map variables.

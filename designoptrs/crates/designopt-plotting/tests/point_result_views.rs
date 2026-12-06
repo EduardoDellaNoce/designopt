@@ -820,8 +820,8 @@ fn scalarized_projections_mark_only_designs_with_a_recorded_scalar() {
     ] {
         assert!(drawn.svg.contains(text), "{text}");
     }
-    // The two projections draw three colored designs each.
-    assert_eq!(drawn.plotted, unavailable.plotted + 6);
+    // Two objectives give one projection, which draws three colored designs.
+    assert_eq!(drawn.plotted, unavailable.plotted + 3);
 }
 
 /// A large constant recorded scalar still gives every projection key a span of colors.

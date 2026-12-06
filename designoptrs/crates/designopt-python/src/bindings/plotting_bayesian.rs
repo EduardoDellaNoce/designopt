@@ -208,7 +208,7 @@ fn py_bayesian_frame_svg(
 
 /// Draw the scalar history of a Bayesian run.
 ///
-/// The upper panel shows the best objective as a step line, and the lower panel shows the largest
+/// The upper panel shows the incumbent objective as a step line, and the lower panel shows the largest
 /// acquisition value of each iteration, on one iteration axis.
 ///
 /// `history` holds exactly the keys `initial_objective_value` (a float, or None when the run has no
