@@ -114,9 +114,10 @@ def test_save_accepts_a_figure_width_just_below_a_whole_pixel(tmp_path: Path) ->
     controller = editing_controller(tmp_path)
     try:
         # The export adds a legend tile: 2 * 2.51 inches at 200 DPI give 1003.9999999999999
-        # pixels. Matplotlib rounds a size within 1e-8 pixel below an integer up to 1004.
+        # pixels. Matplotlib rounds a size within 1e-8 pixel below an integer up to 1004. The
+        # export is wider than sqrt(2), so its figure shape grows the height and keeps this width.
         assert controller.render_policy.export_dpi == 200
-        controller.figure.set_size_inches(2.51, 3.0, forward=False)
+        controller.figure.set_size_inches(2.51, 2.4, forward=False)
         controller.refresh(evaluate=False)
         folder = controller.save(tmp_path / "export")
         with Image.open(folder / "projections.png") as image:

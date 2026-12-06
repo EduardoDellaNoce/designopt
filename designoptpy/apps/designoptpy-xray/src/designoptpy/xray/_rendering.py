@@ -12,7 +12,31 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import ceil, isfinite
 
-from designoptpy.core.plotting.style import RASTER_DPI
+from designoptpy.core.plotting.style import RASTER_DPI, SHAPE_RATIOS
+
+
+def export_shape_size(width: float, height: float) -> tuple[float, float]:
+    """Return the smallest size of a figure shape that holds a ``width`` by ``height`` picture.
+
+    The figure shapes are the side ratios of
+    :data:`designoptpy.core.plotting.style.SHAPE_RATIOS`: 2:1, golden, sqrt(2), and 1:1, in
+    landscape or portrait. An export grows its natural size to the result, so every saved image
+    has one of these shapes.
+
+    Parameters
+    ----------
+    width, height : float
+        Natural size, in any unit. Positive and finite.
+
+    Returns
+    -------
+    tuple of (float, float)
+        Width and height, each at least the given one, with the smallest area of all shapes.
+    """
+    sizes = [
+        (max(width, height * ratio), max(height, width / ratio)) for ratio in SHAPE_RATIOS.values()
+    ]
+    return min(sizes, key=lambda size: size[0] * size[1])
 
 
 @dataclass(frozen=True, slots=True)

@@ -59,7 +59,7 @@ impl FrameText {
 
 /// Escape a tick label and write its powers ("10^3") as superscripts. Tick labels are numbers
 /// that the frame writes, so their markup does not depend on the interpreter.
-fn tick_markup(text: &str) -> String {
+pub(crate) fn tick_markup(text: &str) -> String {
     label_markup(text, TextInterpreter::Tex)
 }
 
@@ -163,7 +163,7 @@ impl AxisSpec {
     }
 
     /// Return the tick values and labels of the axis for about `count` ticks.
-    fn ticks(&self, count: usize) -> Vec<(f64, String)> {
+    pub(crate) fn ticks(&self, count: usize) -> Vec<(f64, String)> {
         match &self.ticks {
             TickSpec::Fixed(ticks) => ticks
                 .iter()

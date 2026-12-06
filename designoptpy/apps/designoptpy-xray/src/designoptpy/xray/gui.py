@@ -156,7 +156,7 @@ from ._jobs import (
     XRayJobService,
     XRayJobTimedOut,
 )
-from ._rendering import XRayRenderPlan, XRayRenderPolicy
+from ._rendering import XRayRenderPlan, XRayRenderPolicy, export_shape_size
 from ._widgets import (
     TICK_INTERVALS,
     line_icon,
@@ -451,9 +451,14 @@ class _PreparedExport:
         Red, green, blue, and alpha (RGBA) bytes of the whole figure at the export resolution.
     dpi : float
         Export resolution in dots per inch (DPI). Each image file records it.
-    images : tuple of tuple[str, tuple[int, int, int, int] | bytes]
+    images : tuple of tuple[str, tuple[int, int, int, int] | ndarray | bytes]
         File name of each image and its source: the ``(top, left, height, width)`` pixel box of a
-        crop of ``pixels``, or the PNG bytes of a separate render.
+        crop of ``pixels``, the RGBA bytes of a separate render as an array of shape
+        ``(rows, columns, 4)``, or the finished PNG bytes of a ``projections.png`` that the
+        Matplotlib setting ``savefig.bbox`` crops.
+    background : tuple of (int, int, int, int)
+        RGBA bytes of the figure background. The writer fills the margin that gives an image
+        its figure shape with this color.
     session : XRaySession
         Session whose current results the table and the archive store.
     current : ConfigurationCapture
@@ -464,7 +469,8 @@ class _PreparedExport:
 
     pixels: np.ndarray
     dpi: float
-    images: tuple[tuple[str, tuple[int, int, int, int] | bytes], ...]
+    images: tuple[tuple[str, tuple[int, int, int, int] | np.ndarray | bytes], ...]
+    background: tuple[int, int, int, int]
     session: XRaySession
     current: ConfigurationCapture
 
@@ -475,6 +481,42 @@ class _PreparedExport:
         The files are the images, the table when the session holds projections, and the archive.
         """
         return len(self.images) + (2 if self.session.projections else 1)
+
+
+_CROP_MARGIN = 0.05
+"""Smallest background margin around a cropped projection image, in inches."""
+
+
+def _padded_to_shape(
+    image: np.ndarray, background: tuple[int, int, int, int], margin: int = 0
+) -> np.ndarray:
+    """Center an RGBA image on a ``background`` margin that gives it the nearest figure shape.
+
+    Parameters
+    ----------
+    image : ndarray of shape (rows, columns, 4)
+        RGBA bytes of one image, at least one pixel in each direction.
+    background : tuple of (int, int, int, int)
+        RGBA bytes of the margin.
+    margin : int, default=0
+        Smallest margin on each side, in pixels. Nonnegative.
+
+    Returns
+    -------
+    ndarray of shape (height, width, 4)
+        A contiguous array whose size is :func:`~designoptpy.xray._rendering.export_shape_size`
+        of the image size plus ``2 * margin``, rounded up to whole pixels. An image that already
+        has a figure shape and no margin keeps its size.
+    """
+    rows, columns = image.shape[:2]
+    width, height = export_shape_size(columns + 2 * margin, rows + 2 * margin)
+    # The tolerance keeps a rounding error from adding a pixel to a side that already fits.
+    width, height = ceil(width - 1e-6), ceil(height - 1e-6)
+    padded = np.empty((height, width, 4), dtype=np.uint8)
+    padded[...] = background
+    top, left = (height - rows) // 2, (width - columns) // 2
+    padded[top : top + rows, left : left + columns] = image
+    return padded
 
 
 def _write_export_files(
@@ -510,7 +552,11 @@ def _write_export_files(
     Notes
     -----
     A crop and the whole figure use the same encoder call, so a save gives the same image bytes on
-    the controller thread and on the worker.
+    the controller thread and on the worker. A tight crop has the size of its projection and its
+    labels, so the writer centers it on a margin of the figure background, up to the smallest
+    figure shape of :func:`~designoptpy.xray._rendering.export_shape_size`. That margin is at least
+    ``_CROP_MARGIN`` wide, so a tick label at the edge of the tight box keeps clear of the image
+    edge, as with the padding of Matplotlib ``bbox_inches="tight"``.
     """
     total = export.file_count
     written = 0
@@ -518,11 +564,16 @@ def _write_export_files(
         if isinstance(source, bytes):
             (staging / filename).write_bytes(source)
         else:
-            top, left, height, width = source
-            crop = export.pixels[top : top + height, left : left + width]
+            if isinstance(source, tuple):
+                top, left, height, width = source
+                source = export.pixels[top : top + height, left : left + width]
             mpimg.imsave(
                 staging / filename,
-                np.ascontiguousarray(crop),
+                _padded_to_shape(
+                    source,
+                    export.background,
+                    0 if filename == "projections.png" else round(_CROP_MARGIN * export.dpi),
+                ),
                 format="png",
                 origin="upper",
                 dpi=export.dpi,
@@ -2080,10 +2131,12 @@ class XRayController:
         before the first projection and a note band below the projections. It grows the figure by
         their size, so every tile keeps its size. With at most one row of projections, the legend
         takes one more column of that row, so no row holds the legend alone. In the matrix view, the
-        legend takes one more column at the right, so row ``i`` still holds variable ``i``. When the
-        dashed current box lies on the solid box, the export draws the solid box alone. At the end,
-        the method restores the window layout and redraws the canvas, so the kept pixels match the
-        window again.
+        legend takes one more column at the right, so row ``i`` still holds variable ``i``. The
+        figure then grows to the smallest figure shape of
+        :func:`~designoptpy.xray._rendering.export_shape_size`; the extra width or height widens
+        the tiles or the rows evenly. When the dashed current box lies on the solid box, the export
+        draws the solid box alone. At the end, the method restores the window layout and redraws
+        the canvas, so the kept pixels match the window again.
         """
         figure, legend_axes = self.figure, self.legend_axes
         if legend_axes is None:
@@ -2125,12 +2178,17 @@ class XRayController:
         )
         note = wrap_text_to_limit(note, characters).replace("\x00", " ")
         footer = (note.count("\n") + 1) * _NOTE_SIZE * 1.3 / 72.0 + 2 * _LEGEND_INSET
-        figure.set_size_inches(export_width, height * export_rows / rows + footer, forward=False)
+        # A saved figure keeps one of the figure shapes. _place_axes spreads the extra size over
+        # the tiles, so the plots keep their size and their spacing stays even.
+        export_width, export_height = export_shape_size(
+            export_width, height * export_rows / rows + footer
+        )
+        figure.set_size_inches(export_width, export_height, forward=False)
         self._footer_inches = footer
         with _plot_style():
             note_text = figure.text(
                 _LEGEND_INSET / export_width,
-                (footer - _LEGEND_INSET) / (height * export_rows / rows + footer),
+                (footer - _LEGEND_INSET) / export_height,
                 note,
                 ha="left",
                 va="top",
@@ -2356,15 +2414,28 @@ class XRayController:
                     # Part of the box lies outside the figure, so only its own render draws it.
                     stream = io.BytesIO()
                     self.figure.savefig(stream, format="png", dpi=dpi, bbox_inches=extent)
-                    images.append((filename, stream.getvalue()))
+                    stream.seek(0)
+                    # Matplotlib writes 8-bit PNG data, so the scaled values are whole numbers.
+                    render = np.round(mpimg.imread(stream, format="png") * 255).astype(np.uint8)
+                    images.append((filename, render))
                     continue
                 images.append((filename, (top, left, height, width)))
         finally:
             for ring, visible in zip(markers, shown, strict=True):
                 ring.set_visible(visible)
         # The writers compare this capture, so a worker never reads shared collaborators again.
+        face = mpl.rcParams["savefig.facecolor"]
+        face = self.figure.get_facecolor() if face == "auto" else face
+        background = cast(
+            tuple[int, int, int, int], tuple(round(255 * value) for value in to_rgba(face))
+        )
         return _PreparedExport(
-            pixels, dpi, tuple(images), session, capture_configuration(session.domain)
+            pixels,
+            dpi,
+            tuple(images),
+            background,
+            session,
+            capture_configuration(session.domain),
         )
 
     def show(self, *, block: bool | None = None) -> None:

@@ -3,8 +3,10 @@
 
 //! Styled two-coordinate projection of sampled designs with their requirement labels.
 
-use crate::frame::GlyphPaint;
-use crate::sso_frame::{AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke};
+use crate::frame::{GlyphPaint, text_width};
+use crate::sso_frame::{
+    AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke, tick_markup,
+};
 use crate::style::{
     BAD_COLOR, BLUE, GOOD_COLOR, GUIDE_COLOR, MarkerShape, NEUTRAL_COLOR, darker_color,
 };
@@ -605,6 +607,14 @@ pub fn projection_svg(
     if let Some(points) = style.legend_options.font_size {
         text.legend = points * PIXELS_PER_POINT;
     }
+    // The frame keeps 14 pixels right of the panel, but the last x tick label is centered on the
+    // right end of the axis. Room for half the widest label of any tick count keeps a wide label,
+    // such as 1.00 × 10^6, inside the figure.
+    let widest = (2..=10)
+        .flat_map(|count| panel.x.ticks(count))
+        .map(|(_, label)| text_width(&tick_markup(&label), text.axes))
+        .fold(0.0, f64::max);
+    panel.right_room = (widest / 2.0 + 2.0 - 14.0).max(0.0);
     let spec = FigureSpec {
         width: f64::from(figure.width),
         title: figure.title.clone(),
