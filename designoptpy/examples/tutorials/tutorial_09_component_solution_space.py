@@ -448,7 +448,8 @@ def run(
                             s=12,
                             c=NEUTRAL_COLOR,
                             marker="x",
-                            linewidths=0.8,
+                            # The cross weight of the not acceptable samples of the evolution.
+                            linewidths=0.95,
                         )
                     # Component 1: [x1, x3] and the disk of the analytic product.
                     plot_circle_2d(
@@ -458,9 +459,12 @@ def run(
                         fill=False,
                         linestyle="--",
                         edgecolor=NEUTRAL_COLOR,
+                        linewidth=1.1,
                     )
-                    disk_axes.set_xlim(-5.0, 5.0)
-                    disk_axes.set_ylim(-5.0, 5.0)
+                    # The axes reach a little past the grid of [-5, 5], so a sample at its
+                    # edge stays whole.
+                    disk_axes.set_xlim(-5.4, 5.4)
+                    disk_axes.set_ylim(-5.4, 5.4)
                     disk_axes.set_aspect("equal")
                     disk_axes.set_xlabel("$x_1$")
                     disk_axes.set_ylabel("$x_3$")
@@ -472,12 +476,13 @@ def run(
                         [-0.5, -0.5],
                         color=NEUTRAL_COLOR,
                         linestyle="--",
+                        linewidth=1.1,
                     )
                     for end in (-INTERVAL_HALF_WIDTH, INTERVAL_HALF_WIDTH):
                         interval_axes.plot(
-                            [end, end], [-0.65, -0.35], color=NEUTRAL_COLOR, linewidth=1.5
+                            [end, end], [-0.65, -0.35], color=NEUTRAL_COLOR, linewidth=1.1
                         )
-                    interval_axes.set_xlim(-5.0, 5.0)
+                    interval_axes.set_xlim(-5.4, 5.4)
                     interval_axes.set_ylim(-1.0, 1.0)
                     # The vertical axis of a one-variable component has no values: it names the
                     # rows of the samples, the region, and the analytic interval. A square panel
@@ -519,6 +524,7 @@ def run(
                                 [],
                                 color=NEUTRAL_COLOR,
                                 linestyle="--",
+                                linewidth=1.1,
                                 # The maximum-volume product of a disk and an interval
                                 # inside the sphere, not the largest disk or interval alone.
                                 label=(

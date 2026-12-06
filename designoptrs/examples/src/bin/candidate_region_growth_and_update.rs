@@ -1052,7 +1052,7 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
             points,
             labels: &item.labels,
             region: Some((&item.grown_candidate, RegionState::Grown)),
-            title: format!("{method}: grown by {}", item.growth_rate),
+            title: format!("{method}: grown by {}", short_number(item.growth_rate)),
         });
     }
     // The panels of a row show one set of samples again, so the count note counts marks; the legend
@@ -1061,14 +1061,37 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
         .iter()
         .all(|item| item.samples == lessons[0].samples);
     let count = lessons.first().map_or(0, |item| item.samples.nrows());
-    stage_figure(
-        &stages,
-        ["x₁", "x₂"],
-        [0.0, 1.0],
-        &format!(
-            "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]; the same {count} samples in {}",
-            if shared { "every panel" } else { "each row" }
-        ),
+    let mut legend_title = format!(
+        "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]; the same {count} samples in {}",
+        if shared { "every panel" } else { "each row" }
+    );
+    if let Some(first) = lessons.first()
+        && lessons
+            .iter()
+            .all(|item| item.growth_rate == first.growth_rate)
+    {
+        legend_title.push('\n');
+        legend_title.push_str(&growth_note(first.growth_rate, 1.0));
+    }
+    stage_figure(&stages, ["x₁", "x₂"], [0.0, 1.0], &legend_title)
+}
+
+/// Return a number for a figure text with at most six decimals and without trailing zeros, so a product such as
+/// `0.01 * 12` reads 0.12.
+fn short_number(value: f64) -> String {
+    let text = format!("{value:.6}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Return the legend line that states the growth distance of `rate` (a nonnegative fraction of the design-space
+/// width) for the design-space `width` of the drawn coordinates: the rate as a percentage of the width and the
+/// distance in axis units. The panel titles give the distance alone, so a reader can read it against the axes.
+fn growth_note(rate: f64, width: f64) -> String {
+    format!(
+        "grown by: {}% of the design-space width of {}, or {}",
+        short_number(100.0 * rate),
+        short_number(width),
+        short_number(rate * width)
     )
 }
 
@@ -1113,6 +1136,9 @@ fn draw_update(lessons: &[UpdateLesson]) -> Result<SvgPlot> {
 fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
     let columns = &lesson.layout.indices()[0];
     let points = columns_of(&lesson.samples, columns);
+    // The growth rate is a fraction of the design-space width of the component.
+    let bounds = lesson.candidates[0].bounds();
+    let width = bounds.upper()[0] - bounds.lower()[0];
     let stages = [
         Stage {
             points: points.clone(),
@@ -1124,7 +1150,10 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
             points,
             labels: &lesson.labels,
             region: Some((&lesson.grown_candidates[0], RegionState::Grown)),
-            title: format!("component 1: grown by {}, batch 1", lesson.growth_rate),
+            title: format!(
+                "component 1: grown by {}, batch 1",
+                short_number(lesson.growth_rate * width)
+            ),
         },
         Stage {
             points: columns_of(&lesson.new_samples, columns),
@@ -1142,8 +1171,9 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
         [names[0].as_str(), names[1].as_str()],
         [-4.0, 4.0],
         &format!(
-            "acceptable: distance of (x₁, x₂, x₃) from the origin at most {}",
-            lesson.acceptance_radius
+            "acceptable: distance of (x₁, x₂, x₃) from the origin at most {}\n{}",
+            lesson.acceptance_radius,
+            growth_note(lesson.growth_rate, width)
         ),
     )
 }

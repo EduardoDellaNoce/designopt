@@ -457,7 +457,9 @@ impl ProjectionData<'_> {
 /// the height of the largest square that fits all panels, renders the figure at that natural
 /// height, and centers the drawing vertically in `spec.fixed_height`. The legend then stays
 /// directly above the panels. When that drawing is taller than the fixed height, the squares
-/// shrink until it fits, and each square stays centered in its cell. A figure whose squares
+/// shrink until it fits, and each square stays centered in its cell. A row of several panels
+/// without weights of its own gets the cells of [`balanced_weights`], so the gaps between its
+/// squares are equal also when only the first panel has tick labels. A figure whose squares
 /// cannot fit, or that has a panel that is not square, renders as [`crate::sso_frame::render`]
 /// renders it.
 pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
@@ -475,8 +477,22 @@ pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
     let text = crate::sso_frame::FrameText::of(spec.text);
     let mut natural = spec.clone();
     natural.fixed_height = None;
+    // The margins depend on the row height (the tick count), so the weights follow each height.
+    let balanced: Vec<bool> = spec
+        .rows
+        .iter()
+        .map(|row| row.panels.len() > 1 && row.weights.is_empty())
+        .collect();
+    let balance = |rows: &mut [crate::sso_frame::PanelRow]| {
+        for (row, &balanced) in rows.iter_mut().zip(&balanced) {
+            if balanced {
+                row.weights = balanced_weights(row, spec.width, text);
+            }
+        }
+    };
     // Two passes: the margins depend on the tick count, which depends on the row height.
     for _ in 0..2 {
+        balance(&mut natural.rows);
         let side = natural
             .rows
             .iter()
@@ -499,6 +515,7 @@ pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
             row.height = side.max(60.0);
         }
     }
+    balance(&mut natural.rows);
     let mut plot = crate::sso_frame::render(&natural)?;
     let mut drawn = svg_height(&plot.svg);
     // A drawing taller than the fixed height takes the excess from its rows, at most twice:
@@ -518,6 +535,7 @@ pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
         for row in &mut natural.rows {
             row.height = side;
         }
+        balance(&mut natural.rows);
         plot = crate::sso_frame::render(&natural)?;
         drawn = svg_height(&plot.svg);
     }
@@ -528,6 +546,30 @@ pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
         Some(svg) => Ok(SvgPlot { svg, ..plot }),
         None => crate::sso_frame::render(spec),
     }
+}
+
+/// Return the cell weights of a row of square panels: the left and right margin of each panel
+/// plus one equal share of the remaining width.
+///
+/// Equal weights give equal cells. With shared axes, the first panel has tick labels and an axis
+/// label, so its square has a smaller place than the inner squares, and the centered squares
+/// leave a narrow gap after the first panel and a wide gap after the others. With these weights
+/// every panel has the same place for its square: the squares have one side and equal gaps.
+fn balanced_weights(
+    row: &crate::sso_frame::PanelRow,
+    width: f64,
+    text: crate::sso_frame::FrameText,
+) -> Vec<f64> {
+    let margins: Vec<f64> = row
+        .panels
+        .iter()
+        .map(|panel| {
+            crate::sso_frame::left_margin(panel, row.height, text)
+                + crate::sso_frame::right_margin(panel, row.height, text)
+        })
+        .collect();
+    let share = ((width - margins.iter().sum::<f64>()) / margins.len() as f64).max(1.0);
+    margins.iter().map(|margin| margin + share).collect()
 }
 
 /// Return the height attribute of the root element of an SVG document of the frame.

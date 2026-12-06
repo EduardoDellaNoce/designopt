@@ -1037,14 +1037,34 @@ def draw_growth(lessons: Sequence[GrowthLesson]) -> Figure:
     ]
     # Every panel of a row shows the same samples again; the legend title says so once.
     shared = all(np.array_equal(item.samples, lessons[0].samples) for item in lessons)
-    return _stage_figure(
-        rows,
-        coordinates=(0, 1),
-        limits=(0.0, 1.0),
-        legend_title=(
-            "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]; the same "
-            f"{len(lessons[0].samples)} samples in {'every panel' if shared else 'each row'}"
-        ),
+    legend_title = (
+        "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]; the same "
+        f"{len(lessons[0].samples)} samples in {'every panel' if shared else 'each row'}"
+    )
+    rates = {item.growth_rate for item in lessons}
+    if len(rates) == 1:
+        legend_title += "\n" + _growth_note(rates.pop(), 1.0)
+    return _stage_figure(rows, coordinates=(0, 1), limits=(0.0, 1.0), legend_title=legend_title)
+
+
+def _growth_note(rate: float, width: float) -> str:
+    """Return the legend line that states the growth distance of a growth rate.
+
+    Parameters
+    ----------
+    rate : float
+        Nonnegative growth rate, a fraction of the design-space width.
+    width : float
+        Positive design-space width of the drawn coordinates.
+
+    Returns
+    -------
+    str
+        The rate as a percentage of the width and the distance in axis units. The panel titles
+        give the distance alone, so a reader can read it against the axes.
+    """
+    return (
+        f"grown by: {100.0 * rate:g}% of the design-space width of {width:g}, or {rate * width:g}"
     )
 
 
@@ -1119,6 +1139,9 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
     A projected not acceptable sample can lie inside the drawn region when the second component
     excludes it: the product of the component regions decides membership.
     """
+    # The growth rate is a fraction of the design-space width of the component.
+    bounds = lesson.candidates[0].bounds
+    width = float(bounds.upper[0] - bounds.lower[0])
     rows = [
         (
             (
@@ -1131,7 +1154,7 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
                 lesson.samples,
                 lesson.labels,
                 lesson.grown_candidates[0],
-                f"component 1: grown by {lesson.growth_rate:g}, batch 1",
+                f"component 1: grown by {lesson.growth_rate * width:g}, batch 1",
             ),
             (
                 lesson.new_samples,
@@ -1148,7 +1171,7 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
         limits=(-4.0, 4.0),
         legend_title=(
             "acceptable: distance of $(x_1, x_2, x_3)$ from the origin at most "
-            f"{lesson.acceptance_radius:g}"
+            f"{lesson.acceptance_radius:g}\n{_growth_note(lesson.growth_rate, width)}"
         ),
     )
 

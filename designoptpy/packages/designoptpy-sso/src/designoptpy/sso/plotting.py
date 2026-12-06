@@ -1087,9 +1087,11 @@ def _draw_slice_3d(
                 ) / np.maximum(counts, 1.0)
                 facing = vertex_facing[faces].mean(axis=1)
             # A planar facet, such as a cut of a planar-trimmed region, is a large group of
-            # triangles with one normal direction. It keeps its one flat brightness, so the
-            # crease between two facets stays sharp; only the stair triangles along a crease
-            # take the averaged brightness.
+            # triangles with one normal direction. It keeps its one flat brightness. A stair
+            # triangle within a few grid cells of a facet takes the brightness of the nearest
+            # facet triangle, so the crease between two facets is a sharp line without a
+            # gradient fringe. Only triangles away from every facet, on a curved surface, keep
+            # the averaged brightness.
             units = normals / np.where(lengths > 0.0, lengths, 1.0)[:, np.newaxis]
             largest = np.argmax(np.abs(units), axis=1)
             units *= np.sign(units[np.arange(units.shape[0]), largest])[:, np.newaxis]
@@ -1099,6 +1101,15 @@ def _draw_slice_3d(
             group = group.reshape(-1)
             area = np.bincount(group, weights=lengths)
             planar = (area[group] >= 0.01 * lengths.sum()) & (group_count[group] >= 8)
+            if np.any(planar) and not np.all(planar):
+                from scipy.spatial import cKDTree
+
+                centers = triangles.mean(axis=1)
+                cell = float(np.median(np.linalg.norm(triangles[:, 1] - triangles[:, 0], axis=1)))
+                distance, nearest = cKDTree(centers[planar]).query(centers[~planar])
+                near = distance <= 3.0 * cell
+                stair = np.flatnonzero(~planar)[near]
+                facing[stair] = flat[np.flatnonzero(planar)[nearest[near]]]
             facing = np.where(planar, flat, facing)
         base = np.asarray(to_rgba(ITEM_COLORS[0])[:3])
         style["facecolors"] = np.clip(base * (0.55 + 0.6 * facing[:, np.newaxis]), 0.0, 1.0)
@@ -2777,25 +2788,59 @@ def plot_selective_projection(
                 ),
             )
             keys: list[Artist | tuple[Artist, ...]] = [named[label] for label in texts]
-            # A ring marks a physically infeasible sample around the mark of its other class,
-            # so its key shows a ring around a cross when a requirement mark is drawn.
-            if "physically infeasible" in texts and any(
-                label.startswith("violates requirement") for label in texts
-            ):
-                ring_color = to_hex(darker_color(BAD_COLOR, 0.75))
-                keys[texts.index("physically infeasible")] = (
-                    Line2D(
-                        [],
-                        [],
-                        linestyle="none",
-                        marker="o",
-                        markersize=8.0,
-                        markerfacecolor="none",
-                        markeredgecolor=ring_color,
-                        markeredgewidth=1.0,
-                    ),
-                    Line2D([], [], linestyle="none", marker="x", markersize=4.0, color=BAD_COLOR),
-                )
+
+            # A ring alone is a physically infeasible design that is good: a bad or model-rejected
+            # design carries its own mark inside the ring. The ring key names that case when it
+            # is drawn. A second key, a ring around a cross, shows the bad case; the title note
+            # below names the ring around any other mark.
+            def drawn(of: Callable[[ProjectionEvaluation], BoolArray]) -> bool:
+                """Return whether any projection has a row selected by ``of``."""
+                return any(bool(np.any(of(projection))) for projection in projections)
+
+            if "physically infeasible" in texts:
+                ring_at = texts.index("physically infeasible")
+                if drawn(
+                    lambda projection: (
+                        ~projection.is_feasible
+                        & (projection.requirement_violated == 0)
+                        & (
+                            np.ones(len(projection.samples), dtype=bool)
+                            if projection.model_rejected is None
+                            else ~projection.model_rejected
+                        )
+                    )
+                ):
+                    texts[ring_at] = "physically infeasible and good"
+                if drawn(
+                    lambda projection: (
+                        ~projection.is_feasible & (projection.requirement_violated > 0)
+                    )
+                ):
+                    ring_color = to_hex(darker_color(BAD_COLOR, 0.75))
+                    texts.insert(ring_at + 1, "physically infeasible and bad")
+                    keys.insert(
+                        ring_at + 1,
+                        (
+                            Line2D(
+                                [],
+                                [],
+                                linestyle="none",
+                                marker="o",
+                                markersize=8.0,
+                                markerfacecolor="none",
+                                markeredgecolor=ring_color,
+                                markeredgewidth=1.0,
+                            ),
+                            Line2D(
+                                [],
+                                [],
+                                linestyle="none",
+                                marker="x",
+                                markersize=4.0,
+                                color=BAD_COLOR,
+                            ),
+                        ),
+                    )
 
             # The title gives the number of sampled designs per panel. Each panel varies
             # two variables; the others are sampled inside the solution box.
@@ -7647,7 +7692,9 @@ def plot_component_evolution(
                         point_defaults: dict[str, Any] = {
                             "s": scatter_point_size * (1.0 if marker in "ox" else 1.6),
                             "marker": marker,
-                            "linewidths": {"s": 0.8, "^": 1.0}.get(marker, 1.2),
+                            # Dots without an edge: an edge in the face color would widen each
+                            # dot, and dense dots would merge into one blob.
+                            "linewidths": {"o": 0.0, "x": 0.95, "s": 0.8, "^": 1.0}[marker],
                             "zorder": 3,
                             "label": name,
                         }
@@ -8095,13 +8142,43 @@ def plot_component_evolution(
                             if isinstance(cell_handle, PathCollection):
                                 cell_handle.set_sizes([30.0])
                     elif plot_legend and handles:
-                        _fitted_figure_legend(
-                            figure,
-                            handles,
-                            texts,
-                            maximum_columns=2,
-                            title="\n".join(title_lines) or None,
-                        )
+                        # Two legend rows, the region states above the sample classes, save
+                        # height for the panels. Matplotlib fills a legend column by column, so
+                        # the keys alternate between the two rows; blank keys pad the shorter
+                        # row. A legend wider than the figure keeps two columns instead: the
+                        # region states left, the sample classes right.
+                        region_count = len(region_texts)
+                        point_count = len(series_point_keys)
+                        row_width = max(region_count, point_count)
+                        row_legend: Legend | None = None
+                        if region_count and point_count and row_width <= 3:
+                            blank = Line2D([], [], linestyle="none")
+                            keyed: list[tuple[Artist, str]] = list(zip(handles, texts, strict=True))
+                            legend_rows = [keyed[:region_count], keyed[region_count:]]
+                            for legend_row in legend_rows:
+                                legend_row.extend([(blank, "")] * (row_width - len(legend_row)))
+                            alternating = [
+                                entry for pair in zip(*legend_rows, strict=True) for entry in pair
+                            ]
+                            row_legend = _fitted_figure_legend(
+                                figure,
+                                [entry[0] for entry in alternating],
+                                [entry[1] for entry in alternating],
+                                maximum_columns=row_width,
+                                title="\n".join(title_lines) or None,
+                            )
+                            # Matplotlib keeps the column count of a legend without a getter.
+                            if cast(Any, row_legend)._ncols != row_width:
+                                row_legend.remove()
+                                row_legend = None
+                        if row_legend is None:
+                            _fitted_figure_legend(
+                                figure,
+                                handles,
+                                texts,
+                                maximum_columns=2,
+                                title="\n".join(title_lines) or None,
+                            )
                     elif title_lines:
                         # Without a legend, the same lines are the figure title.
                         figure.suptitle("\n".join(title_lines), fontsize=12.0)

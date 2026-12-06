@@ -446,8 +446,8 @@ fn components_figure(
                 geometry: OverlayGeometry::Markers {
                     points: outside.into_iter().map(point).collect(),
                     shape: MarkerShape::Cross,
-                    // The cross of DesignOptPy: as wide as the inside dots.
-                    size: 5.0,
+                    // The cross of DesignOptPy (scatter size 12): a span of 3.5 points.
+                    size: 6.0,
                 },
             });
         }

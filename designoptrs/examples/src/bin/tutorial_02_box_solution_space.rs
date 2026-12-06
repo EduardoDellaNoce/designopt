@@ -529,7 +529,11 @@ fn sphere_projections(
         &format!(
             "{PROJECTION_SAMPLES} samples per panel; other variables sampled inside the solution box"
         ),
-        &ProjectionStyle::default(),
+        &ProjectionStyle {
+            // The only performance requirement, named by what a bad design does.
+            requirement_labels: vec!["bad design: distance from the origin above 5".into()],
+            ..ProjectionStyle::default()
+        },
         &FigureOptions {
             width,
             height: nearest_shape_height(width, 450.0),

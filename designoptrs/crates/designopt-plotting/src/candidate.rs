@@ -1376,7 +1376,13 @@ impl CandidateSliceData {
                         shape,
                         size,
                     } => {
-                        let paint = layer_paint(*shape, layer.color);
+                        let mut paint = layer_paint(*shape, layer.color);
+                        // Sample crosses and plus signs over a region fill take the 1.3-pixel
+                        // stroke of the evolution crosses (0.95 points in DesignOptPy), not the
+                        // 2-pixel stroke of a standalone overlay.
+                        if shape.is_stroke() {
+                            paint.edge = paint.edge.map(|(color, _)| (color, 1.3));
+                        }
                         let shown: Vec<[f64; 2]> = points.iter().copied().filter(finite).collect();
                         plotted += shown.len();
                         skipped += points.len() - shown.len();
