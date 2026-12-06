@@ -102,6 +102,7 @@ from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import to_hex, to_rgba
 from matplotlib.figure import Figure
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.text import Text
@@ -1268,8 +1269,8 @@ def _break_axes(strip: Axes, main: Axes, threshold: float, values: Sequence[np.n
     value. So every point keeps its marker in its own panel, also next to the break, and no
     line between two values below the break enters the strip. Both panels have their own
     scale; the strip uses a logarithmic scale when its values span more than a factor of
-    ten. Two short diagonal strokes on the left spine mark the break, the usual sign of a
-    broken axis.
+    ten. Short diagonal strokes at both sides mark the break, the usual sign of a broken
+    axis.
     """
     joined = np.concatenate([np.asarray(item, dtype=float) for item in values])
     lower = joined[joined <= threshold]
@@ -1289,18 +1290,24 @@ def _break_axes(strip: Axes, main: Axes, threshold: float, values: Sequence[np.n
         strip.set_ylim(low, top)
         # Round ticks (steps of 1, 2, or 5) inside the short panel give it a readable
         # scale. The lowest tick keeps an eighth of the panel height from the bottom, so its
-        # label clears the break mark. The panel is 35 to 45 points high after the layout,
-        # so labels less than 40 % of the panel apart would touch: then only the lowest and
-        # the highest tick are kept, or the highest alone.
+        # label clears the break mark. Labels whose distance is less than about 1.3 text
+        # heights would touch: then only the lowest and the highest tick are kept, or the
+        # highest alone.
         ticks = MaxNLocator(nbins=4, steps=[1, 2, 5, 10]).tick_values(low, top)
         inside = [
             float(tick)
             for tick in ticks
             if low + 0.12 * (top - low) <= tick <= top - 0.02 * (top - low)
         ]
-        if len(inside) > 2 and (inside[1] - inside[0]) / (top - low) < 0.4:
+        figure = cast(Figure, strip.get_figure(root=True))
+        # The panel height before the final layout, in points; the layout changes it little.
+        figure.draw_without_rendering()
+        panel_points = strip.get_window_extent().height * 72.0 / figure.dpi
+        label_size = strip.yaxis.get_major_ticks()[0].label1.get_fontsize()
+        closest = 1.3 * float(label_size) / max(panel_points, 1.0)
+        if len(inside) > 2 and (inside[1] - inside[0]) / (top - low) < closest:
             inside = [inside[0], inside[-1]]
-        if len(inside) > 1 and (inside[-1] - inside[0]) / (top - low) < 0.4:
+        if len(inside) > 1 and (inside[-1] - inside[0]) / (top - low) < closest:
             inside = inside[-1:]
         strip.set_yticks(inside)
     strip.spines["bottom"].set_visible(False)
@@ -1318,8 +1325,10 @@ def _break_axes(strip: Axes, main: Axes, threshold: float, values: Sequence[np.n
         "zorder": 6,
         "label": "_nolegend_",
     }
-    strip.plot([0.0], [0.0], transform=strip.transAxes, **stroke)
-    main.plot([0.0], [1.0], transform=main.transAxes, **stroke)
+    # Strokes on both sides mark the break across the whole panel width.
+    for side in (0.0, 1.0):
+        strip.plot([side], [0.0], transform=strip.transAxes, **stroke)
+        main.plot([side], [1.0], transform=main.transAxes, **stroke)
     return (
         f"axis break: values above {_number(threshold)} in the upper panel "
         f"(largest {_number(largest)})"
@@ -1703,6 +1712,8 @@ def _history_figure(
     fixed_break: float | None = None,
     allow_break: bool = True,
     groups: Sequence[Sequence[int]] | None = None,
+    strip_ratio: float | None = None,
+    band_note: str | None = None,
 ) -> tuple[Figure, list[HistoryBlock], list[str]]:
     """Create a history figure whose top axes hold the curves, with an axis break if needed.
 
@@ -1726,6 +1737,12 @@ def _history_figure(
     groups : sequence of sequence of int or None, default=None
         Curve positions of each block of panels, for example the box runs and the component
         runs; ``None`` puts every curve into one block.
+    strip_ratio : float or None, default=None
+        Height ratio of a peak panel, on the scale of ``below``; ``None`` gives
+        ``0.6 * below[0] / 1.6``, about a third of the history height.
+    band_note : str or None, default=None
+        Caption line of the grey range band of several blocks; ``None`` gives a line that
+        names the band as the range of the other method's runs.
 
     Returns
     -------
@@ -1779,7 +1796,8 @@ def _history_figure(
     strip_used = peaks is not None and single is None
     # The peak panel is about a third of the history height: it shows a few start values
     # only, with room for three tick labels.
-    ratios = ((0.6 * below[0] / 1.6,) if strip_used else ()) + tuple(below)
+    strip_height = 0.6 * below[0] / 1.6 if strip_ratio is None else strip_ratio
+    ratios = ((strip_height,) if strip_used else ()) + tuple(below)
     count = len(blocks)
     # The peak panel adds height instead of taking it from the history. Stacked blocks
     # are lower than one block alone, so a figure of two blocks stays at most 8.5 inches
@@ -1802,6 +1820,12 @@ def _history_figure(
         sharex=True,
         landscape=count * len(ratios) == 1,
     )
+    if strip_used:
+        # The panels stand closer (0.02-inch padding instead of the style's 0.1 inch), so the
+        # peak panel and the history below it read as one broken axis.
+        engine = figure.get_layout_engine()
+        if isinstance(engine, ConstrainedLayoutEngine):
+            engine.set(h_pad=0.02)
     # Matching panels of the blocks share their vertical scale.
     for index in range(len(ratios), len(axes)):
         axes[index].sharey(axes[index % len(ratios)])
@@ -1833,25 +1857,30 @@ def _history_figure(
             if band is not None:
                 banded = True
                 grid, low, high = band
-                # The band is darker than the consolidation shading, so it stays visible on
-                # top of it.
-                block_axes[-1].fill_between(
-                    grid, low, high, color="#bdbdbd", alpha=0.55, linewidth=0.0, zorder=0.6
-                )
-                # Thin edges keep the range visible where it narrows to one run.
-                for edge in (low, high):
-                    block_axes[-1].plot(
-                        grid,
-                        edge,
-                        color="#a6a6a6",
-                        linewidth=_line(0.8),
-                        zorder=0.65,
-                        label="_nolegend_",
+                # Both parts of a broken axis show the band; each panel clips it to its
+                # limits, so the range continues above the break.
+                for target in block_axes:
+                    # The band is darker than the consolidation shading, so it stays visible
+                    # on top of it.
+                    target.fill_between(
+                        grid, low, high, color="#bdbdbd", alpha=0.55, linewidth=0.0, zorder=0.6
                     )
+                    # Thin edges keep the range visible where it narrows to one run.
+                    for edge in (low, high):
+                        target.plot(
+                            grid,
+                            edge,
+                            color="#a6a6a6",
+                            linewidth=_line(0.8),
+                            zorder=0.65,
+                            label="_nolegend_",
+                        )
         if banded:
             # The caption explains the band only when a band is drawn.
             notes.append(
-                "grey band"
+                band_note
+                if band_note is not None
+                else "grey band"
                 + (" (in the measure panels)" if len(below) > 1 else "")
                 + ": minimum-to-maximum range of the other method's runs"
             )
@@ -1970,7 +1999,6 @@ def _label_points(
     obstacles: Sequence[tuple[float, float]] = (),
     lines: Sequence[tuple[float, float]] = (),
     below: Sequence[bool] = (),
-    alone: int = 0,
     short: Sequence[str] | None = None,
     letters: bool = False,
 ) -> tuple[bool, bool, list[int], list[int], list[tuple[str, list[int]]]]:
@@ -1994,9 +2022,6 @@ def _label_points(
     below : sequence of bool, default=()
         For each point, whether its last sample purity is below 1. In a merged label, such
         a name gets a degree sign, because its open marker can hide under a filled one.
-    alone : int, default=0
-        Number of leading points, such as the reference runs, that keep a label of their
-        own and never merge with neighbors.
     short : sequence of str or None, default=None
         A short identifier per point, such as a case number. With it, a group of
         overlapping points gets the identifiers instead of the names, in one line, and a
@@ -2041,16 +2066,16 @@ def _label_points(
         axis.transData.transform(np.asarray(lines, dtype=float)) if len(lines) else np.empty((0, 2))
     )
     # Points whose markers overlap (closer than one marker diameter, chained) share one
-    # label, in priority order; a reader cannot tell such points apart anyway.
+    # label, in priority order; a reader cannot tell such points apart anyway. A reference
+    # run is no exception: a run under its marker would otherwise get a label of its own
+    # that points at the reference marker.
     diameter = _mark(6.0) * dpi / 72.0
     groups: list[list[int]] = []
     for index in range(len(texts)):
         touching = [
             group
             for group in groups
-            if index >= alone
-            and group[0] >= alone
-            and any(
+            if any(
                 float(np.hypot(*(points[member] - points[index]))) < diameter for member in group
             )
         ]
@@ -2102,6 +2127,10 @@ def _label_points(
     clusters: list[tuple[str, list[int]]] = []
     for group in groups:
         anchor = points[group]
+        # The label and its leader start at the center of the group, so a cluster leader
+        # points at the cluster and not at one of its markers.
+        origin = anchor.mean(axis=0)
+        origin_data = (float(np.mean([x[i] for i in group])), float(np.mean([y[i] for i in group])))
         ranked = sorted(group, key=lambda index: -float(y[index]))
         names = [
             texts[index] + (r"$^{\circ}$" if len(group) > 1 and len(below) and below[index] else "")
@@ -2126,7 +2155,7 @@ def _label_points(
             leader = abs(offset_x) > 10.0 or abs(offset_y) > 10.0
             label = axis.annotate(
                 text,
-                xy=(x[group[0]], y[group[0]]),
+                xy=origin_data,
                 xytext=(offset_x, offset_y),
                 textcoords="offset points",
                 ha=horizontal,
@@ -2180,8 +2209,9 @@ def _label_points(
                 clear = own_center < float(np.hypot(*(others - center).T).min())
             if leader and clear:
                 # The leader runs from the point to the label; it must cross no other label,
-                # no other leader, and pass no other marker, or it would seem to point there.
-                start = anchor[0]
+                # no other leader, and keep 1.25 marker diameters from every other marker,
+                # or it would seem to point there.
+                start = origin
                 clear = not any(
                     _segments_cross(start, center, other_start, other_end)
                     for other_start, other_end in leaders
@@ -2194,7 +2224,7 @@ def _label_points(
                             path[:, None, 0] - others[None, :, 0],
                             path[:, None, 1] - others[None, :, 1],
                         )
-                        < radius
+                        < 1.25 * diameter
                     )
                 )
                 clear = clear and not (crosses or passes)
@@ -2225,7 +2255,7 @@ def _label_points(
             ):
                 placed.append(box)
                 if leader:
-                    leaders.append((anchor[0], center))
+                    leaders.append((origin, center))
                 if by_id:
                     numbered.extend(ranked)
                 elif letter is not None:
@@ -2273,6 +2303,45 @@ def _segments_cross(
         and side(second_start, second_end, first_start) * side(second_start, second_end, first_end)
         < 0.0
     )
+
+
+def _visible_parts(
+    x: np.ndarray, y: np.ndarray, window: tuple[float, float, float, float]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the part of each segment of a polyline inside a rectangle (Liang-Barsky clipping).
+
+    Parameters
+    ----------
+    x, y : numpy.ndarray
+        Vertices of the polyline; a nonfinite coordinate gives an empty part.
+    window : tuple of float
+        Left, right, bottom, and top limit, with left < right and bottom < top.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        For each segment, the start and end fractions (0 at its first vertex, 1 at its
+        second) of its part inside the rectangle; start >= end for a segment outside it.
+    """
+    x0, y0 = np.asarray(x[:-1], dtype=float), np.asarray(y[:-1], dtype=float)
+    dx, dy = np.diff(np.asarray(x, dtype=float)), np.diff(np.asarray(y, dtype=float))
+    enter, leave = np.zeros(dx.size), np.ones(dx.size)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for step, distance in (
+            (-dx, x0 - window[0]),
+            (dx, window[1] - x0),
+            (-dy, y0 - window[2]),
+            (dy, window[3] - y0),
+        ):
+            # Parallel to this edge: inside when the distance is not negative.
+            parallel = step == 0.0
+            outside = parallel & (distance < 0.0)
+            ratio = distance / step
+            enter = np.where(~parallel & (step < 0.0), np.maximum(enter, ratio), enter)
+            leave = np.where(~parallel & (step > 0.0), np.minimum(leave, ratio), leave)
+            leave = np.where(outside, -1.0, leave)
+    finite = np.isfinite(enter) & np.isfinite(leave)
+    return np.where(finite, enter, 1.0), np.where(finite, leave, 0.0)
 
 
 def _history_styles(
@@ -3639,19 +3708,23 @@ def _cost_figure(
     gets its case number (position in ``cases`` plus one). A key below the plot lists the
     members of each cluster with their last measures, from the highest point to the lowest,
     and names the numbers. The key stands below the plot, so the figure keeps the width of
-    the other views.
+    the other views; at the full width, the figure of many runs is square.
     """
     measure, purity, evaluations = final
     # Many runs crowd into clusters: those get letters, listed in a key below the plot. The
-    # key starts without height; it gets its height, and the figure grows by it, when the
-    # labels need it, and it is removed again when they do not.
+    # key starts without height; it gets its height when the labels need it, and it is
+    # removed again when they do not.
     many = len(cases) > _MANY_RUNS
-    # A golden landscape at the full width; the key of many runs is a table that adds its own
-    # height below.
+    # A golden landscape at the full width; many runs get a square, which has room for their
+    # labels and the key below the plot. At one column, the key adds its own height.
     size = _figure_size(6.4, 4.8, 2.5)
     if many:
         figure, (axis, key) = _new_figure(
-            2, 1, size=size, height_ratios=(1.0, 1e-6), sharex=False, landscape=True
+            2,
+            1,
+            size=size if _one_column() else nearest_shape_size(6.4, 6.4),
+            height_ratios=(1.0, 1e-6),
+            sharex=False,
         )
         key.set_axis_off()
     else:
@@ -3775,29 +3848,78 @@ def _cost_figure(
             key=lambda index: (near[index], index),
         ),
     ]
-    marked, merged, unlabeled, numbered, clusters = _label_points(
-        axis,
-        [float(evaluations[index]) for index in priority],
-        [float(measure[index]) for index in priority],
-        [_identifier(cases[index].id) for index in priority],
-        ()
-        if box_final is None or not (np.isfinite(box_final[2][0]) and np.isfinite(box_final[0][0]))
-        else ((float(box_final[2][0]), float(box_final[0][0])),),
-        [
-            *(_sample_path(front_x, front_y) if len(front) > 1 else ()),
-            *(_sample_path(pure_x, pure_y) if pure_points > 1 else ()),
-            # The box-run guide: no label may sit on it.
-            *(
-                _sample_path(np.asarray(axis.get_xlim()), np.full(2, measure_reference[0]))
-                if measure_reference is not None
-                else ()
-            ),
-        ],
-        [bool(purity[index] < 1.0) for index in priority],
-        len(references),
-        [str(index + 1) for index in priority] if many else None,
-        letters=many,
-    )
+    # At the full width, the figure of many runs keeps its square shape: the key below the
+    # plot takes its height from the plot. The labels need the final plot, so they are placed
+    # again whenever the key height changes (at most four passes). At one column, the figure
+    # grows by the key instead, and the plot keeps the size its labels were placed in.
+    fixed_key = many and not _one_column()
+    key_height = 0.0
+    for attempt in range(4):
+        earlier_texts = list(axis.texts)
+        marked, merged, unlabeled, numbered, clusters = _label_points(
+            axis,
+            [float(evaluations[index]) for index in priority],
+            [float(measure[index]) for index in priority],
+            [_identifier(cases[index].id) for index in priority],
+            ()
+            if box_final is None
+            or not (np.isfinite(box_final[2][0]) and np.isfinite(box_final[0][0]))
+            else ((float(box_final[2][0]), float(box_final[0][0])),),
+            [
+                *(_sample_path(front_x, front_y) if len(front) > 1 else ()),
+                *(_sample_path(pure_x, pure_y) if pure_points > 1 else ()),
+                # The box-run guide: no label may sit on it.
+                *(
+                    _sample_path(np.asarray(axis.get_xlim()), np.full(2, measure_reference[0]))
+                    if measure_reference is not None
+                    else ()
+                ),
+            ],
+            [bool(purity[index] < 1.0) for index in priority],
+            [str(index + 1) for index in priority] if many else None,
+            letters=many,
+        )
+        numbered_runs = sorted(set(priority[position] for position in numbered))
+        cluster_runs = [
+            (letter, [priority[position] for position in members]) for letter, members in clusters
+        ]
+        keyed = len(numbered_runs) > 2 or bool(cluster_runs)
+        # With a key column, every number goes into it; else one or two numbers go into the
+        # caption.
+        key_numbers = numbered_runs if keyed else []
+        needed = 0.0
+        if many:
+            key.clear()
+            key.set_axis_off()
+        if keyed:
+            lines = _number_key(
+                key,
+                cases,
+                purity,
+                key_numbers,
+                cluster_runs,
+                measure,
+                _value_heading(measure_label),
+                # Two tables side by side fit one column of a paper; three fit the full width.
+                columns=2 if _one_column() else 3,
+            )
+            # The key takes its lines (9 points at the full width, line spacing 1.35) plus a
+            # small margin.
+            needed = lines * _text(9.0) * 1.35 / 72.0 + 0.1
+        if not fixed_key or abs(needed - key_height) < 1e-9 or attempt == 3:
+            break
+        # The plot and the key share the height of both rows.
+        rows_height = axis.get_position().height * figure.get_figheight() + key_height
+        key_height = needed
+        spec = axis.get_subplotspec()
+        if spec is not None:
+            spec.get_gridspec().set_height_ratios(
+                [max(rows_height - key_height, 1e-6), max(key_height, 1e-6)]
+            )
+        figure.draw_without_rendering()
+        for text in axis.texts:
+            if text not in earlier_texts:
+                text.remove()
     extra: list[str] = []
     if pure_points == 1 and pure_front != front:
         # Exactly tied runs of that front share its one point; each of them is named.
@@ -3816,43 +3938,16 @@ def _cost_figure(
             + ", ".join(_identifier(cases[priority[position]].id) for position in unlabeled)
             + "; see the final-value view"
         )
-    numbered_runs = sorted(set(priority[position] for position in numbered))
-    cluster_runs = [
-        (letter, [priority[position] for position in members]) for letter, members in clusters
-    ]
-    keyed = len(numbered_runs) > 2 or bool(cluster_runs)
-    # With a key column, every number goes into it; else one or two numbers go into the
-    # caption.
-    key_numbers = numbered_runs if keyed else []
     if keyed:
-        lines = _number_key(
-            key,
-            cases,
-            purity,
-            key_numbers,
-            cluster_runs,
-            measure,
-            _value_heading(measure_label),
-            # Two tables side by side fit one column of a paper; three fit the full width.
-            columns=2 if _one_column() else 3,
-        )
-        # The key takes its lines (9 points at the full width, line spacing 1.35) plus a
-        # small margin; the figure grows by that height, so the plot keeps the size its labels
-        # were placed in.
-        # At the full width, the figure then takes the lowest figure shape that holds it, and
-        # the plot takes the added height.
-        key_height = lines * _text(9.0) * 1.35 / 72.0 + 0.1
-        plot_height = axis.get_position().height * figure.get_figheight()
-        grown = figure.get_figheight() + key_height
-        size = (
-            (figure.get_figwidth(), grown)
-            if _one_column()
-            else nearest_shape_size(figure.get_figwidth(), grown, minimum_height=grown)
-        )
-        figure.set_size_inches(size)
-        spec = axis.get_subplotspec()
-        if spec is not None:
-            spec.get_gridspec().set_height_ratios([plot_height + size[1] - grown, key_height])
+        if _one_column():
+            # The figure grows by the key height, so the plot keeps the size its labels were
+            # placed in.
+            plot_height = axis.get_position().height * figure.get_figheight()
+            grown = figure.get_figheight() + needed
+            figure.set_size_inches(figure.get_figwidth(), grown)
+            spec = axis.get_subplotspec()
+            if spec is not None:
+                spec.get_gridspec().set_height_ratios([plot_height, needed])
         # The degree sign is explained once, also when merged name labels use it.
         key_runs = [*key_numbers, *(index for _, members in cluster_runs for index in members)]
         key_marks = any(purity[index] < 1.0 for index in key_runs)
@@ -5560,15 +5655,41 @@ def plot_sso_comparison_box_component_metrics(
         )
 
         def title_blocks(layout: Sequence[HistoryBlock]) -> None:
-            """Name the method above each block of :func:`_history_figure`; one block gets none."""
+            """Name the method above each block of :func:`_history_figure`; one block gets none.
+
+            The title has the size of the axis labels and starts at the left edge of the
+            leftmost axis label, so it heads the whole block, axis labels included.
+            """
             if len(layout) < 2:
                 return
+            figure = cast(Figure, layout[0][0][0].get_figure(root=True))
+            figure.draw_without_rendering()
+            labels = [
+                axis.yaxis.label
+                for axis in figure.axes
+                if axis.yaxis.label.get_visible() and axis.yaxis.label.get_text()
+            ]
+            left = min((label.get_window_extent().x0 for label in labels), default=None)
+            engine = figure.get_layout_engine()
+            close = isinstance(engine, ConstrainedLayoutEngine) and engine.get()["h_pad"] < 0.05
+            if close:
+                # Close panels (a broken axis, see _history_figure): a blank axis label under
+                # each block but the last keeps a gap, so the next block stands apart.
+                for block_axes, further, _ in layout[:-1]:
+                    (further or block_axes)[-1].set_xlabel(" ")
             for (block_axes, _, _), title in zip(
                 layout, ("box runs", "component runs"), strict=False
             ):
+                head = block_axes[0]
+                frame = head.get_window_extent()
                 # Computer Modern bold, as the regular figure font has no bold weight.
-                block_axes[0].set_title(
-                    title, fontsize=_text(10.5), color="#222222", loc="left", fontname="cmb10"
+                head.set_title(
+                    title,
+                    fontsize=labels[0].get_fontsize() if labels else _text(10.5),
+                    color="#222222",
+                    loc="left",
+                    x=0.0 if left is None else (left - frame.x0) / frame.width,
+                    fontname="cmb10",
                 )
 
         for name, ylabel, values, from_zero, notes in iteration_views:
@@ -5693,6 +5814,10 @@ def plot_sso_comparison_box_component_metrics(
             scale_values=(),
             fixed_break=_RATIO_CAP,
             groups=method_groups,
+            # The peak panel is about 0.6 times the ratio panel, as tall as needed for three
+            # round tick labels.
+            strip_ratio=0.85,
+            band_note="grey band: minimum-to-maximum measure ratio of the other method's runs",
         )
         figures.append(figure)
         ratio_notes.insert(0, r"$V_k$: measure before trimming in iteration $k$")
@@ -5810,12 +5935,19 @@ def plot_sso_comparison_box_component_metrics(
             for path in paths
         )
 
-        def draw_path(target: Axes, position: int) -> None:
+        def draw_path(
+            target: Axes,
+            position: int,
+            window: tuple[float, float, float, float] | None = None,
+        ) -> None:
             """Draw the consolidation path of the run at ``position`` of ``series`` into ``target``.
 
             A short bar marks the last exploration iteration, one arrowhead the direction of
             travel, and the run marker the last iteration (open when the last sample purity
-            is below 1). The line, bar, and arrowhead need a drawn segment.
+            is below 1). The line, bar, and arrowhead need a drawn segment. ``window`` holds
+            the limits (left, right, bottom, top) of a small panel: the arrowhead then sits
+            on the longest part of a segment inside it, so each small panel shows the
+            direction of travel. ``None`` takes the whole path.
             """
             path = paths[position]
             if path is None:
@@ -5831,26 +5963,41 @@ def plot_sso_comparison_box_component_metrics(
                     path_y,
                     **{**style, "marker": "none", "label": "_nolegend_", "zorder": 3},
                 )
-                # The arrowhead sits on the longest segment of the path, where it is
-                # visible; short segments crowd near purity 1.
-                # Only drawn segments (both ends with values) can carry it.
-                span = max(float(np.nanmax(path_y) - np.nanmin(path_y)), 1e-12)
-                lengths = np.hypot(np.diff(path_x), np.diff(path_y) / span)
-                middle = int(np.argmax(np.where(drawn[:-1] & drawn[1:], lengths, -np.inf)))
-                target.annotate(
-                    "",
-                    xy=(float(path_x[middle + 1]), float(path_y[middle + 1])),
-                    xytext=(float(path_x[middle]), float(path_y[middle])),
-                    arrowprops={
-                        "arrowstyle": "-|>",
-                        "color": style["color"],
-                        "linewidth": 0.0,
-                        "mutation_scale": _mark(13.0),
-                        "shrinkA": 0.0,
-                        "shrinkB": 0.0,
-                    },
-                    zorder=3.5,
-                )
+                # The arrowhead sits on the longest visible part of a segment, where it is
+                # visible; short segments crowd near purity 1. Only drawn segments (both
+                # ends with values) can carry it. Lengths count in fractions of the window
+                # (of the purity range and of the path height without a window).
+                dx, dy = np.diff(path_x), np.diff(path_y)
+                if window is None:
+                    scale_x = 1.0
+                    scale_y = max(float(np.nanmax(path_y) - np.nanmin(path_y)), 1e-12)
+                    enter, leave = np.zeros(dx.size), np.ones(dx.size)
+                else:
+                    scale_x, scale_y = window[1] - window[0], window[3] - window[2]
+                    enter, leave = _visible_parts(path_x, path_y, window)
+                lengths = np.hypot(dx / scale_x, dy / scale_y) * (leave - enter)
+                lengths = np.where(drawn[:-1] & drawn[1:] & (leave > enter), lengths, -np.inf)
+                middle = int(np.argmax(lengths))
+                if np.isfinite(lengths[middle]) and lengths[middle] > 0.0:
+                    begin, end = float(enter[middle]), float(leave[middle])
+                    target.annotate(
+                        "",
+                        xy=(path_x[middle] + end * dx[middle], path_y[middle] + end * dy[middle]),
+                        xytext=(
+                            path_x[middle] + begin * dx[middle],
+                            path_y[middle] + begin * dy[middle],
+                        ),
+                        arrowprops={
+                            "arrowstyle": "-|>",
+                            "color": style["color"],
+                            "linewidth": 0.0,
+                            "mutation_scale": _mark(13.0),
+                            "shrinkA": 0.0,
+                            # A segment that leaves the window keeps its tip inside.
+                            "shrinkB": _mark(3.0) if end < 1.0 else 0.0,
+                        },
+                        zorder=3.5,
+                    )
                 target.plot(
                     path_x[:1],
                     path_y[:1],
@@ -5961,10 +6108,30 @@ def plot_sso_comparison_box_component_metrics(
                 )
         _fraction_axis(overviews[0], "x")
         _log_if_wide(overviews[0], _last_values([normalized_series(item) for item, _ in series]))
-        round_ticks(overviews[0])
+        drawn_values = [
+            float(value)
+            for path in paths
+            if path is not None
+            for value in path[1]
+            if np.isfinite(value)
+        ]
+        if overviews[0].get_yscale() == "linear" and drawn_values:
+            # The overview axis spans the drawn values and the detail window, 5 % beyond
+            # them, with about six round steps.
+            low_y, high_y = min(drawn_values), max(drawn_values)
+            if detailed:
+                low_w, high_w = min(window), max(window)
+                pad_w = 0.08 * (high_w - low_w) if high_w > low_w else 0.05 * high_w
+                low_y, high_y = min(low_y, low_w - pad_w), max(high_y, high_w + pad_w)
+            margin = 0.05 * (high_y - low_y) if high_y > low_y else 0.05 * max(abs(high_y), 1e-12)
+            overviews[0].set_ylim(low_y - margin, high_y + margin)
+            overviews[0].yaxis.set_major_locator(MaxNLocator(nbins=6, steps=_TICK_STEPS))
         if detailed:
             low_value, high_value = min(window), max(window)
             pad = 0.08 * (high_value - low_value) if high_value > low_value else 0.05 * high_value
+            # Limits of the small panels: a little room below 0.9, so a path at 0.9 does not
+            # lie on the spine.
+            detail_window = (detail_low - 0.005, 1.005, low_value - pad, high_value + pad)
             for axis in overviews:
                 axis.add_patch(
                     Rectangle(
@@ -5989,7 +6156,7 @@ def plot_sso_comparison_box_component_metrics(
                             zorder=1,
                             label="_nolegend_",
                         )
-                draw_path(axis, position)
+                draw_path(axis, position, detail_window)
                 # With method blocks, the first panel of a row names the method in its axis
                 # label, and each title names the variant alone.
                 method = next(
@@ -6016,10 +6183,9 @@ def plot_sso_comparison_box_component_metrics(
                 # the rows keep equal gaps; the bottom row names the axis.
                 if row == detail_rows - 1:
                     axis.set_xlabel("sample purity")
-            # A little room below 0.9, so a path at 0.9 does not lie on the spine.
-            details[0].set_xlim(detail_low - 0.005, 1.005)
+            details[0].set_xlim(detail_window[0], detail_window[1])
             details[0].set_xticks((0.9, 0.95, 1.0), ("0.90", "0.95", "1.00"))
-            details[0].set_ylim(low_value - pad, high_value + pad)
+            details[0].set_ylim(detail_window[2], detail_window[3])
             details[0].yaxis.set_major_locator(MaxNLocator(nbins=4, steps=_TICK_STEPS))
         finish(
             figure,

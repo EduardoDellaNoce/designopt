@@ -558,6 +558,9 @@ fn guide_name(
     width: f64,
     height: f64,
 ) -> Mark {
+    // The baseline stands 6 pixels above the line, so the descender of an underscore, as in
+    // "V_box", stays clear of the dashes.
+    const LIFT: f64 = 6.0;
     let text_size = FigureText::STANDARD.text;
     let w = text_width(&crate::escape(name), text_size);
     let screen_points: Vec<(f64, f64)> = points
@@ -568,7 +571,7 @@ fn guide_name(
         .y
         .fraction(value)
         .map_or(height, |f| (1.0 - f) * height)
-        - 4.0;
+        - LIFT;
     let candidates = [
         (Pos::Frac(0.0), 4.0, Anchor::Start, 4.0),
         (Pos::Frac(1.0), -4.0, Anchor::End, width - 4.0 - w),
@@ -590,7 +593,7 @@ fn guide_name(
         x,
         y: Pos::Data(value),
         dx,
-        dy: -4.0,
+        dy: -LIFT,
         text: name.to_string(),
         anchor,
         color: NEUTRAL_COLOR,
@@ -860,28 +863,30 @@ pub(crate) struct PointLabels {
 
 /// Return the labels of points without collisions.
 ///
-/// Inputs: the panel with its final axes; the points with their names, in priority order; the
-/// number of leading points (such as reference runs) that keep a label of their own; further
-/// marked points that no label may cover; drawn lines that no label may cover; and the data area
-/// size in pixels.
+/// Inputs: the panel with its final axes; the points with their names, in priority order;
+/// further marked points that no label may cover; drawn lines that no label may cover; and the
+/// data area size in pixels.
 ///
-/// Points whose markers overlap (closer than 12 pixels, chained) form a cluster with one capital
-/// letter, run from left to right; the caller lists the members (a key). A label first tries the
-/// places beside, above, below, and diagonal to its point, then farther places with a thin
-/// leader. It keeps the first place whose box stays inside the panel, covers no marker and no
-/// line, keeps 3 pixels from earlier labels, and lies clearly nearer its own point than any other
-/// point (twice as near without a leader); a leader passes no marker and crosses no label or
-/// earlier leader. A label without such a place is left out and reported.
+/// Points whose markers overlap (closer than one marker diameter, 8.4 pixels, chained) form a
+/// cluster with one capital letter, run from left to right; the caller lists the members (a
+/// key). Reference runs merge too, so a run under a reference marker does not get a label of its
+/// own that points at the reference marker. A label first tries the places beside, above, below,
+/// and diagonal to its point (the center of a cluster), then farther places with a thin leader.
+/// It keeps the first place whose box stays inside the panel, covers no marker and no line,
+/// keeps 3 pixels from earlier labels, and lies clearly nearer its own point than any other point
+/// (twice as near without a leader); a leader keeps 1.25 marker diameters from every other marker
+/// and crosses no label or earlier leader. A label without such a place is left out and
+/// reported.
 pub(crate) fn label_points(
     panel: &Panel,
     points: &[([f64; 2], String)],
-    alone: usize,
     extra: &[[f64; 2]],
     lines: &[Vec<[f64; 2]>],
     [width, height]: [f64; 2],
 ) -> PointLabels {
     let size = FigureText::STANDARD.text;
-    let (radius, merge) = (5.0, 12.0);
+    // Clearance radius around a marker of radius 4.2, and the marker diameter.
+    let (radius, merge) = (5.0, 8.4);
     let at = |p: [f64; 2]| screen(panel, p, width, height);
     let screens: Vec<Option<(f64, f64)>> = points.iter().map(|(p, _)| at(*p)).collect();
     let extra_screens: Vec<(f64, f64)> = extra.iter().filter_map(|p| at(*p)).collect();
@@ -892,11 +897,9 @@ pub(crate) fn label_points(
         let Some(point) = point else { continue };
         let (touching, kept): (Vec<Vec<usize>>, Vec<Vec<usize>>) =
             groups.drain(..).partition(|group| {
-                index >= alone
-                    && group[0] >= alone
-                    && group.iter().any(|&m| {
-                        screens[m].is_some_and(|q| (q.0 - point.0).hypot(q.1 - point.1) < merge)
-                    })
+                group.iter().any(|&m| {
+                    screens[m].is_some_and(|q| (q.0 - point.0).hypot(q.1 - point.1) < merge)
+                })
             });
         groups = kept;
         let mut merged: Vec<usize> = touching.into_iter().flatten().collect();
@@ -960,7 +963,9 @@ pub(crate) fn label_points(
     let mut segments = Vec::new();
     for group in &groups {
         let anchor: Vec<(f64, f64)> = group.iter().filter_map(|&m| screens[m]).collect();
-        let first = anchor[0];
+        // Labels and leaders start at the center of the group, so a cluster leader points at the
+        // cluster and not at one of its markers.
+        let first = center_of(group);
         let mut ranked = group.clone();
         ranked.sort_by(|&a, &b| points[b].0[1].total_cmp(&points[a].0[1]));
         let letter = (group.len() > 1).then(|| letter_of(group)).flatten();
@@ -1070,7 +1075,7 @@ pub(crate) fn label_points(
                         .any(|p| boxes.iter().any(|o| inside(*p, o, 0.0)))
                     || path
                         .iter()
-                        .any(|p| others.iter().any(|q| distance(*p, *q) < radius));
+                        .any(|p| others.iter().any(|q| distance(*p, *q) < 1.25 * merge));
                 if crosses {
                     return None;
                 }
@@ -1100,7 +1105,7 @@ pub(crate) fn label_points(
                 to_data((center.0 - (reach + 3.0) * ux, center.1 - (reach + 3.0) * uy)),
             ]);
         }
-        let point = points[group[0]].0;
+        let point = to_data(first);
         result.marks.push(Mark::Text {
             x: Pos::Data(point[0]),
             y: Pos::Data(point[1]),
@@ -1375,7 +1380,8 @@ fn curve_marks(
 /// Draw the batch comparison views of several runs and an optional box run.
 ///
 /// `runs` are the drawn runs in case order; each history has at least one iteration. `box_run`
-/// is the history of the box run of a component batch, named `box run` and drawn first. The
+/// is the history of the box run of a component batch, named `box run` and drawn above the grey
+/// context runs. The
 /// measure of a run at iteration `k` is `measure_before_trim[k]` divided by `scale.normalization`
 /// (raw without one). The last measure, last purity, and total evaluations are the values of the
 /// last iteration; a nonfinite last value is unavailable, not replaced by an earlier value. Case
@@ -1656,7 +1662,17 @@ fn evaluations_view(
     );
     let threshold = rule.strip.map_or(f64::INFINITY, |s| s.0);
     let mut any_open = false;
-    for (run, style) in &curves {
+    // Drawing order: the grey context runs, the box run, the other named runs, then the
+    // reference runs, so the end markers of the named runs stay above the context markers.
+    let layer = |(run, style): &(&Run, CurveStyle)| match (style.label.is_some(), run.is_box) {
+        (false, _) => 0,
+        (true, true) => 1,
+        (true, false) if !run.reference => 2,
+        _ => 3,
+    };
+    let mut drawing: Vec<&(&Run, CurveStyle)> = curves.iter().collect();
+    drawing.sort_by_key(|curve| layer(curve));
+    for (run, style) in drawing {
         let open_end = run.open();
         let (marks, opened) = curve_marks(
             style,
@@ -2022,7 +2038,6 @@ fn cost_view(
     let mut priority: Vec<usize> = (0..runs.len())
         .filter(|&i| runs[i].reference && finite[i])
         .collect();
-    let alone = priority.len();
     priority.extend(
         front
             .iter()
@@ -2054,7 +2069,6 @@ fn cost_view(
             .iter()
             .map(|&i| ([evaluations[i], measure[i]], runs[i].name.clone()))
             .collect::<Vec<_>>(),
-        alone,
         &extra,
         &lines,
         [width, height],
@@ -2168,11 +2182,7 @@ fn final_view(
     } else {
         FigureColumn::Full
     };
-    let mut figure = figure(if single {
-        f64::from(column.width())
-    } else {
-        720.0
-    });
+    let mut figure = figure(f64::from(column.width()));
     let has_box = box_run.is_some();
     let count = runs.len() + usize::from(has_box);
     // Rows from the top: the box run first, then the runs in case order.
@@ -2186,10 +2196,13 @@ fn final_view(
         .enumerate()
         .map(|(i, run)| (row_of(i), run.name.clone()))
         .collect();
+    // Only the first panel names the rows; the others have no row ticks.
     let rows_axis = |labels: bool| {
-        let axis = AxisSpec::linear(-0.7, count as f64 - 0.3, "")
-            .with_ticks(TickSpec::Fixed(names.clone()));
-        if labels { axis } else { axis.unlabeled() }
+        AxisSpec::linear(-0.7, count as f64 - 0.3, "").with_ticks(TickSpec::Fixed(if labels {
+            names.clone()
+        } else {
+            Vec::new()
+        }))
     };
     let reference_rows: Vec<usize> = (0..runs.len()).filter(|&i| runs[i].reference).collect();
     let mut guides: Vec<(f64, Vec<f64>, String)> = Vec::new();
@@ -2254,7 +2267,7 @@ fn final_view(
                     .collect(),
             ))
         } else {
-            axis
+            axis.with_ticks(nice_ticks(range[0], range[1], 5))
         }
     };
     let largest = finite_max(totals.iter().copied()).unwrap_or(0.0).max(0.0);
@@ -2286,7 +2299,7 @@ fn final_view(
         breaks.push(0.5 * (row_of(0) + row_of(1)));
     }
     let groups = run_groups(runs);
-    let height = (28.0 * count as f64 + 30.0) * column.height_scale().max(0.8);
+    let height = (20.0 * count as f64 + 24.0) * column.height_scale().max(0.8);
     let weights = if single {
         vec![1.25, 0.75, 1.25]
     } else {

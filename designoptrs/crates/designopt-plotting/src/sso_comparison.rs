@@ -508,6 +508,28 @@ pub(crate) fn purity_ticks() -> TickSpec {
     ])
 }
 
+/// Return the part of the segment from `a` to `b` inside the rectangle from the origin to `size`
+/// (Liang-Barsky clipping): the start and end fractions along the segment, or `None` when no
+/// part of positive length lies inside.
+fn visible_part(a: [f64; 2], b: [f64; 2], size: [f64; 2]) -> Option<(f64, f64)> {
+    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    for axis in 0..2 {
+        let step = b[axis] - a[axis];
+        for (p, q) in [(-step, a[axis]), (step, size[axis] - a[axis])] {
+            if p == 0.0 {
+                if q < 0.0 {
+                    return None;
+                }
+            } else if p < 0.0 {
+                enter = enter.max(q / p);
+            } else {
+                leave = leave.min(q / p);
+            }
+        }
+    }
+    (leave > enter).then_some((enter, leave))
+}
+
 /// Name of the guide line of the measure ratio 1.
 const GUIDE_NAME: &str = "V_k = V_(k-1)";
 /// Caption of the normalized measure.
@@ -1308,13 +1330,14 @@ impl<'a> Ctx<'a> {
                 ))
             };
             let mut main = Panel::new(x_axis(labeled), y);
+            let mut band = Vec::new();
             if self.blocks.is_some() && blocks {
                 let others: Vec<usize> = (0..self.series.len())
                     .filter(|i| !members.contains(i))
                     .collect();
-                let band = self.range_band(curves, &others);
+                band = self.range_band(curves, &others);
                 banded |= !band.is_empty();
-                main.marks.extend(band);
+                main.marks.extend(band.clone());
             }
             let mut strip = scale.upper.map(|(limits, log)| {
                 let y = if log {
@@ -1324,6 +1347,8 @@ impl<'a> Ctx<'a> {
                 };
                 let mut panel = Panel::new(x_axis(false), y);
                 panel.break_bottom = true;
+                // Both parts of the broken axis show the band; each panel clips it.
+                panel.marks.extend(band.clone());
                 panel
             });
             if strip.is_some() {
@@ -1540,7 +1565,14 @@ impl<'a> Ctx<'a> {
             false,
         );
         let mut notes = vec!["V_k: measure before trimming in iteration k".to_string()];
-        notes.extend(block_notes);
+        // The band of this view holds measure ratios.
+        notes.extend(block_notes.into_iter().map(|note| {
+            if note.starts_with("grey band") {
+                "grey band: minimum-to-maximum measure ratio of the other method's runs".into()
+            } else {
+                note
+            }
+        }));
         let count = blocks.len();
         let shared = count == 1;
         let mut panel_blocks = Vec::new();
@@ -1725,7 +1757,11 @@ impl<'a> Ctx<'a> {
             if log {
                 AxisSpec::log(low / 1.3, high * 1.3, label)
             } else {
-                let (a, b) = (low.min(window_range[0]), high.max(window_range[1]));
+                let (a, b) = if detailed.is_empty() {
+                    (low, high)
+                } else {
+                    (low.min(window_range[0]), high.max(window_range[1]))
+                };
                 let pad = if b > a {
                     0.05 * (b - a)
                 } else {
@@ -1739,14 +1775,16 @@ impl<'a> Ctx<'a> {
             }
         };
         let overview_height = 230.0 * self.height_scale;
+        // The overview panels share their scales; only the first writes the tick labels.
         for index in 0..groups.len() {
+            let y = y_axis(if index == 0 {
+                "normalized measure\nV_after / V_ds"
+            } else {
+                ""
+            });
             let mut panel = Panel::new(
                 AxisSpec::linear(0.0, 1.05, "sample purity").with_ticks(fraction.clone()),
-                y_axis(if index == 0 {
-                    "normalized measure\nV_after / V_ds"
-                } else {
-                    ""
-                }),
+                if index == 0 { y } else { y.unlabeled() },
             );
             if groups.len() > 1 {
                 panel.title_left = if index == 0 {
@@ -1775,14 +1813,26 @@ impl<'a> Ctx<'a> {
             }
             overviews.push(panel);
         }
+        // Equal data widths, so equal purity changes travel equal distances in both panels: a
+        // panel weight is the shared data width plus its own margins.
+        let text = FrameText::of(figure.text);
+        let margins: Vec<f64> = overviews
+            .iter()
+            .map(|panel| {
+                left_margin(panel, overview_height, text)
+                    + right_margin(panel, overview_height, text)
+            })
+            .collect();
+        let data =
+            ((figure.width - margins.iter().sum::<f64>()) / margins.len().max(1) as f64).max(20.0);
         let mut overview = PanelRow {
             height: overview_height,
             panels: overviews,
-            weights: Vec::new(),
+            weights: margins.iter().map(|m| data + m).collect(),
             gap: 0.0,
             heading: String::new(),
         };
-        let sizes = row_widths(&overview, figure.width, FrameText::of(figure.text));
+        let sizes = row_widths(&overview, figure.width, text);
         for ((panel, members), width) in overview.panels.iter_mut().zip(&groups).zip(sizes) {
             for &i in members {
                 if let Some((x, y)) = &paths[i] {
@@ -1802,7 +1852,6 @@ impl<'a> Ctx<'a> {
             (1.00, "1.00".into()),
         ]);
         let detail_height = 120.0 * self.height_scale;
-        let text = FrameText::of(figure.text);
         let mut detail_rows: Vec<(PanelRow, Vec<usize>)> = Vec::new();
         for (index, members) in groups.iter().enumerate() {
             let shown: Vec<usize> = members
@@ -1986,25 +2035,30 @@ impl<'a> Ctx<'a> {
                     stroke: Stroke::exact(edge, 1.6),
                 });
             }
-            // An arrowhead points along the longest segment on the screen, at its end.
-            let length = |i: usize| match (to_screen(points[i - 1]), to_screen(points[i])) {
-                (Some(a), Some(b)) => (b[0] - a[0]).hypot(b[1] - a[1]),
-                _ => 0.0,
+            // An arrowhead points along the longest part of a segment inside the panel, at the
+            // end of that part, so every panel with a visible segment shows the direction.
+            let visible = |i: usize| -> Option<([f64; 2], [f64; 2])> {
+                let (a, b) = (to_screen(points[i - 1])?, to_screen(points[i])?);
+                let (enter, leave) = visible_part(a, b, [width, height])?;
+                let at = |t: f64| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                Some((at(enter), at(leave)))
             };
+            let length =
+                |i: usize| visible(i).map_or(0.0, |(a, b)| (b[0] - a[0]).hypot(b[1] - a[1]));
             let longest = segments
                 .iter()
                 .copied()
                 .max_by(|&a, &b| length(a).total_cmp(&length(b)))
                 .unwrap_or(segments[0]);
-            if let (Some(a), Some(tip)) =
-                (to_screen(points[longest - 1]), to_screen(points[longest]))
+            if let Some((a, tip)) = visible(longest)
                 && length(longest) > 0.0
             {
                 let (ux, uy) = (
                     (tip[0] - a[0]) / length(longest),
                     (tip[1] - a[1]) / length(longest),
                 );
-                // The tip stops short of the end marker; the head is 8 pixels long, 7 wide.
+                // The tip stops short of the end marker or the panel edge; the head is 8 pixels
+                // long, 7 wide.
                 let tip = [tip[0] - 4.0 * ux, tip[1] - 4.0 * uy];
                 let base = [tip[0] - 8.0 * ux, tip[1] - 8.0 * uy];
                 panel.marks.push(Mark::Polygon {
