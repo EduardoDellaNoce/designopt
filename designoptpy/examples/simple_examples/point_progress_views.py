@@ -19,7 +19,7 @@ The lesson runs three searches with retained records and draws four library view
 The views, in the order of the run:
 
 1. Gradient progress (``plot_point_gradient_progress``) of run 1: the gradient and the search
-   direction at each iterate, and the accepted path on the objective contours.
+   direction at each iterate, and the design path on the objective contours.
 2. Line-search progress (``plot_point_line_search_progress``) of the first line search of run 1:
    the trial step lengths, their objective values, and the accepted step.
 3. Constraint progress (``plot_constraint_optimization_progress``) of run 2: the objective

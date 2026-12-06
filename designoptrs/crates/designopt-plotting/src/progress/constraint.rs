@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, Placed, arrow_svg, at_end, check_contour, check_records, compose,
-    coordinate_limits, draw_bounds_outline, draw_contour_background, end_result, entry, group,
-    pair_panel_limits, panel_options, ring_svg, shown_frame, snapped_cell, unavailable_entry,
-    variable_names,
+    ARROW_HEAD, Placed, arrow_svg, at_end, bottom_aligned, check_contour, check_records, compose,
+    coordinate_limits, draw_bounds_outline, draw_neutral_contour_background, end_result, entry,
+    fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame,
+    snapped_cell, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::{ContourData, FieldLimits, contours_2d};
@@ -214,10 +214,12 @@ pub(crate) fn violation_axis(violations: &[f64], tolerance: Option<f64>) -> Resu
         _ => AxisScale::Linear,
     };
     let symmetric = scale != AxisScale::Linear;
+    // Without a positive violation, twice the tolerance keeps the tolerance line apart from the
+    // zero line.
     let limit = if top > 0.0 {
         (if symmetric { 30.0 } else { 1.05 }) * top.max(tolerance.unwrap_or(0.0))
     } else {
-        1.0
+        shared.map_or(1.0, |t| 2.0 * t)
     };
     if !limit.is_finite() {
         return Err(invalid(
@@ -482,9 +484,10 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// the final value only because it violates a constraint.
 ///
 /// `frame: None` draws the static view; `frame: Some(k)` draws animation frame `k`, which needs two
-/// variables. `figure.width` and `figure.height` set the size of each panel, `figure.max_points`
-/// bounds the drawn records, and a nonempty `figure.title` replaces the generated title. Each panel
-/// names, limits, and scales its own axes. The [crate docs](crate) state the rules that all
+/// variables. `figure.width` sets the width of each panel. With two variables, the figure is ISO
+/// landscape (sqrt 2), which sets the panel heights; otherwise `figure.height` sets them.
+/// `figure.max_points` bounds the drawn records, and a nonempty `figure.title` replaces the
+/// generated title. Each panel names, limits, and scales its own axes. The [crate docs](crate) state the rules that all
 /// progress views share.
 ///
 /// # Panels
@@ -496,15 +499,15 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 ///   dash-dot, dotted, dash-dot-dot) and equality boundaries (dashed purple), named "{kind}
 ///   boundary {k}", or one entry "{kind} boundaries ({count})" above four of a kind; the blue
 ///   "design path" from the open "start" circle; green "feasible design" circles and red
-///   "infeasible design" crosses; the open "final" diamond on the last frame, around the marker
-///   that tells the final status; a smaller marker inside the start circle for an evaluated
+///   "infeasible design" crosses; the open "final design" diamond on the last frame, around the
+///   marker that tells the final status; a smaller marker inside the start circle for an evaluated
 ///   start; and the schematic "reference direction" arrow. The legend title names the background
 ///   and the feasibility test.
 /// - Objective panel: the objective of each path row against its iteration, with the dotted
 ///   "final value, {v}" line and feasibility markers at the records.
 /// - Violation panel: the largest violation of each record against its iteration, with the dotted
-///   "feasibility tolerance" line when the shared tolerance is positive and the axis is symmetric
-///   logarithmic or the tolerance exceeds 1 % of the largest violation.
+///   "feasibility tolerance, {t}" line when the shared tolerance is positive and the axis is
+///   symmetric logarithmic or the tolerance exceeds 1 % of the largest violation.
 ///
 /// Frame `k` reveals path rows `0..=k` and their records. It rings the "current design" in the
 /// design and objective panels and the newest reached record in the violation panel.
@@ -515,9 +518,8 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// the records of rows above 0. On a linear axis, a start outside `[low - 3 pad, high + 3 pad]` of
 /// the finite record range (`pad = 0.1 (high - low)`, or `0.1 max(1, |high|)` for a constant
 /// range) limits the axis to `[low - pad, high + pad]`. The start is then an open triangle at the
-/// nearer edge, "start, {v} (off scale, at the edge; dashed link)", joined to the first record by
-/// a dashed line. The tolerance entry reads "feasibility tolerance, {t}"; without a drawn
-/// tolerance line, the legend title states the feasibility test.
+/// nearer edge, "start, {v} (above scale)" or "(below scale)", joined to the first record by a
+/// dashed line. Without a drawn tolerance line, the legend title states the feasibility test.
 ///
 /// # Axis scales
 ///
@@ -632,11 +634,16 @@ pub fn constraint_progress_svg(
     let iteration_axis =
         Axis::from_values(data.iterations.iter().map(|&i| i as f64), None).padded(0.04);
     // The design panel spans two rows on the left; the objective and violation histories stack on
-    // the right. The 2 by 2 cells take the nearest figure shape, so no row of three panels is
-    // wider than 2:1.
-    let size = snapped_cell(figure, 0, 2, 2);
+    // the right. The square design plot below its legend sets the shape: the figure is ISO
+    // landscape (sqrt 2), as in DesignOptPy.
+    let size = shaped_cell(figure, 0, 2, 2, crate::style::FigureShape::IsoLandscape);
     let design_size = (size.0, size.1 * 2);
-    let design = design_panel(data, options, &names, k, animated, figure, design_size)?;
+    // The design panel sits at the bottom of its two cells, so its x axis lies on the line of the
+    // x axis of the violation history.
+    let design = bottom_aligned(
+        design_panel(data, options, &names, k, animated, figure, design_size)?,
+        design_size.1,
+    )?;
     let objective = objective_panel(data, options, k, animated, figure, size, iteration_axis)?;
     let violation = violation_panel(
         data,
@@ -878,9 +885,9 @@ fn design_panel(
         ));
         legend.push(entry(
             &if animated {
-                at_end("final")
+                at_end("final design")
             } else {
-                "final".into()
+                "final design".into()
             },
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
@@ -888,12 +895,13 @@ fn design_panel(
             },
         ));
         if !region.is_empty() {
+            // The key uses the hatch pattern of the region, so the pattern cue holds in the key.
             legend.push(entry(
                 "infeasible region",
                 Handle::Patch {
-                    fill: hex(BAD_COLOR),
-                    opacity: 0.15,
-                    stroke: Some(BAD_COLOR),
+                    fill: "url(#infeasible)".into(),
+                    opacity: 1.0,
+                    stroke: None,
                 },
             ));
         }
@@ -950,15 +958,16 @@ fn design_panel(
         items: "records",
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
+    // The legend sits directly above the square plot; the caller aligns the panel at the bottom.
+    let mut canvas = fitted_canvas(&panel, &panel_axes, x, y, decor)?;
     if let Some(contour) = data.contour {
-        draw_contour_background(&mut canvas, contour);
+        draw_neutral_contour_background(&mut canvas, contour);
     }
     if !region.is_empty() {
         let red = hex(BAD_COLOR);
         write!(
             canvas.svg,
-            "<defs><pattern id=\"infeasible\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{red}\" fill-opacity=\"0.06\"/><path d=\"M0,0v6\" stroke=\"{red}\" stroke-opacity=\"0.45\" stroke-width=\"1.2\"/></pattern></defs>"
+            "<defs><pattern id=\"infeasible\" width=\"9\" height=\"9\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"9\" height=\"9\" fill=\"{red}\" fill-opacity=\"0.06\"/><path d=\"M0,0v9\" stroke=\"{red}\" stroke-opacity=\"0.55\" stroke-width=\"1.6\"/></pattern></defs>"
         )
         .unwrap();
         let mut path = String::new();
@@ -1270,13 +1279,15 @@ fn violation_panel(
         )
         .padded(0.04)
     });
-    // The axis starts at 0; a symmetric logarithmic axis maps 0 to the scaled value 0.
+    // The axis starts just below 0, so the markers at zero stay whole; a symmetric logarithmic
+    // axis maps 0 to the scaled value 0.
+    let high = axis
+        .scale
+        .scaled(axis.top)
+        .expect("a finite limit has a position on a linear or symmetric logarithmic axis");
     let y = Axis {
-        low: 0.0,
-        high: axis
-            .scale
-            .scaled(axis.top)
-            .expect("a finite limit has a position on a linear or symmetric logarithmic axis"),
+        low: -0.04 * high,
+        high,
     };
     let (panel, panel_axes) = panel_options(
         figure,
@@ -1285,9 +1296,9 @@ fn violation_panel(
         (Some((x.low, x.high)), None),
     );
     let panel_axes = scaled_panel(panel_axes, axis.scale, y);
-    let tolerance_text = match (history_only, data.tolerance) {
-        (true, Some(t)) => format!("feasibility tolerance, {}", number(t)),
-        _ => "feasibility tolerance".to_string(),
+    let tolerance_text = match data.tolerance {
+        Some(t) => format!("feasibility tolerance, {}", number(t)),
+        None => "feasibility tolerance".to_string(),
     };
     let mut legend = Vec::new();
     let mut note = Vec::new();
@@ -1458,8 +1469,13 @@ fn history_objective_panel(
         legend.push(LegendEntry {
             text: if off_scale {
                 format!(
-                    "start, {} (off scale, at the edge; dashed link)",
-                    number(start.1)
+                    "start, {} ({} scale)",
+                    number(start.1),
+                    if shown_start > start.1 {
+                        "below"
+                    } else {
+                        "above"
+                    }
                 )
             } else {
                 "start".into()

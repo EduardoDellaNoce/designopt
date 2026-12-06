@@ -44,7 +44,7 @@ from designoptpy.point.problem import _as_real_scalar
 from .base import _close_new_figures_on_error, _savefig_keywords, _sync_legend_entries
 
 FADED_NOTE = "faded legend entries: not drawn in this frame"
-"""Note above the slider while a frame has faded legend entries."""
+"""Note below the slider while a frame has faded legend entries."""
 
 FADED_NOTE_GID = "animation-faded-note"
 """Identifier of the faded-entry note in the slider axes."""
@@ -63,7 +63,7 @@ class SliderOptions:
         True adds a slider when the animation has more than one frame.
     left : float, default=0.1
         Left edge of the slider rectangle, as a fraction of the figure width, in [0, 1].
-    bottom : float, default=0.04
+    bottom : float, default=0.07
         Bottom edge of the slider rectangle, as a fraction of the figure height, in [0, 1].
     width : float, default=0.8
         Width of the slider rectangle, as a fraction of the figure width, positive. The rectangle
@@ -72,8 +72,8 @@ class SliderOptions:
         Height of the slider rectangle, as a fraction of the figure height, positive. The
         rectangle lies inside the figure.
     label : str, default="frame"
-        Text beside the slider. The slider shows no number, because the figure title names the
-        iteration or trial of the shown frame.
+        Text left of the slider. The text right of the slider counts the shown frame from one, as
+        ``"18 / 36"``, so it matches a title that names the eighteenth iteration or trial.
     initial_frame : int, default=-1
         Zero-based index of the frame shown first. A negative index counts from the end, so -1
         is the last frame.
@@ -89,7 +89,7 @@ class SliderOptions:
 
     enabled: bool = True
     left: float = 0.1
-    bottom: float = 0.04
+    bottom: float = 0.07
     width: float = 0.8
     height: float = 0.04
     label: str = "frame"
@@ -262,8 +262,9 @@ class AnimationController:
 
         The update callback draws the frame. Legend entries of artists without data in this frame,
         for example the final design before the last frame, are faded in place. The note
-        :data:`FADED_NOTE` above the slider explains them while there are any. The slider moves
-        without calling its callback and without its own redraw request.
+        :data:`FADED_NOTE` below the slider explains them while there are any. The slider moves
+        without calling its callback and without its own redraw request, and the text right of it
+        shows the one-based frame number.
 
         Parameters
         ----------
@@ -290,7 +291,7 @@ class AnimationController:
         self.current_frame = int(frame)
         artists = tuple(self.update(self.current_frame))
         # Legend entries of features that this frame does not show are faded, in place; a note
-        # above the slider explains the faded entries while there are any.
+        # below the slider explains the faded entries while there are any.
         faded = _sync_legend_entries(self.figure, keep_slots=True)
         if self.slider is not None:
             for text in self.slider.ax.texts:
@@ -306,6 +307,9 @@ class AnimationController:
             finally:
                 self.slider.eventson = previous_events
                 self.slider.drawon = previous_drawing
+        if self.slider is not None:
+            # One-based, as the titles count iterations and trials.
+            self.slider.valtext.set_text(f"{self.current_frame + 1} / {self.frame_count}")
         return artists
 
     def set_frame(self, frame: int) -> tuple[Artist, ...]:
@@ -552,19 +556,19 @@ def plot_create_gif_video_slider(
             initcolor="none",
             valfmt="%d",
         )
-        # The slider position selects a frame; the figure title names its iteration or trial,
-        # so a second, zero-based number beside the slider would contradict it.
-        slider.valtext.set_visible(False)
-        # The label keeps a gap to the knob, which reaches past the track at the first frame.
+        # The label keeps a gap to the knob, which reaches past the track at the first frame;
+        # the value text keeps the same gap on the right.
         slider.label.set_position((-0.03, 0.5))
-        # Empty until a frame has faded legend entries; see AnimationController._show_frame.
+        slider.valtext.set_position((1.03, 0.5))
+        # Empty until a frame has faded legend entries; see AnimationController._show_frame. It
+        # sits below the track, apart from the axis labels of the panels above.
         slider.ax.text(
             1.0,
-            1.6,
+            -0.5,
             "",
             transform=slider.ax.transAxes,
             horizontalalignment="right",
-            verticalalignment="bottom",
+            verticalalignment="top",
             fontsize=0.8 * plt.rcParams["font.size"],
             color=NEUTRAL_COLOR,
             gid=FADED_NOTE_GID,

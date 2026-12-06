@@ -4,17 +4,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    DENSE_POINTS, Placed, arrow_svg, at_end, check_contour, check_records, compose,
-    draw_bounds_outline, draw_contour_background, draw_unavailable_pattern, end_result, entry,
-    group, pair_panel_limits, panel_options, ring_svg, shown_frame, snapped_cell,
-    unavailable_entry, variable_names,
+    DENSE_POINTS, Placed, arrow_svg, at_end, bottom_aligned, check_contour, check_records, compose,
+    draw_bounds_outline, draw_neutral_contour_background, draw_unavailable_pattern, end_result,
+    entry, fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell,
+    shown_frame, snapped_cell, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::ContourData;
 use crate::frame::{
     ColorMap, Handle, LegendEntry, OpenShape, Shape, marker_with_edge, number, open_shape_svg,
 };
-use crate::style::{BLUE, NEUTRAL_COLOR, darker_color, hex, item_color};
+use crate::style::{BLUE, FigureShape, NEUTRAL_COLOR, darker_color, hex, item_color};
 use crate::{
     Axis, AxisScale, Canvas, Decor, FigureOptions, HistoryLine, HistoryRenderer, Result, SvgPlot,
     invalid,
@@ -350,7 +350,9 @@ pub(crate) fn objective_scales(
 /// the movement of one member.
 ///
 /// `frame: None` draws the static view; `frame: Some(k)` draws path row `k`. `figure.width` and
-/// `figure.height` set the size of one panel cell, `figure.max_points` bounds the drawn records,
+/// `figure.height` set the size of one panel cell; the cells then take the nearest figure shape.
+/// With two variables, the figure is ISO landscape (sqrt 2), which sets the cell height. The
+/// triangle has square cells. `figure.max_points` bounds the drawn records,
 /// and a nonempty `figure.title` replaces the generated title. Each panel names, limits, and scales
 /// its own axes. The [crate docs](crate) state the rules that all progress views share.
 ///
@@ -360,12 +362,12 @@ pub(crate) fn objective_scales(
 /// lower triangle of a scatterplot matrix (pair `[a, b]` in row `b - 1` and column `a`), with the
 /// objective history in the upper-right block. Otherwise a grid of up to three columns holds the
 /// pairs, and the objective history takes the rest of the last row.
-/// - Pair panel: the contour slice; the "final population" (open grey circles); the blue "design
-///   path" ("best-so-far design sequence" for population results); the recorded designs, colored
-///   from light to dark by iteration ("recorded design", or "1 of every {stride}" above 40
-///   designs); the open "start" circle; the open "final" diamond; and an arrow on the last step. A
-///   background with unavailable values adds the legend entry "objective unavailable" for its grey
-///   hatch.
+/// - Pair panel, from bottom to top: the contour slice; the blue "design path" ("best-design
+///   path" for population results) with a white casing; the "final population" (open grey
+///   circles with transparent interiors, so the casing does not cut them); the open "start" circle; the recorded designs,
+///   colored from light to dark by iteration ("recorded design", or "1 of every {stride}" above
+///   40 designs); the open "final design" diamond; and an arrow on the last step. A background
+///   with unavailable values adds the legend entry "objective unavailable" for its grey hatch.
 /// - Objective panel: the objective against the iteration with the renderer `line_type`, in the
 ///   same iteration colors, and the dotted line "final value, {v}". `Stem` draws a stem from 0 to
 ///   each value above a grey baseline at 0, with the objective axis including 0.
@@ -494,11 +496,27 @@ pub fn objective_progress_svg(
     let triangle = triangle_layout(n, options.selected_pairs.is_some(), pairs.len(), available);
     let ((grid_rows, grid_columns), pair_cells, objective_cell) = layout(n, &pairs, triangle);
     // The cells take the nearest figure shape, so a figure of several pair panels is not a free
-    // height.
-    let snapped = FigureOptions {
-        height: snapped_cell(figure, 0, grid_rows, grid_columns).1,
-        ..figure.clone()
+    // height. The triangle has square cells of at most 420 pixels for four cells (a square
+    // figure), so its square pair panels fill their cells and the text keeps its size relative
+    // to the figure.
+    let cell = if triangle {
+        let side = figure.width.min((1680 / grid_columns as u32).max(320));
+        FigureOptions {
+            width: side,
+            height: side,
+            ..figure.clone()
+        }
+    } else {
+        figure.clone()
     };
+    // Two variables put one square design plot below its legend beside the history, so the
+    // figure is ISO landscape (sqrt 2), as in DesignOptPy.
+    let height = if n == 2 {
+        shaped_cell(&cell, 0, grid_rows, grid_columns, FigureShape::IsoLandscape).1
+    } else {
+        snapped_cell(&cell, 0, grid_rows, grid_columns).1
+    };
+    let snapped = FigureOptions { height, ..cell };
     let figure = &snapped;
     let title = if !figure.title.is_empty() {
         figure.title.clone()
@@ -566,15 +584,41 @@ pub fn objective_progress_svg(
     } else {
         0.0
     };
+    // The bottom row holds the tick labels, so its square data area is the smallest; every pair
+    // panel of the triangle takes that height, so the cells of one column align.
+    let data_height = if triangle {
+        let probe = TriangleCell {
+            bottom: true,
+            left: true,
+            gutter,
+            data_height: None,
+        };
+        let (canvas, ..) = pair_canvas(&context, [0, n - 1], Vec::new(), None, Some(probe))?;
+        Some(canvas.height)
+    } else {
+        None
+    };
     for (index, (&pair, cell)) in pairs.iter().zip(&pair_cells).enumerate() {
         let legend = if options.include_legend && index == 0 && !triangle {
             Some((pair_entries(&context), background.clone()))
         } else {
             None
         };
-        let outer = triangle.then_some((pair[1] == n - 1, pair[0] == 0, gutter));
+        let outer = triangle.then_some(TriangleCell {
+            bottom: pair[1] == n - 1,
+            left: pair[0] == 0,
+            gutter,
+            data_height,
+        });
+        // A grid pair panel sits at the bottom of its cell, so its x axis lies on the line of the
+        // x axis of the objective history. The triangle sets its own panel heights.
+        let plot = pair_panel(&context, pair, legend, outer)?;
         panels.push(Placed {
-            plot: pair_panel(&context, pair, legend, outer)?,
+            plot: if triangle {
+                plot
+            } else {
+                bottom_aligned(plot, figure.height)?
+            },
             row: cell.row,
             column: cell.column,
         });
@@ -582,15 +626,20 @@ pub fn objective_progress_svg(
     let objective_legend = if !options.include_legend {
         None
     } else if triangle {
+        // The path of the pair panels and the objective history have the same line style; each
+        // keeps its own entry, so one entry does not name two quantities.
         let mut entries = pair_entries(&context);
-        entries[0] = entry(
-            "design path (pair panels), objective (history)",
-            Handle::Line {
-                color: BLUE,
-                width: 1.5,
-                dash: None,
-                marker: None,
-            },
+        entries.insert(
+            1,
+            entry(
+                "objective",
+                Handle::Line {
+                    color: BLUE,
+                    width: 1.5,
+                    dash: None,
+                    marker: None,
+                },
+            ),
         );
         entries.extend(objective_extras(&context));
         Some((entries, background))
@@ -691,7 +740,7 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
     let mut entries = vec![
         entry(
             if population {
-                "best-so-far design sequence"
+                "best-design path"
             } else {
                 "design path"
             },
@@ -703,18 +752,21 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
             },
         ),
         recorded_entry(context.data.path.nrows()),
+        // A heavy outline for the start and a thin one for the final population, as the panels
+        // draw them, so the key tells the two open circles apart.
         entry(
             "start",
-            Handle::OpenShapeMarker {
-                edge: NEUTRAL_COLOR,
-                shape: OpenShape::Circle,
+            Handle::OpenMarker {
+                color: NEUTRAL_COLOR,
+                shape: Shape::Circle,
+                width: 2.0,
             },
         ),
         entry(
             &if context.animated {
-                at_end("final")
+                at_end("final design")
             } else {
-                "final".into()
+                "final design".into()
             },
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
@@ -725,9 +777,10 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
     if population {
         entries.push(entry(
             "final population",
-            Handle::OpenShapeMarker {
-                edge: NEUTRAL_COLOR,
-                shape: OpenShape::Circle,
+            Handle::OpenMarker {
+                color: NEUTRAL_COLOR,
+                shape: Shape::Circle,
+                width: 0.8,
             },
         ));
     }
@@ -815,21 +868,35 @@ fn pair_axes(context: &Context<'_, '_>, pair: [usize; 2]) -> Result<PairAxes> {
     })
 }
 
-/// Draw one pair panel. `legend` holds the entries and title of a panel with a legend; `outer`
-/// gives, in the triangle layout, whether the panel is in the bottom row and in the first column,
-/// and the common left margin that aligns the axes of the matrix.
-fn pair_panel(
+/// Place of a pair panel in the triangle layout.
+#[derive(Clone, Copy)]
+struct TriangleCell {
+    /// The panel is in the bottom row, which shows the horizontal tick labels and axis label.
+    bottom: bool,
+    /// The panel is in the first column, which shows the vertical tick labels and axis label.
+    left: bool,
+    /// Common left margin in pixels that aligns the axes of the matrix.
+    gutter: f64,
+    /// Common data-area height in pixels (that of the bottom row), or `None` to measure it.
+    data_height: Option<f64>,
+}
+
+/// Canvas of a pair panel, its horizontal and vertical axes, and the bounds outline of the pair.
+type PairCanvas = (Canvas, Axis, Axis, Option<[[f64; 2]; 2]>);
+
+/// Lay out the frame of one pair panel and return its canvas with the axes and the bounds
+/// outline of the pair. `entries` and `note` are the legend of a panel with a legend; `outer`
+/// places the panel in the triangle layout.
+fn pair_canvas(
     context: &Context<'_, '_>,
     pair: [usize; 2],
-    legend: Option<(Vec<LegendEntry>, Option<String>)>,
-    outer: Option<(bool, bool, f64)>,
-) -> Result<SvgPlot> {
-    let data = context.data;
-    let rows = data.path.nrows();
+    entries: Vec<LegendEntry>,
+    note: Option<String>,
+    outer: Option<TriangleCell>,
+) -> Result<PairCanvas> {
     let [a, b] = pair;
-    let columns = [data.path.column(a).to_vec(), data.path.column(b).to_vec()];
     let (x, y, outline, equal) = pair_axes(context, pair)?;
-    let (bottom, left) = outer.map_or((true, true), |(bottom, left, _)| (bottom, left));
+    let (bottom, left) = outer.map_or((true, true), |cell| (cell.bottom, cell.left));
     let labels = (
         if bottom {
             context.names[a].as_str()
@@ -844,18 +911,45 @@ fn pair_panel(
         labels,
         (Some((x.low, x.high)), Some((y.low, y.high))),
     );
-    let names_unavailable = legend.is_some() && context.unavailable;
-    let (entries, note) = legend.unwrap_or_default();
     let decor = Decor {
         legend: entries,
         equal_aspect: equal,
         note: note.unwrap_or_default(),
         items: "records",
+        // Inner panels of the triangle share the tick labels of the bottom row and the left
+        // column, as they share the axis labels.
+        x_tick_labels: bottom,
+        y_tick_labels: left,
         reserve_x_label: outer.is_some(),
-        left_margin: outer.map(|(_, _, margin)| margin),
+        left_margin: outer.map(|cell| cell.gutter),
+        max_data_height: outer.and_then(|cell| cell.data_height),
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
+    // Outside the triangle, the legend sits directly above the square plot, and the caller aligns
+    // the panel at the bottom of its cell.
+    let canvas = if outer.is_some() {
+        Canvas::new(&panel, &panel_axes, x, y, &decor)?
+    } else {
+        fitted_canvas(&panel, &panel_axes, x, y, decor)?
+    };
+    Ok((canvas, x, y, outline))
+}
+
+/// Draw one pair panel. `legend` holds the entries and title of a panel with a legend; `outer`
+/// places the panel in the triangle layout.
+fn pair_panel(
+    context: &Context<'_, '_>,
+    pair: [usize; 2],
+    legend: Option<(Vec<LegendEntry>, Option<String>)>,
+    outer: Option<TriangleCell>,
+) -> Result<SvgPlot> {
+    let data = context.data;
+    let rows = data.path.nrows();
+    let [a, b] = pair;
+    let columns = [data.path.column(a).to_vec(), data.path.column(b).to_vec()];
+    let names_unavailable = legend.is_some() && context.unavailable;
+    let (entries, note) = legend.unwrap_or_default();
+    let (mut canvas, x, y, outline) = pair_canvas(context, pair, entries, note, outer)?;
     let own = data
         .contours
         .iter()
@@ -865,34 +959,12 @@ fn pair_panel(
         draw_unavailable_pattern(&mut canvas, own);
     }
     if let Some(contour) = own {
-        draw_contour_background(&mut canvas, contour);
+        draw_neutral_contour_background(&mut canvas, contour);
     }
     if let Some(outline) = outline {
         draw_bounds_outline(&mut canvas, outline);
     }
     let (mut plotted, mut skipped) = (0usize, 0usize);
-    if let Some(population) = context.population() {
-        let mut marks = String::new();
-        for member in population.rows() {
-            let (u, v) = (member[a], member[b]);
-            if u.is_finite() && v.is_finite() {
-                let (px, py) = canvas.point(u, v);
-                open_shape_svg(
-                    &mut marks,
-                    OpenShape::Circle,
-                    px,
-                    py,
-                    3.0,
-                    NEUTRAL_COLOR,
-                    0.9,
-                );
-                plotted += 1;
-            } else {
-                skipped += 1;
-            }
-        }
-        group(&mut canvas.svg, "final-population", &marks);
-    }
     let k = context.k;
     let points: Vec<(f64, f64)> = (0..rows)
         .map(|row| canvas.point(columns[0][row], columns[1][row]))
@@ -907,17 +979,53 @@ fn pair_panel(
         )
         .unwrap();
     }
+    // A white casing under the path keeps it apart from the grey contour lines, also where the
+    // small pair panels of the triangle draw it over dense levels.
+    let width = if dense { 1.6 } else { 2.0 };
     let mut line = String::new();
     write!(
         line,
-        "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{}\" stroke-opacity=\"{}\" fill=\"none\" stroke-linejoin=\"round\"/>",
+        "<path d=\"{path}\" stroke=\"#ffffff\" stroke-width=\"{}\" stroke-opacity=\"0.9\" fill=\"none\" stroke-linejoin=\"round\"/><path d=\"{path}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\" stroke-linejoin=\"round\"/>",
+        width + 2.5,
         hex(BLUE),
-        if dense { 1.0 } else { 1.5 },
-        if dense { 0.85 } else { 1.0 }
     )
     .unwrap();
     group(&mut canvas.svg, "design-path", &line);
     plotted += k + 1;
+    // The open population circles lie above the path and its casing, so the casing does not cut
+    // them; the recorded designs and the end markers lie above both.
+    if let Some(population) = context.population() {
+        let mut marks = String::new();
+        for member in population.rows() {
+            let (u, v) = (member[a], member[b]);
+            if u.is_finite() && v.is_finite() {
+                let (px, py) = canvas.point(u, v);
+                // A transparent interior keeps the path visible through the circle.
+                write!(
+                    marks,
+                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"3.00\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.90\"/>",
+                    hex(NEUTRAL_COLOR)
+                )
+                .unwrap();
+                plotted += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        group(&mut canvas.svg, "final-population", &marks);
+    }
+    // The start lies below the recorded designs, so the first (lightest) one shows inside it.
+    let mut marks = String::new();
+    open_shape_svg(
+        &mut marks,
+        OpenShape::Circle,
+        points[0].0,
+        points[0].1,
+        5.5,
+        NEUTRAL_COLOR,
+        1.5,
+    );
+    group(&mut canvas.svg, "start", &marks);
     let mut marks = String::new();
     for &row in context.marked.iter().filter(|&&row| row <= k) {
         let (px, py) = points[row];
@@ -933,17 +1041,6 @@ fn pair_panel(
         );
     }
     group(&mut canvas.svg, "recorded-design", &marks);
-    let mut marks = String::new();
-    open_shape_svg(
-        &mut marks,
-        OpenShape::Circle,
-        points[0].0,
-        points[0].1,
-        5.5,
-        NEUTRAL_COLOR,
-        1.5,
-    );
-    group(&mut canvas.svg, "start", &marks);
     if k + 1 == rows {
         let mut marks = String::new();
         open_shape_svg(

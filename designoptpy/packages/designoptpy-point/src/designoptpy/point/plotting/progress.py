@@ -41,8 +41,11 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PathCollection
+from matplotlib.figure import Figure
+from matplotlib.gridspec import GridSpecFromSubplotSpec
 from matplotlib.lines import Line2D
 from matplotlib.patheffects import withStroke
+from matplotlib.ticker import FixedLocator, ScalarFormatter
 
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -123,6 +126,73 @@ def _panel_grid(panel_count: int, max_columns: int = 3) -> tuple[int, int]:
     """
     columns = min(max_columns, panel_count)
     return int(np.ceil(panel_count / columns)), columns
+
+
+def _fit_corner_history(
+    figure: Figure,
+    corner_grid: GridSpecFromSubplotSpec,
+    axis: Axes,
+    pair_axes: Sequence[Axes],
+    pairs: Sequence[tuple[int, int]],
+) -> None:
+    """Give the decorations of the corner history the outer cells of its corner grid.
+
+    The tick labels, the axis labels, and the legend of the history stay out of the constrained
+    layout, so they do not widen the gaps between the pair panels. One layout pass places the
+    pair panels. The corner spans from the column of the first corner panel to the last column,
+    and from the top of the first row to the bottom of the last corner row. The function measures
+    the decorations and sets the ratios of ``corner_grid``: the legend takes the top row, the x
+    decorations the bottom row, and the y decorations the left column.
+
+    Parameters
+    ----------
+    figure : Figure
+        Owned figure with a constrained layout.
+    corner_grid : GridSpecFromSubplotSpec
+        3 x 2 grid of the corner, with the history in its middle-right cell.
+    axis : Axes
+        History axes.
+    pair_axes : Sequence[Axes]
+        Pair panels of the lower triangle, in the order of ``pairs``.
+    pairs : Sequence[tuple[int, int]]
+        Coordinate pairs ``(first, second)``; the panel of a pair sits in row ``second - 1`` and
+        column ``first``.
+    """
+    legend = axis.get_legend()
+    for artist in (axis.xaxis, axis.yaxis, legend):
+        if artist is not None:
+            artist.set_in_layout(False)
+    engine = figure.get_layout_engine()
+    if engine is None:
+        return
+    engine.execute(figure)
+    renderer = figure.canvas.get_renderer()  # type: ignore[attr-defined]
+    cells = max(second for _, second in pairs)
+    corner = max(1, cells // 2)
+    boxes = {
+        pair: panel.get_window_extent(renderer)
+        for pair, panel in zip(pairs, pair_axes, strict=True)
+    }
+    left = min(box.x0 for (first, _), box in boxes.items() if first == corner)
+    right = max(box.x1 for (first, _), box in boxes.items() if first == cells - 1)
+    top = max(box.y1 for (_, second), box in boxes.items() if second == 1)
+    bottom = min(box.y0 for (_, second), box in boxes.items() if second == corner)
+    box = axis.get_window_extent(renderer)
+    pad = 6.0
+    y_decorations = axis.yaxis.get_tightbbox(renderer)
+    x_decorations = axis.xaxis.get_tightbbox(renderer)
+    room_left = box.x0 - (box.x0 if y_decorations is None else y_decorations.x0) + pad
+    room_bottom = box.y0 - (box.y0 if x_decorations is None else x_decorations.y0) + pad
+    room_top = 0.0 if legend is None else legend.get_window_extent(renderer).height + pad
+    height = top - bottom - room_top - room_bottom
+    if height < 0.4 * (top - bottom):
+        # A tall legend in a small corner stays in the layout, which reserves its height.
+        if legend is not None:
+            legend.set_in_layout(True)
+        room_top = 0.0
+        height = top - bottom - room_bottom
+    corner_grid.set_width_ratios([room_left, max(right - left - room_left, 1.0)])
+    corner_grid.set_height_ratios([max(room_top, 1e-3), max(height, 1.0), room_bottom])
 
 
 @_close_new_figures_on_error
@@ -284,6 +354,8 @@ def plot_objective_value_progress_nd(
     # A dense path shows about ten landmark designs instead of one marker per design, so the
     # path line stays thin and readable; the landmarks keep the iteration order visible.
     stride = int(np.ceil((path.shape[0] - 1) / LANDMARK_COUNT)) if dense else 1
+    # Pair-panel path width in points; a dense path is thinner, so its zig-zags stay apart.
+    path_width = 1.3 if dense else 1.5
     marked_rows = np.unique(np.append(np.arange(0, path.shape[0], stride), path.shape[0] - 1))
     marker_label = f"recorded design, 1 of every {stride}" if stride > 1 else "recorded design"
     arrow_color = darker_color(item_color(0), 0.6)
@@ -332,6 +404,7 @@ def plot_objective_value_progress_nd(
         and pair_count == available_pairs
         and 3 <= dimension <= MAX_TRIANGLE_VARIABLES
     )
+    corner_grid: GridSpecFromSubplotSpec | None = None
     with _figure_context(True):
         if triangle:
             cells = dimension - 1
@@ -342,14 +415,32 @@ def plot_objective_value_progress_nd(
                 )
             )
             grid = figure.add_gridspec(cells, cells)
+            # In a corner of two or more rows, the history sits in the middle cell of a 3 x 2
+            # grid. Its legend and axis decorations stay out of the constrained layout and take
+            # the outer rows and the left column (_fit_corner_history), so the pair panels keep
+            # equal gaps. The first ratios are near the final ones, so the legend chooses its
+            # columns for about the final history width. A corner of one row (three or four
+            # variables) has no room for the legend beside the history, so the history and its
+            # decorations take part in the layout.
+            corner_cell = grid[0:corner, corner:cells]
+            corner_grid = (
+                corner_cell.subgridspec(
+                    3, 2, wspace=0.0, hspace=0.0, width_ratios=(1, 7), height_ratios=(3, 6, 1)
+                )
+                if corner >= 2
+                else None
+            )
             axes = (
                 *(figure.add_subplot(grid[second - 1, first]) for first, second in pairs),
-                figure.add_subplot(grid[0:corner, corner:cells]),
+                figure.add_subplot(corner_grid[1, 1] if corner_grid is not None else corner_cell),
             )
         else:
             rows, columns = _panel_grid(panel_count)
+            # The legend above the first row takes about 1.3 inches; the panels keep the rest.
             figure = plt.figure(
-                figsize=nearest_shape_size(4.3 * columns, 4.1 * rows + (0.4 if title else 0.0))
+                figsize=nearest_shape_size(
+                    4.3 * columns, 4.1 * rows + 1.3 + (0.4 if title else 0.0)
+                )
             )
             grid = figure.add_gridspec(rows, columns)
             # The objective history takes the rest of the last row, so no cell stays empty.
@@ -361,6 +452,10 @@ def plot_objective_value_progress_nd(
                 ),
                 figure.add_subplot(grid[rows - 1, last if rows > 1 else pair_count :]),
             )
+            # An equal-scaled pair panel is lower than its cell. It sits at the bottom of the
+            # cell, so its x axis lies on the line of the x axis of the history beside it.
+            for axis in axes[:-1]:
+                axis.set_anchor("S")
         path_scatters: list[PathCollection] = []
         path_lines: list[Line2D] = []
         end_markers: list[Line2D] = []
@@ -396,7 +491,9 @@ def plot_objective_value_progress_nd(
                             "edgecolors": NEUTRAL_COLOR,
                             "s": 18.0,
                             "linewidths": 0.7,
-                            "zorder": 2.8,
+                            # Above the path and its white casing, so the casing does not cut
+                            # the open circles; below the start ring and the recorded designs.
+                            "zorder": 3.05,
                             "clip_on": False,
                             "in_layout": False,
                         },
@@ -410,15 +507,26 @@ def plot_objective_value_progress_nd(
                 axis,
                 path[:, [first, second]],
                 path_options=_artist_options(
-                    {"marker": "None", "color": item_color(0), "alpha": 0.85 if dense else 1.0},
+                    {
+                        "marker": "None",
+                        "color": item_color(0),
+                        "linewidth": path_width,
+                        # A white casing keeps the path apart from the grey contour lines, also
+                        # in the small pair panels of the triangle.
+                        "path_effects": [
+                            withStroke(linewidth=path_width + 1.8, foreground="white", alpha=0.9)
+                        ],
+                    },
                     styles.path,
                 ),
                 # A population result records the best design of each generation, not the
                 # movement of one member.
-                label="best-so-far design sequence"
-                if population_result is not None
-                else "design path",
+                label="best-design path" if population_result is not None else "design path",
             )
+            end.set_label("final design")
+            # The start ring lies below the recorded markers, so the first recorded design
+            # stays visible inside the ring.
+            start.set_zorder(3.1)
             path_lines.append(cast(Line2D, line))
             end_markers.append(cast(Line2D, end))
             path_scatters.append(
@@ -477,7 +585,7 @@ def plot_objective_value_progress_nd(
             handles.extend(_unavailable_symbols(axes[: len(pairs)]))
             # In the triangle layout one legend above the objective history lists both.
             if not triangle:
-                _legend_above(axes[0], handles, title=background, max_columns=2, heading=False)
+                _legend_above(axes[0], handles, title=background, max_columns=3, heading=False)
         objective_axis = axes[-1]
         _plot_objective_history(
             objective_axis,
@@ -512,7 +620,6 @@ def plot_objective_value_progress_nd(
         if include_legend and triangle:
             # The objective panel legend adds its own lines to the path symbols; one recorded
             # design symbol serves both panels.
-            # The objective line has the style of the design path, so one entry names both.
             history_handles, _ = objective_axis.get_legend_handles_labels()
             extra = [
                 item
@@ -521,9 +628,10 @@ def plot_objective_value_progress_nd(
             ]
             _legend_above(
                 objective_axis,
-                [*handles, *extra],
+                [handles[0], objective_line, *handles[1:], *extra],
                 [
-                    "design path (pair panels), objective (history)",
+                    str(handles[0].get_label()),
+                    "objective",
                     *(str(item.get_label()) for item in handles[1:]),
                     *(str(item.get_label()) for item in extra),
                 ],
@@ -536,6 +644,8 @@ def plot_objective_value_progress_nd(
         if title:
             figure.suptitle(title)
     _finish_owned_figure(figure)
+    if triangle and corner_grid is not None:
+        _fit_corner_history(figure, corner_grid, objective_axis, axes[: len(pairs)], pairs)
     if not animate:
         return _finalize_plot(PlotResult(figure, axes), plot_options, "objective_progress.png")
     # Each frame shows the first values of the plotted color data, which are the iteration
@@ -709,7 +819,7 @@ def _feasibility_note(tolerance: float | None) -> str:
     """
     if tolerance is None:
         return "feasible: each constraint within its own tolerance"
-    return f"feasible: largest violation at most {_number(tolerance)}"
+    return f"feasible: largest violation at most {_number(tolerance, trailing_zeros=False)}"
 
 
 def _start_constraint_state(
@@ -828,7 +938,7 @@ def _violation_panel(
         axis.text(
             0.98,
             0.97,
-            f"scale: linear up to {_number(threshold)},\nlogarithmic above",
+            f"scale: linear up to {_number(threshold, trailing_zeros=False)},\nlogarithmic above",
             transform=axis.transAxes,
             ha="right",
             va="top",
@@ -848,10 +958,25 @@ def _violation_panel(
             label=tolerance_label,
         )
     # On the logarithmic axis, one and a half decades of head room keep the scale note clear
-    # of the largest value.
-    axis.set_ylim(
-        0.0, (30.0 if symmetric_log else 1.05) * max(top, tolerance or 0.0) if top > 0.0 else 1.0
-    )
+    # of the largest value. Without a positive violation, twice the tolerance keeps the
+    # tolerance line apart from the zero line.
+    if top > 0.0:
+        upper = (30.0 if symmetric_log else 1.05) * max(top, tolerance or 0.0)
+    else:
+        upper = 2.0 * tolerance if tolerance is not None and tolerance > 0.0 else 1.0
+        if tolerance is not None and tolerance > 0.0:
+            # Ticks at zero and the tolerance, with one shared power of ten at the axis top, as
+            # in the other progress views. The top stays free of a tick label, so the factor
+            # can end at the axis line, clear of the legend.
+            axis.yaxis.set_major_locator(FixedLocator([0.0, tolerance]))
+            formatter = ScalarFormatter(useMathText=True)
+            formatter.set_powerlimits((-2, 4))
+            axis.yaxis.set_major_formatter(formatter)
+            axis.yaxis.get_offset_text().set_horizontalalignment("right")
+    # A margin below zero keeps the markers and the line at zero apart from the axis line; zero
+    # stays the lowest tick. On the symmetric logarithmic axis the margin lies in the linear part.
+    lower = -0.3 * threshold if symmetric_log and threshold is not None else -0.04 * upper
+    axis.set_ylim(lower, upper)
     axis.set_ylabel("largest constraint\nviolation")
     _iteration_axis(axis)
     # Empty marker sets stay hidden; see _set_marker_offsets.
@@ -1043,6 +1168,9 @@ def plot_constraint_optimization_progress(
         spatial_axis = figure.add_subplot(grid[:, 0])
         history_axis = figure.add_subplot(grid[0, 1])
         violation_axis = figure.add_subplot(grid[1, 1])
+        # The equal-scaled design panel sits at the bottom of its column, so its x axis lies on
+        # the line of the x axis of the violation history.
+        spatial_axis.set_anchor("S")
         axes = (spatial_axis, history_axis, violation_axis)
         if show_contour or show_constraint_boundaries:
             # The boundaries use the constraint values that the merit batch of the grid observes.
@@ -1085,6 +1213,7 @@ def plot_constraint_optimization_progress(
             ),
             label="design path",
         )
+        final_marker.set_label("final design")
         initial.set(**_artist_options({}, styles.initial_point))
         final = cast(Line2D, final_marker)
         final.set(**_artist_options({}, styles.final_point))
@@ -1159,6 +1288,14 @@ def plot_constraint_optimization_progress(
                 *boundary_symbols,
                 *_unavailable_symbols((spatial_axis,)),
             ]
+            # A static figure lists only the marker kinds that it draws; an animation keeps
+            # every entry and fades the absent ones.
+            if not animate:
+                legend_handles = [
+                    artist
+                    for artist in legend_handles
+                    if artist.get_visible() or artist not in (feasible_points, infeasible_points)
+                ]
             if show_reference:
                 legend_handles.append(reference_arrow)
             _legend_above(
@@ -1203,13 +1340,27 @@ def plot_constraint_optimization_progress(
             violation_feasible,
             styles,
             tolerance,
-            # The design-panel note states the tolerance value.
-            tolerance_label="feasibility tolerance",
+            tolerance_label=(
+                "feasibility tolerance"
+                if tolerance is None
+                else f"feasibility tolerance, {_number(tolerance, trailing_zeros=False)}"
+            ),
         )
         _set_grid(violation_axis, True)
         if include_legend:
             _legend_above(history_axis)
-            _legend_above(violation_axis, max_columns=3)
+            violation_handles, _ = violation_axis.get_legend_handles_labels()
+            _legend_above(
+                violation_axis,
+                [
+                    artist
+                    for artist in violation_handles
+                    if animate
+                    or artist.get_visible()
+                    or artist not in (violation_good, violation_bad)
+                ],
+                max_columns=3,
+            )
         figure.suptitle(optimization_method or "Constrained optimization")
     _finish_owned_figure(figure)
     if not animate:
@@ -1350,8 +1501,9 @@ def _constraint_history_plot(
     start_objective : float
         Objective of the start design, drawn at iteration 0 as an open circle. On a linear axis,
         a start more than three paddings outside the finite recorded range would flatten the
-        history; it is then an open triangle on the axis edge, and its legend entry states its
-        value. A start at or below zero keeps the objective axis linear.
+        history; it is then an open triangle on the axis edge with its value written beside it,
+        and a dashed link joins it to the first record. A start at or below zero keeps the
+        objective axis linear.
     start_state : tuple[float, bool] | None
         Largest violation and feasibility of the start design, drawn at iteration 0 of the
         violation panel, or None to start the violation history at the first record.
@@ -1407,6 +1559,9 @@ def _constraint_history_plot(
             and bool(np.isfinite(start_objective))
             and not low - 3.0 * pad <= start_objective <= high + 3.0 * pad
         )
+        start_name = (
+            "infeasible start" if start_state is not None and not start_state[1] else "start"
+        )
         shown_start = start_objective
         if off_scale:
             axes[0].set_ylim(low - pad, high + pad)
@@ -1425,19 +1580,37 @@ def _constraint_history_plot(
             markeredgewidth=1.5,
             zorder=3.5,
             clip_on=False,
-            # The legend states an off-scale start value, clear of every line in the panel.
-            label=f"start, {_number(start_objective)} (off scale, at the edge; dashed link)"
+            # The value of an off-scale start stands beside its edge mark (below).
+            label=(
+                f"{start_name}, {_number(start_objective, trailing_zeros=False)} "
+                f"({'above' if start_objective > high else 'below'} scale)"
+            )
             if off_scale
-            else "start",
+            else start_name,
         )
+        if off_scale:
+            # The value stands beside the edge mark, so the first change reads in the panel.
+            axes[0].annotate(
+                _number(start_objective, trailing_zeros=False),
+                (0.0, shown_start),
+                # Inside the panel, beside the edge mark, clear of the tick labels.
+                xytext=(9.0, -3.0 if start_objective > high else 3.0),
+                textcoords="offset points",
+                ha="left",
+                va="top" if start_objective > high else "bottom",
+                fontsize=0.85 * plt.rcParams["font.size"],
+                color=NEUTRAL_COLOR,
+                annotation_clip=False,
+            )
         if off_scale and finite.size:
             # A dashed link from the edge mark to the first record keeps the first change
-            # visible; the axis break is the dash pattern.
+            # visible; the axis break is the dash pattern. Long dashes keep it apart from the
+            # dotted final-value line.
             axes[0].plot(
                 [0.0, float(iterations[0])],
                 [shown_start, float(objectives[0])],
                 color=NEUTRAL_COLOR,
-                linestyle=(0.0, (2.0, 2.0)),
+                linestyle=(0.0, (5.0, 3.0)),
                 linewidth=1.0,
                 zorder=2.0,
                 clip_on=False,
@@ -1450,7 +1623,7 @@ def _constraint_history_plot(
         tolerance_label = (
             "feasibility tolerance"
             if tolerance is None
-            else f"feasibility tolerance, {_number(tolerance)}"
+            else f"feasibility tolerance, {_number(tolerance, trailing_zeros=False)}"
         )
         _violation_panel(
             axes[1],

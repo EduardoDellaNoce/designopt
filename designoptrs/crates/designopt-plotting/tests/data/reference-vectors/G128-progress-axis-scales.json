@@ -122,7 +122,7 @@
    "tolerance": 1e-06,
    "violation_scale": "linear",
    "threshold": null,
-   "violation_top": 1.0,
+   "violation_top": 2e-06,
    "tolerance_line": true,
    "objective_scale": "linear"
   },
@@ -164,7 +164,7 @@
    "tolerance": 1e-06,
    "violation_scale": "linear",
    "threshold": null,
-   "violation_top": 1.0,
+   "violation_top": 2e-06,
    "tolerance_line": true,
    "objective_scale": "log"
   },
@@ -196,7 +196,7 @@
    "tolerance": 1e-06,
    "violation_scale": "linear",
    "threshold": null,
-   "violation_top": 1.0,
+   "violation_top": 2e-06,
    "tolerance_line": true,
    "objective_scale": "linear"
   },
@@ -289,7 +289,7 @@
    "tolerance": 1e-06,
    "violation_scale": "linear",
    "threshold": null,
-   "violation_top": 1.0,
+   "violation_top": 2e-06,
    "tolerance_line": true,
    "history_objective_scale": "linear",
    "off_scale_start": false
@@ -336,7 +336,7 @@
    "tolerance": 1e-06,
    "violation_scale": "linear",
    "threshold": null,
-   "violation_top": 1.0,
+   "violation_top": 2e-06,
    "tolerance_line": true,
    "history_objective_scale": "linear",
    "off_scale_start": false
@@ -383,7 +383,7 @@
    "tolerance": 1e-06,
    "violation_scale": "linear",
    "threshold": null,
-   "violation_top": 1.0,
+   "violation_top": 2e-06,
    "tolerance_line": true,
    "history_objective_scale": "linear",
    "off_scale_start": true
@@ -533,7 +533,7 @@
    "tolerance": 1e-06,
    "violation_scale": "linear",
    "threshold": null,
-   "violation_top": 1.0,
+   "violation_top": 2e-06,
    "tolerance_line": true,
    "objective_scale": "linear"
   }

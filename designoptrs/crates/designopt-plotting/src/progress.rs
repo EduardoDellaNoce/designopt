@@ -323,47 +323,62 @@ pub(crate) fn arrow_svg(
 /// Head length and head width, in pixels, of the vector arrows of the progress views.
 pub(crate) const ARROW_HEAD: (f64, f64) = (10.0, 7.0);
 
-/// Return the segments of a three-dimensional arrow from `start` along `delta`: the shaft and two
-/// head strokes at 15 % of the arrow length. A zero or nonfinite arrow gives no segment.
-pub(crate) fn arrow_lines_3d(
+/// Add a three-dimensional arrow from `start` along `delta` to `scene`: the shaft and a filled
+/// head `head` data units long (at most 30 % of the arrow) and 70 % as wide, as the heads of the
+/// two-variable views. The head lies in the plane of the arrow and of the screen direction across
+/// it, for the unit vector `toward_viewer` that points out of the screen, so it faces the viewer.
+/// Return false, and add nothing, for a zero or nonfinite arrow.
+pub(crate) fn push_arrow_3d(
+    scene: &mut crate::Scene3d,
     start: [f64; 3],
     delta: [f64; 3],
     color: [u8; 3],
-) -> Vec<crate::Line3d> {
+    toward_viewer: [f64; 3],
+    head: f64,
+) -> bool {
     let length = (delta[0].powi(2) + delta[1].powi(2) + delta[2].powi(2)).sqrt();
     if !length.is_finite() || length == 0.0 || !start.iter().all(|v| v.is_finite()) {
-        return Vec::new();
+        return false;
     }
     let tip: [f64; 3] = std::array::from_fn(|i| start[i] + delta[i]);
     let unit: [f64; 3] = delta.map(|v| v / length);
-    // A direction perpendicular to the arrow: the cross product with the coordinate axis least
-    // aligned with it.
-    let axis = (0..3)
-        .min_by(|&a, &b| unit[a].abs().total_cmp(&unit[b].abs()))
-        .expect("three axes exist");
-    let mut other = [0.0; 3];
-    other[axis] = 1.0;
-    let cross = [
-        unit[1] * other[2] - unit[2] * other[1],
-        unit[2] * other[0] - unit[0] * other[2],
-        unit[0] * other[1] - unit[1] * other[0],
-    ];
-    let norm = (cross[0].powi(2) + cross[1].powi(2) + cross[2].powi(2)).sqrt();
-    let side = cross.map(|v| v / norm);
-    let head = 0.15 * length;
-    let line = |points: [[f64; 3]; 2]| crate::Line3d {
-        points,
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    // Across the arrow in the screen plane. An arrow along the view direction has none, so it
+    // takes the coordinate axis least aligned with it.
+    let mut side = cross(unit, toward_viewer);
+    if side.iter().map(|v| v * v).sum::<f64>() < 1e-6 {
+        let axis = (0..3)
+            .min_by(|&a, &b| unit[a].abs().total_cmp(&unit[b].abs()))
+            .expect("three axes exist");
+        let mut other = [0.0; 3];
+        other[axis] = 1.0;
+        side = cross(unit, other);
+    }
+    let norm = side.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let side = side.map(|v| v / norm);
+    let head = head.min(0.3 * length);
+    let base: [f64; 3] = std::array::from_fn(|i| tip[i] - head * unit[i]);
+    scene.lines.push(crate::Line3d {
+        points: [start, base],
         color,
         width: 1.5,
         pattern: crate::LinePattern::Solid,
-    };
-    let mut lines = vec![line([start, tip])];
-    for sign in [1.0, -1.0] {
-        let end: [f64; 3] =
-            std::array::from_fn(|i| tip[i] - head * unit[i] + sign * 0.5 * head * side[i]);
-        lines.push(line([tip, end]));
-    }
-    lines
+    });
+    let corner =
+        |sign: f64| -> [f64; 3] { std::array::from_fn(|i| base[i] + sign * 0.35 * head * side[i]) };
+    scene.triangles.push(crate::Triangle3d {
+        points: [tip, corner(1.0), corner(-1.0)],
+        color,
+        opacity: 1.0,
+        closed_surface: false,
+    });
+    true
 }
 
 /// Return the twelve edges of the box `[low, high]` as dashed light-grey segments, so a 3D panel
@@ -451,6 +466,35 @@ pub(crate) fn draw_unavailable_pattern(canvas: &mut Canvas, own: Option<&Contour
 /// then thin lines of each level in the level colors of `contour_svg`. Contours are references,
 /// not records, so they add no count.
 pub(crate) fn draw_contour_background(canvas: &mut Canvas, data: &ContourData) {
+    draw_contour_lines(canvas, data, |index, levels| {
+        crate::field::contour_color(index, levels)
+    });
+}
+
+/// Draw a contour background as [`draw_contour_background`] does, with neutral grey lines: light
+/// for low levels and darker for high levels, as the light-to-slate field of the Python views.
+/// The design path, the arrows, and the feasibility markers keep their colors to themselves.
+pub(crate) fn draw_neutral_contour_background(canvas: &mut Canvas, data: &ContourData) {
+    // Low and high ends of the grey ramp: #C8CFD7 and #7F8995.
+    const LOW: [f64; 3] = [200.0, 207.0, 215.0];
+    const HIGH: [f64; 3] = [127.0, 137.0, 149.0];
+    draw_contour_lines(canvas, data, |index, levels| {
+        let t = if levels.len() > 1 {
+            index as f64 / (levels.len() - 1) as f64
+        } else {
+            0.5
+        };
+        std::array::from_fn(|c| (LOW[c] + t * (HIGH[c] - LOW[c])).round() as u8)
+    });
+}
+
+/// Draw the hatch of omitted cells and the contour lines of `data`, each level in the color that
+/// `color(index, sorted_levels)` gives.
+fn draw_contour_lines(
+    canvas: &mut Canvas,
+    data: &ContourData,
+    color: impl Fn(usize, &[f64]) -> [u8; 3],
+) {
     if !data.omitted_cells.is_empty() {
         crate::chart::missing_pattern(&mut canvas.svg);
         let mut cells = String::new();
@@ -486,7 +530,7 @@ pub(crate) fn draw_contour_background(canvas: &mut Canvas, data: &ContourData) {
         write!(
             canvas.svg,
             "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"1\" stroke-opacity=\"0.75\" fill=\"none\"/>",
-            hex(crate::field::contour_color(index, &levels))
+            hex(color(index, &levels))
         )
         .unwrap();
     }
@@ -575,6 +619,85 @@ pub(crate) fn snapped_cell(
     let target = f64::from(crate::style::nearest_shape_height(width, natural));
     let height = ((target - band) / rows as f64).round().max(200.0);
     (figure.width, height as u32)
+}
+
+/// Return the cell size `(width, height)` in pixels of a composed figure of `rows` by `columns`
+/// cells whose whole size has the given `shape`, with `notes` note lines below the title.
+///
+/// The cell width is `figure.width`; the cells fill the height of the shape below the title band.
+/// A view whose design panels hold an equal-scaled plot below a legend uses it: the height of such
+/// a panel follows from its width, not from `figure.height`, and the view keeps the shape of the
+/// same view in DesignOptPy.
+pub(crate) fn shaped_cell(
+    figure: &FigureOptions,
+    notes: usize,
+    rows: usize,
+    columns: usize,
+    shape: crate::style::FigureShape,
+) -> (u32, u32) {
+    let text = figure.text();
+    let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * notes as f64).round();
+    let width = f64::from(figure.width.saturating_mul(columns as u32));
+    let height = ((width / shape.ratio()).round() - band) / rows as f64;
+    (figure.width, height.round().max(200.0) as u32)
+}
+
+/// Lay out a panel whose figure is as high as its bands plus its data area, with no blank band
+/// between the legend and an equal-scaled plot.
+///
+/// [`Canvas::new`] centers an equal-scaled data area of wide content in the room below the
+/// legend, so the legend could float far above a square plot. A first layout measures the data
+/// area; the second caps the room at that height (`Decor::max_data_height`), so the legend sits
+/// directly above the plot. The panel is then lower than `panel.height`; [`bottom_aligned`]
+/// places it in its cell. A decor without `equal_aspect` gives the plain layout.
+pub(crate) fn fitted_canvas(
+    panel: &FigureOptions,
+    axes: &AxesOptions,
+    x: crate::Axis,
+    y: crate::Axis,
+    mut decor: crate::Decor,
+) -> Result<Canvas> {
+    if decor.equal_aspect && decor.max_data_height.is_none() {
+        let probe = Canvas::new(panel, axes, x, y, &decor)?;
+        decor.max_data_height = Some(probe.height);
+    }
+    Canvas::new(panel, axes, x, y, &decor)
+}
+
+/// Return `plot` as a panel of `height` pixels with the plot at its bottom; a plot at least that
+/// high stays unchanged.
+///
+/// The panels of one figure then share the bottom edge, so a lower design panel puts its x axis on
+/// the line of the x axis of the history panel beside it. Errors: an input error when `plot` is not
+/// a generated SVG document.
+pub(crate) fn bottom_aligned(plot: SvgPlot, height: u32) -> Result<SvgPlot> {
+    let text = &plot.svg;
+    let end = text
+        .find('>')
+        .ok_or_else(|| invalid("panel has no SVG root"))?;
+    if !text.starts_with("<svg ") || !text.ends_with("</svg>") {
+        return Err(invalid("panel must be a generated SVG document"));
+    }
+    let root = &text[..end];
+    let width = crate::panels::dimension(root, "width")?;
+    let own = crate::panels::dimension(root, "height")?;
+    if own >= height {
+        return Ok(plot);
+    }
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>"
+    );
+    crate::panels::nest(
+        &mut svg,
+        &text[end + 1..text.len() - 6],
+        0,
+        0.0,
+        f64::from(height - own),
+        (width, own),
+        (width, own),
+    );
+    svg.push_str("</svg>");
+    Ok(SvgPlot { svg, ..plot })
 }
 
 /// Compose panels into one figure of `rows` by `columns` cells of `cell` pixels, below a title band
