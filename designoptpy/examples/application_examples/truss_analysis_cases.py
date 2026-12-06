@@ -455,7 +455,7 @@ def _draw_case(panels: list[Axes], case: TrussCase, deformation_scale: float) ->
     deformation.legend(fontsize="small")
     deformation.set_title("Deformation")
     # On three-dimensional axes, a wider gap keeps the colorbar clear of the z label.
-    gap = {"pad": 0.16} if positions.shape[1] == 3 else {}
+    gap = {"pad": 0.26} if positions.shape[1] == 3 else {}
     plot_truss_element_response(
         strain,
         positions,
@@ -478,6 +478,9 @@ def _draw_case(panels: list[Axes], case: TrussCase, deformation_scale: float) ->
         axes.set_ylabel("y (mm)")
         if isinstance(axes, Axes3D):
             axes.set_zlabel("z (mm)")
+            # The rotated x and y labels move outward, clear of the tick labels.
+            for axis in (axes.xaxis, axes.yaxis):
+                axis.labelpad = 10
             # A slightly smaller box leaves room for the tick labels inside the panel.
             limits = (axes.get_xlim(), axes.get_ylim(), axes.get_zlim())
             axes.set_box_aspect([upper - lower for lower, upper in limits], zoom=0.85)

@@ -135,8 +135,6 @@ _LEGEND_WIDTH_FACTOR: Final[float] = 1.6
 # of the catalogue entry. Raster files have the shared resolution of 200 dots per inch.
 _GOLDEN_RATIO: Final[float] = (1.0 + math.sqrt(5.0)) / 2.0
 _FIGURE_HEIGHT_CM: Final[float] = 8.5
-#: Widest saved frame that :func:`_shape_frame` pads to a figure shape (width over height).
-_MAXIMUM_PADDED_RATIO: Final[float] = 2.7
 
 
 class MovableNodeLayers(TypedDict, total=False):
@@ -763,15 +761,14 @@ def _shape_frame(figure: Figure) -> Bbox:
 
     The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. Its
     width or height then grows, centered, to the nearest side ratio of
-    :data:`designoptpy.core.plotting.style.SHAPE_RATIOS` on a logarithmic scale. A frame wider
-    than 2.7:1 keeps its cut: a flat bridge padded to 2:1 would be mostly empty margin.
+    :data:`designoptpy.core.plotting.style.SHAPE_RATIOS` on a logarithmic scale. Every saved
+    figure thus has one of the shared figure shapes; a flat truss wider than 2:1 gets white
+    margins above and below.
     """
     # The layout runs first, as it does before a tight crop.
     figure.draw_without_rendering()
     frame = figure.get_tightbbox().padded(0.1)
     ratio = frame.width / frame.height
-    if ratio > _MAXIMUM_PADDED_RATIO:
-        return frame
     target = min(SHAPE_RATIOS.values(), key=lambda value: abs(math.log(value / ratio)))
     width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
     center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0
