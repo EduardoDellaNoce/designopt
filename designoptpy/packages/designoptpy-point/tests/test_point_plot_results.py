@@ -1258,6 +1258,11 @@ def test_design_variable_summaries_draw_one_three_panel_figure_per_variable(
             0.25,
             ["100000000.00", "100000000.25", "100000000.50", "100000000.75", "100000001.00"],
         ),
+        (
+            1e14,
+            0.25,
+            [f"1000000000000{tail}" for tail in ("00.00", "00.25", "00.50", "00.75", "01.00")],
+        ),
     ],
 )
 def test_fixed_decimal_ticks_write_each_tick_of_a_fractional_step_exactly(

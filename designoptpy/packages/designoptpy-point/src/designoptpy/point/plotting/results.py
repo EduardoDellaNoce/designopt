@@ -1499,13 +1499,12 @@ def _step_decimals(step: float, ticks: Sequence[float]) -> int:
     """Return the fewest decimals, up to 6, that write every tick of a step exactly.
 
     The decimals of the step magnitude alone round a step of 0.25 to one decimal. The
-    tolerance follows the step, plus the rounding error of large tick values.
+    tolerance is a thousandth of the step. For ticks on multiples of a step of 1, 2, 2.5, or 5
+    times a power of ten, too few decimals miss by at least a 25th of the step. The
+    floating-point error of a tick that the step can resolve is far below the tolerance.
     """
     decimals = max(0, -int(np.floor(np.log10(step) + 1e-9)))
-    while decimals < 6 and any(
-        abs(round(tick, decimals) - tick) > 1e-6 * step + 8.0 * float(np.spacing(abs(tick)))
-        for tick in ticks
-    ):
+    while decimals < 6 and any(abs(round(tick, decimals) - tick) > 1e-3 * step for tick in ticks):
         decimals += 1
     return decimals
 
