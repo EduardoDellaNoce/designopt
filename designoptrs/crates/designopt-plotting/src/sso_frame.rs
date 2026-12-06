@@ -51,10 +51,106 @@ impl FrameText {
         }
     }
 
-    /// Escape a text of the caller and apply the markup of the interpreter.
+    /// Escape a text of the caller and apply the markup of the interpreter (see [`frame_markup`]).
     fn markup(self, text: &str) -> String {
-        label_markup(text, self.interpreter)
+        frame_markup(text, self.interpreter)
     }
+}
+
+/// Escape a text and apply the markup of `interpreter`.
+///
+/// With [`TextInterpreter::Tex`], a span between two dollar signs is mathematics, as in a
+/// Matplotlib label: `$V_{ds}$` draws V in italics with an upright subscript "ds". Inside a span,
+/// `_x` or `_{...}` is a subscript and `^x` or `^{...}` a superscript; a single letter is an
+/// italic variable, and a run of two or more letters is an upright word (`after`, `ds`); a hyphen
+/// is a minus sign. Outside the spans, the power notation of [`label_markup`] applies. An unpaired
+/// dollar sign stays literal text. [`TextInterpreter::None`] shows every character literally.
+pub(crate) fn frame_markup(text: &str, interpreter: TextInterpreter) -> String {
+    if interpreter == TextInterpreter::None || text.matches('$').count() < 2 {
+        return label_markup(text, interpreter);
+    }
+    let parts: Vec<&str> = text.split('$').collect();
+    // An odd number of dollar signs leaves the last one unpaired: it stays literal.
+    let paired = if parts.len() % 2 == 1 {
+        parts.len()
+    } else {
+        parts.len() - 1
+    };
+    let mut out = String::new();
+    for (index, part) in parts[..paired].iter().enumerate() {
+        if index % 2 == 1 {
+            out.push_str(&math_markup(part));
+        } else {
+            out.push_str(&label_markup(part, interpreter));
+        }
+    }
+    if paired < parts.len() {
+        out.push_str(&label_markup(&format!("${}", parts[paired]), interpreter));
+    }
+    out
+}
+
+/// Return the SVG markup of the inside of one mathematics span (see [`frame_markup`]).
+fn math_markup(math: &str) -> String {
+    let chars: Vec<char> = math.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if (c == '_' || c == '^') && i + 1 < chars.len() {
+            // The argument: a braced group, or a signed digit run, or one character.
+            let (argument, next) = if chars[i + 1] == '{' {
+                let close = chars[i + 2..]
+                    .iter()
+                    .position(|&d| d == '}')
+                    .map_or(chars.len(), |p| i + 2 + p);
+                (chars[i + 2..close].iter().collect::<String>(), close + 1)
+            } else if c == '^' && matches!(chars[i + 1], '-' | '\u{2212}' | '0'..='9') {
+                let digits = chars[i + 2..]
+                    .iter()
+                    .take_while(|d| d.is_ascii_digit())
+                    .count();
+                (
+                    chars[i + 1..i + 2 + digits].iter().collect(),
+                    i + 2 + digits,
+                )
+            } else {
+                (chars[i + 1].to_string(), i + 2)
+            };
+            write!(
+                out,
+                "<tspan baseline-shift=\"{}\" font-size=\"85%\">{}</tspan>",
+                if c == '_' { "sub" } else { "super" },
+                math_markup(&argument)
+            )
+            .unwrap();
+            i = next;
+            continue;
+        }
+        if c.is_alphabetic() {
+            let run = chars[i..].iter().take_while(|d| d.is_alphabetic()).count();
+            let word: String = chars[i..i + run].iter().collect();
+            if run == 1 {
+                write!(
+                    out,
+                    "<tspan font-style=\"italic\">{}</tspan>",
+                    escape(&word)
+                )
+                .unwrap();
+            } else {
+                out.push_str(&escape(&word));
+            }
+            i += run;
+            continue;
+        }
+        match c {
+            '-' => out.push('\u{2212}'),
+            '{' | '}' => {}
+            _ => out.push_str(&escape(&c.to_string())),
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Escape a tick label and write its powers ("10^3") as superscripts. Tick labels are numbers
@@ -173,16 +269,21 @@ impl AxisSpec {
                 })
                 .cloned()
                 .collect(),
-            _ if self.log => log_ticks(self.low, self.high),
+            _ if self.log => log_ticks(self.low, self.high, count),
             spec => {
-                let ticks = Ticks::new(
-                    Axis {
-                        low: self.low,
-                        high: self.high,
-                    },
-                    count,
-                    matches!(spec, TickSpec::Integer),
-                );
+                let axis = Axis {
+                    low: self.low,
+                    high: self.high,
+                };
+                let integer = matches!(spec, TickSpec::Integer);
+                let mut ticks = Ticks::new(axis, count, integer);
+                // At least three ticks: two ticks give a range, not a readable scale. A finer
+                // step comes from a larger requested count.
+                let mut wanted = count;
+                while ticks.values.len() < 3 && wanted < count + 8 {
+                    wanted += 1;
+                    ticks = Ticks::new(axis, wanted, integer);
+                }
                 // A shared power-of-ten factor is written into each label, so every panel of a
                 // stack reads alone.
                 let factor = ticks.factor.is_some();
@@ -218,10 +319,11 @@ fn ordered(low: f64, high: f64) -> (f64, f64) {
     }
 }
 
-/// Return the ticks of a logarithmic axis: every decade inside the range, and the 2 and 5
+/// Return the ticks of a logarithmic axis: the decades inside the range, every `s`-th decade
+/// (exponents that are multiples of `s`) when more than `count` decades fit, and the 2 and 5
 /// multiples when fewer than three decades fit. Labels write `10^k` (drawn as a superscript)
 /// for decades outside `[0.001, 10 000)` and plain numbers otherwise.
-fn log_ticks(low: f64, high: f64) -> Vec<(f64, String)> {
+fn log_ticks(low: f64, high: f64, count: usize) -> Vec<(f64, String)> {
     let first = low.log10().floor() as i32;
     let last = high.log10().ceil() as i32;
     let mut ticks = Vec::new();
@@ -231,7 +333,9 @@ fn log_ticks(low: f64, high: f64) -> Vec<(f64, String)> {
             v >= low * (1.0 - 1e-9) && v <= high * (1.0 + 1e-9)
         })
         .count();
-    for k in first..=last {
+    // The smallest stride that keeps at most `count` decades, as Matplotlib's `LogLocator`.
+    let stride = decades.div_ceil(count.max(2)).max(1) as i32;
+    for k in (first..=last).filter(|k| k.rem_euclid(stride) == 0) {
         let multiples: &[f64] = if decades < 3 {
             &[1.0, 2.0, 5.0]
         } else {
@@ -492,6 +596,9 @@ pub(crate) enum Mark {
     },
     /// Upward arrow whose head touches the top edge at `x`, for a value above the axis.
     Arrow { x: f64, color: [u8; 3] },
+    /// Bracket under the top edge from `x[0]` to `x[1]` with one upward arrow at its middle, for
+    /// many values above the axis at neighboring positions.
+    Bracket { x: [f64; 2], color: [u8; 3] },
     /// Open ring of a radius in pixels around a data point.
     Ring {
         point: [f64; 2],
@@ -536,6 +643,9 @@ pub(crate) struct Panel {
     pub(crate) title_right: Vec<String>,
     /// Color of the right title.
     pub(crate) title_right_color: [u8; 3],
+    /// Text size of the right title in pixels; `None` keeps the panel caption size (see
+    /// [`FrameText`]).
+    pub(crate) title_right_size: Option<f64>,
     /// Drawing primitives in drawing order.
     pub(crate) marks: Vec<Mark>,
     /// Draw two diagonal strokes on the bottom edge (upper panel of an axis break).
@@ -572,6 +682,7 @@ impl Panel {
             title_left: String::new(),
             title_right: Vec::new(),
             title_right_color: crate::style::NEUTRAL_COLOR,
+            title_right_size: None,
             marks: Vec::new(),
             break_bottom: false,
             break_top: false,
@@ -652,6 +763,9 @@ pub(crate) enum Key {
     },
     /// A filled patch.
     Patch { text: String, fill: Fill },
+    /// Adjoining patches that share the width of one patch, one per fill: one key for the same
+    /// mark in several item colors.
+    Swatches { text: String, fills: Vec<Fill> },
     /// Text alone, such as a group header.
     Header { text: String },
     /// Start a new legend row.
@@ -666,6 +780,7 @@ impl Key {
             Self::Line { text: entry, .. }
             | Self::Glyph { text: entry, .. }
             | Self::Patch { text: entry, .. }
+            | Self::Swatches { text: entry, .. }
             | Self::Header { text: entry } => Some(text.markup(entry)),
             Self::Break => None,
         }
@@ -674,7 +789,7 @@ impl Key {
     /// Width of the entry handle in pixels.
     fn handle_width(&self) -> f64 {
         match self {
-            Self::Line { .. } | Self::Patch { .. } => 30.0,
+            Self::Line { .. } | Self::Patch { .. } | Self::Swatches { .. } => 30.0,
             Self::Glyph { .. } => 14.0,
             Self::Header { .. } | Self::Break => -6.0,
         }
@@ -695,7 +810,8 @@ pub(crate) struct FigureSpec {
     pub(crate) rows: Vec<PanelRow>,
     /// Caption notes below the panels, plain text; each wraps at word boundaries.
     pub(crate) notes: Vec<String>,
-    /// Plural noun of the counted records in the count note.
+    /// Plural noun of the counted records in the count note; empty for no count note line (the
+    /// view then names its omitted values in its own notes). The counts stay in the result.
     pub(crate) items: &'static str,
     /// Finite records drawn.
     pub(crate) plotted: usize,
@@ -785,18 +901,36 @@ fn bottom_band(panel: &Panel, text: FrameText) -> f64 {
     ticks + lines(&panel.x.label) as f64 * (panel.axis_label_size(text) + 4.0) + 4.0
 }
 
-/// Split plain text into lines of at most `limit` pixels at spaces; line breaks stay.
+/// Split plain text into lines of at most `limit` pixels at spaces; line breaks stay. A space
+/// inside a mathematics span (see [`frame_markup`]) does not break a line.
 pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
     let mut result = Vec::new();
     for paragraph in text.split('\n') {
-        let mut line = String::new();
+        // Words joined while a mathematics span is open.
+        let mut words: Vec<String> = Vec::new();
+        let mut open = false;
         for word in paragraph.split(' ') {
+            if open {
+                let last = words.last_mut().expect("an open span has a word");
+                last.push(' ');
+                last.push_str(word);
+            } else {
+                words.push(word.to_string());
+            }
+            if word.matches('$').count() % 2 == 1 {
+                open = !open;
+            }
+        }
+        let mut line = String::new();
+        for word in &words {
             let candidate = if line.is_empty() {
                 word.to_string()
             } else {
                 format!("{line} {word}")
             };
-            if !line.is_empty() && text_width(&escape(&candidate), size) > limit {
+            if !line.is_empty()
+                && text_width(&frame_markup(&candidate, TextInterpreter::Tex), size) > limit
+            {
                 result.push(std::mem::take(&mut line));
                 line = word.to_string();
             } else {
@@ -890,6 +1024,18 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64) {
                 height: 12.0,
             };
             fill_rect(svg, rect, fill);
+        }
+        Key::Swatches { fills, .. } => {
+            let width = 30.0 / fills.len().max(1) as f64;
+            for (index, fill) in fills.iter().enumerate() {
+                let rect = Rect {
+                    left: x + index as f64 * width,
+                    top: middle - 6.0,
+                    width,
+                    height: 12.0,
+                };
+                fill_rect(svg, rect, fill);
+            }
         }
         Key::Header { .. } | Key::Break => {}
     }
@@ -993,7 +1139,7 @@ fn text_lines(
             } else {
                 ""
             },
-            label_markup(line, interpreter)
+            frame_markup(line, interpreter)
         )
         .unwrap();
     }
@@ -1173,7 +1319,12 @@ fn total_height(figure: &FigureSpec) -> f64 {
         .iter()
         .map(|note| wrap(note, figure.width - 16.0, text.note).len())
         .sum();
-    (top + 4.0 + notes as f64 * (text.note + 4.0) + (text.note + 10.0)).round()
+    let count_line = if figure.items.is_empty() {
+        8.0
+    } else {
+        text.note + 10.0
+    };
+    (top + 4.0 + notes as f64 * (text.note + 4.0) + count_line).round()
 }
 
 /// Lay out and draw a figure on one SVG canvas.
@@ -1314,9 +1465,13 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         .flat_map(|note| wrap(note, width - 16.0, text.note))
         .collect();
     let notes_top = top + 4.0;
-    // The count note line: 22 pixels for 12-pixel text.
-    let height =
-        (notes_top + note_lines.len() as f64 * (text.note + 4.0) + (text.note + 10.0)).round();
+    // The count note line: 22 pixels for 12-pixel text; without it, a bottom margin of 8.
+    let count_line = if figure.items.is_empty() {
+        8.0
+    } else {
+        text.note + 10.0
+    };
+    let height = (notes_top + note_lines.len() as f64 * (text.note + 4.0) + count_line).round();
     // The text sizes set the margins and bands. Margins wider than the figure leave a data area
     // outside it, and huge sizes give a nonfinite or unbounded layout: the text does not fit.
     let inside = |rect: &Rect| {
@@ -1346,8 +1501,10 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         }
     };
     for key in &figure.legend {
-        if let Key::Patch { fill, .. } = key {
-            note_pattern(fill);
+        match key {
+            Key::Patch { fill, .. } => note_pattern(fill),
+            Key::Swatches { fills, .. } => fills.iter().for_each(&mut note_pattern),
+            _ => {}
         }
     }
     for row in &figure.rows {
@@ -1392,14 +1549,21 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         )
         .unwrap();
     }
+    // The legend is one centered block whose rows start at its left edge, as the columns of a
+    // Matplotlib legend do: rows of different lengths then do not stagger.
+    let block = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&i| key_width(&figure.legend[i], text))
+                .sum::<f64>()
+                - 18.0
+        })
+        .fold(0.0, f64::max);
+    let block_left = ((width - block) / 2.0).max(4.0);
     let mut row_top = legend_top;
     for row in &rows {
-        let total: f64 = row
-            .iter()
-            .map(|&i| key_width(&figure.legend[i], text))
-            .sum::<f64>()
-            - 18.0;
-        let mut x = ((width - total) / 2.0).max(4.0);
+        let mut x = block_left;
         for &index in row {
             let key = &figure.legend[index];
             // The handle sits at the middle of the entry's lines; each line takes one row.
@@ -1442,14 +1606,17 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         )
         .unwrap();
     }
-    write!(
-        svg,
-        "<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
-        height - 7.0,
-        text.note,
-        crate::frame::count_note(figure.items, figure.plotted, figure.skipped)
-    )
-    .unwrap();
+    if !figure.items.is_empty() {
+        write!(
+            svg,
+            "<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+            height - 7.0,
+            text.note,
+            crate::frame::count_note(figure.items, figure.plotted, figure.skipped)
+        )
+        .unwrap();
+    }
+    svg.push_str("</g></svg>");
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
         plotted: figure.plotted,
@@ -1662,6 +1829,27 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: Fr
                         sx - 3.5,
                         top + 4.5,
                         sx + 3.5,
+                        top + 4.5,
+                        hex(*color)
+                    )
+                    .unwrap();
+                }
+            }
+            Mark::Bracket { x, color } => {
+                if let (Some(x0), Some(x1)) = (px(x[0]), px(x[1])) {
+                    let top = rect.top;
+                    let middle = 0.5 * (x0 + x1);
+                    // The bracket lies 12 pixels below the edge, where a single arrow starts.
+                    write!(
+                        outside,
+                        "<path d=\"M{x0:.2},{:.2}V{:.2}H{x1:.2}V{:.2}M{middle:.2},{:.2}V{top:.2}M{:.2},{:.2}L{middle:.2},{top:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"1.4\" fill=\"none\"/>",
+                        top + 16.0,
+                        top + 12.0,
+                        top + 16.0,
+                        top + 12.0,
+                        middle - 3.5,
+                        top + 4.5,
+                        middle + 3.5,
                         top + 4.5,
                         hex(*color)
                     )
@@ -1928,12 +2116,13 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: Fr
         }
     }
     let count = panel.title_right.len();
+    let right_size = panel.title_right_size.unwrap_or(text.caption);
     for (index, line) in panel.title_right.iter().enumerate() {
         write!(
             svg,
             "<text x=\"{right:.2}\" y=\"{:.2}\" text-anchor=\"end\" font-size=\"{}\" fill=\"{}\">{}</text>",
-            title_base - (count - 1 - index) as f64 * (text.caption + 3.0),
-            text.caption,
+            title_base - (count - 1 - index) as f64 * (right_size + 3.0),
+            size_text(right_size),
             hex(panel.title_right_color),
             text.markup(line)
         )
