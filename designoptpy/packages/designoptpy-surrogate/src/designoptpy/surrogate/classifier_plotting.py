@@ -49,7 +49,7 @@ from matplotlib import rc_context
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.cbook import normalize_kwargs
-from matplotlib.colors import to_hex, to_rgba
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.legend import Legend
@@ -57,7 +57,7 @@ from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.patheffects import withStroke
-from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 from matplotlib.transforms import Transform
 from mpl_toolkits.mplot3d.art3d import Line3D, Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -69,7 +69,6 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
     NEUTRAL_COLOR,
-    darker_color,
     figure_style,
 )
 from designoptpy.surrogate.boundary_plotting import (
@@ -77,8 +76,11 @@ from designoptpy.surrogate.boundary_plotting import (
     _SURFACE_STYLE,
     _UNPREDICTED_COLOR,
     _UNPREDICTED_EDGE,
+    _axes_width_inches,
     _camera_toward,
     _contour_legend_line,
+    _diagonal_hatch,
+    _fit_hatch_spacing,
     _hidden_behind,
     _in_row_batches,
     _number,
@@ -100,6 +102,11 @@ _SIDE_OPACITY = 0.12
 _SIDE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.6)
 _DENSE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.45)
 _HATCH_WIDTH = 1.0
+# Fill of the caps that close the three-dimensional accepted region at the training range: the
+# grey of the region outside the prediction range, more opaque, so the cap reads as a face.
+_CAP_COLOR = (*to_rgba(_UNPREDICTED_COLOR)[:3], 0.7)
+# Hatch of the legend key of the rejected side: a few stripes in the small key box.
+_KEY_HATCH = "///"
 
 
 class DecisionClassifier(Protocol):
@@ -164,6 +171,7 @@ def plot_classifier_decision_boundary_2d(
     show_predicted_sides : bool, default=False
         True shades the two predicted sides: light green where the score exceeds ``level``
         (predicted accepted), light red with a red hatch below it (predicted rejected). The
+        hatch lines lie about 2.5 % of the axes width apart, at the axes size of the call. The
         hatch is fainter above 40 training designs, so that red crosses on it stay readable.
         The axes outside the training range become grey ("outside the prediction range
         (training extrema)"), as in the progress maps of :mod:`designoptpy.surrogate.plotting`.
@@ -295,13 +303,13 @@ def plot_classifier_decision_boundary_2d(
             scores,
             levels=[level - reach, level],
             colors="none",
-            hatches=["//"],
+            hatches=[_diagonal_hatch(_axes_width_inches(axes))],
             zorder=0,
         )
     keys: list[Artist] = []
     for label, color, hatch in (
         (f"predicted accepted (score above ${number}$)", GOOD_COLOR, None),
-        (f"predicted rejected (score below ${number}$)", BAD_COLOR, "//"),
+        (f"predicted rejected (score below ${number}$)", BAD_COLOR, _KEY_HATCH),
     ):
         # An empty rectangle at an undefined position draws nothing and leaves the
         # limits alone; it only carries the legend entry of the filled side.
@@ -348,10 +356,12 @@ def plot_classifier_decision_boundary_3d(
 
     The function sets the axes limits to the training range, the camera angles (elevation 24
     degrees, azimuth -55 degrees), and at most four round ticks per axis, so that the tick
-    labels of neighboring axes do not collide. Where the accepted region reaches the training
-    range, a cap on the box face closes the surface and a thin grey line marks the cut. It
-    keeps the vertical axis and the roll of the caller's camera. The shaded side of the
-    surface faces the camera. It changes no font or axis label.
+    labels of neighboring axes do not collide; the tick labels have no trailing zeros. Where
+    the accepted region reaches the training range, a grey cap on the box face closes the
+    surface, and a thin grey line marks the cut. The cap has the legend entry "accepted region
+    cut by the prediction range". The function keeps the vertical axis and
+    the roll of the caller's camera. The shaded side of the surface faces the camera. It
+    changes no font or axis label.
 
     Parameters
     ----------
@@ -440,19 +450,26 @@ def plot_classifier_decision_boundary_3d(
         from designoptpy.surrogate.plotting import _draw_box_cuts
 
         # Where the accepted region reaches the training range, the surface ends at a box
-        # face. A cap in a darker tone of the surface closes it there, and a grey line marks
-        # the cut, so the opening does not read as a hole. The caps fill the accepted part of
-        # a face: the part below the negated level.
-        _draw_box_cuts(
-            axes,
-            (first, second, third),
-            -scores,
-            -level,
-            (*darker_color(to_hex(collection.face_color), 0.85), collection.face_color[3]),
-        )
-    # At most four round ticks per axis keep the tick labels of neighbouring axes apart.
+        # face. A cap closes it there, and a grey line marks the cut, so the opening does not
+        # read as a hole. The caps fill the accepted part of a face: the part below the
+        # negated level. They take the grey of the region outside the prediction range, not
+        # the surface color: a cap is not part of the score-zero surface.
+        if _draw_box_cuts(axes, (first, second, third), -scores, -level, _CAP_COLOR):
+            # A surface without triangles draws nothing; it carries the legend entry, whose
+            # key shows the cap color with the grey outline of the cut.
+            key = _ShadedSurface(
+                np.zeros((0, 3, 3)),
+                facecolors=[_CAP_COLOR],
+                edgecolor="none",
+                label="accepted region cut by the prediction range",
+            )
+            key.key_color, key.key_edge = _CAP_COLOR, NEUTRAL_COLOR
+            axes.add_collection3d(key)
+    # At most four round ticks per axis keep the tick labels of neighbouring axes apart. The
+    # tick labels have no trailing zeros, as in the two-dimensional views.
     for coordinate_axis in (axes.xaxis, axes.yaxis, axes.zaxis):
         coordinate_axis.set_major_locator(MaxNLocator(nbins=3, steps=[1.0, 2.0, 2.5, 5.0, 10.0]))
+        coordinate_axis.set_major_formatter(StrMethodFormatter("${x:g}$"))
     return collection
 
 
@@ -820,7 +837,7 @@ def plot_classifier_training_data_3d(
     If :func:`plot_classifier_decision_boundary_3d` drew a shaded surface on the same axes
     before, the markers behind it recede (see the module docstring). Draw the surface and set
     the camera first, because the test uses the camera and the limits at the time of the call.
-    The axes then also get a legend entry "behind the decision surface", whose key shows a
+    The axes then also get a legend entry "behind the decision boundary", whose key shows a
     dimmed accepted and a dimmed rejected marker side by side.
 
     Parameters
@@ -932,7 +949,7 @@ class _DepthKey(Line3D):  # type: ignore[misc]  # untyped base class
 
     def __init__(self, accepted: Line2D, rejected: Line2D, surface_color: np.ndarray) -> None:
         """Create the key line and its two dimmed glyphs."""
-        super().__init__([], [], [], linestyle="none", label="behind the decision surface")
+        super().__init__([], [], [], linestyle="none", label="behind the decision boundary")
         halo = _surface_halo(surface_color)
         self.glyphs: list[dict[str, Any]] = [
             {
@@ -1359,6 +1376,7 @@ def plot_classifier_slices(
             # Square panels fill the width; the figure takes the lowest shape that holds
             # them, with the legend directly above and the footer directly below.
             _fit_height_to_content(figure)
+            _fit_hatch_spacing(figure)
             return figure
         except BaseException:
             plt.close(figure)

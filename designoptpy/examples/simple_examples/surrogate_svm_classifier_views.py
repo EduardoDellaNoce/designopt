@@ -40,9 +40,10 @@ training accuracy. It records this console output and two figures in a new
   the decision boundary with the two predicted sides shaded, with equal axis scales;
 - ``svm_classifier_3d.png``: the same for the 3-D case, with the decision isosurface, in the
   library view (elevation 24 degrees, azimuth -55 degrees). Markers behind the surface recede.
+  Where the accepted region reaches the training range, a grey cap closes it.
 
-A legend in two columns above the axes of each figure names the marks and counts the designs of
-each group.
+Each figure reads from the top: the title, a legend in two columns that names the marks and
+counts the designs of each group, and the axes.
 
 Then it shows the figures in windows. ``results_folder=None``, or the script option
 ``--no-save``, writes no file. ``show_figures=False``, or the script option ``--no-show``, opens
@@ -258,16 +259,21 @@ def run(
                         coordinate_axis.set_major_formatter(StrMethodFormatter("${x:g}$"))
                     axes_2d.set_xlabel("$x_{1}$")
                     axes_2d.set_ylabel("$x_{2}$")
-                    axes_2d.set_title("SVM classifier in 2-D")
                     # The training marks come first in the axes, then the boundary and the
                     # region keys. A legend fills its columns from the top, so the regions
-                    # take the left column and the marks the right one.
+                    # take the left column and the marks the right one. The figure title is
+                    # the legend title, so the title, the legend, and the axes stack in this
+                    # order (a figure title would share the top edge with the legend).
                     handles, _ = axes_2d.get_legend_handles_labels()
                     figure_2d.legend(
                         handles=[*handles[3:], *handles[:3]],
                         loc="outside upper center",
                         ncols=2,
                         frameon=False,
+                        columnspacing=0.6,
+                        handlelength=1.6,
+                        title="SVM classifier in 2-D",
+                        title_fontproperties={"size": 12.0},
                     )
                     if archive is not None:
                         assert archive.path is not None
@@ -290,19 +296,30 @@ def run(
                     # A slightly larger box fills the square cell below the legend; the moved
                     # floor labels stay inside the figure.
                     axes_3d.set_box_aspect(None, zoom=1.05)
-                    axes_3d.set_title("SVM classifier in 3-D")
-                    # The legend of the 2-D view: the surface and the depth key on the left,
-                    # the design marks on the right. The axes list the surface first, then
-                    # the marks, then the depth key (when a marker is hidden). An empty entry
-                    # fills the left column.
-                    handles, _ = axes_3d.get_legend_handles_labels()
-                    left = [handles[0], *handles[4:]]
-                    left += [Line2D([], [], linestyle="none", label=" ")] * (3 - len(left))
+                    # The legend of the 2-D view: the surface and its cap at the training
+                    # range on the left, the design marks and then the depth key ("behind the
+                    # decision boundary", when a marker is hidden) on the right. Empty entries
+                    # fill the left column. The figure title is the legend title, as in 2-D.
+                    handles, labels = axes_3d.get_legend_handles_labels()
+                    surfaces = ("decision boundary", "accepted region cut")
+                    left = [
+                        h for h, t in zip(handles, labels, strict=True) if t.startswith(surfaces)
+                    ]
+                    right = [
+                        h
+                        for h, t in zip(handles, labels, strict=True)
+                        if not t.startswith(surfaces)
+                    ]
+                    left += [Line2D([], [], linestyle="none", label=" ")] * (len(right) - len(left))
                     figure_3d.legend(
-                        handles=[*left, *handles[1:4]],
+                        handles=[*left, *right],
                         loc="outside upper center",
                         ncols=2,
                         frameon=False,
+                        columnspacing=0.6,
+                        handlelength=1.6,
+                        title="SVM classifier in 3-D",
+                        title_fontproperties={"size": 12.0},
                     )
                     if archive is not None:
                         assert archive.path is not None

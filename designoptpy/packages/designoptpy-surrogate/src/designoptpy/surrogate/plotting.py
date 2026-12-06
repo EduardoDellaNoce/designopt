@@ -142,6 +142,7 @@ from designoptpy.surrogate.boundary_plotting import (
     _UNPREDICTED_COLOR,
     _UNPREDICTED_EDGE,
     _camera_direction,
+    _fit_hatch_spacing,
     _hidden_behind,
     _in_row_batches,
     _number,
@@ -576,6 +577,7 @@ def _figure_legend(
     figure: Figure,
     *groups: Sequence[Artist | _OverlayKey],
     rows: int = 0,
+    title: str = "",
 ) -> None:
     """Add the legend above the axes, in the most compact layout that fits the figure width.
 
@@ -597,6 +599,11 @@ def _figure_legend(
         inch plus 0.12 inch, or the drawn legend height when that is larger. Rows with
         subscripts are slightly taller than plain rows, so a legend sized by its content would
         move the axes by a few pixels between figures.
+    title : str, default=""
+        Figure title, drawn at 12 points as the title of the legend, centered above its
+        entries. The figure then reads from the top: title, legend, plot, as in DesignOptRs.
+        A Matplotlib figure title (``suptitle``) and a legend outside the layout would both
+        sit at the top edge. Empty draws no title.
     """
     used = [list(group) for group in groups if group]
     flat = [handle for group in used for handle in group]
@@ -630,6 +637,8 @@ def _figure_legend(
             frameon=False,
             borderpad=0.1,
             columnspacing=1.4,
+            title=title or None,
+            title_fontproperties={"size": 12.0},
         )
         # Without a renderer argument, the legend measures itself with the figure's own
         # renderer, which every backend provides (also vector backends such as PDF).
@@ -654,6 +663,8 @@ def _figure_legend(
             frameon=False,
             borderpad=0.1,
             columnspacing=1.4,
+            title=title or None,
+            title_fontproperties={"size": 12.0},
         )
         legend.set_in_layout(False)
         drawn = legend.get_window_extent().height / figure.dpi
@@ -661,6 +672,8 @@ def _figure_legend(
         _keep_off_edges(figure)
     if legend is not None:
         _opaque_scatter_keys(legend)
+        # Each line of a two-line title is centered, as the title itself.
+        legend.get_title().set_multialignment("center")
 
 
 def _opaque_scatter_keys(legend: Legend) -> None:
@@ -1626,7 +1639,7 @@ def _draw_box_cuts(
     volume: np.ndarray,
     level: float,
     cap: tuple[float, float, float, float] | None = None,
-) -> None:
+) -> bool:
     """Draw where an isosurface meets the six faces of the grid box.
 
     A surface that leaves the box ends at a box face, and its open edge would look like a hole.
@@ -1651,8 +1664,15 @@ def _draw_box_cuts(
         Finite level of the isosurface.
     cap : tuple of float or None, default=None
         RGBA color of the caps. None draws no cap.
+
+    Returns
+    -------
+    bool
+        True if at least one cap was drawn.
     """
     from contourpy import contour_generator
+
+    capped = False
 
     camera = _camera_direction(_VIEW_ELEVATION, _VIEW_AZIMUTH)
     for dimension in range(3):
@@ -1681,6 +1701,7 @@ def _draw_box_cuts(
                     axis.add_collection3d(
                         Poly3DCollection([corners], facecolors=[cap], edgecolors="none", zorder=1.0)
                     )
+                    capped = True
                 continue
             # The outward normal of the face points to the camera on a near face.
             near = (camera[dimension] if end == -1 else -camera[dimension]) > 0.0
@@ -1705,6 +1726,7 @@ def _draw_box_cuts(
                     axis.add_collection3d(
                         Poly3DCollection(polygons, facecolors=[cap], edgecolors="none", zorder=1.0)
                     )
+                    capped = True
             for line in cast(list[np.ndarray], generator.lines(level)):
                 coordinates = [np.empty(0)] * 3
                 coordinates[others[0]] = line[:, 0]
@@ -1719,6 +1741,7 @@ def _draw_box_cuts(
                     alpha=0.6 if near or cap is not None else 0.25,
                     zorder=2.0 if near or cap is not None else 0.5,
                 )
+    return capped
 
 
 def _draw_cuboid(axis: Axes3D, lower: np.ndarray, upper: np.ndarray) -> None:
@@ -2305,10 +2328,10 @@ def plot_top_down_iteration_progress(
         One new figure per selected measure and record, ordered by measure and then by the
         order of ``result.iterations``. The order of a selection does not change this order,
         and a repeated entry adds no figure. Zero selected figures give an empty tuple
-        without a warning. The title of ``figure.axes[0]`` (a map, a view, or the empty header
-        axes of a slice figure) starts with ``"Round <number>: <measure name>"``, followed
-        by ``", model before the update"`` or ``", model snapshot unavailable"``, and states the
-        design count.
+        without a warning. The figure title is the title of the legend,
+        ``figure.legends[0].get_title()``, above the legend entries. It starts with
+        ``"Round <number>: <measure name>"``, followed by ``", model before the update"`` or
+        ``", model snapshot unavailable"``, and states the design count.
 
     Raises
     ------
@@ -2503,13 +2526,11 @@ def plot_top_down_iteration_progress(
                 if snapshot is None:
                     # Without the pre-update model, the figure shows only measured designs.
                     observed = observed_rows[record_index]
-                    # The title of a slice figure is narrower than the figure, and the figure
-                    # grows with its title lines, so the long second line breaks there.
-                    separator = ";\n" if use_slices else "; "
+                    # The long second line breaks into two, so the title fits every figure.
                     title = (
                         f"Round {record.iteration}: {measure_name}, model snapshot "
                         f"unavailable\n{_count(observed.shape[0], 'observed design')} from the "
-                        f"initial data and earlier rounds{separator}no predicted boundary"
+                        "initial data and earlier rounds;\nno predicted boundary"
                     )
                     with plt.rc_context(cast(Any, figure_style())):
                         if use_slices:
@@ -2666,6 +2687,10 @@ def plot_top_down_iteration_progress(
                         axis = figure.axes[0]
                     # Regions and limits fill the left legend column, designs the right one.
                     region_count = len(handles)
+                    if any_limit and "label" not in (training_options or {}):
+                        # The title counts all training designs; the open circle alone marks
+                        # those without an observed violation, so its key names that status.
+                        points.set_label(f"observed within the {measure_name} limits")
                     handles.append(points)
                     if any_limit:
                         handles.append(
@@ -2683,16 +2708,21 @@ def plot_top_down_iteration_progress(
                         counts += "; " + " and ".join(unreached) + " not reached"
                     axis.set_xlabel(x_names[0])
                     axis.set_ylabel(x_names[1])
-                    # A wider title gap: the top tick label of a map reaches above the frame.
-                    axis.set_title(f"{title}\n{counts}", fontsize=12.0, pad=10.0)
-                    # Regions and limits in the left legend column, the designs in the right.
-                    _figure_legend(figure, handles[:region_count], handles[region_count:])
+                    # Regions and limits in the left legend column, the designs in the right;
+                    # the figure title heads the legend.
+                    _figure_legend(
+                        figure,
+                        handles[:region_count],
+                        handles[region_count:],
+                        title=f"{title}\n{counts}",
+                    )
         for figure in figures:
             _keep_off_edges(figure)
             # A square map leaves spare height; the legend then sits directly above it. The
             # shape stays, so every iteration has the same figure size, and the legend rows
             # and title lines are the same in every iteration, so the axes keep their place.
             _fit_height_to_content(figure, lower_shape=False)
+            _fit_hatch_spacing(figure)
         return tuple(figures)
     except BaseException:
         for figure in figures:
@@ -2757,9 +2787,9 @@ def _volume_axes(
     plot_axis.set_ylim(float(box_lower[1]), float(box_upper[1]))
     plot_axis.set_zlim(float(box_lower[2]), float(box_upper[2]))
     plot_axis.view_init(elev=_VIEW_ELEVATION, azim=_VIEW_AZIMUTH)
-    # A cube for the design box, and at most four round ticks per axis, so that the tick
-    # labels of neighbouring axes do not collide.
-    plot_axis.set_box_aspect((1.0, 1.0, 1.0), zoom=0.92)
+    # A cube for the design box, enlarged to fill the square below the legend, and at most four
+    # round ticks per axis, so that the tick labels of neighbouring axes do not collide.
+    plot_axis.set_box_aspect((1.0, 1.0, 1.0), zoom=1.3)
     for coordinate_axis in (plot_axis.xaxis, plot_axis.yaxis, plot_axis.zaxis):
         coordinate_axis.set_major_locator(MaxNLocator(nbins=3, steps=_TICK_STEPS))
     plot_axis.set_zlabel(x_names[2])
@@ -2798,7 +2828,7 @@ def _observation_figure(
     square : bool
         Two dimensions: True draws one unit of both coordinates with the same length.
     title : str
-        Axes title.
+        Figure title, drawn as the title of the legend.
     figure_options : mapping or None
         Caller figure properties, applied right after the figure is created.
     figures : list of Figure
@@ -2833,11 +2863,8 @@ def _observation_figure(
     )
     axis.set_xlabel(x_names[0])
     axis.set_ylabel(x_names[1])
-    # The second title line is long; with many observed designs it wraps instead of
-    # leaving the figure.
-    axis.set_title(title, fontsize=12.0, wrap=True)
-    # The legend lies above the plot, as in the predicted figures.
-    _figure_legend(figure, regions, [points, chosen])
+    # The title and the legend lie above the plot, as in the predicted figures.
+    _figure_legend(figure, regions, [points, chosen], title=title)
     return figure
 
 
@@ -2908,7 +2935,7 @@ def _slice_figure(
     square : bool
         True draws one unit of both map coordinates with the same length.
     title : str
-        Figure title.
+        Figure title, drawn as the title of the legend.
     figure_options : mapping or None
         Caller figure properties, applied right after the figure is created.
     figures : list of Figure
@@ -2970,12 +2997,7 @@ def _slice_figure(
         figure_options,
         figures,
     )
-    # A thin header row holds the figure title, so that the constrained layout places it
-    # between the legend and the panels.
-    grid = figure.add_gridspec(rows + 1, columns, height_ratios=[0.02, *([1.0] * rows)])
-    header = figure.add_subplot(grid[0, :])
-    header.axis("off")
-    header.set_title(title, fontsize=12.0)
+    grid = figure.add_gridspec(rows, columns)
     # The projection caveat lies under the panels, in its own layout row.
     figure.supxlabel(footer, fontsize=10.0, color=NEUTRAL_COLOR)
     # Wider gaps keep the end tick labels of neighbouring panels apart.
@@ -2987,7 +3009,7 @@ def _slice_figure(
         row, column = divmod(index, columns)
         axes.append(
             figure.add_subplot(
-                grid[row + 1, column],
+                grid[row, column],
                 sharex=axes[0] if axes else None,
                 sharey=axes[0] if axes else None,
             )
@@ -3049,9 +3071,13 @@ def _slice_figure(
     markers: list[Artist | _OverlayKey] = [points]
     # Observed designs carry no aligned measures, so they mark no violation.
     if not observation_only and (np.isfinite(limits[0]) or np.isfinite(limits[1])):
+        if design_styles[0].get("label") == "training design":
+            # The open circle alone marks the designs without an observed violation.
+            points.set_label(f"observed within the {measure_name} limits")
         markers.append(_OverlayKey((points, crosses), f"observed {measure_name} violation (bad)"))
     markers.append(chosen)
-    _figure_legend(figure, regions, markers, rows=4 if unpredicted else 3)
+    # The figure title heads the legend: title, legend, and panels from the top.
+    _figure_legend(figure, regions, markers, rows=4 if unpredicted else 3, title=title)
     _keep_off_edges(figure)
     return figure
 

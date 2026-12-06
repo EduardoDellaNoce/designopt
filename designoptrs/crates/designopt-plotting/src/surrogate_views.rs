@@ -1156,13 +1156,14 @@ fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData, dense:
     let (left, top) = canvas.point(canvas.x.low, canvas.y.high);
     let (right, bottom) = canvas.point(canvas.x.high, canvas.y.low);
     let red = rgb(BAD_COLOR);
-    // The hatch of the Python view: lines 6 pixels apart (12 pixels in the PNG export, as the
-    // Python hatch at its raster resolution), about 1 point wide, and strong enough that the
-    // rejected side is recognizable without color.
+    // The hatch of the Python view: diagonal lines whose horizontal distance is 2.5 % of the
+    // plot width (the pattern period is that distance over the square root of two), about 1
+    // point wide, and strong enough that the rejected side is recognizable without color.
     let hatch_opacity = if dense { 0.45 } else { 0.6 };
+    let period = HATCH_SPACING * (right - left) / std::f64::consts::SQRT_2;
     write!(
         canvas.svg,
-        "<defs><pattern id=\"classifier-rejected\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{red}\" fill-opacity=\"0.12\"/><path d=\"M0,0v6\" stroke=\"{red}\" stroke-opacity=\"{hatch_opacity}\" stroke-width=\"1.4\"/></pattern></defs><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"{}\" fill-opacity=\"{OUTSIDE_RANGE_OPACITY}\"/>",
+        "<defs><pattern id=\"classifier-rejected\" width=\"{period:.3}\" height=\"{period:.3}\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"{period:.3}\" height=\"{period:.3}\" fill=\"{red}\" fill-opacity=\"0.12\"/><path d=\"M0,0v{period:.3}\" stroke=\"{red}\" stroke-opacity=\"{hatch_opacity}\" stroke-width=\"1.4\"/></pattern></defs><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"{}\" fill-opacity=\"{OUTSIDE_RANGE_OPACITY}\"/>",
         right - left,
         bottom - top,
         rgb(PHASE_COLOR)
@@ -1205,6 +1206,10 @@ fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData, dense:
     )
     .unwrap();
 }
+
+/// Horizontal distance between the lines of the rejected-side hatch, as a fraction of the plot
+/// width, as in the Python views.
+const HATCH_SPACING: f64 = 0.025;
 
 /// Visible width in pixels of the decision boundary of a two-dimensional classifier view and of
 /// its legend key: the outer half of a stroke twice as wide. About the line width of the Python
@@ -2053,16 +2058,31 @@ pub fn cross_validation_svg(
             y_limits: Some((axis.low, axis.high)),
             ..AxesOptions::default()
         };
+        // The panel title is drawn here, centered on the data area as the axis label; the
+        // method note of the frame is centered on the whole panel. The band above the data
+        // area is the one that the note would take.
         let decor = Decor {
             left_margin: Some(gutter),
             x_tick_labels: !residuals,
             reserve_x_label: !residuals,
             tick_count: Some(TICKS),
-            note,
+            top_band: Some(top_band),
             items,
             ..Decor::default()
         };
         let mut canvas = Canvas::new(&panel, &panel_axes, axis, axis, &decor)?;
+        let mut title = String::new();
+        let title_lines = note.split('\n').filter(|_| !note.is_empty());
+        for (line, text_line) in title_lines.enumerate() {
+            write!(
+                title,
+                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{text_line}</text>",
+                canvas.left + canvas.width / 2.0,
+                8.0 + (line as f64 + 1.0) * (canvas.text.text + 4.0),
+                canvas.text.text
+            )
+            .unwrap();
+        }
         let line = options.show_reference_line && ranges[measure].is_some();
         if index == 0 {
             first_line = line;
@@ -2092,7 +2112,7 @@ pub fn cross_validation_svg(
         let height = canvas.figure_height - NOTE_LINE;
         let plot = canvas.finish(drawn, omitted);
         let mut stack = vec![GridCell {
-            content: panel_content(&plot, &count_note(items, drawn, omitted)),
+            content: panel_content(&plot, &count_note(items, drawn, omitted)) + &title,
             left: 0.0,
             top: 0.0,
             width: panel.width,

@@ -1115,7 +1115,7 @@ def test_progress_plot_draws_only_the_selected_measures_and_iterations() -> None
     figures = plot_top_down_iteration_progress(
         result, interpolation_points=4, measure_indices=[1], iterations=[3, 1]
     )
-    titles = [figure.axes[0].get_title().split(",")[0] for figure in figures]
+    titles = [figure.legends[0].get_title().get_text().split(",")[0] for figure in figures]
     # The figure order follows the records, not the order of the selection.
     assert titles == ["Round 1: $f_{2}$", "Round 3: $f_{2}$"]
     # An iteration that no record holds is an input error, not an empty selection.
@@ -1289,7 +1289,7 @@ def test_progress_plot_without_snapshots_warns_and_shows_observed_designs() -> N
             evaluated_options={"gid": "selected"},
         )
     assert not contours_of([figure])
-    assert "model snapshot unavailable" in figure.axes[0].get_title()
+    assert "model snapshot unavailable" in figure.legends[0].get_title().get_text()
     # The observed designs are the ones measured before the round: the initial designs.
     assert_allclose(gid_offsets(figure, "observed"), result.initial_designs, atol=1e-12)
     assert_allclose(gid_offsets(figure, "observed"), [[0.0, 0.0], [1.0, 1.0]], atol=1e-12)
@@ -1311,11 +1311,11 @@ def test_progress_plot_default_selection_and_final_checkpoint() -> None:
     options = {"training_options": {"gid": "observed"}, "interpolation_points": 5}
     with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[2\]"):
         figures = plot_top_down_iteration_progress(unit_square_history(records), **options)
-    titles = [figure.axes[0].get_title().split(",")[0] for figure in figures]
+    titles = [figure.legends[0].get_title().get_text().split(",")[0] for figure in figures]
     assert titles == ["Round 1: $f_{1}$", "Round 2: $f_{1}$"]
     assert contours_of(figures[:1])
     assert not contours_of(figures[1:])
-    assert "model snapshot unavailable" in figures[1].axes[0].get_title()
+    assert "model snapshot unavailable" in figures[1].legends[0].get_title().get_text()
     # Iteration 2 observes the initial designs and the design selected in iteration 1.
     assert_allclose(
         gid_offsets(figures[1], "observed"), [[0.0, 0.0], [1.0, 1.0], [0.25, 0.5]], atol=1e-12
@@ -1333,7 +1333,7 @@ def test_progress_plot_default_selection_and_final_checkpoint() -> None:
         (explicit,) = plot_top_down_iteration_progress(
             unit_square_history(records), iterations=[3], **options
         )
-    assert "model snapshot unavailable" in explicit.axes[0].get_title()
+    assert "model snapshot unavailable" in explicit.legends[0].get_title().get_text()
     assert not contours_of([explicit])
 
 
@@ -1468,7 +1468,7 @@ def test_three_dimensional_slices_show_the_limits_at_each_slice_height() -> None
         training_options={"gid": "training"},
     )
     try:
-        maps = figure.axes[1:]
+        maps = figure.axes
         assert len(maps) == 2
         for axis, height in zip(maps, (0.25, 0.75), strict=True):
             contours = [
@@ -1648,7 +1648,8 @@ def test_classifier_predicted_sides_are_filled_and_named() -> None:
     assert np.all(rejected_vertices.sum(axis=1) <= 1.0 + 1e-9)
     hatched = np.concatenate([path.vertices for path in hatch_layer.get_paths()])
     assert np.all(hatched.sum(axis=1) <= 1.0 + 1e-9)
-    assert list(hatch_layer.hatches) == ["//"]
+    (hatch,) = hatch_layer.hatches
+    assert set(hatch) == {"/"}
     labels = axis.get_legend_handles_labels()[1]
     assert any(label.startswith("predicted accepted") for label in labels)
     assert any(label.startswith("predicted rejected") for label in labels)

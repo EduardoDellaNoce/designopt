@@ -30,12 +30,14 @@ from typing import Any, cast
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.collections import Collection
 from matplotlib.colors import LightSource, to_rgba, to_rgba_array
 from matplotlib.contour import ContourSet
+from matplotlib.figure import Figure
 from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
-from matplotlib.patches import Rectangle
+from matplotlib.patches import Patch, Rectangle
 from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import Transform
 from mpl_toolkits.mplot3d import proj3d
@@ -70,6 +72,63 @@ _CONTOUR_STYLE: dict[str, object] = {"colors": item_color(0), "linewidths": 1.8}
 # light grey at 55 % opacity. The progress maps and the classifier side maps share it.
 _UNPREDICTED_COLOR = (*to_rgba(PHASE_COLOR)[:3], 0.55)
 _UNPREDICTED_EDGE = "#8c8c8c"
+# Horizontal distance between the lines of a diagonal hatch, as a fraction of the axes width.
+# Every hatched map of the package uses it, so the stripes look alike in a wide plot and in a
+# narrow slice panel.
+_HATCH_SPACING = 0.025
+# Diagonal hatch lines per inch that Matplotlib draws for each "/" in a hatch pattern.
+_HATCH_LINES_PER_INCH = 3.0
+
+
+def _diagonal_hatch(width_inches: float) -> str:
+    """Return the diagonal hatch pattern whose lines lie about 2.5 % of a width apart.
+
+    Matplotlib sets the hatch spacing in inches, by the count of "/" in the pattern. The count
+    that comes nearest to :data:`_HATCH_SPACING` times ``width_inches`` is returned.
+
+    Parameters
+    ----------
+    width_inches : float
+        Width of the hatched axes in inches, positive.
+
+    Returns
+    -------
+    str
+        A pattern of one or more "/".
+    """
+    count = round(1.0 / (_HATCH_LINES_PER_INCH * _HATCH_SPACING * max(width_inches, 1e-3)))
+    return "/" * max(1, count)
+
+
+def _axes_width_inches(axes: Axes) -> float:
+    """Return the width of ``axes`` in inches at its current position in the figure."""
+    figure = axes.get_figure(root=True)
+    width = 1.0 if figure is None else figure.get_figwidth()
+    return float(axes.get_position().width * width)
+
+
+def _fit_hatch_spacing(figure: Figure) -> None:
+    """Give every diagonal hatch of ``figure`` the spacing of :func:`_diagonal_hatch`.
+
+    Call it after the layout is final: the spacing follows the width of each axes. Only
+    hatches made of "/" change; the legend keys keep their pattern.
+    """
+    for axes in figure.axes:
+        pattern = _diagonal_hatch(_axes_width_inches(axes))
+        artists: list[Collection | Patch] = [*axes.collections, *axes.patches]
+        for artist in artists:
+            if isinstance(artist, ContourSet):
+                hatches = list(artist.hatches)
+                if any(hatch and set(hatch) == {"/"} for hatch in hatches):
+                    artist.hatches = [
+                        pattern if hatch and set(hatch) == {"/"} else hatch for hatch in hatches
+                    ]
+            else:
+                hatch = artist.get_hatch()
+                if hatch and set(hatch) == {"/"}:
+                    artist.set_hatch(pattern)
+
+
 _SURFACE_STYLE: dict[str, object] = {
     "facecolors": item_color(0),
     "edgecolor": "none",
@@ -107,7 +166,8 @@ class _ShadedSurface(Poly3DCollection):  # type: ignore[misc]  # untyped base cl
     A legend draws a surface key in the first drawn face color, which the shading makes
     depend on the surface shape and the camera. This collection stores the unshaded face
     color at the surface opacity in ``face_color``, and a fixed key color, the lit
-    mid-tone, in ``key_color``. :class:`_FixedColorKey` draws the key in ``key_color``.
+    mid-tone, in ``key_color``. :class:`_FixedColorKey` draws the key in ``key_color``, with
+    the outline ``key_edge`` (none by default).
 
     Parameters
     ----------
@@ -118,6 +178,7 @@ class _ShadedSurface(Poly3DCollection):  # type: ignore[misc]  # untyped base cl
     """
 
     key_color: tuple[float, float, float, float]
+    key_edge: str
     face_color: tuple[float, float, float, float]
     triangles: np.ndarray
 
@@ -126,6 +187,7 @@ class _ShadedSurface(Poly3DCollection):  # type: ignore[misc]  # untyped base cl
         super().__init__(faces, **cast(dict[str, Any], options))
         # The triangles stay available for the depth test of markers drawn later.
         self.triangles = np.asarray(faces, dtype=float).reshape(-1, 3, 3)
+        self.key_edge = "none"
         value = next(
             (options[key] for key in ("facecolors", "facecolor", "fc", "color") if key in options),
             None,
@@ -166,12 +228,14 @@ class _FixedColorKey(HandlerBase):
         trans: Transform,
     ) -> list[Artist]:
         """Return one filled rectangle in the key color of the surface ``orig_handle``."""
+        surface = cast(_ShadedSurface, orig_handle)
         key = Rectangle(
             (-xdescent, -ydescent),
             width,
             height,
-            facecolor=cast(_ShadedSurface, orig_handle).key_color,
-            edgecolor="none",
+            facecolor=surface.key_color,
+            edgecolor=surface.key_edge,
+            linewidth=0.8,
             transform=trans,
         )
         return [key]

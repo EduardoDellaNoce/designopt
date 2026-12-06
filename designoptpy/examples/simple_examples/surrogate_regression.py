@@ -185,6 +185,7 @@ def run(
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
             from matplotlib.colors import to_rgba
+            from matplotlib.layout_engine import ConstrainedLayoutEngine
             from matplotlib.ticker import StrMethodFormatter
 
             from designoptpy.core.plotting.figures import save_figure
@@ -240,9 +241,8 @@ def run(
                         # A second panel shows each prediction minus the true response. The
                         # Gaussian-process errors are too small to see as a gap between two
                         # curves, but they are visible next to the polynomial errors here.
-                        # The error panel is nearly as high as the upper panel, so the error
-                        # band and the Gaussian-process errors are readable.
-                        layout = figure.add_gridspec(2, 1, height_ratios=[1.0, 0.8])
+                        # The upper panel, the main view, is twice as high as the error panel.
+                        layout = figure.add_gridspec(2, 1, height_ratios=[2.0, 1.0])
                         axes.set_subplotspec(layout[0])
                         error_axes = figure.add_subplot(layout[1], sharex=axes)
                         truth_on_grid = true_response(grid)[:, 0]
@@ -251,9 +251,9 @@ def run(
                         # whether each Gaussian-process error lies within its own uncertainty.
                         grid_prediction = gaussian.predict(grid)
                         # The lower band lies about zero, not about the prediction: a dotted
-                        # edge sets it apart, and its legend entry defines it. The upper band
-                        # is too narrow to see here, so only the lower band has an entry; the
-                        # subtitle of the upper panel gives its largest half-width.
+                        # edge sets it apart, and the subtitle of the error panel defines it.
+                        # The upper band is too narrow to see here; the subtitle of the upper
+                        # panel gives its largest half-width.
                         error_band = None
                         if grid_prediction.standard_deviation is not None:
                             half_width = 2.0 * grid_prediction.standard_deviation[:, 0]
@@ -267,11 +267,6 @@ def run(
                                 edgecolor=(*to_rgba(gaussian_line.get_color())[:3], 0.6),
                                 linewidth=0.8,
                                 linestyle=":",
-                                label=(
-                                    "$\\pm 2$ Gaussian-process\n"
-                                    "standard deviations\n"
-                                    "about zero (lower panel)"
-                                ),
                             )
                         error_axes.plot(
                             grid[:, 0],
@@ -290,7 +285,12 @@ def run(
                         # string, unlike a lambda, keeps the figure picklable.
                         error_axes.yaxis.set_major_formatter(StrMethodFormatter("${x:g}$"))
                         error_axes.set_title(
-                            "error = prediction $-$ true response",
+                            "error = prediction $-$ true response"
+                            + (
+                                ""
+                                if error_band is None
+                                else "; band: $\\pm 2$ Gaussian-process standard deviations"
+                            ),
                             fontsize=10.0,
                             color=NEUTRAL_COLOR,
                         )
@@ -302,19 +302,16 @@ def run(
                         # Replace the library legend with one that also names the added lines.
                         for legend in list(figure.legends):
                             legend.remove()
-                        # Reading order, column by column: the data and the truth, the two
-                        # models, then the error band, whose entry has three short lines so
-                        # that three columns fit the figure width.
+                        # Smaller vertical layout pads keep the legend close to the panels.
+                        engine = figure.get_layout_engine()
+                        if isinstance(engine, ConstrainedLayoutEngine):
+                            engine.set(h_pad=0.04)
+                        # Reading order, column by column: the data and the truth, then the
+                        # two models.
                         figure.legend(
-                            handles=[
-                                training_points,
-                                true_line,
-                                gaussian_line,
-                                polynomial_line,
-                                *([] if error_band is None else [error_band]),
-                            ],
+                            handles=[training_points, true_line, gaussian_line, polynomial_line],
                             loc="outside upper center",
-                            ncols=3,
+                            ncols=2,
                             frameon=False,
                             borderpad=0.1,
                             columnspacing=1.0,
