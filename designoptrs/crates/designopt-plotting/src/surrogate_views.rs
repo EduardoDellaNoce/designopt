@@ -1157,10 +1157,12 @@ fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData, dense:
     let (right, bottom) = canvas.point(canvas.x.high, canvas.y.low);
     let red = rgb(BAD_COLOR);
     // The hatch of the Python view: diagonal lines whose horizontal distance is 2.5 % of the
-    // plot width (the pattern period is that distance over the square root of two), about 1
-    // point wide, and strong enough that the rejected side is recognizable without color.
+    // plot width, but at least MIN_HATCH_DISTANCE (the pattern period is that distance over the
+    // square root of two), about 1 point wide, and strong enough that the rejected side is
+    // recognizable without color.
     let hatch_opacity = if dense { 0.45 } else { 0.6 };
-    let period = HATCH_SPACING * (right - left) / std::f64::consts::SQRT_2;
+    let period =
+        (HATCH_SPACING * (right - left)).max(MIN_HATCH_DISTANCE) / std::f64::consts::SQRT_2;
     write!(
         canvas.svg,
         "<defs><pattern id=\"classifier-rejected\" width=\"{period:.3}\" height=\"{period:.3}\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"{period:.3}\" height=\"{period:.3}\" fill=\"{red}\" fill-opacity=\"0.12\"/><path d=\"M0,0v{period:.3}\" stroke=\"{red}\" stroke-opacity=\"{hatch_opacity}\" stroke-width=\"1.4\"/></pattern></defs><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"{}\" fill-opacity=\"{OUTSIDE_RANGE_OPACITY}\"/>",
@@ -1210,6 +1212,11 @@ fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData, dense:
 /// Horizontal distance between the lines of the rejected-side hatch, as a fraction of the plot
 /// width, as in the Python views.
 const HATCH_SPACING: f64 = 0.025;
+
+/// Smallest horizontal distance between the lines of the rejected-side hatch, in pixels: 0.1 inch
+/// at 96 pixels per inch, as in the Python views. In a narrow plot, closer lines would cover the
+/// red crosses on the hatch.
+const MIN_HATCH_DISTANCE: f64 = 9.6;
 
 /// Visible width in pixels of the decision boundary of a two-dimensional classifier view and of
 /// its legend key: the outer half of a stroke twice as wide. About the line width of the Python

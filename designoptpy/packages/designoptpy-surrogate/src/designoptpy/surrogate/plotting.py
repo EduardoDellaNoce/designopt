@@ -2788,14 +2788,16 @@ def _volume_axes(
     plot_axis.set_zlim(float(box_lower[2]), float(box_upper[2]))
     plot_axis.view_init(elev=_VIEW_ELEVATION, azim=_VIEW_AZIMUTH)
     # A cube for the design box, enlarged to fill the square below the legend, and at most four
-    # round ticks per axis, so that the tick labels of neighbouring axes do not collide.
+    # round ticks per axis, so that the tick labels of neighbouring axes do not collide. The
+    # enlarged cube reaches past the axes rectangle; _draw_volume_view therefore turns off the
+    # clipping of the drawn scene.
     plot_axis.set_box_aspect((1.0, 1.0, 1.0), zoom=1.3)
     for coordinate_axis in (plot_axis.xaxis, plot_axis.yaxis, plot_axis.zaxis):
         coordinate_axis.set_major_locator(MaxNLocator(nbins=3, steps=_TICK_STEPS))
     plot_axis.set_zlabel(x_names[2])
     # The tick labels of the second axis sit a little further out, so they stay apart from
     # those of the first axis at the shared bottom corner.
-    plot_axis.yaxis.set_tick_params(pad=7.0)
+    plot_axis.yaxis.set_tick_params(pad=11.0)
     plot_axis.yaxis.labelpad = 12.0
     # The first axis label also sits further out, clear of its middle tick label.
     plot_axis.xaxis.labelpad = 10.0
@@ -3265,6 +3267,14 @@ def _draw_volume_view(
         _recede(
             plot_axis, collection, positions, hidden, style, np.asarray(occluders[0][1]), covered
         )
+    # The enlarged cube of _volume_axes reaches past the axes rectangle, which clips lines,
+    # surfaces, and markers by default. Everything drawn lies in the design box, so without
+    # clipping the scene stays inside the cube, and the box edges reach its corners. The
+    # layout keeps ignoring these artists, as it ignores clipped ones, so the axes keep their
+    # size.
+    for artist in (*axis.lines, *axis.collections):
+        artist.set_clip_on(False)
+        artist.set_in_layout(False)
     # The legend shows the dimmed marks (a key, see _depth_key); the note explains the cuts.
     figure.supxlabel(note, fontsize=10.0, color=NEUTRAL_COLOR)
     return legend_artists, unreached

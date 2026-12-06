@@ -1066,6 +1066,18 @@ def test_three_dimensional_progress_draws_both_limit_boundaries() -> None:
         assert_surface_projects_to_polygon(selected, sum_plane_corners(level))
 
 
+def test_three_dimensional_progress_scene_is_not_cut_at_the_axes_rectangle() -> None:
+    """The enlarged progress cube draws its lines, surfaces, and markers without clipping."""
+    (figure,) = plot_top_down_iteration_progress(single_iteration_result(3), isosurface_points=6)
+    try:
+        axis = figure.axes[0]
+        scene = [*axis.lines, *axis.collections]
+        assert scene
+        assert not any(artist.get_clip_on() for artist in scene)
+    finally:
+        plt.close(figure)
+
+
 def test_two_dimensional_progress_plot_renders_multi_output_histories() -> None:
     """Each output keeps its own limits: 0.8 and 2.5 on 2s become the sums 0.4 and 1.25."""
     contours = contours_of(

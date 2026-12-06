@@ -1106,6 +1106,7 @@ def plot_classifier_slices(
     support_vectors: ArrayLike | None = None,
     design_variable_names: Sequence[str] | None = None,
     max_columns: int = 3,
+    title: str | None = None,
 ) -> Figure:
     """Plot a three-dimensional classifier as two-dimensional slices at fixed third coordinates.
 
@@ -1146,13 +1147,17 @@ def plot_classifier_slices(
         Largest number of panels per row, at least 1. The figure keeps its 8-inch width, so
         fewer columns give larger panels in a taller figure, for example 2 to inspect
         individual designs.
+    title : str or None, default=None
+        Figure title, drawn as the title of the legend. None gives
+        ``"Classifier slices at fixed <third name>"``; an empty string draws no title.
 
     Returns
     -------
     matplotlib.figure.Figure
         New figure with one axes per slice, at most ``max_columns`` per row, and a legend
-        above them. Each panel title states its slab, and a footer states the approximation
-        of the projection. The caller closes the figure.
+        above them, headed by the title (``figure.legends[0].get_title()``). Each panel title
+        states its slab, and a footer states the approximation of the projection. The caller
+        closes the figure.
 
     Raises
     ------
@@ -1220,10 +1225,17 @@ def plot_classifier_slices(
             sizes = ("markersize", "alpha", "markeredgewidth")
             marks_true = {key: true_style[key] for key in sizes if key in true_style}
             # Rejected crosses at full strength: on the pink hatch, a translucent cross has
-            # the lowest contrast of the set.
+            # the lowest contrast of the set. A thin white outline cuts the hatch around each
+            # cross, so a stroke parallel to the hatch lines stays visible.
             marks_false = {
                 **{key: false_style[key] for key in sizes if key in false_style},
                 "alpha": 1.0,
+                "path_effects": [
+                    withStroke(
+                        linewidth=float(false_style["markeredgewidth"]) + 1.6,
+                        foreground="white",
+                    )
+                ],
             }
             marks_support = {key: support_style[key] for key in sizes if key in support_style}
             for index, height in enumerate(heights):
@@ -1371,7 +1383,12 @@ def plot_classifier_slices(
                 h for h, t in zip(handles, legend_labels, strict=True) if not t.startswith(marks)
             ]
             right = [h for h, t in zip(handles, legend_labels, strict=True) if t.startswith(marks)]
-            _figure_legend(figure, left, right)
+            _figure_legend(
+                figure,
+                left,
+                right,
+                title=f"Classifier slices at fixed {names[2]}" if title is None else title,
+            )
             _keep_off_edges(figure)
             # Square panels fill the width; the figure takes the lowest shape that holds
             # them, with the legend directly above and the footer directly below.

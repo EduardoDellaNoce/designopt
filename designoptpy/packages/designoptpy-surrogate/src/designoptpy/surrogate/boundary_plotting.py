@@ -76,6 +76,9 @@ _UNPREDICTED_EDGE = "#8c8c8c"
 # Every hatched map of the package uses it, so the stripes look alike in a wide plot and in a
 # narrow slice panel.
 _HATCH_SPACING = 0.025
+# Smallest horizontal distance between hatch lines, in inches. In a narrow panel, 2.5 % of the
+# width would put the lines so close that the hatch covers markers of the same color.
+_MIN_HATCH_DISTANCE = 0.1
 # Diagonal hatch lines per inch that Matplotlib draws for each "/" in a hatch pattern.
 _HATCH_LINES_PER_INCH = 3.0
 
@@ -84,7 +87,8 @@ def _diagonal_hatch(width_inches: float) -> str:
     """Return the diagonal hatch pattern whose lines lie about 2.5 % of a width apart.
 
     Matplotlib sets the hatch spacing in inches, by the count of "/" in the pattern. The count
-    that comes nearest to :data:`_HATCH_SPACING` times ``width_inches`` is returned.
+    that comes nearest to :data:`_HATCH_SPACING` times ``width_inches``, but at least
+    :data:`_MIN_HATCH_DISTANCE`, is returned.
 
     Parameters
     ----------
@@ -96,7 +100,8 @@ def _diagonal_hatch(width_inches: float) -> str:
     str
         A pattern of one or more "/".
     """
-    count = round(1.0 / (_HATCH_LINES_PER_INCH * _HATCH_SPACING * max(width_inches, 1e-3)))
+    distance = max(_HATCH_SPACING * width_inches, _MIN_HATCH_DISTANCE)
+    count = round(1.0 / (_HATCH_LINES_PER_INCH * distance))
     return "/" * max(1, count)
 
 
@@ -111,8 +116,11 @@ def _fit_hatch_spacing(figure: Figure) -> None:
     """Give every diagonal hatch of ``figure`` the spacing of :func:`_diagonal_hatch`.
 
     Call it after the layout is final: the spacing follows the width of each axes. Only
-    hatches made of "/" change; the legend keys keep their pattern.
+    hatches made of "/" change. The legend keys take the pattern of the narrowest axes, so a
+    key looks like the hatch of the panels.
     """
+    if not figure.axes:
+        return
     for axes in figure.axes:
         pattern = _diagonal_hatch(_axes_width_inches(axes))
         artists: list[Collection | Patch] = [*axes.collections, *axes.patches]
@@ -127,6 +135,15 @@ def _fit_hatch_spacing(figure: Figure) -> None:
                 hatch = artist.get_hatch()
                 if hatch and set(hatch) == {"/"}:
                     artist.set_hatch(pattern)
+    key_pattern = _diagonal_hatch(min(_axes_width_inches(axes) for axes in figure.axes))
+    legends = [*figure.legends, *(axes.get_legend() for axes in figure.axes)]
+    for legend in legends:
+        if legend is None:
+            continue
+        for key in legend.get_patches():
+            hatch = key.get_hatch()
+            if hatch and set(hatch) == {"/"}:
+                key.set_hatch(key_pattern)
 
 
 _SURFACE_STYLE: dict[str, object] = {
