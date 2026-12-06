@@ -628,7 +628,7 @@ def plot_movable_node_truss(
         order = [
             index for column in range(columns) for index in range(column, len(handles), columns)
         ]
-        legend = axes.get_figure(root=True).legend(
+        legend = cast(Figure, axes.get_figure(root=True)).legend(
             [handles[index] for index in order],
             [texts[index] for index in order],
             loc="outside upper center",
@@ -828,9 +828,10 @@ def _shape_frame(figure: Figure) -> Bbox:
     three_d = any(isinstance(axes, Axes3D) for axes in figure.axes)
     if three_d:
         width_px, height_px = (int(np.ceil(size)) for size in figure.bbox.size)
-        renderer = RendererAgg(width_px, height_px, figure.dpi)
+        # Matplotlib ships no type annotations for its compiled Agg renderer.
+        renderer = RendererAgg(width_px, height_px, figure.dpi)  # type: ignore[no-untyped-call]
         figure.draw(renderer)
-        pixels = np.asarray(renderer.buffer_rgba())
+        pixels = np.asarray(renderer.buffer_rgba())  # type: ignore[no-untyped-call]
         rows, columns = np.nonzero(np.any(pixels[..., :3] < 250, axis=2))
         # Pixel rows count from the top; figure inches count from the bottom.
         frame = Bbox.from_extents(

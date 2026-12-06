@@ -54,7 +54,7 @@ import math
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
 import numpy as np
 
@@ -566,10 +566,11 @@ def _draw_case(
     if np.any(model.node_forces):
         handles.append(Line2D([], [], color=NEUTRAL_COLOR, linewidth=1.2, marker=">", markersize=6))
         labels.append("applied load")
-    for fraction, style, label in (
+    sign_entries: tuple[tuple[float, Literal["-", "--"], str], ...] = (
         (1.0, "-", "tension (solid)"),
         (0.0, "--", "compression (dashed)"),
-    ):
+    )
+    for fraction, style, label in sign_entries:
         handles.append(
             Line2D([], [], color=SIGNED_COLORMAP(fraction), linestyle=style, linewidth=2.0)
         )
