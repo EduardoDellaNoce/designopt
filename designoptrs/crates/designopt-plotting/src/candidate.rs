@@ -5,11 +5,13 @@
 
 use crate::field::{CrossingFaces, has_area, isosurfaces_3d_with_edges, odd_order};
 use crate::frame::number;
-use crate::frame::{Handle, LegendEntry};
-use crate::style::{GOOD_COLOR, NEUTRAL_COLOR, hex};
+use crate::frame::{GlyphPaint, Handle, LegendEntry, glyph_svg, line_color};
+use crate::overlay::scaled_dash;
+use crate::style::{BLUE, MarkerShape, NEUTRAL_COLOR, darker_color, hex, is_light_color};
 use crate::{
-    AxesOptions, Axis, Canvas, Decor, FieldLimits, FigureOptions, Line3d, LinePattern, Result,
-    Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d, invalid,
+    AxesOptions, Axis, Canvas, Decor, FieldLimits, FigureOptions, Line3d, LinePattern,
+    OverlayGeometry, OverlayLayer, Result, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot,
+    Triangle3d, invalid,
 };
 use designopt_core::DesignBox;
 use ndarray::{Array2, Array3, ArrayView2};
@@ -1096,15 +1098,17 @@ fn is_closed_surface<T: Ord + Copy>(faces: &[[T; 3]]) -> bool {
 
 /// Draw detached 1D or 2D candidate geometry as an SVG figure, without a model query.
 ///
-/// The candidate region holds the accepted designs, so it is green and named in the legend. The
-/// queried envelope (`data.envelope`) sets the default axes and is drawn as a dashed frame, so
-/// rejected parts of the slice stay visible. A note names the fixed coordinates of the slice with
-/// `variable_names` (one name per design coordinate, such as "x3 (mm)", giving "x3 = 1.2 mm"), or
-/// one-based as "x3 = 1.2" for the zero-based index 2 when `variable_names` is empty. In 1D,
-/// intervals are thick green bars on one line, with end marks; the vertical axis carries no
-/// meaning and is not drawn. In 2D, filled triangles use their physical coordinates with one
-/// opaque light-green fill, so shared triangle edges leave no seams, and the region has a
-/// dark-green boundary. [`AxesOptions::equal_aspect`] states the screen-scale rule.
+/// The candidate region is blue, as in the DesignOptPy candidate-space plots (green marks good
+/// designs), and named in the legend. The queried envelope (`data.envelope`) sets the default axes
+/// and is drawn as a dashed frame, so rejected parts of the slice stay visible. A note names the
+/// fixed coordinates of the slice with `variable_names` (one name per design coordinate, such as
+/// "x3 (mm)", giving "x3 = 1.2 mm"), or one-based as "x3 = 1.2" for the zero-based index 2 when
+/// `variable_names` is empty. In 1D, intervals are thick blue bars on one line, with end marks; the
+/// vertical axis carries no meaning and is not drawn. In 2D, filled triangles use their physical
+/// coordinates with one opaque light-blue fill, so shared triangle edges leave no seams, and the
+/// region has a dark-blue boundary. [`AxesOptions::equal_aspect`] states the screen-scale rule.
+/// [`CandidateSliceData::layered_svg`] draws the same region with samples and reference lines on
+/// top.
 ///
 /// # Errors
 ///
@@ -1118,6 +1122,325 @@ pub fn candidate_slice_svg(
     variable_names: &[String],
     figure: &FigureOptions,
     axes: &AxesOptions,
+) -> Result<SvgPlot> {
+    slice_svg(
+        data,
+        variable_names,
+        figure,
+        axes,
+        "classifier-accepted region (interpolated boundary)",
+        &[],
+    )
+}
+
+impl CandidateSliceData {
+    /// Draw a 1D or 2D slice of a whole region with overlay layers on top, such as the definition
+    /// samples of the region and an analytic reference.
+    ///
+    /// The region is drawn as [`candidate_slice_svg`] draws it, named `region_label` in the legend,
+    /// and the layers follow in input order with the drawing and legend rules of
+    /// [`crate::overlay_svg`]. In 1D the vertical axis carries no meaning and is not drawn: the
+    /// region bar lies at height 0 of the range -1 to 1 over the full figure height, and a layer
+    /// places its marks at the heights of its points, such as a row of samples at 0.5. The default axes cover the queried
+    /// envelope, or the region and the layers when the slice has no envelope; explicit limits
+    /// clip. The count note counts the drawn layer points and markers.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`candidate_slice_svg`] without variable names, an invalid `region_label`,
+    /// and the layer errors of [`crate::overlay_svg`]: a fill opacity outside `[0, 1]`, a line
+    /// width or marker size outside `(0, 32]`, an invalid label, and more layer points than
+    /// `figure.max_points`.
+    pub fn layered_svg(
+        &self,
+        region_label: &str,
+        layers: &[OverlayLayer],
+        figure: &FigureOptions,
+        axes: &AxesOptions,
+    ) -> Result<SvgPlot> {
+        crate::diagnostic::label_check(region_label)?;
+        slice_svg(self, &[], figure, axes, region_label, layers)
+    }
+}
+
+impl CandidateSliceData {
+    /// Draw several 1D or 2D slices with overlay layers as one row of square panels below one
+    /// legend, such as the component regions of a component solution space.
+    ///
+    /// Each panel draws its slice as a region and its layers on top in input order. A 2D region
+    /// is a light blue fill (the blue at opacity 0.25) with a dark-blue outline, as the DesignOptPy
+    /// candidate-space plots draw it. A 1D region is a blue bar at height 0 of the vertical
+    /// range -1 to 1, 0.07 of that range high, and `row_names` name the rows of every 1D panel at their
+    /// heights, such as `(0.0, "region")` and `(0.5, "samples")`. Markers keep their pixel
+    /// diameter `size`; lines keep their pattern and width. One legend above the row names the
+    /// region (`region_label`) and every labeled layer once, in input order. Every panel is
+    /// square and the panels share one baseline. The count note counts the drawn markers, such as
+    /// samples, and not the vertices of the region or of reference lines.
+    ///
+    /// Inputs: `panels`, one to eight `(slice, layers, title, axes)` entries, where `axes` gives
+    /// the axis labels and limits (default: the queried envelope of the slice, else its region
+    /// and layers); `figure`, the size and text of the whole figure. Output: the figure.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::DesignOptError::InvalidInput`] for a panel count outside 1 to 8, a slice that
+    /// does not have one or two displayed coordinates, nonfinite region geometry, invalid
+    /// labels, the layer errors of [`crate::overlay_svg`], invalid `figure` or `axes`, and more
+    /// region pieces or layer points in all panels than `figure.max_points`.
+    pub fn layered_row_svg(
+        panels: &[(&CandidateSliceData, &[OverlayLayer], &str, &AxesOptions)],
+        row_names: &[(f64, String)],
+        region_label: &str,
+        figure: &FigureOptions,
+    ) -> Result<SvgPlot> {
+        use crate::sso_frame::{
+            AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Stroke, TickSpec,
+        };
+        figure.validate()?;
+        crate::diagnostic::label_check(region_label)?;
+        for (_, name) in row_names {
+            crate::diagnostic::label_check(name)?;
+        }
+        if panels.is_empty() || panels.len() > 8 {
+            return Err(invalid("a layered row needs one to eight panels"));
+        }
+        let points_per_pixel = 72.0 / 100.0;
+        let region_fill = Fill::plain(BLUE, 0.25);
+        let region_stroke = Stroke::exact(region_edge(), 1.0 / points_per_pixel);
+        let mut legend = vec![Key::Patch {
+            text: region_label.into(),
+            fill: Fill {
+                edge: Some(region_stroke.clone()),
+                ..region_fill.clone()
+            },
+        }];
+        let mut labels: Vec<String> = Vec::new();
+        let mut specs = Vec::new();
+        let mut total = 0usize;
+        let mut plotted = 0usize;
+        let mut skipped = 0usize;
+        for (data, layers, title, axes) in panels {
+            axes.validate()?;
+            crate::diagnostic::label_check(title)?;
+            let k = data.dimensions.len();
+            if !(1..=2).contains(&k) {
+                return Err(invalid(
+                    "layered_row_svg requires one or two displayed dimensions",
+                ));
+            }
+            let layer_points = check_layers(layers, figure)?;
+            let coordinates: Vec<[f64; 2]> = if k == 1 {
+                data.intervals
+                    .iter()
+                    .flat_map(|pair| [[pair[0], 0.0], [pair[1], 0.0]])
+                    .collect()
+            } else {
+                data.filled_triangles.iter().flatten().copied().collect()
+            };
+            if coordinates.iter().flatten().any(|value| !value.is_finite()) {
+                return Err(invalid("candidate slice geometry must be finite"));
+            }
+            total = total
+                .saturating_add(coordinates.len())
+                .saturating_add(layer_points.len());
+            let range = |displayed: usize, limits: Option<(f64, f64)>| -> (f64, f64) {
+                if let Some(limits) = limits {
+                    return limits;
+                }
+                let axis = if data.envelope.len() == k {
+                    Axis::from_values(data.envelope[displayed].into_iter(), None)
+                } else {
+                    Axis::from_values(
+                        coordinates
+                            .iter()
+                            .chain(layer_points.iter())
+                            .map(|point| point[displayed]),
+                        None,
+                    )
+                };
+                (axis.low, axis.high)
+            };
+            let x = range(0, axes.x_limits);
+            let y = if k == 1 {
+                (-1.0, 1.0)
+            } else {
+                range(1, axes.y_limits)
+            };
+            let mut spec = Panel::new(
+                AxisSpec::linear(x.0, x.1, &axes.x_label),
+                AxisSpec::linear(y.0, y.1, if k == 1 { "" } else { &axes.y_label }),
+            );
+            spec.title_left = (*title).to_string();
+            spec.square = true;
+            // About six tick steps on each axis of a 2D panel, so equal ranges get equal ticks.
+            for axis in [&mut spec.x, &mut spec.y].into_iter().take(k) {
+                let ticks = crate::frame::Ticks::new(
+                    Axis {
+                        low: axis.low,
+                        high: axis.high,
+                    },
+                    6,
+                    false,
+                );
+                if ticks.factor.is_none() {
+                    axis.ticks =
+                        TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
+                }
+            }
+            if k == 1 {
+                spec.grid = false;
+                spec.y.ticks = TickSpec::Fixed(row_names.to_vec());
+                // A rectangle, not a wide stroke, so the bar ends exactly at the interval ends. It
+                // is 0.07 of the vertical range high, about 8 points in a square panel.
+                for &[lower, upper] in &data.intervals {
+                    spec.marks.push(Mark::Rect {
+                        x: [lower, upper],
+                        y: [-0.035, 0.035],
+                        fill: Fill::plain(BLUE, 1.0),
+                    });
+                }
+            } else {
+                spec.marks.push(Mark::Triangles {
+                    triangles: data.filled_triangles.clone(),
+                    fill: region_fill.clone(),
+                });
+                let tolerance = 0.003 * (x.1 - x.0).max(y.1 - y.0);
+                for points in crate::evolution::outline_paths(
+                    &crate::evolution::boundary_edges(&data.filled_triangles),
+                    tolerance,
+                ) {
+                    spec.marks.push(Mark::Line {
+                        points,
+                        stroke: region_stroke.clone(),
+                    });
+                }
+            }
+            let finite = |p: &[f64; 2]| p.iter().all(|v| v.is_finite());
+            for layer in layers.iter() {
+                let dash = |pattern: LinePattern, width: f64| -> Vec<f64> {
+                    scaled_dash(pattern, width)
+                        .map(|text| {
+                            text.split(' ')
+                                .filter_map(|value| value.parse().ok())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let key = match &layer.geometry {
+                    OverlayGeometry::Polygon {
+                        vertices,
+                        fill_opacity,
+                        outline,
+                        line_width,
+                    } => {
+                        let fill = Fill {
+                            color: (*fill_opacity > 0.0).then_some(layer.color),
+                            opacity: *fill_opacity,
+                            hatch: None,
+                            hatch_color: layer.color,
+                            edge: outline.map(|pattern| {
+                                Stroke::exact(line_color(layer.color), *line_width)
+                                    .dashed(&dash(pattern, *line_width))
+                            }),
+                        };
+                        if vertices.iter().all(finite) && vertices.len() >= 3 {
+                            spec.marks.push(Mark::Polygon {
+                                points: vertices.clone(),
+                                fill: fill.clone(),
+                            });
+                        }
+                        Key::Patch {
+                            text: layer.label.clone(),
+                            fill,
+                        }
+                    }
+                    OverlayGeometry::Polyline {
+                        points,
+                        pattern,
+                        line_width,
+                    } => {
+                        let stroke = Stroke::exact(line_color(layer.color), *line_width)
+                            .dashed(&dash(*pattern, *line_width));
+                        spec.marks.push(Mark::Line {
+                            points: points.clone(),
+                            stroke: stroke.clone(),
+                        });
+                        Key::Line {
+                            text: layer.label.clone(),
+                            stroke,
+                            glyph: None,
+                        }
+                    }
+                    OverlayGeometry::Markers {
+                        points,
+                        shape,
+                        size,
+                    } => {
+                        let mut paint = layer_paint(*shape, layer.color);
+                        // Sample crosses and plus signs over a region fill take the 1.3-pixel
+                        // stroke of the evolution crosses (0.95 points in DesignOptPy), not the
+                        // 2-pixel stroke of a standalone overlay.
+                        if shape.is_stroke() {
+                            paint.edge = paint.edge.map(|(color, _)| (color, 1.3));
+                        }
+                        let shown: Vec<[f64; 2]> = points.iter().copied().filter(finite).collect();
+                        plotted += shown.len();
+                        skipped += points.len() - shown.len();
+                        spec.marks.push(Mark::Glyphs {
+                            points: shown,
+                            shape: *shape,
+                            radius: size / 2.0,
+                            paint,
+                        });
+                        Key::Glyph {
+                            text: layer.label.clone(),
+                            shape: *shape,
+                            paint,
+                        }
+                    }
+                };
+                if !layer.label.is_empty() && !labels.contains(&layer.label) {
+                    labels.push(layer.label.clone());
+                    legend.push(key);
+                }
+            }
+            specs.push(spec);
+        }
+        if total > figure.max_points {
+            return Err(invalid("layered row geometry exceeds max_points"));
+        }
+        let spec = FigureSpec {
+            width: f64::from(figure.width),
+            title: figure.title.clone(),
+            legend,
+            rows: vec![PanelRow {
+                height: 200.0,
+                panels: specs,
+                weights: Vec::new(),
+                gap: 0.0,
+                heading: String::new(),
+            }],
+            notes: Vec::new(),
+            items: "samples",
+            plotted,
+            skipped,
+            fixed_height: Some(f64::from(figure.height)),
+            text: figure.text(),
+            options: Default::default(),
+        };
+        crate::projection::render_square_grid(&spec)
+    }
+}
+
+/// Draw a slice with its region label and overlay layers; see [`candidate_slice_svg`] and
+/// [`CandidateSliceData::layered_svg`].
+fn slice_svg(
+    data: &CandidateSliceData,
+    variable_names: &[String],
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+    region_label: &str,
+    layers: &[OverlayLayer],
 ) -> Result<SvgPlot> {
     figure.validate()?;
     axes.validate()?;
@@ -1143,6 +1466,7 @@ pub fn candidate_slice_svg(
     if count > figure.max_points {
         return Err(invalid("candidate slice geometry exceeds max_points"));
     }
+    let layer_points = check_layers(layers, figure)?;
     let coordinates: Vec<[f64; 2]> = if k == 1 {
         data.intervals
             .iter()
@@ -1164,7 +1488,13 @@ pub fn candidate_slice_svg(
     let range = |displayed: usize, limits: Option<(f64, f64)>| match (limits, &envelope) {
         (Some((low, high)), _) => Axis { low, high },
         (None, Some(bounds)) => Axis::from_values(bounds[displayed].into_iter(), None),
-        (None, None) => Axis::from_values(coordinates.iter().map(|point| point[displayed]), None),
+        (None, None) => Axis::from_values(
+            coordinates
+                .iter()
+                .chain(layer_points.iter())
+                .map(|point| point[displayed]),
+            None,
+        ),
     };
     let x = range(0, axes.x_limits);
     let y = if k == 1 {
@@ -1180,10 +1510,10 @@ pub fn candidate_slice_svg(
     };
     let fill = hex(region_fill());
     let mut legend = vec![LegendEntry {
-        text: "classifier-accepted region (interpolated boundary)".into(),
+        text: figure.text().markup(region_label),
         handle: if k == 1 {
             Handle::Line {
-                color: GOOD_COLOR,
+                color: region_edge(),
                 width: 6.0,
                 dash: None,
                 marker: None,
@@ -1192,7 +1522,7 @@ pub fn candidate_slice_svg(
             Handle::Patch {
                 fill: fill.clone(),
                 opacity: 1.0,
-                stroke: Some(GOOD_COLOR),
+                stroke: Some(region_edge()),
             }
         },
     }];
@@ -1232,8 +1562,11 @@ pub fn candidate_slice_svg(
             None => format!("x{} = {}", axis + 1, number(value)),
         })
         .collect();
+    legend.extend(layer_legend(layers, figure));
     let grid = format!("{} grid points classified", data.query_count);
-    let note = if fixed.is_empty() {
+    let note = if !layers.is_empty() {
+        String::new()
+    } else if fixed.is_empty() {
         grid
     } else if fixed.len() <= 6 {
         format!("{grid}; slice with fixed {}", fixed.join(", "))
@@ -1244,12 +1577,18 @@ pub fn candidate_slice_svg(
         legend,
         note,
         vertical_axis: k == 2,
-        // A one-dimensional slice needs only a strip.
-        max_data_height: (k == 1).then_some(70.0),
+        // A one-dimensional slice needs only a strip; layers keep the full height for their rows.
+        max_data_height: (k == 1 && layers.is_empty()).then_some(70.0),
         snap_capped_height: true,
         // Coordinates in one physical unit keep the shape of the region.
         equal_aspect: k == 2 && crate::frame::spatial_equal_aspect(axes),
-        items: if k == 1 { "intervals" } else { "triangles" },
+        items: if !layers.is_empty() {
+            "points"
+        } else if k == 1 {
+            "intervals"
+        } else {
+            "triangles"
+        },
         ..Decor::default()
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
@@ -1264,7 +1603,7 @@ pub fn candidate_slice_svg(
         .unwrap();
     }
     if k == 1 {
-        let good = hex(GOOD_COLOR);
+        let good = hex(region_edge());
         for &[lower, upper] in &data.intervals {
             let (a, y) = canvas.point(lower, 0.0);
             let (b, _) = canvas.point(upper, 0.0);
@@ -1288,28 +1627,236 @@ pub fn candidate_slice_svg(
             )
             .unwrap();
         }
-        // A wide dark-green stroke under the opaque fill leaves only its outer half visible: the
+        // A wide dark-blue stroke under the opaque fill leaves only its outer half visible: the
         // boundary of the region, without the inner triangle edges.
         write!(
             canvas.svg,
             "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"{path}\" fill=\"{fill}\" fill-rule=\"nonzero\" stroke=\"{fill}\" stroke-width=\"0.3\"/>",
-            hex(GOOD_COLOR)
+            hex(region_edge())
         )
         .unwrap();
     }
-    Ok(canvas.finish(count, 0))
+    if layers.is_empty() {
+        return Ok(canvas.finish(count, 0));
+    }
+    let (plotted, skipped) = draw_layers(&mut canvas, layers);
+    Ok(canvas.finish(plotted, skipped))
 }
 
-/// Light opaque tint of the good color for filled candidate regions: 40 % green, 60 % white.
+/// Check overlay layers with the rules of [`crate::overlay_svg`] and return their finite points.
+fn check_layers(layers: &[OverlayLayer], figure: &FigureOptions) -> Result<Vec<[f64; 2]>> {
+    let mut total = 0usize;
+    let mut points = Vec::new();
+    for layer in layers {
+        crate::diagnostic::label_check(&layer.label)?;
+        let (coordinates, width) = match &layer.geometry {
+            OverlayGeometry::Polygon {
+                vertices,
+                fill_opacity,
+                line_width,
+                ..
+            } => {
+                if !fill_opacity.is_finite() || !(0.0..=1.0).contains(fill_opacity) {
+                    return Err(invalid("overlay fill opacity must be within [0, 1]"));
+                }
+                (vertices, *line_width)
+            }
+            OverlayGeometry::Polyline {
+                points, line_width, ..
+            } => (points, *line_width),
+            OverlayGeometry::Markers { points, size, .. } => (points, *size),
+        };
+        if !width.is_finite() || width <= 0.0 || width > 32.0 {
+            return Err(invalid(
+                "overlay line widths and marker sizes must be finite within (0, 32]",
+            ));
+        }
+        total = total.saturating_add(coordinates.len());
+        points.extend(
+            coordinates
+                .iter()
+                .filter(|p| p.iter().all(|v| v.is_finite())),
+        );
+    }
+    if total > figure.max_points {
+        return Err(invalid("overlay points exceed max_points"));
+    }
+    Ok(points)
+}
+
+/// Return the paint of an overlay marker: filled glyphs with a darker outline for light colors,
+/// stroke glyphs as 2-pixel strokes, as [`crate::overlay_svg`] draws them.
+fn layer_paint(shape: MarkerShape, color: [u8; 3]) -> GlyphPaint {
+    if shape.is_stroke() {
+        GlyphPaint {
+            fill: Some(color),
+            edge: Some((line_color(color), 2.0)),
+            opacity: 1.0,
+        }
+    } else {
+        GlyphPaint {
+            fill: Some(color),
+            edge: is_light_color(color).then(|| (darker_color(color, 0.6), 0.8)),
+            opacity: 1.0,
+        }
+    }
+}
+
+/// Return the legend entries of the labeled overlay layers, in input order.
+fn layer_legend(layers: &[OverlayLayer], figure: &FigureOptions) -> Vec<LegendEntry> {
+    layers
+        .iter()
+        .filter(|layer| !layer.label.is_empty())
+        .map(|layer| LegendEntry {
+            text: figure.text().markup(&layer.label),
+            handle: match &layer.geometry {
+                OverlayGeometry::Polygon {
+                    fill_opacity,
+                    outline,
+                    line_width,
+                    ..
+                } => Handle::Area {
+                    color: layer.color,
+                    fill_opacity: *fill_opacity,
+                    outline: outline
+                        .map(|pattern| (*line_width, scaled_dash(pattern, *line_width))),
+                },
+                OverlayGeometry::Polyline {
+                    pattern,
+                    line_width,
+                    ..
+                } => Handle::PatternLine {
+                    color: layer.color,
+                    width: *line_width,
+                    dash: scaled_dash(*pattern, *line_width),
+                },
+                OverlayGeometry::Markers { shape, .. } => Handle::Glyph {
+                    shape: *shape,
+                    paint: layer_paint(*shape, layer.color),
+                },
+            },
+        })
+        .collect()
+}
+
+/// Draw overlay layers on a canvas in input order and return the drawn and the omitted points.
+/// A polygon with a nonfinite vertex is omitted whole; a nonfinite polyline point breaks the line.
+fn draw_layers(canvas: &mut Canvas, layers: &[OverlayLayer]) -> (usize, usize) {
+    let finite = |p: &[f64; 2]| p.iter().all(|v| v.is_finite());
+    let stroke = |color: [u8; 3], width: f64, pattern: LinePattern| {
+        format!(
+            "stroke=\"{}\" stroke-width=\"{width}\"{}",
+            hex(line_color(color)),
+            scaled_dash(pattern, width)
+                .map(|dash| format!(" stroke-dasharray=\"{dash}\""))
+                .unwrap_or_default()
+        )
+    };
+    let mut plotted = 0usize;
+    let mut skipped = 0usize;
+    for layer in layers {
+        match &layer.geometry {
+            OverlayGeometry::Polygon {
+                vertices,
+                fill_opacity,
+                outline,
+                line_width,
+            } => {
+                if !vertices.iter().all(finite) {
+                    skipped += vertices.len();
+                    continue;
+                }
+                plotted += vertices.len();
+                if vertices.len() < 3 {
+                    continue;
+                }
+                let mut path = String::new();
+                for (index, p) in vertices.iter().enumerate() {
+                    let (x, y) = canvas.point(p[0], p[1]);
+                    write!(path, "{}{x:.3},{y:.3}", if index == 0 { 'M' } else { 'L' }).unwrap();
+                }
+                path.push('Z');
+                let fill = if *fill_opacity > 0.0 {
+                    format!(
+                        "fill=\"{}\" fill-opacity=\"{fill_opacity}\"",
+                        hex(layer.color)
+                    )
+                } else {
+                    "fill=\"none\"".to_string()
+                };
+                let line = outline
+                    .map(|pattern| {
+                        format!(
+                            " {} stroke-linejoin=\"round\"",
+                            stroke(layer.color, *line_width, pattern)
+                        )
+                    })
+                    .unwrap_or_default();
+                write!(canvas.svg, "<path d=\"{path}\" {fill}{line}/>").unwrap();
+            }
+            OverlayGeometry::Polyline {
+                points,
+                pattern,
+                line_width,
+            } => {
+                let mut path = String::new();
+                let mut connected = false;
+                for p in points {
+                    if finite(p) {
+                        plotted += 1;
+                        let (x, y) = canvas.point(p[0], p[1]);
+                        write!(path, "{}{x:.3},{y:.3}", if connected { 'L' } else { 'M' }).unwrap();
+                        connected = true;
+                    } else {
+                        skipped += 1;
+                        connected = false;
+                    }
+                }
+                if !path.is_empty() {
+                    write!(
+                        canvas.svg,
+                        "<path d=\"{path}\" fill=\"none\" {} stroke-linejoin=\"round\"/>",
+                        stroke(layer.color, *line_width, *pattern)
+                    )
+                    .unwrap();
+                }
+            }
+            OverlayGeometry::Markers {
+                points,
+                shape,
+                size,
+            } => {
+                let paint = layer_paint(*shape, layer.color);
+                for p in points {
+                    if finite(p) {
+                        plotted += 1;
+                        let (x, y) = canvas.point(p[0], p[1]);
+                        glyph_svg(&mut canvas.svg, *shape, x, y, size / 2.0, paint);
+                    } else {
+                        skipped += 1;
+                    }
+                }
+            }
+        }
+    }
+    (plotted, skipped)
+}
+
+/// Light opaque tint of the region color for filled candidate regions: 40 % blue, 60 % white.
 /// The region overlay of `component_regions_svg` uses the same fill.
 pub(crate) fn region_fill() -> [u8; 3] {
-    GOOD_COLOR.map(|channel| (channel as f64 * 0.4 + 255.0 * 0.6).round() as u8)
+    BLUE.map(|channel| (channel as f64 * 0.4 + 255.0 * 0.6).round() as u8)
+}
+
+/// Boundary color of candidate regions: the region blue, darkened to 70 %.
+fn region_edge() -> [u8; 3] {
+    darker_color(BLUE, 0.7)
 }
 
 /// Copy a detached 3D slice into a native scene, without a model query or a hidden triangle cap.
 ///
-/// The triangles take the good color (green), because the candidate region holds accepted
-/// designs. Each triangle copies `data.closed_surface` into [`Triangle3d::closed_surface`], so a
+/// The triangles take the region color (blue) of [`candidate_slice_svg`], as in the DesignOptPy
+/// candidate-space plots; green marks good designs. Each triangle copies `data.closed_surface` into [`Triangle3d::closed_surface`], so a
 /// translucent closed region skips its back faces when it is drawn. A valid queried envelope
 /// (`data.envelope`, three finite ordered intervals) adds its twelve box edges as dashed grey
 /// reference lines, named "queried envelope" in the legend, so the axes span the queried domain.
@@ -1344,14 +1891,14 @@ pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<
             .iter()
             .map(|face| Triangle3d {
                 points: face.map(|index| data.vertices[index]),
-                color: GOOD_COLOR,
+                color: BLUE,
                 opacity,
                 closed_surface: data.closed_surface,
             })
             .collect(),
         legend: vec![SceneLegendEntry {
             label: "classifier-accepted region (interpolated boundary)".into(),
-            color: GOOD_COLOR,
+            color: BLUE,
             symbol: SceneSymbol::Surface,
         }],
         ..Default::default()

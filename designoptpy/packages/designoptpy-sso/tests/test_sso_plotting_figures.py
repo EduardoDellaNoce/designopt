@@ -1427,7 +1427,7 @@ def test_evolution_series_puts_every_iteration_of_a_component_in_one_figure() ->
     try:
         assert len(figures) == 2
         for figure in figures:
-            titles = [axes.get_title() for axes in figure.axes]
+            titles = [axes.get_title(loc="left") for axes in figure.axes]
             assert titles == [
                 "iteration $k = 1$, exploration",
                 "iteration $k = 2$, exploration",

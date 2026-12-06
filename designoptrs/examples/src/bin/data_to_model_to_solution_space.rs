@@ -79,13 +79,15 @@ use designopt_examples::lesson_records::{bounds_record, box_reason_text};
 use designopt_examples::run_results::{
     number, numbers, optional_count, optional_number, unavailable,
 };
-use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_io::model_data::read_workbook_model_data;
 use designopt_io::workbook::WorkbookLimits;
+use designopt_plotting::style::nearest_shape_height;
 use designopt_plotting::{
     AxesOptions, CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions,
-    FigureOptions, MarkerOptions, ProjectionStyle, RegressionMetricsView, SectionPlotOptions,
-    SectionPrediction, cross_validation_svg, scatter_matrix_svg, surrogate_sections_svg, svg_grid,
+    FigureOptions, MarkerOptions, ProjectionData, ProjectionStyle, RegressionMetricsView,
+    SectionPlotOptions, SectionPrediction, cross_validation_svg, scatter_matrix_svg,
+    surrogate_sections_svg,
 };
 use designopt_point::EvaluationBudget;
 use designopt_point::workflow::{
@@ -873,35 +875,121 @@ fn main() -> LessonResult<()> {
                 compute_projections(&domain, &mut evaluator, settings.seed, &control)?;
             let mut session = XRaySession::new(domain);
             session.commit_projections(projections)?;
-            let style = ProjectionStyle {
+            let config = session.domain.config();
+            let mut style = ProjectionStyle {
                 valid_options: MarkerOptions {
                     label: Some("good design".into()),
                     ..Default::default()
                 },
-                ..projection_style(session.domain.config())?
+                ..projection_style(config)?
             };
-            // The projection panels keep their panel size in rows of at most two: three panels in one row would be
-            // 3:1. Two rows of two ISO 216 panels make an ISO 216 figure.
-            let panel = FigureOptions {
-                width: PANEL_SIZE[0],
-                height: PANEL_SIZE[1],
-                ..FigureOptions::default()
-            };
-            let panels = (0..config.desired_pairs.len())
-                .map(|index| {
-                    session.projection_svg_with_style(
-                        index,
-                        &style,
-                        &panel,
-                        &AxesOptions::default(),
-                    )
+            // Red marks every violated requirement, as in the other figures; the marker shape tells the
+            // requirements apart. The labels name the requirement and its quantity.
+            style.requirement_colors = ProjectionStyle::default().requirement_colors;
+            if config.marker_criterion.is_some() {
+                style.requirement_labels = config
+                    .quantities
+                    .iter()
+                    .enumerate()
+                    .map(|(index, quantity)| {
+                        format!(
+                            "violates requirement {} ({})",
+                            index + 1,
+                            subscripted(&quantity.name)
+                        )
+                    })
+                    .collect();
+            } else {
+                style.requirement_labels = vec!["bad design".into()];
+            }
+            // The rows of each projection as the X-Ray export draws them: the common bad class merges
+            // every violated requirement into the first class.
+            let result = session
+                .projection_result()
+                .ok_or_else(|| invalid("the projections are missing"))?;
+            let common = config.marker_criterion.is_none();
+            let mut owned = Vec::new();
+            for projection in &result.projections {
+                let rows = projection.len();
+                let points = Array2::from_shape_fn((rows, 2), |(r, c)| {
+                    projection.coordinate(r, projection.pair[c])
+                });
+                let labels: Vec<_> = (0..rows).map(|row| projection.row_labels(row)).collect();
+                owned.push((
+                    points,
+                    labels
+                        .iter()
+                        .map(|l| l.is_good_performance)
+                        .collect::<Vec<_>>(),
+                    labels
+                        .iter()
+                        .map(|l| l.is_physically_feasible)
+                        .collect::<Vec<_>>(),
+                    labels.iter().map(|l| l.model_rejected).collect::<Vec<_>>(),
+                    labels
+                        .iter()
+                        .map(|l| l.violated_requirement.map(|q| if common { 0 } else { q }))
+                        .collect::<Vec<_>>(),
+                ));
+            }
+            let panels: Vec<ProjectionData<'_>> = result
+                .projections
+                .iter()
+                .zip(&owned)
+                .map(
+                    |(projection, (points, good, feasible, rejected, violated))| {
+                        let [a, b] = projection.pair;
+                        let (va, vb) = (&config.variables[a], &config.variables[b]);
+                        ProjectionData {
+                            points: points.view(),
+                            is_good: good,
+                            is_physically_feasible: feasible,
+                            model_rejected: rejected,
+                            violated_requirement: violated,
+                            design_lower: [va.lower, vb.lower],
+                            design_upper: [va.upper, vb.upper],
+                            box_lower: [va.box_lower, vb.box_lower],
+                            box_upper: [va.box_upper, vb.box_upper],
+                            physical_feasibility_required: !config.physical_quantities.is_empty(),
+                        }
+                    },
+                )
+                .collect();
+            let labels: Vec<[String; 2]> = result
+                .projections
+                .iter()
+                .map(|projection| {
+                    let [a, b] = projection.pair;
+                    [
+                        subscripted(&config.variables[a].label()),
+                        subscripted(&config.variables[b].label()),
+                    ]
                 })
-                .collect::<designopt_xray::Result<Vec<_>>>()?;
+                .collect();
+            // Square panels in one row below one legend; the header names the model that labels the samples.
             let columns = panels
                 .len()
                 .min(config.maximum_number_of_plots_per_row)
-                .min(2);
-            out.write_svg("solution_box_projections.svg", &svg_grid(&panels, columns)?)?;
+                .clamp(1, 3);
+            let rows = panels.len().div_ceil(columns);
+            let width = 1020;
+            let natural = 110.0 + rows as f64 * (f64::from(width) / columns as f64 - 20.0);
+            let plot = ProjectionData::grid_svg(
+                &panels,
+                &labels,
+                columns,
+                &format!(
+                    "{} samples per panel, labeled by the fitted surrogate model; other variables sampled inside the solution box",
+                    config.samples_per_pair
+                ),
+                &style,
+                &FigureOptions {
+                    width,
+                    height: nearest_shape_height(width, natural),
+                    ..FigureOptions::default()
+                },
+            )?;
+            out.write_svg("solution_box_projections.svg", &plot)?;
         }
     }
     say!(
@@ -984,4 +1072,22 @@ fn main() -> LessonResult<()> {
     #[cfg(not(feature = "gui"))]
     drop(session_and_registry);
     Ok(())
+}
+
+/// Return a name with the digits after its leading letters as subscripts, such as "x₁ (mm)" for "x1 (mm)", as the other
+/// figures write variable names. A name of another form stays unchanged.
+fn subscripted(name: &str) -> String {
+    let (word, rest) = name.split_at(name.find(' ').unwrap_or(name.len()));
+    let letters = word.trim_end_matches(|c: char| c.is_ascii_digit());
+    if letters.is_empty()
+        || letters.len() == word.len()
+        || !letters.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return name.to_string();
+    }
+    let digits: String = word[letters.len()..]
+        .chars()
+        .filter_map(|c| c.to_digit(10).and_then(|d| char::from_u32(0x2080 + d)))
+        .collect();
+    format!("{letters}{digits}{rest}")
 }

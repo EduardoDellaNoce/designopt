@@ -468,7 +468,7 @@ fn panel_data_sizes(svg: &str, attribute: &str) -> Vec<f64> {
     (0..)
         .map_while(|index| {
             let rect = svg
-                .split(&format!("<clipPath id=\"panel-{index}-panel-0\"><rect "))
+                .split(&format!("<clipPath id=\"panel-{index}\"><rect "))
                 .nth(1)?;
             rect.split(&format!(" {attribute}=\""))
                 .nth(1)?
@@ -480,9 +480,9 @@ fn panel_data_sizes(svg: &str, attribute: &str) -> Vec<f64> {
         .collect()
 }
 
-/// In a two-coordinate series, the legend panel keeps the data area of the other panels.
+/// In a two-coordinate series, every panel below the shared legend has the same data width.
 #[test]
-fn two_coordinate_series_legend_panel_keeps_the_data_area() -> Result<()> {
+fn two_coordinate_series_panels_share_one_data_width() -> Result<()> {
     let result = component_run(vec![vec![0, 1]], 2, 1, true)?;
     let series = component_evolution(&result, &coarse(EvolutionLayout::Series))?;
     let svg = &series.plots[0].plot.svg;
@@ -498,9 +498,9 @@ fn two_coordinate_series_legend_panel_keeps_the_data_area() -> Result<()> {
     Ok(())
 }
 
-/// In a one-coordinate series, the legend panel grows by its packed legend rows and keeps the data height.
+/// In a one-coordinate series, every panel below the shared legend has the same data height.
 #[test]
-fn one_coordinate_series_legend_panel_keeps_the_data_area() -> Result<()> {
+fn one_coordinate_series_panels_share_one_data_height() -> Result<()> {
     let result = component_run(vec![vec![0], vec![1]], 2, 1, true)?;
     let series = component_evolution(&result, &coarse(EvolutionLayout::Series))?;
     assert_eq!(series.plots.len(), 2);

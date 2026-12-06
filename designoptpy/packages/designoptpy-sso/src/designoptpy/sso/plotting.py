@@ -108,6 +108,7 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.colors import LinearSegmentedColormap, is_color_like, to_hex, to_rgba
 from matplotlib.container import Container
 from matplotlib.figure import Figure
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
@@ -1072,6 +1073,44 @@ def _draw_slice_3d(
         lengths = np.linalg.norm(normals, axis=1)
         light = np.array([-1.0, -1.0, 2.0]) / np.sqrt(6.0)
         facing = np.abs(normals @ light) / np.where(lengths > 0.0, lengths, 1.0)
+        # The grid surface follows a crease between two flat parts in steps of one grid cell, so
+        # flat shading draws a sawtooth along each crease. Averaging the brightness over the
+        # triangles that share a vertex, twice, turns the sawtooth into a short gradient. The
+        # brightness is averaged, not the normals, because the triangle orientation is not
+        # consistent.
+        if faces.shape[0]:
+            flat = facing
+            counts = np.bincount(faces.ravel(), minlength=vertices.shape[0]).astype(float)
+            for _ in range(2):
+                vertex_facing = np.bincount(
+                    faces.ravel(), weights=np.repeat(facing, 3), minlength=vertices.shape[0]
+                ) / np.maximum(counts, 1.0)
+                facing = vertex_facing[faces].mean(axis=1)
+            # A planar facet, such as a cut of a planar-trimmed region, is a large group of
+            # triangles with one normal direction. It keeps its one flat brightness. A stair
+            # triangle within a few grid cells of a facet takes the brightness of the nearest
+            # facet triangle, so the crease between two facets is a sharp line without a
+            # gradient fringe. Only triangles away from every facet, on a curved surface, keep
+            # the averaged brightness.
+            units = normals / np.where(lengths > 0.0, lengths, 1.0)[:, np.newaxis]
+            largest = np.argmax(np.abs(units), axis=1)
+            units *= np.sign(units[np.arange(units.shape[0]), largest])[:, np.newaxis]
+            _, group, group_count = np.unique(
+                np.round(units, 3), axis=0, return_inverse=True, return_counts=True
+            )
+            group = group.reshape(-1)
+            area = np.bincount(group, weights=lengths)
+            planar = (area[group] >= 0.01 * lengths.sum()) & (group_count[group] >= 8)
+            if np.any(planar) and not np.all(planar):
+                from scipy.spatial import cKDTree
+
+                centers = triangles.mean(axis=1)
+                cell = float(np.median(np.linalg.norm(triangles[:, 1] - triangles[:, 0], axis=1)))
+                distance, nearest = cKDTree(centers[planar]).query(centers[~planar])
+                near = distance <= 3.0 * cell
+                stair = np.flatnonzero(~planar)[near]
+                facing[stair] = flat[np.flatnonzero(planar)[nearest[near]]]
+            facing = np.where(planar, flat, facing)
         base = np.asarray(to_rgba(ITEM_COLORS[0])[:3])
         style["facecolors"] = np.clip(base * (0.55 + 0.6 * facing[:, np.newaxis]), 0.0, 1.0)
     if "edgecolor" not in style and "edgecolors" not in style:
@@ -2035,7 +2074,7 @@ _REQUIREMENT_MARKERS = ("x", "^", "s", "D", "v")
 
 def _fitted_figure_legend(
     figure: Figure,
-    handles: Sequence[Artist],
+    handles: Sequence[Artist | tuple[Artist, ...]],
     labels: Sequence[str],
     *,
     maximum_columns: int,
@@ -2048,8 +2087,8 @@ def _fitted_figure_legend(
     ----------
     figure : Figure
         Figure that receives the legend.
-    handles : Sequence[Artist]
-        Legend keys.
+    handles : Sequence[Artist | tuple[Artist, ...]]
+        Legend keys; a tuple draws its artists on top of each other.
     labels : Sequence[str]
         Legend texts, one per key.
     maximum_columns : int
@@ -2087,6 +2126,8 @@ def _fitted_figure_legend(
             ),
             alignment="left",
         )
+        # A multi-line title gets the line spacing of the entries, so its lines stay apart.
+        legend.get_title().set_linespacing(1.4)
         for legend_handle in legend.legend_handles:
             if isinstance(legend_handle, PathCollection):
                 legend_handle.set_sizes([30.0])
@@ -2099,6 +2140,55 @@ def _fitted_figure_legend(
             return legend
         legend.remove()
         columns -= 1
+
+
+def _center_legend_and_panels(figure: Figure, legend: Legend) -> None:
+    """Remove the empty bands of a figure legend above square panels and center the block.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure with a constrained layout, square axes, and ``legend`` above them.
+    legend : Legend
+        Figure legend placed ``"outside upper center"``.
+
+    Notes
+    -----
+    Constrained layout centers a square axes inside its grid cell. A figure of a fixed shape
+    that is wider than its square panels need leaves the extra height above and below the
+    panels, so the legend stands apart from them. This function measures both bands, anchors
+    the legend at the top of the centered block, and restricts the layout of the panels to the
+    rectangle below it (the ``rect`` setting of the constrained layout). The legend then stays
+    directly above the panels. A figure without a constrained layout or without a canvas that
+    measures text keeps its layout.
+    """
+    engine = figure.get_layout_engine()
+    get_renderer = getattr(figure.canvas, "get_renderer", None)
+    if not isinstance(engine, ConstrainedLayoutEngine) or get_renderer is None:
+        return
+    figure.draw_without_rendering()
+    renderer = get_renderer()
+    height = figure.bbox.height
+    panels = [
+        box
+        for axes in figure.axes
+        if axes.get_visible() and (box := axes.get_tightbbox(renderer)) is not None
+    ]
+    if not panels or height <= 0.0:
+        return
+    top = max(box.y1 for box in panels) / height
+    bottom = min(box.y0 for box in panels) / height
+    legend_bottom = legend.get_window_extent(renderer).y0 / height
+    # Keep a gap of about one legend row between the legend and the panels, and at the bottom.
+    gap = 0.3 * plt.rcParams["legend.fontsize"] / 72.0 * figure.dpi / height
+    extra = max(0.0, legend_bottom - top - gap) + max(0.0, bottom - gap)
+    if extra <= 0.02:
+        return
+    # An anchored legend leaves the layout, so the rectangle of the panels ends below it.
+    legend.set_bbox_to_anchor((0.5, 1.0 - 0.5 * extra), transform=figure.transFigure)
+    legend.set_loc("upper center")
+    engine.set(rect=(0.0, 0.5 * extra, 1.0, legend_bottom - extra))
+    figure.draw_without_rendering()
 
 
 def _scatter_category_style(
@@ -2223,7 +2313,7 @@ def plot_projection(
     Returns
     -------
     tuple[PathCollection, ...]
-        Scatter collections in drawing order: physically infeasible, one per requirement index
+        Scatter collections in call order: physically infeasible, one per requirement index
         from 1 to the largest assigned index, model rejected (only when a row is rejected), and
         valid.
 
@@ -2249,7 +2339,8 @@ def plot_projection(
     The legend calls the green dots "valid design" when the problem has physical feasibility
     requirements or its requirement layout is unknown, and "good design" when it has none. Above
     400 rows, the marks shrink with the row count, so a dense projection does not become a solid
-    block.
+    block. The rings are drawn first, then the valid dots, then the requirement and rejection
+    marks, so a bad sample is never hidden under a good one.
 
     In each scatter option mapping, a supplied option replaces the default of the same name. A
     supplied color option (``c``, ``color``, ``facecolor(s)``, or ``edgecolor(s)``) replaces all
@@ -2280,9 +2371,9 @@ def plot_projection(
     if not colors:
         raise ValueError("requirement_colors must contain at least one color")
     labels = () if requirement_labels is None else tuple(requirement_labels)
-    # Above 400 rows the markers shrink with the row count (down to 30 % of their area),
+    # Above 400 rows the markers shrink with the row count (down to 15 % of their area),
     # so dense projections stay readable.
-    density = max(0.3, min(1.0, 400.0 / max(len(projection.samples), 1)))
+    density = max(0.15, min(1.0, 400.0 / max(len(projection.samples), 1)))
     # Bad marks stay a little smaller and thinner than the good dots, so a dense red field
     # does not dominate the good region and the solution box.
     bad_defaults = {"s": 18 * density, "marker": "x", "linewidths": 0.4 + 0.4 * density}
@@ -2306,10 +2397,14 @@ def plot_projection(
                 "facecolors": "none",
                 # A darker red than the crosses: the rings stay apart in a dense red cloud.
                 "edgecolors": [(*darker_color(BAD_COLOR, 0.75), 1.0)],
-                "s": 22 * density,
+                # About 1.5 times the diameter of a requirement mark, so a ring leaves a gap
+                # around the mark inside it.
+                "s": 40 * density,
                 "marker": "o",
                 "linewidths": 0.5 + 0.4 * density,
                 "label": "physically infeasible",
+                # Below the valid dots and the bad marks (zorder 1).
+                "zorder": 0.98,
             },
             infeasible_options,
         ),
@@ -2350,7 +2445,17 @@ def plot_projection(
     scatter(
         valid,
         _scatter_category_style(
-            {"c": GOOD_COLOR, "s": 30 * density, "marker": ".", "label": valid_label},
+            {
+                "c": GOOD_COLOR,
+                "s": 30 * density,
+                "marker": ".",
+                # A thin edge: the default edge of the figure style would double a dense dot.
+                "linewidths": 0.5,
+                "label": valid_label,
+                # Below the requirement and rejection marks, so a bad sample is never hidden
+                # under a good one, for example inside the solution box.
+                "zorder": 0.99,
+            },
             valid_options,
         ),
     )
@@ -2360,8 +2465,14 @@ def plot_projection(
         labels_style = {} if axis_label_options is None else dict(axis_label_options)
         axes.set_xlabel(axes_labels[0], **labels_style)
         axes.set_ylabel(axes_labels[1], **labels_style)
-    # The box-interval guides are a lighter grey than the box, so the box stands out.
-    interval_style = {"linestyle": "--", "color": "#888888", "linewidth": 1.2}
+    # The box-interval guides are a lighter grey than the box, so the box stands out. A narrow
+    # white under-stroke keeps the grey dashes apart from dense grey or red marks.
+    interval_style = {
+        "linestyle": "--",
+        "color": "#888888",
+        "linewidth": 1.2,
+        "path_effects": [patheffects.withStroke(linewidth=2.4, foreground="white")],
+    }
     interval_style.update({} if interval_options is None else interval_options)
     if plot_intervals:
         # The first guide names the four in a legend.
@@ -2679,7 +2790,60 @@ def plot_selective_projection(
                     else 1
                 ),
             )
-            keys: list[Artist] = [named[label] for label in texts]
+            keys: list[Artist | tuple[Artist, ...]] = [named[label] for label in texts]
+
+            # A ring alone is a physically infeasible design that is good: a bad or model-rejected
+            # design carries its own mark inside the ring. The ring key names that case when it
+            # is drawn. A second key, a ring around a cross, shows the bad case; the title note
+            # below names the ring around any other mark.
+            def drawn(of: Callable[[ProjectionEvaluation], BoolArray]) -> bool:
+                """Return whether any projection has a row selected by ``of``."""
+                return any(bool(np.any(of(projection))) for projection in projections)
+
+            if "physically infeasible" in texts:
+                ring_at = texts.index("physically infeasible")
+                if drawn(
+                    lambda projection: (
+                        ~projection.is_feasible
+                        & (projection.requirement_violated == 0)
+                        & (
+                            np.ones(len(projection.samples), dtype=bool)
+                            if projection.model_rejected is None
+                            else ~projection.model_rejected
+                        )
+                    )
+                ):
+                    texts[ring_at] = "physically infeasible and good"
+                if drawn(
+                    lambda projection: (
+                        ~projection.is_feasible & (projection.requirement_violated > 0)
+                    )
+                ):
+                    ring_color = to_hex(darker_color(BAD_COLOR, 0.75))
+                    texts.insert(ring_at + 1, "physically infeasible and bad")
+                    keys.insert(
+                        ring_at + 1,
+                        (
+                            Line2D(
+                                [],
+                                [],
+                                linestyle="none",
+                                marker="o",
+                                markersize=8.0,
+                                markerfacecolor="none",
+                                markeredgecolor=ring_color,
+                                markeredgewidth=1.0,
+                            ),
+                            Line2D(
+                                [],
+                                [],
+                                linestyle="none",
+                                marker="x",
+                                markersize=4.0,
+                                color=BAD_COLOR,
+                            ),
+                        ),
+                    )
 
             # The title gives the number of sampled designs per panel. Each panel varies
             # two variables; the others are sampled inside the solution box.
@@ -2738,13 +2902,15 @@ def plot_selective_projection(
                     )
             if keys:
                 # The widest legend that fits the figure, with readable markers.
-                _fitted_figure_legend(
+                legend = _fitted_figure_legend(
                     target_figure,
                     keys,
                     texts,
                     maximum_columns=4 if grid_columns > 1 else 2,
                     title=legend_title,
                 )
+                if owns_figure:
+                    _center_legend_and_panels(target_figure, legend)
         _emit_metric_views(
             (("SelectiveDesignSpaceProjection", target_figure),),
             save_folder=save_folder,
@@ -7529,7 +7695,9 @@ def plot_component_evolution(
                         point_defaults: dict[str, Any] = {
                             "s": scatter_point_size * (1.0 if marker in "ox" else 1.6),
                             "marker": marker,
-                            "linewidths": {"s": 0.8, "^": 1.0}.get(marker, 1.2),
+                            # Dots without an edge: an edge in the face color would widen each
+                            # dot, and dense dots would merge into one blob.
+                            "linewidths": {"o": 0.0, "x": 0.95, "s": 0.8, "^": 1.0}[marker],
                             "zorder": 3,
                             "label": name,
                         }
@@ -7598,6 +7766,12 @@ def plot_component_evolution(
                 # region shapes are not stretched.
                 if count == 2:
                     axes.set_box_aspect(1.0)
+                    # One tick rule on both axes: the automatic rule counts the tick labels
+                    # that fit, and the shorter labels of the vertical axis would give it a
+                    # finer step. A step from 1, 2, 2.5, or 5 times a power of ten matches the
+                    # DesignOptRs ticks.
+                    axes.xaxis.set_major_locator(MaxNLocator(nbins=3, steps=[1, 2, 2.5, 5, 10]))
+                    axes.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=[1, 2, 2.5, 5, 10]))
                 elif count == 3:
                     # A slightly smaller cube keeps the tick labels inside the figure.
                     cast(Any, axes).set_box_aspect((1.0, 1.0, 1.0), zoom=0.9)
@@ -7701,6 +7875,8 @@ def plot_component_evolution(
                         else f"component {component + 1}, iteration $k = {iteration + 1}$, "
                         f"{record.phase.value}",
                         fontsize=12.0,
+                        # Left-aligned, as the panel titles of the candidate-region figures.
+                        loc="left" if series else "center",
                     )
                 if plot_legend:
                     # Filled regions have no legend handle of their own, so keys stand in. The
@@ -7746,13 +7922,13 @@ def plot_component_evolution(
                         if start_hidden:
                             grown_label = "region at the start\nand before trimming"
                         if "initial" in state_artists and count == 2 and not start_hidden:
-                            # The start region is a dashed grey outline.
+                            # The start region is a dashed grey outline: a key of the same shape
+                            # as the filled region keys.
                             region_keys.append(
                                 (
-                                    Line2D(
-                                        [],
-                                        [],
-                                        color=_PHASE_EDGE_COLOR,
+                                    Patch(
+                                        facecolor="none",
+                                        edgecolor=_PHASE_EDGE_COLOR,
                                         linestyle="--",
                                         linewidth=1.0,
                                     ),
@@ -7768,10 +7944,11 @@ def plot_component_evolution(
                                 axes.text(
                                     0.5,
                                     0.96,
-                                    "no region before the first iteration",
+                                    "no region before\nthe first iteration",
                                     transform=axes.transAxes,
                                     ha="center",
                                     va="top",
+                                    multialignment="center",
                                     fontsize=10.0,
                                     color=NEUTRAL_COLOR,
                                 )
@@ -7934,7 +8111,16 @@ def plot_component_evolution(
                 with plt.rc_context(figure_style()):
                     # The legend title names the component (a figure title would overlap a
                     # legend above the axes) and, for surfaces, the drawing convention.
-                    title_lines = [f"component {component + 1}"] if plot_title else []
+                    # Every panel spans the design space, so a region that reaches the frame is
+                    # cut at a design-space bound.
+                    title_lines = (
+                        [
+                            f"component {component + 1}"
+                            + (" (panels span the design space)" if count == 2 else "")
+                        ]
+                        if plot_title
+                        else []
+                    )
                     title_lines.append(acceptable_note)
                     if plot_legend and handles and legend_cell:
                         # The legend fills the empty last cell of the grid, in one column.
@@ -7959,13 +8145,43 @@ def plot_component_evolution(
                             if isinstance(cell_handle, PathCollection):
                                 cell_handle.set_sizes([30.0])
                     elif plot_legend and handles:
-                        _fitted_figure_legend(
-                            figure,
-                            handles,
-                            texts,
-                            maximum_columns=2,
-                            title="\n".join(title_lines) or None,
-                        )
+                        # Two legend rows, the region states above the sample classes, save
+                        # height for the panels. Matplotlib fills a legend column by column, so
+                        # the keys alternate between the two rows; blank keys pad the shorter
+                        # row. A legend wider than the figure keeps two columns instead: the
+                        # region states left, the sample classes right.
+                        region_count = len(region_texts)
+                        point_count = len(series_point_keys)
+                        row_width = max(region_count, point_count)
+                        row_legend: Legend | None = None
+                        if region_count and point_count and row_width <= 3:
+                            blank = Line2D([], [], linestyle="none")
+                            keyed: list[tuple[Artist, str]] = list(zip(handles, texts, strict=True))
+                            legend_rows = [keyed[:region_count], keyed[region_count:]]
+                            for legend_row in legend_rows:
+                                legend_row.extend([(blank, "")] * (row_width - len(legend_row)))
+                            alternating = [
+                                entry for pair in zip(*legend_rows, strict=True) for entry in pair
+                            ]
+                            row_legend = _fitted_figure_legend(
+                                figure,
+                                [entry[0] for entry in alternating],
+                                [entry[1] for entry in alternating],
+                                maximum_columns=row_width,
+                                title="\n".join(title_lines) or None,
+                            )
+                            # Matplotlib keeps the column count of a legend without a getter.
+                            if cast(Any, row_legend)._ncols != row_width:
+                                row_legend.remove()
+                                row_legend = None
+                        if row_legend is None:
+                            _fitted_figure_legend(
+                                figure,
+                                handles,
+                                texts,
+                                maximum_columns=2,
+                                title="\n".join(title_lines) or None,
+                            )
                     elif title_lines:
                         # Without a legend, the same lines are the figure title.
                         figure.suptitle("\n".join(title_lines), fontsize=12.0)

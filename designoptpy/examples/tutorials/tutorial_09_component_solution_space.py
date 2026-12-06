@@ -393,13 +393,18 @@ def run(
         if draw_figures:
             # Matplotlib and the plotting views load only when a figure is drawn.
             import matplotlib.pyplot as plt
-            from matplotlib.colors import to_rgba
+            from matplotlib.colors import to_hex, to_rgba
             from matplotlib.lines import Line2D
             from matplotlib.patches import Patch
 
             from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.geometry import plot_circle_2d
-            from designoptpy.core.plotting.style import ITEM_COLORS, NEUTRAL_COLOR, figure_style
+            from designoptpy.core.plotting.style import (
+                ITEM_COLORS,
+                NEUTRAL_COLOR,
+                darker_color,
+                figure_style,
+            )
             from designoptpy.sso.plotting import (
                 plot_component_evolution,
                 plot_component_metrics,
@@ -417,27 +422,34 @@ def run(
                         1, 2, gridspec_kw={"width_ratios": (1.0, 1.0)}
                     )
                     regions = [cast(CandidateRegion, region) for region in result.candidate_regions]
+                    inside_color = to_hex(darker_color(ITEM_COLORS[0], 0.6))
                     # The returned regions first, then the definition samples on top.
                     plot_region(disk_axes, regions[0])
-                    plot_region(interval_axes, regions[1], y_value=0.0)
+                    # The one-variable region is a wide bar in the middle row of its panel.
+                    plot_region(interval_axes, regions[1], y_value=0.0, linewidth=8.0)
                     for axes, region in zip((disk_axes, interval_axes), regions, strict=True):
                         definition = region.definition
                         if definition is None:
                             continue
                         samples = np.asarray(definition.samples)
                         inside = np.asarray(definition.is_inside, dtype=bool)
-                        # One-variable samples lie on the horizontal axis at height 0.
-                        heights = samples[:, 1] if samples.shape[1] > 1 else np.zeros(len(samples))
+                        # One-variable samples lie in the top row, above the region bar, so the
+                        # bar and its ends stay visible.
+                        heights = (
+                            samples[:, 1] if samples.shape[1] > 1 else np.full(len(samples), 0.5)
+                        )
                         # Inside and outside the region are not good and bad designs, so they
-                        # take an item color and the neutral color.
-                        axes.scatter(samples[inside, 0], heights[inside], s=6, c=ITEM_COLORS[0])
+                        # take a dark item color and the neutral color. The dark blue stays
+                        # visible on the light region fill.
+                        axes.scatter(samples[inside, 0], heights[inside], s=8, c=inside_color)
                         axes.scatter(
                             samples[~inside, 0],
                             heights[~inside],
                             s=12,
                             c=NEUTRAL_COLOR,
                             marker="x",
-                            linewidths=0.8,
+                            # The cross weight of the not acceptable samples of the evolution.
+                            linewidths=0.95,
                         )
                     # Component 1: [x1, x3] and the disk of the analytic product.
                     plot_circle_2d(
@@ -447,33 +459,53 @@ def run(
                         fill=False,
                         linestyle="--",
                         edgecolor=NEUTRAL_COLOR,
+                        linewidth=1.1,
                     )
-                    disk_axes.set_xlim(-5.0, 5.0)
-                    disk_axes.set_ylim(-5.0, 5.0)
+                    # The axes reach a little past the grid of [-5, 5], so a sample at its
+                    # edge stays whole.
+                    disk_axes.set_xlim(-5.4, 5.4)
+                    disk_axes.set_ylim(-5.4, 5.4)
                     disk_axes.set_aspect("equal")
                     disk_axes.set_xlabel("$x_1$")
                     disk_axes.set_ylabel("$x_3$")
-                    disk_axes.set_title("component 1: $[x_1, x_3]$")
-                    # Component 2: x2 and the end points of the analytic interval.
+                    disk_axes.set_title("component 1: $[x_1, x_3]$", loc="left")
+                    # Component 2: x2 and the analytic interval as a dashed line with end ticks
+                    # in the bottom row, below the region bar.
+                    interval_axes.plot(
+                        [-INTERVAL_HALF_WIDTH, INTERVAL_HALF_WIDTH],
+                        [-0.5, -0.5],
+                        color=NEUTRAL_COLOR,
+                        linestyle="--",
+                        linewidth=1.1,
+                    )
                     for end in (-INTERVAL_HALF_WIDTH, INTERVAL_HALF_WIDTH):
-                        interval_axes.axvline(end, color=NEUTRAL_COLOR, linestyle="--")
-                    interval_axes.set_xlim(-5.0, 5.0)
+                        interval_axes.plot(
+                            [end, end], [-0.65, -0.35], color=NEUTRAL_COLOR, linewidth=1.1
+                        )
+                    interval_axes.set_xlim(-5.4, 5.4)
                     interval_axes.set_ylim(-1.0, 1.0)
-                    # The vertical axis of a one-variable component has no meaning.
-                    interval_axes.set_yticks([])
+                    # The vertical axis of a one-variable component has no values: it names the
+                    # rows of the samples, the region, and the analytic interval. A square panel
+                    # shares the baseline of the disk panel.
+                    interval_axes.set_yticks(
+                        [0.5, 0.0, -0.5], ["samples", "region", "analytic interval"]
+                    )
+                    interval_axes.grid(visible=False, axis="y")
+                    interval_axes.set_box_aspect(1.0)
                     interval_axes.set_xlabel("$x_2$")
-                    interval_axes.set_title("component 2: $x_2$")
+                    interval_axes.set_title("component 2: $x_2$", loc="left")
                     figure.legend(
                         handles=[
+                            # The fill and outline of plot_region in two dimensions.
                             Patch(
-                                facecolor=to_rgba(ITEM_COLORS[0], 0.3),
-                                edgecolor=ITEM_COLORS[0],
-                                label="component region (search result)",
+                                facecolor=to_rgba(ITEM_COLORS[0], 0.25),
+                                edgecolor=to_hex(darker_color(ITEM_COLORS[0])),
+                                label="component region",
                             ),
                             Line2D(
                                 [],
                                 [],
-                                color=ITEM_COLORS[0],
+                                color=inside_color,
                                 marker="o",
                                 markersize=3,
                                 linestyle="none",
@@ -492,7 +524,13 @@ def run(
                                 [],
                                 color=NEUTRAL_COLOR,
                                 linestyle="--",
-                                label="largest disk and interval of the analytic product",
+                                linewidth=1.1,
+                                # The maximum-volume product of a disk and an interval
+                                # inside the sphere, not the largest disk or interval alone.
+                                label=(
+                                    r"analytic optimum: maximum-volume disk $\times$ interval "
+                                    "in the sphere"
+                                ),
                             ),
                         ],
                         loc="outside upper center",
@@ -529,6 +567,10 @@ def run(
                                 component_indices=(0,),
                                 iteration_indices=tuple(int(index) for index in selected),
                                 layout="series",
+                                # Three columns: the exploration iterations in the first row,
+                                # the consolidation iterations in the second, as DesignOptRs
+                                # draws them.
+                                columns=3,
                                 # One name per design variable: the view indexes the names
                                 # with the full-design indices of the component.
                                 variable_names=("$x_1$", "$x_2$", "$x_3$"),

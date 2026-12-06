@@ -112,7 +112,8 @@ pub struct ProjectionStyle {
     pub plot_intervals: bool,
     /// Draw the solution box. Default: `true`.
     pub plot_solution_box: bool,
-    /// Overrides of the valid layer (green dots). Default: no override.
+    /// Overrides of the valid layer (green dots with a 0.5-point edge in their color; an
+    /// `edge_width` or `outline` replaces that edge). Default: no override.
     pub valid_options: MarkerOptions,
     /// Overrides of every requirement layer and of the rejected layer: a color replaces every
     /// requirement color and the rejected color; a shape replaces the requirement shapes and the
@@ -330,27 +331,57 @@ fn radius_of(area: f64) -> f64 {
     0.5 * area.sqrt() * PIXELS_PER_POINT
 }
 
+/// Return the area factor that draws a glyph at the size of the Matplotlib marker of the same
+/// scatter size.
+///
+/// A glyph of the frame has the area of the circle of its scatter size. A Matplotlib marker
+/// instead spans the scatter size: a cross reaches across the full size, a triangle has the size
+/// as base and height, and a square has the size as side. Without this factor, a Rust cross is
+/// smaller and a Rust triangle larger than the DesignOptPy mark of the same default size.
+pub(crate) fn matplotlib_area_factor(shape: MarkerShape) -> f64 {
+    match shape {
+        // Span 0.81 of the size.
+        MarkerShape::Cross => 1.54,
+        // Span 0.95 of the size.
+        MarkerShape::Plus => 1.11,
+        // Area 0.785 of the squared size, against 0.5 for the Matplotlib triangle.
+        MarkerShape::TriangleUp
+        | MarkerShape::TriangleDown
+        | MarkerShape::TriangleLeft
+        | MarkerShape::TriangleRight => 0.64,
+        // Side and diagonal 0.886 of the Matplotlib square and diamond.
+        MarkerShape::Square | MarkerShape::Diamond => 1.27,
+        _ => 1.0,
+    }
+}
+
 /// Draw one projection pair as layered markers with interval guides and the solution box.
 ///
-/// The rows form independent layers, drawn in this order: physically infeasible rows (open
-/// rings), one layer per violated performance requirement (a cross, then an open triangle,
-/// square, diamond, and downward triangle, repeated), model-rejected rows (plus signs), and valid
-/// rows (green dots). Dashed guides extend the solution-box bounds across the plot, and the
-/// solution box is drawn on top. When no failure lies inside the box, the failure marks outside it
-/// within 3 % of the axis span are drawn again above the outline, so they keep their shape. The layers are separate diagnostics, not the acceptance set of a
-/// requirement space. Physical feasibility and performance are labeled independently, so a
-/// physically infeasible row that also violates a requirement shows both marks. A rejected row has
-/// an unavailable model response (a positive-infinity deficit), which is not a finite requirement
-/// violation, so it draws no requirement mark. Default markers shrink above 400 rows (density
-/// factor `max(0.3, min(1, 400 / n))`), so a dense projection stays readable.
+/// The rows form independent layers: physically infeasible rows (open rings), one layer per
+/// violated performance requirement (a cross, then an open triangle, square, diamond, and downward
+/// triangle, repeated), model-rejected rows (plus signs), and valid rows (green dots). The rings
+/// are drawn first, then the valid dots, then the requirement and rejection marks, so a bad
+/// sample is never hidden under a good one, for example inside the solution box. Dashed guides
+/// extend the solution-box bounds across the plot, and the solution box is drawn on top. When no
+/// failure lies inside the box, the failure marks outside it within 3 % of the axis span are drawn
+/// again above the outline, so they keep their shape. The
+/// layers are separate diagnostics, not the acceptance set of a requirement space. Physical
+/// feasibility and performance are labeled independently, so a physically infeasible row that
+/// also violates a requirement shows both marks. A rejected row has an unavailable model response
+/// (a positive-infinity deficit), which is not a finite requirement violation, so it draws no
+/// requirement mark. Default markers shrink above 400 rows (density factor
+/// `max(0.15, min(1, 400 / n))`), so a dense projection stays readable. Default markers have the
+/// size of the DesignOptPy marks, and the dashed guides have a white under-stroke.
+/// [`ProjectionData::grid_svg`] draws several pairs below one legend.
 ///
 /// `figure` gives the title, the size, the text sizes, the text interpreter, and the row limit
 /// `max_points`. `axes` gives the axis labels when `style.axes_labels` is `None` and the axis
-/// limits (default: the design-space bounds). The legend above the axes names each drawn layer with
-/// its row count, the valid layer first, such as "valid design (12)", then "solution box", the
-/// band outside the design space, and "box intervals" when drawn.
-/// Without entries, no legend is drawn. `plotted` counts each row with finite coordinates once,
-/// also when it carries several marks; `skipped` counts the rows with a nonfinite coordinate.
+/// limits (default: the design-space bounds). The legend above the axes names each drawn layer
+/// with its row count: the valid layer first, then the other layers in the layer order
+/// infeasible, requirements, rejected, such as "valid design (12)". The solution box, the band
+/// outside the design space, and the box intervals follow when drawn. Without entries, no legend
+/// is drawn. `plotted` counts each row with finite coordinates once, also when it carries several
+/// marks; `skipped` counts the rows with a nonfinite coordinate.
 ///
 /// # Errors
 ///
@@ -376,28 +407,416 @@ pub fn projection_svg(
     figure.validate()?;
     axes.validate()?;
     crate::frame::require_linear_scales(axes)?;
-    let n = data.points.nrows();
-    if data.points.ncols() != 2
-        || data.is_good.len() != n
-        || data.is_physically_feasible.len() != n
-        || data.model_rejected.len() != n
-        || data.violated_requirement.len() != n
-    {
-        return Err(invalid(
-            "projection data needs two point columns and one label of each kind per row",
-        ));
-    }
-    if n > figure.max_points {
-        return Err(invalid("projection rows exceed max_points"));
-    }
-    let ordered = |low: [f64; 2], high: [f64; 2]| {
-        low.iter()
-            .zip(&high)
-            .all(|(l, h)| l.is_finite() && h.is_finite() && l <= h)
+    validate_style(style)?;
+    let (x_label, y_label) = match &style.axes_labels {
+        Some([x, y]) => (x.clone(), y.clone()),
+        None => (axes.x_label.clone(), axes.y_label.clone()),
     };
-    if !ordered(data.design_lower, data.design_upper) || !ordered(data.box_lower, data.box_upper) {
-        return Err(invalid("design and box bounds must be finite and ordered"));
+    let limits = [
+        axes.x_limits
+            .unwrap_or((data.design_lower[0], data.design_upper[0])),
+        axes.y_limits
+            .unwrap_or((data.design_lower[1], data.design_upper[1])),
+    ];
+    let mut drawn = projection_panel(data, style, [&x_label, &y_label], limits, figure)?;
+    // The valid layer first, then the other layers in layer order (a stable sort by grid place).
+    drawn.keys.sort_by_key(|key| key.order);
+    let mut legend: Vec<Key> = drawn.keys.iter().map(|key| key.counted()).collect();
+    legend.extend(drawn.guides.iter().cloned());
+    let text = legend_text(style, figure);
+    // The frame keeps 14 pixels right of the panel, but the last x tick label is centered on the
+    // right end of the axis. Room for half the widest label of any tick count keeps a wide label,
+    // such as 1.00 × 10^6, inside the figure.
+    let widest = (2..=10)
+        .flat_map(|count| drawn.panel.x.ticks(count))
+        .map(|(_, label)| text_width(&tick_markup(&label), text.axes))
+        .fold(0.0, f64::max);
+    drawn.panel.right_room = (widest / 2.0 + 2.0 - 14.0).max(0.0);
+    if style.legend_beside {
+        // A text longer than 40 % of the figure width breaks into lines, so the legend column
+        // leaves the plot most of the width.
+        let limit = 0.4 * f64::from(figure.width) - 36.0;
+        for key in &mut legend {
+            if let Key::Line { text: entry, .. }
+            | Key::Glyph { text: entry, .. }
+            | Key::Patch { text: entry, .. }
+            | Key::Header { text: entry } = key
+            {
+                // The count stays on the line of the word before it, and a value range stays
+                // in one piece.
+                let joined = match entry.rfind(" (") {
+                    Some(at) => format!("{}\u{a0}{}", &entry[..at], &entry[at + 1..]),
+                    None => entry.clone(),
+                };
+                let joined = unbroken_values(&joined);
+                *entry = wrap(&joined, limit, text.legend)
+                    .join("\n")
+                    .replace('\u{a0}', " ");
+            }
+        }
     }
+    let spec = FigureSpec {
+        width: f64::from(figure.width),
+        title: figure.title.clone(),
+        legend,
+        rows: vec![PanelRow::single(200.0, drawn.panel)],
+        notes: style.notes.clone(),
+        items: style.items,
+        plotted: drawn.plotted,
+        skipped: drawn.skipped,
+        fixed_height: Some(f64::from(figure.height)),
+        text,
+        options: FrameOptions {
+            legend_beside: style.legend_beside,
+            quiet_count: !style.count_note,
+            subscripts: style.subscripts,
+        },
+    };
+    crate::sso_frame::render(&spec)
+}
+
+impl ProjectionData<'_> {
+    /// Draw several projection pairs as one figure: rows of `columns` square panels below one
+    /// legend and one header note, with one count note.
+    ///
+    /// Each panel is drawn as [`projection_svg`] draws it over the design-space bounds of its
+    /// pair, in a square data area, so two variables with equal ranges get one screen scale. The
+    /// legend above the grid names every layer that any panel draws, without row counts (they
+    /// differ between panels), in the order valid, physically infeasible, requirements, rejected,
+    /// then "solution box", the band outside the design space, and "box intervals", the order of
+    /// [`projection_svg`]. `header` comes first, one legend line per line of it, such as "1000
+    /// samples per panel; other variables sampled inside the solution box"; an empty header draws
+    /// none. A last row with fewer panels than `columns` spreads its panels over the figure width.
+    ///
+    /// Inputs: `panels`, one to 64 pairs; `labels`, one pair of axis labels per panel; `columns`,
+    /// in `1..=panels.len()`; `style`, the style of every panel (its `axes_labels` must be `None`,
+    /// because `labels` names the axes); `figure`, whose `width` and `height` are the size of the
+    /// whole figure. Output: the figure; `plotted` counts the rows with finite coordinates of all
+    /// panels and `skipped` the others.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) for the errors of
+    /// [`projection_svg`] for any panel, a panel count outside 1 to 64, a column count outside
+    /// `1..=panels.len()`, a label count other than the panel count, `style.axes_labels` that is
+    /// not `None`, an invalid header text, and more rows in all panels than `figure.max_points`.
+    pub fn grid_svg(
+        panels: &[ProjectionData<'_>],
+        labels: &[[String; 2]],
+        columns: usize,
+        header: &str,
+        style: &ProjectionStyle,
+        figure: &FigureOptions,
+    ) -> Result<SvgPlot> {
+        figure.validate()?;
+        validate_style(style)?;
+        crate::diagnostic::label_check(header)?;
+        if panels.is_empty() || panels.len() > 64 || columns == 0 || columns > panels.len() {
+            return Err(invalid(
+                "a projection grid needs one to 64 panels and a column count in 1..=panels",
+            ));
+        }
+        if labels.len() != panels.len() {
+            return Err(invalid("a projection grid needs one label pair per panel"));
+        }
+        if style.axes_labels.is_some() {
+            return Err(invalid(
+                "a projection grid takes its axis labels from labels, not from style.axes_labels",
+            ));
+        }
+        let rows: usize = panels.iter().map(|data| data.points.nrows()).sum();
+        if rows > figure.max_points {
+            return Err(invalid("projection rows exceed max_points"));
+        }
+        let mut keys: Vec<LayerKey> = Vec::new();
+        let mut guides: Vec<Key> = Vec::new();
+        let mut plotted = 0;
+        let mut skipped = 0;
+        let mut panel_rows = Vec::new();
+        for (index, chunk) in panels.chunks(columns).enumerate() {
+            let mut specs = Vec::new();
+            for (offset, data) in chunk.iter().enumerate() {
+                let [x_label, y_label] = &labels[index * columns + offset];
+                let limits = [
+                    (data.design_lower[0], data.design_upper[0]),
+                    (data.design_lower[1], data.design_upper[1]),
+                ];
+                let mut drawn = projection_panel(data, style, [x_label, y_label], limits, figure)?;
+                drawn.panel.square = true;
+                // Light grid lines, as the DesignOptPy selective projection draws them.
+                drawn.panel.grid = true;
+                // About four tick steps on both axes, as the DesignOptPy selective projection
+                // draws them, so equal ranges get equal ticks.
+                for axis in [&mut drawn.panel.x, &mut drawn.panel.y] {
+                    let ticks = crate::frame::Ticks::new(
+                        crate::Axis {
+                            low: axis.low,
+                            high: axis.high,
+                        },
+                        4,
+                        false,
+                    );
+                    // Labels with a shared power-of-ten factor keep the automatic rule.
+                    if ticks.factor.is_none() {
+                        axis.ticks =
+                            TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
+                    }
+                }
+                plotted += drawn.plotted;
+                skipped += drawn.skipped;
+                for key in drawn.keys {
+                    if !keys.iter().any(|known| known.label == key.label) {
+                        keys.push(key);
+                    }
+                }
+                if guides.is_empty() {
+                    guides = drawn.guides;
+                }
+                specs.push(drawn.panel);
+            }
+            panel_rows.push(PanelRow {
+                height: 200.0,
+                panels: specs,
+                weights: Vec::new(),
+                gap: if index == 0 { 0.0 } else { 6.0 },
+                heading: String::new(),
+            });
+        }
+        // The valid designs come first, as in the other figures, then the bad classes in layer order.
+        keys.sort_by_key(|key| key.order);
+        let mut legend: Vec<Key> = Vec::new();
+        if !header.is_empty() {
+            for line in crate::sso_frame::wrap(
+                header,
+                f64::from(figure.width) - 40.0,
+                legend_text(style, figure).legend,
+            ) {
+                legend.push(Key::Header { text: line });
+                legend.push(Key::Break);
+            }
+        }
+        legend.extend(keys.iter().map(|key| key.key.clone()));
+        legend.extend(guides);
+        let spec = FigureSpec {
+            width: f64::from(figure.width),
+            title: figure.title.clone(),
+            legend,
+            rows: panel_rows,
+            notes: Vec::new(),
+            items: "samples",
+            plotted,
+            skipped,
+            fixed_height: Some(f64::from(figure.height)),
+            text: legend_text(style, figure),
+            options: FrameOptions {
+                legend_beside: false,
+                quiet_count: !style.count_note,
+                subscripts: style.subscripts,
+            },
+        };
+        render_square_grid(&spec)
+    }
+}
+
+/// Render a figure of square panels at its fixed height without empty bands between its parts.
+///
+/// The frame centers a square data area inside its row, so a row taller than its squares leaves
+/// empty bands between the legend, the panels, and the count note. This function gives every row
+/// the height of the largest square that fits all panels, renders the figure at that natural
+/// height, and centers the drawing vertically in `spec.fixed_height`. The legend then stays
+/// directly above the panels. When that drawing is taller than the fixed height, the squares
+/// shrink until it fits, and each square stays centered in its cell. A row of several panels
+/// without weights of its own gets the cells of [`balanced_weights`], so the gaps between its
+/// squares are equal also when only the first panel has tick labels. A figure whose squares
+/// cannot fit, or that has a panel that is not square, renders as [`crate::sso_frame::render`]
+/// renders it.
+pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
+    let Some(height) = spec.fixed_height else {
+        return crate::sso_frame::render(spec);
+    };
+    if spec.rows.is_empty()
+        || !spec
+            .rows
+            .iter()
+            .all(|row| row.panels.iter().all(|p| p.square))
+    {
+        return crate::sso_frame::render(spec);
+    }
+    let text = crate::sso_frame::FrameText::of(spec.text);
+    let mut natural = spec.clone();
+    natural.fixed_height = None;
+    // The margins depend on the row height (the tick count), so the weights follow each height.
+    let balanced: Vec<bool> = spec
+        .rows
+        .iter()
+        .map(|row| row.panels.len() > 1 && row.weights.is_empty())
+        .collect();
+    let balance = |rows: &mut [crate::sso_frame::PanelRow]| {
+        for (row, &balanced) in rows.iter_mut().zip(&balanced) {
+            if balanced {
+                row.weights = balanced_weights(row, spec.width, text);
+            }
+        }
+    };
+    // Two passes: the margins depend on the tick count, which depends on the row height.
+    for _ in 0..2 {
+        balance(&mut natural.rows);
+        let side = natural
+            .rows
+            .iter()
+            .flat_map(|row| {
+                let weights: Vec<f64> = if row.weights.len() == row.panels.len() {
+                    row.weights.clone()
+                } else {
+                    vec![1.0; row.panels.len()]
+                };
+                let total: f64 = weights.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+                row.panels.iter().zip(weights).map(move |(panel, weight)| {
+                    spec.width * weight / total
+                        - crate::sso_frame::left_margin(panel, row.height, text)
+                        - crate::sso_frame::right_margin(panel, row.height, text)
+                })
+            })
+            .fold(f64::INFINITY, f64::min)
+            .floor();
+        for row in &mut natural.rows {
+            row.height = side.max(60.0);
+        }
+    }
+    balance(&mut natural.rows);
+    let mut plot = crate::sso_frame::render(&natural)?;
+    let mut drawn = svg_height(&plot.svg);
+    // A drawing taller than the fixed height takes the excess from its rows, at most twice:
+    // the margins can change with the row height.
+    for _ in 0..2 {
+        let Some(excess) = drawn
+            .map(|drawn| drawn - height)
+            .filter(|&excess| excess > 0.0)
+        else {
+            break;
+        };
+        let rows = natural.rows.len() as f64;
+        let side = natural.rows[0].height - (excess / rows).ceil();
+        if side < 60.0 {
+            break;
+        }
+        for row in &mut natural.rows {
+            row.height = side;
+        }
+        balance(&mut natural.rows);
+        plot = crate::sso_frame::render(&natural)?;
+        drawn = svg_height(&plot.svg);
+    }
+    match drawn
+        .filter(|&drawn| drawn <= height)
+        .and_then(|drawn| padded(&plot.svg, drawn, height))
+    {
+        Some(svg) => Ok(SvgPlot { svg, ..plot }),
+        None => crate::sso_frame::render(spec),
+    }
+}
+
+/// Return the cell weights of a row of square panels: the left and right margin of each panel
+/// plus one equal share of the remaining width.
+///
+/// Equal weights give equal cells. With shared axes, the first panel has tick labels and an axis
+/// label, so its square has a smaller place than the inner squares, and the centered squares
+/// leave a narrow gap after the first panel and a wide gap after the others. With these weights
+/// every panel has the same place for its square: the squares have one side and equal gaps.
+fn balanced_weights(
+    row: &crate::sso_frame::PanelRow,
+    width: f64,
+    text: crate::sso_frame::FrameText,
+) -> Vec<f64> {
+    let margins: Vec<f64> = row
+        .panels
+        .iter()
+        .map(|panel| {
+            crate::sso_frame::left_margin(panel, row.height, text)
+                + crate::sso_frame::right_margin(panel, row.height, text)
+        })
+        .collect();
+    let share = ((width - margins.iter().sum::<f64>()) / margins.len() as f64).max(1.0);
+    margins.iter().map(|margin| margin + share).collect()
+}
+
+/// Return the height attribute of the root element of an SVG document of the frame.
+fn svg_height(svg: &str) -> Option<f64> {
+    let start = svg.find(" height=\"")? + 9;
+    let end = start + svg[start..].find('"')?;
+    svg[start..end].parse().ok()
+}
+
+/// Return an SVG document of the frame with the height `height` and its drawing (all elements
+/// after the background) moved down by half the added height; `None` for a document in another
+/// form.
+fn padded(svg: &str, drawn: f64, height: f64) -> Option<String> {
+    let width_start = svg.find(" width=\"")? + 8;
+    let width = &svg[width_start..width_start + svg[width_start..].find('"')?];
+    let old = format!(" height=\"{drawn}\" viewBox=\"0 0 {width} {drawn}\"");
+    if !svg.contains(&old) {
+        return None;
+    }
+    let new = format!(" height=\"{height}\" viewBox=\"0 0 {width} {height}\"");
+    let mut result = svg.replacen(&old, &new, 1);
+    let start = result.find("<rect width=\"100%\" height=\"100%\"")?;
+    let at = start + result[start..].find("/>")? + 2;
+    let close = result.rfind("</svg>")?;
+    result.insert_str(close, "</g>");
+    result.insert_str(
+        at,
+        &format!(
+            "<g transform=\"translate(0 {:.2})\">",
+            0.5 * (height - drawn)
+        ),
+    );
+    Some(result)
+}
+
+/// One legend key of a drawn layer: its key without a count, its label, its row count, and its
+/// place in the grid legend (0 valid, 1 infeasible, 2 + k requirement k, then rejected).
+struct LayerKey {
+    key: Key,
+    label: String,
+    count: usize,
+    order: usize,
+}
+
+impl LayerKey {
+    /// Return the key with the row count after its label, as a single projection names it.
+    fn counted(&self) -> Key {
+        match &self.key {
+            Key::Glyph { shape, paint, .. } => Key::Glyph {
+                text: format!("{} ({})", self.label, self.count),
+                shape: *shape,
+                paint: *paint,
+            },
+            other => other.clone(),
+        }
+    }
+}
+
+/// A drawn projection panel with its layer keys in layer order, its guide keys, and its counts.
+struct DrawnPanel {
+    panel: Panel,
+    keys: Vec<LayerKey>,
+    guides: Vec<Key>,
+    plotted: usize,
+    skipped: usize,
+}
+
+/// Return the figure text of a projection: the text of `figure`, with the legend size of the style
+/// when it sets one; the legend rows keep their height of 1.5 entry sizes.
+fn legend_text(style: &ProjectionStyle, figure: &FigureOptions) -> crate::FigureText {
+    let mut text = figure.text();
+    if let Some(points) = style.legend_options.font_size {
+        text.legend = points * PIXELS_PER_POINT;
+    }
+    text
+}
+
+/// Check the style rules of [`projection_svg`].
+fn validate_style(style: &ProjectionStyle) -> Result<()> {
     if style.requirement_colors.is_empty() {
         return Err(invalid(
             "requirement_colors must contain at least one color",
@@ -475,7 +894,42 @@ pub fn projection_svg(
     {
         return Err(invalid("font sizes must be finite and positive"));
     }
-    let d = (400.0 / n.max(1) as f64).clamp(0.3, 1.0);
+    Ok(())
+}
+
+/// Draw the layers, guides, and box of one projection pair into a panel over `limits` with the axis
+/// labels `labels`. Errors: the data errors of [`projection_svg`].
+fn projection_panel(
+    data: &ProjectionData<'_>,
+    style: &ProjectionStyle,
+    labels: [&String; 2],
+    limits: [(f64, f64); 2],
+    figure: &FigureOptions,
+) -> Result<DrawnPanel> {
+    let [(x0, x1), (y0, y1)] = limits;
+    let n = data.points.nrows();
+    if data.points.ncols() != 2
+        || data.is_good.len() != n
+        || data.is_physically_feasible.len() != n
+        || data.model_rejected.len() != n
+        || data.violated_requirement.len() != n
+    {
+        return Err(invalid(
+            "projection data needs two point columns and one label of each kind per row",
+        ));
+    }
+    if n > figure.max_points {
+        return Err(invalid("projection rows exceed max_points"));
+    }
+    let ordered = |low: [f64; 2], high: [f64; 2]| {
+        low.iter()
+            .zip(&high)
+            .all(|(l, h)| l.is_finite() && h.is_finite() && l <= h)
+    };
+    if !ordered(data.design_lower, data.design_upper) || !ordered(data.box_lower, data.box_upper) {
+        return Err(invalid("design and box bounds must be finite and ordered"));
+    }
+    let d = (400.0 / n.max(1) as f64).clamp(0.15, 1.0);
     let finite: Vec<bool> = (0..n)
         .map(|r| data.points[[r, 0]].is_finite() && data.points[[r, 1]].is_finite())
         .collect();
@@ -483,15 +937,19 @@ pub fn projection_svg(
                  options: &MarkerOptions,
                  defaults: (MarkerShape, [u8; 3], bool, f64, f64, String)| {
         let (shape, color, open, area, width, label) = defaults;
+        let shape = options.shape.unwrap_or(shape);
         Layer {
             rows,
             label: options.label.clone().unwrap_or(label),
-            shape: options.shape.unwrap_or(shape),
+            shape,
             color: options.color.unwrap_or(color),
             open: options.filled.map_or(open, |filled| !filled),
             faceless: options.filled == Some(false),
             outline: options.outline,
-            radius: radius_of(options.area.unwrap_or(area) * options.size.unwrap_or(1.0)),
+            radius: radius_of(
+                options.area.unwrap_or(area * matplotlib_area_factor(shape))
+                    * options.size.unwrap_or(1.0),
+            ),
             width: width * PIXELS_PER_POINT,
             edge_width: options.edge_width.map(|w| w * PIXELS_PER_POINT),
             edge_shade: options.edge_shade,
@@ -500,18 +958,25 @@ pub fn projection_svg(
     };
     let select =
         |test: &dyn Fn(usize) -> bool| -> Vec<usize> { (0..n).filter(|&r| test(r)).collect() };
-    let mut layers = Vec::new();
-    layers.push(layer(
-        select(&|r| !data.is_physically_feasible[r]),
-        &style.infeasible_options,
-        (
-            MarkerShape::Circle,
-            darker_color(BAD_COLOR, 0.75),
-            true,
-            22.0 * d,
-            0.5 + 0.4 * d,
-            "physically infeasible".into(),
+    // Layers in the reference order: infeasible, requirements, rejected, valid. The second entry
+    // is the place of the layer in a grid legend.
+    let mut layers: Vec<(Layer, usize)> = Vec::new();
+    layers.push((
+        layer(
+            select(&|r| !data.is_physically_feasible[r]),
+            &style.infeasible_options,
+            (
+                MarkerShape::Circle,
+                darker_color(BAD_COLOR, 0.75),
+                true,
+                // About 1.5 times the diameter of a requirement mark, so a ring leaves a gap
+                // around the mark inside it.
+                40.0 * d,
+                0.5 + 0.4 * d,
+                "physically infeasible".into(),
+            ),
         ),
+        1,
     ));
     let highest = (0..n)
         .filter(|&r| !data.model_rejected[r])
@@ -531,65 +996,74 @@ pub fn projection_svg(
                 .cloned()
                 .unwrap_or_else(|| format!("violates requirement {}", k + 1));
             let cross = shape == MarkerShape::Cross;
-            layers.push(layer(
-                select(&|r| !data.model_rejected[r] && data.violated_requirement[r] == Some(k)),
-                &style.bad_options,
-                (
-                    shape,
-                    color,
-                    !cross,
-                    if cross { 18.0 * d } else { 20.0 * d },
-                    0.4 + 0.4 * d,
-                    label,
+            layers.push((
+                layer(
+                    select(&|r| !data.model_rejected[r] && data.violated_requirement[r] == Some(k)),
+                    &style.bad_options,
+                    (
+                        shape,
+                        color,
+                        !cross,
+                        if cross { 18.0 * d } else { 20.0 * d },
+                        0.4 + 0.4 * d,
+                        label,
+                    ),
                 ),
+                2 + k,
             ));
         }
     }
     if data.model_rejected.iter().any(|&r| r) {
-        layers.push(layer(
-            select(&|r| data.model_rejected[r]),
-            &style.bad_options,
-            (
-                MarkerShape::Plus,
-                style.rejected_color,
-                false,
-                18.0 * d,
-                0.4 + 0.4 * d,
-                "model rejected".into(),
+        layers.push((
+            layer(
+                select(&|r| data.model_rejected[r]),
+                &style.bad_options,
+                (
+                    MarkerShape::Plus,
+                    style.rejected_color,
+                    false,
+                    18.0 * d,
+                    0.4 + 0.4 * d,
+                    "model rejected".into(),
+                ),
             ),
+            usize::MAX,
         ));
     }
-    layers.push(layer(
-        select(&|r| data.is_good[r] && data.is_physically_feasible[r] && !data.model_rejected[r]),
-        &style.valid_options,
-        (
-            MarkerShape::Dot,
-            GOOD_COLOR,
-            false,
-            // The Matplotlib point marker draws half the diameter of a circle of the same
-            // size; the dot glyph halves the radius itself.
-            30.0 * d,
-            0.0,
-            if data.physical_feasibility_required {
-                "valid design".into()
-            } else {
-                "good design".into()
-            },
+    layers.push((
+        layer(
+            select(&|r| {
+                data.is_good[r] && data.is_physically_feasible[r] && !data.model_rejected[r]
+            }),
+            &style.valid_options,
+            (
+                MarkerShape::Dot,
+                GOOD_COLOR,
+                false,
+                // The Matplotlib point marker draws half the diameter of a circle of the same
+                // size; the dot glyph halves the radius itself.
+                30.0 * d,
+                0.0,
+                if data.physical_feasibility_required {
+                    "valid design".into()
+                } else {
+                    "good design".into()
+                },
+            ),
         ),
+        0,
     ));
-    let (x_label, y_label) = match &style.axes_labels {
-        Some([x, y]) => (x.clone(), y.clone()),
-        None => (axes.x_label.clone(), axes.y_label.clone()),
-    };
-    let (x0, x1) = axes
-        .x_limits
-        .unwrap_or((data.design_lower[0], data.design_upper[0]));
-    let (y0, y1) = axes
-        .y_limits
-        .unwrap_or((data.design_lower[1], data.design_upper[1]));
+    // A thin edge in the dot color, as DesignOptPy draws its dots, so the dots of both
+    // implementations have one size.
+    if let Some((valid, _)) = layers.last_mut()
+        && style.valid_options.edge_width.is_none()
+        && style.valid_options.outline.is_none()
+    {
+        valid.edge_width = Some(0.5 * PIXELS_PER_POINT);
+    }
     let mut panel = Panel::new(
-        AxisSpec::linear(x0, x1, &x_label),
-        AxisSpec::linear(y0, y1, &y_label),
+        AxisSpec::linear(limits[0].0, limits[0].1, labels[0]),
+        AxisSpec::linear(limits[1].0, limits[1].1, labels[1]),
     );
     panel.grid = false;
     panel.vertical_grid = style.grid;
@@ -649,8 +1123,9 @@ pub fn projection_svg(
             }
         }
     }
-    let mut legend = Vec::new();
-    // The valid layer is drawn last but listed first: it is the class that a reader looks for.
+    let mut keys = Vec::new();
+    let mut marks: Vec<Mark> = Vec::new();
+    // The valid layer is the last layer.
     let valid_layer = layers.len() - 1;
     // In a box without failures, a failure mark that touches the outline from outside is drawn
     // again above the outline, so it keeps its whole shape and reads as outside. Such a box holds
@@ -665,14 +1140,14 @@ pub fn projection_svg(
             point[c] >= data.box_lower[c] - margin[c] && point[c] <= data.box_upper[c] + margin[c]
         }) && !inside_box(point)
     };
-    let clean_box = layers[..valid_layer].iter().all(|layer| {
+    let clean_box = layers[..valid_layer].iter().all(|(layer, _)| {
         !layer
             .rows
             .iter()
             .any(|&r| finite[r] && inside_box([data.points[[r, 0]], data.points[[r, 1]]]))
     });
     let mut outline_marks = Vec::new();
-    for (layer_index, layer) in layers.iter().enumerate() {
+    for (layer_index, (layer, order)) in layers.iter().enumerate() {
         let points: Vec<[f64; 2]> = layer
             .rows
             .iter()
@@ -717,15 +1192,9 @@ pub fn projection_svg(
         if !layer.rows.is_empty() && !layer.label.is_empty() {
             // The key outline is at least one pixel wide, so a thin outline stays visible. A zero
             // width stays zero: a mark that draws nothing has an empty key, and the text stays.
-            let position = if layer_index == valid_layer {
-                0
-            } else {
-                legend.len()
-            };
-            legend.insert(
-                position,
-                Key::Glyph {
-                    text: format!("{} ({})", layer.label, points.len()),
+            keys.push(LayerKey {
+                key: Key::Glyph {
+                    text: layer.label.clone(),
                     shape: layer.shape,
                     paint: GlyphPaint {
                         edge: paint.edge.map(|(color, width)| {
@@ -734,7 +1203,10 @@ pub fn projection_svg(
                         ..paint
                     },
                 },
-            );
+                label: layer.label.clone(),
+                count: points.len(),
+                order: *order,
+            });
         }
         if clean_box && layer_index != valid_layer {
             let near: Vec<[f64; 2]> = points.iter().copied().filter(|&p| near_box(p)).collect();
@@ -747,14 +1219,20 @@ pub fn projection_svg(
                 });
             }
         }
-        panel.marks.push(Mark::Glyphs {
+        marks.push(Mark::Glyphs {
             points,
             shape: layer.shape,
             radius: layer.radius,
             paint,
         });
     }
-    // The legend lists the sample classes, the solution box, the band, then the guides.
+    // Drawing order: the rings, then the valid dots, then the requirement and rejection marks,
+    // so a bad sample is never hidden under a good one.
+    let valid = marks.pop().expect("the valid layer exists");
+    marks.insert(1, valid);
+    panel.marks.extend(marks);
+    let mut guides = Vec::new();
+    // The interval key comes last, after the box and the band.
     let mut guide_key = None;
     if style.plot_intervals {
         let line = &style.interval_options;
@@ -763,18 +1241,23 @@ pub fn projection_svg(
         let stroke = Stroke::solid(line.color.unwrap_or(GUIDE_COLOR), width)
             .dashed(&dash.iter().map(|v| v * width).collect::<Vec<_>>())
             .faded(line.opacity.unwrap_or(1.0));
-        for x in [data.box_lower[0], data.box_upper[0]] {
-            panel.marks.push(Mark::VLine {
-                x,
-                stroke: stroke.clone(),
-            });
-        }
-        for y in [data.box_lower[1], data.box_upper[1]] {
-            panel.marks.push(Mark::HLine {
-                y,
-                x: [Pos::Frac(0.0), Pos::Frac(1.0)],
-                stroke: stroke.clone(),
-            });
+        // A narrow white under-stroke of the same dashes keeps the grey dashes apart from dense
+        // grey or red marks.
+        let backing = Stroke::exact([0xFF; 3], width + 1.6).dashed(&stroke.dash);
+        for line in [backing, stroke.clone()] {
+            for x in [data.box_lower[0], data.box_upper[0]] {
+                panel.marks.push(Mark::VLine {
+                    x,
+                    stroke: line.clone(),
+                });
+            }
+            for y in [data.box_lower[1], data.box_upper[1]] {
+                panel.marks.push(Mark::HLine {
+                    y,
+                    x: [Pos::Frac(0.0), Pos::Frac(1.0)],
+                    stroke: line.clone(),
+                });
+            }
         }
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
         if !style.interval_label.is_empty() {
@@ -823,23 +1306,24 @@ pub fn projection_svg(
         let stroke = Stroke::solid(color, width)
             .dashed(&dash)
             .faded(line.opacity.unwrap_or(1.0));
+        let outline = Fill {
+            color: None,
+            opacity: 0.0,
+            hatch: None,
+            hatch_color: color,
+            edge: Some(stroke),
+        };
         panel.marks.push(Mark::Polygon {
             points: corners,
-            fill: Fill {
-                color: None,
-                opacity: 0.0,
-                hatch: None,
-                hatch_color: color,
-                edge: Some(stroke.clone()),
-            },
+            fill: outline.clone(),
         });
         panel.marks.extend(outline_marks);
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
         if !style.box_label.is_empty() {
-            legend.push(Key::Line {
+            // A rectangle key, as the box is drawn.
+            guides.push(Key::Patch {
                 text: style.box_label.clone(),
-                stroke,
-                glyph: None,
+                fill: outline,
             });
         }
     }
@@ -847,66 +1331,18 @@ pub fn projection_svg(
         && outside_drawn
         && !style.outside_label.is_empty()
     {
-        legend.push(Key::Patch {
+        guides.push(Key::Patch {
             text: style.outside_label.clone(),
             fill: Fill::plain(color, 1.0).edged(OUTSIDE_EDGE, 1.0),
         });
     }
-    legend.extend(guide_key);
+    guides.extend(guide_key);
     let plotted = finite.iter().filter(|&&f| f).count();
-    // A legend size of the style replaces the legend size of the options; the legend rows keep
-    // their height of 1.5 entry sizes.
-    let mut text = figure.text();
-    if let Some(points) = style.legend_options.font_size {
-        text.legend = points * PIXELS_PER_POINT;
-    }
-    // The frame keeps 14 pixels right of the panel, but the last x tick label is centered on the
-    // right end of the axis. Room for half the widest label of any tick count keeps a wide label,
-    // such as 1.00 × 10^6, inside the figure.
-    let widest = (2..=10)
-        .flat_map(|count| panel.x.ticks(count))
-        .map(|(_, label)| text_width(&tick_markup(&label), text.axes))
-        .fold(0.0, f64::max);
-    panel.right_room = (widest / 2.0 + 2.0 - 14.0).max(0.0);
-    if style.legend_beside {
-        // A text longer than 40 % of the figure width breaks into lines, so the legend column
-        // leaves the plot most of the width.
-        let limit = 0.4 * f64::from(figure.width) - 36.0;
-        for key in &mut legend {
-            if let Key::Line { text: entry, .. }
-            | Key::Glyph { text: entry, .. }
-            | Key::Patch { text: entry, .. }
-            | Key::Header { text: entry } = key
-            {
-                // The count stays on the line of the word before it, and a value range stays
-                // in one piece.
-                let joined = match entry.rfind(" (") {
-                    Some(at) => format!("{}\u{a0}{}", &entry[..at], &entry[at + 1..]),
-                    None => entry.clone(),
-                };
-                let joined = unbroken_values(&joined);
-                *entry = wrap(&joined, limit, text.legend)
-                    .join("\n")
-                    .replace('\u{a0}', " ");
-            }
-        }
-    }
-    let spec = FigureSpec {
-        width: f64::from(figure.width),
-        title: figure.title.clone(),
-        legend,
-        rows: vec![PanelRow::single(200.0, panel)],
-        notes: style.notes.clone(),
-        items: style.items,
+    Ok(DrawnPanel {
+        panel,
+        keys,
+        guides,
         plotted,
         skipped: n - plotted,
-        fixed_height: Some(f64::from(figure.height)),
-        text,
-        options: FrameOptions {
-            legend_beside: style.legend_beside,
-            quiet_count: !style.count_note,
-            subscripts: style.subscripts,
-        },
-    };
-    crate::sso_frame::render(&spec)
+    })
 }
