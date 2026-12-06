@@ -146,9 +146,12 @@ def test_population_progress_shows_each_pair_once_with_style_overrides() -> None
                 ("next", result.history[-1].population),
             ):
                 assert_xy_data((axis,), identifier, expected[:, [first, second]])
-    # The bounds [-1, 1] are shown with a 3 % display margin on each side.
-    np.testing.assert_allclose(plotted.axes[0].get_xlim(), [-1.06, 1.06])
-    np.testing.assert_allclose(plotted.axes[0].get_ylim(), [-1.06, 1.06])
+    # The designs fill less than a third of the bounds [-1, 1], so the axes zoom to them.
+    figure = plotted.axes[0].get_figure(root=True)
+    assert figure is not None
+    assert any("axes zoomed to the designs" in text.get_text() for text in figure.texts)
+    for limits in (plotted.axes[0].get_xlim(), plotted.axes[0].get_ylim()):
+        assert -1.0 < limits[0] < limits[1] < 1.0
 
 
 def test_population_progress_selected_variables_show_every_selected_pair() -> None:
@@ -474,7 +477,8 @@ def test_single_column_stage_figure_has_print_width_and_text_size() -> None:
     plotted = plot_population_progress(result, stage="differential_evolution", column="single")
     assert not isinstance(plotted, AnimationController)
     assert plotted.figure.get_figwidth() == pytest.approx(3.4)
-    tick_label = plotted.axes[0].get_xticklabels()[0]
+    # The upper row of a pair hides its x tick labels; the lower row shows them.
+    tick_label = plotted.axes[2].get_xticklabels()[0]
     # Tick labels take the base text size of the figure style.
     assert tick_label.get_fontsize() == pytest.approx(9.0)
     with pytest.raises(ValueError, match="column"):
@@ -791,7 +795,7 @@ def test_subplot_grid_honors_the_requested_rows_and_columns() -> None:
     )
     assert not isinstance(default_layout, AnimationController)
     default_grid = default_layout.axes[0].get_subplotspec().get_gridspec()
-    assert (default_grid.nrows, default_grid.ncols) == (2, 3)
+    assert (default_grid.nrows, default_grid.ncols) == (3, 2)
     single_row = plot_population_progress(
         result, stage="particle_swarm", show_contour=False, number_of_rows=1
     )

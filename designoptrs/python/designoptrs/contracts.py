@@ -7016,6 +7016,7 @@ class StagePanel(TypedDict):
     x_limits: tuple[float, float]
     y_limits: tuple[float, float]
     equal_aspect: bool
+    zoomed: bool
     outside: FloatArray
 
 class PopulationStageData(TypedDict):
@@ -7027,6 +7028,7 @@ class PopulationStageData(TypedDict):
     grid: list[int]
     panels: list[StagePanel]
     title: list[str]
+    notes: list[str]
     footnote: str | None
     zoomed_variables: list[int]
     outside_markers: int

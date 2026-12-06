@@ -412,6 +412,7 @@ fn panel_to_python<'py>(py: Python<'py>, panel: &StagePanel) -> PyResult<Bound<'
     result.set_item("x_limits", panel.x_limits)?;
     result.set_item("y_limits", panel.y_limits)?;
     result.set_item("equal_aspect", panel.equal_aspect)?;
+    result.set_item("zoomed", panel.zoomed)?;
     result.set_item("outside", points_array(py, &panel.outside))?;
     Ok(result)
 }
@@ -433,6 +434,7 @@ fn stage_data_to_python<'py>(
     result.set_item("grid", data.grid)?;
     result.set_item("panels", panels)?;
     result.set_item("title", &data.title)?;
+    result.set_item("notes", &data.notes)?;
     result.set_item("footnote", &data.footnote)?;
     result.set_item("zoomed_variables", &data.zoomed_variables)?;
     result.set_item("outside_markers", data.outside_markers)?;
@@ -466,7 +468,7 @@ fn stage_data_to_python<'py>(
 ///   `[across, up]` pairs or None).
 ///
 /// Output: a dictionary with `stage`, `iteration`, `population_size`, `pairs`, `grid`
-/// (`[rows, columns]`), `panels`, `title`, `footnote`, `zoomed_variables`, and `outside_markers`.
+/// (`[rows, columns]`), `panels`, `title`, `notes`, `footnote`, `zoomed_variables`, and `outside_markers`.
 /// Layer points keep nonfinite positions. Errors (`ValueError`): a mixed history, misaligned
 /// arrays, an index outside the population, a frame outside the records, and an unknown key.
 #[pyfunction(name = "population_stage_data", signature = (history, *, frame=None, contour=None, style=None))]

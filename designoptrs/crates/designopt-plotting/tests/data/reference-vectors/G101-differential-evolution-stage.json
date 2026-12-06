@@ -158,7 +158,7 @@
  "expected": {
   "title": [
    "Differential evolution, iteration 1, population size 6",
-   "highlighted: target 2; its donor is built from members 3, 4, 5; its trial is accepted"
+   "highlighted: target 2; donor members r1, r2, r3 = 3, 4, 5; trial accepted"
   ],
   "panels": [
    {
@@ -369,7 +369,7 @@
         0.5
        ],
        "role": "target",
-       "name": "target 2, 3"
+       "name": "target 2, r1"
       },
       {
        "point": [
@@ -385,7 +385,7 @@
         0.2
        ],
        "role": "member",
-       "name": "4"
+       "name": "r2"
       },
       {
        "point": [
@@ -393,7 +393,7 @@
         -0.7
        ],
        "role": "member",
-       "name": "5"
+       "name": "r3"
       }
      ]
     },
@@ -422,7 +422,7 @@
       "present": true
      },
      {
-      "text": "its donor members",
+      "text": "donor members of the target",
       "present": true
      },
      {
@@ -432,7 +432,7 @@
     ]
    },
    {
-    "heading": "2. donor vectors",
+    "heading": "2. donor vectors: x_r1 + F (x_r2 \u2212 x_r3)",
     "layers": [
      {
       "role": "population member",
@@ -524,7 +524,7 @@
     ],
     "connectors": [
      {
-      "role": "member to its donor vector",
+      "role": "base member x_r1 to its donor vector",
       "dashed": false,
       "polylines": [
        [
@@ -543,26 +543,6 @@
          0.5
         ],
         [
-         1.0,
-         0.65
-        ]
-       ],
-       [
-        [
-         -0.6,
-         0.2
-        ],
-        [
-         1.0,
-         0.65
-        ]
-       ],
-       [
-        [
-         0.5,
-         0.5
-        ],
-        [
          0.15000000000000002,
          0.95
         ]
@@ -571,46 +551,6 @@
         [
          -0.6,
          0.2
-        ],
-        [
-         0.15000000000000002,
-         0.95
-        ]
-       ],
-       [
-        [
-         0.1,
-         -0.7
-        ],
-        [
-         0.15000000000000002,
-         0.95
-        ]
-       ],
-       [
-        [
-         -0.6,
-         0.2
-        ],
-        [
-         -0.39999999999999997,
-         0.050000000000000044
-        ]
-       ],
-       [
-        [
-         0.1,
-         -0.7
-        ],
-        [
-         -0.39999999999999997,
-         0.050000000000000044
-        ]
-       ],
-       [
-        [
-         -0.3,
-         -0.4
         ],
         [
          -0.39999999999999997,
@@ -633,68 +573,8 @@
          -0.4
         ],
         [
-         -0.30000000000000004,
-         -1.0
-        ]
-       ],
-       [
-        [
-         0.5,
-         0.5
-        ],
-        [
-         -0.30000000000000004,
-         -1.0
-        ]
-       ],
-       [
-        [
          -0.3,
          -0.4
-        ],
-        [
-         -0.3,
-         -0.4
-        ]
-       ],
-       [
-        [
-         0.5,
-         0.5
-        ],
-        [
-         -0.3,
-         -0.4
-        ]
-       ],
-       [
-        [
-         0.5,
-         0.5
-        ],
-        [
-         -0.3,
-         -0.4
-        ]
-       ],
-       [
-        [
-         0.5,
-         0.5
-        ],
-        [
-         0.5,
-         0.5
-        ]
-       ],
-       [
-        [
-         0.5,
-         0.5
-        ],
-        [
-         0.5,
-         0.5
         ]
        ],
        [
@@ -711,48 +591,61 @@
      }
     ],
     "arrows": [],
-    "step": null,
+    "step": [
+     [
+      0.5,
+      0.5
+     ],
+     [
+      0.15000000000000002,
+      0.95
+     ]
+    ],
     "highlight": {
      "links": [
-      [
-       [
-        0.5,
-        0.5
-       ],
-       [
-        0.15000000000000002,
-        0.95
-       ]
-      ],
-      [
-       [
-        -0.6,
-        0.2
-       ],
-       [
-        0.15000000000000002,
-        0.95
-       ]
-      ],
       [
        [
         0.1,
         -0.7
        ],
        [
-        0.15000000000000002,
-        0.95
+        -0.6,
+        0.2
        ]
       ]
      ],
      "rings": [
       {
        "point": [
+        0.5,
+        0.5
+       ],
+       "role": "member",
+       "name": "r1"
+      },
+      {
+       "name": "r2",
+       "point": [
+        -0.6,
+        0.2
+       ],
+       "role": "member"
+      },
+      {
+       "name": "r3",
+       "point": [
+        0.1,
+        -0.7
+       ],
+       "role": "member"
+      },
+      {
+       "name": "donor",
+       "point": [
         0.15000000000000002,
         0.95
        ],
-       "role": "donor",
-       "name": "donor"
+       "role": "donor"
       }
      ]
     },
@@ -771,12 +664,20 @@
       "present": true
      },
      {
-      "text": "member to its donor vector",
+      "text": "base member x_r1 to its donor vector",
       "present": true
      },
      {
-      "text": "its donor vector",
+      "text": "donor vector of the target",
       "present": true
+     },
+     {
+      "present": true,
+      "text": "step of the target: x_r1 to its donor vector"
+     },
+     {
+      "present": true,
+      "text": "difference x_r3 to x_r2"
      }
     ]
    },
@@ -996,7 +897,7 @@
       "present": true
      },
      {
-      "text": "its trial vector",
+      "text": "trial vector of the target",
       "present": true
      }
     ]
@@ -1137,7 +1038,7 @@
       "present": true
      },
      {
-      "text": "its trial vector",
+      "text": "trial vector of the target",
       "present": true
      }
     ]

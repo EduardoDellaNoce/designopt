@@ -470,12 +470,11 @@ fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
             records: vec![record.view()],
         };
         let data = population_stage_data(&history, None, None, &named(2)).unwrap();
-        let limit = |key: &str| (number(&case[key][0]), number(&case[key][1]));
-        for panel in &data.panels {
-            for (actual, expected) in [
-                (panel.x_limits, limit("x_limits")),
-                (panel.y_limits, limit("y_limits")),
-            ] {
+        let limits = case["panel_limits"].as_array().expect("panel limits");
+        assert_eq!(data.panels.len(), limits.len(), "{name}: panels");
+        for (panel, expected) in data.panels.iter().zip(limits) {
+            let limit = |axis: usize| (number(&expected[axis][0]), number(&expected[axis][1]));
+            for (actual, expected) in [(panel.x_limits, limit(0)), (panel.y_limits, limit(1))] {
                 assert!(
                     (actual.0 - expected.0).abs() <= 1e-12
                         && (actual.1 - expected.1).abs() <= 1e-12,
@@ -488,7 +487,7 @@ fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
             case["outside_markers"].as_u64().expect("count"),
             "{name}"
         );
-        let zoom_line = data.title.iter().find(|l| l.starts_with("axes zoomed"));
+        let zoom_line = data.notes.iter().find(|l| l.contains("axes zoomed"));
         assert_eq!(
             zoom_line.map(String::as_str),
             case["zoom_line"].as_str(),

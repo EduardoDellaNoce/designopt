@@ -63,9 +63,18 @@ impl Node {
         found.iter().map(|group| group.children.len()).sum()
     }
 
-    /// Return the nested panel documents of a composed figure.
+    /// Return the nested panel documents of a composed figure, without a legend cell.
     fn panels(&self) -> Vec<&Node> {
-        self.children.iter().filter(|c| c.name == "svg").collect()
+        self.children
+            .iter()
+            .filter(|c| {
+                c.name == "svg"
+                    && !c
+                        .children
+                        .iter()
+                        .any(|g| g.attribute("class") == Some("figure-legend"))
+            })
+            .collect()
     }
 
     /// Return all text of the element and its descendants.
