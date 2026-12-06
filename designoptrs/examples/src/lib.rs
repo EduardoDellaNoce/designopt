@@ -78,12 +78,13 @@ pub const ARCHIVE_FOLDER: &str = "Files";
 #[cfg(feature = "figure-export")]
 const PNG_SCALE: f64 = 2.0;
 
-/// Panel size in pixels, `[width, height]`, of the figures that keep their size: 640 x 480.
+/// Panel size in pixels, `[width, height]`, of the multi-panel figures and drawings: 640 x 453, the
+/// full-width ISO landscape shape of `designopt_plotting::style::figure_size`.
 ///
-/// Multi-panel figures and to-scale drawings use this size instead of a figure shape of
-/// `designopt_plotting::style::figure_size`: the panel count of a multi-panel figure sets its frame,
-/// and a truss drawing is drawn to scale.
-pub const PANEL_SIZE: [u32; 2] = [640, 480];
+/// A multi-panel view takes this size per panel and fits its whole figure to the nearest figure
+/// shape. The ISO ratio (√2) keeps its shape when panels double: a 2 by 2 grid of these panels is
+/// again an ISO figure. A truss drawing keeps its scale inside the frame.
+pub const PANEL_SIZE: [u32; 2] = [640, 453];
 
 /// Return the height of a view that goes below a grid title inside a frame, so the titled figure keeps the frame size.
 ///

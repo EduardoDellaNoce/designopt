@@ -250,8 +250,10 @@ pub struct FigureOptions {
 impl Default for FigureOptions {
     /// Return the defaults that the field docs state.
     fn default() -> Self {
-        let [width, height] =
-            style::figure_size(style::FigureShape::Landscape, style::FigureColumn::Full);
+        let [width, height] = style::figure_size(
+            style::FigureShape::GoldenLandscape,
+            style::FigureColumn::Full,
+        );
         Self {
             title: String::new(),
             width,

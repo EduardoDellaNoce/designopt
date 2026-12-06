@@ -298,7 +298,9 @@ fn one_and_two_row_views_fill_the_golden_frame() {
         let size = root_size(&view.plot.svg);
         assert!(size[0] == 453 && size[1] >= 280, "{}: {size:?}", view.name);
         if view.name == "TotalMeasure" {
-            assert_eq!(size, [453, 280]);
+            // One axes at least 0.565 times the width high, with its legend, cost axis, and
+            // final-value title, takes the square-root-of-two portrait frame.
+            assert_eq!(size, [453, 641]);
         }
     }
     // A third variable that repeats the first one.
@@ -326,10 +328,10 @@ fn attribute(element: &str, name: &str) -> Option<f64> {
     element[start..end].parse().ok()
 }
 
-/// A tall line-end name stack grows its row and the figure, so every name stays in the image.
+/// A tall line-end name stack names only the highest and lowest lines, inside the 396-pixel frame.
 #[test]
-fn tall_name_stack_grows_the_item_view() {
-    let widths = Array2::from_elem((5, 30), 0.9);
+fn tall_name_stack_names_only_the_extreme_lines() {
+    let widths = Array2::from_shape_fn((5, 30), |(_, j)| 0.3 + 0.02 * j as f64);
     let history = SsoRunHistory {
         normalized_interval_size_before_trim: Some(widths.clone()),
         normalized_interval_size_after_trim: Some(widths),
@@ -342,24 +344,26 @@ fn tall_name_stack_grows_the_item_view() {
         .unwrap();
     let svg = &view.plot.svg;
     let height = f64::from(root_size(svg)[1]);
-    assert!(height > 396.0, "the view keeps the 396-pixel frame");
-    let mut names = 0;
+    assert_eq!(height, 396.0);
+    let mut names = Vec::new();
     for piece in svg.split("<text ").skip(1) {
         let (element, rest) = piece.split_once('>').unwrap();
         let (Some(y), Some(size)) = (attribute(element, "y"), attribute(element, "font-size"))
         else {
             continue;
         };
-        if !rest.starts_with('x') {
+        let text = visible(&rest[..rest.find("</text>").unwrap()]);
+        // Line-end names start at their anchor; legend entries do not name an anchor.
+        if !text.starts_with('x') || !element.contains("text-anchor=\"start\"") {
             continue;
         }
-        names += 1;
         assert!(
             y - size >= 0.0 && y + 0.25 * size <= height,
             "a variable name at y = {y} leaves the {height}-pixel image"
         );
+        names.push(text);
     }
-    assert!(names >= 30, "only {names} variable names drawn");
+    assert_eq!(names.len(), 2, "line-end names {names:?}");
 }
 
 /// The growth view draws only the target that the run used.
@@ -418,14 +422,39 @@ fn growth_view_draws_only_the_run_target() {
     );
 }
 
-/// An early peak far above the trimmed measure is named on the top edge of the axis.
+/// An early peak far above the trimmed measure is marked on the top edge and named in the caption.
 #[test]
 fn off_scale_measure_names_its_value() {
     // The peak 100 lies above five times the largest trimmed measure 1.8, so the axis stops at 4.5.
     let views = sso_metric_views(&box_fixture(), &SsoMetricOptions::default()).unwrap();
     let total = &views[0];
     assert_eq!(total.name, "TotalMeasure");
-    assert!(total.plot.svg.contains("k = 1: 100 (off scale)"));
+    assert!(
+        visible(&total.plot.svg)
+            .contains("off scale, marked at the top: V before trimming at k = 1: 100"),
+        "{}",
+        visible(&total.plot.svg)
+    );
+}
+
+/// Measures more than eight decades below the peak are marked on the bottom edge and named.
+#[test]
+fn tiny_early_measures_are_marked_below_the_log_axis() {
+    // The axis spans 10^-8 to 10^0 below the peak 0.5; the first two measures lie below it.
+    let measures = vec![1e-20, 1e-12, 1e-3, 0.5, 0.1];
+    let history = SsoRunHistory {
+        measure_before_trim: measures.clone(),
+        measure_after_trim: measures,
+        normalized_measure: None,
+        final_measure: Some(0.1),
+        ..shared(SsoRunKind::Box)
+    };
+    let views = sso_metric_views(&history, &SsoMetricOptions::default()).unwrap();
+    let text = visible(&views[0].plot.svg);
+    assert!(
+        text.contains("off scale, marked at the bottom: V after trimming at k = 1: 1.00 × 10-20; k = 2: 1.00 × 10-12"),
+        "{text}"
+    );
 }
 
 /// Misaligned series and a stage of the wrong run kind are input errors.
@@ -460,11 +489,29 @@ fn reference(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// Escape a reference text as the SVG writes it.
-fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+/// Return the visible text of SVG markup: the tags removed, entities decoded, and the minus sign
+/// written as a hyphen. Each `<text>` element starts a new word, so a wrapped note reads as one
+/// line.
+fn visible(svg: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for (i, c) in svg.char_indices() {
+        match c {
+            '<' => {
+                inside = true;
+                if svg[i..].starts_with("<text") && !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            '>' => inside = false,
+            _ if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .replace('\u{2212}', "-")
 }
 
 /// The view names and texts of the three fixtures match DesignOptPy.
@@ -488,9 +535,10 @@ fn metric_views_match_the_reference_vectors() {
             .collect();
         assert_eq!(names, expected, "case {}", case["name"]);
         for (view, texts) in case["texts"].as_object().unwrap() {
-            let svg = &views.iter().find(|v| v.name == *view).unwrap().plot.svg;
+            let svg = visible(&views.iter().find(|v| v.name == *view).unwrap().plot.svg);
             for text in texts.as_array().unwrap() {
-                let text = escaped(text.as_str().unwrap());
+                // The SVG writes a subscript as a smaller text, without the underscore.
+                let text = text.as_str().unwrap().replace('_', "");
                 assert!(
                     svg.contains(&text),
                     "case {}: {view} lacks {text}",

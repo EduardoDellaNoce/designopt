@@ -18,12 +18,16 @@ axis labels of all panels.
 Zoom. A converged population fills a tiny part of the design space, so on the full bounds
 every panel shows one dot. A static figure therefore zooms each variable whose designs fill a
 small part of its axis range. It zooms by variable, not by panel, so panels that share a
-variable keep one scale. Quantiles set the window, so a few far outliers do not block the
-zoom; such markers are clipped, marked by grey triangles on the nearest edge, and counted in
-the title. A variable whose designs have collapsed to a point keeps the full view, so operators
-that still reach far stay visible. Panels with equal scaling keep true arrow directions, so
-they zoom only when every shown variable zooms. An animation keeps the bounds, so its frames
-stay comparable.
+variable keep one scale. The central designs set the window, so a few far outliers of a large
+population do not block the zoom; such markers are clipped, marked by grey triangles on the
+nearest edge, and counted in the footnote. A variable whose designs have collapsed to a point
+keeps the full view, so operators that still reach far stay visible. Panels with equal scaling
+keep true arrow directions, so they zoom only when every shown variable zooms. The stages of
+one coordinate pair then zoom on their own, so the parents and children of a converged genetic
+algorithm fill their panels; there, the candidates of other couples do not count, because far
+mutated candidates would hide the decision of the highlighted couple in one glyph. A figure of
+several pairs keeps one window per variable, so the highlighted design keeps its place along a
+row. An animation keeps the bounds, so its frames stay comparable.
 
 :mod:`designoptpy.point.plotting.stages` explains the algorithm-stage views. Objective
 backgrounds are the landscapes of :mod:`designoptpy.point.plotting.base`.
@@ -31,7 +35,7 @@ backgrounds are the landscapes of :mod:`designoptpy.point.plotting.base`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -41,6 +45,7 @@ from matplotlib.animation import FuncAnimation
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
+from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator, ScalarFormatter
 
@@ -48,7 +53,6 @@ from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
     FigureColumn,
-    column_layout,
     figure_size,
     item_color,
 )
@@ -63,6 +67,7 @@ from .animation import (
 from .base import (
     DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
     DENSE_POINTS,
+    DESIGN_MARGIN,
     LandscapeGrid,
     PlotOptions,
     PlotResult,
@@ -71,6 +76,7 @@ from .base import (
     _artist_options,
     _check_landscape_budget,
     _close_new_figures_on_error,
+    _design_limits,
     _figure_context,
     _finalize_plot,
     _finish_owned_figure,
@@ -91,9 +97,16 @@ from .base import (
     _variable_names,
 )
 from .stages import (
+    _CANDIDATES,
+    _FOOTNOTE_LINES,
     _STAGE_NAMES,
+    _UNTITLED_HEIGHTS,
     HIGHLIGHT_GID,
+    STACK_FOOTNOTE_GID,
+    STACK_TOLERANCE,
     FrameUpdate,
+    _add_footnote,
+    _contour_note,
     _filled,
     _fit_stack_footnote,
     _marker_area,
@@ -102,6 +115,13 @@ from .stages import (
     _set_stage_title,
     _stage_panels,
 )
+
+ZOOM_SPAN = 1.0 / 3.0
+"""Largest spread of the central designs at which a variable zooms, as a fraction of its axis range.
+
+A third keeps a population that spreads over a fair part of the bounds in the full view, and
+zooms a swarm or a converged population that would otherwise fill a small corner of each panel.
+"""
 
 MAX_MATRIX_VARIABLES = 6
 """Default number of design variables in the generic population scatterplot matrix (the matrix cap).
@@ -119,10 +139,13 @@ def plot_population(
 ) -> PlotResult:
     """Plot the initial and final populations beside the best-objective history.
 
-    For one variable, the initial and final populations lie on two horizontal rows. Otherwise the
-    first panel projects the first two design coordinates; above two variables, the legend names
-    them. Initial members are open grey circles and final members blue filled circles. An open
-    dark diamond marks the returned best design. The second panel draws the best objective as
+    For one variable, the initial and final populations lie on two horizontal rows over the
+    bounds, each labeled with its population size, and the second panel takes the larger width.
+    Otherwise the first panel projects the first two design coordinates; above two variables, the
+    legend names them. Initial members are open grey circles and final members blue filled
+    circles. An open dark diamond, larger than the markers, marks the returned best design; a note
+    counts the final members on it. The title names the method, the last iteration, and the
+    population size. The second panel draws the best objective as
     steps over the recorded iteration numbers, because it changes only when a generation finds a
     better design. Its axis is logarithmic when its positive values span more than two decades.
 
@@ -160,9 +183,26 @@ def plot_population(
     )
     iterations = np.asarray([0, *[item.iteration for item in result.history]])
     dense = iterations.size > DENSE_POINTS
+    frames = _population_iterations(result)
+    # The record type names the method; a result without generation records keeps the generic
+    # name.
+    method = _STAGE_NAMES.get(
+        str(_resolve_population_stage("auto", frames)) if frames else "none", "Population"
+    )
+    best = np.asarray(result.point, dtype=np.float64).reshape(-1)
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.3))
+        figure, axes_array = plt.subplots(
+            1,
+            2,
+            figsize=(9.4, 4.7),
+            # The strip of one variable needs little width; the history takes the rest.
+            gridspec_kw={"width_ratios": (1.0, 1.5)} if dimension == 1 else None,
+        )
         axes = tuple(np.asarray(axes_array).reshape(-1))
+        figure.suptitle(
+            f"{method}, iteration {result.n_iterations}, "
+            f"population size {result.final_population.shape[0]}"
+        )
         if dimension == 1:
             axes[0].scatter(
                 result.initial_population[:, 0],
@@ -174,9 +214,36 @@ def plot_population(
                 np.ones(result.final_population.shape[0]),
                 **final_options,
             )
-            axes[0].set_yticks([0.0, 1.0], ["initial", "final"])
+            axes[0].set_yticks(
+                [0.0, 1.0],
+                [
+                    f"initial\n{result.initial_population.shape[0]} members",
+                    f"final\n{result.final_population.shape[0]} members",
+                ],
+            )
             axes[0].set_ylim(-0.5, 1.5)
             axes[0].set_xlabel(names[0])
+            # The strip spans the bounds, as the projections of more variables do.
+            low, high = _design_limits(result, 0)
+            margin = DESIGN_MARGIN * (high - low)
+            axes[0].set_xlim(low - margin, high + margin)
+            # Final members on the best design hide under the diamond; a note counts them,
+            # within the stack tolerance of the stage figures.
+            final = result.final_population[:, 0]
+            on_best = int(
+                np.count_nonzero(np.abs(final - best[0]) <= STACK_TOLERANCE * (high - low))
+            )
+            if on_best > 1:
+                axes[0].annotate(
+                    f"{on_best} final members here",
+                    xy=(float(best[0]), 1.0),
+                    xytext=(0.0, -16.0),
+                    textcoords="offset points",
+                    ha="center",
+                    va="top",
+                    fontsize=0.85 * plt.rcParams["font.size"],
+                    color=NEUTRAL_COLOR,
+                )
         else:
             axes[0].scatter(
                 result.initial_population[:, 0], result.initial_population[:, 1], **initial_options
@@ -187,16 +254,15 @@ def plot_population(
             axes[0].set_xlabel(names[0])
             axes[0].set_ylabel(names[1])
             _set_design_axis_limits(axes[0], result, 0, 1)
-        best = np.asarray(result.point, dtype=np.float64).reshape(-1)
         axes[0].plot(
             best[:1],
             best[1:2] if dimension > 1 else [1.0],
             linestyle="None",
             marker="D",
-            markersize=10.0,
+            markersize=13.0,
             markerfacecolor="none",
             markeredgecolor=NEUTRAL_COLOR,
-            markeredgewidth=1.6,
+            markeredgewidth=1.4,
             zorder=4.0,
             clip_on=False,
             in_layout=False,
@@ -376,7 +442,7 @@ def plot_population_progress(
     large populations take smaller markers. Two variables give one panel, the first variable
     across. More variables give the lower triangle of a scatterplot matrix (see the module
     docstring). A static figure zooms variables whose designs fill a small part of their axis
-    range, and its title says so. Without retained generation records, or for one variable, a
+    range, and its footnote says so. Without retained generation records, or for one variable, a
     static call returns the figure of :func:`plot_population`.
 
     Parameters
@@ -480,7 +546,6 @@ def plot_population_progress(
     """
 
     column = parse_choice(column, ("full", "single"), name="column")
-    layout = column_layout(column)
     single_column_rejected = "column='single' applies to the algorithm-stage figures only."
     if result.problem.bounds.dimension < 2 and animate:
         raise ValueError("animated population progress requires at least two variables.")
@@ -544,13 +609,23 @@ def plot_population_progress(
         figure.draw_without_rendering()
         update(len(frames) - 1)
         _sync_legend_entries(figure, keep_slots=False)
-        _zoom_to_designs(figure, axes)
+        _zoom_to_designs(
+            figure,
+            axes,
+            # The four stages of the one pair are the four panels, in stage order. A figure of
+            # several pairs keeps one window per variable in every stage, so the highlighted
+            # design keeps its place along each row.
+            [axes[number::4] for number in range(4)]
+            if resolved_stage in ("differential_evolution", "genetic_algorithm") and len(axes) == 4
+            else [],
+            equal_scale=resolved_stage in ("none", "particle_swarm"),
+        )
         # The title is final here. A one-column figure breaks it into lines and grows by its
         # height before the layout pass, so the panels keep their size and take their final
         # place.
-        _set_stage_title(figure, figure.get_suptitle(), layout, fit_height=True)
+        _set_stage_title(figure, figure.get_suptitle(), fit_height=True)
         # Names and counts are placed again in the zoomed panel geometry. The frame update
-        # writes its own title, so the title with the zoom caption is restored.
+        # writes its own title, so the fitted title is restored.
         title = figure.get_suptitle()
         figure.draw_without_rendering()
         update(len(frames) - 1)
@@ -615,24 +690,55 @@ def _edge_glyphs(
             )
 
 
-def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
-    """Zoom each variable whose shown designs fill a small part of its axis range.
-
-    The function collects the shown marker positions of every panel by variable, through the axis
-    labels. A variable zooms when its central designs, between the 1 and 99 percent quantiles,
-    span at most 15 percent of its axis range and more than 1e-5 of it. The highlighted designs
-    always count as central. The new limits are 1.2 times that span, in every panel that shows
-    the variable. A figure with equal-scaling panels (particle swarm) zooms only when every shown
-    variable zooms, with one common window size. The title then names the zoomed variables and
-    counts the markers outside the new limits. The module docstring explains the reasons.
+def _central_span(values: np.ndarray) -> tuple[float, float]:
+    """Return the range of the central designs of one variable.
 
     Parameters
     ----------
-    figure : Figure
-        Static population figure, already drawn for its last frame.
-    axes : Sequence[Axes]
-        Its panels, labeled with one variable name per axis.
+    values : np.ndarray
+        Finite marker coordinates, at least one.
+
+    Returns
+    -------
+    tuple[float, float]
+        The smallest and largest value after the ``floor(0.01 n)`` smallest and largest of the
+        ``n`` values are left out. Up to 99 values, every value counts, so no design of a small
+        population lies outside its window; a few far outliers of a large population do not block
+        the zoom.
     """
+    ordered = np.sort(values)
+    trim = int(0.01 * ordered.size)
+    return float(ordered[trim]), float(ordered[ordered.size - 1 - trim])
+
+
+def _zoom_windows(
+    axes: Sequence[Axes],
+    equal_scale: bool = True,
+    shown: Mapping[str, tuple[float, float]] | None = None,
+    leave_out: Iterable[PathCollection] = (),
+) -> tuple[dict[str, tuple[float, float]], set[str]]:
+    """Return the zoom windows of the variables that qualify in a set of panels.
+
+    Parameters
+    ----------
+    axes : Sequence[Axes]
+        Panels, labeled with one variable name per axis.
+    equal_scale : bool
+        True keeps the equal scaling of equal-scaled panels (see :func:`_zoom_to_designs`).
+    shown : Mapping[str, tuple[float, float]] | None
+        Windows that replace the axis limits of their variables as the shown ranges, such as
+        those of a zoom of the whole figure; None uses the axis limits.
+    leave_out : Iterable[PathCollection]
+        Marker sets that do not count for the windows, such as the genetic-algorithm candidates
+        outside the highlighted couple; empty counts every marker set.
+
+    Returns
+    -------
+    tuple[dict[str, tuple[float, float]], set[str]]
+        The window of each zoomed variable, and the names of every shown variable. See
+        :func:`_zoom_to_designs` for the rule.
+    """
+    left_out = set(leave_out)
     values: dict[str, list[np.ndarray]] = {}
     highlighted: dict[str, list[np.ndarray]] = {}
     ranges: dict[str, tuple[float, float]] = {}
@@ -641,8 +747,9 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
             continue
         ranges.setdefault(axis.get_xlabel(), axis.get_xlim())
         ranges.setdefault(axis.get_ylabel(), axis.get_ylim())
+        ranges.update({name: window for name, window in (shown or {}).items() if name in ranges})
         for collection in axis.collections:
-            if isinstance(collection, PathCollection):
+            if isinstance(collection, PathCollection) and collection not in left_out:
                 offsets = np.asarray(collection.get_offsets(), dtype=np.float64).reshape(-1, 2)
                 values.setdefault(axis.get_xlabel(), []).append(offsets[:, 0])
                 values.setdefault(axis.get_ylabel(), []).append(offsets[:, 1])
@@ -657,7 +764,7 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
         span = high - low
         if data.size == 0 or not span > 0.0:
             continue
-        central_low, central_high = (float(value) for value in np.quantile(data, [0.01, 0.99]))
+        central_low, central_high = _central_span(data)
         # The highlighted designs (rings with names) stay inside the window, so no name is
         # drawn beside a clipped design.
         traced = np.concatenate(highlighted.get(name, [np.empty(0)]))
@@ -665,7 +772,7 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
         if traced.size:
             central_low = min(central_low, float(traced.min()))
             central_high = max(central_high, float(traced.max()))
-        if central_high - central_low > 0.15 * span:
+        if central_high - central_low > ZOOM_SPAN * span:
             continue
         # A population collapsed to a point (spread below a hundred-thousandth of the range)
         # keeps the full view: a window that narrow would show one marker and hide the
@@ -675,19 +782,46 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
         half = 0.6 * (central_high - central_low)
         center = 0.5 * (central_low + central_high)
         zoomed[name] = (center - half, center + half)
-    if not zoomed:
-        return
-    equal = [axis for axis in axes if axis.axison and axis.get_aspect() == 1.0]
-    if equal:
+    if zoomed and equal_scale and any(axis.axison and axis.get_aspect() == 1.0 for axis in axes):
         # Equal scaling shows true directions (particle velocities). It survives a zoom only
         # when every shown variable is zoomed, with one window size for all of them.
         if set(zoomed) != set(values):
-            return
+            return {}, set(values)
         common = max(0.5 * (high - low) for low, high in zoomed.values())
         zoomed = {
             name: (0.5 * (low + high) - common, 0.5 * (low + high) + common)
             for name, (low, high) in zoomed.items()
         }
+    return zoomed, set(values)
+
+
+def _apply_zoom(
+    figure: Figure,
+    axes: Sequence[Axes],
+    zoomed: Mapping[str, tuple[float, float]],
+    equal_scale: bool = True,
+) -> tuple[int, bool]:
+    """Set the zoom windows of a set of panels and mark the designs outside them.
+
+    Parameters
+    ----------
+    figure : Figure
+        Static population figure.
+    axes : Sequence[Axes]
+        Panels whose variables zoom.
+    zoomed : Mapping[str, tuple[float, float]]
+        Window of each zoomed variable, from :func:`_zoom_windows`.
+    equal_scale : bool
+        True keeps the equal scaling of a panel whose two variables zoom; False gives every
+        zoomed panel automatic scaling.
+
+    Returns
+    -------
+    tuple[int, bool]
+        The number of markers outside the windows, and whether an equal-scaled panel lost its
+        equal scaling.
+    """
+    equal = [axis for axis in axes if equal_scale and axis.axison and axis.get_aspect() == 1.0]
     outside = 0
     for axis in axes:
         if not axis.axison:
@@ -697,7 +831,7 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
             both and axis in equal
         ):
             # A zoomed panel without equal scaling uses automatic scaling. An equal-scaled panel
-            # keeps equal scaling, because the guard above zooms it only together with every
+            # keeps equal scaling, because _zoom_windows zooms it only together with every
             # shown variable and with one window size.
             axis.set_aspect("auto")
         if axis.get_xlabel() in zoomed or axis.get_ylabel() in zoomed:
@@ -729,21 +863,162 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
             if name in zoomed:
                 set_limits(*zoomed[name])
                 # Few ticks with full numbers: long numbers of a narrow window need room, and
-                # an offset text (a power of ten) would collide with the legend above.
-                coordinate_axis.set_major_locator(MaxNLocator(3))
+                # an offset text (a power of ten) would collide with the legend above. A
+                # full-width panel takes at least three ticks, the small panels of a one-column
+                # figure two.
+                coordinate_axis.set_major_locator(
+                    MaxNLocator(2) if figure in _UNTITLED_HEIGHTS else MaxNLocator(3, min_n_ticks=3)
+                )
                 formatter = coordinate_axis.get_major_formatter()
                 if isinstance(formatter, ScalarFormatter):
                     formatter.set_useOffset(False)
                     formatter.set_scientific(False)
-    unequal = any(axis.axison and axis.get_aspect() != 1.0 for axis in equal)
+    return outside, any(axis.axison and axis.get_aspect() != 1.0 for axis in equal)
+
+
+def _joined_names(names: Iterable[str]) -> str:
+    """Join variable names in sorted order; mathtext names join inside one expression."""
+    shown = sorted(names)
+    if all(len(name) > 1 and name[0] == name[-1] == "$" for name in shown):
+        # One expression never breaks between names.
+        return "$" + r",\,".join(name[1:-1] for name in shown) + "$"
+    return ", ".join(shown)
+
+
+def _zoom_to_designs(
+    figure: Figure,
+    axes: Sequence[Axes],
+    stage_groups: Sequence[Sequence[Axes]] = (),
+    equal_scale: bool = True,
+) -> None:
+    """Zoom each variable whose shown designs fill a small part of its axis range.
+
+    The function collects the shown marker positions of every panel by variable, through the axis
+    labels. A variable zooms when its central designs (:func:`_central_span`) span at most
+    :data:`ZOOM_SPAN` of its axis range and more than 1e-5 of it. The highlighted designs always
+    count as central. The new limits are 1.2 times that span, in every panel that shows the
+    variable. With ``equal_scale``, a figure with equal-scaling panels zooms only when every shown
+    variable zooms, with one common window size; otherwise each zoomed variable takes its own
+    window and the zoomed panels lose equal scaling. Then each stage of ``stage_groups`` tries
+    the same rule on its own panels, in the ranges that the first zoom leaves, without the marker
+    sets of the genetic-algorithm candidates. The footnote then names the
+    zoomed variables (and stages) and counts the markers outside the new limits. The module
+    docstring explains the reasons.
+
+    Parameters
+    ----------
+    figure : Figure
+        Static population figure, already drawn for its last frame, with a footnote of
+        :func:`~designoptpy.point.plotting.stages._add_footnote`.
+    axes : Sequence[Axes]
+        Its panels, labeled with one variable name per axis.
+    stage_groups : Sequence[Sequence[Axes]]
+        The panels of each stage, in stage order, for a staged figure; empty otherwise.
+    equal_scale : bool
+        True for views whose arrows need true directions (particle velocities) and for the
+        generic view. The stage operators of differential evolution and the genetic algorithm
+        keep parallel lines parallel under any axis scaling, so their panels zoom each variable
+        to its own window and fill their grid cells.
+    """
+    zoomed, _ = _zoom_windows(axes, equal_scale)
+    # A stage whose marks stay close (the parents and children of a converged genetic
+    # algorithm) zooms further on its own, in the ranges that the zoom of the whole figure
+    # leaves. The candidates of the genetic algorithm outside the highlighted couple do not
+    # count there: far mutated candidates would hide the decision of the couple in one glyph.
+    extra = [_zoom_windows(group, equal_scale, zoomed, _CANDIDATES)[0] for group in stage_groups]
+    without_candidates = [
+        any(collection in _CANDIDATES for axis in group for collection in axis.collections)
+        for group in stage_groups
+    ]
+    if not zoomed and not any(extra):
+        return
+    outside = 0
+    unequal = False
+    if stage_groups:
+        for group, windows in zip(stage_groups, extra, strict=True):
+            if zoomed or windows:
+                count, lost = _apply_zoom(figure, group, {**zoomed, **windows}, equal_scale)
+                outside += count
+                unequal = unequal or lost
+    else:
+        outside, unequal = _apply_zoom(figure, axes, zoomed, equal_scale)
+    # Stages with the same further-zoomed variables and the same rule share one note.
+    by_names: dict[tuple[str, bool], list[str]] = {}
+    for number, (windows, partial) in enumerate(
+        zip(extra, without_candidates, strict=True), start=1
+    ):
+        if windows:
+            by_names.setdefault((_joined_names(windows), partial), []).append(str(number))
+    zoom_notes = [
+        f"axes zoomed to the designs in {_joined_names(zoomed)} (not the bounds)" if zoomed else "",
+        *(
+            f"{'stage' if len(numbers) == 1 else 'stages'} {', '.join(numbers)}: axes zoomed to "
+            f"the designs of {'this stage' if len(numbers) == 1 else 'these stages'} in {names}"
+            + (", without the candidates of other couples" if partial else "")
+            for (names, partial), numbers in by_names.items()
+        ),
+    ]
     notes = [
-        f"axes zoomed to the designs in {', '.join(sorted(zoomed))} (not the bounds)",
+        "; ".join(note for note in zoom_notes if note),
         f"{outside} markers outside the views in total (grey triangles at the edges)"
         if outside
         else "",
         "some panels not to scale" if unequal else "",
     ]
-    figure.suptitle(f"{figure.get_suptitle()}\n" + ", ".join(note for note in notes if note))
+    _add_footnote(figure, ", ".join(note for note in notes if note))
+    _note_single_band(
+        figure,
+        [
+            axis
+            for group, windows in zip(stage_groups or [axes], extra or [zoomed], strict=True)
+            if zoomed or windows
+            for axis in group
+        ],
+    )
+
+
+def _note_single_band(figure: Figure, axes: Sequence[Axes]) -> None:
+    """Say in the contour footnote when every zoomed panel shows one band of the shading.
+
+    A zoomed window can lie inside one contour band, so the shading that the footnote explains
+    is not visible there. The contour line of the footnote then says so, so a reader does not
+    look for level boundaries.
+
+    Parameters
+    ----------
+    figure : Figure
+        Static population figure.
+    axes : Sequence[Axes]
+        Its zoomed panels.
+    """
+    filled = [
+        (axis, collection)
+        for axis in axes
+        for collection in axis.collections
+        if isinstance(collection, ContourSet) and collection.filled
+    ]
+    if not filled:
+        return
+    for axis, contours in filled:
+        (x_low, x_high), (y_low, y_high) = axis.get_xlim(), axis.get_ylim()
+        bands = 0
+        for path in contours.get_paths():
+            vertices = np.asarray(path.vertices, dtype=np.float64)
+            if vertices.size and np.any(
+                (vertices[:, 0] >= x_low)
+                & (vertices[:, 0] <= x_high)
+                & (vertices[:, 1] >= y_low)
+                & (vertices[:, 1] <= y_high)
+            ):
+                bands += 1
+        if bands:
+            # A level boundary crosses the window, so two or more bands show.
+            return
+    notes, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
+    lines = notes.split("\n")
+    if lines[0].startswith("shaded bands"):
+        lines[0] = "shaded bands: objective contours; the zoomed views lie inside one band"
+        _FOOTNOTE_LINES[figure] = ("\n".join(lines), stack)
 
 
 def _progress_figure(
@@ -998,14 +1273,17 @@ def _current_next_panels(
     pairs, cells, shown = _population_matrix(full_dimension, selected_variables)
     matrix_size = cells[-1][0] + 1
     if matrix_size == 1:
-        figure, axis = plt.subplots(figsize=figure_size("landscape"))
+        # One panel with equal scaling: the square shape leaves no empty side bands.
+        figure, axis = plt.subplots(figsize=figure_size("square"))
         axes = (axis,)
     else:
-        cell = 2.6
+        # A square figure: the matrix is square, and the title and legend take the band that
+        # the tick labels leave free at the left.
+        side = 2.6 * matrix_size + 1.0
         figure, axes_array = plt.subplots(
             matrix_size,
             matrix_size,
-            figsize=(cell * matrix_size + 0.6, cell * matrix_size + 1.0),
+            figsize=(side, side),
             squeeze=False,
         )
         grid = np.asarray(axes_array, dtype=object)
@@ -1035,6 +1313,17 @@ def _current_next_panels(
             options=styles.contour,
             light=True,
         )
+    # The footnote holds the contour note and the notes of a zoom (_add_footnote).
+    contour_note = _contour_note(styles.contour) if show_contour and full_dimension == 2 else ""
+    _FOOTNOTE_LINES[figure] = (contour_note, "")
+    figure.supxlabel(
+        contour_note,
+        fontsize=0.8 * plt.rcParams["font.size"],
+        color=NEUTRAL_COLOR,
+        gid=STACK_FOOTNOTE_GID,
+        visible=bool(contour_note),
+        in_layout=bool(contour_note),
+    )
     observed: np.ndarray | None = None
     if not use_design_space_as_axis_limits:
         # Data limits come from every observed population; the stack is the same for each panel.

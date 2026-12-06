@@ -148,7 +148,7 @@
  "expected": {
   "title": [
    "Particle swarm, iteration 2, population size 6",
-   "highlighted: particle 4 (largest velocity)"
+   "highlighted: particle 4 (largest velocity magnitude)"
   ],
   "panels": [
    {
@@ -397,11 +397,11 @@
       "present": true
      },
      {
-      "text": "its step, now to next",
+      "text": "step of the highlighted particle",
       "present": true
      },
      {
-      "text": "its pulls to the bests",
+      "text": "links to its personal and global best positions",
       "present": true
      }
     ]

@@ -110,7 +110,7 @@ def point_versus_box_png() -> None:
     good = np.all(responses(samples) <= [0.0, 3.0], axis=1)
     optimum = np.sqrt(0.5)
 
-    figure, axes = plt.subplots(figsize=(5.0, 4.4), dpi=110, layout="constrained")
+    figure, axes = plt.subplots(figsize=(5.0, 5.0), dpi=110, layout="constrained")
     axes.scatter(*samples[good].T, s=5, color=GOOD_COLOR, label="good design")
     axes.scatter(*samples[~good].T, s=5, color=BAD_COLOR, label="bad design")
     lower, upper = solution.lower, solution.upper
@@ -174,7 +174,8 @@ def xray_window_png() -> None:
     try:
         controller.optimize()
         window = controller.window
-        window.resize(1500, 820)
+        # A golden landscape window (1500 x 927 pixels).
+        window.resize(1500, 927)
         window.show()
         application.processEvents()
         if not window.grab().save(str(MEDIA / "xray_window.png")):

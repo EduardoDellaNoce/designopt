@@ -342,6 +342,8 @@ fn numerical_exports_accept_small_generic_inputs_and_reject_bad_shapes() {
             Some(&[-1., 2.]),
             None,
             1.,
+            None,
+            None,
             "",
             &options,
             &options_axes,
@@ -356,6 +358,8 @@ fn numerical_exports_accept_small_generic_inputs_and_reject_bad_shapes() {
             None,
             None,
             1.,
+            None,
+            None,
             "",
             &options,
             &options_axes

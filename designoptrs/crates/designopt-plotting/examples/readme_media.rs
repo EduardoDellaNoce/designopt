@@ -7,7 +7,7 @@
 //! `f(x) = (1 - x1)^2 + 100 (x2 - x1^2)^2` in `[-2, 2]^2` from `(-1.5, 1.5)`. Its curved valley
 //! makes the search directions turn at every step. The example converts the retained steps into
 //! the plain records of `gradient_progress_svg` and writes one GIF frame per step. Each frame
-//! shows the gradient and the search direction of one step beside the accepted path in the whole
+//! shows the gradient and the search direction of one step beside the design path in the whole
 //! design space.
 //!
 //! The file replaces an earlier copy. Keep it under 2 MB: Git keeps every version of a binary file.
@@ -105,7 +105,7 @@ fn main() -> Result<()> {
         data.frame_count(),
         3.0,
         &GifOptions {
-            scale: 0.6,
+            scale: 0.48,
             ..GifOptions::default()
         },
         |k| gradient_progress_svg(&data, Some(k), &options, &plot),

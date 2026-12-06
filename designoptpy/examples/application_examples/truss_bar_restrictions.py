@@ -772,7 +772,7 @@ def run(
             # step; figure_style() gives the figure the font, sizes, and layout of the library.
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
-                    figure = plt.figure(figsize=figure_size("landscape"))
+                    figure = plt.figure(figsize=figure_size("golden_landscape"))
                     figures.append(figure)
                     plot_bar_restrictions(figure.add_subplot(), result)
                     if folder is not None:

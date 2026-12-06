@@ -6,16 +6,15 @@
 use crate::projection::{ProjectionResultForm, ProjectionResultWire};
 use crate::{
     ConfigurationStamp, ConfigurationStatus, LineStyleCode, LineStyleOptions, MarkerCode,
-    MarkerStyleOptions, OptimizationResult, PaintColor, Projection, ProjectionResult, Result,
-    XRayConfig, XRayDomain, XRayError, XRaySession,
+    MarkerCriterion, MarkerStyleOptions, OptimizationResult, PaintColor, Projection,
+    ProjectionResult, Result, XRayConfig, XRayDomain, XRayError, XRaySession,
 };
 use designopt_io::ZipLimits;
 use designopt_io::workbook::{CellValue, Sheet, WorkbookData, WorkbookLimits, encode_xlsx};
-use designopt_plotting::style::{BAD_COLOR, MarkerShape};
+use designopt_plotting::style::{BAD_COLOR, MarkerShape, NEUTRAL_COLOR};
 use designopt_plotting::{
-    AxesOptions, BoxOverlay, FigureOptions, LegendOptions, LineOptions, MarkerOptions,
-    ProjectionData, ProjectionStyle, SvgPlot, TextOptions, projection_svg,
-    scatter_svg_colored_with_boxes,
+    AxesOptions, FigureOptions, LegendOptions, LineOptions, MarkerOptions, ProjectionData,
+    ProjectionStyle, SvgPlot, TextOptions, projection_svg,
 };
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
@@ -73,15 +72,21 @@ fn without_observations(configuration: &XRayConfig) -> XRayConfig {
     detached
 }
 
+// The native window draws these layers; the SVG exports draw the styled projection instead.
+
 /// Color of a physically infeasible row.
+#[cfg(feature = "gui")]
 pub(crate) const INFEASIBLE_COLOR: [u8; 3] = [125, 135, 150];
 /// Color of a row with a rejected model or stored response.
+#[cfg(feature = "gui")]
 pub(crate) const REJECTED_COLOR: [u8; 3] = [245, 175, 55];
 /// Color of a valid row: good performance, physically feasible, and not rejected.
+#[cfg(feature = "gui")]
 pub(crate) const VALID_COLOR: [u8; 3] = [34, 136, 51];
 
 /// One independent drawing layer of a projection row.
 /// The categories are separate diagnostics. A row can belong to several, for example infeasible and violated.
+#[cfg(feature = "gui")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SampleLayer {
     /// The row violates a physical feasibility requirement.
@@ -94,6 +99,7 @@ pub(crate) enum SampleLayer {
     Valid,
 }
 
+#[cfg(feature = "gui")]
 impl SampleLayer {
     /// Drawing order: infeasible, violated, rejected, valid.
     /// Later layers are drawn on top, so a violated or rejected marker stays visible on an infeasible row.
@@ -107,7 +113,7 @@ impl SampleLayer {
     /// Return the color if `index` belongs to this layer, otherwise `None`.
     /// A rejected row has no violated marker, because rejection is not a finite requirement violation.
     /// With the common bad class (`marker_criterion` `None`), every violated row has the shared bad color
-    /// `designopt_plotting::style::BAD_COLOR`, which the SVG export draws as a cross.
+    /// `designopt_plotting::style::BAD_COLOR`.
     pub(crate) fn color(
         self,
         projection: &Projection,
@@ -136,9 +142,13 @@ impl SampleLayer {
 }
 
 impl XRaySession {
-    /// Render one current projection as a self-contained SVG, including category colors and the solution rectangle.
+    /// Render one current projection as a self-contained SVG: the styled projection of
+    /// [`projection_svg_with_style`](Self::projection_svg_with_style) at `width` by `height`
+    /// pixels, with the export style of the configuration.
     ///
-    /// `width` and `height` are in pixels.
+    /// The export style is [`projection_style`] without its check of the window-only display
+    /// options, which this figure does not draw. So a bundle export never fails because of a
+    /// window option.
     ///
     /// # Errors
     ///
@@ -172,9 +182,15 @@ impl XRaySession {
     /// figure (see [`designopt_plotting::ProjectionStyle`]; [`projection_style`] gives the colors,
     /// texts, and display options of the configuration); `figure`, the title, size, and row limit;
     /// `axes`, the axis labels and limits.
-    /// When `style.axes_labels` is `None`, the axes take the labels of the pair's variables, as
-    /// [`XRaySession::projection_svg`] does. Without explicit limits, the axes span the
-    /// design-space bounds of the pair.
+    /// When `style.axes_labels` is `None`, the axes take the labels of the pair's variables, with
+    /// a subscript such as `F_1` or `d_{1c}` written as plain text (`F₁`, `d1c`). Without explicit
+    /// limits, the axes span the design-space bounds of the pair and 2 % of their span on each
+    /// side, so a mark on a bound stays whole. With an empty `figure.title`, the title states the
+    /// evidence of the solution box: how many samples (stored points) inside the box are good
+    /// (valid, with physical quantities). For stored rows, these are the rows inside the box in
+    /// every variable. A caption note, after the notes of `style`, states what the projection
+    /// samples (for stored rows, how many points it shows), the box bounds of the pair, that the
+    /// samples are evidence and not proof, and which violated requirement a bad sample shows.
     ///
     /// Output: the SVG of [`designopt_plotting::projection_svg`] with the projection rows, their
     /// labels (`Projection::row_labels`), the design and solution-box bounds of the pair, and
@@ -201,48 +217,14 @@ impl XRaySession {
             .projection_result
             .as_ref()
             .expect("current projections exist");
-        let config = self.domain.config();
-        let projection = result.projections.get(projection_index).ok_or_else(|| {
-            XRayError::InvalidInput("projection index outside retained evidence".into())
-        })?;
-        let [a, b] = projection.pair;
-        let (va, vb) = (&config.variables[a], &config.variables[b]);
-        let rows = projection.len();
-        let points = Array2::from_shape_fn((rows, 2), |(r, c)| {
-            projection.coordinate(r, projection.pair[c])
-        });
-        let labels: Vec<_> = (0..rows).map(|row| projection.row_labels(row)).collect();
-        let good: Vec<bool> = labels.iter().map(|l| l.is_good_performance).collect();
-        let feasible: Vec<bool> = labels.iter().map(|l| l.is_physically_feasible).collect();
-        let rejected: Vec<bool> = labels.iter().map(|l| l.model_rejected).collect();
-        // The common bad class merges every violated requirement into the first class.
-        let common = config.marker_criterion.is_none();
-        let violated: Vec<Option<usize>> = labels
-            .iter()
-            .map(|l| l.violated_requirement.map(|q| if common { 0 } else { q }))
-            .collect();
-        let data = ProjectionData {
-            points: points.view(),
-            is_good: &good,
-            is_physically_feasible: &feasible,
-            model_rejected: &rejected,
-            violated_requirement: &violated,
-            design_lower: [va.lower, vb.lower],
-            design_upper: [va.upper, vb.upper],
-            box_lower: [va.box_lower, vb.box_lower],
-            box_upper: [va.box_upper, vb.box_upper],
-            physical_feasibility_required: !config.physical_quantities.is_empty(),
-        };
-        let axes = if style.axes_labels.is_none() {
-            AxesOptions {
-                x_label: va.label(),
-                y_label: vb.label(),
-                ..axes.clone()
-            }
-        } else {
-            axes.clone()
-        };
-        Ok(projection_svg(&data, style, figure, &axes)?)
+        styled_projection_svg_of(
+            self.domain.config(),
+            result,
+            projection_index,
+            style,
+            figure,
+            axes,
+        )
     }
 
     /// Encode current projections as a quoted CSV table with full designs, labels, deficits, and available raw measures.
@@ -573,7 +555,7 @@ impl XRaySession {
     /// Create a new export directory with the results CSV, the session JSON, and one SVG per pair.
     ///
     /// The call is [`bundle_evidence`](Self::bundle_evidence) followed by [`BundleEvidence::write`]. Every file
-    /// is built in memory first; each SVG panel is 900 by 600 pixels. Then an owned staging directory beside
+    /// is built in memory first; each SVG panel is 900 by 636 pixels (ISO 216). Then an owned staging directory beside
     /// `path` is filled and published through one rename, so a reader never sees a partial directory. Missing
     /// parent directories are created. Return the paths of the published files.
     ///
@@ -630,7 +612,7 @@ impl BundleEvidence {
             ),
         ];
         for i in 0..self.projections.projections.len() {
-            let svg = projection_svg_of(&self.configuration, &self.projections, i, 900, 600)?
+            let svg = projection_svg_of(&self.configuration, &self.projections, i, 900, 636)?
                 .svg
                 .into_bytes();
             files.push((format!("projection-{}.svg", i + 1), svg));
@@ -805,7 +787,37 @@ pub fn projection_style(config: &XRayConfig) -> Result<ProjectionStyle> {
             "display option {name} styles the native window only; reset it to draw a styled projection"
         )));
     }
-    let mut style = ProjectionStyle::default();
+    export_style(config)
+}
+
+/// Return the style of [`projection_style`] without its check of the window-only options.
+///
+/// # Errors
+///
+/// The errors of [`projection_style`] except a set window-only option.
+fn export_style(config: &XRayConfig) -> Result<ProjectionStyle> {
+    let display = &config.display;
+    display.validate()?;
+    let mut style = ProjectionStyle {
+        requirement_shapes: REQUIREMENT_SHAPES.to_vec(),
+        engineering_ticks: true,
+        outside_color: Some(OUTSIDE_COLOR),
+        interval_label: "Box bounds".into(),
+        box_label: "Solution box".into(),
+        outside_label: "Outside the design space".into(),
+        items: if config.sample_data.is_some() {
+            "points"
+        } else {
+            "samples"
+        },
+        // The layout of a DesignOptPy single-projection export: a square plot with the legend
+        // beside it, no grid, and the counts in the title and the notes.
+        legend_beside: true,
+        grid: false,
+        count_note: false,
+        subscripts: true,
+        ..ProjectionStyle::default()
+    };
     if config.marker_criterion.is_none() {
         // One common class for every violated row.
         style.requirement_colors = vec![BAD_COLOR];
@@ -816,11 +828,7 @@ pub fn projection_style(config: &XRayConfig) -> Result<ProjectionStyle> {
             .iter()
             .map(|q| q.violation_color)
             .collect();
-        style.requirement_labels = config
-            .quantities
-            .iter()
-            .map(|q| q.violation_text.clone())
-            .collect();
+        style.requirement_labels = config.quantities.iter().map(requirement_label).collect();
     }
     style.valid_options = marker_options("plot_options_valid", &display.plot_options_valid)?;
     style.bad_options = marker_options("plot_options_bad", &display.plot_options_bad)?;
@@ -828,8 +836,52 @@ pub fn projection_style(config: &XRayConfig) -> Result<ProjectionStyle> {
         "plot_options_physically_infeasible",
         &display.plot_options_physically_infeasible,
     )?;
+    // A requirement shape is filled in its color, unless the configuration sets the faces.
+    style.bad_options.filled = style.bad_options.filled.or(Some(true));
+    // The class names start with a capital letter, as the other legend entries.
+    let valid = if config.physical_quantities.is_empty() {
+        "Good design"
+    } else {
+        "Valid design"
+    };
+    style.valid_options.label = Some(valid.into());
+    // A filled circle with the area of a requirement shape (20 of the 30 square points of the
+    // default dot), so no class looks more frequent only because its mark is larger, as in the
+    // DesignOptPy window. A configured marker keeps its shape and size.
+    if display.plot_options_valid.marker.is_none() {
+        style.valid_options.shape = Some(MarkerShape::Circle);
+        style.valid_options.filled = style.valid_options.filled.or(Some(true));
+        style.valid_options.size = style.valid_options.size.or(Some(2.0 / 3.0));
+    }
+    // A thin edge in a darker shade of the fill keeps touching marks of one class apart, as in
+    // the DesignOptPy window. A configured edge keeps its own rule.
+    for (options, keys) in [
+        (&mut style.valid_options, &display.plot_options_valid),
+        (&mut style.bad_options, &display.plot_options_bad),
+    ] {
+        if keys.edgecolors.is_none() && keys.linewidths.is_none() && options.filled != Some(false) {
+            options.outline = options.outline.or(Some(true));
+            options.edge_shade = Some(EDGE_SHADE);
+        }
+    }
+    style.infeasible_options.label = Some("Physically infeasible".into());
     (style.interval_options, style.plot_intervals) = line_options(&display.plot_options_intervals);
+    // Thin gray dotted guides behind the samples, as in the DesignOptPy window; each configured
+    // key replaces its default alone.
+    let guides = &mut style.interval_options;
+    guides.color = guides.color.or(Some(NEUTRAL_COLOR));
+    guides.width = guides.width.or(Some(0.8));
+    guides.dash = guides.dash.take().or_else(|| Some(vec![1.0, 2.0]));
+    guides.opacity = guides.opacity.or(Some(0.7));
     (style.box_options, style.plot_solution_box) = line_options(&display.plot_options_box);
+    // A black solid box without an under-stroke, as in the DesignOptPy window.
+    if style.box_options == LineOptions::default() {
+        style.box_options = LineOptions {
+            color: Some([0, 0, 0]),
+            width: Some(1.9),
+            ..LineOptions::default()
+        };
+    }
     style.axis_label_options = TextOptions {
         font_size: display.axis_labels_options.fontsize,
         color: display.axis_labels_options.color,
@@ -932,10 +984,9 @@ fn line_options(keys: &LineStyleOptions) -> (LineOptions, bool) {
     (options, !hidden)
 }
 
-/// Render projection `projection_index` of `result` as a self-contained SVG with the display
-/// fields of `config`: category colors, axis labels, and the solution rectangle.
-/// Input: a record that describes `config` numerically. Return an error for an invalid panel
-/// index or plotting resource limits. No freshness check runs here.
+/// Render projection `projection_index` of `result` as the styled projection of the export style
+/// of `config` (see [`XRaySession::projection_svg`]), `width` by `height` pixels. Return an error
+/// for an invalid panel index or plotting resource limits. No freshness check runs here.
 fn projection_svg_of(
     config: &XRayConfig,
     result: &ProjectionResult,
@@ -943,65 +994,339 @@ fn projection_svg_of(
     width: u32,
     height: u32,
 ) -> Result<SvgPlot> {
+    let rows = result
+        .projections
+        .get(projection_index)
+        .map_or(0, Projection::len);
+    let figure = FigureOptions {
+        width,
+        height,
+        max_points: rows.max(1),
+        ..FigureOptions::default()
+    };
+    styled_projection_svg_of(
+        config,
+        result,
+        projection_index,
+        &export_style(config)?,
+        &figure,
+        &AxesOptions::default(),
+    )
+}
+
+/// Render projection `projection_index` of `result` with the names of `config` and a caller
+/// style, as [`XRaySession::projection_svg_with_style`] documents. No freshness check runs here.
+fn styled_projection_svg_of(
+    config: &XRayConfig,
+    result: &ProjectionResult,
+    projection_index: usize,
+    style: &ProjectionStyle,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+) -> Result<SvgPlot> {
     let projection = result.projections.get(projection_index).ok_or_else(|| {
         XRayError::InvalidInput("projection index outside retained evidence".into())
     })?;
     let [a, b] = projection.pair;
-    let va = &config.variables[a];
-    let vb = &config.variables[b];
-    let points = Array2::from_shape_fn((projection.len(), 2), |(r, c)| {
+    let (va, vb) = (&config.variables[a], &config.variables[b]);
+    let rows = projection.len();
+    let points = Array2::from_shape_fn((rows, 2), |(r, c)| {
         projection.coordinate(r, projection.pair[c])
     });
-    // One point per row and layer, layer by layer, so later layers draw on top of earlier ones.
-    let mut layered_points = Vec::new();
-    let mut colors = Vec::new();
-    for layer in SampleLayer::DRAWING_ORDER {
-        for row in 0..points.nrows() {
-            if let Some(color) = layer.color(projection, row, config) {
-                layered_points.push([points[(row, 0)], points[(row, 1)]]);
-                colors.push(color);
-            }
-        }
-    }
-    let points = Array2::from_shape_fn((layered_points.len(), 2), |(r, c)| layered_points[r][c]);
-    let boxes = [BoxOverlay {
-        lower: [va.box_lower, vb.box_lower],
-        upper: [va.box_upper, vb.box_upper],
-        color: [100, 190, 255],
-        label: String::new(),
-        dashed: false,
-    }];
-    let figure = FigureOptions {
-        title: format!(
-            "{} × {} — {} evidence",
-            va.label(),
-            vb.label(),
-            if config.sample_data.is_some() {
-                "stored observation"
-            } else {
-                "sampled"
-            }
-        ),
-        width,
-        height,
-        max_points: points.nrows().saturating_add(boxes.len()).max(1),
-        ..FigureOptions::default()
+    let labels: Vec<_> = (0..rows).map(|row| projection.row_labels(row)).collect();
+    let good: Vec<bool> = labels.iter().map(|l| l.is_good_performance).collect();
+    let feasible: Vec<bool> = labels.iter().map(|l| l.is_physically_feasible).collect();
+    let rejected: Vec<bool> = labels.iter().map(|l| l.model_rejected).collect();
+    // The common bad class merges every violated requirement into the first class.
+    let common = config.marker_criterion.is_none();
+    let violated: Vec<Option<usize>> = labels
+        .iter()
+        .map(|l| l.violated_requirement.map(|q| if common { 0 } else { q }))
+        .collect();
+    let physical = !config.physical_quantities.is_empty();
+    let data = ProjectionData {
+        points: points.view(),
+        is_good: &good,
+        is_physically_feasible: &feasible,
+        model_rejected: &rejected,
+        violated_requirement: &violated,
+        design_lower: [va.lower, vb.lower],
+        design_upper: [va.upper, vb.upper],
+        box_lower: [va.box_lower, vb.box_lower],
+        box_upper: [va.box_upper, vb.box_upper],
+        physical_feasibility_required: physical,
+    };
+    let subscripts = style.subscripts;
+    let (x_label, y_label) = (
+        label_text(&va.label(), subscripts),
+        label_text(&vb.label(), subscripts),
+    );
+    let padded = |lower: f64, upper: f64| {
+        let pad = AXIS_PADDING * (upper - lower);
+        Some((lower - pad, upper + pad))
     };
     let axes = AxesOptions {
-        x_label: va.label(),
-        y_label: vb.label(),
-        x_limits: Some((va.lower, va.upper)),
-        y_limits: Some((vb.lower, vb.upper)),
-        ..AxesOptions::default()
+        x_label: if style.axes_labels.is_none() {
+            x_label.clone()
+        } else {
+            axes.x_label.clone()
+        },
+        y_label: if style.axes_labels.is_none() {
+            y_label.clone()
+        } else {
+            axes.y_label.clone()
+        },
+        x_limits: axes.x_limits.or_else(|| padded(va.lower, va.upper)),
+        y_limits: axes.y_limits.or_else(|| padded(vb.lower, vb.upper)),
+        ..axes.clone()
     };
-    Ok(scatter_svg_colored_with_boxes(
-        points.view(),
-        &colors,
-        &[],
-        &boxes,
-        &figure,
-        &axes,
-    )?)
+    // The rows inside the box in the two plotted variables: their other variables lie inside the
+    // box already (sampled there, or selected so for stored rows).
+    let inside: Vec<usize> = (0..rows)
+        .filter(|&r| {
+            (0..2).all(|c| {
+                let value = points[(r, c)];
+                value >= data.box_lower[c] && value <= data.box_upper[c]
+            })
+        })
+        .collect();
+    let accepted = inside
+        .iter()
+        .filter(|&&r| good[r] && feasible[r] && !rejected[r])
+        .count();
+    let word = if physical { "valid" } else { "good" };
+    let mut style = style.clone();
+    let mut figure = figure.clone();
+    let stored = config.sample_data.as_ref();
+    let noun = if stored.is_some() { "point" } else { "sample" };
+    let others = config.variables.len() > 2;
+    // What the projection samples, then its box bounds and how to read it, as the note of a
+    // DesignOptPy export states them. One paragraph wraps into fewer lines than one note each.
+    let mut method = Vec::new();
+    if let Some(stored) = stored {
+        let total = stored.number_rows();
+        method.push(if others {
+            format!(
+                "Shown: the {} of {} stored points inside the solution box in the other variables.",
+                with_thousands(rows),
+                with_thousands(total)
+            )
+        } else {
+            format!("Shown: all {} stored points.", with_thousands(total))
+        });
+    } else {
+        method.push(format!(
+            "{} random samples{}",
+            with_thousands(rows),
+            if others {
+                "; the other variables vary inside the solution box."
+            } else {
+                "."
+            }
+        ));
+    }
+    // The title states the result of the solution box. For stored rows, the rows inside the box in
+    // the two plotted variables are the rows inside the box in every variable.
+    if figure.title.is_empty() {
+        figure.title = if inside.is_empty() {
+            format!("Solution box: no {noun}")
+        } else {
+            format!(
+                "Solution box: {} of {} {word} ({})",
+                with_thousands(accepted),
+                with_thousands(inside.len()),
+                share_text(accepted, inside.len())
+            )
+        };
+    }
+    method.push(format!(
+        "Box bounds: {x_label} {} to {}; {y_label} {} to {}.",
+        bound_text(va.box_lower),
+        bound_text(va.box_upper),
+        bound_text(vb.box_lower),
+        bound_text(vb.box_upper)
+    ));
+    method.push(format!(
+        "The {noun}s are evidence, not proof that every design in the box is {word}."
+    ));
+    if config.quantities.len() > 1 {
+        match config.marker_criterion {
+            Some(MarkerCriterion::Worst) => {
+                method.push(format!(
+                    "A bad {noun} shows its worst violated requirement."
+                ));
+            }
+            Some(MarkerCriterion::Random) => method.push(format!(
+                "A bad {noun} shows one violated requirement, chosen at random."
+            )),
+            None => {}
+        }
+    }
+    style.notes.push(method.join(" "));
+    Ok(projection_svg(&data, &style, &figure, &axes)?)
+}
+
+/// Edge color of a filled mark as a share of its fill color: the DesignOptPy `_VALID_EDGE_SHADE`.
+const EDGE_SHADE: f64 = 0.55;
+
+/// Share of the axis span that the axes add on each side of the design space of a pair, so a mark
+/// on a design-space bound stays whole. The DesignOptPy window uses the same share.
+const AXIS_PADDING: f64 = 0.02;
+
+/// Fill of the axes outside the design space: the band of the DesignOptPy window.
+const OUTSIDE_COLOR: [u8; 3] = [0xEC, 0xEC, 0xEC];
+
+/// Marker shapes of the requirement classes, by requirement index: the shapes of the DesignOptPy
+/// window (Matplotlib `^`, `s`, `v`, `D`, `X`, `P`).
+const REQUIREMENT_SHAPES: [MarkerShape; 6] = [
+    MarkerShape::TriangleUp,
+    MarkerShape::Square,
+    MarkerShape::TriangleDown,
+    MarkerShape::Diamond,
+    MarkerShape::FilledCross,
+    MarkerShape::FilledPlus,
+];
+
+/// Default violation text of a quantity, which names no requirement.
+const DEFAULT_VIOLATION_TEXT: &str = "violated";
+
+/// Return a percent share that never rounds a partial share to 0 or 100 %: whole percents from
+/// 1 to 99 %; up to 0.5 %, one decimal rounded up; from 99.5 %, one decimal rounded down. Input:
+/// counts with `part <= whole` and `whole > 0`.
+fn share_text(part: usize, whole: usize) -> String {
+    if part == whole {
+        return "100 %".into();
+    }
+    if part == 0 {
+        return "0 %".into();
+    }
+    let share = 100.0 * part as f64 / whole as f64;
+    if share <= 0.5 {
+        format!("{:.1} %", (share * 10.0).ceil() / 10.0)
+    } else if share >= 99.5 {
+        format!("{:.1} %", ((share * 10.0).floor() / 10.0).min(99.9))
+    } else {
+        format!("{share:.0} %")
+    }
+}
+
+/// Return a box bound with four significant digits and, from 10 000 on, an International System
+/// of Units (SI) prefix, as the tick labels write it: `151.6k`, `2446`, or `0.06543`. A negative
+/// value starts with a minus sign (U+2212).
+fn bound_text(value: f64) -> String {
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    if value == 0.0 {
+        return "0".into();
+    }
+    let exponent = value.abs().log10().floor() as i32;
+    let step = 10f64.powi(exponent - 3);
+    let rounded = ((value / step).round() * step).abs();
+    let (scale, prefix) = if rounded >= 1e4 {
+        [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k")]
+            .into_iter()
+            .find(|(scale, _)| rounded >= *scale * (1.0 - 1e-12))
+            .unwrap_or((1.0, ""))
+    } else {
+        (1.0, "")
+    };
+    let mantissa = rounded / scale;
+    let decimals = (3 - mantissa.log10().floor() as i32).max(0) as usize;
+    let mut text = format!("{mantissa:.decimals$}");
+    if text.contains('.') {
+        text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    let sign = if value < 0.0 { "\u{2212}" } else { "" };
+    format!("{sign}{text}{prefix}")
+}
+
+/// Return a name with its TeX subscripts in the form that a figure draws. A subscript is a braced
+/// group, a run of digits, or one letter at the end of a word; another underscore, as in
+/// `energy_balance`, stays. With `subscripts` (see `ProjectionStyle::subscripts`), each subscript
+/// becomes a braced group, which the figure lowers (`F_1` and `d_{1c}` give `F_{1}` and
+/// `d_{1c}`). Without it, a subscript of digits takes the Unicode subscript digits (`F_1` reads
+/// `F₁`), and another subscript loses its markup (`d_{1c}` reads `d1c`).
+fn label_text(text: &str, subscripts: bool) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '_' && i + 1 < chars.len() {
+            let digits = chars[i + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count();
+            let (group, next): (Vec<char>, usize) = if chars[i + 1] == '{' {
+                match chars[i + 2..].iter().position(|&c| c == '}') {
+                    Some(close) => (chars[i + 2..i + 2 + close].to_vec(), i + 3 + close),
+                    None => (chars[i + 1..].to_vec(), chars.len()),
+                }
+            } else if digits > 0 {
+                (chars[i + 1..i + 1 + digits].to_vec(), i + 1 + digits)
+            } else if chars[i + 1].is_alphabetic()
+                && !chars.get(i + 2).is_some_and(|c| c.is_alphanumeric())
+            {
+                (vec![chars[i + 1]], i + 2)
+            } else {
+                out.push('_');
+                i += 1;
+                continue;
+            };
+            if subscripts {
+                out.push_str("_{");
+                out.extend(group);
+                out.push('}');
+            } else if !group.is_empty() && group.iter().all(char::is_ascii_digit) {
+                out.extend(
+                    group
+                        .iter()
+                        .map(|&c| char::from_u32(0x2080 + (c as u32 - '0' as u32)).unwrap_or(c)),
+                );
+            } else {
+                out.extend(group);
+            }
+            i = next;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Return the legend text of a violation of `quantity`: its `violation_text`, or, when that is
+/// blank or the default `violated`, which names no requirement, the quantity and its limit, such
+/// as `peak_acceleration above 320 m/s^2` or `stress outside 0 to 5`.
+fn requirement_label(quantity: &crate::QuantityOfInterest) -> String {
+    let text = quantity.violation_text.trim();
+    if !text.is_empty() && !text.eq_ignore_ascii_case(DEFAULT_VIOLATION_TEXT) {
+        return quantity.violation_text.clone();
+    }
+    let name = label_text(
+        if quantity.display_name.is_empty() {
+            &quantity.name
+        } else {
+            &quantity.display_name
+        },
+        true,
+    );
+    let unit = if quantity.unit.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", quantity.unit)
+    };
+    let (lower, upper) = (quantity.lower, quantity.upper);
+    match (lower.is_finite(), upper.is_finite()) {
+        (false, true) => format!("{name} above {}{unit}", bound_text(upper)),
+        (true, false) => format!("{name} below {}{unit}", bound_text(lower)),
+        (true, true) => format!(
+            "{name} outside {} to {}{unit}",
+            bound_text(lower),
+            bound_text(upper)
+        ),
+        (false, false) => format!("{name} violated"),
+    }
 }
 
 /// Encode the projections of `result` as a quoted CSV table with the names of `config`: full

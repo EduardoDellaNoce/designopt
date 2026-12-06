@@ -638,12 +638,19 @@ def draw_proposals(lesson: ProposalLesson, *, show_cut_geometry: bool = True) ->
     from matplotlib.lines import Line2D
     from matplotlib.quiver import Quiver
 
-    from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_style
+    from designoptpy.core.plotting.style import (
+        GOLDEN_RATIO,
+        ISO_RATIO,
+        NEUTRAL_COLOR,
+        figure_style,
+    )
 
     # Rows, columns, and a size in inches that keeps the panels about square and the
-    # four-column legend inside the figure.
-    layout = {"planar": (2, 3, (11.5, 8.0)), "corner-2d": (2, 2, (8.8, 8.6))}
-    rows, columns, size = layout.get(lesson.kind, (2, 4, (14.5, 8.8)))
+    # four-column legend inside the figure. Each column is wide enough for the one-line panel
+    # title. The planar grid is an ISO 216 landscape, the corner-2d grid a square, and the
+    # corner-3d grid a golden landscape.
+    layout = {"planar": (2, 3, (10.4, 10.4 / ISO_RATIO)), "corner-2d": (2, 2, (8.8, 8.8))}
+    rows, columns, size = layout.get(lesson.kind, (2, 4, (12.8, 12.8 / GOLDEN_RATIO)))
     if len(lesson.cuts) > rows * columns:
         raise ValueError("the lesson has more proposals than the figure has panels")
     projection = "3d" if lesson.samples.shape[1] == 3 else None

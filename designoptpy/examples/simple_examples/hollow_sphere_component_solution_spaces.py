@@ -798,7 +798,7 @@ def _draw_figures(
             save(figure, "component_1_xy")
 
             # Component 2: one row per series, the box z interval at the bottom.
-            figure = plt.figure(figsize=figure_size("landscape"))
+            figure = plt.figure(figsize=figure_size("golden_landscape"))
             figures.append(figure)
             axes = figure.subplots()
             plot_box(axes, box, dimensions=(2,), y_value=-1.0, color=NEUTRAL_COLOR)

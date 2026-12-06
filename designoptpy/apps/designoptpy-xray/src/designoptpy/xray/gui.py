@@ -85,6 +85,7 @@ from __future__ import annotations
 import argparse
 import html
 import io
+import re
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -104,9 +105,11 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import Event, MouseButton, MouseEvent
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import Collection, PathCollection
 from matplotlib.colors import to_hex, to_rgba
 from matplotlib.figure import Figure
+from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
@@ -136,6 +139,7 @@ from designoptpy.core.plotting.style import (
 from designoptpy.sso.models import ProjectionPanel, StoredProjectionEvaluation
 from designoptpy.sso.plotting import plot_projection
 from designoptpy.sso.xray import (
+    QuantityOfInterest,
     XRayDomain,
     XRayOptimizationResult,
     XRayProjectionResult,
@@ -156,7 +160,7 @@ from ._jobs import (
     XRayJobService,
     XRayJobTimedOut,
 )
-from ._rendering import XRayRenderPlan, XRayRenderPolicy
+from ._rendering import XRayRenderPlan, XRayRenderPolicy, export_shape_size
 from ._widgets import (
     TICK_INTERVALS,
     line_icon,
@@ -194,25 +198,29 @@ _TITLE_SMALLEST = 7.0
 # Title size below which the projection titles drop their prefix, and that prefix.
 _TITLE_COMPACT = 8.5
 _TITLE_PREFIX = "Solid box: "
+# Title prefix of an export that draws one box: the solid box alone, when the dashed current box
+# lies on it. "Solid" then separates nothing, so the title names the solution box.
+_SINGLE_BOX_PREFIX = "Solution box: "
 _TITLE_CHARACTER_WIDTH = 0.5
 # Hatches of the requirement classes in the class-share views, in requirement order and repeated.
 # A hatch keeps the classes apart without color; valid shares have none, and physically
 # infeasible shares use _INFEASIBLE_HATCH on white.
 _SHARE_HATCHES = ("\\\\\\", "...", "|||", "---", "+++", "xxx")
-# Hatch of physically infeasible shares: small circles, the area version of the open ring.
-_INFEASIBLE_HATCH = "ooo"
+# Hatch of physically infeasible shares: small circles, the area version of the open ring. Two
+# rings per hatch unit keep the pattern about as heavy as the line hatches.
+_INFEASIBLE_HATCH = "oo"
 # Line width, in points, of the hatches of the share views: thin, so the hatches stay a cue
 # and do not darken a region.
 _HATCH_WIDTH = 0.6
-# Color of the unclear crosses (_draw_cell_crosses): a gray, so cells without a clear failure
-# stay quiet. An unclear cell is one whose most frequent failure does not lead the next one by
-# more than sampling noise.
-_MIXED_COLOR = "#909090"
-# Opacity of the unclear crosses on every cell: a mid-gray at this opacity stays visible on the
-# green shades and stays quieter than a failure hatch.
-_UNCLEAR_ALPHA = 0.6
-# Width, in points, of an unclear cross (at most half its cell).
+# Color of the unclear crosses (_draw_cell_crosses): a dark gray, so the cross reads on white and
+# on every green shade. An unclear cell is one whose most frequent failure does not lead the next
+# one by more than sampling noise.
+_MIXED_COLOR = "#555555"
+# Opacity of the unclear crosses on every cell.
+_UNCLEAR_ALPHA = 0.9
+# Width and line width, in points, of an unclear cross (the width is at most half its cell).
 _CROSS_SIZE = 6.0
+_CROSS_LINE_WIDTH = 1.3
 # The result line of an export legend wraps at this many characters: wider than the class
 # labels, so it takes fewer lines.
 _RESULT_CHARACTERS = 40
@@ -236,6 +244,8 @@ _MIN_CELL_SAMPLES = 50.0
 _PROFILE_MINIMUM = 5
 # Space between the legend and the edges of its tile, in inches.
 _LEGEND_INSET = 0.12
+# Default violation text of a quantity, which names no requirement; see _violation_label.
+_DEFAULT_VIOLATION_TEXT = "violated"
 # Legend labels wrap at this many characters, so the legend fits one tile.
 _LEGEND_CHARACTERS = 28
 # Smallest and largest legend font sizes, in points. The legend takes the largest size in this
@@ -243,8 +253,37 @@ _LEGEND_CHARACTERS = 28
 _LEGEND_FONT_RANGE = (8.0, 10.0)
 # Font size, in points, of the note below the projections of an export.
 _NOTE_SIZE = 8.5
-# Longest line of that note, in characters.
-_NOTE_CHARACTERS = 150
+# Font size, in points, of the key beside a single-projection image of an export, and the gap,
+# in inches, between the projection and its key.
+_KEY_SIZE = 9.0
+_KEY_GAP = 0.15
+# Height, in inches, of the projection of a single-projection image of an export, with its title
+# and labels. At the export resolution of 200 DPI, the image is at least 600 pixels high.
+_SINGLE_HEIGHT = 3.0
+# Side, in inches, of one tile of an export: a projection with its labels and title. A fixed
+# size gives every saved figure the same text-to-plot ratio, whatever the window size. Four
+# columns at 200 DPI give about 1920 pixels, so the text stays readable at report width.
+_EXPORT_TILE = 2.4
+# Tile side, in inches, of an export with one projection: its plot then has about the side of the
+# plot of a single-projection image (_SINGLE_HEIGHT with its title and labels).
+_ALONE_TILE = 3.1
+# Width of the legend tile of a one-row export, in tiles. The legend needs less width than a
+# projection, so the projections take the larger share of the row.
+_ROW_LEGEND_SHARE = 0.8
+# Legend columns of the legend band below a matrix export.
+_MATRIX_LEGEND_COLUMNS = 4
+# Largest row pitch of a matrix export, in column pitches.
+_MATRIX_ROW_PITCH = 1.1
+# Left and right margins, in inches, of a tile of a matrix export. A saved matrix shows the vertical
+# label only on the first projection of a row, so the left margin holds the tick labels and one
+# label, and the right margin only the overhang of the last tick label. The plots then take about
+# three quarters of the column pitch. A gutter, in inches, at both sides of the grid holds the
+# labels of the first column and the overhang of the last one.
+_MATRIX_MARGINS = (0.56, 0.04)
+_MATRIX_GUTTER = 0.1
+# Samples of one projection above which its marks overlap so much in an export tile that the
+# share of each class is hard to judge; the note then names the Class shares display.
+_DENSE_SAMPLES = 1500
 # Line widths, in points, of the solution box at the last plot update and of the current box. The
 # solid box is wider, so it stays visible on both sides of the dashed box when the two match.
 _SAMPLE_BOX_WIDTH = 1.9
@@ -283,6 +322,13 @@ _REJECTED_ZORDER = 1.4
 # every interleaved layer (up to 1.9) and above the box outlines (2), so a failure on a box edge
 # stays visible. They are few, so they hide only a few short pieces of the outline.
 _LIFTED_ZORDER = 2.05
+# Drawing order of the failures just outside a box that holds no failure: above the box outlines,
+# so a mark that touches the outline keeps its whole shape and reads as outside. Such a box holds
+# only good marks, so the lifted marks cannot hide a failure inside it.
+_OUTLINE_ZORDER = 2.02
+# Distance from the box outline, as a share of the axis span, within which a failure outside a
+# box without failures lies above the outline: about one marker radius on an export tile.
+_OUTLINE_MARGIN = 0.03
 # A box holds rare failures, which the drawing lifts above the good samples, when at most this
 # many, or this share, of its samples are not good.
 _RARE_FAILURES = 10
@@ -439,6 +485,58 @@ class _Freshness:
 
 
 @dataclass(frozen=True, slots=True)
+class _KeyedImage:
+    """Hold one single-projection image of an export: the projection, its key, and its note.
+
+    A single projection in a report has no legend tile and no figure note, so its image carries
+    its own key and note.
+
+    Attributes
+    ----------
+    source : ndarray of shape (rows, columns, 4)
+        Red, green, blue, and alpha (RGBA) bytes of the projection, rendered alone; see
+        :meth:`XRayController._render_alone`.
+    key : ndarray of shape (rows, columns, 4)
+        RGBA bytes of the key: the classes that the projection draws and the box entries.
+    note : ndarray of shape (rows, columns, 4)
+        RGBA bytes of the note: what the projection samples, its box bounds, and how to read it.
+    """
+
+    source: np.ndarray
+    key: np.ndarray
+    note: np.ndarray
+
+    def compose(self, background: tuple[int, int, int, int], gap: int) -> np.ndarray:
+        """Return the projection and its key side by side, and the note below them.
+
+        Parameters
+        ----------
+        background : tuple of (int, int, int, int)
+            RGBA bytes of the space around the parts.
+        gap : int
+            Space between the projection and the key, and between them and the note, in pixels.
+            Nonnegative.
+
+        Returns
+        -------
+        ndarray of shape (height, width, 4)
+            The projection on the left and the key on the right, both centered vertically in
+            their row, and the note left-aligned below that row.
+        """
+        image, key, note = self.source, self.key, self.note
+        top_rows = max(image.shape[0], key.shape[0])
+        rows = top_rows + gap + note.shape[0]
+        columns = max(image.shape[1] + gap + key.shape[1], note.shape[1])
+        joined = np.empty((rows, columns, 4), dtype=np.uint8)
+        joined[...] = background
+        for part, left in ((image, 0), (key, image.shape[1] + gap)):
+            top = (top_rows - part.shape[0]) // 2
+            joined[top : top + part.shape[0], left : left + part.shape[1]] = part
+        joined[top_rows + gap :, : note.shape[1]] = note
+        return joined
+
+
+@dataclass(frozen=True, slots=True)
 class _PreparedExport:
     """Hold every input of the file writes of one save, so that any thread can write them.
 
@@ -451,9 +549,14 @@ class _PreparedExport:
         Red, green, blue, and alpha (RGBA) bytes of the whole figure at the export resolution.
     dpi : float
         Export resolution in dots per inch (DPI). Each image file records it.
-    images : tuple of tuple[str, tuple[int, int, int, int] | bytes]
-        File name of each image and its source: the ``(top, left, height, width)`` pixel box of a
-        crop of ``pixels``, or the PNG bytes of a separate render.
+    images : tuple of tuple[str, tuple[int, int, int, int] | _KeyedImage | bytes]
+        File name of each image and its source: the ``(top, left, height, width)`` pixel box of
+        ``projections.png`` in ``pixels``, a projection with its key (:class:`_KeyedImage`), or
+        the finished PNG bytes of a ``projections.png`` that the Matplotlib setting
+        ``savefig.bbox`` crops.
+    background : tuple of (int, int, int, int)
+        RGBA bytes of the figure background. The writer fills the margin that gives an image
+        its figure shape with this color.
     session : XRaySession
         Session whose current results the table and the archive store.
     current : ConfigurationCapture
@@ -464,7 +567,8 @@ class _PreparedExport:
 
     pixels: np.ndarray
     dpi: float
-    images: tuple[tuple[str, tuple[int, int, int, int] | bytes], ...]
+    images: tuple[tuple[str, tuple[int, int, int, int] | _KeyedImage | bytes], ...]
+    background: tuple[int, int, int, int]
     session: XRaySession
     current: ConfigurationCapture
 
@@ -475,6 +579,42 @@ class _PreparedExport:
         The files are the images, the table when the session holds projections, and the archive.
         """
         return len(self.images) + (2 if self.session.projections else 1)
+
+
+_CROP_MARGIN = 0.05
+"""Smallest background margin around a cropped projection image, in inches."""
+
+
+def _padded_to_shape(
+    image: np.ndarray, background: tuple[int, int, int, int], margin: int = 0
+) -> np.ndarray:
+    """Center an RGBA image on a ``background`` margin that gives it the nearest figure shape.
+
+    Parameters
+    ----------
+    image : ndarray of shape (rows, columns, 4)
+        RGBA bytes of one image, at least one pixel in each direction.
+    background : tuple of (int, int, int, int)
+        RGBA bytes of the margin.
+    margin : int, default=0
+        Smallest margin on each side, in pixels. Nonnegative.
+
+    Returns
+    -------
+    ndarray of shape (height, width, 4)
+        A contiguous array whose size is :func:`~designoptpy.xray._rendering.export_shape_size`
+        of the image size plus ``2 * margin``, rounded up to whole pixels. An image that already
+        has a figure shape and no margin keeps its size.
+    """
+    rows, columns = image.shape[:2]
+    width, height = export_shape_size(columns + 2 * margin, rows + 2 * margin)
+    # The tolerance keeps a rounding error from adding a pixel to a side that already fits.
+    width, height = ceil(width - 1e-6), ceil(height - 1e-6)
+    padded = np.empty((height, width, 4), dtype=np.uint8)
+    padded[...] = background
+    top, left = (height - rows) // 2, (width - columns) // 2
+    padded[top : top + rows, left : left + columns] = image
+    return padded
 
 
 def _write_export_files(
@@ -510,7 +650,12 @@ def _write_export_files(
     Notes
     -----
     A crop and the whole figure use the same encoder call, so a save gives the same image bytes on
-    the controller thread and on the worker.
+    the controller thread and on the worker. A single-projection image is the tight render of its
+    projection with its key beside it and its note below (:class:`_KeyedImage`), so the writer
+    centers it on a margin of the figure background, up to the smallest figure shape of
+    :func:`~designoptpy.xray._rendering.export_shape_size`. That margin is at least
+    ``_CROP_MARGIN`` wide, so a tick label at the edge of the tight box keeps clear of the image
+    edge, as with the padding of Matplotlib ``bbox_inches="tight"``.
     """
     total = export.file_count
     written = 0
@@ -518,11 +663,18 @@ def _write_export_files(
         if isinstance(source, bytes):
             (staging / filename).write_bytes(source)
         else:
-            top, left, height, width = source
-            crop = export.pixels[top : top + height, left : left + width]
+            if isinstance(source, _KeyedImage):
+                image = source.compose(export.background, round(_KEY_GAP * export.dpi))
+            else:
+                top, left, height, width = source
+                image = export.pixels[top : top + height, left : left + width]
             mpimg.imsave(
                 staging / filename,
-                np.ascontiguousarray(crop),
+                _padded_to_shape(
+                    image,
+                    export.background,
+                    0 if filename == "projections.png" else round(_CROP_MARGIN * export.dpi),
+                ),
                 format="png",
                 origin="upper",
                 dpi=export.dpi,
@@ -647,6 +799,15 @@ class XRayController:
     # Height, in inches, of the band at the bottom of an export that holds the sampling note; 0
     # outside a save. See _export_layout.
     _footer_inches: float = field(init=False, default=0.0, repr=False)
+    # Height, in inches, of the legend band of a matrix export, above the note band; 0 outside a
+    # save. See _export_layout.
+    _legend_band_inches: float = field(init=False, default=0.0, repr=False)
+    # Number of grid rows that the legend tile of an export spans: 2 when its entries do not fit
+    # one tile and the grid has a free slot below it; 1 otherwise. See _export_layout.
+    _legend_rows: int = field(init=False, default=1, repr=False)
+    # True while an export draws the solid box alone, because the current box lies on it; the
+    # texts then name it the solution box. See _export_layout.
+    _single_box: bool = field(init=False, default=False, repr=False)
     _boundary_lines: dict[Line2D, _Boundary] = field(init=False, default_factory=dict, repr=False)
     _boundary_patches: dict[Rectangle, _Boundary] = field(
         init=False, default_factory=dict, repr=False
@@ -1153,7 +1314,9 @@ class XRayController:
         str
             Text such as ``Inside the solid box, pooled over 10 projections: 1,452 of 7,483 samples
             are good (19 %).``, or that no sample lies inside the box. The class word is "valid"
-            when a projection has physical feasibility requirements, and "good" otherwise.
+            when a projection has physical feasibility requirements, and "good" otherwise. One
+            projection has no pooling clause, and an export that draws one box names the
+            solution box instead of the solid box.
 
         Notes
         -----
@@ -1165,12 +1328,14 @@ class XRayController:
         tallies = self._pooled_tallies()
         inside = sum(count for count, _, _ in tallies)
         accepted = sum(count for _, count, _ in tallies)
+        box = "solution box" if self._single_box else "solid box"
         if not inside:
-            return "No sample lies inside the solid box."
+            return f"No sample lies inside the {box}."
         word = "valid" if any(physical for _, _, physical in tallies) else "good"
+        scope = f", pooled over {len(tallies)} projections" if len(tallies) > 1 else ""
         return (
-            f"Inside the solid box, pooled over {len(tallies)} projections: {accepted:,} of "
-            f"{inside:,} samples are {word} ({_share_text(accepted, inside)})."
+            f"Inside the {box}{scope}: {accepted:,} of {inside:,} samples are {word} "
+            f"({_share_text(accepted, inside)})."
         )
 
     def _optimization_outcome(
@@ -1847,7 +2012,7 @@ class XRayController:
                 # The merged class is requirement class 1; its id survives a configured label.
                 labels.append(f"{_REQUIREMENT_GID}1")
             elif violated <= len(quantities):
-                parts.append(quantities[violated - 1].violation_text)
+                parts.append(_violation_label(quantities[violated - 1]))
                 labels.append(f"{_REQUIREMENT_GID}{violated}")
             else:
                 # plot_projection names an index without a quantity record this way; the class
@@ -2076,14 +2241,19 @@ class XRayController:
         """Give the figure its export layout until the block ends.
 
         The window shows the legend in a strip outside the figure, but a saved figure must hold its
-        own legend and the sampling note of :meth:`_sampling_note`. The method adds one legend tile
-        before the first projection and a note band below the projections. It grows the figure by
-        their size, so every tile keeps its size. With at most one row of projections, the legend
-        takes one more column of that row, so no row holds the legend alone. In the matrix view, the
-        legend takes one more column at the right, so row ``i`` still holds variable ``i``. When the
-        dashed current box lies on the solid box, the export draws the solid box alone. At the end,
-        the method restores the window layout and redraws the canvas, so the kept pixels match the
-        window again.
+        own legend and the sampling note of :meth:`_sampling_note`. The method lays out tiles of
+        side ``_EXPORT_TILE``, whatever the window size, with one legend tile before the first
+        projection and a note band below the projections. With at most one row of projections,
+        the legend takes a narrower column at the end of that row (``_ROW_LEGEND_SHARE`` of a
+        tile), so no row holds the legend alone, and one projection takes a tile of
+        ``_ALONE_TILE``. In the matrix view, the legend lies in a band below the grid, so
+        row ``i`` still holds variable ``i``. A legend that does not fit one tile also takes the
+        slot below it when the last row has a free slot. The figure then grows to the smallest
+        figure shape of :func:`~designoptpy.xray._rendering.export_shape_size`; the extra width or
+        height widens the tiles or the rows evenly. When the dashed current box lies on the solid
+        box, the export draws the solid box alone and its texts name it the solution box. At the
+        end, the method restores the window layout and redraws the canvas, so the kept pixels match
+        the window again.
         """
         figure, legend_axes = self.figure, self.legend_axes
         if legend_axes is None:
@@ -2092,45 +2262,71 @@ class XRayController:
         width, height = figure.get_size_inches()
         grid = self._grid_shape
         rows, columns = grid
-        export_width = width
-        matrix_grid = self._default_grid(len(self.axes))
-        if self._matrix_view and grid != matrix_grid:
-            # The single-projection view reports one column, but a matrix export keeps one row
-            # per variable, with square tiles of the current tile height.
-            columns = matrix_grid[1]
-            self._grid_shape = matrix_grid
-            export_width = height * columns / rows
+        # Every export tile has the side _EXPORT_TILE, whatever the window size, so every saved
+        # figure has the same ratio of text to plot.
+        tile = _EXPORT_TILE
         if self._matrix_view:
-            # The legend column at the right has the width of one tile.
-            export_width = export_width / columns * (columns + 1)
+            # One row and one column per variable, also when the window shows one projection.
+            # The legend lies in a band below the grid, so row i holds variable i.
+            rows, columns = self._default_grid(len(self.axes))
+            self._grid_shape = (rows, columns)
+            export_width = tile * columns + 2.0 * _MATRIX_GUTTER
+            export_rows = rows
         elif len(self.axes) <= columns:
-            # One row of projections: the legend takes one more column in the same row, so the
-            # export has no row that holds the legend alone.
-            export_width = width / columns * (len(self.axes) + 1)
+            # One row of projections: the legend takes a narrower column at the end of the same
+            # row, so the export has no row that holds the legend alone. One projection has the
+            # plot size of a single-projection image.
+            if len(self.axes) == 1:
+                tile = _ALONE_TILE
             columns = len(self.axes) + 1
             self._grid_shape = (rows, columns)
-        export_rows = (
-            matrix_grid[0]
-            if self._matrix_view
-            else ceil((len(self.axes) + self._legend_tiles()) / columns)
-        )
+            export_width = tile * (len(self.axes) + _ROW_LEGEND_SHARE)
+            export_rows = 1
+        else:
+            export_width = tile * columns
+            export_rows = ceil((len(self.axes) + self._legend_tiles()) / columns)
+        # A saved figure shows current evidence, so the dashed current box normally lies on the
+        # solid box of the samples. The export then draws the solid box alone, as one clean line,
+        # and its texts name it the solution box.
+        single = self._boxes_coincide()
+        hidden = list(self._box_outlines) if single else []
+        titles = (dict(self._full_titles), dict(self._short_titles))
+        self._single_box = single
+        if single:
+            for axes, title in titles[0].items():
+                if title.startswith(_TITLE_PREFIX):
+                    self._full_titles[axes] = _SINGLE_BOX_PREFIX + title.removeprefix(_TITLE_PREFIX)
+            for axes, title in titles[1].items():
+                if title.startswith("Solid: "):
+                    self._short_titles[axes] = "Box: " + title.removeprefix("Solid: ")
+        band = 0.0
+        if self._matrix_view:
+            # The legend band holds the entries in _MATRIX_LEGEND_COLUMNS columns; each text line
+            # takes about 1.75 font sizes at the largest legend size.
+            handles, labels = self._export_legend_entries()
+            # The result line takes the last column; see _matrix_legend_columns.
+            handles.append(Line2D([], [], linestyle="none", marker="none"))
+            labels.append(wrap_text_to_limit(self._result_text(), _RESULT_CHARACTERS))
+            _, _, lines = self._matrix_legend_columns(handles, labels)
+            band = lines * _LEGEND_FONT_RANGE[1] * 1.75 / 72.0 + 2 * _LEGEND_INSET
         # The note on what each projection samples lies in a band below the projections, across
         # the whole width, so the legend keeps a readable size and the note is not squeezed into
         # the narrow legend column.
-        note = self._sampling_note().replace(" %", "\x00%")
-        # Lines of at most _NOTE_CHARACTERS characters scan more easily than full-width lines.
-        characters = min(
-            max(int((export_width - 2 * _LEGEND_INSET) * 72.0 / (0.47 * _NOTE_SIZE)), 40),
-            _NOTE_CHARACTERS,
-        )
-        note = wrap_text_to_limit(note, characters).replace("\x00", " ")
+        # The note uses the full width of the export, so it takes few lines.
+        note = self._wrapped_note(self._sampling_note(), export_width - 2 * _LEGEND_INSET)
         footer = (note.count("\n") + 1) * _NOTE_SIZE * 1.3 / 72.0 + 2 * _LEGEND_INSET
-        figure.set_size_inches(export_width, height * export_rows / rows + footer, forward=False)
+        # A saved figure keeps one of the figure shapes. _place_axes spreads the extra size over
+        # the tiles, so the plots keep their size and their spacing stays even.
+        export_width, export_height = export_shape_size(
+            export_width, tile * export_rows + band + footer
+        )
+        figure.set_size_inches(export_width, export_height, forward=False)
         self._footer_inches = footer
+        self._legend_band_inches = band
         with _plot_style():
             note_text = figure.text(
                 _LEGEND_INSET / export_width,
-                (footer - _LEGEND_INSET) / (height * export_rows / rows + footer),
+                (footer - _LEGEND_INSET) / export_height,
                 note,
                 ha="left",
                 va="top",
@@ -2139,26 +2335,85 @@ class XRayController:
                 linespacing=1.3,
             )
         legend_axes.set_visible(True)
-        # A saved figure shows current evidence, so the dashed current box normally lies on the
-        # solid box of the samples. The export then draws the solid box alone, as one clean line.
-        hidden = list(self._box_outlines) if self._boxes_coincide() else []
         for outline in hidden:
             outline.set_visible(False)
         try:
             self._place_axes(legend_tile=True)
+            # The export tiles can differ in size from the window tiles, so the Auto marker size
+            # is chosen again for them.
+            self._rescale_auto_markers()
+            # One column first: a legend that does not fit takes a second slot or a larger
+            # figure before it splits into two columns.
             with _plot_style():
-                self._fit_legend_tile()
+                fits = self._fit_legend_tile(two_columns=False)
+            renderer = cast(Any, figure.canvas).get_renderer()
+            one_row = export_rows == 1 and not self._matrix_view
+            if not fits and one_row:
+                # A one-row export has no slot below its legend, so the figure grows by the
+                # missing legend height, to the next figure shape.
+                need = cast(Legend, legend_axes.get_legend()).get_window_extent(renderer).height
+                room = legend_axes.get_window_extent(renderer).height
+                export_width, export_height = export_shape_size(
+                    export_width, export_height + (need - room) / figure.dpi + _LEGEND_INSET
+                )
+                figure.set_size_inches(export_width, export_height, forward=False)
+                note_text.set_position(
+                    (_LEGEND_INSET / export_width, (footer - _LEGEND_INSET) / export_height)
+                )
+                self._place_axes(legend_tile=True)
+                self._rescale_auto_markers()
+                with _plot_style():
+                    self._fit_legend_tile()
+            if one_row and self.axes and legend_axes.get_legend() is not None:
+                # The legend and the projection beside it share one vertical center: the shorter
+                # of the two moves, inside its tile.
+                extent = cast(Legend, legend_axes.get_legend()).get_window_extent(renderer)
+                legend_height = extent.height / figure.bbox.height
+                legend_top = extent.y1 / figure.bbox.height
+                # Every projection of the row has the same height and bottom.
+                plot = next(iter(self.axes.values())).get_position()
+                if legend_height < plot.height:
+                    tile_box = legend_axes.get_position()
+                    shift = plot.y0 + 0.5 * (plot.height + legend_height) - legend_top
+                    legend_axes.set_position(
+                        (tile_box.x0, tile_box.y0 + shift, tile_box.width, tile_box.height)
+                    )
+                else:
+                    lowest = (footer + _MARGIN_BOTTOM) / export_height
+                    highest = 1.0 - _MARGIN_TOP / export_height - plot.height
+                    middle = legend_top - 0.5 * legend_height
+                    bottom = min(max(middle - 0.5 * plot.height, lowest), highest)
+                    for axes in self.axes.values():
+                        box = axes.get_position()
+                        axes.set_position((box.x0, bottom, box.width, box.height))
+            if not fits and export_rows > 1 and not self._matrix_view:
+                if export_rows * columns >= len(self.axes) + 2:
+                    # The legend does not fit one tile, and the last row has a free slot, so the
+                    # legend also takes the slot below it. The figure keeps its size.
+                    self._legend_rows = 2
+                    self._place_axes(legend_tile=True)
+                    self._rescale_auto_markers()
+                with _plot_style():
+                    self._fit_legend_tile()
             _even_legend_markers(legend_axes.get_legend())
             yield
         finally:
             note_text.remove()
             self._footer_inches = 0.0
+            self._legend_band_inches = 0.0
+            self._legend_rows = 1
+            self._single_box = False
+            self._full_titles.clear()
+            self._full_titles.update(titles[0])
+            self._short_titles.clear()
+            self._short_titles.update(titles[1])
             for outline in hidden:
                 outline.set_visible(True)
             legend_axes.set_visible(False)
             self._grid_shape = grid
             figure.set_size_inches(width, height, forward=False)
             self._place_axes()
+            self._rescale_auto_markers()
             self._background = None
             cast(Any, figure.canvas).draw()
 
@@ -2292,16 +2547,11 @@ class XRayController:
 
         Notes
         -----
-        A tight bounding box is the smallest rectangle around the axes, its labels, and its tick
-        labels. The method converts it to export pixels as Matplotlib sizes an image with
-        ``bbox_inches``: it rounds the corner to the nearest pixel and truncates the width and the
-        height. A crop therefore matches a separate ``savefig(..., bbox_inches=extent)`` render to
-        within half a pixel of position, and it costs no second render.
-
-        Two cases keep a separate render, which the method encodes at once. First, a box can extend
-        outside the figure, for example with a long axis label at the figure edge; the figure render
-        does not hold those pixels. Second, the Matplotlib setting ``savefig.bbox="tight"`` crops a
-        saved figure, so ``projections.png`` comes from its own ``savefig`` call.
+        Each projection image is a separate render of its projection alone, with a larger plot
+        and both axis labels (:meth:`_render_alone`), the key of :meth:`_projection_key`
+        beside it, and the note of :meth:`_sampling_note` below. The Matplotlib setting
+        ``savefig.bbox="tight"`` crops a saved figure, so ``projections.png`` then comes from its
+        own ``savefig`` call.
         """
 
         dpi = self.render_policy.export_dpi
@@ -2323,7 +2573,12 @@ class XRayController:
             if buffer.getbuffer().nbytes != rows * columns * 4:
                 raise RuntimeError("the export render does not have the expected pixel size")
             pixels = np.frombuffer(buffer.getbuffer(), dtype=np.uint8).reshape(rows, columns, 4)
-            images: list[tuple[str, tuple[int, int, int, int] | bytes]] = []
+            face = mpl.rcParams["savefig.facecolor"]
+            face = self.figure.get_facecolor() if face == "auto" else face
+            background = cast(
+                tuple[int, int, int, int], tuple(round(255 * value) for value in to_rgba(face))
+            )
+            images: list[tuple[str, tuple[int, int, int, int] | _KeyedImage | bytes]] = []
             if mpl.rcParams["savefig.bbox"] is None:
                 images.append(("projections.png", (0, 0, rows, columns)))
             else:
@@ -2348,24 +2603,278 @@ class XRayController:
                         filename = f"{candidate}_{suffix}.png"
                         suffix += 1
                 used_filenames.add(filename.casefold())
-                left = round(extent.x0 * dpi)
-                width = int(extent.width * dpi)
-                height = int(extent.height * dpi)
-                top = rows - round(extent.y0 * dpi) - height
-                if left < 0 or top < 0 or left + width > columns or top + height > rows:
-                    # Part of the box lies outside the figure, so only its own render draws it.
-                    stream = io.BytesIO()
-                    self.figure.savefig(stream, format="png", dpi=dpi, bbox_inches=extent)
-                    images.append((filename, stream.getvalue()))
-                    continue
-                images.append((filename, (top, left, height, width)))
+                key = self._projection_key(pair, dpi, face)
+                render = self._render_alone(pair, dpi)
+                # The note spans the projection and its key.
+                width = (render.shape[1] + key.shape[1]) / dpi + _KEY_GAP
+                note = self._note_pixels(self._sampling_note(pair), width, dpi, face)
+                images.append((filename, _KeyedImage(render, key, note)))
         finally:
             for ring, visible in zip(markers, shown, strict=True):
                 ring.set_visible(visible)
         # The writers compare this capture, so a worker never reads shared collaborators again.
         return _PreparedExport(
-            pixels, dpi, tuple(images), session, capture_configuration(session.domain)
+            pixels,
+            dpi,
+            tuple(images),
+            background,
+            session,
+            capture_configuration(session.domain),
         )
+
+    def _projection_key(self, pair: tuple[int, int], dpi: float, face: object) -> np.ndarray:
+        """Render the key of one single-projection image of an export.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Zero-based horizontal and vertical variables of the projection.
+        dpi : float
+            Export resolution in dots per inch (DPI). Positive and finite.
+        face : object
+            Matplotlib color of the figure background.
+
+        Returns
+        -------
+        ndarray of shape (rows, columns, 4)
+            Red, green, blue, and alpha (RGBA) bytes of the key, cropped to its entries.
+
+        Notes
+        -----
+        The key holds the entries of :meth:`_export_legend_entries`: the classes that this
+        projection draws, each with its number of marks in this projection, the box entries, the
+        band outside the design space, and the enlarged marks when this projection has any. A
+        matrix tile lists only what it draws: a scatter tile its class markers, and a share tile
+        of the upper triangle its class hatches and the shade levels, without counts. The note
+        below the image states the box bounds; see :meth:`_sampling_note`.
+        """
+        axes = self.axes[pair]
+        handles, labels = self._export_legend_entries()
+        if self._matrix_view:
+            handles, labels = self._matrix_tile_entries(handles, labels, pair[0] > pair[1])
+        # Marks of each drawn class, over its interleaved and lifted layers, as a DesignOptRs
+        # projection export counts them.
+        counts: dict[str, int] = {}
+        for collection in axes.collections:
+            rows = np.shape(collection.get_offsets())[0]
+            if (
+                isinstance(collection, PathCollection)
+                and rows
+                and not str(collection.get_label()).startswith("_")
+            ):
+                key = _class_key(collection)
+                counts[key] = counts.get(key, 0) + rows
+        lifted = any(collection.get_zorder() == _LIFTED_ZORDER for collection in axes.collections)
+        kept_handles, kept_labels = [], []
+        for handle, label in zip(handles, labels, strict=True):
+            first = handle[0] if isinstance(handle, tuple) else handle
+            if isinstance(first, PathCollection) and _class_key(first) not in counts:
+                continue
+            if label.startswith("Enlarged") and not lifted:
+                continue
+            if isinstance(handle, PathCollection) and not self._share_view:
+                # The count stays on the line of the word before it.
+                text = f"{label.replace(chr(10), ' ')}\x00({counts[_class_key(handle)]:,})"
+                label = wrap_text_to_limit(text, _LEGEND_CHARACTERS).replace("\x00", " ")
+            kept_handles.append(handle)
+            kept_labels.append(label)
+        stream = io.BytesIO()
+        with _plot_style():
+            figure = Figure(facecolor=cast(Any, face))
+            FigureCanvasAgg(figure)
+            legend: Legend = cast(Any, figure).legend(
+                kept_handles,
+                kept_labels,
+                **{
+                    "loc": "upper left",
+                    "frameon": False,
+                    "borderaxespad": 0.0,
+                    "fontsize": _KEY_SIZE,
+                    "markerscale": _KEY_SIZE / 9.0,
+                    "handler_map": self._legend_handlers,
+                    **dict(self.domain.legend_options),
+                },
+            )
+            _even_legend_markers(legend)
+            figure.savefig(
+                stream, format="png", dpi=dpi, bbox_inches="tight", pad_inches=0.02, facecolor=face
+            )
+        stream.seek(0)
+        return _png_pixels(stream)
+
+    def _note_pixels(self, note: str, width: float, dpi: float, face: object) -> np.ndarray:
+        """Render the note of one single-projection image of an export.
+
+        Parameters
+        ----------
+        note : str
+            Note text of :meth:`_sampling_note`.
+        width : float
+            Width that the note may take, in inches. Positive.
+        dpi : float
+            Export resolution in dots per inch (DPI). Positive and finite.
+        face : object
+            Matplotlib color of the figure background.
+
+        Returns
+        -------
+        ndarray of shape (rows, columns, 4)
+            Red, green, blue, and alpha (RGBA) bytes of the note, cropped to its text, with the
+            font size and color of the note of a whole export.
+        """
+        # The note wraps outside the plot style, which writes the bounds in another form.
+        text = self._wrapped_note(note, width)
+        stream = io.BytesIO()
+        with _plot_style():
+            figure = Figure(facecolor=cast(Any, face))
+            FigureCanvasAgg(figure)
+            figure.text(
+                0.0,
+                1.0,
+                text,
+                ha="left",
+                va="top",
+                fontsize=_NOTE_SIZE,
+                color=NEUTRAL_COLOR,
+                linespacing=1.3,
+            )
+            figure.savefig(
+                stream, format="png", dpi=dpi, bbox_inches="tight", pad_inches=0.02, facecolor=face
+            )
+        stream.seek(0)
+        return _png_pixels(stream)
+
+    def _matrix_tile_entries(
+        self, handles: list[Any], labels: list[str], shares: bool
+    ) -> tuple[list[Any], list[str]]:
+        """Return the matrix legend entries that one tile draws, for the key of its single image.
+
+        Parameters
+        ----------
+        handles, labels : list
+            Entries of :meth:`_export_legend_entries` in the matrix view, one text per handle.
+        shares : bool
+            True for a share tile of the upper triangle, False for a scatter tile.
+
+        Returns
+        -------
+        tuple of (list, list[str])
+            A scatter tile keeps the class markers and drops the shade levels, the unclear and pale
+            hatches, and their heading. A share tile keeps the class hatches and the shades under
+            the heading of the Class shares display, and its box bounds lose the dotted guide,
+            because the bounds are cell edges there.
+        """
+        heading = next(
+            (index for index, text in enumerate(labels) if text.startswith("Upper triangle")),
+            None,
+        )
+        boxes = next(
+            (index for index, text in enumerate(labels) if text.startswith("Solution box")),
+            len(labels),
+        )
+        kept_handles, kept_labels = [], []
+        for index, (handle, label) in enumerate(zip(handles, labels, strict=True)):
+            if isinstance(handle, tuple) and isinstance(handle[1], Patch):
+                # A class entry: its marker beside its area; a tile draws one of the two.
+                handle = handle[1] if shares else handle[0]
+            in_shades = heading is not None and heading <= index < boxes
+            if in_shades and not shares:
+                continue
+            if index == heading:
+                label = label.replace("Upper triangle, share", "Share").replace("\n", " ")
+                label = wrap_text_to_limit(label, _LEGEND_CHARACTERS)
+            if shares and label.startswith("Box bounds"):
+                handle = Line2D([], [], linestyle="none", marker="none")
+            kept_handles.append(handle)
+            kept_labels.append(label)
+        return kept_handles, kept_labels
+
+    def _render_alone(self, pair: tuple[int, int], dpi: float) -> np.ndarray:
+        """Render one projection without the other tiles, larger and with both axis labels.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Zero-based horizontal and vertical variables of a projection of the export layout.
+        dpi : float
+            Export resolution in dots per inch (DPI). Positive and finite.
+
+        Returns
+        -------
+        ndarray of shape (rows, columns, 4)
+            Red, green, blue, and alpha (RGBA) bytes of the tight box of the projection.
+
+        Notes
+        -----
+        A single image stands alone in a report, so its plot grows until the tight box is
+        ``_SINGLE_HEIGHT`` high, with the text sizes of the export. The ticks are chosen again
+        for the larger plot, and the title takes its full form; a stored-data title states the
+        box result instead of the shown rows, which the note counts. A matrix tile shows only the
+        labels of the outer tiles, but a single image must name both axes, so both labels are
+        shown. The other axes and the figure texts are hidden during the render. The method
+        restores every position, tick, and visibility before it returns.
+        """
+        axes = self.axes[pair]
+        hidden = [
+            item
+            for item in (*self.figure.axes, *self.figure.texts)
+            if item is not axes and item.get_visible()
+        ]
+        labels = [(label, label.get_visible()) for label in (axes.xaxis.label, axes.yaxis.label)]
+        position = axes.get_position()
+        title = (axes.get_title(), axes.title.get_fontsize())
+        width, height = self.figure.get_size_inches()
+        canvas = cast(Any, self.figure.canvas)
+        try:
+            for item in hidden:
+                item.set_visible(False)
+            for label, _ in labels:
+                label.set_visible(True)
+            # The larger plot has room for the full title, which a dense grid may shorten.
+            full = self._full_titles.get(axes, title[0])
+            projection = next(
+                (item for item in self.runtime.projections if item.dimensions == pair), None
+            )
+            if self._stored_source and projection is not None:
+                # A single stored image states the box result in its title, as a model image
+                # does, and its note counts the shown rows. Its rows inside the box in its two
+                # variables are the rows inside the box in every variable; see _box_counts.
+                inside, accepted, physical = _box_counts(projection)
+                prefix = _SINGLE_BOX_PREFIX if self._single_box else _TITLE_PREFIX
+                full = prefix + (
+                    f"{accepted:,} of {inside:,} {'valid' if physical else 'good'}"
+                    f" ({_share_text(accepted, inside)})"
+                    if inside
+                    else "no point"
+                )
+            axes.set_title(full, fontsize=_TITLE_SIZE)
+            # A draw places the labels that were hidden, so the tight box holds them.
+            canvas.draw()
+            extent = cast(Bbox, axes.get_tightbbox(canvas.get_renderer())).transformed(
+                self.figure.dpi_scale_trans.inverted()
+            )
+            # The text bands keep their size, so the plot side grows by the missing height.
+            side = position.height * height + max(_SINGLE_HEIGHT - extent.height, 0.0)
+            axes.set_position(
+                (_MARGIN_LEFT / width, _MARGIN_BOTTOM / height, side / width, side / height)
+            )
+            self._set_ticks(axes, pair)
+            canvas.draw()
+            extent = cast(Bbox, axes.get_tightbbox(canvas.get_renderer())).transformed(
+                self.figure.dpi_scale_trans.inverted()
+            )
+            stream = io.BytesIO()
+            self.figure.savefig(stream, format="png", dpi=dpi, bbox_inches=extent)
+        finally:
+            axes.set_position(position)
+            axes.set_title(title[0], fontsize=title[1])
+            self._set_ticks(axes, pair)
+            for item in hidden:
+                item.set_visible(True)
+            for label, visible in labels:
+                label.set_visible(visible)
+        stream.seek(0)
+        return _png_pixels(stream)
 
     def show(self, *, block: bool | None = None) -> None:
         """Maximize the window on the configured monitor and optionally run the Qt event loop.
@@ -3625,17 +4134,45 @@ class XRayController:
         """
         rows, columns = self._grid_shape
         lead = self._legend_tiles() if legend_tile else 0
+        # A tall legend tile also takes the slot below it; see _export_layout.
+        span = self._legend_rows if lead else 1
         if lead:
-            rows = ceil((len(self.axes) + lead) / columns)
-        # The matrix export holds the legend in one more column at the right.
-        side_legend = legend_tile and self._matrix_view and self.legend_axes is not None
-        width, height = self.figure.get_size_inches()
+            rows = ceil((len(self.axes) + lead + span - 1) / columns)
+        # The matrix export holds the legend in a band below the grid.
+        band_legend = legend_tile and self._matrix_view and self.legend_axes is not None
+        width, height = (float(value) for value in self.figure.get_size_inches())
         top = _MARGIN_TOP
-        # An export reserves a band at the bottom for its note; see _export_layout.
+        # An export reserves a band at the bottom for its note, and a matrix export a legend band
+        # above it; see _export_layout.
         footer = self._footer_inches
-        tile_width = width / (columns + int(side_legend))
-        tile_height = (height - footer) / rows
-        horizontal = tile_width - _MARGIN_LEFT - _MARGIN_RIGHT
+        band = self._legend_band_inches if band_legend else 0.0
+        # A one-row export gives its legend tile a smaller share of the row than a projection, and
+        # puts it after the projections, as the key beside a single-projection image.
+        trail = bool(lead) and rows == 1
+        share = _ROW_LEGEND_SHARE if trail else 1.0
+        # A saved matrix keeps a gutter at both sides for its outer labels; see _MATRIX_MARGINS.
+        gutter = _MATRIX_GUTTER if band_legend else 0.0
+        tile_width = (width - 2.0 * gutter) / (columns - lead + lead * share)
+        legend_width = share * tile_width
+        tile_height = (height - footer - band) / rows
+        if band_legend:
+            # The rows of a matrix export keep about the pitch of the columns, with a small gap
+            # for the titles; the rest of the height that the figure shape adds lies between the
+            # grid and the legend band.
+            tile_height = min(tile_height, _MATRIX_ROW_PITCH * tile_width)
+
+        def left_of(column: int) -> float:
+            """Return the left edge of a grid column, in inches."""
+            if trail:
+                return column * tile_width
+            return gutter + column * tile_width - (tile_width - legend_width) * min(column, lead)
+
+        # A saved matrix has no gap for axis labels between most tiles, so its plots take more of
+        # the column pitch; see _MATRIX_MARGINS.
+        margin_left, margin_right = (
+            _MATRIX_MARGINS if band_legend else (_MARGIN_LEFT, _MARGIN_RIGHT)
+        )
+        horizontal = tile_width - margin_left - margin_right
         vertical = tile_height - _MARGIN_BOTTOM - top
         side = max(min(horizontal, vertical), 0.1)
         # The single-projection view shows one large projection in a wide tile, so its plot
@@ -3645,15 +4182,19 @@ class XRayController:
         plot_width = max(horizontal, 0.1) if wide else side
         plot_height = max(vertical, 0.1) if wide else side
         tiles: list[Axes | None] = list(self.axes.values())
-        if lead and self.legend_axes is not None:
+        if trail and self.legend_axes is not None:
+            tiles.append(self.legend_axes)
+        elif lead and self.legend_axes is not None:
             tiles[:0] = [self.legend_axes]
-        if side_legend and self.legend_axes is not None:
+            for below in range(1, span):
+                tiles.insert(below * columns, None)
+        if band_legend and self.legend_axes is not None:
             self.legend_axes.set_position(
                 (
-                    (columns * tile_width + _LEGEND_INSET) / width,
+                    _LEGEND_INSET / width,
                     (footer + _LEGEND_INSET) / height,
-                    max(tile_width - 2.0 * _LEGEND_INSET, 0.1) / width,
-                    max(height - footer - top - _LEGEND_INSET, 0.1) / height,
+                    max(width - 2.0 * _LEGEND_INSET, 0.1) / width,
+                    max(band - 2.0 * _LEGEND_INSET, 0.1) / height,
                 )
             )
         count = len(self.domain.variables)
@@ -3665,7 +4206,7 @@ class XRayController:
             row, column = divmod(variable * count + variable, columns)
             cell.set_position(
                 (
-                    (column * tile_width + _MARGIN_LEFT + (horizontal - side) / 2.0) / width,
+                    (left_of(column) + margin_left + (horizontal - side) / 2.0) / width,
                     (height - (row + 1) * tile_height + _MARGIN_BOTTOM + (vertical - side) / 2.0)
                     / height,
                     side / width,
@@ -3680,18 +4221,18 @@ class XRayController:
             if axes is None:
                 continue
             if axes is self.legend_axes:
-                left = column * tile_width + _LEGEND_INSET
-                bottom = height - (row + 1) * tile_height + _LEGEND_INSET
+                left = left_of(column) + _LEGEND_INSET
+                bottom = height - (row + span) * tile_height + _LEGEND_INSET
                 axes.set_position(
                     (
                         left / width,
                         bottom / height,
-                        max(tile_width - 2.0 * _LEGEND_INSET, 0.1) / width,
-                        max(tile_height - top - _LEGEND_INSET, 0.1) / height,
+                        max(legend_width - 2.0 * _LEGEND_INSET, 0.1) / width,
+                        max(span * tile_height - top - _LEGEND_INSET, 0.1) / height,
                     )
                 )
                 continue
-            left = column * tile_width + _MARGIN_LEFT + (horizontal - plot_width) / 2.0
+            left = left_of(column) + margin_left + (horizontal - plot_width) / 2.0
             bottom = (
                 height - (row + 1) * tile_height + _MARGIN_BOTTOM + (vertical - plot_height) / 2.0
             )
@@ -3700,16 +4241,17 @@ class XRayController:
                 (left / width, bottom / height, plot_width / width, plot_height / height)
             )
             self._show_outer_labels(axes, pairs[id(axes)], wide, export=legend_tile)
-        self._fit_titles()
+        self._fit_titles(margin_right)
 
-    def _fit_titles(self) -> None:
+    def _fit_titles(self, margin: float = _MARGIN_RIGHT) -> None:
         """Shrink the titles of narrow projections and profiles so they stay inside their tiles.
 
-        A title is centered on its plot and may use the plot width and the right margin on each
-        side. The method estimates the width of the longest title line from its characters
-        (``_TITLE_CHARACTER_WIDTH`` font sizes per character) and reduces the font size below
-        ``_TITLE_SIZE`` when needed, down to ``_TITLE_SMALLEST``. When the full titles would shrink
-        below ``_TITLE_COMPACT``, every projection title first shortens ``Solid box:`` to
+        A title is centered on its plot and may use the plot width and the right margin
+        ``margin`` (in inches) on each side. The method estimates the width of the longest title
+        line from its characters (``_TITLE_CHARACTER_WIDTH`` font sizes per character) and reduces
+        the font size below ``_TITLE_SIZE`` when needed, down to ``_TITLE_SMALLEST``. When the full
+        titles would shrink below ``_TITLE_COMPACT``, every projection title first shortens
+        ``Solid box:`` to
         ``Solid:``, so a four-digit count stays readable. When that is still too long, as in the
         matrix view, every title takes its short form: the share alone (``Solid: 19 % good``), the
         shown-row count of stored rows, or ``Class shares`` on the diagonal.
@@ -3737,8 +4279,12 @@ class XRayController:
             """Return the largest common title size for one title form."""
             size = _TITLE_SIZE
             for axes in titled:
-                room = (axes.get_position().width * width + 2.0 * _MARGIN_RIGHT) * 72.0
-                longest = max(len(line) for line in form(axes, level).split("\n"))
+                room = (axes.get_position().width * width + 2.0 * margin) * 72.0
+                # The math markup of a variable name draws fewer characters than it holds.
+                longest = max(
+                    len(re.sub(r"\\[A-Za-z]+|[${}_^]", "", line))
+                    for line in form(axes, level).split("\n")
+                )
                 size = min(size, room / (_TITLE_CHARACTER_WIDTH * max(longest, 1)))
             return size
 
@@ -3988,7 +4534,7 @@ class XRayController:
         quantities = self.domain.quantities_of_interest
         colors: tuple[object, ...] = tuple(item.violation_color for item in quantities)
         labels = tuple(
-            wrap_text_to_limit(item.violation_text, _LEGEND_CHARACTERS) for item in quantities
+            wrap_text_to_limit(_violation_label(item), _LEGEND_CHARACTERS) for item in quantities
         )
         if self.domain.marker_colors_criterion is None:
             # One common color: merge every violated requirement into class 1.
@@ -4010,14 +4556,7 @@ class XRayController:
             infeasible_options=_class_style(
                 _INFEASIBLE_STYLE, self.domain.plot_options_physically_infeasible
             ),
-            interval_options={
-                "color": NEUTRAL_COLOR,
-                "alpha": 0.7,
-                "linewidth": 0.8,
-                "linestyle": (0, (1, 2)),
-                "zorder": 0.5,
-                **dict(self.domain.plot_options_intervals),
-            },
+            interval_options=self._interval_style(),
             fix_navigation=False,
         )
         # plot_projection returns the classes in a fixed order: physically infeasible, one per
@@ -4118,6 +4657,8 @@ class XRayController:
         # Only a few failures inside the box are lifted above the good samples. Lifting many
         # would hide the good samples inside the box and draw a false edge at the box outline.
         rare_failures = 0 < inside - accepted <= max(_RARE_FAILURES, _RARE_SHARE * inside)
+        # A box without failures: a failure mark on its outline lies outside it.
+        clean = 0 < inside == accepted
         # The Class shares display, and the upper triangle of the matrix view, draw cells in
         # place of the markers; see _plot_shares. The upper triangle would otherwise repeat the
         # lower one with the axes swapped.
@@ -4142,6 +4683,22 @@ class XRayController:
                         (float(box.lower[x]), float(box.upper[x])),
                         (float(box.lower[y]), float(box.upper[y])),
                         scale,
+                    )
+                elif artist is not valid_artist and clean:
+                    variables = self.domain.variables
+                    _lift_at_outline(
+                        axes,
+                        artist,
+                        (float(box.lower[x]), float(box.upper[x])),
+                        (float(box.lower[y]), float(box.upper[y])),
+                        (
+                            _OUTLINE_MARGIN
+                            * (1.0 + 2.0 * _AXIS_PADDING)
+                            * (variables[x].upper - variables[x].lower),
+                            _OUTLINE_MARGIN
+                            * (1.0 + 2.0 * _AXIS_PADDING)
+                            * (variables[y].upper - variables[y].lower),
+                        ),
                     )
                 _interleave_layers(axes, artist, layers)
         cast(Any, axes).plot(
@@ -4247,9 +4804,9 @@ class XRayController:
             # The Class shares display and the upper triangle of the matrix shade each cell by
             # its good share and hatch the most frequent failure where not all are good; see
             # _plot_shares.
-            word = next(
-                (text.split()[0].lower() for _, _, text in styles[:1] if text in labels), "good"
-            )
+            # The shade counts the accepted samples: valid with physical feasibility
+            # requirements, else good (see _box_counts), as the title and the note say.
+            word = "valid" if any(physical for _, _, physical in self._pooled_tallies()) else "good"
             # Exact, non-overlapping intervals of the good share.
             names = (
                 "100 %",
@@ -4327,7 +4884,7 @@ class XRayController:
                         linestyle="none",
                         marker="x",
                         markersize=8,
-                        markeredgewidth=1.2,
+                        markeredgewidth=_CROSS_LINE_WIDTH,
                         color=_blend_with_white(_MIXED_COLOR, _UNCLEAR_ALPHA),
                     )
                 elif number == 0:
@@ -4460,62 +5017,37 @@ class XRayController:
             **dict(self.domain.legend_options),
         }
 
-    def _fit_legend_tile(self) -> None:
+    def _fit_legend_tile(self, *, two_columns: bool = True) -> bool:
         """Draw the export legend with the largest font size that fits its tile.
 
         Without a configured font size, the legend uses the largest size in ``_LEGEND_FONT_RANGE``
         that fits the tile, so it fills a large tile and never covers the labels of the next
-        projection. The export legend omits the selection ring, because saved images omit it. When
-        the two boxes coincide, it shows one box entry, because the export then draws the solid box
-        alone (see :meth:`_export_layout`). Its last entry is the result text of
-        :meth:`_result_text`.
+        projection. Every entry of a legend tile wraps at one width, the width of the tile without
+        the key column, so the entries of one legend have one shape in every export. When one
+        column does not fit at the smallest size, the legend tries two columns. In the matrix
+        view, the columns of the legend band spread over its width and start at one height. The
+        export legend omits the selection ring, because saved images omit it. When the two boxes
+        coincide, it shows one box entry, because the export then draws the solid box alone (see
+        :meth:`_export_layout`). Its last entry is the result text of :meth:`_result_text`, except
+        for one model projection, whose title states it.
 
-        Notes
-        -----
-        The legend size grows in proportion to its font size, because its spacing is defined in font
-        units. One measurement at a reference size therefore gives the fitting size, and a second
-        measurement confirms it.
+        Parameters
+        ----------
+        two_columns : bool, default=True
+            False keeps one column, also when it does not fit.
+
+        Returns
+        -------
+        bool
+            True when the legend fits its tile, or when the legend options set the font size.
         """
-        legend_axes, (all_handles, all_labels) = self.legend_axes, self._legend_entries
-        if legend_axes is None or not all_handles:
-            return
-        # The last four entries are the marks: the box of the shown samples, the current box,
-        # the selection ring, and the band outside the design space. A violation text can
-        # repeat one of their texts, so their positions identify them.
-        handles, labels = list(all_handles[:-4]), list(all_labels[:-4])
-        sampled, current, _, band = all_handles[-4:]
-        if self._boxes_coincide():
-            # The two outlines lie on each other, so the export draws the solid box alone.
-            handles.append(sampled)
-            labels.append(all_labels[-4])
-        else:
-            handles += [sampled, current]
-            labels += list(all_labels[-4:-2])
-        handles.append(band)
-        labels.append(all_labels[-1])
-        if self._lifted_failures:
-            # The few failures inside a nearly clean box are drawn larger; the key shows a large
-            # neutral mark with the thick edge of these marks.
-            handles.append(
-                Line2D(
-                    [],
-                    [],
-                    linestyle="none",
-                    marker="o",
-                    markersize=8.0,
-                    markerfacecolor="white",
-                    markeredgecolor=NEUTRAL_COLOR,
-                    markeredgewidth=_LIFTED_EDGE_WIDTH,
-                )
-            )
-            noun = "point" if self._stored_source else "sample"
-            labels.append(
-                wrap_text_to_limit(
-                    f"Enlarged: a {noun} that is not good, inside a nearly clean box",
-                    _LEGEND_CHARACTERS,
-                )
-            )
-        result = self._result_text()
+        legend_axes = self.legend_axes
+        if legend_axes is None or not self._legend_entries[0]:
+            return True
+        handles, labels = self._export_legend_entries()
+        # The title of a single model projection states its result already.
+        single = len(self.axes) == 1 and not self._stored_source
+        result = "" if single else self._result_text()
         if result:
             # The result of the figure, without a mark, as the last legend entry.
             handles.append(Line2D([], [], linestyle="none", marker="none"))
@@ -4525,35 +5057,246 @@ class XRayController:
                 )
             )
         options = self._legend_options()
+        if self._matrix_view:
+            # The legend band below the matrix holds the entries in columns.
+            handles, labels, _ = self._matrix_legend_columns(handles, labels)
+            options = {"ncols": _MATRIX_LEGEND_COLUMNS, **options}
         if "fontsize" in options or "prop" in options:
             cast(Any, legend_axes).legend(handles, labels, **options)
-            return
-        # A legend wider than its tile would cover the labels of the next projection.
+            return True
+        # A legend wider than its tile would cover the labels of the next projection, and a
+        # taller one the projection below it.
         renderer = cast(Any, self.figure.canvas).get_renderer()
         room = legend_axes.get_window_extent(renderer)
         smallest, largest = _LEGEND_FONT_RANGE
-        size = 10.0
-        for _ in range(4):
+        sizes = np.arange(largest, smallest - 0.25, -0.5)
+
+        def draw(size: float, texts: list[str], choice: dict[str, Any]) -> bool:
+            # Draw the legend at one font size and return whether it fits its tile.
             legend = cast(Any, legend_axes).legend(
-                handles, labels, **{"fontsize": size, "markerscale": size / 9.0, **options}
+                handles, texts, **{"fontsize": size, "markerscale": size / 9.0, **choice}
             )
+            if self._matrix_view:
+                # The band columns start at one height, whatever their entry heights.
+                cast(Any, legend)._legend_handle_box.align = "top"
             extent = legend.get_window_extent(renderer)
-            fits = extent.width <= room.width and extent.height <= room.height
-            if fits and size == largest:
-                return
-            scale = min(room.width / max(extent.width, 1.0), room.height / max(extent.height, 1.0))
-            # Round down to half points, so the scaled legend fits despite rounding of the text.
-            proposal = min(max(np.floor(2.0 * size * scale * 0.98) / 2.0, smallest), largest)
-            if fits and proposal <= size:
-                return
-            if proposal == size:
-                if fits or size == smallest:
-                    return
-                proposal = max(size - 0.5, smallest)
-            size = proposal
-        cast(Any, legend_axes).legend(
-            handles, labels, **{"fontsize": size, "markerscale": size / 9.0, **options}
+            return bool(extent.width <= room.width and extent.height <= room.height)
+
+        if self._matrix_view:
+            # The columns spread over the full width of the band.
+            options = {"mode": "expand", **options}
+            size = next((size for size in sizes if draw(size, labels, options)), smallest)
+            return draw(size, labels, options)
+
+        def wrapped(size: float, columns: int) -> list[str]:
+            # Every entry wraps at one width: the width of a legend column without its key,
+            # measured in the font of the legend.
+            points = (room.width * 72.0 / self.figure.dpi) / columns - (
+                (columns - 1) / columns * mpl.rcParams["legend.columnspacing"] * size
+            )
+            # The key column, and the border padding that the legend keeps without a frame.
+            points -= (
+                mpl.rcParams["legend.handlelength"]
+                + mpl.rcParams["legend.handletextpad"]
+                + 2.0 * mpl.rcParams["legend.borderpad"] / columns
+            ) * size
+            limit = points * self.figure.dpi / 72.0 - 1.0
+            font = FontProperties(size=size)
+
+            def fits(line: str) -> bool:
+                text = line.replace("\x00", " ")
+                width = renderer.get_text_width_height_descent(text, font, ismath="$" in text)[0]
+                return bool(width <= limit)
+
+            texts = []
+            for label in labels:
+                # No break splits a percent from its number.
+                words = label.replace("\n", " ").replace(" %", "\x00%").split(" ")
+                lines = [words[0]]
+                for word in words[1:]:
+                    if fits(f"{lines[-1]} {word}"):
+                        lines[-1] = f"{lines[-1]} {word}"
+                    else:
+                        lines.append(word)
+                texts.append("\n".join(lines).replace("\x00", " "))
+            return texts
+
+        # The largest font size that fits wins; two columns only when one column does not fit
+        # at the smallest size.
+        for columns in (1, 2) if two_columns else (1,):
+            choice = options if columns == 1 else {"ncols": 2, **options}
+            for size in sizes:
+                if draw(size, wrapped(size, columns), choice):
+                    return True
+        return draw(smallest, wrapped(smallest, 1), options)
+
+    def _matrix_legend_columns(
+        self, handles: list[Any], labels: list[str]
+    ) -> tuple[list[Any], list[str], int]:
+        """Arrange the matrix legend entries in columns of one group each.
+
+        Parameters
+        ----------
+        handles, labels : list
+            Matrix export entries of :meth:`_export_legend_entries`, optionally followed by the
+            result line, one text per handle.
+
+        Returns
+        -------
+        tuple of (list, list[str], int)
+            Handles and texts padded with empty entries, so that a legend of
+            ``_MATRIX_LEGEND_COLUMNS`` columns, which fills one column after the other, gives each
+            group its own column: the sample classes, the shade levels under their heading, the
+            hatch and box marks, and the result line. Then the largest number of text lines of a
+            column. Without a shade heading, the entries stay as they are.
+        """
+        heading = next(
+            (index for index, text in enumerate(labels) if text.startswith("Upper triangle")),
+            None,
         )
+        if heading is None:
+            lines = sum(label.count("\n") + 1 for label in labels)
+            return handles, labels, ceil(lines / _MATRIX_LEGEND_COLUMNS)
+        # The shade levels are plain patches without a hatch.
+        shades = heading + 1
+        while (
+            shades < len(labels)
+            and isinstance(handles[shades], Patch)
+            and not handles[shades].get_hatch()
+        ):
+            shades += 1
+        # The result line is the last entry, without a mark.
+        last = handles[-1]
+        blank = isinstance(last, Line2D) and str(last.get_linestyle()).lower() == "none"
+        result = len(labels) - (1 if blank else 0)
+        groups = [
+            range(heading),
+            range(heading, shades),
+            range(shades, result),
+            range(result, len(labels)),
+        ]
+        rows = max(len(group) for group in groups)
+        padded_handles: list[Any] = []
+        padded_labels: list[str] = []
+        for group in groups:
+            for slot in range(rows):
+                if slot < len(group):
+                    padded_handles.append(handles[group[slot]])
+                    padded_labels.append(labels[group[slot]])
+                else:
+                    padded_handles.append(Line2D([], [], linestyle="none", marker="none"))
+                    padded_labels.append("")
+        lines = max(sum(labels[index].count("\n") + 1 for index in group) for group in groups)
+        return padded_handles, padded_labels, max(lines, rows)
+
+    def _export_legend_entries(self) -> tuple[list[Any], list[str]]:
+        """Return the legend entries of an export, without its result line.
+
+        Returns
+        -------
+        tuple of (list, list[str])
+            Handles and texts: the sample classes of :meth:`_draw_legend`, the box entries, the
+            band outside the design space, the key of the enlarged marks (when the figure has
+            any), and the dotted box-bound guides. A share view has no guides, so it has no guide
+            entry. The selection ring is left out, because saved images omit it. The note of the
+            export states the bound values; see :meth:`_sampling_note`.
+
+        Notes
+        -----
+        When the two boxes coincide, the export draws the solid box alone (see
+        :meth:`_export_layout`), so one entry names it the solution box.
+        """
+        all_handles, all_labels = self._legend_entries
+        # The last four entries are the marks: the box of the shown samples, the current box,
+        # the selection ring, and the band outside the design space. A violation text can
+        # repeat one of their texts, so their positions identify them.
+        handles, labels = list(all_handles[:-4]), list(all_labels[:-4])
+        sampled, current, _, band = all_handles[-4:]
+        if self._boxes_coincide():
+            # The two outlines lie on each other, so the export draws the solid box alone.
+            handles.append(sampled)
+            labels.append("Solution box")
+        else:
+            handles += [sampled, current]
+            labels += list(all_labels[-4:-2])
+        handles.append(band)
+        labels.append(all_labels[-1])
+        lifted = next(
+            (
+                collection
+                for axes in self.axes.values()
+                for collection in axes.collections
+                if isinstance(collection, PathCollection)
+                and collection.get_zorder() == _LIFTED_ZORDER
+            ),
+            None,
+        )
+        if self._lifted_failures and lifted is not None:
+            # A normal mark beside an enlarged mark with the thick edge, both of a lifted class.
+            key = _lifted_key(lifted)
+            self._legend_handlers[key] = HandlerTuple(ndivide=None, pad=0.4)
+            handles.append(key)
+            noun = "point" if self._stored_source else "sample"
+            physical = any(physical for _, _, physical in self._pooled_tallies())
+            text = (
+                f"Enlarged: a {noun} that is not valid, inside a box with few such {noun}s"
+                if physical
+                else f"Enlarged: a bad {noun} inside a box with few bad {noun}s"
+            )
+            labels.append(wrap_text_to_limit(text, _LEGEND_CHARACTERS))
+        if not self._share_view:
+            handles.append(Line2D([], [], **self._interval_style()))
+            labels.append("Box bounds")
+        return handles, labels
+
+    def _interval_style(self) -> dict[str, Any]:
+        """Return the line keywords of the dotted guides at the box bounds.
+
+        Returns
+        -------
+        dict[str, Any]
+            Matplotlib ``Line2D`` keywords: thin gray dotted lines below the samples, with the
+            interval options of the domain over them.
+        """
+        return {
+            "color": NEUTRAL_COLOR,
+            "alpha": 0.7,
+            "linewidth": 0.8,
+            "linestyle": (0, (1, 2)),
+            "zorder": 0.5,
+            **dict(self.domain.plot_options_intervals),
+        }
+
+    def _box_bounds(self, variables: Sequence[int]) -> list[str]:
+        """Return the box bounds of design variables as legend texts.
+
+        Parameters
+        ----------
+        variables : Sequence[int]
+            Zero-based design variables, in the order of the texts.
+
+        Returns
+        -------
+        list[str]
+            One text per variable that a shown projection plots, such as ``F_1 [N] 250k to
+            750k``, with the bounds of the solid box of the first such projection, written by
+            :func:`_bound_text`.
+        """
+        texts = []
+        for variable in variables:
+            projection = next(
+                (item for item in self.runtime.projections if variable in item.dimensions), None
+            )
+            if projection is None:
+                continue
+            record = self.domain.variables[variable]
+            box = projection.solution_box
+            texts.append(
+                f"{_axis_label(record.display_name, record.unit)} "
+                f"{_bound_text(float(box.lower[variable]))} to "
+                f"{_bound_text(float(box.upper[variable]))}"
+            )
+        return texts
 
     def _boxes_coincide(self) -> bool:
         """Return whether the current solution box equals the box of every shown projection.
@@ -4673,68 +5416,150 @@ class XRayController:
             f"{'valid' if physical else 'good'} ({_share_text(accepted, inside)})."
         )
 
-    def _sampling_note(self) -> str:
+    def _wrapped_note(self, note: str, width: float) -> str:
+        """Wrap a note of :meth:`_sampling_note` to a width at the note font size.
+
+        Parameters
+        ----------
+        note : str
+            Note text.
+        width : float
+            Width of the note, in inches. Positive.
+
+        Returns
+        -------
+        str
+            The note with line breaks. No break splits a percent from its number, or a box bound
+            from its variable label.
+
+        Notes
+        -----
+        A stand-in with the visible length of each bound replaces it while the note wraps, because
+        the math markup of a label is longer than the label that it draws.
+        """
+        note = note.replace(" %", "\x00%")
+        stand_ins = {}
+        for index, bound in enumerate(self._box_bounds(range(len(self.domain.variables)))):
+            visible = len(re.sub(r"\\[A-Za-z]+|[${}_^]", "", bound))
+            stand_in = f"\x01{index:03d}".ljust(visible, "\x02")
+            stand_ins[stand_in] = bound
+            note = note.replace(bound, stand_in)
+        characters = max(int(width * 72.0 / (0.47 * _NOTE_SIZE)), 40)
+        note = wrap_text_to_limit(note, characters)
+        for stand_in, bound in stand_ins.items():
+            note = note.replace(stand_in, bound)
+        return note.replace("\x00", " ")
+
+    def _sampling_note(self, pair: tuple[int, int] | None = None) -> str:
         """Return the note of an export that states what the samples of each projection are.
+
+        Parameters
+        ----------
+        pair : tuple[int, int] or None, default=None
+            Zero-based variables of the projection of a single-projection image, or None for the
+            note of the whole figure.
 
         Returns
         -------
         str
             For a model source, the number of samples of each projection, or their range, and the
-            box of the other variables, if any. For stored rows, the rule that selects the rows.
-            Then, when they apply: the enlarged marks, that the samples are evidence and not proof,
-            how the share cells and the matrix diagonal count, and which violated requirement a bad
-            sample shows. The result of the figure stands in the legend instead; see
-            :meth:`_result_text`.
+            box of the other variables, if any. For stored rows, the rule that selects the rows;
+            a single image also counts its shown rows. Then the bounds of the solution box: all
+            variables for the figure, the two variables of ``pair`` for a single image. Then that
+            the samples are evidence and not proof, and, when they apply: the display for dense
+            projections, how the share cells and the matrix diagonal count, and which violated
+            requirement a bad sample shows (not where cells show their most frequent failure).
+            The legend explains the enlarged marks, and it states the result of the figure; see
+            :meth:`_result_text`. A single image uses the sentences of a DesignOptRs projection
+            export, in the same order.
         """
         others = len(self.domain.variables) > 2
         noun = "point" if self._stored_source else "sample"
-        tallies = [_box_counts(item) for item in self.runtime.projections]
+        projections = [
+            item for item in self.runtime.projections if pair is None or item.dimensions == pair
+        ]
+        tallies = [_box_counts(item) for item in projections]
         if not tallies and not self._stored_source:
             return "No samples."
         word = "valid" if any(physical for _, _, physical in tallies) else "good"
+        # The share cells of a single image: the Class shares display, or the upper triangle of
+        # the matrix view (see _plot_projection).
+        cells = self._share_view or (self._matrix_view and (pair is None or pair[0] > pair[1]))
         # The result (the stored-row count or the outcome of an optimization) stands in the
-        # legend of an export; see _result_text. The note states the method.
+        # legend of an export, or in the title of a single image; see _result_text. The note
+        # states the method.
         note = ""
-        if self._stored_source:
+        if pair is not None:
+            if self._stored_source and self.domain.sample_data is not None:
+                shown = sum(item.samples.shape[0] for item in projections)
+                total = self.domain.sample_data.number_rows
+                note += (
+                    f"Shown: the {shown:,} of {total:,} stored points inside the solution box in"
+                    " the other variables."
+                    if others
+                    else f"Shown: all {total:,} stored points."
+                )
+            else:
+                amount = sum(len(item.samples) for item in projections)
+                note += f"{amount:,} random samples"
+                note += "; the other variables vary inside the solution box." if others else "."
+        elif self._stored_source:
+            each = "The projection" if len(projections) == 1 else "Each projection"
             note += (
-                "Each projection shows the stored points inside the solution box in the other "
-                "variables."
+                f"{each} shows the stored points inside the solution box in the other variables."
                 if others
-                else "Each projection shows every stored point."
+                else f"{each} shows every stored point."
             )
         else:
-            counts = sorted({len(item.samples) for item in self.runtime.projections})
-            amount = f"{counts[0]:,}" if len(counts) == 1 else f"{counts[0]:,} to {counts[-1]:,}"
-            note += f"Each projection: {amount} random samples"
+            each = "The projection" if len(projections) == 1 else "Each projection"
+            counts = sorted({len(item.samples) for item in projections})
+            span = f"{counts[0]:,}" if len(counts) == 1 else f"{counts[0]:,} to {counts[-1]:,}"
+            note += f"{each}: {span} random samples"
             note += "; the other variables vary inside the solution box." if others else "."
-        if self._lifted_failures:
-            note += (
-                f" Enlarged marks: the few {noun}s inside a nearly clean box that are not {word}."
-            )
+        bounds = self._box_bounds(range(len(self.domain.variables)) if pair is None else pair)
+        if bounds:
+            note += " Box bounds: " + "; ".join(bounds) + "."
         note += f" The {noun}s are evidence, not proof that every design in the box is {word}."
-        if self._share_view or self._matrix_view:
-            # The upper triangle of the matrix shows class shares in cells as well.
-            note += " Upper triangle: class shares." if not self._share_view else ""
+        if not cells and any(
+            len(
+                item.source_row_indices
+                if isinstance(item, StoredProjectionEvaluation)
+                else item.samples
+            )
+            > _DENSE_SAMPLES
+            for item in projections
+        ):
             note += (
-                f" Cell shade: share of {word} {noun}s, about {self._typical_cell_samples()} "
-                f"{noun}s per cell; hatch: most frequent failure where not all are {word} (pale "
-                "where at least half are), shown only when it leads the next failure by more "
-                "than two standard deviations of sampling noise, else gray crosses (unclear). "
-                "Box bounds are cell edges."
+                f" Where marks overlap, the Class shares display shows the share of {word} {noun}s"
+                " and the most frequent failure, where one failure clearly leads."
+            )
+        if cells:
+            # The legend names the shades and the hatches; the note states how the cells count.
+            note += (
+                " Upper triangle: class shares." if pair is None and not self._share_view else ""
+            )
+            note += (
+                f" A cell holds about {self._typical_cell_samples()} {noun}s."
+                " A hatch shows the most frequent failure only when it leads the next failure"
+                " by more than two standard deviations of the sampling noise."
+                " The box bounds are cell edges."
             )
             if ("sparse", 0) in self._share_drawn:
                 note += f" Gray cells: fewer than {_PROFILE_MINIMUM} {noun}s, no share."
-        if self._matrix_view:
+        if self._matrix_view and pair is None:
             note += (
-                " A diagonal tile shows the share of each class along its variable, from the "
-                f"{noun}s of its column whose other plotted variable lies inside the box."
+                " A diagonal tile shows the share of each class along its variable."
+                f" It counts the {noun}s of its column whose other variable lies inside the box."
             )
         criterion = self.domain.marker_colors_criterion
+        if self._share_view or (pair is not None and cells):
+            # A share cell shows its most frequent failure, not the class of one sample.
+            criterion = None
         if len(self.domain.quantities_of_interest) > 1 and criterion == "worst":
             note += f" A bad {noun} shows its worst violated requirement."
         elif len(self.domain.quantities_of_interest) > 1 and criterion == "random":
             note += f" A bad {noun} shows one violated requirement, chosen at random."
-        return note
+        return note.strip()
 
     def _format_axes(self, axes: Axes, pair: tuple[int, int]) -> None:
         """Apply the variable limits, labels, units, tick format, and square aspect of a projection.
@@ -6507,11 +7332,13 @@ def _compact_title(title: str) -> str:
     Returns
     -------
     str
-        The title with ``Solid:`` in place of ``Solid box:``, so it keeps its scope; another
-        title unchanged.
+        The title with ``Solid:`` in place of ``Solid box:`` and ``Box:`` in place of
+        ``Solution box:``, so it keeps its scope; another title unchanged.
     """
     if title.startswith(_TITLE_PREFIX):
         return "Solid: " + title.removeprefix(_TITLE_PREFIX)
+    if title.startswith(_SINGLE_BOX_PREFIX):
+        return "Box: " + title.removeprefix(_SINGLE_BOX_PREFIX)
     return title
 
 
@@ -6544,7 +7371,7 @@ def _draw_cell_crosses(axes: Axes, corners: np.ndarray, alpha: float) -> None:
         linestyle="none",
         marker="x",
         markersize=min(_CROSS_SIZE, 0.5 * cell_points),
-        markeredgewidth=0.8,
+        markeredgewidth=_CROSS_LINE_WIDTH,
         color=_MIXED_COLOR,
         alpha=alpha,
         zorder=1.55,
@@ -6756,6 +7583,80 @@ def _lift_inside_box(
     axes.add_collection(lifted, autolim=False)
 
 
+def _lift_at_outline(
+    axes: Axes,
+    collection: PathCollection,
+    x_bounds: tuple[float, float],
+    y_bounds: tuple[float, float],
+    margins: tuple[float, float],
+) -> None:
+    """Move the markers of one class that touch the box outline from outside into a top collection.
+
+    The collection keeps the other markers. The axes receive one new collection, with the same
+    style, label, and identifier, that holds the markers outside the box but within ``margins`` of
+    it, at ``_OUTLINE_ZORDER``. Nothing changes without such markers.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Projection axes that hold the collection.
+    collection : matplotlib.collections.PathCollection
+        Scatter collection of one class that is not valid (good), with its final style.
+    x_bounds, y_bounds : tuple[float, float]
+        Lower and upper bounds of a box that holds no failure, on the two plotted axes.
+    margins : tuple[float, float]
+        Distances from the outline on the two axes, in data units. Nonnegative.
+
+    Notes
+    -----
+    The box outline lies above the samples, so it stays visible in dense regions. A failure just
+    outside it would then look cut by the outline, as if it lay on the box. Above the outline it
+    keeps its shape, and its center shows that it lies outside. The caller lifts only the
+    failures of a box without failures, so no lifted mark can hide a failure inside the box. A
+    class with a property per sample stays in one piece, as in :func:`_lift_inside_box`.
+    """
+    offsets = np.asarray(collection.get_offsets())
+    if not len(offsets) or collection.get_array() is not None:
+        return
+    if any(
+        len(np.atleast_1d(values)) > 1
+        for values in (
+            collection.get_sizes(),
+            np.atleast_2d(collection.get_facecolor()),
+            np.atleast_2d(collection.get_edgecolor()),
+            np.atleast_1d(collection.get_linewidth()),
+        )
+    ):
+        return
+    inside = (
+        (offsets[:, 0] >= x_bounds[0])
+        & (offsets[:, 0] <= x_bounds[1])
+        & (offsets[:, 1] >= y_bounds[0])
+        & (offsets[:, 1] <= y_bounds[1])
+    )
+    near = (
+        (offsets[:, 0] >= x_bounds[0] - margins[0])
+        & (offsets[:, 0] <= x_bounds[1] + margins[0])
+        & (offsets[:, 1] >= y_bounds[0] - margins[1])
+        & (offsets[:, 1] <= y_bounds[1] + margins[1])
+        & ~inside
+    )
+    if not near.any():
+        return
+    collection.set_offsets(offsets[~near])
+    lifted = PathCollection(
+        collection.get_paths(),
+        sizes=collection.get_sizes(),
+        offsets=offsets[near],
+        offset_transform=collection.get_offset_transform(),
+    )
+    lifted.update_from(collection)
+    lifted.set_rasterized(collection.get_rasterized())
+    lifted.set_zorder(_OUTLINE_ZORDER)
+    lifted.set_gid(collection.get_gid())
+    axes.add_collection(lifted, autolim=False)
+
+
 def _scale_markers(collection: PathCollection, factor: float) -> None:
     """Scale the marker areas and the edge widths of one scatter collection in place.
 
@@ -6841,6 +7742,84 @@ def _interleave_layers(axes: Axes, collection: PathCollection, layers: int) -> N
         copy.set_zorder(collection.get_zorder() + step * layer)
         copy.set_gid(collection.get_gid())
         axes.add_collection(copy, autolim=False)
+
+
+def _png_pixels(stream: io.BytesIO) -> np.ndarray:
+    """Return the red, green, blue, and alpha (RGBA) bytes of a PNG image in a stream.
+
+    Parameters
+    ----------
+    stream : io.BytesIO
+        PNG image that Matplotlib wrote, at its start.
+
+    Returns
+    -------
+    ndarray of shape (rows, columns, 4)
+        Bytes of the image; an image without alpha gets an opaque alpha channel.
+    """
+    # Matplotlib writes 8-bit PNG data, so the scaled values are whole numbers.
+    image = np.round(mpimg.imread(stream, format="png") * 255).astype(np.uint8)
+    if image.shape[2] == 3:
+        image = np.concatenate([image, np.full((*image.shape[:2], 1), 255, np.uint8)], axis=2)
+    return image
+
+
+def _class_key(collection: PathCollection) -> str:
+    """Return the identity of the sample class of a collection.
+
+    Parameters
+    ----------
+    collection : matplotlib.collections.PathCollection
+        Scatter collection of one sample class.
+
+    Returns
+    -------
+    str
+        The identifier (gid) of a requirement class, because violation texts can repeat, or the
+        label of another class.
+    """
+    gid = str(collection.get_gid() or "")
+    return gid if gid.startswith(_REQUIREMENT_GID) else str(collection.get_label())
+
+
+def _lifted_key(collection: PathCollection) -> tuple[Line2D, Line2D]:
+    """Return the legend key of the enlarged marks: a normal mark beside an enlarged one.
+
+    Parameters
+    ----------
+    collection : matplotlib.collections.PathCollection
+        Lifted marks of one class; see :func:`_lift_inside_box`.
+
+    Returns
+    -------
+    tuple of (matplotlib.lines.Line2D, matplotlib.lines.Line2D)
+        Two marks of the class shape and colors: one of the normal legend size, and one
+        ``sqrt(_LIFTED_SIZE)`` times as wide with the thick edge of the lifted marks. A legend
+        draws a tuple handle side by side with ``HandlerTuple``.
+    """
+    path = collection.get_paths()[0]
+    faces = [color for color in np.atleast_2d(collection.get_facecolor()) if color[3] > 0]
+    edges = [color for color in np.atleast_2d(collection.get_edgecolor()) if color[3] > 0]
+    face = to_hex(faces[0]) if faces else "none"
+    edge = to_hex(edges[0]) if edges else face
+    size = float(np.sqrt(_LEGEND_MARKER_AREA))
+    marks = tuple(
+        Line2D(
+            [],
+            [],
+            linestyle="none",
+            marker=MarkerStyle(path),
+            markersize=size * factor,
+            markerfacecolor=face,
+            markeredgecolor=edge,
+            markeredgewidth=width,
+        )
+        for factor, width in (
+            (0.8, _FILLED_EDGE_WIDTH),
+            (np.sqrt(_LIFTED_SIZE), _LIFTED_EDGE_WIDTH),
+        )
+    )
+    return marks[0], marks[1]
 
 
 def _even_legend_markers(legend: Legend | None) -> None:
@@ -7063,6 +8042,62 @@ def _math_text(text: str) -> str:
     except ValueError:
         return text
     return candidate
+
+
+def _violation_label(quantity: QuantityOfInterest) -> str:
+    """Return the legend text of a violation of one performance requirement.
+
+    Parameters
+    ----------
+    quantity : QuantityOfInterest
+        Quantity of the requirement.
+
+    Returns
+    -------
+    str
+        The ``violation_text`` of the quantity. When that text is blank or the default
+        ``violated``, which names no requirement, the quantity and its limit, such as
+        ``stress above 0 MPa`` or ``a_max outside 0 to 320 m/s^2``, with the name and the unit as
+        math text (see :func:`_math_text`). The text uses words, not ``<`` or ``>``, because the
+        Computer Modern text font draws other glyphs in their places.
+    """
+    text = quantity.violation_text.strip()
+    if text and text.casefold() != _DEFAULT_VIOLATION_TEXT:
+        return quantity.violation_text
+    name = _math_text(quantity.display_name or quantity.name)
+    unit = f" {_math_text(quantity.unit)}" if quantity.unit else ""
+    lower, upper = float(quantity.lower), float(quantity.upper)
+    if np.isfinite(lower) and np.isfinite(upper):
+        return f"{name} outside {_bound_text(lower)} to {_bound_text(upper)}{unit}"
+    if np.isfinite(upper):
+        return f"{name} above {_bound_text(upper)}{unit}"
+    if np.isfinite(lower):
+        return f"{name} below {_bound_text(lower)}{unit}"
+    return f"{name} violated"
+
+
+def _bound_text(value: float) -> str:
+    """Return a bound with four significant digits, written as the tick labels write it.
+
+    Parameters
+    ----------
+    value : float
+        Bound value.
+
+    Returns
+    -------
+    str
+        Text such as ``151.6k``, ``2446``, or ``0.06543``: a magnitude of at least 10,000 takes
+        the International System of Units (SI) prefix of :func:`tick_formatter`. A negative value
+        starts with a math-text minus sign, because the text font has none. A nonfinite value
+        reads as Python writes it.
+    """
+    if not np.isfinite(value) or value == 0.0:
+        return f"{value:g}"
+    rounded = float(f"{abs(value):.4g}")
+    formatter = tick_formatter(-rounded, rounded)
+    text = f"{rounded:.4g}" if formatter is None else str(EngFormatter(sep="")(rounded))
+    return f"$-${text}" if value < 0 else text
 
 
 def _axis_label(name: str | None, unit: str) -> str:

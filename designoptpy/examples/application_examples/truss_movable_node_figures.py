@@ -59,10 +59,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
-from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from matplotlib.transforms import Bbox
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import ArrayLike, NDArray
@@ -71,10 +72,16 @@ from designoptpy.core import CallableMapping
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.plotting.figures import (
+    save_figure,
     save_gif_video_3d_azimuth_rotation,
-    save_print_figure,
+    set_figure_size,
 )
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, TOL_BRIGHT, figure_style
+from designoptpy.core.plotting.style import (
+    NEUTRAL_COLOR,
+    SHAPE_RATIOS,
+    TOL_BRIGHT,
+    figure_style,
+)
 from designoptpy.sso import CandidateRegion, ComponentLayout
 from designoptpy.sso.box_plotting import plot_component_boxes
 from designoptpy.sso.plotting import plot_component_regions
@@ -86,7 +93,11 @@ from designoptpy.truss import (
     evaluate_movable_node_truss,
     movable_node_positions,
 )
-from designoptpy.truss.plotting import TrussStructureArtists, plot_truss_structure
+from designoptpy.truss.plotting import (
+    TrussDeformationOptions,
+    TrussStructureArtists,
+    plot_truss_structure,
+)
 
 type FloatArray = NDArray[np.float64]
 type MovableNodeStudyKind = Literal["displacement", "mass", "displacement-and-mass"]
@@ -119,15 +130,27 @@ _SAMPLE_COLOR: Final[str] = TOL_BRIGHT["yellow"]
 _BOX_LABEL: Final[str] = "box solution space"
 _PLANAR_LABEL: Final[str] = "planar-trimming component solution spaces"
 _CORNER_LABEL: Final[str] = "corner-removal component solution spaces"
-# The legend sits outside the axes on the right, so it covers no bar and no region. The saved
-# figure is wider by the legend width, so the truss keeps its size.
-_LEGEND_ANCHOR: Final[tuple[float, float]] = (1.0, 0.5)
-_LEGEND_OPTIONS: Final[dict[str, object]] = {"loc": "center left", "bbox_to_anchor": _LEGEND_ANCHOR}
-_LEGEND_WIDTH_FACTOR: Final[float] = 1.6
-# Saved figures use the golden ratio and a height of 8.5 cm, times the figure size multiplier
-# of the catalogue entry. Raster files have the shared resolution of 200 dots per inch.
-_GOLDEN_RATIO: Final[float] = (1.0 + math.sqrt(5.0)) / 2.0
-_FIGURE_HEIGHT_CM: Final[float] = 8.5
+# Many overlaid sampled trusses are thinner and translucent, so the spread of the samples, the
+# initial truss, and the boxes stay visible through them. One sampled truss keeps the defaults.
+_SAMPLE_CLOUD_OPTIONS: Final[TrussDeformationOptions] = {
+    "maximum_linewidth": 1.5,
+    "truss_options": {"alpha": 0.65},
+}
+# A spatial wall covers the supports with a small margin, so it does not dominate the scene.
+_WALL_MARGIN_3D: Final[float] = 0.2
+# The saved crop keeps the full square of the hidden 3-D axes, and the default projection fills
+# only about half of it. The zoom brings the wall and the load node near the frame. The rotating
+# view is drawn without it (see save_movable_node_figure).
+_ZOOM_3D: Final[float] = 1.2
+# Planar figures are drawn in the ISO 216 landscape shape (sqrt(2):1), 17 cm wide times the figure
+# size multiplier of the catalogue entry, so two legend columns fit above the truss and the truss
+# gets the full width. A spatial scene is about as tall as it is wide, so spatial figures are
+# square, with the height of the planar shape: the scene keeps its scale without blank side bands.
+# The saved file is cut to the drawn content and padded back to the figure shape. Raster files
+# have the shared resolution of 200 dots per inch.
+_FIGURE_WIDTH_CM: Final[float] = 17.0
+_FIGURE_SHAPE: Final[float] = SHAPE_RATIOS["iso_landscape"]
+_FIGURE_SHAPE_3D: Final[float] = SHAPE_RATIOS["square"]
 
 
 class MovableNodeLayers(TypedDict, total=False):
@@ -170,7 +193,7 @@ class MovableNodeTrussArtists:
         order: a filled contour set or an empty tuple in two dimensions, one triangle collection
         in three.
     legend : matplotlib.legend.Legend or None
-        Legend on the axes, or None with ``show_legend=False``.
+        Figure legend above the axes, or None with ``show_legend=False``.
     """
 
     structure: TrussStructureArtists
@@ -411,7 +434,10 @@ def plot_movable_node_truss(
     1. The trusses, the support wall, and the loads of
        :func:`designoptpy.truss.plotting.plot_truss_structure`: the sampled trusses in yellow,
        the initial truss light grey, and the optimized truss blue, each with its deformed copy
-       when its displacements are given (displacement scale 25, line width at most 3 points).
+       when its displacements are given (displacement scale 25, line width at most 3 points, 2
+       points for the initial truss). More than one sampled truss is drawn at most 1.5 points
+       wide with opacity 0.5, so the samples do not hide each other, the initial truss, or the
+       boxes. A spatial wall covers the supports with a margin of 0.2 of their range.
     2. The box solution space (``box``): one box per movable node in that node's coordinates,
        neutral grey outlines of 2 points.
     3. The planar-trimming component regions (purple) and the corner-removal component regions
@@ -424,8 +450,10 @@ def plot_movable_node_truss(
        ``"box solution space"``, ``"planar-trimming component solution spaces"``, and
        ``"corner-removal component solution spaces"``.
 
-    The axes stay hidden. The legend sits outside the axes on the right, so it covers no bar
-    and no region; :func:`movable_node_figure` makes the figure wider by the legend width.
+    The axes stay hidden. The legend is a figure legend in rows above the axes (rows of two in a
+    planar figure, three in a spatial one), so it covers no bar and no region. Its placement
+    (``"outside upper center"``) needs a figure with constrained layout, as
+    :func:`movable_node_figure` creates.
 
     Parameters
     ----------
@@ -496,6 +524,7 @@ def plot_movable_node_truss(
         # An array without rows draws no sampled truss.
         samples = None
     three_d = isinstance(axes, Axes3D)
+    cloud = samples is not None and len(samples) > 1
 
     # Step 2: the trusses, the wall, and the loads.
     structure = plot_truss_structure(
@@ -509,10 +538,11 @@ def plot_movable_node_truss(
         sample_displacements=None if samples is None else sample_displacements,
         sample_colors=None if samples is None else [_SAMPLE_COLOR] * len(samples),
         cross_section_areas=study.cross_section_area,
+        sample_options=_SAMPLE_CLOUD_OPTIONS if cloud else None,
         show_wall=True,
+        wall_margin_fraction=_WALL_MARGIN_3D if three_d else None,
         show_loads=True,
         show_legend=show_legend,
-        legend_options=_LEGEND_OPTIONS,
     )
 
     # Step 3: the regions, one per movable node in that node's coordinates. The 3-D box
@@ -525,6 +555,10 @@ def plot_movable_node_truss(
     boxes: tuple[tuple[Artist, ...], ...] = ()
     if box is not None:
         boxes = plot_component_boxes(axes, box, layout, color=NEUTRAL_COLOR, line_width=2.0)
+        if not three_d:
+            # A box edge on the axes limit would show only half of its stroke.
+            for artist in (item for group in boxes for item in group):
+                artist.set_clip_on(False)
     # The 3-D surfaces have no edge lines. An edge on every small triangle of the surface
     # would make it look opaque and hide the truss and the box behind it.
     region_alpha = 0.2 if three_d else 0.25
@@ -558,18 +592,27 @@ def plot_movable_node_truss(
         axes_3d.set_xlim(joined[0])
         axes_3d.set_ylim(joined[1])
         axes_3d.set_zlim(joined[2])
-        axes_3d.set_aspect("equal")
+    if three_d:
+        # Equal scales on the three axes, as set_aspect("equal") sets them, enlarged by the zoom.
+        axes_3d = cast(Axes3D, axes)
+        spans = np.ptp([axes_3d.get_xlim(), axes_3d.get_ylim(), axes_3d.get_zlim()], axis=1)
+        axes_3d.set_box_aspect(tuple(spans), zoom=_ZOOM_3D)
 
     # Step 4: one legend with the truss entries and one proxy per drawn region layer.
     legend = structure.legend
     proxies: list[Artist] = []
     if box is not None:
-        proxies.append(Line2D([], [], color=NEUTRAL_COLOR, linewidth=2.0, label=_BOX_LABEL))
+        # An outlined rectangle, the shape that the reader looks for around each movable node.
+        proxies.append(
+            Patch(facecolor="none", edgecolor=NEUTRAL_COLOR, linewidth=2.0, label=_BOX_LABEL)
+        )
     for artists, color, label in layers:
         if any(_has_geometry(item) for item in artists):
             proxies.append(Patch(color=color, alpha=region_alpha, label=label))
-    if legend is not None and proxies:
-        # The structure legend has one handle per text, in the same order.
+    if legend is not None:
+        # The structure legend has one handle per text, in the same order. It moves to the
+        # figure: a figure legend above the axes takes its own layout row, so its width never
+        # makes the truss narrower.
         entries = [
             (handle, text.get_text())
             for handle, text in zip(legend.legend_handles, legend.get_texts(), strict=True)
@@ -579,11 +622,18 @@ def plot_movable_node_truss(
         texts = [text for _, text in entries] + [str(proxy.get_label()) for proxy in proxies]
         legend.remove()
         structure = replace(structure, legend=None)
-        legend = axes.legend(handles, texts, loc="center left", bbox_to_anchor=_LEGEND_ANCHOR)
-        if three_d:
-            # Axes3D gives its depth-sorted collections drawing orders above the default legend
-            # order at each draw, so the legend must be drawn above them.
-            legend.set_zorder(np.inf)
+        # Rows of two in 2-D, so each truss has one row (undeformed, deformed), as DesignOptRs
+        # draws it. Matplotlib fills a legend column by column, so the row order is transposed.
+        columns = 3 if three_d else 2
+        order = [
+            index for column in range(columns) for index in range(column, len(handles), columns)
+        ]
+        legend = cast(Figure, axes.get_figure(root=True)).legend(
+            [handles[index] for index in order],
+            [texts[index] for index in order],
+            loc="outside upper center",
+            ncols=columns,
+        )
     return MovableNodeTrussArtists(
         structure=structure,
         boxes=boxes,
@@ -604,13 +654,14 @@ def movable_node_figure_size(study: MovableNodeTrussStudy) -> tuple[float, float
     Returns
     -------
     tuple of float
-        ``(m * 1.6 * phi * 8.5, m * 8.5)`` with the golden ratio ``phi`` and the figure size
-        multiplier ``m`` of the entry. The factor 1.6 is the width of the legend beside the
-        axes.
+        ``(m * 17, m * 17 / sqrt(2))`` with the figure size multiplier ``m`` of the entry for a
+        planar study; the width holds two legend columns above the truss. A spatial study gets
+        the square ``(m * 17 / sqrt(2), m * 17 / sqrt(2))``.
     """
-    multiplier = study.figure_size_multiplier
-    height = multiplier * _FIGURE_HEIGHT_CM
-    return _LEGEND_WIDTH_FACTOR * _GOLDEN_RATIO * height, height
+    height = study.figure_size_multiplier * _FIGURE_WIDTH_CM / _FIGURE_SHAPE
+    if study.definition.node_positions.shape[1] == 3:
+        return height * _FIGURE_SHAPE_3D, height
+    return height * _FIGURE_SHAPE, height
 
 
 def movable_node_figure(study: MovableNodeTrussStudy) -> tuple[Figure, Axes]:
@@ -628,8 +679,9 @@ def movable_node_figure(study: MovableNodeTrussStudy) -> tuple[Figure, Axes]:
         style. Pyplot keeps it registered until ``matplotlib.pyplot.close(figure)``, so
         ``matplotlib.pyplot.show()`` can display it.
     axes : matplotlib.axes.Axes
-        ``Axes3D`` for a spatial study, with the view of :func:`movable_node_view_angles`, or
-        the Matplotlib default view when that function returns ``None``; two-dimensional axes
+        Orthographic ``Axes3D`` for a spatial study, with the view of
+        :func:`movable_node_view_angles`, or the Matplotlib default view when that function
+        returns ``None``; two-dimensional axes
         for a planar study.
     """
     width, height = movable_node_figure_size(study)
@@ -640,6 +692,8 @@ def movable_node_figure(study: MovableNodeTrussStudy) -> tuple[Figure, Axes]:
             angles = movable_node_view_angles(study)
             if angles is not None:
                 axes.view_init(elev=angles[1], azim=angles[0])
+            # Parallel edges stay parallel, as in the case grid and in DesignOptRs.
+            axes.set_proj_type("ortho")
             return figure, axes
         return figure, figure.subplots()
 
@@ -721,23 +775,28 @@ def save_movable_node_figure(
     Notes
     -----
     The figure has the size of :func:`movable_node_figure_size`; the PNG file, at 200 dots
-    per inch, is cut to the drawn content, so the legend beside the drawing is kept. The
+    per inch, is cut to the drawn content, so the legend above the drawing is kept. Then white
+    margins pad the cut to the figure shape (see :func:`_shape_frame`). The
     rotation turns the camera, not the structure: 150 frames (5 s at 30 frames per second), from
     the azimuth 10 degrees in steps of 2.4 degrees, at the elevation of the static view, with
-    no repeated end frame. The camera position of the catalogue is never passed to the
+    no repeated end frame, and without the zoom of the static view, so that every view fits the
+    axes. The camera position of the catalogue is never passed to the
     rotation: it would replace the start azimuth, and an orthographic view has no camera
     distance that it could change. A planar figure gets no rotation.
     """
-    written = save_print_figure(
-        figure,
-        path,
-        size=movable_node_figure_size(study),
-        print_format=("png",),
-        # A drawing to scale has no fixed frame; the crop keeps the legend beside it.
-        crop=True,
+    set_figure_size(figure, movable_node_figure_size(study), units="centimeters")
+    # A drawing to scale has no fixed frame: the drawn content and the legend above it set
+    # the frame, padded to a figure shape.
+    written = save_figure(
+        figure, path, formats=("png",), savefig_options={"bbox_inches": _shape_frame(figure)}
     )
     if not rotating_views or study.definition.node_positions.shape[1] != 3:
         return written
+    # Other azimuths can show a taller or wider drawing than the static view. Without the zoom,
+    # every view of the turn fits the axes.
+    axes_3d = cast(Axes3D, figure.axes[0])
+    spans = np.ptp([axes_3d.get_xlim(), axes_3d.get_ylim(), axes_3d.get_zlim()], axis=1)
+    axes_3d.set_box_aspect(tuple(spans), zoom=1.0)
     rotation = save_gif_video_3d_azimuth_rotation(
         figure,
         path,
@@ -748,6 +807,45 @@ def save_movable_node_figure(
         save_video=rotation_video,
     )
     return (*written, *((rotation,) if isinstance(rotation, Path) else rotation))
+
+
+def _shape_frame(figure: Figure) -> Bbox:
+    """Return the drawn content of ``figure``, padded with margins to its figure shape.
+
+    The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. Its
+    width or height then grows, centered, to the side ratio of the movable-node figures:
+    sqrt(2):1 for a planar truss, 1:1 for a spatial truss (a figure with 3-D axes). Every saved
+    movable-node figure of one dimension thus has one shape, as in DesignOptRs; a truss wider
+    than that gets white margins above and below, a taller one at its sides.
+
+    A hidden 3-D axes reports its whole square as its tight extent, because its artists are
+    clipped to the axes and report no projected extent. The tight bounding box of a spatial
+    figure is therefore the box of its drawn (non-white) pixels, so the scene and the legend
+    fill the frame.
+    """
+    # The layout runs first, as it does before a tight crop.
+    figure.draw_without_rendering()
+    three_d = any(isinstance(axes, Axes3D) for axes in figure.axes)
+    if three_d:
+        width_px, height_px = (int(np.ceil(size)) for size in figure.bbox.size)
+        # Matplotlib ships no type annotations for its compiled Agg renderer.
+        renderer = RendererAgg(width_px, height_px, figure.dpi)  # type: ignore[no-untyped-call]
+        figure.draw(renderer)
+        pixels = np.asarray(renderer.buffer_rgba())  # type: ignore[no-untyped-call]
+        rows, columns = np.nonzero(np.any(pixels[..., :3] < 250, axis=2))
+        # Pixel rows count from the top; figure inches count from the bottom.
+        frame = Bbox.from_extents(
+            columns.min() / figure.dpi,
+            (height_px - rows.max() - 1) / figure.dpi,
+            (columns.max() + 1) / figure.dpi,
+            (height_px - rows.min()) / figure.dpi,
+        ).padded(0.1)
+    else:
+        frame = figure.get_tightbbox().padded(0.1)
+    target = _FIGURE_SHAPE_3D if three_d else _FIGURE_SHAPE
+    width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
+    center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0
+    return Bbox.from_bounds(center_x - width / 2.0, center_y - height / 2.0, width, height)
 
 
 def _has_geometry(artists: object) -> bool:

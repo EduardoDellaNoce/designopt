@@ -156,7 +156,7 @@ def _draw_figure(result: SharedIntervalResult, path: Path | None) -> Figure:
     # plt.ioff() keeps the figure hidden until the show step, also in interactive sessions.
     # figure_style() gives the figure the font, sizes, and layout of the library views.
     with plt.ioff(), plt.rc_context(figure_style()):
-        figure = plt.figure(figsize=figure_size("landscape"))
+        figure = plt.figure(figsize=figure_size("golden_landscape"))
         try:
             axes = figure.subplots()
             bars = axes.bar(

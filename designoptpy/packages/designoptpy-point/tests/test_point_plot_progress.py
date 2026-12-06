@@ -753,7 +753,7 @@ def test_gradient_progress_supports_spatial_vectors_and_slider_updates() -> None
     vector_axes = [
         axis
         for axis in spatial_axes
-        if any(artist.get_gid() == "gradient" for artist in axis.collections)
+        if any(artist.get_gid() == "gradient" for artist in axis.get_children())
     ]
     assert vector_axes
     for axis in vector_axes:

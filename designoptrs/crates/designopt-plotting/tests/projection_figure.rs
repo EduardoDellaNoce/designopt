@@ -74,19 +74,19 @@ fn hex(color: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
 }
 
-/// The layers follow the order infeasible, requirements, rejected, valid, with their row counts.
+/// The legend lists the valid layer first, then infeasible, requirements, and rejected, with their row counts.
 #[test]
 fn projection_layers_follow_the_reference_order() {
     let plot = draw(&fixture(), &two_colors()).unwrap();
     assert_eq!(plot.plotted, 6);
     assert_eq!(plot.skipped, 0);
     let labels = [
+        "valid design (1)",
         "physically infeasible (2)",
         "violates requirement 1 (1)",
         "violates requirement 2 (1)",
         "violates requirement 3 (1)",
         "model rejected (1)",
-        "valid design (1)",
     ];
     let positions: Vec<usize> = labels
         .iter()
@@ -374,8 +374,11 @@ fn projection_layers_match_the_reference_vectors() {
     ];
     let layers = vectors["cases"][0]["layers"].as_array().unwrap();
     assert_eq!(layers.len(), native_colors.len());
+    // The legend lists the valid layer, the last one, first.
+    let mut listed: Vec<_> = layers.iter().zip(native_colors).collect();
+    listed.rotate_right(1);
     let mut last = 0;
-    for (layer, native) in layers.iter().zip(native_colors) {
+    for (layer, native) in listed {
         let rows = layer["rows"].as_array().unwrap().len();
         let label = format!("{} ({rows})", layer["label"].as_str().unwrap());
         let position = plot
@@ -396,4 +399,41 @@ fn projection_layers_match_the_reference_vectors() {
         }
         assert!(plot.svg.contains(&hex(native)));
     }
+}
+
+/// The projection grid draws the caption notes of the style, as the single projection does.
+#[test]
+fn projection_grid_draws_the_style_notes() {
+    let fixture = fixture();
+    let data = ProjectionData {
+        points: fixture.points.view(),
+        is_good: &fixture.good,
+        is_physically_feasible: &fixture.feasible,
+        model_rejected: &fixture.rejected,
+        violated_requirement: &fixture.violated,
+        design_lower: [0.0, 0.0],
+        design_upper: [1.0, 1.0],
+        box_lower: [0.2, 0.25],
+        box_upper: [0.7, 0.75],
+        physical_feasibility_required: true,
+    };
+    let style = ProjectionStyle {
+        notes: vec!["caption note of the grid".into()],
+        ..two_colors()
+    };
+    let labels = [
+        ["x1".to_string(), "x2".to_string()],
+        ["x3".to_string(), "x4".to_string()],
+    ];
+    let svg = ProjectionData::grid_svg(
+        &[data.clone(), data],
+        &labels,
+        2,
+        "",
+        &style,
+        &FigureOptions::default(),
+    )
+    .unwrap()
+    .svg;
+    assert!(svg.contains("caption note of the grid"));
 }

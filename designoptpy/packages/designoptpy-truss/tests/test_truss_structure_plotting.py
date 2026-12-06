@@ -20,7 +20,7 @@ from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.testing import assert_allclose
 
-from designoptpy.core.plotting.style import ITEM_COLORS, PHASE_COLOR
+from designoptpy.core.plotting.style import ITEM_COLORS
 from designoptpy.truss import TrussApplicationDefinition, movable_node_positions
 from designoptpy.truss.plotting import (
     plot_truss_samples,
@@ -137,7 +137,8 @@ def test_structure_draws_layers_wall_loads_and_named_legend(figure: Figure) -> N
         "applied load",
     ]
     assert artists.initial is not None and artists.initial[1] is None
-    assert to_hex(artists.initial[0].get_color()[0]) == to_hex(PHASE_COLOR)
+    # The light-color rule draws the light grey PHASE_COLOR (#bbbbbb) at 0.8 of its channels.
+    assert to_hex(artists.initial[0].get_color()[0]) == "#969696"
     assert artists.optimized is not None and artists.optimized[1] is not None
     # Bar 1 joins nodes 1 and 2; its end is the deformed node 2.
     assert_allclose(artists.optimized[1].get_segments()[1][1], [1.0, 1.0 - 25.0 * 0.004])
@@ -193,8 +194,10 @@ def test_samples_reconstruct_designs_and_cycle_non_blue_item_colors(figure: Figu
         assert_allclose(undeformed.get_segments(), geometries[index][connectivity])
         displaced = geometries[index] + 25.0 * displacements[index]
         assert_allclose(deformed.get_segments(), displaced[connectivity])
-        # Blue belongs to the optimized truss, so samples cycle cyan, yellow, and purple.
-        expected = to_hex(ITEM_COLORS[1 + index % 3])
+        # Blue belongs to the optimized truss, so samples cycle cyan, yellow, and purple. The
+        # light-color rule draws the light cyan and yellow at 0.8 of their channels.
+        assert to_hex(ITEM_COLORS[1 + index % 3]) == ["#66ccee", "#ccbb44", "#aa3377"][index % 3]
+        expected = ["#52a3be", "#a39636", "#aa3377"][index % 3]
         assert to_hex(undeformed.get_color()[0]) == expected
         assert to_hex(deformed.get_color()[0]) == expected
 

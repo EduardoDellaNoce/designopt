@@ -504,10 +504,11 @@ def test_contour_keys_name_quantiles_only_when_the_quantile_rule_set_the_levels(
     )
     # A constant field has no quantile levels, so Matplotlib chooses the levels. The quadratic
     # gives the levels [0.25, 0.341, 0.5, 0.864, 1.0, 1.25].
-    # The key is the y label of the inset colorbar axes of each contour axes.
+    # The key is the y label of the inset colorbar axes of each contour axes. The dashboard
+    # breaks the label into two lines.
     for contour_axis in (dashboard.axes[2], standalone.axes[0]):
         (colorbar_axis,) = contour_axis.child_axes
-        assert colorbar_axis.get_ylabel() == expected
+        assert colorbar_axis.get_ylabel().replace("\n", ", ") == expected
 
 
 def test_contour_overlay_on_supplied_axes_keeps_the_existing_contours() -> None:
@@ -1245,3 +1246,44 @@ def test_design_variable_summaries_draw_one_three_panel_figure_per_variable(
             result, plot_options=PlotOptions(save_path=tmp_path / "summary.png")
         )
     assert set(plt.get_fignums()) == figures
+
+
+@pytest.mark.parametrize(
+    ("start", "step", "expected"),
+    [
+        (0.0, 0.25, ["0.00", "0.25", "0.50", "0.75", "1.00"]),
+        (0.0, 2.5, ["0.0", "2.5", "5.0", "7.5", "10.0"]),
+        (
+            1e8,
+            0.25,
+            ["100000000.00", "100000000.25", "100000000.50", "100000000.75", "100000001.00"],
+        ),
+        (
+            1e14,
+            0.25,
+            [f"1000000000000{tail}" for tail in ("00.00", "00.25", "00.50", "00.75", "01.00")],
+        ),
+    ],
+)
+def test_fixed_decimal_ticks_write_each_tick_of_a_fractional_step_exactly(
+    start: float, step: float, expected: list[str]
+) -> None:
+    """Tick and colorbar labels keep the decimals that a step such as 0.25 or 2.5 needs."""
+    from matplotlib.ticker import FixedLocator
+
+    from designoptpy.point.plotting.results import _end_value_ticks, _FixedDecimalTicks
+
+    ticks = [start + step * index for index in range(5)]
+    figure, axis = plt.subplots()
+    try:
+        axis.xaxis.set_major_locator(FixedLocator(ticks))
+        formatter = _FixedDecimalTicks(axis.xaxis)
+        assert [formatter(tick, None) for tick in ticks] == expected
+        image = axis.imshow([[start, ticks[-1]]], vmin=start - step, vmax=ticks[-1] + step)
+        colorbar = figure.colorbar(image)
+        colorbar.set_ticks(ticks)
+        _end_value_ticks(colorbar, start - step, ticks[-1] + step)
+        inner = [label.get_text() for label in colorbar.ax.get_yticklabels()[1:-1]]
+        assert inner == expected
+    finally:
+        plt.close(figure)

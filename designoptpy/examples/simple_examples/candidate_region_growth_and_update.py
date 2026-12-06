@@ -130,7 +130,7 @@ _ANNULUS_LAYOUT: Final = ComponentLayout((np.array([0, 1]),), dimension=2)
 _STAGE_STEP: Final = 0.004
 
 #: Width of one stage panel in inches. It fits the longest panel title in the small text size.
-_PANEL_SIZE: Final = 4.0
+_PANEL_SIZE: Final = 3.4
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -891,6 +891,7 @@ def _draw_stage(
             shown[labels, 1],
             marker="o",
             s=8,
+            linewidths=0.0,
             color=GOOD_COLOR,
             label="acceptable sample",
         )
@@ -900,6 +901,7 @@ def _draw_stage(
             shown[~labels, 1],
             marker="x",
             s=8,
+            linewidths=0.9,
             color=BAD_COLOR,
             label="not acceptable sample",
         )
@@ -908,7 +910,8 @@ def _draw_stage(
     axes.set_ylim(*limits)
     axes.set_xlabel(f"$x_{{{coordinates[0] + 1}}}$")
     axes.set_ylabel(f"$x_{{{coordinates[1] + 1}}}$")
-    axes.set_title(title, fontsize="small")
+    # Left-aligned titles start at the axes edge, so long titles stay inside the figure.
+    axes.set_title(title, loc="left")
 
 
 def _stage_figure(
@@ -939,19 +942,36 @@ def _stage_figure(
     Notes
     -----
     The function draws inside ``matplotlib.pyplot.rc_context(figure_style())``. The legend
-    holds the two sample classes only. The region has no legend key, because the same figure
-    shows fitted, grown, trimmed, and updated regions; the panel title names each one. A figure
-    that fails to draw is closed before the error propagates.
+    holds one "candidate region" key and the two sample classes. The panel title names the
+    stage of each region: fitted, grown, trimmed, or updated. A figure that fails to draw is
+    closed before the error propagates.
     """
     import matplotlib.pyplot as plt
+    from matplotlib.colors import to_hex, to_rgba
+    from matplotlib.patches import Patch
 
-    from designoptpy.core.plotting.style import figure_style
+    from designoptpy.core.plotting.style import (
+        ITEM_COLORS,
+        darker_color,
+        figure_style,
+        nearest_shape_size,
+    )
 
     with plt.rc_context(figure_style()):
-        figure = plt.figure(figsize=(3 * _PANEL_SIZE, len(rows) * _PANEL_SIZE + 0.9))
+        figure = plt.figure(
+            figsize=nearest_shape_size(3 * _PANEL_SIZE, len(rows) * _PANEL_SIZE + 0.9)
+        )
         try:
-            panels = figure.subplots(len(rows), 3, squeeze=False)
-            handles: dict[str, Artist] = {}
+            # Every panel spans the same limits, so the panels share their axes and only the
+            # outer panels carry tick labels and axis labels.
+            panels = figure.subplots(len(rows), 3, squeeze=False, sharex=True, sharey=True)
+            # One key for every region, in the default style of plot_region.
+            handles: dict[str, Artist] = {
+                "candidate region": Patch(
+                    facecolor=to_rgba(ITEM_COLORS[0], 0.25),
+                    edgecolor=to_hex(darker_color(ITEM_COLORS[0])),
+                )
+            }
             for row_axes, stages in zip(panels, rows, strict=True):
                 for axes, (samples, labels, region, title) in zip(row_axes, stages, strict=True):
                     _draw_stage(
@@ -963,6 +983,7 @@ def _stage_figure(
                         limits=limits,
                         title=title,
                     )
+                    axes.label_outer()
                     for handle, label in zip(*axes.get_legend_handles_labels(), strict=True):
                         if label in ("acceptable sample", "not acceptable sample"):
                             handles.setdefault(label, handle)
@@ -970,7 +991,7 @@ def _stage_figure(
                 list(handles.values()),
                 list(handles),
                 loc="outside upper center",
-                ncols=2,
+                ncols=3,
                 title=legend_title,
                 markerscale=2.0,
             )
@@ -1009,16 +1030,41 @@ def draw_growth(lessons: Sequence[GrowthLesson]) -> Figure:
                 item.samples,
                 item.labels,
                 item.grown_candidate,
-                f"{item.candidate_method}: grown region, growth rate {item.growth_rate:g}",
+                f"{item.candidate_method}: grown by {item.growth_rate:g}",
             ),
         )
         for item in lessons
     ]
-    return _stage_figure(
-        rows,
-        coordinates=(0, 1),
-        limits=(0.0, 1.0),
-        legend_title="acceptable: distance from (0.5, 0.5) in [0.2, 0.4]",
+    # Every panel of a row shows the same samples again; the legend title says so once.
+    shared = all(np.array_equal(item.samples, lessons[0].samples) for item in lessons)
+    legend_title = (
+        "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]; the same "
+        f"{len(lessons[0].samples)} samples in {'every panel' if shared else 'each row'}"
+    )
+    rates = {item.growth_rate for item in lessons}
+    if len(rates) == 1:
+        legend_title += "\n" + _growth_note(rates.pop(), 1.0)
+    return _stage_figure(rows, coordinates=(0, 1), limits=(0.0, 1.0), legend_title=legend_title)
+
+
+def _growth_note(rate: float, width: float) -> str:
+    """Return the legend line that states the growth distance of a growth rate.
+
+    Parameters
+    ----------
+    rate : float
+        Nonnegative growth rate, a fraction of the design-space width.
+    width : float
+        Positive design-space width of the drawn coordinates.
+
+    Returns
+    -------
+    str
+        The rate as a percentage of the width and the distance in axis units. The panel titles
+        give the distance alone, so a reader can read it against the axes.
+    """
+    return (
+        f"grown by: {100.0 * rate:g}% of the design-space width of {width:g}, or {rate * width:g}"
     )
 
 
@@ -1073,7 +1119,7 @@ def draw_update(lessons: Sequence[UpdateLesson]) -> Figure:
 
 
 def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
-    """Draw component 0 at the three stages of the trim, grow, and trim-again lesson.
+    """Draw the first component at the three stages of the trim, grow, and trim-again lesson.
 
     Parameters
     ----------
@@ -1083,34 +1129,38 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
     Returns
     -------
     Figure
-        Pyplot figure with three panels: component 0 trimmed with the first batch, grown, and
-        trimmed again with the second batch. The samples are projected on the full-design
-        columns ``x1`` and ``x3`` of component 0, and the axes span ``[-4, 4]^2``.
+        Pyplot figure with three panels: the first component (index 0, "component 1" in the
+        titles) trimmed with the first batch, grown, and trimmed again with the second batch.
+        The samples are projected on the full-design columns ``x1`` and ``x3`` of that
+        component, and the axes span ``[-4, 4]^2``.
 
     Notes
     -----
-    A projected not acceptable sample can lie inside the drawn region when component 1
+    A projected not acceptable sample can lie inside the drawn region when the second component
     excludes it: the product of the component regions decides membership.
     """
+    # The growth rate is a fraction of the design-space width of the component.
+    bounds = lesson.candidates[0].bounds
+    width = float(bounds.upper[0] - bounds.lower[0])
     rows = [
         (
             (
                 lesson.samples,
                 lesson.labels,
                 lesson.candidates[0],
-                "component 0: trimmed with the first batch",
+                "component 1: trimmed with batch 1",
             ),
             (
                 lesson.samples,
                 lesson.labels,
                 lesson.grown_candidates[0],
-                f"component 0: grown, growth rate {lesson.growth_rate:g}",
+                f"component 1: grown by {lesson.growth_rate * width:g}, batch 1",
             ),
             (
                 lesson.new_samples,
                 lesson.new_labels,
                 lesson.trimmed_candidates[0],
-                "component 0: trimmed again with the second batch",
+                "component 1: trimmed with batch 2",
             ),
         )
     ]
@@ -1119,7 +1169,10 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
         rows,
         coordinates=(first, second),
         limits=(-4.0, 4.0),
-        legend_title=f"acceptable: distance from the origin at most {lesson.acceptance_radius:g}",
+        legend_title=(
+            "acceptable: distance of $(x_1, x_2, x_3)$ from the origin at most "
+            f"{lesson.acceptance_radius:g}\n{_growth_note(lesson.growth_rate, width)}"
+        ),
     )
 
 

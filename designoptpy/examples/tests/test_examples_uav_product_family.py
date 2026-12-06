@@ -21,7 +21,7 @@ from numpy.testing import assert_allclose
 
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import read_run_results, write_run_results
-from designoptpy.core.plotting.style import GOLDEN_RATIO
+from designoptpy.core.plotting.style import GOLDEN_RATIO, ISO_RATIO
 from designoptpy.point import OptimizationResult, OptimizationStatus
 from designoptpy.sso.family import (
     AssignmentScheme,
@@ -612,8 +612,8 @@ def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
     cost = _summary_figure(kept, "motor: e = -0.01, complexity cost 3.5e+06")
     assert_allclose(cost.get_size_inches(), half, rtol=0.0, atol=1e-9)
     spaces = _summary_figure(kept, "Component 1: motor solution spaces")
-    # The default motor solution-space figure is (8.4, 14.6) inches.
-    assert_allclose(spaces.get_size_inches(), [4.2, 7.3], rtol=0.0, atol=1e-9)
+    # The default motor solution-space figure is the ISO portrait (8.4, 8.4 * ISO_RATIO).
+    assert_allclose(spaces.get_size_inches(), [4.2, 4.2 * ISO_RATIO], rtol=0.0, atol=1e-9)
 
 
 def test_reduced_3d_figure_keeps_its_axis_labels_clear_and_inside(

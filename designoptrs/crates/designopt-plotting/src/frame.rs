@@ -413,6 +413,9 @@ pub(crate) struct Decor {
     /// Upper bound of the data-area height in pixels; the figure becomes shorter. For views
     /// whose vertical extent carries little information, such as a few interval rows.
     pub(crate) max_data_height: Option<f64>,
+    /// Give a figure that `max_data_height` makes lower the nearest figure shape. False keeps the
+    /// capped data height exact, for panels that a caller stacks into one figure.
+    pub(crate) snap_capped_height: bool,
     /// Fixed left margin in pixels, so that panels of a matrix align their axes.
     pub(crate) left_margin: Option<f64>,
     /// Smallest band above the data area in pixels. The panels of a scatter matrix share one band
@@ -463,6 +466,7 @@ impl Default for Decor {
             note: String::new(),
             note_wrap_text: None,
             max_data_height: None,
+            snap_capped_height: false,
             left_margin: None,
             top_band: None,
             items: "items",
@@ -621,7 +625,9 @@ impl Canvas {
     /// between the margins, so text keeps one size in every figure of the same width. The tick
     /// labels and axis labels move with the data area; the title, method note, and legend stay at
     /// the top, and the count note at the bottom. `max_data_height` caps the data area and makes
-    /// the figure lower than `figure.height`.
+    /// the figure lower than `figure.height`. With `snap_capped_height`, the lower figure then
+    /// takes the nearest [`crate::style::FigureShape`] that is at most `figure.height` high and
+    /// keeps a data area of at least 60 pixels; without such a shape, the cap stays exact.
     ///
     /// With `decor.axis_scales`, `x` and `y` are ranges of scaled values, and the ticks follow
     /// `axes.x_scale` and `axes.y_scale`. Without it, a scale that is not linear is the input
@@ -757,7 +763,26 @@ impl Canvas {
         };
         let mut height = figure_height - top - bottom;
         if let Some(cap) = decor.max_data_height {
-            height = height.min(cap.max(60.0));
+            let capped = height.min(cap.max(60.0));
+            // A lower figure takes the nearest figure shape whose data area keeps 60 pixels and
+            // the figure keeps at most the requested height. Without one, the cap stays exact.
+            height = capped;
+            if decor.snap_capped_height && capped < figure_height - top - bottom {
+                let bands = top + bottom;
+                let natural = (figure_width / (bands + capped)).ln();
+                let nearest = crate::style::FigureShape::ALL
+                    .into_iter()
+                    .map(|shape| (figure_width / shape.ratio()).round())
+                    .filter(|&shaped| shaped - bands >= 60.0 && shaped <= figure_height)
+                    .min_by(|a, b| {
+                        ((figure_width / a).ln() - natural)
+                            .abs()
+                            .total_cmp(&((figure_width / b).ln() - natural).abs())
+                    });
+                if let Some(shaped) = nearest {
+                    height = shaped - bands;
+                }
+            }
         }
         // The room for the data area. One screen scale can make the data area lower; the figure
         // keeps the room, and the data area is centered in it below.

@@ -772,8 +772,8 @@ def test_legend_keeps_one_entry_per_requirement_with_repeated_violation_texts() 
     domain.evaluator = both_violated
     domain.set_quantities_of_interest(
         (
-            QuantityOfInterest("q1", upper=0, violation_color=(1, 0, 0)),
-            QuantityOfInterest("q2", upper=0, violation_color=(0, 0, 1)),
+            QuantityOfInterest("q1", upper=0, violation_text="Too high", violation_color=(1, 0, 0)),
+            QuantityOfInterest("q2", upper=0, violation_text="Too high", violation_color=(0, 0, 1)),
         )
     )
     controller = create_xray_gui(domain, show=False)
@@ -784,9 +784,9 @@ def test_legend_keeps_one_entry_per_requirement_with_repeated_violation_texts() 
         entries = [
             (text.get_text(), to_hex(handle.get_facecolor()[0]))
             for text, handle in zip(legend.get_texts(), legend.legend_handles, strict=True)
-            if text.get_text() == "Violated"
+            if text.get_text() == "Too high"
         ]
-        assert sorted(entries) == [("Violated", "#0000ff"), ("Violated", "#ff0000")]
+        assert sorted(entries) == [("Too high", "#0000ff"), ("Too high", "#ff0000")]
     finally:
         controller.close()
 

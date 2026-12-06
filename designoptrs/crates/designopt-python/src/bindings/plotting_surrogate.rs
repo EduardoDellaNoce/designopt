@@ -620,7 +620,7 @@ fn py_classifier_training_svg(
     let support = support_vectors.as_ref().map(|vectors| vectors.as_array());
     Ok(PySvgPlot {
         inner: with_class_labels(&labels, |labels| {
-            classifier_training_svg(samples.as_array(), labels, support, &figure, &axes)
+            classifier_training_svg(samples.as_array(), labels, support, None, &figure, &axes)
         })?,
     })
 }

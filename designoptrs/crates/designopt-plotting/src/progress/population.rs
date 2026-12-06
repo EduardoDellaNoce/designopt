@@ -5,16 +5,20 @@
 
 use super::{
     PairLimits, Placed, check_contour, check_records, compose_with_notes, draw_bounds_outline,
-    draw_contour_background, draw_unavailable_pattern, entry, group, pair_panel_limits,
-    panel_options, shown_frame, title_note_size, unavailable_entry, variable_names,
+    draw_unavailable_pattern, entry, group, pair_panel_limits, panel_options, shown_frame,
+    title_note_size, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::ContourData;
-use crate::frame::{Handle, LegendEntry, Shape, marker_with_edge, open_marker_svg, text_width};
+use crate::frame::{
+    Handle, LegendEntry, Shape, count_note, draw_legend, marker_with_edge, open_marker_svg,
+    text_width,
+};
 use crate::population_stages::{ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
-use crate::style::{BLUE, MEMBER_EDGE_COLOR};
-use crate::{Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, invalid};
+use crate::style::{BACKGROUND, BLUE, FIELD_LINE_COLOR, FONT_FAMILY, MEMBER_EDGE_COLOR, TEXT, hex};
+use crate::{Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use ndarray::{ArrayView1, ArrayView2};
+use std::fmt::Write;
 
 /// Number of variables of the population matrix without a selection: the view shows the first
 /// `POPULATION_MATRIX_VARIABLES` design variables.
@@ -214,20 +218,27 @@ struct PanelPlan {
 /// orientation of the shown panel.
 ///
 /// `frame: None` draws the static view of the last generation; `frame: Some(k)` draws generation
-/// `k`. `figure.width` and `figure.height` set the size of one panel cell, `figure.max_points`
-/// bounds the drawn members, and a nonempty `figure.title` replaces the generated title. Each panel
-/// names and limits its own axes. The [crate docs](crate) state the rules that all progress views
-/// share.
+/// `k`. `figure.height` sets the height of one panel cell; a matrix of `m > 2` rows scales
+/// `figure.width` and `figure.height` by `2.5 / m` (to at least 200 pixels), so it stays about 2.5
+/// cells tall and its text stays legible when the figure is fit to a screen. The cell width follows the panels: a
+/// panel with one screen scale needs its margins and its data area only. The figure then takes the
+/// nearest figure shape whose cells hold that width, and the free width is split on both sides of
+/// each data area. `figure.width` is the cell width when a panel has no one screen scale.
+/// `figure.max_points` bounds the drawn members, and a nonempty `figure.title` replaces the
+/// generated title. Each panel names and limits its own axes. The [crate docs](crate) state the
+/// rules that all progress views share.
 ///
 /// # Panels
 ///
 /// The pairs come from [`population_matrix_pairs`]. Two shown variables give one panel; `k > 2`
 /// give the lower triangle of a `(k - 1)` by `(k - 1)` matrix, with axis labels and tick labels on
-/// the bottom row and the left column only. Each panel draws the contour, the "current population"
-/// (open grey circles of area `a`), and the "next population" (filled blue circles of area
-/// `0.8 a`). The area `a` is 30 square points for up to 40 initial members, else
-/// `max(8, 30 sqrt(40 / count))`. One legend above the first panel lists both populations, and
-/// "objective unavailable" when the contour hatches omitted cells. The title reads "{method},
+/// the bottom row and the left column only. All data areas of a matrix have one size, so its rows
+/// and columns share one grid. Each panel draws the contour (thin grey lines, explained by the note
+/// "grey lines: objective contours" below the title), the "current population" (open grey circles
+/// of area `a`), and the "next population" (filled blue circles of area `0.8 a`). The area `a` is
+/// 30 square points for up to 40 initial members, else `max(8, 30 sqrt(40 / count))`. One legend
+/// lists both populations, and "objective unavailable" when the contour hatches omitted cells: above
+/// the panel of two variables, or in the cell right of the top panel of a matrix. The title reads "{method},
 /// iteration {i}, population size {m}", followed by ", first {k} of {n} variables" for the default
 /// selection of a larger problem or ", {k} of {n} variables" for a partial selection.
 ///
@@ -237,8 +248,9 @@ struct PanelPlan {
 /// four finite bounds, and one screen scale for spans within a factor of four. An infinite bound
 /// takes the range of the observed populations, which are the initial and every next population.
 /// Every frame keeps these limits. The static view zooms each variable whose central designs (the
-/// 1 % and 99 % quantiles of the shown members) span at most 15 % and at least `1e-5` of its
-/// display range, to 1.2 times that span, with the equal-scale rule of the stage views. It marks
+/// shown members without the `floor(0.01 n)` smallest and largest of `n` values) span at most one
+/// third and at least `1e-5` of its display range, to 1.2 times that span, with the equal-scale
+/// rule of the stage views. It marks
 /// each member outside a zoom window with a grey edge triangle and adds the title line "axes zoomed
 /// to the designs in {names} (not the bounds)", with ", {m} markers outside the views in total
 /// (grey triangles at the edges)" when `m > 0`. Such a static
@@ -247,7 +259,8 @@ struct PanelPlan {
 /// # Counts
 ///
 /// Each panel counts its drawn members; a member with a nonfinite coordinate of the pair is counted
-/// as skipped. Contours and edge triangles add no count.
+/// as skipped. Contours and edge triangles add no count. A panel with a skipped member writes the
+/// note "current and next positions shown: {n}; omitted as nonfinite: {m}" below its axes.
 ///
 /// # Errors
 ///
@@ -284,11 +297,13 @@ pub fn population_progress_svg(
     let dimension = data.lower.len();
     let variables = matrix_variables(dimension, options.selected_variables.as_deref())?;
     validate(data, dimension)?;
-    let names = variable_names(
-        dimension,
-        options.variable_names.as_deref(),
-        "variable_names",
-    )?;
+    // Default names carry subscript digits (`x₁`), as in the stage views.
+    let names = match options.variable_names.as_deref() {
+        None => (1..=dimension)
+            .map(crate::population_stages::default_variable_name)
+            .collect(),
+        given => variable_names(dimension, given, "variable_names")?,
+    };
     let panel_count = variables.len() * (variables.len() - 1) / 2;
     let members = data
         .frames
@@ -315,6 +330,20 @@ pub fn population_progress_svg(
         figure.title.clone()
     };
     let matrix = variables.len() - 1;
+    // A large matrix keeps about the height of 2.5 cells, so its tick labels stay legible when the
+    // figure is fit to a screen.
+    let shrunk;
+    let figure = if matrix > 2 {
+        let scale = |size: u32| ((f64::from(size) * 2.5 / matrix as f64).round() as u32).max(200);
+        shrunk = FigureOptions {
+            width: scale(figure.width),
+            height: scale(figure.height),
+            ..figure.clone()
+        };
+        &shrunk
+    } else {
+        figure
+    };
     let mut plans = panel_plans(data, &variables, dimension, options)?;
     let mut caption = Vec::new();
     if frame.is_none()
@@ -332,11 +361,36 @@ pub fn population_progress_svg(
         0.5 * (0.8 * area).sqrt() * 4.0 / 3.0,
     );
     let contour = data.contour.filter(|_| dimension == 2);
+    if contour.is_some() {
+        // The reader learns what the grey lines are without a legend entry for each level.
+        caption.push(CONTOUR_NOTE.to_string());
+    }
     let unavailable = contour.is_some_and(|c| !c.omitted_cells.is_empty());
+    let text = figure.text();
+    let mut legend = Vec::new();
+    if options.include_legend {
+        legend.push(entry(
+            "current population",
+            Handle::OpenMarker {
+                color: MEMBER_EDGE_COLOR,
+                shape: Shape::Circle,
+                width: 1.33,
+            },
+        ));
+        legend.push(entry(
+            "next population",
+            Handle::Marker {
+                color: BLUE,
+                shape: Shape::Circle,
+            },
+        ));
+        if unavailable {
+            legend.push(unavailable_entry());
+        }
+    }
     // One left margin for every panel of a matrix aligns its vertical axes: the margin of
     // `Canvas::new` with the widest tick labels (at the tick-label size) and the band of the
     // vertical label (the label size plus 10 pixels).
-    let text = figure.text();
     let gutter = (matrix > 1).then(|| {
         plans
             .iter()
@@ -356,56 +410,309 @@ pub fn population_progress_svg(
             + (text.label + 10.0)
             + 10.0
     });
-    let mut panels = Vec::with_capacity(plans.len());
-    for (index, plan) in plans.iter().enumerate() {
-        let mut legend = Vec::new();
-        let legend_panel = options.include_legend && index == 0;
-        if legend_panel {
-            legend.push(entry(
-                "current population",
-                Handle::OpenMarker {
-                    color: MEMBER_EDGE_COLOR,
-                    shape: Shape::Circle,
-                    width: 1.33,
-                },
-            ));
-            legend.push(entry(
-                "next population",
-                Handle::Marker {
-                    color: BLUE,
-                    shape: Shape::Circle,
-                },
-            ));
-            if unavailable {
-                legend.push(unavailable_entry());
-            }
-        }
-        let drawn = PanelDraw {
+    // A matrix shows its legend in the empty upper triangle, so every panel has the same band
+    // above its data area. Panels above the bottom row have no horizontal tick labels and no
+    // axis label, so they are lower by that band: every data area then has one height, and with
+    // one screen scale also one width, so the rows and columns of the matrix share one grid.
+    let lower_by = if matrix > 1 {
+        text.axes + 6.0 + text.label + 10.0
+    } else {
+        0.0
+    };
+    let draw = |plan: &PanelPlan, index: usize, cell: (u32, u32)| -> Result<(SvgPlot, f64, f64)> {
+        let bottom = plan.cell[0] + 1 == matrix;
+        let height = if bottom || matrix == 1 {
+            cell.1
+        } else {
+            (f64::from(cell.1) - lower_by).round() as u32
+        };
+        let legend_panel = matrix == 1 && index == 0;
+        PanelDraw {
             plan,
-            legend,
-            names_unavailable: legend_panel && unavailable,
+            legend: if legend_panel {
+                legend.clone()
+            } else {
+                Vec::new()
+            },
+            names_unavailable: unavailable && legend_panel,
             names: &names,
             shown,
             contour,
             radii,
-            outer: gutter.map(|margin| (plan.cell[0] + 1 == matrix, plan.cell[1] == 0, margin)),
+            outer: gutter.map(|margin| (bottom, plan.cell[1] == 0, margin)),
         }
-        .draw(figure)?;
+        .draw(figure, (cell.0, height))
+    };
+    let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * caption.len() as f64).round();
+    if matrix > 1 {
+        return compose_matrix(
+            &title,
+            &caption,
+            text,
+            band,
+            (figure.height, lower_by),
+            gutter.unwrap_or(0.0),
+            &plans,
+            &|plan: &PanelPlan, index: usize, cell: (u32, u32)| draw(plan, index, cell),
+            (!legend.is_empty()).then_some((legend.as_slice(), radii.0)),
+        );
+    }
+    // The cell width follows the panel: a panel with one screen scale needs only its margins and
+    // its data area. The figure then takes the nearest figure shape by its width; the cell height
+    // stays, so one data height holds in every figure of the same cell height.
+    let probe = plans
+        .iter()
+        .enumerate()
+        .find(|(_, plan)| plan.cell[0] + 1 == matrix)
+        .map_or(Ok(None), |(index, plan)| {
+            draw(plan, index, (figure.width, figure.height)).map(Some)
+        })?;
+    let needed = match (probe, plans.iter().all(|plan| plan.equal)) {
+        (Some((_, left, width)), true) => {
+            (2.0 * left + 2.0 * width + 48.0 - f64::from(figure.width)).ceil()
+        }
+        _ => f64::from(figure.width),
+    };
+    // The nearest shape whose cells hold the needed width wins, so the data areas keep their
+    // size; the free width is split on both sides of each data area.
+    let figure_height = band + f64::from(figure.height) * matrix as f64;
+    let natural = (needed * matrix as f64 / figure_height).ln();
+    let nearest = |wide_enough: bool| {
+        crate::style::FigureShape::ALL
+            .into_iter()
+            .map(crate::style::FigureShape::ratio)
+            .filter(|ratio| !wide_enough || figure_height * ratio / matrix as f64 >= needed)
+            .min_by(|a, b| {
+                (a.ln() - natural)
+                    .abs()
+                    .total_cmp(&(b.ln() - natural).abs())
+            })
+    };
+    let ratio = nearest(true).or_else(|| nearest(false)).unwrap_or(1.0);
+    let cell = (
+        ((figure_height * ratio / matrix as f64).floor() as u32).max(200),
+        figure.height,
+    );
+    let mut panels = Vec::with_capacity(plans.len() + 1);
+    for (index, plan) in plans.iter().enumerate() {
+        let (drawn, _, _) = draw(plan, index, cell)?;
         panels.push(Placed {
             plot: drawn,
             row: plan.cell[0],
             column: plan.cell[1],
         });
     }
-    compose_with_notes(
-        &title,
-        &caption,
-        figure.text(),
-        (figure.width, figure.height),
-        matrix,
-        matrix,
-        panels,
-    )
+    compose_with_notes(&title, &caption, text, cell, matrix, matrix, panels)
+}
+
+/// Note below the title of a view with an objective landscape: what the grey lines are.
+const CONTOUR_NOTE: &str = "grey lines: objective contours";
+
+/// Left margin in pixels of a matrix panel right of the left column, which has no tick labels and
+/// no axis label: room for the tick marks and a gap to the panel on its left.
+const MATRIX_INNER_MARGIN: f64 = 22.0;
+
+/// Draws one matrix panel in a cell; returns it with the left edge and width of its data area.
+type CellDraw<'a> = dyn Fn(&PanelPlan, usize, (u32, u32)) -> Result<(SvgPlot, f64, f64)> + 'a;
+
+/// Compose a population matrix of `plans` (`matrix > 1` rows) below its `title` and `notes`.
+///
+/// Each column is as wide as its panels need: the left column holds the tick labels and the
+/// vertical axis labels, the other columns only [`MATRIX_INNER_MARGIN`], the data area, and the
+/// 24-pixel right margin. Rows above the bottom row are lower by `lower_by` (no horizontal tick
+/// labels and no axis label), so the panels stand one tick band apart. The bottom-row panel of
+/// each column, drawn `cell_height` high, gives the data width of the column; the left column
+/// keeps the common left margin `gutter`. `draw` draws one panel in a cell of a given size (a
+/// panel above the bottom row is `lower_by` lower than its cell) and returns it with the left
+/// edge and the width of its data area. The legend, when given with its marker radius, fills the
+/// cell right of the top panel. The figure then takes the nearest figure shape: the grid is
+/// centered in the added width or height.
+#[allow(clippy::too_many_arguments)]
+fn compose_matrix(
+    title: &str,
+    notes: &[String],
+    text: crate::FigureText,
+    band: f64,
+    (cell_height, lower_by): (u32, f64),
+    gutter: f64,
+    plans: &[PanelPlan],
+    draw: &CellDraw<'_>,
+    legend: Option<(&[LegendEntry], f64)>,
+) -> Result<SvgPlot> {
+    let matrix = plans.iter().map(|plan| plan.cell[0]).max().unwrap_or(0) + 1;
+    let probe_width = 32768u32.min(cell_height.saturating_mul(4).max(400));
+    let mut widths = vec![0u32; matrix];
+    for (index, plan) in plans.iter().enumerate() {
+        if plan.cell[0] + 1 == matrix {
+            let (_, _, data) = draw(plan, index, (probe_width, cell_height))?;
+            let margin = if plan.cell[1] == 0 {
+                gutter
+            } else {
+                MATRIX_INNER_MARGIN
+            };
+            // A panel narrower than 174 pixels (the 70-pixel first-pass left margin of the frame,
+            // an 80-pixel data area, and the 24-pixel right margin) is refused, so small cells
+            // keep that width and a wider gap.
+            widths[plan.cell[1]] = (margin + data + 24.0).max(174.0).ceil() as u32;
+        }
+    }
+    let upper = (f64::from(cell_height) - lower_by).round().max(1.0) as u32;
+    let grid_width: f64 = widths.iter().map(|&w| f64::from(w)).sum();
+    let grid_height = f64::from(upper) * (matrix - 1) as f64 + f64::from(cell_height);
+    let natural = grid_width / (band + grid_height);
+    let ratio = crate::style::FigureShape::ALL
+        .into_iter()
+        .map(crate::style::FigureShape::ratio)
+        .min_by(|a, b| {
+            (a.ln() - natural.ln())
+                .abs()
+                .total_cmp(&(b.ln() - natural.ln()).abs())
+        })
+        .unwrap_or(1.0);
+    let width = grid_width.max(ratio * (band + grid_height)).round();
+    let height = (band + grid_height).max(width / ratio).round();
+    if width > 32768.0 || height > 32768.0 {
+        return Err(invalid("progress figure exceeds 32768 pixels per side"));
+    }
+    let (dx, dy) = (
+        ((width - grid_width) / 2.0).round(),
+        ((height - band - grid_height) / 2.0).round(),
+    );
+    let column_x: Vec<f64> = widths
+        .iter()
+        .scan(dx, |x, &w| {
+            let left = *x;
+            *x += f64::from(w);
+            Some(left)
+        })
+        .collect();
+    let row_y = |row: usize| band + dy + f64::from(upper) * row as f64;
+    let full: String = std::iter::once(title)
+        .chain(notes.iter().map(String::as_str))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
+        escape(&full)
+    );
+    if !title.is_empty() {
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">{}</text>",
+            width / 2.0,
+            text.title + 6.0,
+            text.title,
+            text.markup(title)
+        )
+        .unwrap();
+    }
+    let note_size = title_note_size(text);
+    for (index, note) in notes.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{note_size}\" fill=\"{TEXT}\">{}</text>",
+            width / 2.0,
+            text.title + 6.0 + (note_size + 5.0) * (index + 1) as f64,
+            escape(note)
+        )
+        .unwrap();
+    }
+    let (mut plotted, mut skipped) = (0usize, 0usize);
+    let mut nest = |svg: &mut String, plot: &SvgPlot, index: usize, x: f64, y: f64| -> Result<()> {
+        let document = &plot.svg;
+        let end = document
+            .find('>')
+            .ok_or_else(|| invalid("panel has no SVG root"))?;
+        let root = &document[..end];
+        let size = (
+            crate::panels::dimension(root, "width")?,
+            crate::panels::dimension(root, "height")?,
+        );
+        crate::panels::nest(
+            svg,
+            &document[end + 1..document.len() - 6],
+            index,
+            x,
+            y,
+            size,
+            size,
+        );
+        plotted += plot.plotted;
+        skipped += plot.skipped;
+        Ok(())
+    };
+    let mut count = 0;
+    for (index, plan) in plans.iter().enumerate() {
+        let [row, column] = plan.cell;
+        let (drawn, _, _) = draw(plan, index, (widths[column], cell_height))?;
+        nest(&mut svg, &drawn, count, column_x[column], row_y(row))?;
+        count += 1;
+        if index == 0
+            && let Some((entries, radius)) = legend
+        {
+            // The legend fills the cell right of the top panel, next to the first use of its
+            // symbols and aligned with the data areas of the first row.
+            let plot = legend_cell(
+                entries,
+                (widths[1], upper),
+                MATRIX_INNER_MARGIN,
+                radius,
+                text.legend,
+            );
+            nest(&mut svg, &plot, count, column_x[1], row_y(0))?;
+            count += 1;
+        }
+    }
+    svg.push_str("</svg>");
+    Ok(SvgPlot {
+        svg: crate::coordinate_band::bound_coordinates(svg),
+        plotted,
+        skipped,
+        hidden_back_faces: 0,
+    })
+}
+
+/// Return a cell document of `cell` pixels that lists the legend `entries` one per row, from
+/// `left` pixels and from the top of the data areas (26 pixels), with markers of radius `radius`.
+fn legend_cell(
+    entries: &[LegendEntry],
+    cell: (u32, u32),
+    left: f64,
+    radius: f64,
+    size: f64,
+) -> SvgPlot {
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\"><g class=\"figure-legend\" font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">",
+        cell.0, cell.1
+    );
+    for (index, entry) in entries.iter().enumerate() {
+        // `draw_legend` centers a row in its width; a row as wide as its entry starts at 0.
+        let handle = if matches!(entry.handle, Handle::Patch { .. }) {
+            30.0
+        } else {
+            14.0
+        };
+        let width = handle + 6.0 + text_width(&entry.text, size);
+        write!(svg, "<g transform=\"translate({left:.1},0)\">").unwrap();
+        draw_legend(
+            &mut svg,
+            std::slice::from_ref(entry),
+            &[vec![0]],
+            width,
+            26.0 + 1.5 * size * index as f64,
+            Some((radius, 1.0)),
+            size,
+        );
+        svg.push_str("</g>");
+    }
+    svg.push_str("</g></svg>");
+    SvgPlot {
+        svg,
+        plotted: 0,
+        skipped: 0,
+        hidden_back_faces: 0,
+    }
 }
 
 /// Check the data of the population view against `dimension`, the number of bounds.
@@ -614,8 +921,9 @@ struct PanelDraw<'p, 'a> {
 }
 
 impl PanelDraw<'_, '_> {
-    /// Draw the panel with the size and resource limit of `figure`.
-    fn draw(self, figure: &FigureOptions) -> Result<SvgPlot> {
+    /// Draw the panel of `size` pixels with the text sizes and resource limit of `figure`.
+    /// Output: the panel, and the left edge and the width of its data area in pixels.
+    fn draw(self, figure: &FigureOptions, size: (u32, u32)) -> Result<(SvgPlot, f64, f64)> {
         let plan = self.plan;
         let [a, b] = plan.pair;
         let (bottom, left) = self.outer.map_or((true, true), |(b, l, _)| (b, l));
@@ -623,19 +931,16 @@ impl PanelDraw<'_, '_> {
             if bottom { self.names[a].as_str() } else { "" },
             if left { self.names[b].as_str() } else { "" },
         );
-        let (panel, panel_axes) = panel_options(
-            figure,
-            (figure.width, figure.height),
-            labels,
-            (Some(plan.x), Some(plan.y)),
-        );
+        let (panel, panel_axes) = panel_options(figure, size, labels, (Some(plan.x), Some(plan.y)));
         let decor = Decor {
             legend: self.legend,
             equal_aspect: plan.equal,
             items: "members",
             x_tick_labels: bottom,
             y_tick_labels: left,
-            left_margin: self.outer.map(|(_, _, margin)| margin),
+            left_margin: self
+                .outer
+                .map(|(_, left, margin)| if left { margin } else { MATRIX_INNER_MARGIN }),
             ..Decor::default()
         };
         let axis = |(low, high): (f64, f64)| Axis { low, high };
@@ -644,7 +949,7 @@ impl PanelDraw<'_, '_> {
             draw_unavailable_pattern(&mut canvas, self.contour);
         }
         if let Some(contour) = self.contour {
-            draw_contour_background(&mut canvas, contour);
+            draw_grey_contour(&mut canvas, contour);
         }
         if let Some(outline) = plan.outline {
             draw_bounds_outline(&mut canvas, outline);
@@ -700,8 +1005,56 @@ impl PanelDraw<'_, '_> {
             canvas.svg.push_str(&glyphs);
             canvas.svg.push_str("<g>");
         }
-        Ok(canvas.finish(plotted, skipped))
+        let data_area = (canvas.left, canvas.width);
+        // The count note appears only when a member has a nonfinite coordinate of the pair.
+        let note = if skipped > 0 {
+            count_note("current and next positions", plotted, skipped)
+        } else {
+            String::new()
+        };
+        Ok((
+            canvas.finish_with_note(&note, plotted, skipped),
+            data_area.0,
+            data_area.1,
+        ))
     }
+}
+
+/// Draw a contour background as the stage views do: the omitted source cells (cells with an
+/// unavailable or nonfinite corner) as a grey hatch in a group of class `objective-unavailable`,
+/// then thin muted grey lines of class `contour`, so the landscape stays behind the population.
+/// Contours are references, not records, so they add no count.
+fn draw_grey_contour(canvas: &mut Canvas, data: &ContourData) {
+    if !data.omitted_cells.is_empty() {
+        crate::chart::missing_pattern(&mut canvas.svg);
+        let mut cells = String::new();
+        for [low, high] in &data.omitted_cells {
+            let (x0, y0) = canvas.point(low[0], high[1]);
+            let (x1, y1) = canvas.point(high[0], low[1]);
+            write!(
+                cells,
+                "<rect x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"url(#missing)\"/>",
+                (x1 - x0).max(0.0),
+                (y1 - y0).max(0.0)
+            )
+            .unwrap();
+        }
+        group(&mut canvas.svg, "objective-unavailable", &cells);
+    }
+    let mut path = String::new();
+    for segment in &data.segments {
+        let (a, b) = (
+            canvas.point(segment.points[0][0], segment.points[0][1]),
+            canvas.point(segment.points[1][0], segment.points[1][1]),
+        );
+        write!(path, "M{:.2},{:.2}L{:.2},{:.2}", a.0, a.1, b.0, b.1).unwrap();
+    }
+    write!(
+        canvas.svg,
+        "<path class=\"contour\" d=\"{path}\" stroke=\"{}\" stroke-width=\"0.6\" stroke-opacity=\"0.6\" fill=\"none\"/>",
+        hex(FIELD_LINE_COLOR)
+    )
+    .unwrap();
 }
 
 #[cfg(test)]

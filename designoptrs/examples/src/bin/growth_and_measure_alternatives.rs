@@ -391,7 +391,7 @@ fn draw_alternatives(runs: &[AlternativeRun]) -> Result<SvgPlot> {
         &FigureOptions {
             title: "Exploration growth rates".into(),
             width: 520,
-            height: 460,
+            height: 520,
             ..FigureOptions::default()
         },
         &AxesOptions {
@@ -407,7 +407,7 @@ fn draw_alternatives(runs: &[AlternativeRun]) -> Result<SvgPlot> {
         &FigureOptions {
             title: "Returned boxes".into(),
             width: 520,
-            height: 460,
+            height: 520,
             ..FigureOptions::default()
         },
         &AxesOptions {

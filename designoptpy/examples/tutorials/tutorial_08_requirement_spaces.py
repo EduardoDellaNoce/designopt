@@ -421,6 +421,7 @@ def run(
                 ITEM_COLORS,
                 NEUTRAL_COLOR,
                 figure_style,
+                nearest_shape_size,
             )
             from designoptpy.sso.plotting import plot_box, plot_box_metrics
 
@@ -440,7 +441,7 @@ def run(
                     columns = min(2, len(rules))
                     rows = math.ceil(len(rules) / columns)
                     # pyplot registers the figure, so plt.show() can display it in a window.
-                    figure = plt.figure(figsize=(9.0, 4.0 * rows + 0.5))
+                    figure = plt.figure(figsize=nearest_shape_size(9.0, 4.0 * rows + 0.5))
                     figures.append(figure)
                     for index, (name, result) in enumerate(searches.items()):
                         axes = cast(

@@ -69,12 +69,12 @@ from numpy.typing import NDArray
 
 from designoptpy.core.plotting import save_figure
 from designoptpy.core.plotting.style import (
-    GOLDEN_RATIO,
     ITEM_COLORS,
     NEUTRAL_COLOR,
     TOL_BRIGHT,
     figure_size,
     figure_style,
+    nearest_shape_size,
 )
 from designoptpy.sso import BoxRunMetrics, ComponentRunMetrics
 from designoptpy.sso.plotting import plot_box_metrics, plot_component_metrics
@@ -125,7 +125,7 @@ SERIES_STYLE: Final[dict[str, tuple[str, str, str, str]]] = {
 }
 #: Default size of the cost figure in inches, a golden landscape of 6.4 by 3.955 inches;
 #: ``UavFigureOptions.figure_size`` replaces it and scales every other figure in proportion.
-_COST_FIGURE_SIZE: Final[tuple[float, float]] = figure_size("landscape")
+_COST_FIGURE_SIZE: Final[tuple[float, float]] = figure_size("golden_landscape")
 
 
 def _size(width: float, height: float, options: UavFigureOptions) -> tuple[float, float]:
@@ -477,9 +477,13 @@ def _draw_solution_spaces(
     catalogue = component.catalogue_hull
     tile_columns = 3 if width == 2 else 2
     tile_rows = int(np.ceil((len(products) + 1) / tile_columns))
-    figure = sink.new(
-        *_size(4.2 * tile_columns, (3.6 if width == 2 else 4.6) * tile_rows + 0.8, options)
+    # The tile grid takes the nearest figure shape; the tiles scale to fill it. A 3-D tile is
+    # wider, so its tick labels stay apart and the two columns hold the five-column legend.
+    natural = (
+        (3.2 if width == 2 else 4.2) * tile_columns,
+        (2.8 if width == 2 else 3.8) * tile_rows + 0.8,
     )
+    figure = sink.new(*_size(*nearest_shape_size(*natural), options))
     figure.suptitle(f"Component {index + 1}: {name} solution spaces")
     for tile in range(len(products) + 1):
         axes = _new_axes(figure, tile_rows, tile_columns, tile + 1, width)
@@ -625,7 +629,8 @@ def _draw_assignments(
         number_of_groups = max(labels) + 1
         # A three-dimensional view is square. A two-coordinate view keeps 6.4 by 5.0 inches: its
         # axes have different units, and its legend of up to nine entries lies inside them.
-        figure = sink.new(*_size(*(figure_size("square") if width == 3 else (6.4, 5.0)), options))
+        shape = "square" if width == 3 else "iso_landscape"
+        figure = sink.new(*_size(*figure_size(shape), options))
         axes = _new_axes(figure, 1, 1, 1, width)
         for product in range(len(products)):
             color = PRODUCT_COLORS[labels[product]]
@@ -773,7 +778,9 @@ def _draw_run_distributions(
                 None,
             )
         )
-    figure = sink.new(*_size(4.0 * len(panels), 4.0 / GOLDEN_RATIO, options))
+    # One row of histograms in a 2:1 frame: the histograms tolerate tall panels, and a row
+    # that keeps the panel height of a golden panel would be up to 5:1.
+    figure = sink.new(*_size(3.2 * len(panels), 1.6 * len(panels), options))
     figure.suptitle(
         f"{study.name} metaheuristic runs (N = {costs.size}, failed = "
         f"{costs.size - study.finite_runs})"
@@ -857,7 +864,7 @@ def _draw_search_metrics(sink: _FigureSink, data: UavFigureData, options: UavFig
             sink.saved += len(compensation_figures)
         series = runs.compensation_evaluations
         if series is not None:
-            figure = sink.new(*_size(*figure_size("landscape"), options))
+            figure = sink.new(*_size(*figure_size("golden_landscape"), options))
             axes = figure.add_subplot()
             axes.plot(
                 np.arange(1, series.iteration_evaluations.size + 1),

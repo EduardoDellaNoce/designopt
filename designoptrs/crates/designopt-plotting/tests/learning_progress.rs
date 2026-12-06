@@ -334,8 +334,8 @@ fn progress_figures_name_limits_and_missing_snapshots() -> Result<()> {
     assert_eq!(figures.len(), 2);
     let predicted = &figures[0].plot.svg;
     for text in [
-        "predicted f1 = 0.5 (lower)",
-        "predicted f1 = 1.5 (upper)",
+        "predicted f1 = 0.5 (lower limit)",
+        "predicted f1 = 1.5 (upper limit)",
         "model before the update",
         "predicted f1 violation (bad)",
         "observed f1 violation (bad)",
@@ -352,7 +352,7 @@ fn progress_figures_name_limits_and_missing_snapshots() -> Result<()> {
     ] {
         assert!(observed.contains(text), "missing {text}");
     }
-    assert!(!observed.contains("(lower)"));
+    assert!(!observed.contains("(lower limit)"));
     assert_eq!(figures[1].plot.plotted, 5);
     Ok(())
 }

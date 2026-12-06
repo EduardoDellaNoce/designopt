@@ -92,6 +92,7 @@ fn legend() -> EvolutionLegend {
             .into(),
         states: None,
         classes: None,
+        region_label: None,
     }
 }
 

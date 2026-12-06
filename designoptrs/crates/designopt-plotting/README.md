@@ -94,8 +94,9 @@ The adapters of the `designopt-examples` crate convert `designopt-sso` and `desi
   `style::BAD_COLOR` (red crosses) marks bad, rejected, or infeasible designs. No other series uses them: other series
   use `style::item_color`. All roles come from Paul Tol's colorblind-safe palette. The `palettes` module holds more
   categorical palettes.
-- **Sizes.** `FigureOptions::default()` is a 640 x 396 pixel landscape figure. `style::figure_size` gives the shapes
-  and the single-column widths. `FigureOptions::set_figure_size` takes a physical size.
+- **Sizes.** `FigureOptions::default()` is a 640 x 396 pixel golden landscape. `style::figure_size` gives the seven
+  shapes (2:1, golden, ISO 216, and square, in landscape and portrait) and the single-column widths.
+  `FigureOptions::set_figure_size` takes a physical size.
 - **Axis scales.** `AxesOptions::x_scale` and `y_scale` select linear, logarithmic, or symmetric logarithmic axes
   for `history_svg`, `history_xy_svg`, and `diagnostic_svg`. Other figures choose their own scales and reject a
   caller scale, so no scale is ignored silently.

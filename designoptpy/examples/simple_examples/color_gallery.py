@@ -350,7 +350,7 @@ def run(
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figure, archive.path / "palettes.png")
-                    figure = plt.figure(figsize=(9.0, 7.6), dpi=100)
+                    figure = plt.figure(figsize=(9.0, 6.4), dpi=100)
                     figures.append(figure)
                     _draw_colormaps(figure, gallery.colormaps)
                     if archive is not None:

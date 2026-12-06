@@ -6829,6 +6829,7 @@ class MarkerOptions(TypedDict, total=False):
     area: float | None
     edge_width: float | None
     opacity: float | None
+    edge_shade: float | None
     label: str | None
 
 class LineOptions(TypedDict, total=False):
@@ -6862,6 +6863,18 @@ class ProjectionStyle(TypedDict, total=False):
     box_options: LineOptions
     axis_label_options: TextOptions
     legend_options: LegendOptions
+    requirement_shapes: Sequence[str]
+    engineering_ticks: bool
+    outside_color: Color | None
+    interval_label: str
+    box_label: str
+    items: Literal["rows", "samples", "points"]
+    notes: Sequence[str]
+    outside_label: str
+    legend_beside: bool
+    grid: bool
+    count_note: bool
+    subscripts: bool
 
 class BatchFigureRun(TypedDict):
     """Hold one run of the batch comparison views: the case ID, its reference family, its history, and the reference flag."""
@@ -7016,6 +7029,7 @@ class StagePanel(TypedDict):
     x_limits: tuple[float, float]
     y_limits: tuple[float, float]
     equal_aspect: bool
+    zoomed: bool
     outside: FloatArray
 
 class PopulationStageData(TypedDict):
@@ -7027,6 +7041,7 @@ class PopulationStageData(TypedDict):
     grid: list[int]
     panels: list[StagePanel]
     title: list[str]
+    notes: list[str]
     footnote: str | None
     zoomed_variables: list[int]
     outside_markers: int

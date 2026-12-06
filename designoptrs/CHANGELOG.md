@@ -4,6 +4,154 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `FigureShape` has seven shapes, named by side ratio and orientation: `DoubleLandscape` (2:1),
+  `GoldenLandscape` (the default), `IsoLandscape` (the ISO 216 ratio, sqrt 2), `Square`,
+  `IsoPortrait`, `GoldenPortrait`, and `DoublePortrait` (1:2). `Landscape` and `Portrait` are
+  removed. At one column, `DoubleLandscape` gives the golden size. New constant `ISO_RATIO`.
+- New `nearest_shape_height(width, natural_height)` returns the height of the nearest figure
+  shape.
+- Views whose height follows their content snap to the nearest figure shape: the SSO run views
+  with three or more rows, the sensitivity, comparison, and final-value views, and the composed
+  progress views. The rows scale to fill the shape, down to their minimum heights.
+- The constrained progress view of two variables shows the design space on the left and the
+  objective and violation histories stacked on the right. A population stage view of one
+  variable pair uses a 2 x 2 grid.
+- X-Ray exports draw each projection SVG at 900 x 636 pixels (ISO 216) instead of 900 x 600.
+- The examples save their figures in the seven shapes: `PANEL_SIZE` is 640 x 453 (ISO 216),
+  side-by-side pairs are 2:1, and rows of three panels wrap into two rows.
+- sso_metric_views: figure texts render $...$ mathematics (subscripts, superscripts, italic
+  variables).
+- sso_metric_views: the figures no longer print 'records shown: N; omitted as nonfinite: M'; a
+  caption note names the iterations with nonfinite values. plotted and skipped are unchanged.
+- sso_metric_views: TotalMeasure uses a logarithmic measure axis (power-of-ten ticks, at most 8
+  decades) when all measures are positive and span more than a factor of 100, and always shows the
+  cumulative-evaluation axis.
+- sso_metric_views: off-scale values get thin arrows or one bracket, a dashed connector, and one
+  caption note that names the series.
+- sso_metric_views: item views of 5 to 16 items split into stacked panels of at most four items;
+  IntervalBounds shows one swatch key and the trimmed-away band.
+- sso_metric_views: NormalizedMeasureSample uses the 8-decade log range, fits the purity axis, draws
+  open direction heads, and places callouts with leader lines clear of the path and markers.
+- sso_metric_views: at one column, a view with one axes keeps axes at least 0.565 times the width
+  high; stage colors follow the stage identity; TotalTimeElapsed uses the full width.
+- sso_metric_views: fraction ticks read 0.0, 0.5, 1.0; value axes keep at least three ticks; legends
+  are a centered block of left-aligned rows.
+- New ProjectionData::grid_svg, EvolutionPanel::grid_svg, EvolutionLegend::region_label,
+  CandidateSliceData::layered_svg, and CandidateSliceData::layered_row_svg: several square panels
+  below one legend.
+- Figures of square panels place the legend directly above the panels, give every row equal gaps,
+  and shrink the squares to fit the fixed height.
+- Evolution and candidate region outlines are chained polylines, simplified in fractions of each
+  axis span: no comb marks, and dashed outlines stay dashed.
+- projection_svg draws bad marks above the valid dots, shrinks dense markers to 15 % of their area,
+  and keys the solution box as a rectangle; default mark areas follow the DesignOptPy marker sizes.
+- Evolution grids share the axes of equal panels, label only the outer panels, and use five ticks on
+  both axes.
+- Examples: tutorial 02 names the sphere requirement; tutorial 09 draws component regions in one 2:1
+  row; the growth example states the growth distance as a share of the design-space width; the
+  data-to-model example writes subscripts.
+- Batch evaluations, cost, and comparison measure views use the 1:1 shape with round measure ticks
+  and iteration ticks every 1, 2, or 5; count axes drop thousands separators.
+- Batch cost view: names avoid lines and each other, overlapping points share a cluster letter, and
+  the cluster key with '(reference)' marks leads the footer; fronts are a light underlay and a dark
+  dash-dot purity-1 front.
+- Batch evaluations view: named runs are drawn above grey context runs; context-run rings use the
+  legend grey.
+- End labels carry leaders, move below or above their end when they would cover lines, and start
+  past the right edge.
+- History views: runs with equal values alternate their markers along shared points, and a caption
+  line explains it.
+- Comparison legends use two columns, one per method; the range band follows crossings, stops at run
+  ends, and continues into the peak panel.
+- Purity path view: four small panels per row, cropped overview axis with equal data widths, and
+  oriented arrowheads on the last long movement of each path.
+- Final-value view: 640-pixel width (2:1), round measure ticks, faint row guides, and the last
+  sample purity beside every dot.
+- Option sensitivity view: equal total evaluations of all joined runs are written once; a gap above
+  the purity panel keeps the '+n' note clear.
+- Point progress views use one term per concept: 'design path', 'best-design path', 'final design',
+  and 'accepted trial'. The accepted-trial entry names its recorded phase.
+- line_search_progress_svg uses a symmetric-logarithmic step axis for wide step ranges and a
+  logarithmic objective axis for wide positive ranges, starting at a power of ten. It adds 2 % step
+  padding. curve_step_sizes spaces samples evenly on the shown axis.
+- Gradient progress uses golden 2-D and ISO 3-D figures, azimuth -60 and elevation 30, and filled
+  3-D arrow heads. It draws a true-size local-view window and marks the step end in the whole-space
+  panel.
+- Progress views draw neutral grey contour lines. The legend sits directly above square design
+  plots, and lower panels align at the bottom of their cells.
+- Objective progress uses a square triangle layout with equal panel heights and outer tick labels
+  only. It draws a wider cased path, an open final population above the casing, and the start below
+  the recorded designs.
+- Constraint progress tops an all-zero violation axis at twice the tolerance. The tolerance and
+  off-scale start entries state their values. A heavier hatch keys the infeasible region.
+- PopulationStageData has a new notes field and StagePanel has a new zoomed field. The zoom line
+  moved from the title to the notes.
+- Stage figures size each column to its content and take a figure shape. Grids and matrices with
+  more than two rows scale their cells by 2.5 / rows.
+- Differential-evolution stages name r1, r2 and r3 and draw the donor rule. When the donor ring lies
+  on its base member, one callout gives the signed step.
+- Population views use the same zoom, stack-count and footnote rules as DesignOptPy.
+- The population matrix aligns its panels and sizes each column to its panels. Interior columns drop
+  the tick-label gutter. The legend sits beside the top panel.
+- Population views use upward triangles, the DesignOptPy star size, subscripted default names, grey
+  contour lines with a note, and column legends.
+- Ring halos no longer hide markers. Overlapping rings share one name. Names avoid markers, leaders
+  and other names. Link and connector legend entries appear only when the lines have visible length.
+- Particle-swarm stage views default to rows = ceil(sqrt(n)).
+- scalarized_objectives_svg: each objective pair is drawn once. One key has a pointed end for a
+  start value beyond the scale and uses a log scale for wide positive ranges. A note states the
+  normalization, and automatic projection ranges are padded by 5 %.
+- Dashboard: opaque surface triangles remove draw-order tears. The 3-D count note counts grid
+  values. Infeasible crosses are larger, with a white halo. Normalized panels use [-0.05, 1.05].
+- pareto_archive_svg: centered headings and the legend entry 'archive design'. The archive is joined
+  by a line only for at most 40 designs. Archived and not-archived final members are shown with
+  counts. The magnification is measured on the drawn data area.
+- bayesian_history_svg: the incumbent line reads 'incumbent: best design so far', with open markers,
+  and the new method BayesianHistory::incumbents_without_feasible_observation. The panels have equal
+  data heights. The count note names the initial designs. PF-alone squares are larger, and the lower
+  panel sits closer to its heading.
+- bayesian_frame_svg: a shorter zero-acquisition note beside the selected-design lines, and the same
+  legend order as Python.
+- Learning progress: selected designs are open diamonds drawn last. The boundary label reads '(upper
+  limit)' or '(lower limit)'.
+- The design-variable summary, scalarized view and Bayesian history snap to the nearest of the seven
+  figure shapes.
+- Count notes name their units.
+- classifier_training_svg takes an optional decision_region and draws the predicted sides under the
+  training data, with a two-column legend, a closed frame, and hatch lines at least 0.1 inch apart.
+  It outlines the rejected crosses in white.
+- classifier_training_scene draws support vectors as light grey halos.
+- CrossValidationPlotOptions::max_columns defaults to 5; fit metrics keep three significant digits;
+  per-fold figures add a pooled-metrics footer; panel titles center on the data area; the count note
+  appears only when a row is omitted.
+- surrogate_sections_svg draws a thicker prediction line, lighter points, one legend dot, and no
+  count note.
+- TrussPlotOptions gains negative_linestyle (default dashed), mark_zero, sign_key, and scene_limits.
+  Dashed members use width-scaled dashes with flat ends. Colorbar min/max markers are removed.
+- TrussStructureOptions gains extra_legend, legend_only (key in rows of two), and scene_limits. The
+  undeformed reference is dotted, at 0.75 of the area-scaled widths. A box layer has an
+  outlined-rectangle key, and the 3-D wall key takes the shade of the drawn wall.
+- engineering::truss_svg takes prescribed_displacements and node_forces and draws supports and
+  loads. It draws the reference dotted, dashes negative members, and lists the sign keys last.
+- The optimized truss reference is blue, and the initial truss is thinner (2.8 px). Count notes say
+  'bars' and 'solution space layers'. One sample reads 'sampled truss'.
+- Examples: truss case grids use a key cell, microstrain units, the azimuth -60 deg / elevation 30
+  deg camera, and shared limits (one 3-D scene box). They mark zero-force bars, and the planar grid
+  is square. Spatial movable-node figures are square. application_truss draws supports and the load,
+  labels the colorbar 'axial force (N)', and magnifies displacements 500 times.
+- designopt-plotting: ProjectionStyle gains requirement_shapes, engineering_ticks, outside_color,
+  interval_label, box_label, items, notes (also drawn by ProjectionData::grid_svg), outside_label,
+  legend_beside, grid, count_note and subscripts. MarkerOptions gains edge_shade.
+- designopt-plotting: the projection legend lists the valid layer first and names the band outside
+  the design space.
+- designopt-plotting: in a box without failures, projection_svg draws the failure marks that touch
+  the outline from outside above it.
+- designopt-xray: the projection export uses a square plot with a side legend, requirement shapes, a
+  black solution box and SI-prefix ticks. A note gives the sampling, the bounds and the evidence
+  caveat.
+- designopt-xray: export titles give the count inside the solution box. A stored-data figure states
+  the shown rows in its note.
+- Python binding: ProjectionStyle and MarkerOptions accept the new fields.
 - `DifferenceScheme` has `as_str`, `from_name`, and `ALL`.
 - The UAV example `repair_seed` returns `InvalidInput` when `SeedRepairOptions::solver` has a
   changed `line_search_options`. The repair selects its steps with `line_search`.

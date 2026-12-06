@@ -196,10 +196,10 @@ fn main() -> Result<()> {
                 upper_bounds: &[2.0, 2.0],
             },
             &ParetoArchivePlotOptions::default(),
-            // The archive view keeps its panel size: the panel count sets the frame.
+            // The objective and design panels stand side by side; square panels make a 2:1 view.
             &FigureOptions {
                 width: PANEL_SIZE[0],
-                height: PANEL_SIZE[1],
+                height: PANEL_SIZE[0],
                 ..FigureOptions::default()
             },
         )?;

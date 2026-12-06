@@ -410,6 +410,10 @@ def test_progress_views_label_the_feasibility_score_of_each_iteration() -> None:
             score_line.get_ydata(), expected_scores[iteration], rtol=0.0, atol=1e-12
         )
     history = plot_bayesian_history(result)
+    # A PF-alone record proves an infeasible start: the legend must not claim feasibility.
+    incumbent_labels = {str(line.get_label()) for line in history.axes[0].lines}
+    assert "incumbent: best design so far" in incumbent_labels
+    assert not any("best feasible" in label for label in incumbent_labels)
     acquisition_axis = history.axes[1]
     assert acquisition_axis.get_ylabel() == "largest\nsearch score"
     assert acquisition_axis.get_title(loc="left").splitlines()[1] == (

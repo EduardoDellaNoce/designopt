@@ -826,7 +826,7 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics, *, figure: Figure | None 
     from designoptpy.core.plotting.style import figure_size
 
     projection = statistics.projection
-    figure = Figure(figsize=figure_size("landscape")) if figure is None else figure
+    figure = Figure(figsize=figure_size("golden_landscape")) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1)
     axes.plot(statistics.retained_designs[:, 0], statistics.selected_values, "b-", linewidth=1.5)
     if np.isfinite(projection.lower_limit):
@@ -1027,13 +1027,14 @@ def plot_benchmark_3d_projection(
         Result of :func:`compute_benchmark_statistics` for a benchmark with three or more
         design variables. ``statistics.projection`` selects the output.
     figure : matplotlib.figure.Figure or None, default=None
-        Figure that receives the three panels. None creates an unmanaged 15 by 5 inch figure
-        (see "Figures" in the module docstring).
+        Figure that receives the three panels. None creates an unmanaged ISO 216 landscape
+        figure of 10 by 7.07 inches (see "Figures" in the module docstring).
 
     Returns
     -------
     matplotlib.figure.Figure
-        The figure with three new 3-D axes in one row and a figure title
+        The figure with three new 3-D axes, panel 1 on the left and panels 2 and 3 stacked on
+        the right, and a figure title
         ``"<display name>: <response label>, requirement [<lower>, <upper>]"``. The scatter
         collections carry the ``gid`` values ``"selected-response"``, ``"good-designs"``, and
         ``"bad-designs"``.
@@ -1057,19 +1058,24 @@ def plot_benchmark_3d_projection(
     # table of the script run without its import time.
     from matplotlib.figure import Figure
 
-    from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR
+    from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, ISO_RATIO
 
     projection = statistics.projection
     designs = statistics.retained_designs[:, :3]
     good = statistics.retained_is_good
     n_retained = designs.shape[0]
     response_label = _response_label(projection)
-    figure = Figure(figsize=(15.0, 5.0)) if figure is None else figure
+    figure = Figure(figsize=(10.0, 10.0 / ISO_RATIO)) if figure is None else figure
     figure.suptitle(
         f"{statistics.display_name}: {response_label}, requirement "
         f"[{projection.lower_limit:g}, {projection.upper_limit:g}]"
     )
-    panels = [figure.add_subplot(1, 3, index, projection="3d") for index in (1, 2, 3)]
+    # A large panel 1 and two half-size panels beside it fill an ISO 216 landscape; a row of
+    # three would be 3:1.
+    grid = figure.add_gridspec(2, 2, width_ratios=(2.0, 1.0))
+    panels = [
+        figure.add_subplot(cell, projection="3d") for cell in (grid[:, 0], grid[0, 1], grid[1, 1])
+    ]
     response = panels[0].scatter(
         designs[:, 0],
         designs[:, 1],

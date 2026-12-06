@@ -437,12 +437,12 @@ def _draw_boxes(
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting.geometry import plot_sphere_3d
-    from designoptpy.core.plotting.style import NEUTRAL_COLOR
+    from designoptpy.core.plotting.style import ISO_RATIO, NEUTRAL_COLOR
     from designoptpy.sso.plotting import plot_box
 
     # The legend stands beside the three-dimensional view, so the figure is wider than a
-    # square and the view keeps a square region of its own.
-    figure = plt.figure(figsize=(8.4, 6.4))
+    # square and the view keeps a square region of its own: an ISO 216 (sqrt 2) landscape.
+    figure = plt.figure(figsize=(8.4, 8.4 / ISO_RATIO))
     try:
         axes = cast("Axes3D", figure.add_subplot(projection="3d"))
         plot_sphere_3d(

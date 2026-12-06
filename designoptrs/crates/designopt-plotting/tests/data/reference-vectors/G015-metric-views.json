@@ -120,7 +120,7 @@
    "texts": {
     "TotalMeasure": [
      "final V = 1.5 (V/V_ds = 0.375)",
-     "k = 1: 100 (off scale)"
+     "off scale, marked at the top: V before trimming at k = 1: 100"
     ],
     "TotalTimeElapsed": [
      "200 ms (40.0 %)",
@@ -292,7 +292,7 @@
    "texts": {
     "TotalMeasure": [
      "final V = 1.5 (V/V_ds = 0.375)",
-     "k = 1: 100 (off scale)"
+     "off scale, marked at the top: V before trimming at k = 1: 100"
     ],
     "TotalTimeElapsed": [
      "200 ms (40.0 %)",
@@ -374,7 +374,7 @@
    "texts": {
     "TotalMeasure": [
      "final V = 1.5 (V/V_ds = 0.375)",
-     "k = 1: 100 (off scale)"
+     "off scale, marked at the top: V before trimming at k = 1: 100"
     ]
    }
   }

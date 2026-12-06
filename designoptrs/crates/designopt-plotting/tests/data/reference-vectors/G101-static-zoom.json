@@ -1,5 +1,5 @@
 {
- "description": "Static differential-evolution stage view (the last record): the axis limits of the panels after the zoom to the designs (every panel of these cases has the same limits), the count of markers outside the views, and the zoom title line (null without zoom). Generated with Python 3.13.5 from plot_population_progress(stage='differential_evolution', show_contour=False, variable_names=('x1', 'x2')) of DesignOptPy (animate=False). Limits compare with absolute tolerance 1e-12; counts and texts exactly.",
+ "description": "Static differential-evolution stage view (the last record): the axis limits [x_limits, y_limits] of each panel in panel order after the zoom to the designs, the count of markers outside the views, and the zoom footnote line (null without zoom). Generated with Python from plot_population_progress(stage='differential_evolution', show_contour=False, variable_names=('x1', 'x2')) of DesignOptPy (animate=False). Limits compare with absolute tolerance 1e-12; counts and texts exactly.",
  "cases": [
   {
    "name": "both variables converged with one outlier trial",
@@ -466,19 +466,53 @@
      false
     ]
    },
-   "x_limits": [
-    0.2679049387169448,
-    0.3265179975736728
-   ],
-   "y_limits": [
-    -0.22611033087362165,
-    -0.16749727201689368
-   ],
-   "outside_markers": 2,
-   "zoom_line": "axes zoomed to the designs in x1, x2 (not the bounds), 2 markers outside the views in total (grey triangles at the edges)"
+   "outside_markers": 4,
+   "zoom_line": "axes zoomed to the designs in x1, x2 (not the bounds), 4 markers outside the views in total (grey triangles at the edges)",
+   "panel_limits": [
+    [
+     [
+      0.2679049387169448,
+      0.3265179975736728
+     ],
+     [
+      -0.21466993389898825,
+      -0.17893766899152708
+     ]
+    ],
+    [
+     [
+      0.2679049387169448,
+      0.3265179975736728
+     ],
+     [
+      -0.21466993389898825,
+      -0.17893766899152708
+     ]
+    ],
+    [
+     [
+      0.2679049387169448,
+      0.3265179975736728
+     ],
+     [
+      -0.21466993389898825,
+      -0.17893766899152708
+     ]
+    ],
+    [
+     [
+      0.2679049387169448,
+      0.3265179975736728
+     ],
+     [
+      -0.21466993389898825,
+      -0.17893766899152708
+     ]
+    ]
+   ]
   },
   {
-   "name": "only x1 converged: the equal-scaled panels keep the bounds",
+   "name": "only x1 converged: x1 zooms alone and the panels give up one screen scale",
    "lower": [
     -1.0,
     -1.0
@@ -942,16 +976,50 @@
      false
     ]
    },
-   "x_limits": [
-    -1.06,
-    1.06
-   ],
-   "y_limits": [
-    -1.06,
-    1.06
-   ],
    "outside_markers": 0,
-   "zoom_line": null
+   "zoom_line": "axes zoomed to the designs in x1 (not the bounds)",
+   "panel_limits": [
+    [
+     [
+      0.2679049387169448,
+      0.3265179975736728
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ],
+    [
+     [
+      0.2679049387169448,
+      0.3265179975736728
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ],
+    [
+     [
+      0.2679049387169448,
+      0.3265179975736728
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ],
+    [
+     [
+      0.2679049387169448,
+      0.3265179975736728
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ]
+   ]
   },
   {
    "name": "a population collapsed below 1e-5 of the range keeps the bounds",
@@ -1418,16 +1486,50 @@
      false
     ]
    },
-   "x_limits": [
-    -1.06,
-    1.06
-   ],
-   "y_limits": [
-    -1.06,
-    1.06
-   ],
    "outside_markers": 0,
-   "zoom_line": null
+   "zoom_line": null,
+   "panel_limits": [
+    [
+     [
+      -1.06,
+      1.06
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ],
+    [
+     [
+      -1.06,
+      1.06
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ],
+    [
+     [
+      -1.06,
+      1.06
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ],
+    [
+     [
+      -1.06,
+      1.06
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ]
+   ]
   },
   {
    "name": "spans differ by more than four: no equal scaling, x1 zoomed alone",
@@ -1894,16 +1996,50 @@
      false
     ]
    },
-   "x_limits": [
-    4.967904938716945,
-    5.026517997573674
-   ],
-   "y_limits": [
-    -1.06,
-    1.06
-   ],
    "outside_markers": 0,
-   "zoom_line": "axes zoomed to the designs in x1 (not the bounds)"
+   "zoom_line": "axes zoomed to the designs in x1 (not the bounds)",
+   "panel_limits": [
+    [
+     [
+      4.967904938716945,
+      5.026517997573674
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ],
+    [
+     [
+      4.967904938716945,
+      5.026517997573674
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ],
+    [
+     [
+      4.967904938716945,
+      5.026517997573674
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ],
+    [
+     [
+      4.967904938716945,
+      5.026517997573674
+     ],
+     [
+      -1.06,
+      1.06
+     ]
+    ]
+   ]
   }
  ]
 }

@@ -281,7 +281,7 @@
         0.4
        ],
        "role": "member",
-       "name": "1"
+       "name": "parent 1"
       },
       {
        "point": [
@@ -289,7 +289,7 @@
         0.8
        ],
        "role": "member",
-       "name": "4"
+       "name": "parent 4"
       }
      ]
     },
@@ -350,27 +350,6 @@
       ]
      },
      {
-      "role": "offspring",
-      "points": [
-       [
-        0.6749999999999999,
-        0.7000000000000001
-       ],
-       [
-        0.625,
-        0.5
-       ],
-       [
-        -0.1,
-        -0.4
-       ],
-       [
-        -0.34,
-        -0.24000000000000002
-       ]
-      ]
-     },
-     {
       "role": "selected parent",
       "points": [
        [
@@ -396,6 +375,27 @@
        [
         0.0,
         0.9
+       ]
+      ]
+     },
+     {
+      "role": "child",
+      "points": [
+       [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       [
+        0.625,
+        0.5
+       ],
+       [
+        -0.1,
+        -0.4
+       ],
+       [
+        -0.34,
+        -0.24000000000000002
        ]
       ]
      }
@@ -539,11 +539,11 @@
       "present": true
      },
      {
-      "text": "offspring",
+      "text": "selected parent",
       "present": true
      },
      {
-      "text": "selected parent",
+      "text": "child",
       "present": true
      },
      {
@@ -555,7 +555,7 @@
       "present": true
      },
      {
-      "text": "their children",
+      "text": "children of the highlighted couple",
       "present": true
      }
     ]
@@ -564,7 +564,7 @@
     "heading": "3. mutation",
     "layers": [
      {
-      "role": "member replaced by offspring",
+      "role": "member paired with a child",
       "points": [
        [
         0.6,
@@ -598,7 +598,7 @@
       ]
      },
      {
-      "role": "offspring",
+      "role": "child",
       "points": [
        [
         0.6749999999999999,
@@ -650,7 +650,7 @@
     ],
     "connectors": [
      {
-      "role": "offspring to its mutated candidate",
+      "role": "child to its mutated candidate",
       "dashed": false,
       "polylines": [
        [
@@ -723,7 +723,7 @@
     "stack_note": null,
     "legend": [
      {
-      "text": "member replaced by offspring",
+      "text": "member paired with a child",
       "present": true
      },
      {
@@ -731,7 +731,7 @@
       "present": true
      },
      {
-      "text": "offspring",
+      "text": "child",
       "present": true
      },
      {
@@ -739,11 +739,11 @@
       "present": true
      },
      {
-      "text": "offspring to its mutated candidate",
+      "text": "child to its mutated candidate",
       "present": true
      },
      {
-      "text": "their candidates",
+      "text": "candidates of the highlighted couple",
       "present": true
      }
     ]
@@ -900,7 +900,7 @@
       "present": true
      },
      {
-      "text": "their candidates",
+      "text": "candidates of the highlighted couple",
       "present": true
      },
      {

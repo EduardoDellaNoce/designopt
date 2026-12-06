@@ -53,24 +53,34 @@ from typing import Any, Literal, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib import patheffects
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.axis import XAxis, YAxis
 from matplotlib.collections import PathCollection
-from matplotlib.colors import LinearSegmentedColormap, Normalize, to_hex
+from matplotlib.colorbar import Colorbar
+from matplotlib.colors import LinearSegmentedColormap, LogNorm, Normalize, to_hex
 from matplotlib.figure import Figure
+from matplotlib.layout_engine import ConstrainedLayoutEngine
+from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
+from matplotlib.markers import MarkerStyle
+from matplotlib.text import Text
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
+from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.style import (
+    ISO_RATIO,
     NEUTRAL_COLOR,
     PHASE_COLOR,
     darker_color,
     figure_size,
     item_color,
+    nearest_shape_size,
 )
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
@@ -121,6 +131,7 @@ from .base import (
     _mark_infeasible_history,
     _number,
     _objective_grid,
+    _place_legend_in_column,
     _plot_history,
     _plot_objective,
     _plot_objective_contour,
@@ -129,17 +140,56 @@ from .base import (
     _scalar_name,
     _set_design_axis_limits,
     _set_grid,
+    _show_legend_symbols,
     _target_axes,
     _tick_number,
     _unavailable_symbols,
     _variable_names,
 )
 
+_MUTED_TEXT_COLOR = "#555555"
+"""Color of secondary headings and notes, as in DesignOptRs."""
+
+_POPULATION_RING_COLOR = "#8C8C8C"
+"""Gray of final population members; the Pareto view darkens it for its open squares."""
+
 SURFACE_COLORMAP = LinearSegmentedColormap.from_list("designopt_surface", ["#E8EDF2", "#3F5368"])
 """Single-hue slate map of a three-dimensional objective surface: light is low, dark is high."""
 
+QUICK_SUMMARY_LEVELS = 10
+"""Contour levels of the quick-summary landscape: the dashboard default, so both show one key."""
+
+LANDSCAPE_COLUMN_WIDTH = 1.3
+"""Width of the landscape column of the quick summary, relative to a history column."""
+
+SURFACE_VIEW = (35.0, 25.0)
+"""Azimuth and elevation in degrees of the three-dimensional surface panel, as in DesignOptRs."""
+
+SURFACE_ZOOM = 1.1
+"""Zoom of the three-dimensional surface box in its panel; the labels stay inside the panel."""
+
+SPATIAL_ROW_HEIGHT = 1.6
+"""Height of a dashboard grid row with a spatial panel, relative to a row of histories."""
+
+SURFACE_BOX_COLOR = "#BBBBBB"
+"""Color of the wire box around the three-dimensional surface."""
+
 ARROW_GID = "summary-gradient-arrow"
 """Identifier of the schematic gradient arrow on the contour panel of the result dashboard."""
+
+SCALARIZED_TICKS = 6
+"""About how many ticks each axis of the scalarized view takes, as in DesignOptRs."""
+
+SCALARIZED_KEY_WIDTH = 0.06
+"""Width of the colorbar column of the scalarized view, relative to a panel column."""
+
+SCALARIZED_COLUMN_PAD = 0.04
+"""Padding in inches around each panel of the scalarized view; the style default is wider."""
+
+NORMALIZED_OBJECTIVES_NOTE = (
+    "each objective scaled to [0, 1]\nby its own recorded minimum and maximum"
+)
+"""Note above the normalized panels of the scalarized view: the reference range of each column."""
 
 SCALARIZED_MAGNITUDE_LIMIT = 1e307
 """Largest finite objective magnitude that the scalarized objective view draws.
@@ -235,10 +285,12 @@ def plot_results(
     This is the quick summary view; :func:`plot_point_optimization_results` draws the full
     dashboard. The objective panel adds a dotted line at the final value and uses a logarithmic
     axis when its positive values span more than two decades. For a two-variable result, a third
-    panel draws the objective landscape on a 100-by-100 grid with 12 contour levels at value
-    quantiles, the constraint boundaries with the violated inequality region shaded, and the
-    recorded path from its start (open circle) to its final design (open diamond). The module
-    docstring of :mod:`designoptpy.point.plotting.base` states the cost of these evaluations.
+    panel draws the objective landscape on a 100-by-100 grid with 10 contour levels at value
+    quantiles (the dashboard defaults, so both show one level key), the constraint boundaries with
+    the violated inequality region shaded, and the recorded path from its start (open circle) to
+    its final design (open diamond). It draws no gradient arrow, so it makes no derivative call.
+    The module docstring of :mod:`designoptpy.point.plotting.base` states the cost of these
+    evaluations.
 
     Parameters
     ----------
@@ -270,17 +322,32 @@ def plot_results(
     history = result.point_history
     iterations = np.asarray([0, *(item.iteration for item in result.history)])
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, panel_count, figsize=(4.4 * panel_count, 4.3))
+        # Near-square panels of one height, so the three share one baseline. The landscape
+        # column is wider: its colorbar takes part of it, and its square slice then reaches the
+        # height of the history panels.
+        figure, axes_array = plt.subplots(
+            1,
+            panel_count,
+            figsize=nearest_shape_size(3.2 * panel_count, 4.3),
+            width_ratios=(1.0, 1.0, LANDSCAPE_COLUMN_WIDTH) if panel_count == 3 else None,
+        )
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
         _plot_variable_histories(axes[0], iterations, history, names)
         axes[0].set_ylabel("design variable")
         _iteration_axis(axes[0])
+        axes[0].xaxis.set_major_locator(_whole_iteration_ticks())
         _legend_above(axes[0])
         _plot_objective_history(axes[1], iterations, result.objective_history, label="objective")
-        _mark_infeasible_history(axes[1], result)
-        _legend_above(axes[1])
+        _restyle_infeasible_marks(_mark_infeasible_history(axes[1], result))
+        axes[1].xaxis.set_major_locator(_whole_iteration_ticks())
+        if panel_count == 3:
+            # Out of the layout, so two legend columns do not narrow the panel.
+            _place_legend_in_column(axes[1], 1.0 / (2.0 + LANDSCAPE_COLUMN_WIDTH))
+        _legend_above(axes[1], max_columns=2, width_factor=2.0)
         if panel_count == 3:
             axis = axes[2]
+            # The equal-aspect slice sits on the common baseline of the history panels.
+            axis.set_anchor("S")
             landscape = _landscape_settings(100, DEFAULT_MAX_LANDSCAPE_EVALUATIONS, None)
             _check_landscape_budget(landscape, 1)
             x_grid, y_grid, values, grid_constraints = _objective_grid(
@@ -291,7 +358,19 @@ def plot_results(
                 use_design_space_limits=True,
                 include_constraints=result.problem.has_constraints,
             )
-            _plot_objective_contour(axis, x_grid, y_grid, values, levels=12, options=None)
+            filled, lines = _plot_objective_contour(
+                axis, x_grid, y_grid, values, levels=QUICK_SUMMARY_LEVELS, options=None
+            )
+            # The bands lie at value quantiles, so the key names their limits.
+            _field_colorbar(
+                figure,
+                axis,
+                filled,
+                lines,
+                _scalar_name(result),
+                quantile_levels=not isinstance(_contour_levels(values, QUICK_SUMMARY_LEVELS), int),
+            )
+            _two_line_level_label(axis)
             symbols: list[Artist] = []
             if grid_constraints is not None:
                 symbols = _draw_constraint_slice(
@@ -308,13 +387,21 @@ def plot_results(
             axis.set_ylabel(names[1])
             # The bounds as limits, with equal scaling for comparable spans.
             _set_design_axis_limits(axis, result, 0, 1)
+            # The legend stays out of the layout and takes the width of its grid column, so its
+            # columns do not narrow the slice.
+            _place_legend_in_column(
+                axis, 1.0 - LANDSCAPE_COLUMN_WIDTH / (2.0 + LANDSCAPE_COLUMN_WIDTH)
+            )
             _legend_above(
                 axis,
                 [*path_artists, *symbols, *_unavailable_symbols((axis,))],
                 title=f"background: {_scalar_name(result)}",
+                max_columns=3,
                 heading=False,
+                width_factor=1.6,
             )
     _finish_owned_figure(figure)
+    _center_legends(axes)
     return PlotResult(figure=figure, axes=axes)
 
 
@@ -574,28 +661,53 @@ def plot_point_optimization_results(
     # One color scale for every pairwise panel, so a color means the same recorded value.
     recorded_values = np.asarray(result.objective_history, dtype=np.float64)
     recorded = np.isfinite(recorded_values)
-    low, high = (
-        (float(np.min(recorded_values[recorded])), float(np.max(recorded_values[recorded])))
-        if np.any(recorded)
-        else (0.0, 0.0)
+    recorded_scale = _recorded_value_scale(recorded_values)
+    recorded_norm = Normalize(0.0, 1.0) if recorded_scale is None else recorded_scale.norm
+    pairwise_handles: list[Artist] = []
+    pairwise_rows: dict[int, list[Axes]] = {}
+    normalized_axes: list[Axes] = []
+    pairwise_axes: list[Axes] = []
+    pairwise_mappable: PathCollection | None = None
+    # In the grid structure, the normalized row lies just below the design-variable panel and
+    # draws the same curves, so one legend in one row above that panel names both rows. A
+    # variable normalized by its history range keeps the legend of the normalized row, which
+    # names that range.
+    shared_variable_legend = (
+        make_normalized_design_variable_plots
+        and normalized_structure == "grid"
+        and normalized_names == list(names)
     )
-    recorded_norm = Normalize(low, high) if high > low else Normalize(low - 0.5, high + 0.5)
-    pairwise_legend = False
+    row_legend_axes: list[Axes] = []
 
+    # A row of spatial panels (equal-aspect slices, projections, the surface) is taller than a
+    # row of histories: its square panels need the height, and a history reads well wider.
+    spatial = {"pairwise", "contour", "surface"}
+    row_heights = [
+        SPATIAL_ROW_HEIGHT
+        if rows > 1
+        and any(name in spatial for name, _ in panels[row * columns : (row + 1) * columns])
+        else 1.0
+        for row in range(rows)
+    ]
     with _figure_context(True):
-        figure = plt.figure(figsize=(4.6 * columns, 3.9 * rows))
+        # ISO 216 (sqrt 2) cells, so a 2 x 2 dashboard is an ISO 216 figure too.
+        figure = plt.figure(figsize=nearest_shape_size(4.6 * columns, 4.6 / ISO_RATIO * rows))
+        grid = figure.add_gridspec(rows, columns, height_ratios=row_heights)
         axes_list: list[Axes] = []
         error_axis: Axes | None = None
         for panel_index, (panel, variable) in enumerate(panels, start=1):
             projection = "3d" if panel == "surface" else None
-            axis = figure.add_subplot(rows, columns, panel_index, projection=projection)
+            axis = figure.add_subplot(
+                grid[(panel_index - 1) // columns, (panel_index - 1) % columns],
+                projection=projection,
+            )
             axes_list.append(axis)
             if panel == "design_history":
                 _plot_variable_histories(
                     axis, iterations, history, names, line_type=renderer, options=styles.path
                 )
                 axis.set_ylabel("design variable")
-                _legend_above(axis, max_columns=4)
+                _legend_above(axis, max_columns=dimension if shared_variable_legend else 4)
             elif panel == "objective_history":
                 _plot_objective_history(
                     axis,
@@ -605,7 +717,7 @@ def plot_point_optimization_results(
                     line_type=renderer,
                     options=styles.path,
                 )
-                _mark_infeasible_history(axis, result)
+                _restyle_infeasible_marks(_mark_infeasible_history(axis, result))
                 _legend_above(axis)
             elif panel == "normalized":
                 _plot_variable_histories(
@@ -616,9 +728,10 @@ def plot_point_optimization_results(
                     line_type=renderer,
                     options=styles.path,
                 )
-                axis.set_ylim(0.0, 1.05)
+                # A margin below zero keeps the markers at zero whole.
+                axis.set_ylim(-0.05, 1.05)
                 axis.set_ylabel("normalized design variable")
-                _legend_above(axis, max_columns=4)
+                normalized_axes.append(axis)
             elif panel == "normalized_error":
                 _plot_variable_histories(
                     axis,
@@ -629,7 +742,8 @@ def plot_point_optimization_results(
                     options=styles.path,
                 )
                 axis.axhline(0.0, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0, zorder=1.0)
-                axis.set_ylabel("final minus current, normalized")
+                axis.set_ylabel("final minus current,\nnormalized")
+                normalized_axes.append(axis)
             elif panel in {"individual", "individual_error"}:
                 assert variable is not None
                 values = history[:, variable]
@@ -666,6 +780,10 @@ def plot_point_optimization_results(
                         {"marker": "None", "color": item_color(0)}, styles.path
                     ),
                 )
+                # The end markers lie under the colored markers, so the recorded color of the
+                # start and the final design stays visible inside them.
+                start.set_zorder(3.0)
+                end.set_zorder(3.0)
                 # Designs whose recorded value is not finite have no color, so they get no marker.
                 recorded_designs = axis.scatter(
                     history[recorded, first],
@@ -685,19 +803,20 @@ def plot_point_optimization_results(
                         styles.optimum_candidate,
                     ),
                 )
-                if np.any(recorded):
-                    _recorded_value_colorbar(figure, axis, recorded_designs, f"recorded {scalar}")
+                pairwise_axes.append(axis)
+                pairwise_rows.setdefault((panel_index - 1) // columns, []).append(axis)
+                pairwise_mappable = recorded_designs
                 axis.set_xlabel(names[first])
                 axis.set_ylabel(names[second])
                 if use_design_space_as_axis_limits:
                     _set_design_axis_limits(axis, result, first, second)
-                # One legend above the first pairwise panel explains the symbols of all of them.
-                if not pairwise_legend:
-                    handles: list[Artist] = [line, recorded_designs, start, end]
-                    _legend_above(
-                        axis, handles if np.any(recorded) else [line, start, end], max_columns=2
+                # One legend explains the symbols of all pairwise panels.
+                if not pairwise_handles:
+                    pairwise_handles = (
+                        [line, recorded_designs, start, end]
+                        if np.any(recorded)
+                        else [line, start, end]
                     )
-                    pairwise_legend = True
             elif panel == "contour":
                 assert contour_data is not None
                 x_grid, y_grid, objective_grid, grid_constraints = contour_data
@@ -724,6 +843,7 @@ def plot_point_optimization_results(
                         and "levels" not in (styles.contour or {})
                         and not isinstance(_contour_levels(objective_grid, contour_levels), int),
                     )
+                    _two_line_level_label(axis)
                 if has_constraints:
                     if grid_constraints is not None:
                         inequality_grid = grid_constraints.inequality
@@ -786,8 +906,8 @@ def plot_point_optimization_results(
                         **_artist_options(
                             {
                                 "color": NEUTRAL_COLOR,
-                                "width": 0.008,
-                                "headwidth": 4.0,
+                                "width": 0.012,
+                                "headwidth": 3.6,
                                 "zorder": 4.0,
                                 "gid": ARROW_GID,
                             },
@@ -823,30 +943,34 @@ def plot_point_optimization_results(
                 axis.set_ylabel(names[1])
                 if use_design_space_as_axis_limits:
                     _set_design_axis_limits(axis, result, 0, 1)
+                # The legend stays out of the layout and takes the width of its grid column, so
+                # several legend columns neither widen the column nor shrink the slice.
+                _place_legend_in_column(axis, ((panel_index - 1) % columns) / columns)
                 _legend_above(
                     axis,
                     [*path_artists, *arrow_symbols, *symbols, *_unavailable_symbols((axis,))],
                     title=f"background: {scalar}" if show_contour else None,
-                    max_columns=2,
+                    max_columns=3,
                     heading=False,
-                    # In a row of panels the colorbar beside the slice leaves room for a wider
-                    # legend; in a grid a wide legend would widen its whole column.
-                    width_factor=2.0 if normalized_structure == "horizontal" else 1.2,
+                    width_factor=1.6,
                 )
             else:
                 assert contour_data is not None and isinstance(axis, Axes3D)
                 x_grid, y_grid, objective_grid, _ = contour_data
+                # Unavailable values become NaN in a display copy, so the surface has holes.
+                surface_values = np.where(np.isposinf(objective_grid), np.nan, objective_grid)
                 axis.plot_surface(
                     x_grid,
                     y_grid,
-                    # Unavailable values become NaN in a display copy, so the surface has holes.
-                    np.where(np.isposinf(objective_grid), np.nan, objective_grid),
+                    surface_values,
                     **_artist_options(
                         {
                             "edgecolor": "none",
-                            "cmap": SURFACE_COLORMAP,
-                            "alpha": 0.85,
-                            "antialiased": True,
+                            "facecolors": _shaded_surface_colors(x_grid, y_grid, surface_values),
+                            "rstride": 1,
+                            "cstride": 1,
+                            "shade": False,
+                            "antialiased": False,
                         },
                         styles.surface,
                     ),
@@ -862,28 +986,279 @@ def plot_point_optimization_results(
                         ),
                     )
                 # Extra padding keeps each axis label clear of its tick labels.
-                axis.set_xlabel(names[0], labelpad=8.0)
-                axis.set_ylabel(names[1], labelpad=8.0)
-                axis.set_zlabel(scalar, labelpad=10.0)
-                # A smaller box keeps the three axis labels inside the panel.
-                axis.set_box_aspect(None, zoom=0.9)
+                axis.set_xlabel(names[0], labelpad=6.0)
+                axis.set_ylabel(names[1], labelpad=6.0)
+                axis.set_zlabel(scalar, labelpad=8.0)
+                # The view of DesignOptRs: orthographic, so the axes keep their scale in depth,
+                # and a cube box: each axis range takes one length.
+                axis.set_proj_type("ortho")
+                axis.view_init(elev=SURFACE_VIEW[1], azim=SURFACE_VIEW[0])
+                axis.set_box_aspect((1.0, 1.0, 1.0), zoom=SURFACE_ZOOM)
+                # A wire box without panes or pane grids, and horizontal axis names, as in
+                # DesignOptRs.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
-                    coordinate_axis.set_major_locator(MaxNLocator(3))
+                    coordinate_axis.set_pane_color((1.0, 1.0, 1.0, 0.0))
+                    coordinate_axis.pane.set_edgecolor("none")
+                    coordinate_axis.set_rotate_label(False)
+                    coordinate_axis.label.set_rotation(0.0)
+                axis.grid(False)
                 if use_design_space_as_axis_limits:
                     axis.set_xlim(*_design_limits(result, 0))
                     axis.set_ylim(*_design_limits(result, 1))
+                _surface_box(axis)
+                # Few ticks of whole steps keep the labels of the slanted axes apart. The x axis
+                # leaves out a tick at its upper end, the front corner, where the end tick of
+                # the y axis stands.
+                axis.yaxis.set_major_locator(MaxNLocator(nbins=2, steps=[1, 2, 5, 10]))
+                low, high = axis.get_xlim()
+                x_ticks = MaxNLocator(nbins=2, steps=[1, 2, 5, 10]).tick_values(low, high)
+                axis.xaxis.set_major_locator(
+                    FixedLocator(
+                        [
+                            float(tick)
+                            for tick in x_ticks
+                            if low <= tick <= high - 0.15 * (high - low)
+                        ]
+                    )
+                )
+                axis.zaxis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 5, 10]))
+                axis.tick_params(pad=1.0)
+                _secondary_heading(
+                    axis.set_title(
+                        f"orthographic view, azimuth ${SURFACE_VIEW[0]:g}^\\circ$, "
+                        f"elevation ${SURFACE_VIEW[1]:g}^\\circ$;\n"
+                        "each axis normalized separately",
+                        loc="center",
+                    )
+                )
 
             if panel not in {"pairwise", "contour", "surface"}:
                 # The objective panel sets automatic ticks itself; this call sets the last ones.
                 _iteration_axis(axis, maximum_history_ticks, tick_iterations)
+                if maximum_history_ticks is None:
+                    axis.xaxis.set_major_locator(_whole_iteration_ticks())
             if panel != "surface":
                 _set_grid(axis, show_grid)
+        # The normalized panels share their variables, so one legend names the curves of both:
+        # the design-variable legend above them, one legend centered over their grid row, or
+        # one above each panel in another structure.
+        if len(normalized_axes) == 2 and normalized_structure == "grid":
+            if not shared_variable_legend:
+                _row_legend(figure, normalized_axes, max_columns=dimension)
+                row_legend_axes.append(normalized_axes[0])
+        else:
+            for axis in normalized_axes:
+                _legend_above(axis, max_columns=4)
+        # One legend explains the symbols of all pairwise panels: centered over the first row
+        # when that row holds only pairwise panels, otherwise above the first pairwise panel.
+        if pairwise_handles:
+            first_row = pairwise_rows[min(pairwise_rows)]
+            if len(first_row) == columns > 1:
+                legend = _row_legend(figure, first_row, pairwise_handles, max_columns=4)
+                row_legend_axes.append(first_row[0])
+            else:
+                legend = _legend_above(first_row[0], pairwise_handles, max_columns=4)
+            if legend is not None:
+                _mid_ramp_swatch(legend, "recorded design")
+        # One colorbar explains the colors of all pairwise panels.
+        if pairwise_mappable is not None and recorded_scale is not None and np.any(recorded):
+            _shared_value_colorbar(
+                figure,
+                pairwise_axes,
+                pairwise_mappable,
+                f"recorded {scalar}",
+                recorded_scale,
+                rows_spanned=len(pairwise_rows),
+            )
 
         axes = tuple(axes_list)
     _finish_owned_figure(figure)
+    _center_legends([axis for axis in axes_list if axis not in row_legend_axes])
     return _finalize_plot(
         PlotResult(figure=figure, axes=axes), plot_options, "optimization_results.png"
     )
+
+
+def _row_legend(
+    figure: Figure,
+    row_axes: Sequence[Axes],
+    handles: Sequence[Artist] | None = None,
+    *,
+    max_columns: int,
+) -> Legend | None:
+    """Place one legend centered over a grid row of panels that share its symbols.
+
+    The legend stays out of the layout, so it neither widens a column nor shrinks a panel; a
+    blank title on each panel of the row reserves its height (see
+    :func:`designoptpy.point.plotting.base._place_legend_in_column`).
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure that owns the panels; the legend is centered on its width.
+    row_axes : Sequence[Axes]
+        Panels of one grid row, the first one holding the legend.
+    handles : Sequence[Artist] | None
+        Legend symbols; None collects the labeled artists of the first panel.
+    max_columns : int
+        Largest number of legend columns, positive; fewer columns are used when the legend would
+        be wider than 96 % of the figure.
+
+    Returns
+    -------
+    Legend | None
+        The legend, or None when there is nothing to list.
+    """
+    first = row_axes[0]
+    if handles is None:
+        handles, labels = first.get_legend_handles_labels()
+    else:
+        labels = [str(handle.get_label()) for handle in handles]
+    if not handles:
+        return None
+    legend: Legend | None = None
+    for columns in range(min(max_columns, len(handles)), 0, -1):
+        legend = first.legend(
+            handles,
+            labels,
+            loc="lower center",
+            bbox_to_anchor=(0.5, 1.01),
+            bbox_transform=blended_transform_factory(figure.transFigure, first.transAxes),
+            ncols=columns,
+            frameon=False,
+            borderaxespad=0.2,
+            handlelength=1.6,
+            handletextpad=0.5,
+            columnspacing=1.2,
+        )
+        if legend.get_window_extent().width <= 0.96 * figure.bbox.width:
+            break
+    assert legend is not None
+    _show_legend_symbols(legend)
+    legend.set_in_layout(False)
+    height = legend.get_window_extent().height * 72.0 / figure.dpi
+    for axis in row_axes:
+        axis.set_title(" ", pad=height + 4.0, fontsize=1.0)
+    return legend
+
+
+def _center_legends(axes: Sequence[Axes]) -> None:
+    """Center the legend above each axes over its panel, inside the figure.
+
+    Call it on a finished figure, after
+    :func:`designoptpy.point.plotting.base._finish_owned_figure`, which can rebuild a legend at
+    the left edge of its panel. In a figure with a layout engine, each legend leaves the layout
+    and a blank title reserves its height (see
+    :func:`designoptpy.point.plotting.base._place_legend_in_column`), so a legend wider than its
+    panel does not narrow the panel. A legend wider than the room around its panel moves inward
+    until it ends inside the figure. The title lines and the entries are centered too.
+
+    Parameters
+    ----------
+    axes : Sequence[Axes]
+        Panels of one figure whose legends are centered; an axes without a legend stays
+        unchanged. A panel with a title of its own keeps its legend in the layout.
+    """
+    legends = [(axis, legend) for axis in axes if (legend := axis.get_legend()) is not None]
+    figure = axes[0].get_figure(root=True) if axes else None
+    if not legends or figure is None:
+        return
+    for axis, legend in legends:
+        legend.set_alignment("center")
+        legend.get_title().set_multialignment("center")
+        if (
+            figure.get_layout_engine() is not None
+            and legend.get_in_layout()
+            and not axis.get_title().strip()
+        ):
+            height = legend.get_window_extent().height * 72.0 / figure.dpi
+            legend.set_in_layout(False)
+            axis.set_title(" ", pad=height + 4.0, fontsize=1.0)
+    # The layout settles first, so each panel has its final place.
+    figure.draw_without_rendering()
+    room = figure.bbox.width
+    for axis, legend in legends:
+        box = axis.get_window_extent()
+        width = legend.get_window_extent().width
+        center = min(max(0.5 * (box.x0 + box.x1), 0.5 * width + 4.0), room - 0.5 * width - 4.0)
+        legend.set_loc("lower center")
+        legend.set_bbox_to_anchor(
+            (center / room, 1.01),
+            transform=blended_transform_factory(figure.transFigure, axis.transAxes),
+        )
+
+
+def _shaded_surface_colors(
+    x_grid: FloatArray, y_grid: FloatArray, values: FloatArray
+) -> FloatArray:
+    """Return the face colors of a surface: value color, darkened by the angle to the viewer.
+
+    Each grid cell takes the :data:`SURFACE_COLORMAP` color of the mean of its four corner values.
+    The color is darkened by Lambert shading with the light at the viewer of
+    :data:`SURFACE_VIEW`, in the cube box where each axis range has one length: a face seen
+    head-on keeps its color, an edge-on face is darkened to 50 %. The shading only aids depth
+    perception. DesignOptRs shades its surface with the same rule.
+
+    Parameters
+    ----------
+    x_grid, y_grid : FloatArray
+        Grid coordinates, shape (rows, columns), at least 2 by 2.
+    values : FloatArray
+        Surface values, same shape; NaN marks an unavailable value.
+
+    Returns
+    -------
+    FloatArray
+        RGBA colors, shape (rows, columns, 4). Entry ``[i, j]`` colors the cell whose first corner
+        is ``[i, j]``; the last row and column are not used.
+    """
+    finite = values[np.isfinite(values)]
+    low, high = (float(np.min(finite)), float(np.max(finite))) if finite.size else (0.0, 1.0)
+
+    def unit(grid: FloatArray, lower: float, upper: float) -> FloatArray:
+        return (grid - lower) / (upper - lower) if upper > lower else np.zeros_like(grid)
+
+    x = unit(x_grid, float(np.min(x_grid)), float(np.max(x_grid)))
+    y = unit(y_grid, float(np.min(y_grid)), float(np.max(y_grid)))
+    z = unit(values, low, high)
+    # Two edge vectors of each cell in the cube box, and the cell normal.
+    first = np.stack((x[1:, 1:] - x[:-1, :-1], y[1:, 1:] - y[:-1, :-1], z[1:, 1:] - z[:-1, :-1]))
+    second = np.stack((x[:-1, 1:] - x[1:, :-1], y[:-1, 1:] - y[1:, :-1], z[:-1, 1:] - z[1:, :-1]))
+    normal = np.cross(first, second, axis=0)
+    length = np.linalg.norm(normal, axis=0)
+    azimuth, elevation = np.radians(SURFACE_VIEW[0]), np.radians(SURFACE_VIEW[1])
+    view = np.array(
+        [
+            np.cos(elevation) * np.cos(azimuth),
+            np.cos(elevation) * np.sin(azimuth),
+            np.sin(elevation),
+        ]
+    )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        facing = np.abs(np.tensordot(view, normal, axes=1)) / length
+    facing = np.where(np.isfinite(facing), facing, 1.0)
+    mean = 0.25 * (z[:-1, :-1] + z[1:, :-1] + z[:-1, 1:] + z[1:, 1:])
+    colors = np.ones((*values.shape, 4))
+    colors[:-1, :-1] = SURFACE_COLORMAP(np.where(np.isfinite(mean), mean, 0.0))
+    colors[:-1, :-1, :3] *= (0.5 + 0.5 * facing)[..., np.newaxis]
+    return colors
+
+
+def _surface_box(axis: Axes3D) -> None:
+    """Draw the twelve edges of the data box of a surface panel as thin gray lines.
+
+    Parameters
+    ----------
+    axis : Axes3D
+        Surface panel with its final limits.
+    """
+    corners = np.array(
+        [[x, y, z] for x in axis.get_xlim() for y in axis.get_ylim() for z in axis.get_zlim()]
+    )
+    for i, j in combinations(range(8), 2):
+        # Two corners form an edge when they differ in exactly one coordinate.
+        if int(np.sum(corners[i] != corners[j])) == 1:
+            axis.plot(*corners[[i, j]].T, color=SURFACE_BOX_COLOR, linewidth=0.6, zorder=0.5)
 
 
 def _objective_gradient(
@@ -1102,9 +1477,239 @@ def _check_history_tick_cap(maximum_history_ticks: int | None) -> None:
         raise ValueError("maximum_history_ticks must be at least two.")
 
 
+def _secondary_heading(text: Text) -> Text:
+    """Set a panel heading or a legend heading to the small muted form of a secondary note.
+
+    Parameters
+    ----------
+    text : Text
+        Heading text; it is changed in place.
+
+    Returns
+    -------
+    Text
+        The same text.
+    """
+    text.set_fontsize(plt.rcParams["legend.fontsize"])
+    text.set_color(_MUTED_TEXT_COLOR)
+    return text
+
+
+def _step_decimals(step: float, ticks: Sequence[float]) -> int:
+    """Return the fewest decimals, up to 6, that write every tick of a step exactly.
+
+    The decimals of the step magnitude alone round a step of 0.25 to one decimal. The
+    tolerance is a thousandth of the step. For ticks on multiples of a step of 1, 2, 2.5, or 5
+    times a power of ten, too few decimals miss by at least a 25th of the step. The
+    floating-point error of a tick that the step can resolve is far below the tolerance.
+    """
+    decimals = max(0, -int(np.floor(np.log10(step) + 1e-9)))
+    while decimals < 6 and any(abs(round(tick, decimals) - tick) > 1e-3 * step for tick in ticks):
+        decimals += 1
+    return decimals
+
+
+class _FixedDecimalTicks:
+    """Tick formatter with the decimals of the tick step of one axis.
+
+    Every label of the axis then has one decimal count, for example ``0.010`` beside ``0.015``.
+    A step below 0.001 keeps the number form of :func:`_tick_number`. A class instance, unlike a
+    closure, can be pickled into an editable figure file.
+
+    Parameters
+    ----------
+    axis : XAxis | YAxis
+        Axis whose major locator sets the step.
+    """
+
+    def __init__(self, axis: XAxis | YAxis) -> None:
+        self.axis = axis
+
+    def __call__(self, value: float, position: int | None) -> str:
+        """Return the label of the tick ``value``; Matplotlib passes the unused ``position``."""
+        ticks = np.asarray(self.axis.get_major_locator()(), dtype=np.float64)
+        step = float(np.min(np.diff(ticks))) if ticks.size > 1 else 0.0
+        if not np.isfinite(step) or step < 1e-3:
+            return _tick_number(value, position)
+        decimals = _step_decimals(step, [float(tick) for tick in ticks])
+        text = f"{value:.{decimals}f}"
+        if float(text) == 0.0:
+            # A minus sign before zero names no negative value.
+            return text.lstrip("-")
+        # Math text has the minus sign that the Computer Modern text font lacks.
+        return f"${text}$" if value < 0.0 else text
+
+
+@dataclass(frozen=True, slots=True)
+class _RecordedValueScale:
+    """Color scale of recorded scalars in the projection panels.
+
+    Attributes
+    ----------
+    norm : Normalize
+        Map from a scalar to the color ramp.
+    label_suffix : str
+        Text after the colorbar label that names a nonlinear or partial scale, or ``""``. A
+        partial scale names the start value, so the first improvement can be read.
+    extend : {"neither", "min", "max"}
+        Colorbar end that points at a start beyond the scale.
+    """
+
+    norm: Normalize
+    label_suffix: str
+    extend: Literal["neither", "min", "max"]
+
+
+def _recorded_value_scale(scalars: FloatArray) -> _RecordedValueScale | None:
+    """Return the color scale of recorded scalars, or None when no scalar is finite.
+
+    Positive scalars that span more than two decades, as a converging objective often does, take
+    a logarithmic scale. A start far outside the range of the later records (the full range more
+    than four times the later range) would give every later record one color, so the scale then
+    covers the later records and the start takes the color of the nearer end. Otherwise the scale
+    is the finite range, widened by 0.5 on each side for a constant scalar.
+
+    Parameters
+    ----------
+    scalars : FloatArray
+        Recorded scalars in record order, shape (n,); nonfinite entries take no part.
+
+    Returns
+    -------
+    _RecordedValueScale | None
+        The scale, or None without a finite scalar.
+    """
+    finite = scalars[np.isfinite(scalars)]
+    if not finite.size:
+        return None
+    low, high = float(np.min(finite)), float(np.max(finite))
+    if low > 0.0 and high / low > 100.0:
+        return _RecordedValueScale(LogNorm(low, high), " (log scale)", "neither")
+    start, rest = float(scalars[0]), scalars[1:][np.isfinite(scalars[1:])]
+    if np.isfinite(start) and rest.size:
+        rest_low, rest_high = float(np.min(rest)), float(np.max(rest))
+        if (
+            rest_high > rest_low
+            and not rest_low <= start <= rest_high
+            and high - low > 4.0 * (rest_high - rest_low)
+        ):
+            return _RecordedValueScale(
+                Normalize(rest_low, rest_high),
+                f";\nstart ({_number(start, trailing_zeros=False)}) beyond the scale",
+                "max" if start > rest_high else "min",
+            )
+    norm = Normalize(low, high) if high > low else Normalize(low - 0.5, high + 0.5)
+    return _RecordedValueScale(norm, "", "neither")
+
+
+def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
+    """Put ticks on the two end values of a linear colorbar and keep the inner ticks between.
+
+    An inner tick within 8 % of the range of an end value is left out, so no two labels overlap.
+    The inner labels share the decimals of their step, for example ``1.60`` beside ``1.65``, as
+    in DesignOptRs. The end labels have the number form of :func:`_tick_number`, with at least
+    the decimals of the inner labels (``1.80``, not ``1.8``), so an end value does not look
+    rounded.
+
+    Parameters
+    ----------
+    colorbar : Colorbar
+        Colorbar with automatic ticks.
+    low, high : float
+        End values of the color scale; ``low <= high``.
+    """
+    if not high > low:
+        colorbar.set_ticks([low])
+        return
+    gap = 0.08 * (high - low)
+    automatic = [float(tick) for tick in colorbar.get_ticks()]
+    inner = [tick for tick in automatic if low + gap < tick < high - gap]
+    step = float(np.min(np.diff(automatic))) if len(automatic) > 1 else 0.0
+    if np.isfinite(step) and step >= 1e-3:
+        decimals = _step_decimals(step, automatic)
+        inner_labels = [
+            f"{tick:.{decimals}f}".lstrip("-")
+            if abs(tick) < 0.5 * step
+            else f"${tick:.{decimals}f}$"
+            if tick < 0.0
+            else f"{tick:.{decimals}f}"
+            for tick in inner
+        ]
+    else:
+        decimals = 0
+        inner_labels = [_tick_number(tick, None) for tick in inner]
+
+    def end_label(value: float) -> str:
+        """Return the end label with at least the decimals of the inner labels."""
+        text = _tick_number(value, None)
+        # Only a plain nonnegative decimal can take more decimals; the value is rounded again.
+        if not text.replace(".", "", 1).isdigit() or len(text.partition(".")[2]) >= decimals:
+            return text
+        return f"{value:.{decimals}f}"
+
+    colorbar.set_ticks(
+        [low, *inner, high],
+        labels=[end_label(low), *inner_labels, end_label(high)],
+    )
+
+
+def _shared_value_colorbar(
+    figure: Figure,
+    axes: Sequence[Axes],
+    mappable: PathCollection,
+    label: str,
+    scale: _RecordedValueScale,
+    *,
+    rows_spanned: int = 1,
+    cax: Axes | None = None,
+) -> Colorbar:
+    """Add one thin colorbar of recorded values right of a group of projection panels.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure that owns ``axes``.
+    axes : Sequence[Axes]
+        Projection panels that share the color scale.
+    mappable : PathCollection
+        Markers colored with the scale.
+    label : str
+        Colorbar label before the suffix of the scale.
+    scale : _RecordedValueScale
+        Color scale of the markers.
+    rows_spanned : int
+        Number of grid rows that the panels span, positive. The colorbar keeps one width for any
+        number of rows.
+    cax : Axes | None
+        Axes of the colorbar, for example a narrow grid column of its own; None takes room from
+        the panels.
+
+    Returns
+    -------
+    Colorbar
+        The new colorbar. A linear scale shows its two end values as ticks.
+    """
+    placement: dict[str, Any] = (
+        {"ax": list(axes), "aspect": 24 * rows_spanned, "pad": 0.02}
+        if cax is None
+        else {"cax": cax}
+    )
+    colorbar = figure.colorbar(
+        mappable, label=label + scale.label_suffix, extend=scale.extend, **placement
+    )
+    colorbar.ax.tick_params(labelsize=0.85 * plt.rcParams["font.size"])
+    colorbar.outline.set_edgecolor("#9A9A9A")
+    colorbar.outline.set_linewidth(0.5)
+    if not isinstance(scale.norm, LogNorm):
+        low, high = scale.norm.vmin, scale.norm.vmax
+        assert low is not None and high is not None
+        _end_value_ticks(colorbar, float(low), float(high))
+    return colorbar
+
+
 def _recorded_value_colorbar(
     figure: Figure, axis: Axes, mappable: PathCollection, label: str
-) -> None:
+) -> Colorbar:
     """Add a colorbar of recorded values as an inset just right of an axes box.
 
     The colorbar has the placement, outline, and number form of the field colorbar of the contour
@@ -1120,12 +1725,18 @@ def _recorded_value_colorbar(
         Markers colored by recorded values.
     label : str
         Colorbar label, for example ``"recorded objective"``.
+
+    Returns
+    -------
+    Colorbar
+        The new colorbar.
     """
     colorbar = figure.colorbar(mappable, cax=axis.inset_axes((1.04, 0.0, 0.045, 1.0)), label=label)
     colorbar.ax.tick_params(labelsize=0.85 * plt.rcParams["font.size"])
     colorbar.outline.set_edgecolor("#9A9A9A")
     colorbar.outline.set_linewidth(0.5)
     colorbar.ax.yaxis.set_major_formatter(FuncFormatter(_tick_number))
+    return colorbar
 
 
 @_close_new_figures_on_error
@@ -1222,8 +1833,10 @@ def plot_point_design_variable_summaries(
             suffix = " (history range)"
         normalized = (values - lower) / (upper - lower) if upper > lower else np.zeros_like(values)
         with _figure_context(True):
-            # Three stacked summaries of one variable: a golden portrait.
-            figure, axes_array = plt.subplots(3, 1, sharex=True, figsize=figure_size("portrait"))
+            # Three stacked summaries of one variable: a 2:1 portrait, as in DesignOptRs.
+            figure, axes_array = plt.subplots(
+                3, 1, sharex=True, figsize=figure_size("double_portrait")
+            )
             axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
             value_axis, difference_axis, normalized_axis = axes
             for axis, data in (
@@ -1256,12 +1869,15 @@ def plot_point_design_variable_summaries(
             difference_limits = difference_axis.get_ylim()
             low = min(value_limits[0], difference_limits[0])
             high = max(value_limits[1], difference_limits[1])
-            ticks = MaxNLocator(nbins=6).tick_values(low, high)
+            # Steps of 1, 2, or 5 times a power of ten put ticks on round bounds such as -2 and 2.
+            ticks = MaxNLocator(nbins=6, steps=[1, 2, 5, 10]).tick_values(low, high)
             for axis in (value_axis, difference_axis):
                 axis.set_ylim(low, high)
                 axis.yaxis.set_major_locator(FixedLocator(ticks))
             for axis in axes:
                 _iteration_axis(axis, maximum_history_ticks, tick_iterations)
+                if maximum_history_ticks is None:
+                    axis.xaxis.set_major_locator(_whole_iteration_ticks())
                 _set_grid(axis, show_grid)
             # The panels share the iteration axis; only the lowest one names it.
             value_axis.set_xlabel("")
@@ -1419,6 +2035,9 @@ def plot_point_optimization_contour_2d(
         _check_landscape_values(field)
     with _figure_context(ax is None):
         figure, axis = _target_axes(ax)
+        if ax is None and equal_aspect:
+            # A square map with its key fills a square figure.
+            figure.set_size_inches(*figure_size("square"))
         filled, lines = _plot_objective_contour(
             axis,
             x_grid,
@@ -1436,7 +2055,12 @@ def plot_point_optimization_contour_2d(
             axis.set_ylim(*_finite_limits(bounds.lower[1], bounds.upper[1]))
         if equal_aspect:
             axis.set_aspect("equal", adjustable="box")
+        # One tick rule on both coordinates, so equal ranges get equal ticks.
+        for coordinate_axis in (axis.xaxis, axis.yaxis):
+            coordinate_axis.set_major_locator(MaxNLocator(nbins=5, steps=[1, 2, 5, 10]))
         _set_grid(axis, show_grid)
+        # The grid lies under the filled contour, so it does not cross the bands.
+        axis.set_axisbelow(True)
         if show_colorbar:
             # When the quantile rule keeps the count, the plotting library chooses the levels,
             # so the key names no quantiles. The extra call repeats one quantile computation on
@@ -1473,14 +2097,17 @@ def plot_point_multiobjective_optimization_results(
 ) -> PlotResult:
     """Plot a Pareto archive in objective space and its designs in design space.
 
-    The objective panel draws the first two objectives of the archive, joined in the order of the
-    first objective (see the module docstring for the limits of this view). The design panel
-    draws the first two design coordinates of the Pareto designs; for one design variable, it
-    draws every objective of the Pareto designs over that variable, one marker shape per
-    objective. Each Pareto design has the same color in both panels: its first objective value on
-    a light-to-dark blue scale, with a colorbar. The colors therefore link a point of the front to
-    its design. Final members that are not in the archive are open grey circles, so they do not
-    cover the colors of the front.
+    The objective panel draws the first two objectives of the archive. An archive of at most 40
+    designs is also joined in the order of the first objective; the markers of a denser archive
+    would cover such a line (see the module docstring for the limits of this view). The design
+    panel draws the first two design coordinates of the archive designs; for one design variable,
+    it draws every objective of the archive designs over that variable, one marker shape per
+    objective. Each archive design has the same color in both panels: its first objective value
+    on a light-to-dark blue scale, with a colorbar. The colors therefore link a point of the front
+    to its design. A final member that is in the archive gets a dark open circle around its
+    archive marker; a final member that is not in the archive is a dark open square. Both lie on a
+    white halo, above the archive, so they stay visible on a dense archive. Their legend entries
+    count the final members, so members with one objective vector count separately.
 
     Parameters
     ----------
@@ -1573,65 +2200,101 @@ def plot_point_multiobjective_optimization_results(
             "edgecolors": "none" if dense else NEUTRAL_COLOR,
             "linewidths": 0.0 if dense else 0.6,
             "zorder": 3.0,
-            "label": "Pareto design",
+            "label": "archive design",
         },
         styles.optimum_candidate,
     )
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.6, 4.4))
+        figure, axes_array = plt.subplots(1, 2, figsize=(9.6, 4.8))
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
         objective_axis, design_axis = axes
         symbols: list[Artist] = []
         if show_population:
-            # Members on the front already show as Pareto designs; rings mark only the others,
-            # so the colors of the front stay visible. Membership is exact equality with an
-            # archive row, so a distinct dominated member close to the front keeps its ring.
+            # A member in the archive gets an open circle around its archive marker, so the
+            # color of the marker stays visible; a member outside it gets an open square.
+            # Membership is exact equality with an archive row, so a distinct dominated member
+            # close to the front keeps its square.
             members = np.asarray(result.final_population_objectives, dtype=np.float64)
             on_front = np.array(
                 [bool(np.any(np.all(row == result.pareto_objectives, axis=1))) for row in members],
                 dtype=bool,
             ).reshape(-1)
-            others = members[~on_front] if members.size else members
-            off_front = objective_axis.scatter(
-                others[:, 0] if others.size else [],
-                others[:, 1] if others.size else [],
-                label="final member not in the archive",
-                **_artist_options(
+            for inside, marker, zorder in ((True, "o", 3.5), (False, "s", 4.0)):
+                group = members[on_front == inside] if members.size else members
+                # A member with a nonfinite value has no place, so no entry counts it.
+                count = int(np.sum(np.all(np.isfinite(group), axis=1))) if group.size else 0
+                state = "archived" if inside else "not archived"
+                marks = objective_axis.scatter(
+                    group[:, 0] if group.size else [],
+                    group[:, 1] if group.size else [],
+                    label=f"final member, {state} ({count})",
+                    **_artist_options(
+                        {
+                            "facecolors": "none",
+                            "edgecolors": darker_color(_POPULATION_RING_COLOR, 0.5),
+                            "s": 42.0,
+                            "marker": marker,
+                            "linewidths": 1.1,
+                            "zorder": zorder,
+                            "path_effects": [
+                                patheffects.withStroke(linewidth=2.8, foreground="white")
+                            ],
+                        },
+                        styles.final_population,
+                    ),
+                )
+                if count:
+                    symbols.append(marks)
+        # The markers of a dense archive cover a joining line, so only a sparse archive has one.
+        if not dense:
+            front_artists = _plot_history(
+                objective_axis,
+                front[:, 0],
+                front[:, 1],
+                line_type=renderer,
+                options=_artist_options(
                     {
-                        "facecolors": "none",
-                        "edgecolors": "#8C8C8C",
-                        "s": 14.0 if dense else 30.0,
-                        "marker": "o",
-                        "linewidths": 0.7,
-                        "zorder": 3.5,
+                        "color": NEUTRAL_COLOR,
+                        "linewidth": 0.8,
+                        "marker": "None",
+                        "zorder": 2.0,
+                        "label": "archive, joined in order of the first objective",
                     },
-                    styles.final_population,
+                    styles.objective_line,
                 ),
             )
-            if others.size:
-                symbols.append(off_front)
-        front_artists = _plot_history(
-            objective_axis,
-            front[:, 0],
-            front[:, 1],
-            line_type=renderer,
-            options=_artist_options(
-                {
-                    "color": PHASE_COLOR if dense else NEUTRAL_COLOR,
-                    "linewidth": 0.8,
-                    "marker": "None",
-                    "zorder": 2.0,
-                    "label": "Pareto front (archive, joined)",
-                },
-                styles.objective_line,
-            ),
-        )
-        symbols.extend(front_artists[:1])
+            symbols.extend(front_artists[:1])
         archive = objective_axis.scatter(front[:, 0], front[:, 1], **point_options)
         symbols.insert(0, archive)
         objective_axis.set_xlabel(objective_names[0])
         objective_axis.set_ylabel(objective_names[1])
-        _legend_above(objective_axis, symbols, title="objective space", max_columns=2)
+        _legend_above(
+            objective_axis,
+            symbols,
+            title=(
+                "objective space; archive: non-dominated set found,\nnot a certified Pareto front"
+            ),
+            max_columns=2,
+            width_factor=1.4,
+        )
+        # The heading and the entries are centered over the panel, as the design heading is.
+        objective_legend = objective_axis.get_legend()
+        objective_legend.set_alignment("center")
+        objective_legend.set_loc("lower center")
+        objective_legend.set_bbox_to_anchor((0.5, 1.01), transform=objective_axis.transAxes)
+        objective_legend.get_title().set_multialignment("center")
+        _secondary_heading(objective_legend.get_title())
+        if value_colors:
+            # A value-colored entry shows the middle of the ramp, not the first design.
+            for handle, text in zip(
+                objective_axis.get_legend().legend_handles,
+                objective_axis.get_legend().get_texts(),
+                strict=True,
+            ):
+                if text.get_text() == point_options.get("label") and handle is not None:
+                    swatch = cast(PathCollection, handle)
+                    swatch.set_array(None)
+                    swatch.set_facecolor(ORDER_COLORMAP(0.5))
         design_options = dict(point_options)
         design_options.pop("label", None)
         design_points: PathCollection
@@ -1687,13 +2350,14 @@ def plot_point_multiobjective_optimization_results(
                     *_finite_limits(result.problem.bounds.lower[1], result.problem.bounds.upper[1])
                 )
         design_axis.set_xlabel(design_names[0])
-        # Tick labels in the number form of the figure (powers of ten below 0.001).
+        # Tick labels with the decimals of the tick step, so all labels of an axis align.
         for coordinate_axis in (design_axis.xaxis, design_axis.yaxis):
-            coordinate_axis.set_major_formatter(FuncFormatter(_tick_number))
+            coordinate_axis.set_major_formatter(FuncFormatter(_FixedDecimalTicks(coordinate_axis)))
+        magnified: tuple[int, float, float] | None = None
         if dimension == 1:
-            design_title = f"objectives of the Pareto designs over {design_names[0]}"
+            design_title = f"objectives of the archive designs over {design_names[0]}"
         else:
-            design_title = "design space of the Pareto designs"
+            design_title = "design space of the archive designs"
             if dimension > 2:
                 design_title += (
                     f"\nprojection on {design_names[0]} and {design_names[1]} "
@@ -1706,35 +2370,146 @@ def plot_point_multiobjective_optimization_results(
                 x_span = float(np.ptp(design_axis.get_xlim()))
                 y_span = float(np.ptp(design_axis.get_ylim()))
                 if x_span > 0.0 and y_span > 0.0 and not 0.25 <= x_span / y_span <= 4.0:
-                    wide, narrow, ratio = (
-                        (design_names[0], design_names[1], x_span / y_span)
+                    # The number follows from the drawn panel, after the layout.
+                    magnified = (1 if x_span > y_span else 0, x_span, y_span)
+                    wide, narrow = (
+                        (design_names[0], design_names[1])
                         if x_span > y_span
-                        else (design_names[1], design_names[0], y_span / x_span)
+                        else (design_names[1], design_names[0])
                     )
-                    design_title += (
-                        f"\n{narrow} axis magnified {_number(ratio, trailing_zeros=False)} "
-                        f"times against {wide}"
-                    )
+                    design_title += f"\n{narrow} axis magnified <ratio> times against {wide}"
+        heading: Text | None = None
         if dimension == 1:
             # The legend names the objectives; its heading names the panel.
             _legend_above(design_axis, title=design_title, max_columns=objective_count)
+            _secondary_heading(design_axis.get_legend().get_title())
         else:
-            design_axis.set_title(design_title, loc="left")
+            heading = _secondary_heading(
+                design_axis.set_title(design_title.replace("<ratio>", "0"), loc="center")
+            )
         # The colorbar explains the plotted value colors, including a caller colormap; a
         # fixed caller color or an empty archive has no value scale.
         if value_colors and front.size:
-            colorbar = figure.colorbar(
-                design_points, ax=design_axis, label=f"{objective_names[0]} of the Pareto design"
+            colorbar = _recorded_value_colorbar(
+                figure, design_axis, design_points, f"{objective_names[0]} of the archive design"
             )
-            colorbar.outline.set_visible(False)
+            # About ten inner steps of 1, 2, or 5, as in DesignOptRs; the end values name the
+            # range of the colors.
+            colorbar.ax.yaxis.set_major_locator(MaxNLocator(nbins=10, steps=[1, 2, 5, 10]))
+            _end_value_ticks(colorbar, low, high)
         for axis in axes:
             _set_grid(axis, show_grid)
     _finish_owned_figure(figure)
+    figure.draw_without_rendering()
+    legend_title = objective_axis.get_legend().get_title()
+    if heading is not None and legend_title.get_text():
+        # The two headings start at one height, as in DesignOptRs. The design heading moves up
+        # within the band that the taller objective heading and legend already take, so the
+        # layout stays.
+        rise = legend_title.get_window_extent().y1 - heading.get_window_extent().y1
+        if rise > 0.0:
+            size, color = heading.get_fontsize(), heading.get_color()
+            with _figure_context(True):
+                heading = design_axis.set_title(
+                    heading.get_text(),
+                    loc="center",
+                    y=1.0 + rise / design_axis.get_window_extent().height,
+                    fontsize=size,
+                    color=color,
+                )
+    if magnified is not None and heading is not None:
+        # Screen units per data unit of the narrow axis over those of the wide axis, so the
+        # number includes the shape of the drawn panel, not only the ratio of the data spans.
+        narrow_axis, x_span, y_span = magnified
+        box = design_axis.get_window_extent()
+        x_scale, y_scale = box.width / x_span, box.height / y_span
+        ratio = y_scale / x_scale if narrow_axis == 1 else x_scale / y_scale
+        heading.set_text(design_title.replace("<ratio>", _number(ratio, trailing_zeros=False)))
     return _finalize_plot(
         PlotResult(figure, axes),
         plot_options,
         "multiobjective_results.png",
     )
+
+
+def _whole_iteration_ticks() -> MaxNLocator:
+    """Return the locator of an iteration axis: whole steps of 1, 2, or 5 times a power of ten."""
+    return MaxNLocator(nbins=8, steps=[1, 2, 5, 10], integer=True)
+
+
+def _scalarized_value_ticks(*, integer: bool = False) -> MaxNLocator:
+    """Return the locator of a scalarized-view axis: about six ticks of 1, 2, or 5 steps.
+
+    DesignOptRs uses the same count on its scalarized panels, so both show the same ticks.
+    """
+    return MaxNLocator(nbins=SCALARIZED_TICKS, steps=[1, 2, 5, 10], integer=integer)
+
+
+def _scalarized_iteration_axis(axis: Axes) -> None:
+    """Label an iteration axis of the scalarized view and set the tick rule of both axes."""
+    _iteration_axis(axis)
+    axis.xaxis.set_major_locator(_scalarized_value_ticks(integer=True))
+    if axis.get_yscale() == "linear":
+        axis.yaxis.set_major_locator(_scalarized_value_ticks())
+
+
+def _restyle_infeasible_marks(marks: PathCollection | None) -> None:
+    """Draw the infeasible-design marks as stroked red crosses on a white halo.
+
+    A stroked cross larger than the feasible circles differs from them by shape also in the
+    color-vision-deficiency simulations, where red and green look alike. DesignOptRs draws the
+    same mark.
+
+    Parameters
+    ----------
+    marks : PathCollection | None
+        Marks of :func:`designoptpy.point.plotting.base._mark_infeasible_history`, or None.
+    """
+    if marks is None:
+        return
+    cross = MarkerStyle("x")
+    marks.set_paths([cross.get_path().transformed(cross.get_transform())])
+    marks.set_edgecolor(marks.get_facecolor())
+    marks.set_facecolor("none")
+    marks.set_linewidth(2.0)
+    marks.set_sizes(np.full(np.asarray(marks.get_offsets()).shape[0], 60.0))
+    marks.set_path_effects([patheffects.withStroke(linewidth=4.0, foreground="white")])
+
+
+def _two_line_level_label(axis: Axes) -> None:
+    """Break the key label "<scalar>, levels at quantiles" of a contour panel into two lines.
+
+    The two lines stay within the height of a short key.
+
+    Parameters
+    ----------
+    axis : Axes
+        Contour panel whose colorbar inset holds the label.
+    """
+    for child in axis.child_axes:
+        label = child.get_ylabel()
+        if label.endswith(", levels at quantiles"):
+            child.set_ylabel(label.replace(", levels at quantiles", "\nlevels at quantiles"))
+
+
+def _mid_ramp_swatch(legend: Legend | None, label: str) -> None:
+    """Show the legend entry ``label`` of value-colored markers in the middle color of the ramp.
+
+    Without this, the entry shows the color of the first marker, which need not occur elsewhere.
+
+    Parameters
+    ----------
+    legend : Legend | None
+        Legend that holds the entry; None changes nothing.
+    label : str
+        Text of the entry.
+    """
+    if legend is None:
+        return
+    for handle, text in zip(legend.legend_handles, legend.get_texts(), strict=True):
+        if text.get_text() == label and isinstance(handle, PathCollection):
+            handle.set_array(None)
+            handle.set_facecolor(ORDER_COLORMAP(0.5))
 
 
 def _scalarized_columns(
@@ -1848,26 +2623,28 @@ def plot_point_scalarized_objective_results(
     Returns
     -------
     PlotResult
-        Figure of ``n_objectives + 2`` rows and ``max(n_objectives, 2)`` columns. The axes are,
-        in order: the ``n_objectives`` by ``n_objectives`` matrix row by row, the
+        Figure of ``max(n_objectives, 2)`` columns in row groups; each group starts a new row.
+        The axes are, in order: the ``n_objectives`` history panels, the pair panels, the
         ``n_objectives`` difference panels, the normalized panel, and the normalized-difference
         panel. Colorbar axes are not included.
 
-        - Matrix diagonal ``(i, i)``: raw objective ``i`` against the iteration (artist
-          identifier ``"scalarized-objective-history"``).
-        - Matrix panel ``(i, j)``, ``i != j``: the recorded designs at ``(f_j, f_i)``, colored by
-          their recorded scalar, over a thin line in recorded order with the start (open circle)
-          and final (open diamond) markers (identifier ``"scalarized-objective-projection"``).
-          One colorbar names the scalar: "recorded merit" for a merit with constraint terms,
-          otherwise "recorded scalar objective". A design whose recorded scalar is not finite is
-          not drawn there, and an undrawn start or final design gets no end marker and no legend
-          entry. Without any finite scalar, the projections draw no markers and the figure has no
-          colorbar.
+        - History row: raw objective ``i`` against the iteration (artist identifier
+          ``"scalarized-objective-history"``).
+        - Pair rows, one panel per pair ``i < j``: the recorded designs at ``(f_i, f_j)``,
+          colored by their recorded scalar, over a thin line in recorded order with the start
+          (open circle) and final (open diamond) markers under the colored marker of their design
+          (identifier ``"scalarized-objective-projection"``). One colorbar right of the pair rows
+          names the scalar: "recorded merit" for a merit with constraint terms, otherwise
+          "recorded scalar objective"; :func:`_recorded_value_scale` gives its scale. A design
+          whose recorded scalar is not finite is not drawn there, and an undrawn start or final
+          design gets no end marker and no legend entry. Without any finite scalar, the
+          projections draw no markers and the figure has no colorbar.
         - Difference row: ``f_i(final) - f_i`` per objective with a dotted zero line
           (identifier ``"scalarized-difference"``). A panel whose final value is unavailable
           draws no curve and says "final value unavailable".
-        - Last row: the normalized values of all objectives, y range ``[0, 1.05]``
-          (``"scalarized-normalized"``), and the normalized final minus current values with a
+        - Last row: the normalized values of all objectives, y range ``[-0.05, 1.05]``
+          (``"scalarized-normalized"``), with :data:`NORMALIZED_OBJECTIVES_NOTE` above the
+          legend, and the normalized final minus current values with a
           dotted zero line (``"scalarized-normalized-difference"``); a column whose final value
           is unavailable draws no curve there.
 
@@ -1932,10 +2709,7 @@ def plot_point_scalarized_objective_results(
     scalars = np.asarray(result.objective_history, dtype=np.float64)
     finite_scalars = np.isfinite(scalars)
     # One color scale for every projection, so a color means the same scalar in each panel.
-    norm: Normalize | None = None
-    if np.any(finite_scalars):
-        low, high = float(np.min(scalars[finite_scalars])), float(np.max(scalars[finite_scalars]))
-        norm = Normalize(low, high) if high > low else Normalize(low - 0.5, high + 0.5)
+    scale = _recorded_value_scale(scalars)
     fitted_limits: list[tuple[float, float]] = []
     for column in range(objective_count):
         finite = masked[:, column][np.isfinite(masked[:, column])]
@@ -1947,103 +2721,121 @@ def plot_point_scalarized_objective_results(
     dense = design_count > DENSE_POINTS
     show_grid = True if plot_options is None else plot_options.show_grid
     columns = max(objective_count, 2)
+    # Each pair once: the swapped panel would show the same designs mirrored.
+    pairs = list(combinations(range(objective_count), 2))
+    pair_rows = -(-len(pairs) // columns)
+    row_count = pair_rows + 3
 
     with _figure_context(True):
-        figure = plt.figure(figsize=(4.4 * columns, 3.6 * (objective_count + 2)))
-        grid = figure.add_gridspec(objective_count + 2, columns)
-        matrix_axes: list[Axes] = []
+        figure = plt.figure(figsize=nearest_shape_size(3.2 * columns, 3.2 * row_count))
+        # The colorbar of the projections has a narrow grid column of its own, so it does not
+        # narrow the panels of its column in every row.
+        grid = figure.add_gridspec(
+            row_count, columns + 1, width_ratios=(*([1.0] * columns), SCALARIZED_KEY_WIDTH)
+        )
+        history_axes: list[Axes] = []
+        for column in range(objective_count):
+            axis = figure.add_subplot(grid[0, column])
+            history_axes.append(axis)
+            _plot_variable_histories(
+                axis,
+                iterations,
+                masked[:, [column]],
+                (names[column],),
+                line_type=renderer,
+                options=_artist_options(
+                    {"gid": "scalarized-objective-history"}, styles.objective_line
+                ),
+                variables=(column,),
+            )
+            axis.set_ylabel(names[column])
+            _scalarized_iteration_axis(axis)
+            if fit_objective_axis_limits:
+                axis.set_ylim(*fitted_limits[column])
+            _set_grid(axis, show_grid)
         projection_axes: list[Axes] = []
         mappable: PathCollection | None = None
-        for row in range(objective_count):
-            for column in range(objective_count):
-                axis = figure.add_subplot(grid[row, column])
-                matrix_axes.append(axis)
-                if row == column:
-                    _plot_variable_histories(
-                        axis,
-                        iterations,
-                        masked[:, [row]],
-                        (names[row],),
-                        line_type=renderer,
-                        options=_artist_options(
-                            {"gid": "scalarized-objective-history"}, styles.objective_line
-                        ),
-                        variables=(row,),
-                    )
-                    axis.set_ylabel(names[row])
-                    _iteration_axis(axis)
-                    if fit_objective_axis_limits:
-                        axis.set_ylim(*fitted_limits[row])
+        for index, (first, second) in enumerate(pairs):
+            axis = figure.add_subplot(grid[1 + index // columns, index % columns])
+            projection_axes.append(axis)
+            points = np.column_stack((masked[:, first], masked[:, second]))
+            # A design is drawn only with a finite scalar and two available values.
+            shown = finite_scalars & np.all(np.isfinite(points), axis=1)
+            line, start, final = _draw_design_path(
+                axis,
+                points,
+                path_options=_artist_options(
+                    {
+                        "color": PHASE_COLOR,
+                        "linewidth": 0.8,
+                        "marker": "None",
+                        "zorder": 2.0,
+                    },
+                    styles.path,
+                ),
+                label="recorded order",
+            )
+            # The start and final markers follow the same rule, so each one marks a drawn
+            # design; an undrawn end loses its marker and its legend entry. They lie under the
+            # colored markers, so the scalar color of their design stays visible inside them.
+            handles: list[Artist] = [line]
+            for drawn, marker in ((shown[0], start), (shown[-1], final)):
+                if drawn:
+                    marker.set_zorder(3.0)
+                    handles.append(marker)
                 else:
-                    projection_axes.append(axis)
-                    points = np.column_stack((masked[:, column], masked[:, row]))
-                    # A design is drawn only with a finite scalar and two available values.
-                    shown = finite_scalars & np.all(np.isfinite(points), axis=1)
-                    line, start, final = _draw_design_path(
-                        axis,
-                        points,
-                        path_options=_artist_options(
-                            {
-                                "color": PHASE_COLOR,
-                                "linewidth": 0.8,
-                                "marker": "None",
-                                "zorder": 2.0,
-                            },
-                            styles.path,
-                        ),
-                        label="recorded order",
-                    )
-                    # The start and final markers follow the same rule, so each one marks a
-                    # drawn design; an undrawn end loses its marker and its legend entry.
-                    handles: list[Artist] = [line]
-                    for drawn, marker in ((shown[0], start), (shown[-1], final)):
-                        if drawn:
-                            handles.append(marker)
-                        else:
-                            marker.remove()
-                    if norm is not None:
-                        scatter = axis.scatter(
-                            points[shown, 0],
-                            points[shown, 1],
-                            **_artist_options(
-                                {
-                                    "c": scalars[shown],
-                                    "cmap": ORDER_COLORMAP,
-                                    "norm": norm,
-                                    "s": 10.0 if dense else 26.0,
-                                    "edgecolors": ORDER_EDGE_COLOR,
-                                    "linewidths": 0.5,
-                                    "zorder": 3.2,
-                                    "gid": "scalarized-objective-projection",
-                                    "label": "recorded design",
-                                },
-                                styles.optimum_candidate,
-                            ),
-                        )
-                        mappable = scatter if mappable is None else mappable
-                        handles.insert(1, scatter)
-                    axis.set_xlabel(names[column])
-                    axis.set_ylabel(names[row])
-                    if fit_objective_axis_limits:
-                        axis.set_xlim(*fitted_limits[column])
-                        axis.set_ylim(*fitted_limits[row])
-                    # The first projection explains its symbols; the others repeat them.
-                    if row == 0 and column == 1:
-                        _legend_above(axis, handles, max_columns=2)
-                _set_grid(axis, show_grid)
-        if mappable is not None:
-            colorbar = figure.colorbar(
+                    marker.remove()
+            if scale is not None:
+                scatter = axis.scatter(
+                    points[shown, 0],
+                    points[shown, 1],
+                    **_artist_options(
+                        {
+                            "c": scalars[shown],
+                            "cmap": ORDER_COLORMAP,
+                            "norm": scale.norm,
+                            "s": 10.0 if dense else 26.0,
+                            "edgecolors": ORDER_EDGE_COLOR,
+                            "linewidths": 0.5,
+                            "zorder": 3.2,
+                            "gid": "scalarized-objective-projection",
+                            "label": "recorded design",
+                        },
+                        styles.optimum_candidate,
+                    ),
+                )
+                mappable = scatter if mappable is None else mappable
+                handles.insert(1, scatter)
+            axis.set_xlabel(names[first])
+            axis.set_ylabel(names[second])
+            for coordinate_axis in (axis.xaxis, axis.yaxis):
+                coordinate_axis.set_major_locator(_scalarized_value_ticks())
+            if fit_objective_axis_limits:
+                axis.set_xlim(*fitted_limits[first])
+                axis.set_ylim(*fitted_limits[second])
+            # The first projection explains its symbols; the others repeat them. Its legend
+            # stays out of the layout, so a legend wider than the panel does not widen the column.
+            if index == 0:
+                _place_legend_in_column(axis, 0.0)
+                _legend_above(axis, handles, max_columns=2, width_factor=1.6)
+                if scale is not None:
+                    _mid_ramp_swatch(axis.get_legend(), "recorded design")
+            _set_grid(axis, show_grid)
+        if mappable is not None and scale is not None:
+            _shared_value_colorbar(
+                figure,
+                projection_axes,
                 mappable,
-                ax=projection_axes,
-                label="recorded merit"
+                "recorded merit"
                 if _scalar_name(result) == "merit"
                 else "recorded scalar objective",
+                scale,
+                cax=figure.add_subplot(grid[1 : 1 + pair_rows, columns]),
             )
-            colorbar.outline.set_visible(False)
 
         difference_axes: list[Axes] = []
         for column in range(objective_count):
-            axis = figure.add_subplot(grid[objective_count, column])
+            axis = figure.add_subplot(grid[1 + pair_rows, column])
             difference_axes.append(axis)
             if np.isfinite(masked[-1, column]):
                 _plot_variable_histories(
@@ -2071,10 +2863,10 @@ def plot_point_scalarized_objective_results(
                     color=NEUTRAL_COLOR,
                 )
             axis.set_ylabel(f"final minus current {names[column]}")
-            _iteration_axis(axis)
+            _scalarized_iteration_axis(axis)
             _set_grid(axis, show_grid)
 
-        normalized_axis = figure.add_subplot(grid[objective_count + 1, 0])
+        normalized_axis = figure.add_subplot(grid[2 + pair_rows, 0])
         _plot_variable_histories(
             normalized_axis,
             iterations,
@@ -2083,10 +2875,21 @@ def plot_point_scalarized_objective_results(
             line_type=renderer,
             options=_artist_options({"gid": "scalarized-normalized"}, styles.objective_line),
         )
-        normalized_axis.set_ylim(0.0, 1.05)
+        # A margin below zero keeps the markers at zero whole.
+        normalized_axis.set_ylim(-0.05, 1.05)
         normalized_axis.set_ylabel("normalized objective")
-        _legend_above(normalized_axis, max_columns=4)
-        normalized_difference_axis = figure.add_subplot(grid[objective_count + 1, 1])
+        _place_legend_in_column(normalized_axis, 0.0)
+        # The note names the reference range of both normalized panels.
+        normalized_legend = _legend_above(
+            normalized_axis,
+            title=NORMALIZED_OBJECTIVES_NOTE,
+            max_columns=4,
+            heading=False,
+            width_factor=1.6,
+        )
+        if normalized_legend is not None:
+            _secondary_heading(normalized_legend.get_title())
+        normalized_difference_axis = figure.add_subplot(grid[2 + pair_rows, 1])
         available = [int(column) for column in np.flatnonzero(np.isfinite(masked[-1]))]
         if available:
             _plot_variable_histories(
@@ -2105,10 +2908,21 @@ def plot_point_scalarized_objective_results(
         )
         normalized_difference_axis.set_ylabel("final minus current, normalized")
         for axis in (normalized_axis, normalized_difference_axis):
-            _iteration_axis(axis)
+            _scalarized_iteration_axis(axis)
             _set_grid(axis, show_grid)
-        axes = (*matrix_axes, *difference_axes, normalized_axis, normalized_difference_axis)
+        # Narrower gaps between the columns leave the panels wider.
+        engine = figure.get_layout_engine()
+        if isinstance(engine, ConstrainedLayoutEngine):
+            engine.set(w_pad=SCALARIZED_COLUMN_PAD)
+        axes = (
+            *history_axes,
+            *projection_axes,
+            *difference_axes,
+            normalized_axis,
+            normalized_difference_axis,
+        )
     _finish_owned_figure(figure)
+    _center_legends([projection_axes[0], normalized_axis])
     return _finalize_plot(
         PlotResult(figure, axes), plot_options, "scalarized_objective_results.png"
     )

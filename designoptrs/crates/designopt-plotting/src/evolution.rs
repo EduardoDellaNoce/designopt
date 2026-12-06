@@ -281,6 +281,10 @@ pub struct EvolutionLegend {
     pub states: Option<Vec<RegionState>>,
     /// Classes to name; `None` names the classes drawn in this panel. Default: `None`.
     pub classes: Option<Vec<EvolutionSampleClass>>,
+    /// One key under this label for every drawn region, in place of the state keys, such as
+    /// "candidate region" for a figure whose panel titles name the region stage. The key takes the
+    /// style of the first drawn region of two coordinates. `None` names the states. Default: `None`.
+    pub region_label: Option<String>,
 }
 
 /// Validate a panel for `coordinates` displayed coordinates.
@@ -341,26 +345,36 @@ fn same_drawing(a: &CandidateSliceData, b: &CandidateSliceData) -> bool {
         && a.faces == b.faces
 }
 
-/// Return the legend region keys of a panel, with the merges of equal drawings of a single
-/// figure: "region after trimming\n(trimming removed nothing visible)" and "region at the
-/// start\nand before trimming".
+/// Return the legend region keys of the panels of one figure, with the merges of equal drawings
+/// of a single panel: "region after trimming\n(trimming removed nothing visible)" and "region at
+/// the start\nand before trimming".
 ///
-/// A series (`legend.states` is `Some`) names the region before trimming one way in every
-/// panel, "region before trimming", so the grown state of an exploration iteration and the
-/// before-trim state of a consolidation iteration share one key. That key sits at the place of
-/// the first of the two listed states, and its style comes from the first of the two states that
-/// the panel draws, else the grown default.
+/// A series (`legend.states` is `Some`, or a figure of several panels) names the region before
+/// trimming one way in every panel, "region before trimming", so the grown state of an exploration
+/// iteration and the before-trim state of a consolidation iteration share one key. That key sits
+/// at the place of the first of the two listed states. The style of each key comes from the first
+/// panel that draws its state, else from the default style of the state. A figure of several
+/// panels without `legend.states` lists the states that its panels draw.
 fn region_keys(
-    panel: &EvolutionPanel,
+    panels: &[EvolutionPanel],
     legend: &EvolutionLegend,
     two: bool,
 ) -> Vec<(String, RegionStyle)> {
-    let find = |state: RegionState| panel.regions.iter().find(|r| r.state == state);
-    let grown = find(RegionState::Grown).or_else(|| find(RegionState::BeforeTrim));
-    let trimmed = find(RegionState::Trimmed);
-    let initial = find(RegionState::Initial);
+    let find = |state: RegionState| {
+        panels
+            .iter()
+            .find_map(|panel| panel.regions.iter().find(|r| r.state == state))
+    };
+    let listed = legend.states.clone().or_else(|| {
+        (panels.len() > 1).then(|| {
+            RegionState::ALL
+                .into_iter()
+                .filter(|&state| find(state).is_some())
+                .collect()
+        })
+    });
     let mut keys = Vec::new();
-    match &legend.states {
+    match &listed {
         Some(states) => {
             let before_trim =
                 |state: &RegionState| matches!(state, RegionState::Grown | RegionState::BeforeTrim);
@@ -369,7 +383,8 @@ fn region_keys(
                 let (label, style) = match state {
                     RegionState::Initial if two => (
                         RegionState::Initial.label(),
-                        initial.map_or_else(RegionStyle::initial, |r| r.style.clone()),
+                        find(RegionState::Initial)
+                            .map_or_else(RegionStyle::initial, |r| r.style.clone()),
                     ),
                     RegionState::Initial => continue,
                     RegionState::Grown | RegionState::BeforeTrim if before_trim_named => continue,
@@ -386,13 +401,19 @@ fn region_keys(
                     }
                     RegionState::Trimmed => (
                         RegionState::Trimmed.label(),
-                        trimmed.map_or_else(RegionStyle::trimmed, |r| r.style.clone()),
+                        find(RegionState::Trimmed)
+                            .map_or_else(RegionStyle::trimmed, |r| r.style.clone()),
                     ),
                 };
                 keys.push((label.to_string(), style));
             }
         }
         None => {
+            let panel = &panels[0];
+            let find = |state: RegionState| panel.regions.iter().find(|r| r.state == state);
+            let grown = find(RegionState::Grown).or_else(|| find(RegionState::BeforeTrim));
+            let trimmed = find(RegionState::Trimmed);
+            let initial = find(RegionState::Initial);
             let start_equals = matches!((initial, grown), (Some(i), Some(g)) if same_drawing(&i.slice, &g.slice))
                 && panel.phase == SsoPhase::Consolidation;
             let removed_nothing =
@@ -430,31 +451,37 @@ fn region_keys(
     keys
 }
 
-/// Return the legend sample classes of a panel.
-fn class_keys(panel: &EvolutionPanel, legend: &EvolutionLegend) -> Vec<EvolutionSampleClass> {
+/// Return the legend sample classes of the panels of one figure.
+fn class_keys(panels: &[EvolutionPanel], legend: &EvolutionLegend) -> Vec<EvolutionSampleClass> {
     match &legend.classes {
         Some(classes) => classes.clone(),
         None => EvolutionSampleClass::ALL
             .into_iter()
-            .filter(|class| panel.sample_classes.contains(class))
+            .filter(|class| {
+                panels
+                    .iter()
+                    .any(|panel| panel.sample_classes.contains(class))
+            })
             .collect(),
     }
 }
 
-/// Return the color of the first sample of a class, or the class default.
-fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
-    panel
-        .sample_classes
+/// Return the color of the first sample of a class in the panels, or the class default.
+fn class_color(panels: &[EvolutionPanel], class: EvolutionSampleClass) -> [u8; 3] {
+    panels
         .iter()
-        .position(|c| *c == class)
-        .map_or(
-            if class == EvolutionSampleClass::Acceptable {
-                crate::style::GOOD_COLOR
-            } else {
-                crate::style::BAD_COLOR
-            },
-            |index| panel.sample_colors[index],
-        )
+        .find_map(|panel| {
+            panel
+                .sample_classes
+                .iter()
+                .position(|c| *c == class)
+                .map(|index| panel.sample_colors[index])
+        })
+        .unwrap_or(if class == EvolutionSampleClass::Acceptable {
+            crate::style::GOOD_COLOR
+        } else {
+            crate::style::BAD_COLOR
+        })
 }
 
 /// Draw one evolution panel of one or two coordinates as SVG: the regions of one component in one
@@ -463,23 +490,24 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 /// The panel shows the region at the start of the iteration (dashed outline), the region after
 /// growth or before trimming (light fill), the region after trimming (darker fill), and the
 /// samples. The function draws supplied geometry and classes only; it queries no model and
-/// classifies nothing. [`component_evolution_scene`] draws three coordinates. The axis labels and
-/// limits come from the panel; `figure` gives the size, `max_points`, the text sizes, and the
-/// interpreter. The note of a first iteration takes `figure.text_font_size`, the legend
-/// `figure.legend_font_size`, and the panel title 14/16 of `figure.label_font_size`.
+/// classifies nothing. [`EvolutionPanel::grid_svg`] draws several panels under one legend, and
+/// [`component_evolution_scene`] draws three coordinates. The axis labels and limits come from the
+/// panel; `figure` gives the size, `max_points`, the text sizes, and the interpreter. The note of a
+/// first iteration takes `figure.text_font_size`, the legend `figure.legend_font_size`, and the
+/// panel title 14/16 of `figure.label_font_size`.
 ///
-/// Two coordinates draw, in a square data area over the panel limits (the largest square that
-/// fits the figure, centered), each region as its filled slice triangles with its outline (the
-/// edges used by one triangle only), the samples by class, and "no region before the first
-/// iteration" at the top center of a first iteration. One coordinate draws one row per state
-/// (rows 5 to 3: at the start, after growth or before trimming, after trimming) and three sample
-/// rows (2: acceptable; 1: not acceptable outside the trimmed region, or with the trimmed regions
-/// not retained; 0: not acceptable inside the trimmed region), each row named with its count of
-/// samples. The legend above the panel wraps its title to the figure width, then lists the region
-/// keys (two coordinates only, because the rows of one coordinate name the states) and the sample
-/// classes; a key with a line break in its label takes one legend row per line. The legend takes
-/// [`component_evolution_legend_height`] pixels of the fixed figure height. `plotted` counts the
-/// finite sample rows and `skipped` the others.
+/// Two coordinates draw, in a square data area over the panel limits (the largest square that fits
+/// the figure, centered), each region as its filled slice triangles with its outline (the edges
+/// used by one triangle only), the samples by class, and "no region before the first iteration" in
+/// two lines at the top center of a first iteration. Every mark is clipped to the data area. One
+/// coordinate draws one row per state (rows 5 to 3: at the start, after growth or before trimming,
+/// after trimming) and three sample rows (2: acceptable; 1: not acceptable outside the trimmed
+/// region, or with the trimmed regions not retained; 0: not acceptable inside the trimmed region),
+/// each row named with its count of samples. The legend above the panel wraps its title to the
+/// figure width, then lists the region keys (two coordinates only, because the rows of one
+/// coordinate name the states) and the sample classes; a key with a line break in its label takes
+/// one legend row per line. The legend takes [`component_evolution_legend_height`] pixels of the
+/// fixed figure height. `plotted` counts the finite sample rows and `skipped` the others.
 ///
 /// # Errors
 ///
@@ -506,30 +534,121 @@ pub fn component_evolution_svg(
     legend: &EvolutionLegend,
     figure: &FigureOptions,
 ) -> Result<SvgPlot> {
-    let k = validate_svg_inputs(panel, legend, figure)?;
-    let rows = panel.sample_points.nrows();
-    let finite: Vec<bool> = (0..rows)
-        .map(|r| panel.sample_points.row(r).iter().all(|v| v.is_finite()))
-        .collect();
-    let plotted = finite.iter().filter(|&&f| f).count();
-    let panel_spec = if k == 2 {
-        two_coordinate_panel(panel, &finite, figure.text_font_size)
-    } else {
-        one_coordinate_panel(panel, &finite, figure.text_font_size)
-    };
-    let figure = FigureSpec {
-        width: f64::from(figure.width),
-        title: figure.title.clone(),
-        legend: legend_keys(panel, legend, k == 2, figure),
-        rows: vec![PanelRow::single(200.0, panel_spec)],
-        notes: Vec::new(),
-        items: "samples",
-        plotted,
-        skipped: rows - plotted,
-        fixed_height: Some(f64::from(figure.height)),
-        text: figure.text(),
-    };
-    crate::sso_frame::render(&figure)
+    EvolutionPanel::grid_svg(std::slice::from_ref(panel), 1, legend, figure)
+}
+
+impl EvolutionPanel {
+    /// Draw evolution panels of one or two coordinates as one figure: rows of `columns` panels
+    /// below one legend, with one count note.
+    ///
+    /// Each panel is drawn as [`component_evolution_svg`] draws it, so a series of iterations or
+    /// of lesson steps reads as small multiples. The legend above the grid names the region states
+    /// and sample classes of all panels ([`EvolutionLegend`]); without `legend.states`, a figure of
+    /// several panels names every state that its panels draw, with the series key "region before
+    /// trimming". Every row gets the same data height, and two-coordinate panels keep a square
+    /// data area, so all panels of a full grid have one size and their frames align. A last row
+    /// with fewer panels than `columns` spreads its panels over the figure width.
+    ///
+    /// Inputs: `panels`, one to 64 panels that all have one or all have two coordinates;
+    /// `columns`, in `1..=panels.len()`; `legend`; `figure`, whose `width` and `height` are the
+    /// size of the whole figure. Output: the figure; `plotted` counts the finite sample rows of all
+    /// panels and `skipped` the others.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::DesignOptError::InvalidInput`] for the errors of [`component_evolution_svg`] for
+    /// any panel, panels with different coordinate counts, a panel count outside 1 to 64 or a
+    /// column count outside `1..=panels.len()`, and more sample rows in all panels than
+    /// `figure.max_points`.
+    pub fn grid_svg(
+        panels: &[EvolutionPanel],
+        columns: usize,
+        legend: &EvolutionLegend,
+        figure: &FigureOptions,
+    ) -> Result<SvgPlot> {
+        figure.validate()?;
+        if panels.is_empty() || panels.len() > 64 || columns == 0 || columns > panels.len() {
+            return Err(invalid(
+                "an evolution grid needs one to 64 panels and a column count in 1..=panels",
+            ));
+        }
+        crate::diagnostic::label_check(&legend.title)?;
+        let mut k = 0;
+        for panel in panels {
+            let count = validate_panel(panel)?;
+            if count == 3 {
+                return Err(invalid(
+                    "use component_evolution_scene for three coordinates",
+                ));
+            }
+            if k != 0 && count != k {
+                return Err(invalid(
+                    "the panels of an evolution grid need one coordinate count",
+                ));
+            }
+            k = count;
+        }
+        let rows: usize = panels.iter().map(|panel| panel.sample_points.nrows()).sum();
+        if rows > figure.max_points {
+            return Err(invalid("evolution samples exceed max_points"));
+        }
+        let mut plotted = 0;
+        let mut panel_rows = Vec::new();
+        // Panels over the same two axes share them: tick labels and axis labels only on the left
+        // column and below the lowest panel of each column, so the panels can be larger.
+        let shared = k == 2
+            && panels.iter().all(|panel| {
+                panel.limits == panels[0].limits && panel.axis_labels == panels[0].axis_labels
+            });
+        for (index, chunk) in panels.chunks(columns).enumerate() {
+            let mut specs = Vec::new();
+            for (offset, panel) in chunk.iter().enumerate() {
+                let finite: Vec<bool> = (0..panel.sample_points.nrows())
+                    .map(|r| panel.sample_points.row(r).iter().all(|v| v.is_finite()))
+                    .collect();
+                plotted += finite.iter().filter(|&&f| f).count();
+                let mut spec = if k == 2 {
+                    two_coordinate_panel(panel, &finite, figure.text_font_size)
+                } else {
+                    one_coordinate_panel(panel, &finite, figure.text_font_size)
+                };
+                if shared {
+                    if offset > 0 {
+                        spec.y = spec.y.unlabeled();
+                        spec.y.label.clear();
+                    }
+                    if (index + 1) * columns + offset < panels.len() {
+                        spec.x = spec.x.unlabeled();
+                        spec.x.label.clear();
+                    }
+                }
+                specs.push(spec);
+            }
+            panel_rows.push(PanelRow {
+                height: 200.0,
+                panels: specs,
+                weights: Vec::new(),
+                gap: if index == 0 { 0.0 } else { 6.0 },
+                heading: String::new(),
+            });
+        }
+        let spec = FigureSpec {
+            width: f64::from(figure.width),
+            title: figure.title.clone(),
+            legend: legend_keys(panels, legend, k == 2, figure),
+            rows: panel_rows,
+            notes: Vec::new(),
+            // Panels can show the same samples again (one batch at several stages), so the sum
+            // over the panels counts drawn marks, not distinct samples.
+            items: "marks",
+            plotted,
+            skipped: rows - plotted,
+            fixed_height: Some(f64::from(figure.height)),
+            text: figure.text(),
+            options: Default::default(),
+        };
+        crate::projection::render_square_grid(&spec)
+    }
 }
 
 /// Return the height in pixels that the legend of [`component_evolution_svg`] takes from a figure
@@ -539,10 +658,10 @@ pub fn component_evolution_svg(
 /// height of the legend rows of that figure, title lines included, from the layout code of the
 /// renderer: each legend row takes 1.5 times `figure.legend_font_size` per line of its entry
 /// with the most lines, and the rows wrap at `figure.width`. It is zero when `legend.show` is
-/// false. The figure height is fixed, so the legend reduces the data height by this value: a
-/// series panel that carries the legend and grows by this height keeps the data area of the
-/// other panels, within the rounding of the figure height to whole pixels. A count of label lines
-/// overestimates the height, because the layout packs several keys into one row of a wide figure.
+/// false. The figure height is fixed, so the legend reduces the data height by this value. A
+/// caller that sizes a figure of [`EvolutionPanel::grid_svg`] passes the figure width: the grid
+/// legend of the same panels and states has this height. A count of label lines overestimates the
+/// height, because the layout packs several keys into one row of a wide figure.
 ///
 /// # Errors
 ///
@@ -554,7 +673,7 @@ pub fn component_evolution_legend_height(
 ) -> Result<f64> {
     let k = validate_svg_inputs(panel, legend, figure)?;
     Ok(crate::sso_frame::legend_rows_height(
-        &legend_keys(panel, legend, k == 2, figure),
+        &legend_keys(std::slice::from_ref(panel), legend, k == 2, figure),
         f64::from(figure.width),
         figure.text(),
     ))
@@ -585,11 +704,11 @@ fn validate_svg_inputs(
 /// Return the legend entries of a one- or two-coordinate evolution figure, none when
 /// `legend.show` is false.
 ///
-/// Inputs: the validated panel and legend, `two` (two coordinates), and the figure options, whose
+/// Inputs: the validated panels and legend, `two` (two coordinates), and the figure options, whose
 /// width and legend size wrap the title. Output: the title lines, then the region keys (two
 /// coordinates only, see [`region_keys`]), then the sample classes.
 fn legend_keys(
-    panel: &EvolutionPanel,
+    panels: &[EvolutionPanel],
     legend: &EvolutionLegend,
     two: bool,
     figure: &FigureOptions,
@@ -610,8 +729,23 @@ fn legend_keys(
         }
     }
     // The rows of one coordinate name the region states, so its legend lists no region key.
-    if two {
-        for (text, style) in region_keys(panel, legend, two) {
+    let region_label = legend.region_label.as_ref().filter(|_| two);
+    if let Some(label) = region_label
+        && let Some(region) = panels.iter().find_map(|panel| panel.regions.first())
+    {
+        keys.push(Key::Patch {
+            text: label.clone(),
+            fill: Fill {
+                color: (region.style.fill_alpha > 0.0).then_some(region.style.fill),
+                opacity: region.style.fill_alpha.max(0.0),
+                hatch: None,
+                hatch_color: region.style.edge,
+                edge: Some(edge_stroke(&region.style)),
+            },
+        });
+    }
+    if two && region_label.is_none() {
+        for (text, style) in region_keys(panels, legend, two) {
             keys.push(Key::Patch {
                 text,
                 fill: Fill {
@@ -623,14 +757,17 @@ fn legend_keys(
                 },
             });
         }
+    }
+    // A single region key shares its row with the sample classes.
+    if two && region_label.is_none() {
         keys.push(Key::Break);
     }
-    for class in class_keys(panel, legend) {
+    for class in class_keys(panels, legend) {
         let (shape, _) = class.marker();
         keys.push(Key::Glyph {
             text: class.label().into(),
             shape,
-            paint: class.paint(class_color(panel, class)),
+            paint: class.paint(class_color(panels, class)),
         });
     }
     keys
@@ -650,7 +787,7 @@ fn edge_stroke(style: &RegionStyle) -> Stroke {
 type EdgeKey = ((u64, u64), (u64, u64));
 
 /// Return the boundary edges of a triangulation: the edges that belong to one triangle only.
-fn boundary_edges(triangles: &[[[f64; 2]; 3]]) -> Vec<[[f64; 2]; 2]> {
+pub(crate) fn boundary_edges(triangles: &[[[f64; 2]; 3]]) -> Vec<[[f64; 2]; 2]> {
     let key = |p: [f64; 2]| (p[0].to_bits(), p[1].to_bits());
     let mut counts: std::collections::HashMap<EdgeKey, (usize, [[f64; 2]; 2])> =
         std::collections::HashMap::new();
@@ -716,6 +853,131 @@ fn boundary_edges(triangles: &[[[f64; 2]; 3]]) -> Vec<[[f64; 2]; 2]> {
     result
 }
 
+/// Join boundary edges into polylines and remove the steps of the grid classification.
+///
+/// The slice triangles come from a grid classification, so their boundary is a chain of edges
+/// shorter than a grid cell. Where the interpolated crossing moves between grid rows, the chain
+/// makes steps of less than a pixel. Drawn as separate segments, these steps look like short
+/// ticks along the edge, and a dash pattern restarts at every short edge, so a dashed outline
+/// draws solid. Each chain becomes one polyline (closed loops repeat their first point), and the
+/// Douglas-Peucker simplification removes every vertex closer than about one pixel of a
+/// 300-pixel data area to the simplified line. Corners larger than that stay.
+///
+/// `spans` are the displayed widths of the x and y axes in data units. The simplification
+/// measures distances in fractions of these widths, so an axis with a small span keeps its
+/// corners when the other axis spans much more.
+pub(crate) fn outline_paths(edges: &[[[f64; 2]; 2]], spans: [f64; 2]) -> Vec<Vec<[f64; 2]>> {
+    let tolerance: f64 = 0.003;
+    let scale = spans.map(|span| {
+        if span.is_finite() && span > 0.0 {
+            span
+        } else {
+            1.0
+        }
+    });
+    // A local origin keeps the endpoint keys small when the coordinates have a large offset.
+    let origin = edges.first().map_or([0.0, 0.0], |edge| edge[0]);
+    let edges: Vec<[[f64; 2]; 2]> = edges
+        .iter()
+        .map(|edge| edge.map(|p| [(p[0] - origin[0]) / scale[0], (p[1] - origin[1]) / scale[1]]))
+        .collect();
+    // Endpoints match within a small fraction of the tolerance.
+    let quantum = (tolerance * 1e-3).max(f64::MIN_POSITIVE);
+    let key = |p: [f64; 2]| {
+        (
+            (p[0] / quantum).round() as i64,
+            (p[1] / quantum).round() as i64,
+        )
+    };
+    // Two triangles whose shared side differs in the last bits leave that side twice in `edges`.
+    // At the tolerance it is one interior side: an even count of equal sides is interior, so
+    // only sides of odd count (and of positive length) stay on the boundary.
+    let undirected = |[p, q]: [[f64; 2]; 2]| {
+        let (a, b) = (key(p), key(q));
+        if a <= b { (a, b) } else { (b, a) }
+    };
+    let mut counts = std::collections::HashMap::<_, usize>::new();
+    for edge in &edges {
+        *counts.entry(undirected(*edge)).or_default() += 1;
+    }
+    let mut kept: Vec<[[f64; 2]; 2]> = Vec::new();
+    for edge in &edges {
+        let side = undirected(*edge);
+        if side.0 != side.1 && counts.get(&side).is_some_and(|count| count % 2 == 1) {
+            counts.remove(&side);
+            kept.push(*edge);
+        }
+    }
+    let edges = kept.as_slice();
+    let mut ends: std::collections::HashMap<(i64, i64), Vec<usize>> =
+        std::collections::HashMap::new();
+    for (index, [p, q]) in edges.iter().enumerate() {
+        ends.entry(key(*p)).or_default().push(index);
+        ends.entry(key(*q)).or_default().push(index);
+    }
+    let mut used = vec![false; edges.len()];
+    let mut paths = Vec::new();
+    for start in 0..edges.len() {
+        if used[start] {
+            continue;
+        }
+        used[start] = true;
+        let mut path = vec![edges[start][0], edges[start][1]];
+        // Extend the chain at its end, then at its start, until no unused edge continues it.
+        for _ in 0..2 {
+            loop {
+                let last = *path.last().expect("a path has points");
+                let next = ends
+                    .get(&key(last))
+                    .and_then(|list| list.iter().copied().find(|&index| !used[index]));
+                let Some(index) = next else { break };
+                used[index] = true;
+                let [p, q] = edges[index];
+                path.push(if key(p) == key(last) { q } else { p });
+            }
+            path.reverse();
+        }
+        let path = simplified(&path, tolerance);
+        paths.push(
+            path.into_iter()
+                .map(|p| [p[0] * scale[0] + origin[0], p[1] * scale[1] + origin[1]])
+                .collect(),
+        );
+    }
+    paths
+}
+
+/// Return the Douglas-Peucker simplification of a polyline: the ends stay, and an inner vertex
+/// stays only when it lies farther than `tolerance` from the line through the kept vertices.
+fn simplified(points: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let first = points[0];
+    let last = points[points.len() - 1];
+    let length = (last[0] - first[0]).hypot(last[1] - first[1]);
+    // A closed loop has no line between its equal ends: measure from its first point.
+    let distance = |p: [f64; 2]| {
+        if length <= tolerance {
+            (p[0] - first[0]).hypot(p[1] - first[1])
+        } else {
+            let (dx, dy) = (last[0] - first[0], last[1] - first[1]);
+            ((p[0] - first[0]) * dy - (p[1] - first[1]) * dx).abs() / length
+        }
+    };
+    let (far, largest) = (1..points.len() - 1)
+        .map(|index| (index, distance(points[index])))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("three points have an inner vertex");
+    if largest <= tolerance {
+        return vec![first, last];
+    }
+    let mut head = simplified(&points[..=far], tolerance);
+    head.pop();
+    head.extend(simplified(&points[far..], tolerance));
+    head
+}
+
 /// Return the glyph marks of the samples of a panel in one display row layout.
 fn sample_marks(
     panel: &EvolutionPanel,
@@ -735,10 +997,30 @@ fn sample_marks(
             if color == crate::style::BAD_COLOR && paint.fill.is_some() {
                 paint.edge = Some(([0xFF; 3], 0.5));
             }
+            let radius = radius_of(
+                panel.point_size * factor * crate::projection::matplotlib_area_factor(shape),
+            );
+            if paint.fill.is_none() && class != EvolutionSampleClass::NotAcceptable {
+                // A white halo keeps an open or stroke mark of an iteration visible on the blue
+                // region fills, as DesignOptPy draws it. The plain not acceptable class of a
+                // lesson stage has no trimmed regions to tell apart and draws plain crosses: their
+                // halos would cut the region outline and the fill in a dense panel.
+                let width = paint.edge.map_or(1.0, |(_, width)| width);
+                marks.push(Mark::Glyphs {
+                    points: vec![position(row)],
+                    shape,
+                    radius,
+                    paint: GlyphPaint {
+                        fill: None,
+                        edge: Some(([0xFF; 3], width + 2.4)),
+                        opacity: 1.0,
+                    },
+                });
+            }
             marks.push(Mark::Glyphs {
                 points: vec![position(row)],
                 shape,
-                radius: radius_of(panel.point_size * factor),
+                radius,
                 paint,
             });
         }
@@ -765,6 +1047,22 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
     // A square data area over the design-space ranges, so region shapes are not stretched when
     // the ranges are equal.
     spec.square = true;
+    // About five tick steps on both axes, as DesignOptPy draws them, so equal ranges get equal
+    // ticks (5 for [-6, 6], 0.2 for [0, 1]).
+    for axis in [&mut spec.x, &mut spec.y] {
+        let ticks = crate::frame::Ticks::new(
+            crate::Axis {
+                low: axis.low,
+                high: axis.high,
+            },
+            5,
+            false,
+        );
+        // Labels with a shared power-of-ten factor keep the automatic rule.
+        if ticks.factor.is_none() {
+            axis.ticks = TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
+        }
+    }
     for region in &panel.regions {
         if region.style.fill_alpha > 0.0 {
             spec.marks.push(Mark::Triangles {
@@ -772,26 +1070,38 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
                 fill: Fill::plain(region.style.fill, region.style.fill_alpha),
             });
         }
-        spec.marks.push(Mark::Segments {
-            segments: boundary_edges(&region.slice.filled_triangles),
-            stroke: edge_stroke(&region.style),
-        });
+        let spans = [
+            panel.limits[0][1] - panel.limits[0][0],
+            panel.limits[1][1] - panel.limits[1][0],
+        ];
+        for points in outline_paths(&boundary_edges(&region.slice.filled_triangles), spans) {
+            spec.marks.push(Mark::Line {
+                points,
+                stroke: edge_stroke(&region.style),
+            });
+        }
     }
     spec.marks.extend(sample_marks(panel, finite, |row| {
         [panel.sample_points[[row, 0]], panel.sample_points[[row, 1]]]
     }));
     if panel.first_iteration {
-        spec.marks.push(Mark::Text {
-            x: Pos::Frac(0.5),
-            y: Pos::Frac(1.0),
-            dx: 0.0,
-            dy: 16.0,
-            text: "no region before the first iteration".into(),
-            anchor: Anchor::Middle,
-            color: crate::style::NEUTRAL_COLOR,
-            size: note_size,
-            clip: true,
-        });
+        // Two lines keep the note inside the narrow square data area of a grid panel.
+        for (line, text) in ["no region before", "the first iteration"]
+            .into_iter()
+            .enumerate()
+        {
+            spec.marks.push(Mark::Text {
+                x: Pos::Frac(0.5),
+                y: Pos::Frac(1.0),
+                dx: 0.0,
+                dy: 16.0 + 1.25 * note_size * line as f64,
+                text: text.into(),
+                anchor: Anchor::Middle,
+                color: crate::style::NEUTRAL_COLOR,
+                size: note_size,
+                clip: true,
+            });
+        }
     }
     spec
 }
@@ -978,17 +1288,17 @@ pub fn component_evolution_scene(
         for line in legend.title.lines().filter(|line| !line.is_empty()) {
             scene.legend.push(note(line));
         }
-        for (text, style) in region_keys(panel, legend, false) {
+        for (text, style) in region_keys(std::slice::from_ref(panel), legend, false) {
             scene.legend.push(SceneLegendEntry {
                 label: text,
                 color: style.fill,
                 symbol: SceneSymbol::Surface,
             });
         }
-        for class in class_keys(panel, legend) {
+        for class in class_keys(std::slice::from_ref(panel), legend) {
             scene.legend.push(SceneLegendEntry {
                 label: class.label().into(),
-                color: class_color(panel, class),
+                color: class_color(std::slice::from_ref(panel), class),
                 symbol: SceneSymbol::Point,
             });
         }
@@ -1007,3 +1317,7 @@ pub fn component_evolution_scene(
 #[cfg(test)]
 #[path = "../tests/private/evolution_legend_bounds.rs"]
 mod evolution_legend_bounds;
+
+#[cfg(test)]
+#[path = "../tests/private/outline_simplification.rs"]
+mod outline_simplification;

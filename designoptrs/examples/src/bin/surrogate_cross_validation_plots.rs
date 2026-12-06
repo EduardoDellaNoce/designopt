@@ -21,14 +21,16 @@
 //! true values.
 //!
 //! A plain run records its console lines and three figures in a new run folder below `RESULTS`, then opens the figure
-//! index. Each figure comes from the library plotter with its defaults:
+//! index. Each figure comes from the library plotter with its defaults; the column names carry subscripts, as in the
+//! Python figures:
 //!
 //! - `data_scatter.svg`: a scatter matrix of every pair of the five data columns `x1, x2, x3, f1, f2`, lower triangle
 //!   only, so no pair appears twice (10 panels). A scatter matrix shows
 //!   associations, not causes.
-//! - `cross_validation_predictions.svg`: one panel per measure and fold (10 panels, at most three per row, each measure
-//!   starting a new row). A panel plots the observed values of the fold's held-out rows against their held-out
-//!   predictions, with the identity line. Its title holds the fold's R-squared and root-mean-square error (RMSE).
+//! - `cross_validation_predictions.svg`: one panel per measure and fold (10 panels, one row per measure and one column
+//!   per fold, in compact 240-pixel panels). A panel plots the observed values of the fold's held-out rows against
+//!   their held-out predictions, with the identity line. Its title holds the fold's R-squared and root-mean-square
+//!   error (RMSE).
 //! - `model_sections.svg`: one panel per measure and design variable. A section varies one design variable over its
 //!   training range while the others stay at their training means, and draws the predicted measure. A section does not
 //!   show interactions away from that point. The linear model reports no prediction uncertainty, so no band is drawn.
@@ -226,18 +228,31 @@ fn main() -> Result<()> {
         // Every pair of the five data columns, one triangle only.
         let samples = ndarray::concatenate(Axis(1), &[designs.view(), measures.view()])
             .map_err(|error| DesignOptError::InvalidInput(format!("data columns: {error}")))?;
-        let names: Vec<String> = ["x1", "x2", "x3", "f1", "f2"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+        // Unicode subscript digits write x₁ and f₁ as the Python figures do.
+        let names: Vec<String> = [
+            "x\u{2081}",
+            "x\u{2082}",
+            "x\u{2083}",
+            "f\u{2081}",
+            "f\u{2082}",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let design_names = names[..3].to_vec();
+        let measure_names = names[3..].to_vec();
         let scatter = scatter_matrix_svg(
             samples.view(),
             &names,
             None,
             None,
             true,
+            // The minimum size of the matrix: its natural size without a title (1120 by 796 pixels
+            // for the four panel rows and columns) widened to the ISO landscape shape (side ratio
+            // sqrt 2). No title, as in the Python view.
             &FigureOptions {
-                title: "Data scatter".into(),
+                width: 1126,
+                height: 796,
                 ..FigureOptions::default()
             },
             &AxesOptions::default(),
@@ -258,8 +273,12 @@ fn main() -> Result<()> {
                 metrics: metrics_view(&result.metrics),
                 fold_metrics: &fold_metrics,
             },
+            // Compact panels keep the ten panels (one row per measure) within a screen width.
             &CrossValidationPlotOptions {
                 panels: CrossValidationPanels::PerFold,
+                measure_names: Some(measure_names.clone()),
+                panel_width: 240,
+                panel_height: 240,
                 ..Default::default()
             },
         )?;
@@ -285,6 +304,8 @@ fn main() -> Result<()> {
             &mut predict,
             &SectionPlotOptions {
                 interpolation_points: INTERPOLATION_POINTS,
+                design_variable_names: Some(design_names),
+                measure_names: Some(measure_names),
                 ..Default::default()
             },
         )?;

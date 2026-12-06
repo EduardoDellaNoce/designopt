@@ -795,7 +795,7 @@ fn bayesian_history_text_follows_the_size_options() {
         include_legend: false,
     };
     // The panel title is 13/12 of the general text size.
-    let title = "largest acquisition value among the candidates of each iteration";
+    let title = "largest acquisition value of the candidates of each iteration, before evaluation";
     for (plot, [title_size, label_size, note_size]) in [
         (FigureOptions::default(), [13.0, 16.0, 12.0]),
         (
@@ -809,10 +809,10 @@ fn bayesian_history_text_follows_the_size_options() {
     ] {
         let drawn = texts(&bayesian_history_svg(&history, &options, &plot).unwrap().svg);
         assert_eq!(size_of(&drawn, title), Some(title_size));
-        assert_eq!(size_of(&drawn, "best objective"), Some(label_size));
+        assert_eq!(size_of(&drawn, "incumbent objective"), Some(label_size));
         let note = drawn
             .iter()
-            .find(|item| item.text.starts_with("points shown: "))
+            .find(|item| item.text.starts_with("incumbents shown: "))
             .expect("count note");
         assert_eq!(note.size, Some(note_size));
     }
