@@ -220,11 +220,11 @@ def plot_line_search(
     """Plot the objective samples of one recorded line search against their step sizes.
 
     The markers are colored by trial order, from light (first) to dark (last), and a thin dotted
-    line joins them in trial order; the first trial carries its number. A dashed line marks the
-    selected design-update step. It is green, with a green circle at the accepted trial, when the
-    line-search criterion holds, and grey otherwise, for example for a no-motion fallback. A
-    missing objective value is not drawn. :func:`plot_point_line_search_progress` shows the phases
-    of the search.
+    line joins them in trial order; the first and the last trial carry their numbers. A dashed
+    line marks the selected design-update step. It is green, with a green circle at the accepted
+    trial, when the line-search criterion holds, and grey otherwise, for example for a no-motion
+    fallback. A missing objective value is not drawn. :func:`plot_point_line_search_progress`
+    shows the phases of the search.
 
     Parameters
     ----------
@@ -287,15 +287,19 @@ def plot_line_search(
             linewidths=0.5,
             zorder=3.0,
         )
-        # The first trial carries its number, so the order stays readable where the joined
-        # trials turn back.
-        if trial_steps.size and np.isfinite(trial_values[0]):
+        # The first and the last trial carry their numbers, so the order and its end stay
+        # readable where the joined trials turn back.
+        for index in sorted({0, trial_steps.size - 1} if trial_steps.size else set()):
+            if not np.isfinite(trial_values[index]):
+                continue
             axis.annotate(
-                "1",
-                xy=(float(trial_steps[0]), float(trial_values[0])),
-                xytext=(0.0, 6.0),
+                str(index + 1),
+                xy=(float(trial_steps[index]), float(trial_values[index])),
+                # The last trial is often the accepted one; its number sits left of the
+                # reference line through it.
+                xytext=(-3.0, 6.0) if index > 0 else (0.0, 6.0),
                 textcoords="offset points",
-                horizontalalignment="center",
+                horizontalalignment="right" if index > 0 else "center",
                 verticalalignment="bottom",
                 fontsize=0.85 * plt.rcParams["font.size"],
                 color=NEUTRAL_COLOR,
@@ -694,6 +698,12 @@ def plot_point_gradient_progress(
                         MaxNLocator(3 if axis is iteration_axis else 4)
                     )
                     coordinate_axis.labelpad = 10.0
+                    # Matplotlib strokes a pane as an open polygon, so the outer edge of the side
+                    # pane is missing and the box looks cut there. A closed grey edge (half
+                    # transparent, as the pane) outlines every back face.
+                    coordinate_axis.pane.set_closed(True)
+                    coordinate_axis.pane.set_edgecolor("0.45")
+                    coordinate_axis.pane.set_linewidth(0.8)
             for coordinate, set_limits in enumerate(limit_setters):
                 if use_design_space_as_axis_limits:
                     set_limits(*_design_limits(result, coordinate))
@@ -1153,15 +1163,20 @@ def plot_point_line_search_progress(
     - no-motion fallback: a red cross and a grey reference line, because the search rejected its
       trials.
 
+    The marker of an accepted trial covers its phase marker, so its legend entry names the phase,
+    for example "accepted trial, quadratic interpolation".
+
     The step axis is linear, with one shared power of ten for its tick labels. When the largest
     trial step is more than :data:`WIDE_STEP_RATIO` times the smallest positive one, as after a
     long bracketing that halves or doubles the step, the axis is symmetric logarithmic: linear
     from zero to the smallest positive trial step and logarithmic above it, so that each halving
-    takes the same width. The legend title then states this scale.
+    takes the same width. The legend title then states this scale. The objective axis is
+    logarithmic when the positive values span more than two decades; it then starts at or below a
+    power of ten, so a labeled decade lies below every value.
 
-    An animation reveals one trial per frame, rings the newest trial, and names its phase in the
-    legend title. The reference line stays on every frame, and its legend entry ends in
-    "(end result)".
+    An animation reveals one trial per frame, rings the newest trial, and names it and its phase
+    in the legend title ("trial j of n (ringed): phase"). The reference line stays on every
+    frame, and its legend entry ends in "(end result)".
 
     Parameters
     ----------
@@ -1246,22 +1261,29 @@ def plot_point_line_search_progress(
     if matches.size:
         accepted[matches[-1]] = True
 
+    def phase_name(search_type: str) -> str:
+        """Return the phase category of a saved trial phase."""
+        saved_phase = search_type.casefold()
+        if saved_phase.startswith("bracket"):
+            return "bracketing"
+        if saved_phase.startswith(("backtracking", "armijo")):
+            return "backtracking"
+        if saved_phase.startswith("section"):
+            return "sectioning"
+        return search_type.replace("_", " ")
+
     # Keep the saved mechanism visible. Backtracking tests sufficient decrease;
     # sectioning refines an interval. Neither category implies trial acceptance.
     phase_positions: dict[str, list[int]] = {}
     for index, item in enumerate(trace):
-        if accepted[index]:
-            continue
-        saved_phase = item.search_type.casefold()
-        if saved_phase.startswith("bracket"):
-            phase = "bracketing"
-        elif saved_phase.startswith(("backtracking", "armijo")):
-            phase = "backtracking"
-        elif saved_phase.startswith("section"):
-            phase = "sectioning"
-        else:
-            phase = item.search_type.replace("_", " ")
-        phase_positions.setdefault(phase, []).append(index)
+        if not accepted[index]:
+            phase_positions.setdefault(phase_name(item.search_type), []).append(index)
+    # The selection marker covers the phase marker of its trial, so its entry names the phase.
+    accepted_phase = (
+        f", {phase_name(trace[int(matches[-1])].search_type)}"
+        if matches.size and not no_motion_fallback
+        else ""
+    )
 
     positive_steps = step_sizes[np.isfinite(step_sizes) & (step_sizes > 0.0)]
     wide_steps = bool(
@@ -1280,7 +1302,7 @@ def plot_point_line_search_progress(
         }
         reference_color: object = NEUTRAL_COLOR
     elif not line_search.converged:
-        selection_label = "accepted trial (criterion unmet)"
+        selection_label = f"accepted trial{accepted_phase} (criterion unmet)"
         reference_label = f"selected step, {_number(selected_step, trailing_zeros=False)}"
         selection_style = {
             "marker": "o",
@@ -1291,7 +1313,7 @@ def plot_point_line_search_progress(
         }
         reference_color = NEUTRAL_COLOR
     else:
-        selection_label = "accepted trial"
+        selection_label = f"accepted trial{accepted_phase}"
         reference_label = f"accepted step, {_number(selected_step, trailing_zeros=False)}"
         selection_style = {
             "marker": "o",
@@ -1415,7 +1437,8 @@ def plot_point_line_search_progress(
             )
             for index, value in enumerate(step_sizes)
         ]
-        # An animation rings the newest trial, which the legend title names.
+        # An animation rings the newest trial. The legend title names it ("(ringed)"), so the
+        # ring needs no legend entry of its own.
         current_ring = None
         if animate:
             current_ring = axis.scatter(
@@ -1428,7 +1451,6 @@ def plot_point_line_search_progress(
                 zorder=4.0,
                 clip_on=False,
                 in_layout=False,
-                label="current trial",
             )
             current_ring.set_visible(False)
         accepted_line = axis.axvline(
@@ -1448,15 +1470,27 @@ def plot_point_line_search_progress(
         axis.set_ylabel("objective")
         # Trials far from the minimum can be decades above the others, which a linear axis would
         # flatten onto one line.
-        _log_if_wide(axis, np.concatenate(plotted_objectives))
+        all_objectives = np.concatenate(plotted_objectives)
+        if _log_if_wide(axis, all_objectives):
+            # The axis starts at or below a power of ten, so a labeled decade lies below every
+            # value. The trials near the minimum then read against a label, not only against
+            # unlabeled minor ticks. A 5 % logarithmic margin keeps the extreme markers off the
+            # axis lines.
+            finite = all_objectives[np.isfinite(all_objectives)]
+            low, high = np.log10(float(finite.min())), np.log10(float(finite.max()))
+            margin = 0.05 * (high - low)
+            axis.set_ylim(10.0 ** min(np.floor(low), low - margin), 10.0 ** (high + margin))
         _set_grid(axis, True)
         title = f"iteration {step.iteration}: {len(trace)} trials{scale_note}"
-        # The reference line follows the curve, so the two longest entries share the first
-        # column and the legend keeps two columns also with the "(end result)" mark.
+        # The reference line and the selected trial follow the curve, so the three longest
+        # entries share the first column and the legend keeps two columns also with the
+        # "(end result)" and "(at end)" marks.
         handles, labels = axis.get_legend_handles_labels()
-        position = handles.index(accepted_line)
-        handles.insert(1, handles.pop(position))
-        labels.insert(1, labels.pop(position))
+        moved: tuple[Artist, ...] = (accepted_line, accepted_artist)
+        for target, moved_artist in enumerate(moved, start=1):
+            position = handles.index(moved_artist)
+            handles.insert(target, handles.pop(position))
+            labels.insert(target, labels.pop(position))
         _legend_above(axis, handles, labels, title=title, max_columns=3)
     if ax is None:
         _finish_owned_figure(figure)
@@ -1499,7 +1533,7 @@ def plot_point_line_search_progress(
         current_legend = axis.get_legend()
         if current_legend is not None:
             current_legend.set_title(
-                f"iteration {step.iteration}, trial {frame + 1} of {len(trace)}: "
+                f"iteration {step.iteration}, trial {frame + 1} of {len(trace)} (ringed): "
                 f"{trace[frame].search_type.replace('_', ' ')}{scale_note}"
             )
         return (

@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, Placed, arrow_svg, at_end, check_contour, check_records, compose,
+    ARROW_HEAD, Placed, arrow_svg, at_end, bottom_aligned, check_contour, check_records, compose,
     coordinate_limits, draw_bounds_outline, draw_neutral_contour_background, end_result, entry,
-    group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
-    unavailable_entry, variable_names,
+    fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame,
+    snapped_cell, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::{ContourData, FieldLimits, contours_2d};
@@ -638,7 +638,12 @@ pub fn constraint_progress_svg(
     // landscape (sqrt 2), as in DesignOptPy.
     let size = shaped_cell(figure, 0, 2, 2, crate::style::FigureShape::IsoLandscape);
     let design_size = (size.0, size.1 * 2);
-    let design = design_panel(data, options, &names, k, animated, figure, design_size)?;
+    // The design panel sits at the bottom of its two cells, so its x axis lies on the line of the
+    // x axis of the violation history.
+    let design = bottom_aligned(
+        design_panel(data, options, &names, k, animated, figure, design_size)?,
+        design_size.1,
+    )?;
     let objective = objective_panel(data, options, k, animated, figure, size, iteration_axis)?;
     let violation = violation_panel(
         data,
@@ -896,7 +901,7 @@ fn design_panel(
                 Handle::Patch {
                     fill: "url(#infeasible)".into(),
                     opacity: 1.0,
-                    stroke: Some(BAD_COLOR),
+                    stroke: None,
                 },
             ));
         }
@@ -953,7 +958,8 @@ fn design_panel(
         items: "records",
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
+    // The legend sits directly above the square plot; the caller aligns the panel at the bottom.
+    let mut canvas = fitted_canvas(&panel, &panel_axes, x, y, decor)?;
     if let Some(contour) = data.contour {
         draw_neutral_contour_background(&mut canvas, contour);
     }
@@ -961,7 +967,7 @@ fn design_panel(
         let red = hex(BAD_COLOR);
         write!(
             canvas.svg,
-            "<defs><pattern id=\"infeasible\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{red}\" fill-opacity=\"0.06\"/><path d=\"M0,0v6\" stroke=\"{red}\" stroke-opacity=\"0.45\" stroke-width=\"1.2\"/></pattern></defs>"
+            "<defs><pattern id=\"infeasible\" width=\"9\" height=\"9\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"9\" height=\"9\" fill=\"{red}\" fill-opacity=\"0.06\"/><path d=\"M0,0v9\" stroke=\"{red}\" stroke-opacity=\"0.55\" stroke-width=\"1.6\"/></pattern></defs>"
         )
         .unwrap();
         let mut path = String::new();

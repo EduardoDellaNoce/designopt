@@ -354,6 +354,8 @@ def plot_objective_value_progress_nd(
     # A dense path shows about ten landmark designs instead of one marker per design, so the
     # path line stays thin and readable; the landmarks keep the iteration order visible.
     stride = int(np.ceil((path.shape[0] - 1) / LANDMARK_COUNT)) if dense else 1
+    # Pair-panel path width in points; a dense path is thinner, so its zig-zags stay apart.
+    path_width = 1.3 if dense else 1.5
     marked_rows = np.unique(np.append(np.arange(0, path.shape[0], stride), path.shape[0] - 1))
     marker_label = f"recorded design, 1 of every {stride}" if stride > 1 else "recorded design"
     arrow_color = darker_color(item_color(0), 0.6)
@@ -450,6 +452,10 @@ def plot_objective_value_progress_nd(
                 ),
                 figure.add_subplot(grid[rows - 1, last if rows > 1 else pair_count :]),
             )
+            # An equal-scaled pair panel is lower than its cell. It sits at the bottom of the
+            # cell, so its x axis lies on the line of the x axis of the history beside it.
+            for axis in axes[:-1]:
+                axis.set_anchor("S")
         path_scatters: list[PathCollection] = []
         path_lines: list[Line2D] = []
         end_markers: list[Line2D] = []
@@ -485,7 +491,9 @@ def plot_objective_value_progress_nd(
                             "edgecolors": NEUTRAL_COLOR,
                             "s": 18.0,
                             "linewidths": 0.7,
-                            "zorder": 2.8,
+                            # Above the path and its white casing, so the casing does not cut
+                            # the open circles; below the start ring and the recorded designs.
+                            "zorder": 3.05,
                             "clip_on": False,
                             "in_layout": False,
                         },
@@ -499,7 +507,16 @@ def plot_objective_value_progress_nd(
                 axis,
                 path[:, [first, second]],
                 path_options=_artist_options(
-                    {"marker": "None", "color": item_color(0), "alpha": 0.85 if dense else 1.0},
+                    {
+                        "marker": "None",
+                        "color": item_color(0),
+                        "linewidth": path_width,
+                        # A white casing keeps the path apart from the grey contour lines, also
+                        # in the small pair panels of the triangle.
+                        "path_effects": [
+                            withStroke(linewidth=path_width + 1.8, foreground="white", alpha=0.9)
+                        ],
+                    },
                     styles.path,
                 ),
                 # A population result records the best design of each generation, not the
@@ -1151,6 +1168,9 @@ def plot_constraint_optimization_progress(
         spatial_axis = figure.add_subplot(grid[:, 0])
         history_axis = figure.add_subplot(grid[0, 1])
         violation_axis = figure.add_subplot(grid[1, 1])
+        # The equal-scaled design panel sits at the bottom of its column, so its x axis lies on
+        # the line of the x axis of the violation history.
+        spatial_axis.set_anchor("S")
         axes = (spatial_axis, history_axis, violation_axis)
         if show_contour or show_constraint_boundaries:
             # The boundaries use the constraint values that the merit batch of the grid observes.

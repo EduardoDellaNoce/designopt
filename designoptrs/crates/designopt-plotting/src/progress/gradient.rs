@@ -4,18 +4,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, DENSE_POINTS, LANDMARK_COUNT, Placed, arrow_svg, at_end, box_edges_3d,
-    check_contour, check_records, compose, coordinate_limits, draw_bounds_outline,
-    draw_neutral_contour_background, entry, group, pair_panel_limits, panel_options, push_arrow_3d,
-    shaped_cell, shown_frame, variable_names,
+    ARROW_HEAD, DENSE_POINTS, LANDMARK_COUNT, Placed, arrow_svg, at_end, bottom_aligned,
+    box_edges_3d, check_contour, check_records, compose, coordinate_limits, draw_bounds_outline,
+    draw_neutral_contour_background, entry, fitted_canvas, group, pair_panel_limits, panel_options,
+    push_arrow_3d, shaped_cell, shown_frame, variable_names,
 };
 use crate::diagnostic::{halo_text, label_check};
 use crate::field::ContourData;
 use crate::frame::{Handle, OpenShape, Shape, count_note, marker_svg, number, open_shape_svg};
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
 use crate::{
-    Axis, Camera3d, Canvas, Decor, FigureOptions, Label3d, Line3d, LinePattern, Point3d, Result,
-    Scene3d, SvgPlot, invalid,
+    Axis, Camera3d, Decor, FigureOptions, Label3d, Line3d, LinePattern, Point3d, Result, Scene3d,
+    SvgPlot, invalid,
 };
 use ndarray::ArrayView1;
 use std::fmt::Write;
@@ -399,12 +399,20 @@ pub fn gradient_progress_svg(
     };
     let size = shaped_cell(figure, 0, 1, 2, shape);
     let (left, right) = if n == 2 {
+        // Each legend sits directly above its square plot, and both panels sit at the bottom of
+        // their cells, so the two plots share their top and bottom edges.
         (
-            local_panel(
-                data, options, &names, geometry, k, &note, animated, figure, size,
+            bottom_aligned(
+                local_panel(
+                    data, options, &names, geometry, k, &note, animated, figure, size,
+                )?,
+                size.1,
             )?,
-            whole_panel(
-                data, options, &names, geometry, &spans, k, animated, figure, size,
+            bottom_aligned(
+                whole_panel(
+                    data, options, &names, geometry, &spans, k, animated, figure, size,
+                )?,
+                size.1,
             )?,
         )
     } else {
@@ -573,7 +581,7 @@ fn local_panel(
         low: limits(1).0,
         high: limits(1).1,
     };
-    let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
+    let mut canvas = fitted_canvas(&panel, &panel_axes, x, y, decor)?;
     if let Some(contour) = data.contour {
         // Grey marks the space outside the bounds, where the objective field ends.
         let (x0, y0) = (canvas.left, canvas.top);
@@ -815,7 +823,7 @@ fn whole_panel(
         ..Decor::default()
     };
     let axis = |(low, high): (f64, f64)| Axis { low, high };
-    let mut canvas = Canvas::new(&panel, &panel_axes, axis(x_limits), axis(y_limits), &decor)?;
+    let mut canvas = fitted_canvas(&panel, &panel_axes, axis(x_limits), axis(y_limits), decor)?;
     if let Some(contour) = data.contour {
         draw_neutral_contour_background(&mut canvas, contour);
     }
@@ -1300,12 +1308,14 @@ fn whole_scene(
     ));
     legend.push(step_end_entry());
     legend.push(final_entry(animated, last));
+    // The heading names the panel, as in the two-variable view.
     render(
         &scene,
         names,
         legend,
         Vec::new(),
-        "",
+        "
+whole design space",
         figure,
         size,
         revealed,

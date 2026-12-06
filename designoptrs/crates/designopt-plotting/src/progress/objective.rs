@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    DENSE_POINTS, Placed, arrow_svg, at_end, check_contour, check_records, compose,
+    DENSE_POINTS, Placed, arrow_svg, at_end, bottom_aligned, check_contour, check_records, compose,
     draw_bounds_outline, draw_neutral_contour_background, draw_unavailable_pattern, end_result,
-    entry, group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame,
-    snapped_cell, unavailable_entry, variable_names,
+    entry, fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell,
+    shown_frame, snapped_cell, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::ContourData;
@@ -362,10 +362,11 @@ pub(crate) fn objective_scales(
 /// lower triangle of a scatterplot matrix (pair `[a, b]` in row `b - 1` and column `a`), with the
 /// objective history in the upper-right block. Otherwise a grid of up to three columns holds the
 /// pairs, and the objective history takes the rest of the last row.
-/// - Pair panel: the contour slice; the "final population" (open grey circles); the blue "design
-///   path" ("best-design path" for population results); the recorded designs, colored from light
-///   to dark by iteration ("recorded design", or "1 of every {stride}" above 40 designs); the open
-///   "start" circle; the open "final design" diamond; and an arrow on the last step. A background
+/// - Pair panel, from bottom to top: the contour slice; the blue "design path" ("best-design
+///   path" for population results) with a white casing; the "final population" (open grey
+///   circles with transparent interiors, so the casing does not cut them); the open "start" circle; the recorded designs,
+///   colored from light to dark by iteration ("recorded design", or "1 of every {stride}" above
+///   40 designs); the open "final design" diamond; and an arrow on the last step. A background
 ///   with unavailable values adds the legend entry "objective unavailable" for its grey hatch.
 /// - Objective panel: the objective against the iteration with the renderer `line_type`, in the
 ///   same iteration colors, and the dotted line "final value, {v}". `Stem` draws a stem from 0 to
@@ -609,8 +610,15 @@ pub fn objective_progress_svg(
             gutter,
             data_height,
         });
+        // A grid pair panel sits at the bottom of its cell, so its x axis lies on the line of the
+        // x axis of the objective history. The triangle sets its own panel heights.
+        let plot = pair_panel(&context, pair, legend, outer)?;
         panels.push(Placed {
-            plot: pair_panel(&context, pair, legend, outer)?,
+            plot: if triangle {
+                plot
+            } else {
+                bottom_aligned(plot, figure.height)?
+            },
             row: cell.row,
             column: cell.column,
         });
@@ -917,7 +925,13 @@ fn pair_canvas(
         max_data_height: outer.and_then(|cell| cell.data_height),
         ..Decor::default()
     };
-    let canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
+    // Outside the triangle, the legend sits directly above the square plot, and the caller aligns
+    // the panel at the bottom of its cell.
+    let canvas = if outer.is_some() {
+        Canvas::new(&panel, &panel_axes, x, y, &decor)?
+    } else {
+        fitted_canvas(&panel, &panel_axes, x, y, decor)?
+    };
     Ok((canvas, x, y, outline))
 }
 
@@ -951,28 +965,6 @@ fn pair_panel(
         draw_bounds_outline(&mut canvas, outline);
     }
     let (mut plotted, mut skipped) = (0usize, 0usize);
-    if let Some(population) = context.population() {
-        let mut marks = String::new();
-        for member in population.rows() {
-            let (u, v) = (member[a], member[b]);
-            if u.is_finite() && v.is_finite() {
-                let (px, py) = canvas.point(u, v);
-                open_shape_svg(
-                    &mut marks,
-                    OpenShape::Circle,
-                    px,
-                    py,
-                    3.0,
-                    NEUTRAL_COLOR,
-                    0.9,
-                );
-                plotted += 1;
-            } else {
-                skipped += 1;
-            }
-        }
-        group(&mut canvas.svg, "final-population", &marks);
-    }
     let k = context.k;
     let points: Vec<(f64, f64)> = (0..rows)
         .map(|row| canvas.point(columns[0][row], columns[1][row]))
@@ -1000,6 +992,28 @@ fn pair_panel(
     .unwrap();
     group(&mut canvas.svg, "design-path", &line);
     plotted += k + 1;
+    // The open population circles lie above the path and its casing, so the casing does not cut
+    // them; the recorded designs and the end markers lie above both.
+    if let Some(population) = context.population() {
+        let mut marks = String::new();
+        for member in population.rows() {
+            let (u, v) = (member[a], member[b]);
+            if u.is_finite() && v.is_finite() {
+                let (px, py) = canvas.point(u, v);
+                // A transparent interior keeps the path visible through the circle.
+                write!(
+                    marks,
+                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"3.00\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.90\"/>",
+                    hex(NEUTRAL_COLOR)
+                )
+                .unwrap();
+                plotted += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        group(&mut canvas.svg, "final-population", &marks);
+    }
     // The start lies below the recorded designs, so the first (lightest) one shows inside it.
     let mut marks = String::new();
     open_shape_svg(

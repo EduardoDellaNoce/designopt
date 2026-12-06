@@ -642,6 +642,64 @@ pub(crate) fn shaped_cell(
     (figure.width, height.round().max(200.0) as u32)
 }
 
+/// Lay out a panel whose figure is as high as its bands plus its data area, with no blank band
+/// between the legend and an equal-scaled plot.
+///
+/// [`Canvas::new`] centers an equal-scaled data area of wide content in the room below the
+/// legend, so the legend could float far above a square plot. A first layout measures the data
+/// area; the second caps the room at that height (`Decor::max_data_height`), so the legend sits
+/// directly above the plot. The panel is then lower than `panel.height`; [`bottom_aligned`]
+/// places it in its cell. A decor without `equal_aspect` gives the plain layout.
+pub(crate) fn fitted_canvas(
+    panel: &FigureOptions,
+    axes: &AxesOptions,
+    x: crate::Axis,
+    y: crate::Axis,
+    mut decor: crate::Decor,
+) -> Result<Canvas> {
+    if decor.equal_aspect && decor.max_data_height.is_none() {
+        let probe = Canvas::new(panel, axes, x, y, &decor)?;
+        decor.max_data_height = Some(probe.height);
+    }
+    Canvas::new(panel, axes, x, y, &decor)
+}
+
+/// Return `plot` as a panel of `height` pixels with the plot at its bottom; a plot at least that
+/// high stays unchanged.
+///
+/// The panels of one figure then share the bottom edge, so a lower design panel puts its x axis on
+/// the line of the x axis of the history panel beside it. Errors: an input error when `plot` is not
+/// a generated SVG document.
+pub(crate) fn bottom_aligned(plot: SvgPlot, height: u32) -> Result<SvgPlot> {
+    let text = &plot.svg;
+    let end = text
+        .find('>')
+        .ok_or_else(|| invalid("panel has no SVG root"))?;
+    if !text.starts_with("<svg ") || !text.ends_with("</svg>") {
+        return Err(invalid("panel must be a generated SVG document"));
+    }
+    let root = &text[..end];
+    let width = crate::panels::dimension(root, "width")?;
+    let own = crate::panels::dimension(root, "height")?;
+    if own >= height {
+        return Ok(plot);
+    }
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>"
+    );
+    crate::panels::nest(
+        &mut svg,
+        &text[end + 1..text.len() - 6],
+        0,
+        0.0,
+        f64::from(height - own),
+        (width, own),
+        (width, own),
+    );
+    svg.push_str("</svg>");
+    Ok(SvgPlot { svg, ..plot })
+}
+
 /// Compose panels into one figure of `rows` by `columns` cells of `cell` pixels, below a title band
 /// that every figure reserves, so the static view and every frame of a view have one root size
 /// whatever their title. The band is the title size of `text` plus 16 pixels, rounded to whole

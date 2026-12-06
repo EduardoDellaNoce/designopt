@@ -81,12 +81,14 @@ impl LineSearchSelection {
         }
     }
 
-    /// Return the legend text of the selection marker.
-    fn label(self) -> &'static str {
+    /// Return the legend text of the selection marker. The marker covers the phase marker of
+    /// its trial, so an accepted trial names `phase`, the phase category of the trial.
+    fn label(self, phase: Option<&str>) -> String {
+        let phase = phase.map(|name| format!(", {name}")).unwrap_or_default();
         match self {
-            Self::Accepted => "accepted trial",
-            Self::CriterionUnmet => "accepted trial (criterion unmet)",
-            Self::NoMotionFallback => "no-motion fallback (search rejected)",
+            Self::Accepted => format!("accepted trial{phase}"),
+            Self::CriterionUnmet => format!("accepted trial{phase} (criterion unmet)"),
+            Self::NoMotionFallback => "no-motion fallback (search rejected)".into(),
         }
     }
 }
@@ -266,9 +268,9 @@ fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
 /// The axes are "step size α", from 0 to the maximum step with 2 % of the span added on each
 /// side, and "objective". The step axis is symmetric logarithmic when the trial steps span a wide
 /// range (see [`LineSearchTrace::curve_step_sizes`]); its threshold is the smallest positive trial
-/// step, and the legend title then adds "step axis: linear up to {t}, logarithmic above". Each
-/// trial is a
-/// marker of its phase category, with the legend "{phase} trial": bracketing cyan circles,
+/// step, and the legend title then adds "step axis: linear up to {t}, logarithmic above". A
+/// logarithmic objective axis starts at or below a power of ten, so a labeled decade lies below
+/// every value. Each trial is a marker of its phase category, with the legend "{phase} trial": bracketing cyan circles,
 /// sectioning yellow squares, backtracking purple downward triangles, and other phases grey
 /// diamonds. A faint dotted vertical guide marks each trial step ("trial step size"). The selected
 /// trial leaves its phase group:
@@ -279,10 +281,11 @@ fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
 /// - [`LineSearchSelection::NoMotionFallback`]: a red cross and a grey line "selected no-motion
 ///   step, {α}".
 ///
-/// Without a matching trial, the selection marker sits at the selected step and the record
-/// objective. The blue curve is "objective along the search direction". The legend title is
-/// "iteration {k}: {n} trials". Frame `j` reveals trials `0..=j`, rings the newest finite trial
-/// ("current trial"), and titles the legend "iteration {k}, trial {j+1} of {n}: {phase}". Every
+/// The selection marker covers the phase marker of its trial, so the entry of an accepted trial
+/// names the phase category, for example "accepted trial, quadratic interpolation". Without a
+/// matching trial, the selection marker sits at the selected step and the record objective. The blue curve is "objective along the search direction". The legend title is
+/// "iteration {k}: {n} trials". Frame `j` reveals trials `0..=j`, rings the newest finite trial,
+/// and titles the legend "iteration {k}, trial {j+1} of {n} (ringed): {phase}". Every
 /// frame draws the reference line, marked "(end result)". The selection marker appears with its
 /// trial, or in the last frame without a matching trial, marked "(at end)".
 ///
@@ -387,6 +390,22 @@ pub fn line_search_progress_svg(
     // flatten onto one line.
     let y_scale = AxisScale::log_if_wide(y_values.iter().copied());
     panel_axes.y_scale = y_scale;
+    if y_scale == AxisScale::Log {
+        // The axis starts at or below a power of ten, so a labeled decade lies below every value
+        // and the trials near the minimum read against a label. A 5 % logarithmic margin keeps
+        // the extreme markers off the axis lines.
+        let (low, high) = y_values
+            .iter()
+            .map(|value| value.log10())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                (a.min(v), b.max(v))
+            });
+        let margin = 0.05 * (high - low);
+        panel_axes.y_limits = Some((
+            10f64.powf(low.floor().min(low - margin)),
+            10f64.powf(high + margin),
+        ));
+    }
     // Scaled position of a finite objective on the objective axis: a logarithmic axis is chosen
     // only when every finite value is positive.
     let y_at = |value: f64| {
@@ -435,6 +454,17 @@ pub fn line_search_progress_svg(
             marker: None,
         },
     });
+    // The selected trial follows the reference line, so the long entries come first.
+    let selected_phase = selected
+        .filter(|_| selection != LineSearchSelection::NoMotionFallback)
+        .map(|index| trial_categories[index].as_str());
+    let selection_text = selection.label(selected_phase);
+    let selection_text = if animated {
+        at_end(&selection_text)
+    } else {
+        selection_text
+    };
+    legend.push(entry(&selection_text, selection_handle(selection)));
     for category in &categories {
         let (shape, color) = phase_marker(category);
         legend.push(entry(
@@ -442,12 +472,6 @@ pub fn line_search_progress_svg(
             Handle::Marker { color, shape },
         ));
     }
-    let selection_text = if animated {
-        at_end(selection.label())
-    } else {
-        selection.label().to_string()
-    };
-    legend.push(entry(&selection_text, selection_handle(selection)));
     if trace.trials.iter().any(|trial| trial.step_size.is_finite()) {
         legend.push(entry(
             "trial step size",
@@ -459,9 +483,6 @@ pub fn line_search_progress_svg(
             },
         ));
     }
-    if animated {
-        legend.push(entry("current trial", Handle::Ring));
-    }
     let scale_note = match scale {
         AxisScale::SymmetricLog { linear_threshold } => format!(
             "\nstep axis: linear up to {} (long tick), logarithmic above",
@@ -471,7 +492,7 @@ pub fn line_search_progress_svg(
     };
     let note = if animated {
         format!(
-            "iteration {}, trial {} of {count}: {}",
+            "iteration {}, trial {} of {count} (ringed): {}",
             trace.iteration,
             j + 1,
             escape(&trace.trials[j].phase.replace('_', " "))
