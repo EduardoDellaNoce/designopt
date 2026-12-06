@@ -664,14 +664,14 @@ def _write_export_files(
             (staging / filename).write_bytes(source)
         else:
             if isinstance(source, _KeyedImage):
-                source = source.compose(export.background, round(_KEY_GAP * export.dpi))
+                image = source.compose(export.background, round(_KEY_GAP * export.dpi))
             else:
                 top, left, height, width = source
-                source = export.pixels[top : top + height, left : left + width]
+                image = export.pixels[top : top + height, left : left + width]
             mpimg.imsave(
                 staging / filename,
                 _padded_to_shape(
-                    source,
+                    image,
                     export.background,
                     0 if filename == "projections.png" else round(_CROP_MARGIN * export.dpi),
                 ),
@@ -2351,7 +2351,7 @@ class XRayController:
             if not fits and one_row:
                 # A one-row export has no slot below its legend, so the figure grows by the
                 # missing legend height, to the next figure shape.
-                need = legend_axes.get_legend().get_window_extent(renderer).height
+                need = cast(Legend, legend_axes.get_legend()).get_window_extent(renderer).height
                 room = legend_axes.get_window_extent(renderer).height
                 export_width, export_height = export_shape_size(
                     export_width, export_height + (need - room) / figure.dpi + _LEGEND_INSET
@@ -2367,7 +2367,7 @@ class XRayController:
             if one_row and self.axes and legend_axes.get_legend() is not None:
                 # The legend and the projection beside it share one vertical center: the shorter
                 # of the two moves, inside its tile.
-                extent = legend_axes.get_legend().get_window_extent(renderer)
+                extent = cast(Legend, legend_axes.get_legend()).get_window_extent(renderer)
                 legend_height = extent.height / figure.bbox.height
                 legend_top = extent.y1 / figure.bbox.height
                 # Every projection of the row has the same height and bottom.
@@ -2682,7 +2682,7 @@ class XRayController:
         with _plot_style():
             figure = Figure(facecolor=cast(Any, face))
             FigureCanvasAgg(figure)
-            legend = figure.legend(
+            legend: Legend = cast(Any, figure).legend(
                 kept_handles,
                 kept_labels,
                 **{
@@ -2850,7 +2850,7 @@ class XRayController:
             axes.set_title(full, fontsize=_TITLE_SIZE)
             # A draw places the labels that were hidden, so the tight box holds them.
             canvas.draw()
-            extent = axes.get_tightbbox(canvas.get_renderer()).transformed(
+            extent = cast(Bbox, axes.get_tightbbox(canvas.get_renderer())).transformed(
                 self.figure.dpi_scale_trans.inverted()
             )
             # The text bands keep their size, so the plot side grows by the missing height.
@@ -2860,7 +2860,7 @@ class XRayController:
             )
             self._set_ticks(axes, pair)
             canvas.draw()
-            extent = axes.get_tightbbox(canvas.get_renderer()).transformed(
+            extent = cast(Bbox, axes.get_tightbbox(canvas.get_renderer())).transformed(
                 self.figure.dpi_scale_trans.inverted()
             )
             stream = io.BytesIO()
@@ -4140,7 +4140,7 @@ class XRayController:
             rows = ceil((len(self.axes) + lead + span - 1) / columns)
         # The matrix export holds the legend in a band below the grid.
         band_legend = legend_tile and self._matrix_view and self.legend_axes is not None
-        width, height = self.figure.get_size_inches()
+        width, height = (float(value) for value in self.figure.get_size_inches())
         top = _MARGIN_TOP
         # An export reserves a band at the bottom for its note, and a matrix export a legend band
         # above it; see _export_layout.
@@ -4691,11 +4691,13 @@ class XRayController:
                         artist,
                         (float(box.lower[x]), float(box.upper[x])),
                         (float(box.lower[y]), float(box.upper[y])),
-                        tuple(
+                        (
                             _OUTLINE_MARGIN
                             * (1.0 + 2.0 * _AXIS_PADDING)
-                            * (variables[index].upper - variables[index].lower)
-                            for index in (x, y)
+                            * (variables[x].upper - variables[x].lower),
+                            _OUTLINE_MARGIN
+                            * (1.0 + 2.0 * _AXIS_PADDING)
+                            * (variables[y].upper - variables[y].lower),
                         ),
                     )
                 _interleave_layers(axes, artist, layers)
@@ -5511,8 +5513,8 @@ class XRayController:
         else:
             each = "The projection" if len(projections) == 1 else "Each projection"
             counts = sorted({len(item.samples) for item in projections})
-            amount = f"{counts[0]:,}" if len(counts) == 1 else f"{counts[0]:,} to {counts[-1]:,}"
-            note += f"{each}: {amount} random samples"
+            span = f"{counts[0]:,}" if len(counts) == 1 else f"{counts[0]:,} to {counts[-1]:,}"
+            note += f"{each}: {span} random samples"
             note += "; the other variables vary inside the solution box." if others else "."
         bounds = self._box_bounds(range(len(self.domain.variables)) if pair is None else pair)
         if bounds:
