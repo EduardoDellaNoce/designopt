@@ -1209,6 +1209,27 @@ fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData, dense:
     .unwrap();
 }
 
+/// Draw the white outline under a red cross of [`marker_svg`] at `(x, y)` with `radius`: the same
+/// two strokes, 0.8 point (about 1.07 pixels) wider on each side, as in the Python views.
+fn cross_outline_svg(svg: &mut String, x: f64, y: f64, radius: f64) {
+    // The arm and stroke width of the cross of `marker_svg`.
+    let arm = radius * 0.95;
+    let width = (radius * 0.55).max(1.2) + 2.0 * 0.8 * 96.0 / 72.0;
+    write!(
+        svg,
+        "<path d=\"M{:.2},{:.2}l{:.2},{:.2}M{:.2},{:.2}l{:.2},{:.2}\" stroke=\"{BACKGROUND}\" stroke-width=\"{width:.2}\" stroke-linecap=\"round\" fill=\"none\"/>",
+        x - arm,
+        y - arm,
+        2.0 * arm,
+        2.0 * arm,
+        x - arm,
+        y + arm,
+        2.0 * arm,
+        -2.0 * arm,
+    )
+    .unwrap();
+}
+
 /// Horizontal distance between the lines of the rejected-side hatch, as a fraction of the plot
 /// width, as in the Python views.
 const HATCH_SPACING: f64 = 0.025;
@@ -1294,7 +1315,8 @@ fn two_column_legend(
 /// has a closed frame and no grid. Above 40 samples, the hatch is fainter.
 /// `figure` sets the title, size, and `max_points`; `axes` sets the axis labels, axis limits, and
 /// `equal_aspect`, as for [`crate::scatter_svg`]. The accepted group is drawn as green filled
-/// circles, the rejected group as red crosses, and each support vector as a dark grey open ring
+/// circles, the rejected group as red crosses with a thin white outline (it cuts the hatch and the
+/// decision boundary around each cross), and each support vector as a dark grey open ring
 /// about 1.8 times the class-marker radius, drawn last. Above 40 samples, the markers and rings are
 /// smaller and the rings lighter, so dense regions stay readable. The legend names
 /// `accepted (label: <p>)`, the rejected text (`rejected (label: <o>)`, `rejected (other labels)`,
@@ -1501,6 +1523,9 @@ pub fn classifier_training_svg(
             .filter(|(_, accepted)| **accepted == group)
         {
             let (px, py) = canvas.point(row[0], row[1]);
+            if !group {
+                cross_outline_svg(&mut canvas.svg, px, py, radius);
+            }
             marker_svg(&mut canvas.svg, shape, px, py, radius, color, opacity);
         }
     }

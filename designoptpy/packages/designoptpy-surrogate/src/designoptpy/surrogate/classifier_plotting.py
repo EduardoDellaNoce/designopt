@@ -107,6 +107,10 @@ _HATCH_WIDTH = 1.0
 _CAP_COLOR = (*to_rgba(_UNPREDICTED_COLOR)[:3], 0.7)
 # Hatch of the legend key of the rejected side: a few stripes in the small key box.
 _KEY_HATCH = "///"
+# Drawing order of the two-dimensional decision boundary: above the predicted-side fills
+# (order 0) and below the training markers (order 2 of Matplotlib lines), so that a boundary
+# through a marker does not cover it, whatever the call order.
+_BOUNDARY_ZORDER = 1.5
 
 
 class DecisionClassifier(Protocol):
@@ -177,8 +181,9 @@ def plot_classifier_decision_boundary_2d(
         (training extrema)"), as in the progress maps of :mod:`designoptpy.surrogate.plotting`.
         The filled axes get a closed frame and no grid.
     **artist_options : object
-        Properties for :meth:`Axes.contour`. They replace the default blue 1.8-point line; a
-        ``colors`` or ``cmap`` replaces the default color. ``label`` replaces the default
+        Properties for :meth:`Axes.contour`. They replace the default blue 1.8-point line,
+        drawn below the training markers (``zorder=1.5``); a ``colors`` or ``cmap`` replaces
+        the default color. ``label`` replaces the default
         legend label ``"decision boundary (score <level>; accepted above <level>)"``. With
         ``show_predicted_sides``, the default is ``"decision boundary (score <level>)"``,
         because the legend keys of the sides state the score rule.
@@ -220,7 +225,7 @@ def plot_classifier_decision_boundary_2d(
         for spine in axes.spines.values():
             spine.set_visible(True)
         axes.grid(False)
-    contour_options = _with_defaults(_CONTOUR_STYLE, artist_options)
+    contour_options = _with_defaults({**_CONTOUR_STYLE, "zorder": _BOUNDARY_ZORDER}, artist_options)
     # A contour set cannot carry a legend entry, so the label goes to a proxy line.
     number = _number(level).strip("$")
     label = str(
@@ -769,8 +774,9 @@ def plot_classifier_training_data_2d(
         :meth:`Axes.plot` properties of all three groups.
     true_options, false_options, support_options : mapping or None, default=None
         Properties of one group; they override ``overall_options``. By default, the accepted
-        group is green circles, the rejected group red crosses, and the support vectors grey
-        rings. A ``label`` here replaces the default legend text.
+        group is green circles, the rejected group red crosses with a thin white outline
+        (``path_effects``), and the support vectors grey rings. A ``label`` here replaces the
+        default legend text.
 
     Returns
     -------
@@ -808,6 +814,11 @@ def plot_classifier_training_data_2d(
         support_options,
         texts,
         counts,
+    )
+    # The white outline keeps a cross readable on the hatch of the predicted rejected side
+    # and where the decision boundary passes; on a plain background it is invisible.
+    false_style.setdefault(
+        "path_effects", _cross_outline(float(false_style.get("markeredgewidth", 1.5)))
     )
     return (
         axes.plot(*samples[binary].T, **true_style)[0],
@@ -922,6 +933,15 @@ def _receded(color: object, surface_color: np.ndarray) -> tuple[float, float, fl
         return "none"
     mixed = 0.5 * (0.4 * surface_color) + 0.5 * rgba[:3]
     return (float(mixed[0]), float(mixed[1]), float(mixed[2]), float(rgba[3]))
+
+
+def _cross_outline(edge_width: float) -> list[withStroke]:
+    """Return the thin white outline of a rejected cross with stroke width ``edge_width`` points.
+
+    The outline adds 0.8 point on each side of the stroke. It cuts a hatch line or a boundary
+    line around the cross, so a stroke parallel to the hatch stays visible.
+    """
+    return [withStroke(linewidth=float(edge_width) + 1.6, foreground="white")]
 
 
 def _surface_halo(surface_color: np.ndarray) -> list[withStroke]:
@@ -1225,17 +1245,11 @@ def plot_classifier_slices(
             sizes = ("markersize", "alpha", "markeredgewidth")
             marks_true = {key: true_style[key] for key in sizes if key in true_style}
             # Rejected crosses at full strength: on the pink hatch, a translucent cross has
-            # the lowest contrast of the set. A thin white outline cuts the hatch around each
-            # cross, so a stroke parallel to the hatch lines stays visible.
+            # the lowest contrast of the set. They have the white outline of the 2-D view.
             marks_false = {
                 **{key: false_style[key] for key in sizes if key in false_style},
                 "alpha": 1.0,
-                "path_effects": [
-                    withStroke(
-                        linewidth=float(false_style["markeredgewidth"]) + 1.6,
-                        foreground="white",
-                    )
-                ],
+                "path_effects": _cross_outline(float(false_style["markeredgewidth"])),
             }
             marks_support = {key: support_style[key] for key in sizes if key in support_style}
             for index, height in enumerate(heights):

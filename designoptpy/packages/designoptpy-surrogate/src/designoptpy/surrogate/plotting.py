@@ -2722,6 +2722,14 @@ def plot_top_down_iteration_progress(
             # shape stays, so every iteration has the same figure size, and the legend rows
             # and title lines are the same in every iteration, so the axes keep their place.
             _fit_height_to_content(figure, lower_shape=False)
+            engine = figure.get_layout_engine()
+            if dimension == 3 and not use_slices and isinstance(engine, ConstrainedLayoutEngine):
+                # The layout box of the 3-D axes ends above the tick labels at the front
+                # corner, so these labels would touch the note. A band of 0.1 inch keeps
+                # them apart; the cube shrinks by about 2 %.
+                left, bottom, width, height = engine.get()["rect"]
+                band = 0.1 / figure.get_figheight()
+                engine.set(rect=(left, bottom + band, width, height - band))
             _fit_hatch_spacing(figure)
         return tuple(figures)
     except BaseException:
@@ -3164,6 +3172,8 @@ def _draw_volume_view(
     volume = prediction[..., measure_index]
     # Each drawn surface with its triangles, color, and opacity, for the depth tint.
     occluders: list[tuple[np.ndarray, np.ndarray, float]] = []
+    # Whether rings and cuts at the prediction range are drawn, for the note.
+    ringed = cut = False
     for limit, style, side in ((limits[0], styles[0], "lower"), (limits[1], styles[1], "upper")):
         if not np.isfinite(limit):
             continue
@@ -3193,9 +3203,11 @@ def _draw_volume_view(
             _draw_rings(
                 plot_axis, grids, volume, float(limit), face[:3], (box_upper - box_lower)[:2]
             )
+            ringed = len(triangles) > 0
         # Where the surface leaves the design box, its cut edge on the box faces is drawn,
         # so the opening reads as a cut, not as a hole.
         # The shaded lower-limit region gets caps where the prediction range cuts it.
+        drawn_lines = len(plot_axis.lines)
         _draw_box_cuts(
             plot_axis,
             grids,
@@ -3203,6 +3215,7 @@ def _draw_volume_view(
             float(limit),
             None if rings or opacity <= 0.0 else (*darker_color(to_hex(face), 0.85), opacity),
         )
+        cut = cut or len(plot_axis.lines) > drawn_lines
         if len(triangles) == 0:
             unreached.append(f"{side} limit")
         violated = "<" if side == "lower" else ">"
@@ -3224,18 +3237,29 @@ def _draw_volume_view(
                 ),
             )
         )
-    note = "grey outline: where a surface meets a side of the prediction range"
-    if np.any(query[0] > box_lower) or np.any(query[1] < box_upper):
+    # The note has two lines: the encodings of the surfaces, then the lines of the prediction
+    # range. Each line names only what the figure draws.
+    surfaces = []
+    if np.isfinite(limits[0]) and np.isfinite(limits[1]):
+        # The region within the limits has no fill of its own, so the note names it.
+        surfaces.append(f"predicted within the {measure_name} limits: between the two surfaces")
+    if ringed:
+        # The rings are the second cue of the upper-limit surface, besides its color.
+        surfaces.append("rings: upper-limit surface")
+    boxed = bool(np.any(query[0] > box_lower) or np.any(query[1] < box_upper))
+    if boxed:
         # The model is queried only inside the training range; its box is drawn, so a
         # surface that ends there reads as cut, not as open.
         _draw_cuboid(plot_axis, query[0], query[1])
-        note = (
-            "grey outline: where a surface meets the grey box of the prediction range "
-            "(training extrema)"
+    if cut:
+        ranges = "grey outline: a surface cut by " + (
+            "the grey box of the prediction range (training extrema)"
+            if boxed
+            else "a side of the prediction range"
         )
-    if np.isfinite(limits[0]) and np.isfinite(limits[1]):
-        # The region within the limits has no fill of its own, so the note names it.
-        note = f"predicted within the {measure_name} limits: between the two surfaces\n{note}"
+    else:
+        ranges = "grey box: prediction range (training extrema)" if boxed else ""
+    note = "\n".join(line for line in ("; ".join(surfaces), ranges) if line)
     # The note lies under the axes, in its own layout row, so it never meets a tick label;
     # it is written after the depth test below.
     train, violates, selected = designs

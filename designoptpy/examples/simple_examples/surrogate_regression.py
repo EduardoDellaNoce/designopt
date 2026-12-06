@@ -210,6 +210,8 @@ def run(
                     (gaussian_line,) = axes.get_lines()
                     band, training_points = axes.collections
                     gaussian_line.set_label("Gaussian-process prediction")
+                    # The legend defines the band, above the subtitles that use the word.
+                    band.set_label("$\\pm 2$ standard deviations (band)")
                     # A thinner prediction line and a darker band keep the band visible where
                     # the prediction and the true response lie on top of it.
                     gaussian_line.set_linewidth(1.2)
@@ -251,7 +253,7 @@ def run(
                         # whether each Gaussian-process error lies within its own uncertainty.
                         grid_prediction = gaussian.predict(grid)
                         # The lower band lies about zero, not about the prediction: a dotted
-                        # edge sets it apart, and the subtitle of the error panel defines it.
+                        # edge sets it apart, and the subtitle of the error panel says so.
                         # The upper band is too narrow to see here; the subtitle of the upper
                         # panel gives its largest half-width.
                         error_band = None
@@ -286,11 +288,7 @@ def run(
                         error_axes.yaxis.set_major_formatter(StrMethodFormatter("${x:g}$"))
                         error_axes.set_title(
                             "error = prediction $-$ true response"
-                            + (
-                                ""
-                                if error_band is None
-                                else "; band: $\\pm 2$ Gaussian-process standard deviations"
-                            ),
+                            + ("" if error_band is None else "; band centered on 0"),
                             fontsize=10.0,
                             color=NEUTRAL_COLOR,
                         )
@@ -306,12 +304,18 @@ def run(
                         engine = figure.get_layout_engine()
                         if isinstance(engine, ConstrainedLayoutEngine):
                             engine.set(h_pad=0.04)
-                        # Reading order, column by column: the data and the truth, then the
-                        # two models.
+                        # Reading order, column by column: the data and the truth, the
+                        # Gaussian process with its band, then the polynomial.
                         figure.legend(
-                            handles=[training_points, true_line, gaussian_line, polynomial_line],
+                            handles=[
+                                training_points,
+                                true_line,
+                                gaussian_line,
+                                *([] if error_band is None else [band]),
+                                polynomial_line,
+                            ],
                             loc="outside upper center",
-                            ncols=2,
+                            ncols=3,
                             frameon=False,
                             borderpad=0.1,
                             columnspacing=1.0,

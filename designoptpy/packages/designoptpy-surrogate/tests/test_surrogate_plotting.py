@@ -1640,6 +1640,22 @@ def test_three_dimensional_depth_cue_handles_two_opaque_surfaces_and_per_mark_si
         plt.close(figure)
 
 
+def test_classifier_boundary_lies_under_training_marks_drawn_before_it() -> None:
+    """The 2-D boundary lies under earlier training marks, and rejected crosses are outlined."""
+    figure = Figure()
+    axis = figure.subplots()
+    samples = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    labels = np.array([False, False, False, True])
+    marks = plot_classifier_training_data_2d(axis, PlanarClassifier(), samples, labels)
+    contour = plot_classifier_decision_boundary_2d(
+        axis, PlanarClassifier(), samples, resolution=11, show_predicted_sides=True
+    )[0]
+    assert contour.get_zorder() < min(mark.get_zorder() for mark in marks)
+    accepted, rejected, _ = marks
+    assert rejected.get_path_effects()
+    assert not accepted.get_path_effects()
+
+
 def test_classifier_predicted_sides_are_filled_and_named() -> None:
     """The accepted fill lies where x + y >= 1 and the hatched rejected fill below, both named."""
     figure = Figure()
