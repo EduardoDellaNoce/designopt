@@ -2604,10 +2604,12 @@ fn draw_projection_panel(
             data: None,
             bands: None,
         });
+    // The panel pads an automatic range itself (below), so the canvas adds no second margin.
     let decor = Decor {
         legend,
         colorbar,
         equal_aspect: panel.axes.equal,
+        pad: false,
         top_band: panel.top_band,
         tick_count: panel.tick_count,
         items: "designs",
@@ -2932,22 +2934,25 @@ fn archive_order(objectives: ArrayView2<'_, f64>) -> Vec<usize> {
     order
 }
 
-/// Return the population rows to ring and the number of invalid rows: a row with all values finite
-/// that equals no archive row exactly is ringed; a row with a nonfinite value is invalid.
-fn ringed_rows(
+/// Return the population rows in the archive, the rows outside it, and the number of invalid rows:
+/// a row with all values finite is in the archive when it equals an archive row exactly, and
+/// outside it otherwise; a row with a nonfinite value is invalid.
+fn member_rows(
     population: ArrayView2<'_, f64>,
     archive: ArrayView2<'_, f64>,
-) -> (Vec<usize>, usize) {
-    let mut ringed = Vec::new();
+) -> (Vec<usize>, Vec<usize>, usize) {
+    let (mut inside, mut outside) = (Vec::new(), Vec::new());
     let mut invalid_rows = 0;
     for (index, row) in population.rows().into_iter().enumerate() {
         if row.iter().any(|v| !v.is_finite()) {
             invalid_rows += 1;
-        } else if !archive.rows().into_iter().any(|member| member == row) {
-            ringed.push(index);
+        } else if archive.rows().into_iter().any(|member| member == row) {
+            inside.push(index);
+        } else {
+            outside.push(index);
         }
     }
-    (ringed, invalid_rows)
+    (inside, outside, invalid_rows)
 }
 
 /// Return the range of the value colors of the first objective: its finite range, widened by 0.5
@@ -2994,8 +2999,10 @@ fn magnification(designs: ArrayView2<'_, f64>) -> Option<(usize, usize, f64)> {
 /// design"). An archive of at most 40 rows is also joined by a line ("archive,
 /// joined in order of the first objective", drawn with the renderer `line_type`); a denser archive
 /// covers such a line with its markers, so it has none. With `show_population`, each final member
-/// with finite values that equals no archive row exactly is an open dark square on a white halo,
-/// drawn last ("final member not in the archive"). `Stem` draws one stem from zero per archive row
+/// with finite values that equals an archive row exactly gets an open dark circle around its
+/// archive marker ("final member, archived (m)"), and each other final member with finite values
+/// is an open dark square ("final member, not archived (m)"); `m` counts the members of the
+/// entry, so members with one objective vector count separately. Both marks lie on a white halo, drawn last. `Stem` draws one stem from zero per archive row
 /// instead of the line, and the vertical range then includes zero. With `SemilogX`, `SemilogY`, or `LogLog`, an archive marker or a ring whose
 /// displayed objective is not positive on a logarithmic axis has no position: it is omitted,
 /// counted in `skipped`, and named in the count note, and the front line breaks there. A legend
@@ -3022,8 +3029,9 @@ fn magnification(designs: ArrayView2<'_, f64>) -> Option<(usize, usize, f64)> {
 /// members). Bounds may be infinite outward unless `use_design_space_as_axis_limits` displays them.
 ///
 /// Result signals: `plotted` counts the drawn markers (archive markers in both panels, every
-/// objective marker of the one-variable design panel, and the ringed members); the front line is
-/// not counted. The count notes name designs, except in the one-variable design panel, which
+/// objective marker of the one-variable design panel, and the squares of the members outside the
+/// archive); the front line and the circles of the members in the archive, which mark drawn
+/// archive markers, are not counted. The count notes name designs, except in the one-variable design panel, which
 /// draws one marker per objective of each design. `skipped` counts population rows with a nonfinite value and the objective-panel
 /// markers that a logarithmic axis cannot place. A population hidden by `show_population: false`
 /// adds to neither count.
@@ -3129,18 +3137,23 @@ pub fn pareto_archive_svg(
     } else {
         (4.2, Some(NEUTRAL_COLOR))
     };
-    let (ringed, invalid_rows) = population.map_or((Vec::new(), 0), |population| {
-        ringed_rows(population, objectives)
-    });
+    let (inside, ringed, invalid_rows) = population
+        .map_or((Vec::new(), Vec::new(), 0), |population| {
+            member_rows(population, objectives)
+        });
     let middle_color = ColorMap::Order.color(0.5);
 
     // Objective panel. The renderer sets its scales; a mark that an axis cannot place is omitted.
     let scales = HistoryScales::of(style.line_type);
-    let ring_points: Vec<[f64; 2]> = population.map_or_else(Vec::new, |p| {
-        ringed.iter().map(|&r| [p[[r, 0]], p[[r, 1]]]).collect()
-    });
+    let member_points = |rows: &[usize]| -> Vec<[f64; 2]> {
+        population.map_or_else(Vec::new, |p| {
+            rows.iter().map(|&r| [p[[r, 0]], p[[r, 1]]]).collect()
+        })
+    };
+    let (inside_points, ring_points) = (member_points(&inside), member_points(&ringed));
     let placed = |p: &[f64; 2]| has_position(scales.x, p[0]) && has_position(scales.y, p[1]);
     let drawn_archive = front.iter().filter(|p| placed(p)).count();
+    let drawn_inside = inside_points.iter().filter(|p| placed(p)).count();
     let drawn_rings = ring_points.iter().filter(|p| placed(p)).count();
     let mut legend = Vec::new();
     if drawn_archive > 0 {
@@ -3152,9 +3165,19 @@ pub fn pareto_archive_svg(
             },
         });
     }
+    if drawn_inside > 0 {
+        legend.push(LegendEntry {
+            text: format!("final member, archived ({})", inside.len()),
+            handle: Handle::OpenMarker {
+                color: outside_member_color(),
+                shape: Shape::Circle,
+                width: OUTSIDE_MEMBER_WIDTH,
+            },
+        });
+    }
     if drawn_rings > 0 {
         legend.push(LegendEntry {
-            text: "final member not in the archive".into(),
+            text: format!("final member, not archived ({})", ringed.len()),
             handle: Handle::OpenMarker {
                 color: outside_member_color(),
                 shape: Shape::Square,
@@ -3234,27 +3257,33 @@ pub fn pareto_archive_svg(
             edge,
         );
     }
-    // Members outside the archive come last, as dark open squares on a white halo, so they stay
-    // visible on a dense archive.
-    for point in &ring_points {
-        let Some((px, py)) = canvas.try_point(point[0], point[1]) else {
-            continue;
-        };
-        for (color, width) in [
-            (BACKGROUND_COLOR, OUTSIDE_MEMBER_WIDTH + 2.4),
-            (outside_member_color(), OUTSIDE_MEMBER_WIDTH),
-        ] {
-            open_marker_svg(
-                &mut canvas.svg,
-                Shape::Square,
-                px,
-                py,
-                OUTSIDE_MEMBER_RADIUS,
-                color,
-                width,
-                None,
-                1.0,
-            );
+    // Final members come last, on a white halo, so they stay visible on a dense archive: an open
+    // circle around the archive marker of a member in the archive, so the marker color stays
+    // visible, and an open square for a member outside it.
+    for (points, shape) in [
+        (&inside_points, Shape::Circle),
+        (&ring_points, Shape::Square),
+    ] {
+        for point in points {
+            let Some((px, py)) = canvas.try_point(point[0], point[1]) else {
+                continue;
+            };
+            for (color, width) in [
+                (BACKGROUND_COLOR, OUTSIDE_MEMBER_WIDTH + 2.4),
+                (outside_member_color(), OUTSIDE_MEMBER_WIDTH),
+            ] {
+                open_marker_svg(
+                    &mut canvas.svg,
+                    shape,
+                    px,
+                    py,
+                    OUTSIDE_MEMBER_RADIUS,
+                    color,
+                    width,
+                    None,
+                    1.0,
+                );
+            }
         }
     }
     let omitted = front.len() + ring_points.len() - drawn_archive - drawn_rings;
@@ -3425,15 +3454,19 @@ pub fn pareto_archive_svg(
     svg_grid(&[objective_panel, design_panel], 2)
 }
 
-/// Radius in pixels of the open square of a final member outside the archive.
+/// Radius in pixels of the open circle or square of a final member.
 const OUTSIDE_MEMBER_RADIUS: f64 = 4.6;
-/// Outline color of the open square of a final member outside the archive: the population ring
-/// color, darkened so the square stays visible on a dense archive.
+/// Outline color of the open circle or square of a final member: the population ring color,
+/// darkened so the mark stays visible on a dense archive.
 fn outside_member_color() -> [u8; 3] {
     darker_color(POPULATION_RING_COLOR, 0.5)
 }
-/// Outline width in pixels of the open square of a final member outside the archive.
+/// Outline width in pixels of the open circle or square of a final member.
 const OUTSIDE_MEMBER_WIDTH: f64 = 1.5;
+
+/// Note above the normalized panels of the scalarized view: the reference range of each column.
+const NORMALIZED_OBJECTIVES_NOTE: &str =
+    "each objective scaled to [0, 1]\nby its own recorded minimum and maximum";
 
 /// About how many ticks each axis of the scalarized-objective panels takes, so narrow panels keep
 /// at least four ticks.
@@ -3629,7 +3662,7 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 /// | first row, `k` panels | raw objective `i` against the iteration, in the item color, marker, and dash of column `i`; vertical label its name |
 /// | next rows, one panel per pair `i < j` | the recorded designs at `(f_i, f_j)` colored by their recorded scalar on the order ramp (dark navy edge), over a thin grey line in recorded order ("recorded order"), with the start (open circle) and final (open diamond) markers under the colored marker of their design; the first pair panel has the legend, and the last one the shared color key `"recorded {scalar_name}"` |
 /// | next row, `k` panels | `f_i(final) - f_i` with a dotted zero line, label `"final minus current {name}"`; without a final value, no curve and the centered text "final value unavailable" |
-/// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized") |
+/// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, the note "each objective scaled to [0, 1] / by its own recorded minimum and maximum" above the legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized") |
 ///
 /// Masking: a display copy replaces each `+inf` (an unavailable value) with NaN, so every panel
 /// shows it as a gap and the projections leave it out. A design is drawn in a projection only
@@ -3881,6 +3914,8 @@ pub fn scalarized_objectives_svg(
     end_row(&mut plots);
     let normalized = HistoryPanel {
         legend: true,
+        // The note names the reference range of both normalized panels.
+        note: NORMALIZED_OBJECTIVES_NOTE.into(),
         y_limits: Some((-0.05, 1.05)),
         tick_count: Some(SCALARIZED_TICKS),
         ..HistoryPanel::new(

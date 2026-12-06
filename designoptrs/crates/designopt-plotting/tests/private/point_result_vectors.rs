@@ -277,7 +277,7 @@ fn pareto_archive_rules_match_the_reference_vectors() {
             "{name}"
         );
         assert_eq!(
-            ringed_rows(population.view(), objectives.view()).0,
+            member_rows(population.view(), objectives.view()).1,
             indices(&expected["ringed_population_rows"]),
             "{name}"
         );

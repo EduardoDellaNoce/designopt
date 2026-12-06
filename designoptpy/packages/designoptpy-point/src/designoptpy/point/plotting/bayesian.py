@@ -45,6 +45,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 from numpy.typing import ArrayLike
 
@@ -79,6 +80,7 @@ from .base import (
     _target_axes,
     _tick_number,
 )
+from .results import _center_legends
 
 type ObjectiveCurve = Literal["evaluate", "omit"] | ArrayLike
 """Source of the objective curve of the Bayesian progress frames.
@@ -408,6 +410,10 @@ _HISTORY_LEGEND_LABELS: dict[BayesianAcquisitionKind, str] = {
 }
 """Legend label of each score kind in the history view."""
 
+PANEL_TITLE_PAD = 9.0
+"""Gap in points between the title lines of the lower panel and the panel: about one line of the
+title text, as in DesignOptRs."""
+
 
 @dataclass(frozen=True, slots=True)
 class _ScoreTexts:
@@ -667,6 +673,7 @@ def _bayesian_progress_frame(
         panel_title,
         loc="left",
         fontsize=plt.rcParams["legend.fontsize"],
+        pad=PANEL_TITLE_PAD,
     )
     acquisition_axis.set_xlabel("$x_{1}$")
     return figure, axis, acquisition_axis
@@ -713,6 +720,7 @@ def _name_selected_design(acquisition_axis: Axes, design: float) -> None:
         ),
         loc="left",
         fontsize=plt.rcParams["legend.fontsize"],
+        pad=PANEL_TITLE_PAD,
     )
 
 
@@ -1005,6 +1013,8 @@ def plot_bayesian_progress_1d(
         for frame_axis in figure.axes:
             box = frame_axis.get_position()
             frame_axis.set_position((FRAME_LEFT, box.y0, box.x1 - FRAME_LEFT, box.height))
+        # The legend is centered over the prediction panel, as in DesignOptRs.
+        _center_legends([axis])
         if folder is not None:
             # Render into a temporary sibling first; a failed frame keeps the previous bytes.
             _save_point_figure(figure, folder / filename, keyword_save_options)
@@ -1082,9 +1092,10 @@ def plot_bayesian_progress_1d(
                 acquisition_axis.text(
                     _note_position(acquisition_axis, record.evaluated_points[:, 0]),
                     0.5,
-                    f"{score_texts.zero_name}\nnumerically zero on the whole grid\n"
-                    f"(largest {_number(top)}, {scale_label} {_number(scale)});\n"
-                    "the search still returns\nits candidate with the largest value",
+                    f"largest {score_texts.zero_name}\n"
+                    f"on the grid: {_number(top)}, numerically zero\n"
+                    f"({scale_label} {_number(scale)});\n"
+                    "the search still selects\na highest-scoring candidate",
                     transform=acquisition_axis.transAxes,
                     ha="center",
                     va="center",
@@ -1308,6 +1319,7 @@ def plot_bayesian_history(
             panel_title,
             loc="left",
             fontsize=plt.rcParams["legend.fontsize"],
+            pad=PANEL_TITLE_PAD,
         )
         _iteration_axis(acquisition_axis)
         acquisition_axis.set_xlabel("iteration (0: initial designs)")
@@ -1318,7 +1330,22 @@ def plot_bayesian_history(
             "iterations retained"
         )
         if include_legend:
-            upper, lower = [objective_line, *open_markers], score_lines
+            # The squares of PF alone stand alone in the panel, so their key has no line.
+            score_keys = [
+                Line2D(
+                    [],
+                    [],
+                    linestyle="None",
+                    marker=line.get_marker(),
+                    markersize=line.get_markersize(),
+                    color=line.get_color(),
+                    label=line.get_label(),
+                )
+                if kind == "feasibility"
+                else line
+                for line, kind in zip(score_lines, series_kinds, strict=True)
+            ]
+            upper, lower = [objective_line, *open_markers], score_keys
             # Two columns fill column by column, so this order puts the incumbent entries in the
             # first row and the score entries in the second, as in DesignOptRs.
             handles = (
@@ -1335,6 +1362,7 @@ def plot_bayesian_history(
                 # One column lists the incumbent entries first.
                 _legend_above(objective_axis, [*upper, *lower], max_columns=1)
     _finish_owned_figure(figure)
+    _center_legends([objective_axis])
     return _finalize_plot(
         PlotResult(figure=figure, axes=(objective_axis, acquisition_axis)),
         plot_options,

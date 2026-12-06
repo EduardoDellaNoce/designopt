@@ -362,8 +362,8 @@
       0.0,
       0.0
      ],
-     "zero_note_first_line": "expected improvement",
-     "zero_note_last_line": "its candidate with the largest value",
+     "zero_note_first_line": "largest expected improvement",
+     "zero_note_last_line": "a highest-scoring candidate",
      "zero_note_largest": 0.0,
      "zero_note_scale_label": "objective range",
      "zero_note_scale": 1.5
@@ -393,8 +393,8 @@
       0.0,
       0.0
      ],
-     "zero_note_first_line": "expected improvement",
-     "zero_note_last_line": "its candidate with the largest value",
+     "zero_note_first_line": "largest expected improvement",
+     "zero_note_last_line": "a highest-scoring candidate",
      "zero_note_largest": 0.0,
      "zero_note_scale_label": "objective range",
      "zero_note_scale": 1.5
@@ -433,8 +433,8 @@
       0.0,
       0.0
      ],
-     "zero_note_first_line": "probability of improvement",
-     "zero_note_last_line": "its candidate with the largest value",
+     "zero_note_first_line": "largest probability of improvement",
+     "zero_note_last_line": "a highest-scoring candidate",
      "zero_note_largest": 0.0,
      "zero_note_scale_label": "scale",
      "zero_note_scale": 1.0
@@ -464,8 +464,8 @@
       0.0,
       0.0
      ],
-     "zero_note_first_line": "probability of improvement",
-     "zero_note_last_line": "its candidate with the largest value",
+     "zero_note_first_line": "largest probability of improvement",
+     "zero_note_last_line": "a highest-scoring candidate",
      "zero_note_largest": 0.0,
      "zero_note_scale_label": "scale",
      "zero_note_scale": 1.0

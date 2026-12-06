@@ -422,7 +422,7 @@
      ],
      "acquisition_title": "acquisition: expected improvement (EI) of the previous model\ndotted line: selected design",
      "acquisition_notes": [
-      "expected improvement\nnumerically zero on the whole grid\n(largest 0, objective range 1.50);\nthe search still returns\nits candidate with the largest value"
+      "largest expected improvement\non the grid: 0, numerically zero\n(objective range 1.50);\nthe search still selects\na highest-scoring candidate"
      ]
     },
     {
@@ -514,7 +514,7 @@
      ],
      "acquisition_title": "acquisition: expected improvement (EI) of the previous model\ndotted line: selected design",
      "acquisition_notes": [
-      "expected improvement\nnumerically zero on the whole grid\n(largest 0, objective range 1.50);\nthe search still returns\nits candidate with the largest value"
+      "largest expected improvement\non the grid: 0, numerically zero\n(objective range 1.50);\nthe search still selects\na highest-scoring candidate"
      ]
     }
    ]
@@ -683,7 +683,7 @@
      ],
      "acquisition_title": "acquisition: expected improvement (EI) of the previous model\ndotted line: selected design",
      "acquisition_notes": [
-      "expected improvement\nnumerically zero on the whole grid\n(largest $1.76 \\times 10^{-16}$, objective range 1.50);\nthe search still returns\nits candidate with the largest value"
+      "largest expected improvement\non the grid: $1.76 \\times 10^{-16}$, numerically zero\n(objective range 1.50);\nthe search still selects\na highest-scoring candidate"
      ]
     },
     {
@@ -775,7 +775,7 @@
      ],
      "acquisition_title": "acquisition: expected improvement (EI) of the previous model\ndotted line: selected design",
      "acquisition_notes": [
-      "expected improvement\nnumerically zero on the whole grid\n(largest 0, objective range 1.50);\nthe search still returns\nits candidate with the largest value"
+      "largest expected improvement\non the grid: 0, numerically zero\n(objective range 1.50);\nthe search still selects\na highest-scoring candidate"
      ]
     }
    ]

@@ -159,7 +159,7 @@ SURFACE_COLORMAP = LinearSegmentedColormap.from_list("designopt_surface", ["#E8E
 QUICK_SUMMARY_LEVELS = 10
 """Contour levels of the quick-summary landscape: the dashboard default, so both show one key."""
 
-LANDSCAPE_COLUMN_WIDTH = 1.6
+LANDSCAPE_COLUMN_WIDTH = 1.3
 """Width of the landscape column of the quick summary, relative to a history column."""
 
 SURFACE_VIEW = (35.0, 25.0)
@@ -185,6 +185,11 @@ SCALARIZED_KEY_WIDTH = 0.06
 
 SCALARIZED_COLUMN_PAD = 0.04
 """Padding in inches around each panel of the scalarized view; the style default is wider."""
+
+NORMALIZED_OBJECTIVES_NOTE = (
+    "each objective scaled to [0, 1]\nby its own recorded minimum and maximum"
+)
+"""Note above the normalized panels of the scalarized view: the reference range of each column."""
 
 SCALARIZED_MAGNITUDE_LIMIT = 1e307
 """Largest finite objective magnitude that the scalarized objective view draws.
@@ -396,6 +401,7 @@ def plot_results(
                 width_factor=1.6,
             )
     _finish_owned_figure(figure)
+    _center_legends(axes)
     return PlotResult(figure=figure, axes=axes)
 
 
@@ -662,6 +668,16 @@ def plot_point_optimization_results(
     normalized_axes: list[Axes] = []
     pairwise_axes: list[Axes] = []
     pairwise_mappable: PathCollection | None = None
+    # In the grid structure, the normalized row lies just below the design-variable panel and
+    # draws the same curves, so one legend in one row above that panel names both rows. A
+    # variable normalized by its history range keeps the legend of the normalized row, which
+    # names that range.
+    shared_variable_legend = (
+        make_normalized_design_variable_plots
+        and normalized_structure == "grid"
+        and normalized_names == list(names)
+    )
+    row_legend_axes: list[Axes] = []
 
     # A row of spatial panels (equal-aspect slices, projections, the surface) is taller than a
     # row of histories: its square panels need the height, and a history reads well wider.
@@ -691,7 +707,7 @@ def plot_point_optimization_results(
                     axis, iterations, history, names, line_type=renderer, options=styles.path
                 )
                 axis.set_ylabel("design variable")
-                _legend_above(axis, max_columns=4)
+                _legend_above(axis, max_columns=dimension if shared_variable_legend else 4)
             elif panel == "objective_history":
                 _plot_objective_history(
                     axis,
@@ -978,10 +994,13 @@ def plot_point_optimization_results(
                 axis.set_proj_type("ortho")
                 axis.view_init(elev=SURFACE_VIEW[1], azim=SURFACE_VIEW[0])
                 axis.set_box_aspect((1.0, 1.0, 1.0), zoom=SURFACE_ZOOM)
-                # A wire box without panes or pane grids, as in DesignOptRs.
+                # A wire box without panes or pane grids, and horizontal axis names, as in
+                # DesignOptRs.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
                     coordinate_axis.set_pane_color((1.0, 1.0, 1.0, 0.0))
                     coordinate_axis.pane.set_edgecolor("none")
+                    coordinate_axis.set_rotate_label(False)
+                    coordinate_axis.label.set_rotation(0.0)
                 axis.grid(False)
                 if use_design_space_as_axis_limits:
                     axis.set_xlim(*_design_limits(result, 0))
@@ -1021,9 +1040,12 @@ def plot_point_optimization_results(
             if panel != "surface":
                 _set_grid(axis, show_grid)
         # The normalized panels share their variables, so one legend names the curves of both:
-        # centered over their grid row, or above each panel in another structure.
+        # the design-variable legend above them, one legend centered over their grid row, or
+        # one above each panel in another structure.
         if len(normalized_axes) == 2 and normalized_structure == "grid":
-            _row_legend(figure, normalized_axes, max_columns=dimension)
+            if not shared_variable_legend:
+                _row_legend(figure, normalized_axes, max_columns=dimension)
+                row_legend_axes.append(normalized_axes[0])
         else:
             for axis in normalized_axes:
                 _legend_above(axis, max_columns=4)
@@ -1033,6 +1055,7 @@ def plot_point_optimization_results(
             first_row = pairwise_rows[min(pairwise_rows)]
             if len(first_row) == columns > 1:
                 legend = _row_legend(figure, first_row, pairwise_handles, max_columns=4)
+                row_legend_axes.append(first_row[0])
             else:
                 legend = _legend_above(first_row[0], pairwise_handles, max_columns=4)
             if legend is not None:
@@ -1050,6 +1073,7 @@ def plot_point_optimization_results(
 
         axes = tuple(axes_list)
     _finish_owned_figure(figure)
+    _center_legends([axis for axis in axes_list if axis not in row_legend_axes])
     return _finalize_plot(
         PlotResult(figure=figure, axes=axes), plot_options, "optimization_results.png"
     )
@@ -1116,6 +1140,52 @@ def _row_legend(
     for axis in row_axes:
         axis.set_title(" ", pad=height + 4.0, fontsize=1.0)
     return legend
+
+
+def _center_legends(axes: Sequence[Axes]) -> None:
+    """Center the legend above each axes over its panel, inside the figure.
+
+    Call it on a finished figure, after
+    :func:`designoptpy.point.plotting.base._finish_owned_figure`, which can rebuild a legend at
+    the left edge of its panel. In a figure with a layout engine, each legend leaves the layout
+    and a blank title reserves its height (see
+    :func:`designoptpy.point.plotting.base._place_legend_in_column`), so a legend wider than its
+    panel does not narrow the panel. A legend wider than the room around its panel moves inward
+    until it ends inside the figure. The title lines and the entries are centered too.
+
+    Parameters
+    ----------
+    axes : Sequence[Axes]
+        Panels of one figure whose legends are centered; an axes without a legend stays
+        unchanged. A panel with a title of its own keeps its legend in the layout.
+    """
+    legends = [(axis, legend) for axis in axes if (legend := axis.get_legend()) is not None]
+    figure = axes[0].get_figure(root=True) if axes else None
+    if not legends or figure is None:
+        return
+    for axis, legend in legends:
+        legend.set_alignment("center")
+        legend.get_title().set_multialignment("center")
+        if (
+            figure.get_layout_engine() is not None
+            and legend.get_in_layout()
+            and not axis.get_title().strip()
+        ):
+            height = legend.get_window_extent().height * 72.0 / figure.dpi
+            legend.set_in_layout(False)
+            axis.set_title(" ", pad=height + 4.0, fontsize=1.0)
+    # The layout settles first, so each panel has its final place.
+    figure.draw_without_rendering()
+    room = figure.bbox.width
+    for axis, legend in legends:
+        box = axis.get_window_extent()
+        width = legend.get_window_extent().width
+        center = min(max(0.5 * (box.x0 + box.x1), 0.5 * width + 4.0), room - 0.5 * width - 4.0)
+        legend.set_loc("lower center")
+        legend.set_bbox_to_anchor(
+            (center / room, 1.01),
+            transform=blended_transform_factory(figure.transFigure, axis.transAxes),
+        )
 
 
 def _shaded_surface_colors(
@@ -1522,8 +1592,10 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
     """Put ticks on the two end values of a linear colorbar and keep the inner ticks between.
 
     An inner tick within 8 % of the range of an end value is left out, so no two labels overlap.
-    The end labels have the number form of :func:`_tick_number`; the inner labels share the
-    decimals of their step, for example ``1.60`` beside ``1.65``, as in DesignOptRs.
+    The inner labels share the decimals of their step, for example ``1.60`` beside ``1.65``, as
+    in DesignOptRs. The end labels have the number form of :func:`_tick_number`, with at least
+    the decimals of the inner labels (``1.80``, not ``1.8``), so an end value does not look
+    rounded.
 
     Parameters
     ----------
@@ -1550,10 +1622,20 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
             for tick in inner
         ]
     else:
+        decimals = 0
         inner_labels = [_tick_number(tick, None) for tick in inner]
+
+    def end_label(value: float) -> str:
+        """Return the end label with at least the decimals of the inner labels."""
+        text = _tick_number(value, None)
+        # Only a plain nonnegative decimal can take more decimals; the value is rounded again.
+        if not text.replace(".", "", 1).isdigit() or len(text.partition(".")[2]) >= decimals:
+            return text
+        return f"{value:.{decimals}f}"
+
     colorbar.set_ticks(
         [low, *inner, high],
-        labels=[_tick_number(low, None), *inner_labels, _tick_number(high, None)],
+        labels=[end_label(low), *inner_labels, end_label(high)],
     )
 
 
@@ -2008,8 +2090,10 @@ def plot_point_multiobjective_optimization_results(
     it draws every objective of the archive designs over that variable, one marker shape per
     objective. Each archive design has the same color in both panels: its first objective value
     on a light-to-dark blue scale, with a colorbar. The colors therefore link a point of the front
-    to its design. Final members that are not in the archive are dark open squares on a white
-    halo, drawn last, so they stay visible on a dense archive.
+    to its design. A final member that is in the archive gets a dark open circle around its
+    archive marker; a final member that is not in the archive is a dark open square. Both lie on a
+    white halo, above the archive, so they stay visible on a dense archive. Their legend entries
+    count the final members, so members with one objective vector count separately.
 
     Parameters
     ----------
@@ -2112,34 +2196,41 @@ def plot_point_multiobjective_optimization_results(
         objective_axis, design_axis = axes
         symbols: list[Artist] = []
         if show_population:
-            # Members on the front already show as Pareto designs; rings mark only the others,
-            # so the colors of the front stay visible. Membership is exact equality with an
-            # archive row, so a distinct dominated member close to the front keeps its ring.
+            # A member in the archive gets an open circle around its archive marker, so the
+            # color of the marker stays visible; a member outside it gets an open square.
+            # Membership is exact equality with an archive row, so a distinct dominated member
+            # close to the front keeps its square.
             members = np.asarray(result.final_population_objectives, dtype=np.float64)
             on_front = np.array(
                 [bool(np.any(np.all(row == result.pareto_objectives, axis=1))) for row in members],
                 dtype=bool,
             ).reshape(-1)
-            others = members[~on_front] if members.size else members
-            off_front = objective_axis.scatter(
-                others[:, 0] if others.size else [],
-                others[:, 1] if others.size else [],
-                label="final member not in the archive",
-                **_artist_options(
-                    {
-                        "facecolors": "none",
-                        "edgecolors": darker_color(_POPULATION_RING_COLOR, 0.5),
-                        "s": 42.0,
-                        "marker": "s",
-                        "linewidths": 1.1,
-                        "zorder": 4.0,
-                        "path_effects": [patheffects.withStroke(linewidth=2.8, foreground="white")],
-                    },
-                    styles.final_population,
-                ),
-            )
-            if others.size:
-                symbols.append(off_front)
+            for inside, marker, zorder in ((True, "o", 3.5), (False, "s", 4.0)):
+                group = members[on_front == inside] if members.size else members
+                # A member with a nonfinite value has no place, so no entry counts it.
+                count = int(np.sum(np.all(np.isfinite(group), axis=1))) if group.size else 0
+                state = "archived" if inside else "not archived"
+                marks = objective_axis.scatter(
+                    group[:, 0] if group.size else [],
+                    group[:, 1] if group.size else [],
+                    label=f"final member, {state} ({count})",
+                    **_artist_options(
+                        {
+                            "facecolors": "none",
+                            "edgecolors": darker_color(_POPULATION_RING_COLOR, 0.5),
+                            "s": 42.0,
+                            "marker": marker,
+                            "linewidths": 1.1,
+                            "zorder": zorder,
+                            "path_effects": [
+                                patheffects.withStroke(linewidth=2.8, foreground="white")
+                            ],
+                        },
+                        styles.final_population,
+                    ),
+                )
+                if count:
+                    symbols.append(marks)
         # The markers of a dense archive cover a joining line, so only a sparse archive has one.
         if not dense:
             front_artists = _plot_history(
@@ -2177,6 +2268,7 @@ def plot_point_multiobjective_optimization_results(
         objective_legend.set_alignment("center")
         objective_legend.set_loc("lower center")
         objective_legend.set_bbox_to_anchor((0.5, 1.01), transform=objective_axis.transAxes)
+        objective_legend.get_title().set_multialignment("center")
         _secondary_heading(objective_legend.get_title())
         if value_colors:
             # A value-colored entry shows the middle of the ramp, not the first design.
@@ -2294,10 +2386,26 @@ def plot_point_multiobjective_optimization_results(
         for axis in axes:
             _set_grid(axis, show_grid)
     _finish_owned_figure(figure)
+    figure.draw_without_rendering()
+    legend_title = objective_axis.get_legend().get_title()
+    if heading is not None and legend_title.get_text():
+        # The two headings start at one height, as in DesignOptRs. The design heading moves up
+        # within the band that the taller objective heading and legend already take, so the
+        # layout stays.
+        rise = legend_title.get_window_extent().y1 - heading.get_window_extent().y1
+        if rise > 0.0:
+            size, color = heading.get_fontsize(), heading.get_color()
+            with _figure_context(True):
+                heading = design_axis.set_title(
+                    heading.get_text(),
+                    loc="center",
+                    y=1.0 + rise / design_axis.get_window_extent().height,
+                    fontsize=size,
+                    color=color,
+                )
     if magnified is not None and heading is not None:
         # Screen units per data unit of the narrow axis over those of the wide axis, so the
         # number includes the shape of the drawn panel, not only the ratio of the data spans.
-        figure.draw_without_rendering()
         narrow_axis, x_span, y_span = magnified
         box = design_axis.get_window_extent()
         x_scale, y_scale = box.width / x_span, box.height / y_span
@@ -2521,7 +2629,8 @@ def plot_point_scalarized_objective_results(
           (identifier ``"scalarized-difference"``). A panel whose final value is unavailable
           draws no curve and says "final value unavailable".
         - Last row: the normalized values of all objectives, y range ``[-0.05, 1.05]``
-          (``"scalarized-normalized"``), and the normalized final minus current values with a
+          (``"scalarized-normalized"``), with :data:`NORMALIZED_OBJECTIVES_NOTE` above the
+          legend, and the normalized final minus current values with a
           dotted zero line (``"scalarized-normalized-difference"``); a column whose final value
           is unavailable draws no curve there.
 
@@ -2756,7 +2865,16 @@ def plot_point_scalarized_objective_results(
         normalized_axis.set_ylim(-0.05, 1.05)
         normalized_axis.set_ylabel("normalized objective")
         _place_legend_in_column(normalized_axis, 0.0)
-        _legend_above(normalized_axis, max_columns=4, width_factor=1.6)
+        # The note names the reference range of both normalized panels.
+        normalized_legend = _legend_above(
+            normalized_axis,
+            title=NORMALIZED_OBJECTIVES_NOTE,
+            max_columns=4,
+            heading=False,
+            width_factor=1.6,
+        )
+        if normalized_legend is not None:
+            _secondary_heading(normalized_legend.get_title())
         normalized_difference_axis = figure.add_subplot(grid[2 + pair_rows, 1])
         available = [int(column) for column in np.flatnonzero(np.isfinite(masked[-1]))]
         if available:
@@ -2790,6 +2908,7 @@ def plot_point_scalarized_objective_results(
             normalized_difference_axis,
         )
     _finish_owned_figure(figure)
+    _center_legends([projection_axes[0], normalized_axis])
     return _finalize_plot(
         PlotResult(figure, axes), plot_options, "scalarized_objective_results.png"
     )

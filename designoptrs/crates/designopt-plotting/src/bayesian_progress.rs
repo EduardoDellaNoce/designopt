@@ -25,6 +25,12 @@ const NEW_LABEL: &str = "new design";
 /// frame. The initial frame uses one of them.
 const TITLE_LINES: usize = 2;
 
+/// Height in pixels of the empty band above the lower panel of a stack that the title band
+/// overlaps. A panel without title or legend has a 26-pixel band above its data area; 12 pixels
+/// of it stay, about one text line between the title lines and the data area. The lower panel
+/// is this much taller, so the figure keeps its size.
+const LOWER_BAND_OVERLAP: f64 = 14.0;
+
 /// Multiplication sign of the score texts (U+00D7).
 const TIMES: &str = "\u{d7}";
 /// Second title line of a frame whose score uses the feasibility models.
@@ -354,10 +360,10 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// models; dotted line: selected design`, and the zero-note name `A × PF`. `Feasibility` gives
 /// `probability of` / `feasibility`, `acquisition: probability of feasibility (PF); no feasible
 /// observation yet` with the same second line, and `probability of feasibility`. A numerically
-/// zero acquisition ([`BayesianAcquisitionPanel::is_numerically_zero`]) notes `<name>` /
-/// `numerically zero on the whole grid` / `(largest <v>, <scale_label> <s>);` / `the search still
-/// returns` / `its candidate with the largest value` on the axis range `[0, 1]` without vertical
-/// tick labels (numbers with three significant digits). The note stands in the widest gap between
+/// zero acquisition ([`BayesianAcquisitionPanel::is_numerically_zero`]) notes `largest <name>` /
+/// `on the grid: <v>, numerically zero` / `(<scale_label> <s>);` / `the search still selects` /
+/// `a highest-scoring candidate` on the axis range `[0, 1]` without vertical tick labels (numbers with
+/// three significant digits). The note stands in the widest gap between
 /// the selected-design lines and the panel edges.
 ///
 /// `plotted` counts the finite grid points, objective-curve points, and designs; `skipped` the
@@ -664,9 +670,12 @@ pub fn bayesian_frame_svg(
     // Acquisition panel: title lines above it, the curve or a note inside it.
     let zero = acquisition.is_numerically_zero();
     let curve = acquisition.values.as_ref().filter(|_| !zero);
+    // The stack overlaps part of the empty band above the lower panel (`LOWER_BAND_OVERLAP`),
+    // so the panel is that much taller and the figure keeps its size.
     let lower_options = FigureOptions {
         title: String::new(),
-        height: (figure.height as f64 * 1.6 / 3.0).round().max(160.0) as u32,
+        height: (figure.height as f64 * 1.6 / 3.0).round().max(160.0) as u32
+            + LOWER_BAND_OVERLAP as u32,
         ..figure.clone()
     };
     let lower_axes = AxesOptions {
@@ -748,16 +757,18 @@ pub fn bayesian_frame_svg(
                 .as_ref()
                 .expect("a numerically zero panel has a zero test");
             vec![
-                score_name.to_string(),
-                "numerically zero on the whole grid".into(),
+                format!("largest {score_name}"),
                 format!(
-                    "(largest {}, {} {});",
-                    crate::field::number_text(values.iter().copied().fold(0.0, f64::max)),
+                    "on the grid: {}, numerically zero",
+                    crate::field::number_text(values.iter().copied().fold(0.0, f64::max))
+                ),
+                format!(
+                    "({} {});",
                     test.scale_label,
                     crate::field::number_text(test.scale)
                 ),
-                "the search still returns".into(),
-                "its candidate with the largest value".into(),
+                "the search still selects".into(),
+                "a highest-scoring candidate".into(),
             ]
         }
         Some(_) => Vec::new(),
@@ -917,7 +928,11 @@ fn stacked_figure(
     let note_size = note_size(text);
     let title_band = 6.0 + (note_size + 4.0) * band_lines as f64;
     let first_title_line = band_lines - title_lines.len();
-    let lower_top = upper.height + title_band;
+    // The lower panel has no title or legend, so its band above the data area is empty; the
+    // stack overlaps part of it, and about one text line stays between the title lines and the
+    // data area.
+    let overlap = LOWER_BAND_OVERLAP.min(lower.data_box.0);
+    let lower_top = upper.height + title_band - overlap;
     let height = (lower_top + lower.height + 4.0).round();
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
@@ -933,15 +948,7 @@ fn stacked_figure(
         (width, upper.height as u32),
         (width, upper.height as u32),
     );
-    for (i, line) in title_lines.iter().enumerate() {
-        write!(
-            svg,
-            "<text x=\"{left:.2}\" y=\"{:.2}\" font-size=\"{note_size}\">{}</text>",
-            upper.height + 4.0 + (note_size + 4.0) * ((first_title_line + i) as f64 + 0.8),
-            escape(line)
-        )
-        .unwrap();
-    }
+    // The title lines come after the lower panel, whose background covers the overlapped band.
     crate::panels::nest(
         &mut svg,
         &panel_body(&lower.document)?,
@@ -951,6 +958,15 @@ fn stacked_figure(
         (width, lower.height as u32),
         (width, lower.height as u32),
     );
+    for (i, line) in title_lines.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{left:.2}\" y=\"{:.2}\" font-size=\"{note_size}\">{}</text>",
+            upper.height + 4.0 + (note_size + 4.0) * ((first_title_line + i) as f64 + 0.8),
+            escape(line)
+        )
+        .unwrap();
+    }
     let label_x = (left - 75.0).max(18.0);
     for (panel, offset) in [(&upper, 0.0), (&lower, lower_top)] {
         let (top, data_height) = panel.data_box;
@@ -1268,14 +1284,20 @@ pub fn bayesian_history_svg(
             ));
         }
         for (index, (text, color, shape)) in entries.into_iter().enumerate() {
-            legend.push(LegendEntry {
-                text: escape(&text),
-                handle: Handle::Line {
+            // The squares of PF alone stand alone in the panel, so their key has no line.
+            let handle = if text == BayesianScoreKind::Feasibility.legend_label() {
+                Handle::Marker { color, shape }
+            } else {
+                Handle::Line {
                     color,
                     width: HISTORY_LINE_WIDTH,
                     dash: None,
                     marker: Some(shape),
-                },
+                }
+            };
+            legend.push(LegendEntry {
+                text: escape(&text),
+                handle,
             });
             if index == 0 && !without_feasible.is_empty() {
                 legend.push(LegendEntry {
@@ -1407,9 +1429,12 @@ pub fn bayesian_history_svg(
     )
     .values;
     let ticks = Some(&iteration_ticks);
+    // The stack overlaps part of the empty band above the lower panel (`LOWER_BAND_OVERLAP`);
+    // the two panels share that height, so the figure keeps its size.
     let shift = ((trial.1.height - trial.0.height) / 2.0).round();
-    let total = 2 * figure.height;
-    let upper_height = (f64::from(figure.height) + shift).clamp(0.0, f64::from(total)) as u32;
+    let total = 2 * figure.height + LOWER_BAND_OVERLAP as u32;
+    let upper_height = (f64::from(figure.height) + shift + LOWER_BAND_OVERLAP / 2.0)
+        .clamp(0.0, f64::from(total)) as u32;
     let (mut upper, mut lower) = match (
         upper_canvas(upper_height, ticks),
         lower_canvas(total - upper_height, ticks),
@@ -1418,7 +1443,7 @@ pub fn bayesian_history_svg(
         // A figure too small for the shift keeps two panels of one figure height.
         _ => (
             upper_canvas(figure.height, ticks)?,
-            lower_canvas(figure.height, ticks)?,
+            lower_canvas(figure.height + LOWER_BAND_OVERLAP as u32, ticks)?,
         ),
     };
     let (shown_incumbents, skipped_incumbents) = history_line(
