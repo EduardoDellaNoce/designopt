@@ -1397,7 +1397,8 @@ impl<'a> Ctx<'a> {
                 dy: -4.0,
                 text: "V_k = V_(k-1)".into(),
                 anchor: Anchor::Start,
-                color: RATIO_REFERENCE_COLOR,
+                // Dark text, as the other guide names: the line grey is too light for text.
+                color: NEUTRAL_COLOR,
                 size: FigureText::STANDARD.text,
                 clip: true,
             });

@@ -4975,7 +4975,9 @@ def _comparison_final_figure(
                     )
     axes[0].set_yticks(positions, [label for label, _, _ in rows])
     axes[0].set_ylim(-0.7, count - 0.3)
-    axes[0].set_xlabel(_panel_label("last normalized measure\n" + normalized_label))
+    # Two short lines: one line "last normalized measure" is wider than the panel and runs
+    # into the label of the purity panel.
+    axes[0].set_xlabel(_panel_label("last normalized\nmeasure " + normalized_label))
     finite_measure = last_measure[np.isfinite(last_measure)]
     if finite_measure.size:
         _log_if_wide(axes[0], [finite_measure], "x")
@@ -4986,6 +4988,13 @@ def _comparison_final_figure(
                 _two_ticks(axes[0])
             else:
                 axes[0].xaxis.set_major_locator(MaxNLocator(nbins=4, steps=_TICK_STEPS))
+                low, high = sorted(axes[0].get_xlim())
+                shown = [tick for tick in axes[0].get_xticks() if low <= tick <= high]
+                texts = axes[0].xaxis.get_major_formatter().format_ticks(shown)
+                # Four tick labels of five or more digits, such as 0.0015, touch in this
+                # panel, which shares its width with the run names.
+                if max((len(re.sub(r"[^0-9.]", "", text)) for text in texts), default=0) > 4:
+                    _two_ticks(axes[0])
     else:
         axes[0].set_xticks([])
     axes[1].set_xlabel(_panel_label("last sample purity"))
