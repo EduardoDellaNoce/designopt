@@ -2097,7 +2097,9 @@ pub struct MovableNodeTrussFigure {
 ///
 /// Each region is classified on a grid over its plot envelope with the step 0.01 (2D) or 0.05
 /// (3D) of each envelope width (`sso_figures::region_slice`). The figure size is
-/// [`crate::PANEL_SIZE`] times `study.figure_size_multiplier`. The primitive limit is raised to
+/// [`crate::PANEL_SIZE`] times `study.figure_size_multiplier`; a spatial figure is square, with
+/// the panel height as its side, because a spatial scene is about as tall as it is wide. The
+/// primitive limit is raised to
 /// the primitive count of the figure, so a large figure is never subsampled. A spatial study is
 /// viewed orthographically from [`movable_node_view_angles`], else from the default camera, and
 /// the figure keeps the scene and camera for the rotation of [`write_movable_node_figure`].
@@ -2277,8 +2279,14 @@ pub fn movable_node_truss_figure(
         })
         .sum();
     let primitives = members_and_markers + region_primitives + 6 + 3 * positions.nrows();
+    // A square spatial figure keeps the scale of the scene and has no blank side bands.
+    let width = if three_d {
+        defaults.height
+    } else {
+        defaults.width
+    };
     let options = FigureOptions {
-        width: (f64::from(defaults.width) * multiplier).round() as u32,
+        width: (f64::from(width) * multiplier).round() as u32,
         height: (f64::from(defaults.height) * multiplier).round() as u32,
         max_points: defaults.max_points.max(primitives),
         ..defaults

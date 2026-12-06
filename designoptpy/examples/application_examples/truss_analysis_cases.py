@@ -439,10 +439,11 @@ def _draw_case(
     scale, and compression bars are dashed. Open circles mark the zero-force bars in the stress
     panel, and the key lists "zero force" only when such a bar exists. The geometric strain is
     shown in units of 10^-6 (microstrain), so its scale needs no separate power of ten.
-    Two-dimensional panels share their limits, so the three drawings have one scale.
+    The panels share their limits, so the three drawings have one scale.
     Three-dimensional panels use an orthographic view.
     """
     from matplotlib.lines import Line2D
+    from matplotlib.ticker import MaxNLocator, MultipleLocator
     from mpl_toolkits.mplot3d.axes3d import Axes3D
 
     from designoptpy.core.plotting.style import NEUTRAL_COLOR, SIGNED_COLORMAP
@@ -501,10 +502,16 @@ def _draw_case(
         sign_key=False,
     )
     stress.set_title("Stress")
-    if positions.shape[1] == 2:
-        # One scale for the three drawings: the union of the limits of every panel.
-        low = np.min([[axes.get_xlim()[0], axes.get_ylim()[0]] for axes in panels], axis=0)
-        high = np.max([[axes.get_xlim()[1], axes.get_ylim()[1]] for axes in panels], axis=0)
+
+    # One scale for the three drawings: the union of the limits of every panel. The deformation
+    # panel holds the deformed nodes and the load arrows, so the union holds them too.
+    def limits_of(axes: Axes) -> list[tuple[float, float]]:
+        if isinstance(axes, Axes3D):
+            return [axes.get_xlim(), axes.get_ylim(), axes.get_zlim()]
+        return [axes.get_xlim(), axes.get_ylim()]
+
+    every = np.array([limits_of(axes) for axes in panels])
+    shared = np.column_stack([every[:, :, 0].min(axis=0), every[:, :, 1].max(axis=0)])
     for axes in panels:
         axes.set_aspect("equal")
         axes.set_xlabel("x (mm)")
@@ -519,16 +526,25 @@ def _draw_case(
             # The rotated x and y labels move outward, clear of the tick labels.
             for axis in (axes.xaxis, axes.yaxis):
                 axis.labelpad = 10
-            limits = (axes.get_xlim(), axes.get_ylim(), axes.get_zlim())
+            axes.set_xlim(*shared[0])
+            axes.set_ylim(*shared[1])
+            axes.set_zlim(*shared[2])
             # A zoom below one keeps the tick and axis labels inside the axes area, where the
             # layout leaves room for them; the layout does not count 3-D axis labels.
-            axes.set_box_aspect([upper - lower for lower, upper in limits], zoom=0.9)
+            axes.set_box_aspect(shared[:, 1] - shared[:, 0], zoom=0.9)
             # Few ticks: the orthographic view foreshortens the depth axis, and dense tick
             # labels there would overlap.
             axes.locator_params(nbins=3)
         else:
-            axes.set_xlim(low[0], high[0])
-            axes.set_ylim(low[1], high[1])
+            axes.set_xlim(*shared[0])
+            axes.set_ylim(*shared[1])
+            # One tick step on both axes of a drawing to scale, so the grid cells are square: the
+            # round step of at most six intervals along the longer side.
+            longer = shared[np.argmax(shared[:, 1] - shared[:, 0])]
+            locator = MaxNLocator(nbins=6, steps=[1, 2, 2.5, 5, 10])
+            step = float(np.diff(locator.tick_values(*longer)[:2])[0])
+            axes.xaxis.set_major_locator(MultipleLocator(step))
+            axes.yaxis.set_major_locator(MultipleLocator(step))
     # The shared key: the geometries and the analysis inputs of the first panel, then the line
     # styles of the response panels. The sign colors are the two ends of the signed color scale.
     handles: list[Artist] = [undeformed]

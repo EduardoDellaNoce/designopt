@@ -513,7 +513,7 @@ fn view_angles_match_the_reference_vector() {
     }
 }
 
-/// A spatial figure returns its static view, its rotation scene, and the catalogue camera at the entry size.
+/// A spatial figure returns its static view, its rotation scene, and the catalogue camera at the square entry size.
 #[test]
 fn spatial_figure_has_a_scene_and_a_camera() {
     let study = movable_node_truss_study(MovableNodeTrussStudyName::NineCoordinateSpatial);
@@ -533,10 +533,11 @@ fn spatial_figure_has_a_scene_and_a_camera() {
     let (azimuth, elevation) = movable_node_view_angles(&study).unwrap();
     assert_eq!((camera.azimuth, camera.elevation), (azimuth, elevation));
     assert_eq!(camera.axis_labels[2], "z (mm)");
-    let [width, height] = PANEL_SIZE;
+    // A spatial figure is square, with the panel height as its side.
+    let [_, height] = PANEL_SIZE;
     assert_eq!(
         (figure.options.width, figure.options.height),
-        (2 * width, 2 * height)
+        (2 * height, 2 * height)
     );
 }
 

@@ -523,6 +523,7 @@ def plot_truss_deformation(
         segments = coordinates[indices]
         layers.append((segments, *_build_layer(segments, options)))
 
+    had_data = axes.has_data()
     with _undo_on_failure(axes):
         for segments, collection, markers in layers:
             _draw_layer(axes, segments, collection, markers)
@@ -533,7 +534,9 @@ def plot_truss_deformation(
             number_options = {**_NUMBER_BOX, **(bar_number_options or {})}
             # The numbers sit on the result (the last layer), so no result line crosses them.
             _add_midpoint_labels(axes, layers[-1][0], numbers, number_options)
-        _autoscale(axes, np.vstack([coordinates for coordinates, _, _ in shapes]))
+        _autoscale(
+            axes, np.vstack([coordinates for coordinates, _, _ in shapes]), had_data=had_data
+        )
     return layers[0][1], layers[1][1] if len(layers) > 1 else None
 
 
@@ -830,7 +833,7 @@ def plot_truss_response_ranking(
     - Each number sits outside its bar end, horizontal and in dark grey. When a bar is narrower
       than :data:`LABEL_FIT_FACTOR` times the text height, neighboring numbers alternate between
       two heights, so they cannot merge. The data limits extend by :data:`LABEL_HEADROOM` of the
-      response range, so the numbers stay inside the axes. A legend title states "numbers: bar
+      response range, so the numbers stay inside the axes. A legend title states "labels: bar
       numbers".
     - In a dense ranking (more than :data:`DENSE_ELEMENT_COUNT` bars), a bar is narrower than one
       digit. Each end then gets one label that lists its numbers in rank order, left to right
@@ -1010,7 +1013,7 @@ def plot_truss_response_ranking(
                 )
             axes.legend(
                 handles=handles,
-                title="numbers: bar numbers" if named else None,
+                title="labels: bar numbers" if named else None,
                 loc="upper left",
                 fontsize="small",
                 title_fontsize="small",
@@ -1144,6 +1147,7 @@ def plot_truss_supports_and_loads(
     ]
     supports: list[PathCollection] = []
     loads: list[Artist] = []
+    had_data = axes.has_data()
     with _undo_on_failure(axes):
         for mask, kind in kinds:
             if np.any(mask):
@@ -1187,7 +1191,7 @@ def plot_truss_supports_and_loads(
                 arrow = FancyArrowPatch(tuple(start), tuple(end), **options)
                 axes.add_patch(arrow)
                 loads.append(arrow)
-        _autoscale(axes, np.vstack([positions, starts, ends]))
+        _autoscale(axes, np.vstack([positions, starts, ends]), had_data=had_data)
     return supports, loads
 
 
@@ -1279,9 +1283,10 @@ def plot_truss_wall(
         }
         style = {**line_defaults, **normalize_kwargs(dict(wall_options or {}), Line2D)}
         line = Line2D([wall, wall], [lower, upper], **style)
+        had_data = axes.has_data()
         with _undo_on_failure(axes):
             axes.add_line(line)
-            _autoscale(axes, np.array([[wall, lower], [wall, upper]]))
+            _autoscale(axes, np.array([[wall, lower], [wall, upper]]), had_data=had_data)
         return line
     (y0, y1), (z0, z1) = extent
     corners = np.array([[wall, y0, z0], [wall, y1, z0], [wall, y1, z1], [wall, y0, z1]])
@@ -1293,9 +1298,10 @@ def plot_truss_wall(
     }
     style = {**face_defaults, **normalize_kwargs(dict(wall_options or {}), Poly3DCollection)}
     surface = Poly3DCollection([corners], **style)
+    had_data = axes.has_data()
     with _undo_on_failure(axes):
         cast(Axes3D, axes).add_collection3d(surface)
-        _autoscale(axes, corners)
+        _autoscale(axes, corners, had_data=had_data)
     return surface
 
 
@@ -2323,8 +2329,9 @@ def _draw_response(
     value_orientation : {"horizontal", "along"}
         Direction of the value labels on two-dimensional axes.
     """
+    had_data = axes.has_data()
     _draw_layer(axes, segments, collection, markers)
-    _autoscale(axes, positions)
+    _autoscale(axes, positions, had_data=had_data)
     if show_values:
         labels = _format_signed(response)
         _add_midpoint_labels(
@@ -2957,10 +2964,13 @@ def _add_midpoint_labels(
         cast(Any, axes).text(*np.mean(segment, axis=0), label, **options_here)
 
 
-def _autoscale(axes: Axes, positions: FloatArray) -> None:
+def _autoscale(axes: Axes, positions: FloatArray, *, had_data: bool) -> None:
     """Extend the axes limits to include every position, with the 2-D frame margin.
 
-    The module docstring explains the frame margin.
+    ``had_data`` tells whether ``axes`` held data before the caller drew its artists. On 3-D
+    axes, the limits then grow to include the positions; otherwise they are replaced, because
+    the initial data limits of an empty ``Axes3D`` are the unit cube. Two-dimensional data
+    limits always grow. The module docstring explains the frame margin.
     """
     if positions.shape[1] == 2:
         lower, upper = np.min(positions, axis=0), np.max(positions, axis=0)
@@ -2970,4 +2980,4 @@ def _autoscale(axes: Axes, positions: FloatArray) -> None:
         axes.margins(0.0)
         axes.autoscale_view()
     else:
-        cast(Axes3D, axes).auto_scale_xyz(*positions.T)
+        cast(Axes3D, axes).auto_scale_xyz(*positions.T, had_data=had_data)

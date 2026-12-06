@@ -142,6 +142,24 @@ def test_deformation_supports_three_dimensional_segments_and_labels(figure: Figu
         assert all(text.get_text().strip() for text in annotations)
 
 
+def test_three_dimensional_layers_extend_the_limits_of_earlier_layers(figure: Figure) -> None:
+    """A later 3-D layer, such as the supports, keeps the deformed nodes inside the limits."""
+    axes = cast(Axes3D, figure.add_subplot(projection="3d"))
+    positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+    connectivity = np.array([[0, 1], [1, 2]])
+    displacements = np.array([[0.0, 0.0, 0.0], [0.0, -0.5, -2.0], [3.0, 0.0, 0.0]])
+
+    plot_truss_deformation(axes, positions, connectivity, node_displacements=displacements)
+    plot_truss_supports_and_loads(axes, positions, np.zeros((3, 3)), np.zeros((3, 3)))
+
+    deformed = positions + displacements
+    for limits, coordinates in zip(
+        (axes.get_xlim(), axes.get_ylim(), axes.get_zlim()), deformed.T, strict=True
+    ):
+        assert limits[0] <= coordinates.min()
+        assert limits[1] >= coordinates.max()
+
+
 @pytest.mark.parametrize("dimension", [2, 3])
 @pytest.mark.parametrize("selection", [None, [2, 3]])
 def test_endpoint_markers_follow_element_colors(

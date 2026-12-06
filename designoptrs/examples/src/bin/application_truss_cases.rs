@@ -491,8 +491,9 @@ const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [480, 380];
 /// limits (planar axes limits, or spatial scene limits), so the three drawings have one scale. The fourth cell is
 /// the shared key (`legend_only`), in rows of two. Every bar has the same area, so no area widths are given. Spatial
 /// cases use an orthographic camera at azimuth -60 degrees and elevation 30 degrees, the default view of the
-/// DesignOptPy example, with the axis names `x (mm)`, `y (mm)`, and `z (mm)`. A spatial deformation panel draws
-/// thinner bars (2.8 pixels), so the small scene keeps the dotted reference apart from the deformed truss.
+/// DesignOptPy example, with the axis names `x (mm)`, `y (mm)`, and `z (mm)`. The three spatial panels draw thinner
+/// bars (2.8 pixels), so the small scenes keep the dotted reference apart from the deformed truss and the zero-force
+/// circles clear of the bars.
 /// Errors: the input errors of the three figure functions and of `svg_grid_with_title`.
 fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
     let data = &case.data;
@@ -610,7 +611,7 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         initial_displacements: Some(case.result.displacements.view()),
         ..TrussStructureData::new(data.node_positions.view(), &connectivity)
     };
-    // The deformed truss is the blue result at the width of the planar response bars; the reference is dotted.
+    // The deformed truss is the blue result at the width of the response bars; the reference is dotted.
     let structure_style = TrussStructureOptions {
         initial_options: TrussDeformationOptions {
             deformation_scale,
@@ -690,7 +691,7 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
             &TrussPlotOptions {
                 response_label: label.into(),
                 // The width of the deformed truss, so the three drawings match.
-                maximum_linewidth: 4.2,
+                maximum_linewidth: if spatial { 2.8 } else { 4.2 },
                 camera: camera.clone(),
                 scene_limits,
                 mark_zero,

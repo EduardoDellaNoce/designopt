@@ -141,12 +141,15 @@ _WALL_MARGIN_3D: Final[float] = 0.2
 # only about half of it. The zoom brings the wall and the load node near the frame. The rotating
 # view is drawn without it (see save_movable_node_figure).
 _ZOOM_3D: Final[float] = 1.2
-# Figures are drawn in the ISO 216 landscape shape (sqrt(2):1), 17 cm wide times the figure size
-# multiplier of the catalogue entry, so two legend columns fit above the truss and the truss gets
-# the full width. The saved file is cut to the drawn content and padded back to this shape. Raster
-# files have the shared resolution of 200 dots per inch.
+# Planar figures are drawn in the ISO 216 landscape shape (sqrt(2):1), 17 cm wide times the figure
+# size multiplier of the catalogue entry, so two legend columns fit above the truss and the truss
+# gets the full width. A spatial scene is about as tall as it is wide, so spatial figures are
+# square, with the height of the planar shape: the scene keeps its scale without blank side bands.
+# The saved file is cut to the drawn content and padded back to the figure shape. Raster files
+# have the shared resolution of 200 dots per inch.
 _FIGURE_WIDTH_CM: Final[float] = 17.0
 _FIGURE_SHAPE: Final[float] = SHAPE_RATIOS["iso_landscape"]
+_FIGURE_SHAPE_3D: Final[float] = SHAPE_RATIOS["square"]
 
 
 class MovableNodeLayers(TypedDict, total=False):
@@ -650,11 +653,14 @@ def movable_node_figure_size(study: MovableNodeTrussStudy) -> tuple[float, float
     Returns
     -------
     tuple of float
-        ``(m * 17, m * 17 / sqrt(2))`` with the figure size multiplier ``m`` of the entry. The
-        width holds two legend columns above the truss.
+        ``(m * 17, m * 17 / sqrt(2))`` with the figure size multiplier ``m`` of the entry for a
+        planar study; the width holds two legend columns above the truss. A spatial study gets
+        the square ``(m * 17 / sqrt(2), m * 17 / sqrt(2))``.
     """
-    width = study.figure_size_multiplier * _FIGURE_WIDTH_CM
-    return width, width / _FIGURE_SHAPE
+    height = study.figure_size_multiplier * _FIGURE_WIDTH_CM / _FIGURE_SHAPE
+    if study.definition.node_positions.shape[1] == 3:
+        return height * _FIGURE_SHAPE_3D, height
+    return height * _FIGURE_SHAPE, height
 
 
 def movable_node_figure(study: MovableNodeTrussStudy) -> tuple[Figure, Axes]:
@@ -769,7 +775,7 @@ def save_movable_node_figure(
     -----
     The figure has the size of :func:`movable_node_figure_size`; the PNG file, at 200 dots
     per inch, is cut to the drawn content, so the legend above the drawing is kept. Then white
-    margins pad the cut to the sqrt(2):1 landscape shape (see :func:`_shape_frame`). The
+    margins pad the cut to the figure shape (see :func:`_shape_frame`). The
     rotation turns the camera, not the structure: 150 frames (5 s at 30 frames per second), from
     the azimuth 10 degrees in steps of 2.4 degrees, at the elevation of the static view, with
     no repeated end frame, and without the zoom of the static view, so that every view fits the
@@ -803,17 +809,19 @@ def save_movable_node_figure(
 
 
 def _shape_frame(figure: Figure) -> Bbox:
-    """Return the drawn content of ``figure``, padded with margins to the ISO 216 landscape shape.
+    """Return the drawn content of ``figure``, padded with margins to its figure shape.
 
     The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. Its
-    width or height then grows, centered, to the side ratio sqrt(2):1 of the movable-node
-    figures. Every saved movable-node figure thus has one shape, as in DesignOptRs; a truss wider
+    width or height then grows, centered, to the side ratio of the movable-node figures:
+    sqrt(2):1 for a planar truss, 1:1 for a spatial truss (a figure with 3-D axes). Every saved
+    movable-node figure of one dimension thus has one shape, as in DesignOptRs; a truss wider
     than that gets white margins above and below, a taller one at its sides.
     """
     # The layout runs first, as it does before a tight crop.
     figure.draw_without_rendering()
     frame = figure.get_tightbbox().padded(0.1)
-    target = _FIGURE_SHAPE
+    three_d = any(isinstance(axes, Axes3D) for axes in figure.axes)
+    target = _FIGURE_SHAPE_3D if three_d else _FIGURE_SHAPE
     width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
     center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0
     return Bbox.from_bounds(center_x - width / 2.0, center_y - height / 2.0, width, height)
