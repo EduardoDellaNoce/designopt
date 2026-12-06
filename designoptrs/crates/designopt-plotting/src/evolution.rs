@@ -528,6 +528,7 @@ pub fn component_evolution_svg(
         skipped: rows - plotted,
         fixed_height: Some(f64::from(figure.height)),
         text: figure.text(),
+        options: Default::default(),
     };
     crate::sso_frame::render(&figure)
 }

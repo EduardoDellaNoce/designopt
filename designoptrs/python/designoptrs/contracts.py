@@ -6829,6 +6829,7 @@ class MarkerOptions(TypedDict, total=False):
     area: float | None
     edge_width: float | None
     opacity: float | None
+    edge_shade: float | None
     label: str | None
 
 class LineOptions(TypedDict, total=False):
@@ -6869,6 +6870,11 @@ class ProjectionStyle(TypedDict, total=False):
     box_label: str
     items: Literal["rows", "samples", "points"]
     notes: Sequence[str]
+    outside_label: str
+    legend_beside: bool
+    grid: bool
+    count_note: bool
+    subscripts: bool
 
 class BatchFigureRun(TypedDict):
     """Hold one run of the batch comparison views: the case ID, its reference family, its history, and the reference flag."""

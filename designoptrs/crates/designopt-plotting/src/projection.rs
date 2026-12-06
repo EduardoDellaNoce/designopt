@@ -5,7 +5,8 @@
 
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
-    AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec, tick_markup,
+    AxisSpec, FigureSpec, Fill, FrameOptions, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec,
+    tick_markup, wrap,
 };
 use crate::style::{
     BAD_COLOR, BLUE, GOOD_COLOR, GUIDE_COLOR, MarkerShape, NEUTRAL_COLOR, darker_color,
@@ -45,6 +46,11 @@ pub struct MarkerOptions {
     pub edge_width: Option<f64>,
     /// Opacity of the marks and of their legend key, in `[0, 1]`.
     pub opacity: Option<f64>,
+    /// Outline color of a fillable shape as a share of the layer color, in `[0, 1]`: each color
+    /// channel times this share, so 0.55 draws a darker edge of the same hue, which keeps touching
+    /// marks of one class apart. `None` draws the outline in the layer color. Stroke shapes ignore
+    /// it.
+    pub edge_shade: Option<f64>,
     /// Legend label of the layer. `None` keeps the default label of the layer; `Some("")` draws
     /// the marks without a legend entry.
     pub label: Option<String>,
@@ -143,9 +149,26 @@ pub struct ProjectionStyle {
     /// Plural noun of the rows in the count note below the plot, such as `"samples"`. Default:
     /// `"rows"`.
     pub items: &'static str,
-    /// Caption notes below the plot, one line each, with the markup of the figure interpreter.
-    /// Default: empty.
+    /// Caption notes below the plot, one paragraph each, with the markup of the figure
+    /// interpreter. Default: empty.
     pub notes: Vec<String>,
+    /// Legend text of the band of `outside_color`. Default: `"outside the design space"`. An
+    /// empty text draws the band without a legend entry.
+    pub outside_label: String,
+    /// Place the legend in a left-aligned column at the right of a square data area, so equal
+    /// axis spans get equal lengths and the legend does not take height from the plot. A legend
+    /// text that is longer than 40 % of the figure width breaks into lines. Default: `false`,
+    /// which draws the legend in centered rows above a data area of the full width.
+    pub legend_beside: bool,
+    /// Draw vertical grid lines at the horizontal ticks. Default: `true`.
+    pub grid: bool,
+    /// Draw the count note below the notes (`"{items} shown: N; omitted as nonfinite: M"`).
+    /// `false` leaves it out while no row is omitted, for a figure whose title or notes state the
+    /// count. Default: `true`.
+    pub count_note: bool,
+    /// Draw a braced subscript `_{...}` in the axis labels, legend texts, title, and notes lowered
+    /// at 85 % of the size, such as `d_{1c}`. Another underscore stays. Default: `false`.
+    pub subscripts: bool,
 }
 
 impl Default for ProjectionStyle {
@@ -172,6 +195,11 @@ impl Default for ProjectionStyle {
             box_label: "solution box".into(),
             items: "rows",
             notes: Vec::new(),
+            outside_label: "outside the design space".into(),
+            legend_beside: false,
+            grid: true,
+            count_note: true,
+            subscripts: false,
         }
     }
 }
@@ -247,6 +275,9 @@ fn engineering_number(value: f64, digits: usize) -> String {
     format!("{sign}{text}{prefix}")
 }
 
+/// Edge color of the legend key of the band outside the design space.
+const OUTSIDE_EDGE: [u8; 3] = [0xB3, 0xB3, 0xB3];
+
 /// Pixels per typographic point at 100 pixels per inch.
 const PIXELS_PER_POINT: f64 = 100.0 / 72.0;
 
@@ -264,6 +295,7 @@ struct Layer {
     radius: f64,
     width: f64,
     edge_width: Option<f64>,
+    edge_shade: Option<f64>,
     opacity: f64,
 }
 
@@ -288,7 +320,8 @@ fn radius_of(area: f64) -> f64 {
 /// `figure` gives the title, the size, the text sizes, the text interpreter, and the row limit
 /// `max_points`. `axes` gives the axis labels when `style.axes_labels` is `None` and the axis
 /// limits (default: the design-space bounds). The legend above the axes names each drawn layer with
-/// its row count, such as "valid design (12)", then "box intervals" and "solution box" when drawn.
+/// its row count, the valid layer first, such as "valid design (12)", then "solution box", the
+/// band outside the design space, and "box intervals" when drawn.
 /// Without entries, no legend is drawn. `plotted` counts each row with finite coordinates once,
 /// also when it carries several marks; `skipped` counts the rows with a nonfinite coordinate.
 ///
@@ -356,7 +389,11 @@ pub fn projection_svg(
             .filter_map(|o| o.label.as_ref()),
         )
         .chain(style.axes_labels.iter().flatten())
-        .chain([&style.interval_label, &style.box_label])
+        .chain([
+            &style.interval_label,
+            &style.box_label,
+            &style.outside_label,
+        ])
         .chain(&style.notes)
     {
         crate::diagnostic::label_check(label)?;
@@ -380,6 +417,9 @@ pub fn projection_svg(
         }
         if marker.opacity.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
             return Err(invalid("marker opacity must lie in [0, 1]"));
+        }
+        if marker.edge_shade.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
+            return Err(invalid("marker edge shade must lie in [0, 1]"));
         }
     }
     for line in [&style.interval_options, &style.box_options] {
@@ -427,6 +467,7 @@ pub fn projection_svg(
             radius: radius_of(options.area.unwrap_or(area) * options.size.unwrap_or(1.0)),
             width: width * PIXELS_PER_POINT,
             edge_width: options.edge_width.map(|w| w * PIXELS_PER_POINT),
+            edge_shade: options.edge_shade,
             opacity: options.opacity.unwrap_or(1.0),
         }
     };
@@ -524,6 +565,8 @@ pub fn projection_svg(
         AxisSpec::linear(y0, y1, &y_label),
     );
     panel.grid = false;
+    panel.vertical_grid = style.grid;
+    panel.square = style.legend_beside;
     panel.label_size = style
         .axis_label_options
         .font_size
@@ -558,6 +601,7 @@ pub fn projection_svg(
             }
         }
     }
+    let mut outside_drawn = false;
     if let Some(color) = style.outside_color {
         // Bands between the axis limits and the design space, below every mark.
         let (low, high) = (data.design_lower, data.design_upper);
@@ -569,6 +613,7 @@ pub fn projection_svg(
         ];
         for (x, y) in outside {
             if x[1] > x[0] && y[1] > y[0] {
+                outside_drawn = true;
                 panel.marks.push(Mark::Rect {
                     x,
                     y,
@@ -578,7 +623,9 @@ pub fn projection_svg(
         }
     }
     let mut legend = Vec::new();
-    for layer in &layers {
+    // The valid layer is drawn last but listed first: it is the class that a reader looks for.
+    let valid_layer = layers.len() - 1;
+    for (layer_index, layer) in layers.iter().enumerate() {
         let points: Vec<[f64; 2]> = layer
             .rows
             .iter()
@@ -608,11 +655,14 @@ pub fn projection_svg(
                 None if layer.open => Some(outline_width),
                 None => layer.edge_width,
             };
+            let edge_color = layer
+                .edge_shade
+                .map_or(layer.color, |shade| darker_color(layer.color, shade));
             GlyphPaint {
                 fill: (!layer.open).then_some(layer.color),
                 edge: edge
                     .filter(|width| *width > 0.0)
-                    .map(|width| (layer.color, width)),
+                    .map(|width| (edge_color, width)),
                 opacity: layer.opacity,
             }
         };
@@ -620,16 +670,24 @@ pub fn projection_svg(
         if !layer.rows.is_empty() && !layer.label.is_empty() {
             // The key outline is at least one pixel wide, so a thin outline stays visible. A zero
             // width stays zero: a mark that draws nothing has an empty key, and the text stays.
-            legend.push(Key::Glyph {
-                text: format!("{} ({})", layer.label, points.len()),
-                shape: layer.shape,
-                paint: GlyphPaint {
-                    edge: paint.edge.map(|(color, width)| {
-                        (color, if width > 0.0 { width.max(1.0) } else { 0.0 })
-                    }),
-                    ..paint
+            let position = if layer_index == valid_layer {
+                0
+            } else {
+                legend.len()
+            };
+            legend.insert(
+                position,
+                Key::Glyph {
+                    text: format!("{} ({})", layer.label, points.len()),
+                    shape: layer.shape,
+                    paint: GlyphPaint {
+                        edge: paint.edge.map(|(color, width)| {
+                            (color, if width > 0.0 { width.max(1.0) } else { 0.0 })
+                        }),
+                        ..paint
+                    },
                 },
-            });
+            );
         }
         panel.marks.push(Mark::Glyphs {
             points,
@@ -638,6 +696,8 @@ pub fn projection_svg(
             paint,
         });
     }
+    // The legend lists the sample classes, the solution box, the band, then the guides.
+    let mut guide_key = None;
     if style.plot_intervals {
         let line = &style.interval_options;
         let width = line.width.unwrap_or(1.2) * PIXELS_PER_POINT;
@@ -660,7 +720,7 @@ pub fn projection_svg(
         }
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
         if !style.interval_label.is_empty() {
-            legend.push(Key::Line {
+            guide_key = Some(Key::Line {
                 text: style.interval_label.clone(),
                 stroke,
                 glyph: None,
@@ -724,6 +784,16 @@ pub fn projection_svg(
             });
         }
     }
+    if let Some(color) = style.outside_color
+        && outside_drawn
+        && !style.outside_label.is_empty()
+    {
+        legend.push(Key::Patch {
+            text: style.outside_label.clone(),
+            fill: Fill::plain(color, 1.0).edged(OUTSIDE_EDGE, 1.0),
+        });
+    }
+    legend.extend(guide_key);
     let plotted = finite.iter().filter(|&&f| f).count();
     // A legend size of the style replaces the legend size of the options; the legend rows keep
     // their height of 1.5 entry sizes.
@@ -739,6 +809,25 @@ pub fn projection_svg(
         .map(|(_, label)| text_width(&tick_markup(&label), text.axes))
         .fold(0.0, f64::max);
     panel.right_room = (widest / 2.0 + 2.0 - 14.0).max(0.0);
+    if style.legend_beside {
+        // A text longer than 40 % of the figure width breaks into lines, so the legend column
+        // leaves the plot most of the width.
+        let limit = 0.4 * f64::from(figure.width) - 36.0;
+        for key in &mut legend {
+            if let Key::Line { text: entry, .. }
+            | Key::Glyph { text: entry, .. }
+            | Key::Patch { text: entry, .. }
+            | Key::Header { text: entry } = key
+            {
+                // The count stays on the line of the word before it.
+                let joined = match entry.rfind(" (") {
+                    Some(at) => format!("{}\u{a0}{}", &entry[..at], &entry[at + 1..]),
+                    None => entry.clone(),
+                };
+                *entry = wrap(&joined, limit, text.legend).join("\n").replace('\u{a0}', " ");
+            }
+        }
+    }
     let spec = FigureSpec {
         width: f64::from(figure.width),
         title: figure.title.clone(),
@@ -750,6 +839,11 @@ pub fn projection_svg(
         skipped: n - plotted,
         fixed_height: Some(f64::from(figure.height)),
         text,
+        options: FrameOptions {
+            legend_beside: style.legend_beside,
+            quiet_count: !style.count_note,
+            subscripts: style.subscripts,
+        },
     };
     crate::sso_frame::render(&spec)
 }

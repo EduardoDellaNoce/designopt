@@ -6,8 +6,8 @@
 use crate::projection::{ProjectionResultForm, ProjectionResultWire};
 use crate::{
     ConfigurationStamp, ConfigurationStatus, LineStyleCode, LineStyleOptions, MarkerCode,
-    MarkerStyleOptions, OptimizationResult, PaintColor, Projection, ProjectionResult, Result,
-    XRayConfig, XRayDomain, XRayError, XRaySession,
+    MarkerCriterion, MarkerStyleOptions, OptimizationResult, PaintColor, Projection,
+    ProjectionResult, Result, XRayConfig, XRayDomain, XRayError, XRaySession,
 };
 use designopt_io::ZipLimits;
 use designopt_io::workbook::{CellValue, Sheet, WorkbookData, WorkbookLimits, encode_xlsx};
@@ -803,11 +803,18 @@ fn export_style(config: &XRayConfig) -> Result<ProjectionStyle> {
         outside_color: Some(OUTSIDE_COLOR),
         interval_label: "Box bounds".into(),
         box_label: "Solution box".into(),
+        outside_label: "Outside the design space".into(),
         items: if config.sample_data.is_some() {
             "points"
         } else {
             "samples"
         },
+        // The layout of a DesignOptPy single-projection export: a square plot with the legend
+        // beside it, no grid, and the counts in the title and the notes.
+        legend_beside: true,
+        grid: false,
+        count_note: false,
+        subscripts: true,
         ..ProjectionStyle::default()
     };
     if config.marker_criterion.is_none() {
@@ -837,9 +844,25 @@ fn export_style(config: &XRayConfig) -> Result<ProjectionStyle> {
         "Valid design"
     };
     style.valid_options.label = Some(valid.into());
-    // The dot glyph has half the radius of a circle of its area; four times the area draws the
-    // good samples about as large as the requirement shapes, as in the DesignOptPy window.
-    style.valid_options.size = style.valid_options.size.or(Some(2.2));
+    // A filled circle with the area of a requirement shape (20 of the 30 square points of the
+    // default dot), so no class looks more frequent only because its mark is larger, as in the
+    // DesignOptPy window. A configured marker keeps its shape and size.
+    if display.plot_options_valid.marker.is_none() {
+        style.valid_options.shape = Some(MarkerShape::Circle);
+        style.valid_options.filled = style.valid_options.filled.or(Some(true));
+        style.valid_options.size = style.valid_options.size.or(Some(2.0 / 3.0));
+    }
+    // A thin edge in a darker shade of the fill keeps touching marks of one class apart, as in
+    // the DesignOptPy window. A configured edge keeps its own rule.
+    for (options, keys) in [
+        (&mut style.valid_options, &display.plot_options_valid),
+        (&mut style.bad_options, &display.plot_options_bad),
+    ] {
+        if keys.edgecolors.is_none() && keys.linewidths.is_none() && options.filled != Some(false) {
+            options.outline = options.outline.or(Some(true));
+            options.edge_shade = Some(EDGE_SHADE);
+        }
+    }
     style.infeasible_options.label = Some("Physically infeasible".into());
     (style.interval_options, style.plot_intervals) = line_options(&display.plot_options_intervals);
     // Thin gray dotted guides behind the samples, as in the DesignOptPy window; each configured
@@ -1032,7 +1055,11 @@ fn styled_projection_svg_of(
         box_upper: [va.box_upper, vb.box_upper],
         physical_feasibility_required: physical,
     };
-    let (x_label, y_label) = (plain_label(&va.label()), plain_label(&vb.label()));
+    let subscripts = style.subscripts;
+    let (x_label, y_label) = (
+        label_text(&va.label(), subscripts),
+        label_text(&vb.label(), subscripts),
+    );
     let padded = |lower: f64, upper: f64| {
         let pad = AXIS_PADDING * (upper - lower);
         Some((lower - pad, upper + pad))
@@ -1070,6 +1097,28 @@ fn styled_projection_svg_of(
     let mut style = style.clone();
     let mut figure = figure.clone();
     let stored = config.sample_data.as_ref();
+    let noun = if stored.is_some() { "point" } else { "sample" };
+    let others = config.variables.len() > 2;
+    // What the projection samples, then its box bounds and how to read it, as the note of a
+    // DesignOptPy export states them. One paragraph wraps into fewer lines than one note each.
+    let mut method = Vec::new();
+    if stored.is_some() {
+        if others {
+            method.push(
+                "Shown: the stored points inside the solution box in the other variables.".into(),
+            );
+        }
+    } else {
+        method.push(format!(
+            "{} random samples{}",
+            with_thousands(rows),
+            if others {
+                "; the other variables vary inside the solution box."
+            } else {
+                "."
+            }
+        ));
+    }
     if let Some(stored) = stored {
         let total = stored.number_rows();
         if figure.title.is_empty() {
@@ -1102,15 +1151,35 @@ fn styled_projection_svg_of(
             )
         };
     }
-    style.notes.push(format!(
+    method.push(format!(
         "Box bounds: {x_label} {} to {}; {y_label} {} to {}.",
         bound_text(va.box_lower),
         bound_text(va.box_upper),
         bound_text(vb.box_lower),
         bound_text(vb.box_upper)
     ));
+    method.push(format!(
+        "The {noun}s are evidence, not proof that every design in the box is {word}."
+    ));
+    if config.quantities.len() > 1 {
+        match config.marker_criterion {
+            Some(MarkerCriterion::Worst) => {
+                method.push(format!(
+                    "A bad {noun} shows its worst violated requirement."
+                ));
+            }
+            Some(MarkerCriterion::Random) => method.push(format!(
+                "A bad {noun} shows one violated requirement, chosen at random."
+            )),
+            None => {}
+        }
+    }
+    style.notes.push(method.join(" "));
     Ok(projection_svg(&data, &style, &figure, &axes)?)
 }
+
+/// Edge color of a filled mark as a share of its fill color: the DesignOptPy `_VALID_EDGE_SHADE`.
+const EDGE_SHADE: f64 = 0.55;
 
 /// Share of the axis span that the axes add on each side of the design space of a pair, so a mark
 /// on a design-space bound stays whole. The DesignOptPy window uses the same share.
@@ -1184,12 +1253,13 @@ fn bound_text(value: f64) -> String {
     format!("{sign}{text}{prefix}")
 }
 
-/// Return a name with its TeX subscripts as plain text, because the SVG figures typeset powers
-/// only: a subscript of digits takes the Unicode subscript digits (`F_1` reads `F₁`), and another
-/// subscript loses its markup (`d_{1c}` reads `d1c`, `a_{max}` reads `amax`). A subscript is a
-/// braced group, a run of digits, or one letter at the end of a word; another underscore, as in
-/// `energy_balance`, stays.
-fn plain_label(text: &str) -> String {
+/// Return a name with its TeX subscripts in the form that a figure draws. A subscript is a braced
+/// group, a run of digits, or one letter at the end of a word; another underscore, as in
+/// `energy_balance`, stays. With `subscripts` (see `ProjectionStyle::subscripts`), each subscript
+/// becomes a braced group, which the figure lowers (`F_1` and `d_{1c}` give `F_{1}` and
+/// `d_{1c}`). Without it, a subscript of digits takes the Unicode subscript digits (`F_1` reads
+/// `F₁`), and another subscript loses its markup (`d_{1c}` reads `d1c`).
+fn label_text(text: &str, subscripts: bool) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -1215,7 +1285,11 @@ fn plain_label(text: &str) -> String {
                 i += 1;
                 continue;
             };
-            if !group.is_empty() && group.iter().all(char::is_ascii_digit) {
+            if subscripts {
+                out.push_str("_{");
+                out.extend(group);
+                out.push('}');
+            } else if !group.is_empty() && group.iter().all(char::is_ascii_digit) {
                 out.extend(
                     group
                         .iter()
@@ -1241,11 +1315,14 @@ fn requirement_label(quantity: &crate::QuantityOfInterest) -> String {
     if !text.is_empty() && !text.eq_ignore_ascii_case(DEFAULT_VIOLATION_TEXT) {
         return quantity.violation_text.clone();
     }
-    let name = plain_label(if quantity.display_name.is_empty() {
-        &quantity.name
-    } else {
-        &quantity.display_name
-    });
+    let name = label_text(
+        if quantity.display_name.is_empty() {
+            &quantity.name
+        } else {
+            &quantity.display_name
+        },
+        true,
+    );
     let unit = if quantity.unit.is_empty() {
         String::new()
     } else {

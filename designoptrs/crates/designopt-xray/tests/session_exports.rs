@@ -146,12 +146,18 @@ fn styled_projection_export_applies_the_display_options() {
             "Coordinate sum outside \u{2212}0.8 to 0.8".to_string(),
         ],
         valid_options: MarkerOptions {
-            size: Some(2.2),
+            shape: Some(MarkerShape::Circle),
+            filled: Some(true),
+            outline: Some(true),
+            size: Some(2.0 / 3.0),
+            edge_shade: Some(0.55),
             label: Some("Good design".to_string()),
             ..MarkerOptions::default()
         },
         bad_options: MarkerOptions {
             filled: Some(true),
+            outline: Some(true),
+            edge_shade: Some(0.55),
             ..MarkerOptions::default()
         },
         infeasible_options: MarkerOptions {
@@ -182,6 +188,11 @@ fn styled_projection_export_applies_the_display_options() {
         interval_label: "Box bounds".to_string(),
         box_label: "Solution box".to_string(),
         items: "samples",
+        outside_label: "Outside the design space".to_string(),
+        legend_beside: true,
+        grid: false,
+        count_note: false,
+        subscripts: true,
         ..designopt_plotting::ProjectionStyle::default()
     };
     assert_eq!(designopt_xray::projection_style(config).unwrap(), expected);

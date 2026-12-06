@@ -256,16 +256,23 @@ _NOTE_SIZE = 8.5
 # in inches, between the projection and its key.
 _KEY_SIZE = 9.0
 _KEY_GAP = 0.15
+# Height, in inches, of the projection of a single-projection image of an export, with its title
+# and labels. At the export resolution of 200 DPI, the image is at least 600 pixels high.
+_SINGLE_HEIGHT = 3.0
 # Side, in inches, of one tile of an export: a projection with its labels and title. A fixed
-# size gives every saved figure the same text-to-plot ratio, whatever the window size.
-_EXPORT_TILE = 2.8
+# size gives every saved figure the same text-to-plot ratio, whatever the window size. Four
+# columns at 200 DPI give about 1920 pixels, so the text stays readable at report width.
+_EXPORT_TILE = 2.4
 # Width of the legend tile of a one-row export, in tiles. The legend needs less width than a
 # projection, so the projections take the larger share of the row.
 _ROW_LEGEND_SHARE = 0.8
 # Legend columns of the legend band below a matrix export.
 _MATRIX_LEGEND_COLUMNS = 4
-# Longest line of that note, in characters.
-_NOTE_CHARACTERS = 150
+# Largest row pitch of a matrix export, in column pitches.
+_MATRIX_ROW_PITCH = 1.1
+# Samples of one projection above which its marks overlap so much in an export tile that the
+# share of each class is hard to judge; the note then names the Class shares display.
+_DENSE_SAMPLES = 1500
 # Line widths, in points, of the solution box at the last plot update and of the current box. The
 # solid box is wider, so it stays visible on both sides of the dashed box when the two match.
 _SAMPLE_BOX_WIDTH = 1.9
@@ -467,31 +474,22 @@ class _KeyedImage:
 
     Attributes
     ----------
-    source : tuple of (int, int, int, int) or ndarray
-        The ``(top, left, height, width)`` pixel box of a crop of the whole-figure render, or
-        the red, green, blue, and alpha (RGBA) bytes of a separate render of shape
-        ``(rows, columns, 4)``.
+    source : ndarray of shape (rows, columns, 4)
+        Red, green, blue, and alpha (RGBA) bytes of the projection, rendered alone; see
+        :meth:`XRayController._render_alone`.
     key : ndarray of shape (rows, columns, 4)
         RGBA bytes of the key: the classes that the projection draws, the box entries, and the
         box bounds of its two variables.
-    origin : tuple of (int, int)
-        Left and top of ``source`` in the pixels of the whole figure. A separate render can start
-        outside the figure, so a value can be negative.
     """
 
-    source: tuple[int, int, int, int] | np.ndarray
+    source: np.ndarray
     key: np.ndarray
-    origin: tuple[int, int]
 
-    def compose(
-        self, pixels: np.ndarray, background: tuple[int, int, int, int], gap: int
-    ) -> np.ndarray:
+    def compose(self, background: tuple[int, int, int, int], gap: int) -> np.ndarray:
         """Return the projection and its key side by side, both centered vertically.
 
         Parameters
         ----------
-        pixels : ndarray of shape (rows, columns, 4)
-            RGBA bytes of the whole figure, which a crop reads.
         background : tuple of (int, int, int, int)
             RGBA bytes of the space around the two parts.
         gap : int
@@ -503,9 +501,6 @@ class _KeyedImage:
             The projection on the left and the key on the right.
         """
         image = self.source
-        if isinstance(image, tuple):
-            top, left, height, width = image
-            image = pixels[top : top + height, left : left + width]
         rows = max(image.shape[0], self.key.shape[0])
         columns = image.shape[1] + gap + self.key.shape[1]
         joined = np.empty((rows, columns, 4), dtype=np.uint8)
@@ -630,7 +625,7 @@ def _write_export_files(
     Notes
     -----
     A crop and the whole figure use the same encoder call, so a save gives the same image bytes on
-    the controller thread and on the worker. A single-projection image is the tight crop of its
+    the controller thread and on the worker. A single-projection image is the tight render of its
     projection with its key beside it (:class:`_KeyedImage`), so the writer centers it on a margin
     of the figure background, up to the smallest figure shape of
     :func:`~designoptpy.xray._rendering.export_shape_size`. That margin is at least
@@ -644,9 +639,7 @@ def _write_export_files(
             (staging / filename).write_bytes(source)
         else:
             if isinstance(source, _KeyedImage):
-                source = source.compose(
-                    export.pixels, export.background, round(_KEY_GAP * export.dpi)
-                )
+                source = source.compose(export.background, round(_KEY_GAP * export.dpi))
             else:
                 top, left, height, width = source
                 source = export.pixels[top : top + height, left : left + width]
@@ -2281,12 +2274,12 @@ class XRayController:
         if self._matrix_view:
             # The legend band holds the entries in _MATRIX_LEGEND_COLUMNS columns; each text line
             # takes about 1.75 font sizes at the largest legend size.
-            _, labels = self._export_legend_entries()
-            lines = sum(label.count("\n") + 1 for label in labels) + 3
-            band = (
-                ceil(lines / _MATRIX_LEGEND_COLUMNS) * _LEGEND_FONT_RANGE[1] * 1.75 / 72.0
-                + 2 * _LEGEND_INSET
-            )
+            handles, labels = self._export_legend_entries()
+            # The result line takes the last column; see _matrix_legend_columns.
+            handles.append(Line2D([], [], linestyle="none", marker="none"))
+            labels.append(wrap_text_to_limit(self._result_text(), _RESULT_CHARACTERS))
+            _, _, lines = self._matrix_legend_columns(handles, labels)
+            band = lines * _LEGEND_FONT_RANGE[1] * 1.75 / 72.0 + 2 * _LEGEND_INSET
         # The note on what each projection samples lies in a band below the projections, across
         # the whole width, so the legend keeps a readable size and the note is not squeezed into
         # the narrow legend column.
@@ -2300,11 +2293,8 @@ class XRayController:
             stand_in = f"\x01{index:03d}".ljust(visible, "\x02")
             stand_ins[stand_in] = bound
             note = note.replace(bound, stand_in)
-        # Lines of at most _NOTE_CHARACTERS characters scan more easily than full-width lines.
-        characters = min(
-            max(int((export_width - 2 * _LEGEND_INSET) * 72.0 / (0.47 * _NOTE_SIZE)), 40),
-            _NOTE_CHARACTERS,
-        )
+        # The note uses the full width of the export, so it takes few lines.
+        characters = max(int((export_width - 2 * _LEGEND_INSET) * 72.0 / (0.47 * _NOTE_SIZE)), 40)
         note = wrap_text_to_limit(note, characters)
         for stand_in, bound in stand_ins.items():
             note = note.replace(stand_in, bound)
@@ -2339,6 +2329,46 @@ class XRayController:
             self._rescale_auto_markers()
             with _plot_style():
                 fits = self._fit_legend_tile()
+            renderer = cast(Any, figure.canvas).get_renderer()
+            one_row = export_rows == 1 and not self._matrix_view
+            if not fits and one_row:
+                # A one-row export has no slot below its legend, so the figure grows by the
+                # missing legend height, to the next figure shape.
+                need = legend_axes.get_legend().get_window_extent(renderer).height
+                room = legend_axes.get_window_extent(renderer).height
+                export_width, export_height = export_shape_size(
+                    export_width, export_height + (need - room) / figure.dpi + _LEGEND_INSET
+                )
+                figure.set_size_inches(export_width, export_height, forward=False)
+                note_text.set_position(
+                    (_LEGEND_INSET / export_width, (footer - _LEGEND_INSET) / export_height)
+                )
+                self._place_axes(legend_tile=True)
+                self._rescale_auto_markers()
+                with _plot_style():
+                    self._fit_legend_tile()
+            if one_row and self.axes and legend_axes.get_legend() is not None:
+                # The legend and the projection beside it share one vertical center: the shorter
+                # of the two moves, inside its tile.
+                extent = legend_axes.get_legend().get_window_extent(renderer)
+                legend_height = extent.height / figure.bbox.height
+                legend_top = extent.y1 / figure.bbox.height
+                # Every projection of the row has the same height and bottom.
+                plot = next(iter(self.axes.values())).get_position()
+                if legend_height < plot.height:
+                    tile_box = legend_axes.get_position()
+                    shift = plot.y0 + 0.5 * (plot.height + legend_height) - legend_top
+                    legend_axes.set_position(
+                        (tile_box.x0, tile_box.y0 + shift, tile_box.width, tile_box.height)
+                    )
+                else:
+                    lowest = (footer + _MARGIN_BOTTOM) / export_height
+                    highest = 1.0 - _MARGIN_TOP / export_height - plot.height
+                    middle = legend_top - 0.5 * legend_height
+                    bottom = min(max(middle - 0.5 * plot.height, lowest), highest)
+                    for axes in self.axes.values():
+                        box = axes.get_position()
+                        axes.set_position((box.x0, bottom, box.width, box.height))
             if (
                 not fits
                 and export_rows > 1
@@ -2504,19 +2534,10 @@ class XRayController:
 
         Notes
         -----
-        A tight bounding box is the smallest rectangle around the axes, its labels, and its tick
-        labels. The method converts it to export pixels as Matplotlib sizes an image with
-        ``bbox_inches``: it rounds the corner to the nearest pixel and truncates the width and the
-        height. A crop therefore matches a separate ``savefig(..., bbox_inches=extent)`` render to
-        within half a pixel of position, and it costs no second render.
-
-        Three cases keep a separate render, which the method encodes at once. First, a box can
-        extend outside the figure, for example with a long axis label at the figure edge; the
-        figure render does not hold those pixels. Second, a matrix tile shows only the labels of
-        the outer tiles, so each tile is drawn alone with both labels (:meth:`_render_alone`).
-        Third, the Matplotlib setting ``savefig.bbox="tight"`` crops a saved figure, so
-        ``projections.png`` comes from its own ``savefig`` call. Each projection image gets the
-        key of :meth:`_projection_key` beside it.
+        Each projection image is a separate render of its projection alone, with a larger plot
+        and both axis labels (:meth:`_render_alone`), and the key of :meth:`_projection_key`
+        beside it. The Matplotlib setting ``savefig.bbox="tight"`` crops a saved figure, so
+        ``projections.png`` then comes from its own ``savefig`` call.
         """
 
         dpi = self.render_policy.export_dpi
@@ -2569,24 +2590,8 @@ class XRayController:
                         suffix += 1
                 used_filenames.add(filename.casefold())
                 key = self._projection_key(pair, dpi, face)
-                if self._matrix_view:
-                    # A matrix tile shows only the labels of the outer tiles, but a single image
-                    # must name both axes, so the tile is drawn alone with both labels.
-                    render, origin = self._render_alone(self.axes[pair], dpi)
-                    images.append((filename, _KeyedImage(render, key, origin)))
-                    continue
-                left = round(extent.x0 * dpi)
-                width = int(extent.width * dpi)
-                height = int(extent.height * dpi)
-                top = rows - round(extent.y0 * dpi) - height
-                if left < 0 or top < 0 or left + width > columns or top + height > rows:
-                    # Part of the box lies outside the figure, so only its own render draws it.
-                    stream = io.BytesIO()
-                    self.figure.savefig(stream, format="png", dpi=dpi, bbox_inches=extent)
-                    stream.seek(0)
-                    images.append((filename, _KeyedImage(_png_pixels(stream), key, (left, top))))
-                    continue
-                images.append((filename, _KeyedImage((top, left, height, width), key, (left, top))))
+                render = self._render_alone(pair, dpi)
+                images.append((filename, _KeyedImage(render, key)))
         finally:
             for ring, visible in zip(markers, shown, strict=True):
                 ring.set_visible(visible)
@@ -2622,10 +2627,14 @@ class XRayController:
         The key holds the entries of :meth:`_export_legend_entries` for the two variables of the
         pair: the classes that this projection draws, the box entries, the band outside the design
         space, the enlarged marks when this projection has any, and the box bounds of its two
-        variables. A stored-data projection adds the rule that selects its rows.
+        variables. A matrix tile lists only what it draws: a scatter tile its class markers, and a
+        share tile of the upper triangle its class hatches and the shade levels. A stored-data
+        projection adds the rule that selects its rows and the count inside the box.
         """
         axes = self.axes[pair]
         handles, labels = self._export_legend_entries(pair)
+        if self._matrix_view:
+            handles, labels = self._matrix_tile_entries(handles, labels, pair[0] > pair[1])
         present = {
             _class_key(collection)
             for collection in axes.collections
@@ -2643,14 +2652,17 @@ class XRayController:
                 continue
             kept_handles.append(handle)
             kept_labels.append(label)
-        if self._stored_source and len(self.domain.variables) > 2:
-            kept_handles.append(Line2D([], [], linestyle="none", marker="none"))
-            kept_labels.append(
-                wrap_text_to_limit(
-                    "Shown: the stored points inside the solution box in the other variables.",
-                    _LEGEND_CHARACTERS,
+        if self._stored_source:
+            texts = [text for text in [self._stored_box_text().replace(" %", "\x00%")] if text]
+            if len(self.domain.variables) > 2:
+                texts.insert(
+                    0, "Shown: the stored points inside the solution box in the other variables."
                 )
-            )
+            for text in texts:
+                kept_handles.append(Line2D([], [], linestyle="none", marker="none"))
+                kept_labels.append(
+                    wrap_text_to_limit(text, _LEGEND_CHARACTERS).replace("\x00", " ")
+                )
         stream = io.BytesIO()
         with _plot_style():
             figure = Figure(facecolor=cast(Any, face))
@@ -2675,55 +2687,120 @@ class XRayController:
         stream.seek(0)
         return _png_pixels(stream)
 
-    def _render_alone(self, axes: Axes, dpi: float) -> tuple[np.ndarray, tuple[int, int]]:
-        """Render one projection without the other tiles, with both axis labels.
+    def _matrix_tile_entries(
+        self, handles: list[Any], labels: list[str], shares: bool
+    ) -> tuple[list[Any], list[str]]:
+        """Return the matrix legend entries that one tile draws, for the key of its single image.
 
         Parameters
         ----------
-        axes : matplotlib.axes.Axes
-            Projection axes of the export layout.
+        handles, labels : list
+            Entries of :meth:`_export_legend_entries` in the matrix view, one text per handle.
+        shares : bool
+            True for a share tile of the upper triangle, False for a scatter tile.
+
+        Returns
+        -------
+        tuple of (list, list[str])
+            A scatter tile keeps the class markers and drops the shade levels, the unclear and pale
+            hatches, and their heading. A share tile keeps the class hatches and the shades under
+            the heading of the Class shares display, and its box bounds lose the dotted guide,
+            because the bounds are cell edges there.
+        """
+        heading = next(
+            (index for index, text in enumerate(labels) if text.startswith("Upper triangle")),
+            None,
+        )
+        boxes = next(
+            (index for index, text in enumerate(labels) if text.startswith("Solution box")),
+            len(labels),
+        )
+        kept_handles, kept_labels = [], []
+        for index, (handle, label) in enumerate(zip(handles, labels, strict=True)):
+            if isinstance(handle, tuple) and isinstance(handle[1], Patch):
+                # A class entry: its marker beside its area; a tile draws one of the two.
+                handle = handle[1] if shares else handle[0]
+            in_shades = heading is not None and heading <= index < boxes
+            if in_shades and not shares:
+                continue
+            if index == heading:
+                label = label.replace("Upper triangle, share", "Share").replace("\n", " ")
+                label = wrap_text_to_limit(label, _LEGEND_CHARACTERS)
+            if shares and label.startswith("Box bounds"):
+                handle = Line2D([], [], linestyle="none", marker="none")
+            kept_handles.append(handle)
+            kept_labels.append(label)
+        return kept_handles, kept_labels
+
+    def _render_alone(self, pair: tuple[int, int], dpi: float) -> np.ndarray:
+        """Render one projection without the other tiles, larger and with both axis labels.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Zero-based horizontal and vertical variables of a projection of the export layout.
         dpi : float
             Export resolution in dots per inch (DPI). Positive and finite.
 
         Returns
         -------
-        tuple of (ndarray, tuple of (int, int))
-            Red, green, blue, and alpha (RGBA) bytes of the tight box of the projection, and the
-            left and top of that box in the pixels of the whole figure.
+        ndarray of shape (rows, columns, 4)
+            Red, green, blue, and alpha (RGBA) bytes of the tight box of the projection.
 
         Notes
         -----
-        The other axes and the figure texts are hidden during the render, so it draws one tile
-        only. The method restores every visibility before it returns.
+        A single image stands alone in a report, so its plot grows until the tight box is
+        ``_SINGLE_HEIGHT`` high, with the text sizes of the export. The ticks are chosen again
+        for the larger plot, and the title takes its full form. A matrix tile shows only the
+        labels of the outer tiles, but a single image must name both axes, so both labels are
+        shown. The other axes and the figure texts are hidden during the render. The method
+        restores every position, tick, and visibility before it returns.
         """
+        axes = self.axes[pair]
         hidden = [
             item
             for item in (*self.figure.axes, *self.figure.texts)
             if item is not axes and item.get_visible()
         ]
         labels = [(label, label.get_visible()) for label in (axes.xaxis.label, axes.yaxis.label)]
+        position = axes.get_position()
+        title = (axes.get_title(), axes.title.get_fontsize())
+        width, height = self.figure.get_size_inches()
+        canvas = cast(Any, self.figure.canvas)
         try:
             for item in hidden:
                 item.set_visible(False)
             for label, _ in labels:
                 label.set_visible(True)
+            # The larger plot has room for the full title, which a dense grid may shorten.
+            axes.set_title(self._full_titles.get(axes, title[0]), fontsize=_TITLE_SIZE)
             # A draw places the labels that were hidden, so the tight box holds them.
-            cast(Any, self.figure.canvas).draw()
-            renderer = cast(Any, self.figure.canvas).get_renderer()
-            extent = axes.get_tightbbox(renderer).transformed(
+            canvas.draw()
+            extent = axes.get_tightbbox(canvas.get_renderer()).transformed(
+                self.figure.dpi_scale_trans.inverted()
+            )
+            # The text bands keep their size, so the plot side grows by the missing height.
+            side = position.height * height + max(_SINGLE_HEIGHT - extent.height, 0.0)
+            axes.set_position(
+                (_MARGIN_LEFT / width, _MARGIN_BOTTOM / height, side / width, side / height)
+            )
+            self._set_ticks(axes, pair)
+            canvas.draw()
+            extent = axes.get_tightbbox(canvas.get_renderer()).transformed(
                 self.figure.dpi_scale_trans.inverted()
             )
             stream = io.BytesIO()
             self.figure.savefig(stream, format="png", dpi=dpi, bbox_inches=extent)
         finally:
+            axes.set_position(position)
+            axes.set_title(title[0], fontsize=title[1])
+            self._set_ticks(axes, pair)
             for item in hidden:
                 item.set_visible(True)
             for label, visible in labels:
                 label.set_visible(visible)
         stream.seek(0)
-        height = float(self.figure.get_size_inches()[1]) * dpi
-        origin = (round(extent.x0 * dpi), round(height - extent.y1 * dpi))
-        return _png_pixels(stream), origin
+        return _png_pixels(stream)
 
     def show(self, *, block: bool | None = None) -> None:
         """Maximize the window on the configured monitor and optionally run the Qt event loop.
@@ -4000,6 +4077,11 @@ class XRayController:
         tile_width = width / (columns - lead + lead * share)
         legend_width = share * tile_width
         tile_height = (height - footer - band) / rows
+        if band_legend:
+            # The rows of a matrix export keep about the pitch of the columns, with a small gap
+            # for the titles; the rest of the height that the figure shape adds lies between the
+            # grid and the legend band.
+            tile_height = min(tile_height, _MATRIX_ROW_PITCH * tile_width)
 
         def left_of(column: int) -> float:
             """Return the left edge of a grid column, in inches."""
@@ -4110,7 +4192,11 @@ class XRayController:
             size = _TITLE_SIZE
             for axes in titled:
                 room = (axes.get_position().width * width + 2.0 * _MARGIN_RIGHT) * 72.0
-                longest = max(len(line) for line in form(axes, level).split("\n"))
+                # The math markup of a variable name draws fewer characters than it holds.
+                longest = max(
+                    len(re.sub(r"\\[A-Za-z]+|[${}_^]", "", line))
+                    for line in form(axes, level).split("\n")
+                )
                 size = min(size, room / (_TITLE_CHARACTER_WIDTH * max(longest, 1)))
             return size
 
@@ -4834,7 +4920,7 @@ class XRayController:
         lines and then two columns. The export legend omits the selection ring, because saved
         images omit it. When the two boxes coincide, it shows one box entry, because the export
         then draws the solid box alone (see :meth:`_export_layout`). Its last entry is the result
-        text of :meth:`_result_text`.
+        text of :meth:`_result_text`, except for one model projection, whose title states it.
 
         Returns
         -------
@@ -4851,7 +4937,9 @@ class XRayController:
         if legend_axes is None or not self._legend_entries[0]:
             return True
         handles, labels = self._export_legend_entries()
-        result = self._result_text()
+        # The title of a single model projection states its result already.
+        single = len(self.axes) == 1 and not self._stored_source
+        result = "" if single else self._result_text()
         if result:
             # The result of the figure, without a mark, as the last legend entry.
             handles.append(Line2D([], [], linestyle="none", marker="none"))
@@ -4863,6 +4951,7 @@ class XRayController:
         options = self._legend_options()
         if self._matrix_view:
             # The legend band below the matrix holds the entries in columns.
+            handles, labels, _ = self._matrix_legend_columns(handles, labels)
             options = {"ncols": _MATRIX_LEGEND_COLUMNS, **options}
         if "fontsize" in options or "prop" in options:
             cast(Any, legend_axes).legend(handles, labels, **options)
@@ -4926,6 +5015,65 @@ class XRayController:
         )
         return fits
 
+    def _matrix_legend_columns(
+        self, handles: list[Any], labels: list[str]
+    ) -> tuple[list[Any], list[str], int]:
+        """Arrange the matrix legend entries in columns of one group each.
+
+        Parameters
+        ----------
+        handles, labels : list
+            Matrix export entries of :meth:`_export_legend_entries`, optionally followed by the
+            result line, one text per handle.
+
+        Returns
+        -------
+        tuple of (list, list[str], int)
+            Handles and texts padded with empty entries, so that a legend of
+            ``_MATRIX_LEGEND_COLUMNS`` columns, which fills one column after the other, gives each
+            group its own column: the sample classes, the shade levels under their heading, the
+            hatch and box marks, and the result line. Then the largest number of text lines of a
+            column. Without a shade heading, the entries stay as they are.
+        """
+        heading = next(
+            (index for index, text in enumerate(labels) if text.startswith("Upper triangle")),
+            None,
+        )
+        if heading is None:
+            lines = sum(label.count("\n") + 1 for label in labels)
+            return handles, labels, ceil(lines / _MATRIX_LEGEND_COLUMNS)
+        # The shade levels are plain patches without a hatch.
+        shades = heading + 1
+        while (
+            shades < len(labels)
+            and isinstance(handles[shades], Patch)
+            and not handles[shades].get_hatch()
+        ):
+            shades += 1
+        # The result line is the last entry, without a mark.
+        last = handles[-1]
+        blank = isinstance(last, Line2D) and str(last.get_linestyle()).lower() == "none"
+        result = len(labels) - (1 if blank else 0)
+        groups = [
+            range(heading),
+            range(heading, shades),
+            range(shades, result),
+            range(result, len(labels)),
+        ]
+        rows = max(len(group) for group in groups)
+        padded_handles: list[Any] = []
+        padded_labels: list[str] = []
+        for group in groups:
+            for slot in range(rows):
+                if slot < len(group):
+                    padded_handles.append(handles[group[slot]])
+                    padded_labels.append(labels[group[slot]])
+                else:
+                    padded_handles.append(Line2D([], [], linestyle="none", marker="none"))
+                    padded_labels.append("")
+        lines = max(sum(labels[index].count("\n") + 1 for index in group) for group in groups)
+        return padded_handles, padded_labels, max(lines, rows)
+
     def _export_legend_entries(self, variables: Sequence[int] = ()) -> tuple[list[Any], list[str]]:
         """Return the legend entries of an export, without its result line.
 
@@ -4982,12 +5130,13 @@ class XRayController:
             self._legend_handlers[key] = HandlerTuple(ndivide=None, pad=0.4)
             handles.append(key)
             noun = "point" if self._stored_source else "sample"
-            labels.append(
-                wrap_text_to_limit(
-                    f"Enlarged: a {noun} that is not good, inside a nearly clean box",
-                    _LEGEND_CHARACTERS,
-                )
+            physical = any(physical for _, _, physical in self._pooled_tallies())
+            text = (
+                f"Enlarged: a {noun} that is not valid, inside a nearly clean box"
+                if physical
+                else f"Enlarged: a bad {noun} inside a nearly clean box"
             )
+            labels.append(wrap_text_to_limit(text, _LEGEND_CHARACTERS))
         if not self._share_view:
             bounds = self._box_bounds(variables)
             handles.append(Line2D([], [], **self._interval_style()))
@@ -5172,13 +5321,16 @@ class XRayController:
         str
             For a model source, the number of samples of each projection, or their range, and the
             box of the other variables, if any. For stored rows, the rule that selects the rows.
-            Then the bounds of the solution box. Then, when they apply: the enlarged marks, that
-            the samples are evidence and not proof, how the share cells and the matrix diagonal
-            count, and which violated requirement a bad sample shows. The result of the figure
-            stands in the legend instead; see :meth:`_result_text`.
+            Then the bounds of the solution box. Then that the samples are evidence and not proof,
+            and, when they apply: the display for dense projections, how the share cells and the
+            matrix diagonal count, and which violated requirement a bad sample shows (not in the
+            Class shares display, whose cells show their most frequent failure). The legend
+            explains the enlarged marks, and it states the result of the figure; see
+            :meth:`_result_text`.
         """
         others = len(self.domain.variables) > 2
         noun = "point" if self._stored_source else "sample"
+        each = "The projection" if len(self.runtime.projections) == 1 else "Each projection"
         tallies = [_box_counts(item) for item in self.runtime.projections]
         if not tallies and not self._stored_source:
             return "No samples."
@@ -5188,24 +5340,29 @@ class XRayController:
         note = ""
         if self._stored_source:
             note += (
-                "Each projection shows the stored points inside the solution box in the other "
-                "variables."
+                f"{each} shows the stored points inside the solution box in the other variables."
                 if others
-                else "Each projection shows every stored point."
+                else f"{each} shows every stored point."
             )
         else:
             counts = sorted({len(item.samples) for item in self.runtime.projections})
             amount = f"{counts[0]:,}" if len(counts) == 1 else f"{counts[0]:,} to {counts[-1]:,}"
-            note += f"Each projection: {amount} random samples"
+            note += f"{each}: {amount} random samples"
             note += "; the other variables vary inside the solution box." if others else "."
         bounds = self._box_bounds(range(len(self.domain.variables)))
         if bounds:
             note += " Box bounds: " + "; ".join(bounds) + "."
-        if self._lifted_failures:
-            note += (
-                f" Enlarged marks: the few {noun}s inside a nearly clean box that are not {word}."
-            )
         note += f" The {noun}s are evidence, not proof that every design in the box is {word}."
+        if not (self._share_view or self._matrix_view) and any(
+            len(
+                item.source_row_indices
+                if isinstance(item, StoredProjectionEvaluation)
+                else item.samples
+            )
+            > _DENSE_SAMPLES
+            for item in self.runtime.projections
+        ):
+            note += " Where marks overlap, the Class shares display shows the share of each class."
         if self._share_view or self._matrix_view:
             # The legend names the shades and the hatches; the note states how the cells count.
             note += " Upper triangle: class shares." if not self._share_view else ""
@@ -5223,6 +5380,9 @@ class XRayController:
                 f" It counts the {noun}s of its column whose other variable lies inside the box."
             )
         criterion = self.domain.marker_colors_criterion
+        if self._share_view:
+            # A share cell shows its most frequent failure, not the class of one sample.
+            criterion = None
         if len(self.domain.quantities_of_interest) > 1 and criterion == "worst":
             note += f" A bad {noun} shows its worst violated requirement."
         elif len(self.domain.quantities_of_interest) > 1 and criterion == "random":

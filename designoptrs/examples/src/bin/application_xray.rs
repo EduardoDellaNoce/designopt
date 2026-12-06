@@ -59,8 +59,21 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         QuantityOfInterest::new("peak_acceleration", 0.0, 320.0)?,
         QuantityOfInterest::new("deformation_order", f64::NEG_INFINITY, 0.0)?,
     ];
-    for (quantity, unit) in quantities.iter_mut().zip(["J", "m/s^2", "N"]) {
+    // Each violated requirement gets its own color and a plain-language legend text, the values of
+    // the DesignOptPy crash workbook, so the bad classes stay apart in the figures.
+    let legends = [
+        ("J", [238, 102, 119], "Absorption capacity is insufficient"),
+        (
+            "m/s^2",
+            [170, 51, 119],
+            "Acceleration exceeds the allowed maximum",
+        ),
+        ("N", [204, 187, 68], "Deformation order is invalid"),
+    ];
+    for (quantity, (unit, color, text)) in quantities.iter_mut().zip(legends) {
         quantity.unit = unit.into();
+        quantity.violation_color = color;
+        quantity.violation_text = text.into();
     }
     let mut config = XRayConfig::new(variables, quantities, CRASH_EVALUATOR_ID)?;
     config
