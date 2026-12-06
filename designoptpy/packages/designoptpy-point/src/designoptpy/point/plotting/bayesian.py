@@ -6,8 +6,8 @@
 A surrogate is a model fitted to the recorded observations. An acquisition is the score that
 selects the next evaluation. Expected improvement (EI) is the mean improvement over the
 incumbent under the predictive distribution of the model. Probability of improvement (PI) is
-the probability that a design improves on the incumbent. The incumbent is the best observation
-so far, feasible designs first.
+the probability that a design improves on the incumbent. The incumbent is the best feasible
+observation so far, or the best observation while none is feasible.
 
 Uncertainty band. The band ``mean +/- 1.96 * standard_deviation`` is the central 95-percent
 interval of a Gaussian prediction. It shows the predictive spread of the model, not a
@@ -65,6 +65,7 @@ from designoptpy.point.results import BayesianOptimizationResult
 from .base import (
     PlotOptions,
     PlotResult,
+    _build_legend,
     _close_new_figures_on_error,
     _figure_context,
     _finalize_plot,
@@ -73,6 +74,7 @@ from .base import (
     _legend_above,
     _log_if_wide,
     _number,
+    _place_legend_in_column,
     _save_point_figure,
     _target_axes,
     _tick_number,
@@ -96,7 +98,8 @@ _BAND_ALPHA = 0.2
 _NEW_POINT: dict[str, object] = {
     "linestyle": "None",
     "marker": "D",
-    "markersize": 8.0,
+    # The diagonal is about 1.5 times the circle diameter of an earlier design, as in DesignOptRs.
+    "markersize": 6.4,
     "markerfacecolor": item_color(2),
     "markeredgecolor": NEUTRAL_COLOR,
     "markeredgewidth": 1.0,
@@ -317,6 +320,59 @@ def _whole_iteration_ticks() -> MaxNLocator:
     return MaxNLocator(nbins=8, steps=[1, 2, 5, 10], integer=True)
 
 
+def _history_value_ticks() -> MaxNLocator:
+    """Return the locator of a linear history value axis: about four steps of 1, 2, or 5."""
+    return MaxNLocator(nbins=4, steps=[1, 2, 5, 10])
+
+
+_LEGEND_RANKS: tuple[tuple[str, int], ...] = (
+    ("surrogate mean", 0),
+    ("95 %", 1),
+    ("earlier design", 2),
+    ("evaluated design", 2),
+    ("new design", 4),
+)
+"""Rank of each frame legend entry by the start of its label; another entry (the objective
+curve) has rank 3.
+
+Matplotlib fills the three legend columns column by column, so these ranks give the rows of
+DesignOptRs: the mean, the earlier designs, and the new design, then the band and the objective.
+"""
+
+
+def _frame_legend_order(label: str) -> int:
+    """Return the legend rank of a frame entry from :data:`_LEGEND_RANKS`."""
+    for start, rank in _LEGEND_RANKS:
+        if label.startswith(start):
+            return rank
+    return 3
+
+
+def _note_position(axis: Axes, designs: FloatArray) -> float:
+    """Return the axes x fraction of the center of the widest gap between selected designs.
+
+    The gaps lie between the selected-design lines and the two panel edges, so a note centered
+    there does not cross a line when it is narrower than the gap.
+
+    Parameters
+    ----------
+    axis : Axes
+        Acquisition panel with its final x limits.
+    designs : FloatArray
+        Coordinates of the selected designs, shape (n,); nonfinite entries are left out.
+
+    Returns
+    -------
+    float
+        Fraction in ``(0, 1)``; 0.5 without a selected design inside the panel.
+    """
+    low, high = axis.get_xlim()
+    fractions = (designs[np.isfinite(designs)] - low) / (high - low)
+    edges = np.sort(np.concatenate(([0.0, 1.0], fractions[(fractions > 0.0) & (fractions < 1.0)])))
+    widest = int(np.argmax(np.diff(edges)))
+    return float(0.5 * (edges[widest] + edges[widest + 1]))
+
+
 _SCORE_KIND_ORDER: tuple[BayesianAcquisitionKind, ...] = (
     "acquisition",
     "feasibility_weighted",
@@ -348,7 +404,7 @@ _HISTORY_SCORE_NAMES: dict[BayesianAcquisitionKind, str] = {
 _HISTORY_LEGEND_LABELS: dict[BayesianAcquisitionKind, str] = {
     "acquisition": "largest acquisition value",
     "feasibility_weighted": f"largest acquisition {_TIMES} PF",
-    "feasibility": "largest PF (no feasible observation yet)",
+    "feasibility": "largest PF (none feasible yet)",
 }
 """Legend label of each score kind in the history view."""
 
@@ -741,6 +797,12 @@ def _acquisition_scores(values: object, count: int) -> FloatArray:
     return scores
 
 
+INCUMBENT_LABEL = "incumbent: best feasible design"
+"""Legend text of the incumbent line of the history."""
+
+WITHOUT_FEASIBLE_LABEL = "incumbent: best design (none feasible yet)"
+"""Legend text of the open markers of the history: incumbents without a feasible observation."""
+
 FRAME_LEFT = 0.18
 """Left edge of the panels of every progress frame, as a fraction of the figure width."""
 
@@ -929,7 +991,11 @@ def plot_bayesian_progress_1d(
     def finish(figure: Figure, axis: Axes, filename: str) -> None:
         """Add the legend, fix the panel positions, then save, retain, or close one frame."""
         if include_legend:
-            _legend_above(axis)
+            handles, labels = axis.get_legend_handles_labels()
+            order = sorted(range(len(labels)), key=lambda index: _frame_legend_order(labels[index]))
+            _legend_above(
+                axis, [handles[index] for index in order], [labels[index] for index in order]
+            )
         _finish_owned_figure(figure)
         # Frames are separate figures; one left edge for every frame keeps the design axis in
         # place when a reader flips through them. The layout is computed once and then frozen,
@@ -1011,23 +1077,27 @@ def plot_bayesian_progress_1d(
             # tail; drawn to its own scale it would look like structure.
             if zero_test is not None and top <= NUMERICALLY_ZERO_EI * zero_test[0]:
                 scale, scale_label = zero_test
+                # Short lines in the widest gap beside the selected-design lines, so no line
+                # crosses the note.
                 acquisition_axis.text(
+                    _note_position(acquisition_axis, record.evaluated_points[:, 0]),
                     0.5,
-                    0.5,
-                    f"{score_texts.zero_name} numerically zero on the whole grid\n"
+                    f"{score_texts.zero_name}\nnumerically zero on the whole grid\n"
                     f"(largest {_number(top)}, {scale_label} {_number(scale)});\n"
-                    "the search still returns its candidate with the largest value",
+                    "the search still returns\nits candidate with the largest value",
                     transform=acquisition_axis.transAxes,
                     ha="center",
                     va="center",
                     color=NEUTRAL_COLOR,
                     fontsize=0.9 * plt.rcParams["font.size"],
-                    # A white box keeps the note readable where the selected-design line crosses.
+                    # A white box keeps the note readable where a line still crosses it.
                     bbox={"facecolor": "white", "edgecolor": "none", "pad": 2.0},
                     zorder=3.0,
                 )
                 acquisition_axis.set_ylim(0.0, 1.0)
-                acquisition_axis.tick_params(left=False, labelleft=False)
+                # Tick marks without labels, as in DesignOptRs: the values carry no information.
+                acquisition_axis.yaxis.set_major_locator(MaxNLocator(2))
+                acquisition_axis.tick_params(labelleft=False)
             else:
                 acquisition_axis.fill_between(
                     grid[:, 0], 0.0, scores, color=item_color(3), alpha=0.18, linewidth=0.0
@@ -1153,10 +1223,12 @@ def plot_bayesian_history(
             color=item_color(0),
             linewidth=1.5,
             markersize=4.0,
-            label="incumbent objective (feasible designs first)",
+            label=INCUMBENT_LABEL,
         )
-        _log_if_wide(objective_axis, best_objective)
-        objective_axis.set_ylabel("incumbent objective")
+        if not _log_if_wide(objective_axis, best_objective):
+            objective_axis.yaxis.set_major_locator(_history_value_ticks())
+        # The incumbent is recorded after the evaluations of its iteration.
+        objective_axis.set_ylabel("incumbent objective\nafter the iteration")
         kinds = np.asarray([record.acquisition_kind for record in records], dtype=object)
         # A record scored by PF alone had no feasible observation before it, so the incumbent of
         # the retained iteration just before it is not a feasible observation.
@@ -1179,7 +1251,7 @@ def plot_bayesian_history(
                 markeredgewidth=1.3,
                 markersize=6.0,
                 zorder=3.0,
-                label="incumbent without a feasible observation",
+                label=WITHOUT_FEASIBLE_LABEL,
             )
         present: list[BayesianAcquisitionKind] = [
             kind for kind in _SCORE_KIND_ORDER if np.any(kinds == kind)
@@ -1195,7 +1267,8 @@ def plot_bayesian_history(
                 "-" + _HISTORY_MARKERS[kind],
                 color=item_color(3),
                 linewidth=1.5,
-                markersize=4.0,
+                # The search by feasibility alone is a result signal, so its squares are larger.
+                markersize=6.0 if kind == "feasibility" else 4.0,
                 label=_HISTORY_LEGEND_LABELS[kind],
             )
             score_lines.append(score_line)
@@ -1213,6 +1286,7 @@ def plot_bayesian_history(
         # The axis starts a little below zero, so the marks of zero scores stay whole.
         top = acquisition_axis.get_ylim()[1] if records else 1.0
         acquisition_axis.set_ylim(-0.05 * top, top)
+        acquisition_axis.yaxis.set_major_locator(_history_value_ticks())
         if modeled:
             if len(present) == 1:
                 scores_line = f"score: {_HISTORY_SCORE_NAMES[present[0]]}"
@@ -1222,18 +1296,21 @@ def plot_bayesian_history(
                 )
             acquisition_axis.set_ylabel("largest\nsearch score")
             panel_title = (
-                "largest search score among the candidates of each iteration\n"
+                "largest search score of the candidates of each iteration, before evaluation\n"
                 f"{scores_line}; PF: probability of feasibility"
             )
         else:
             acquisition_axis.set_ylabel("largest\nacquisition")
-            panel_title = "largest acquisition value among the candidates of each iteration"
+            panel_title = (
+                "largest acquisition value of the candidates of each iteration, before evaluation"
+            )
         acquisition_axis.set_title(
             panel_title,
             loc="left",
             fontsize=plt.rcParams["legend.fontsize"],
         )
         _iteration_axis(acquisition_axis)
+        acquisition_axis.set_xlabel("iteration (0: initial designs)")
         acquisition_axis.xaxis.set_major_locator(_whole_iteration_ticks())
         figure.align_ylabels((objective_axis, acquisition_axis))
         figure.suptitle(
@@ -1241,7 +1318,22 @@ def plot_bayesian_history(
             "iterations retained"
         )
         if include_legend:
-            _legend_above(objective_axis, [objective_line, *open_markers, *score_lines])
+            upper, lower = [objective_line, *open_markers], score_lines
+            # Two columns fill column by column, so this order puts the incumbent entries in the
+            # first row and the score entries in the second, as in DesignOptRs.
+            handles = (
+                [upper[0], lower[0], upper[1], lower[1]]
+                if len(upper) == len(lower) == 2
+                else [*upper, *lower]
+            )
+            # The legend may start over the y label, so two columns can take the figure width.
+            _place_legend_in_column(objective_axis, 0.0)
+            legend = _build_legend(
+                objective_axis, handles, [str(h.get_label()) for h in handles], 2, None, True
+            )
+            if legend.get_window_extent().width > 0.96 * figure.bbox.width:
+                # One column lists the incumbent entries first.
+                _legend_above(objective_axis, [*upper, *lower], max_columns=1)
     _finish_owned_figure(figure)
     return _finalize_plot(
         PlotResult(figure=figure, axes=(objective_axis, acquisition_axis)),

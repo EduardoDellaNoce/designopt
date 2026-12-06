@@ -439,13 +439,15 @@ fn modeled_feasibility_texts_follow_the_score_kind() {
         .unwrap()
         .svg;
     assert!(svg.contains("search score"));
-    assert!(svg.contains("largest search score among the candidates of each iteration"));
+    assert!(
+        svg.contains("largest search score of the candidates of each iteration, before evaluation")
+    );
     assert!(
         svg.contains(
             "diamonds: acquisition × PF; squares: PF alone; PF: probability of feasibility"
         )
     );
-    assert!(svg.contains("largest PF (no feasible observation yet)"));
+    assert!(svg.contains("largest PF (none feasible yet)"));
     assert!(svg.contains("largest acquisition × PF"));
     // One point per kind: neither series draws a line, so no line joins the two kinds.
     assert_eq!(path_of(&svg, "largest-feasibility-weighted-line"), "");
