@@ -891,6 +891,7 @@ def _draw_stage(
             shown[labels, 1],
             marker="o",
             s=8,
+            linewidths=0.0,
             color=GOOD_COLOR,
             label="acceptable sample",
         )
@@ -900,6 +901,7 @@ def _draw_stage(
             shown[~labels, 1],
             marker="x",
             s=8,
+            linewidths=0.9,
             color=BAD_COLOR,
             label="not acceptable sample",
         )
@@ -909,7 +911,7 @@ def _draw_stage(
     axes.set_xlabel(f"$x_{{{coordinates[0] + 1}}}$")
     axes.set_ylabel(f"$x_{{{coordinates[1] + 1}}}$")
     # Left-aligned titles start at the axes edge, so long titles stay inside the figure.
-    axes.set_title(title, loc="left", fontsize=10.5)
+    axes.set_title(title, loc="left")
 
 
 def _stage_figure(
@@ -960,7 +962,9 @@ def _stage_figure(
             figsize=nearest_shape_size(3 * _PANEL_SIZE, len(rows) * _PANEL_SIZE + 0.9)
         )
         try:
-            panels = figure.subplots(len(rows), 3, squeeze=False)
+            # Every panel spans the same limits, so the panels share their axes and only the
+            # outer panels carry tick labels and axis labels.
+            panels = figure.subplots(len(rows), 3, squeeze=False, sharex=True, sharey=True)
             # One key for every region, in the default style of plot_region.
             handles: dict[str, Artist] = {
                 "candidate region": Patch(
@@ -979,6 +983,7 @@ def _stage_figure(
                         limits=limits,
                         title=title,
                     )
+                    axes.label_outer()
                     for handle, label in zip(*axes.get_legend_handles_labels(), strict=True):
                         if label in ("acceptable sample", "not acceptable sample"):
                             handles.setdefault(label, handle)
@@ -1025,16 +1030,21 @@ def draw_growth(lessons: Sequence[GrowthLesson]) -> Figure:
                 item.samples,
                 item.labels,
                 item.grown_candidate,
-                f"{item.candidate_method}: grown, growth rate {item.growth_rate:g}",
+                f"{item.candidate_method}: grown by {item.growth_rate:g}",
             ),
         )
         for item in lessons
     ]
+    # Every panel of a row shows the same samples again; the legend title says so once.
+    shared = all(np.array_equal(item.samples, lessons[0].samples) for item in lessons)
     return _stage_figure(
         rows,
         coordinates=(0, 1),
         limits=(0.0, 1.0),
-        legend_title="acceptable: distance from (0.5, 0.5) in [0.2, 0.4]",
+        legend_title=(
+            "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]; the same "
+            f"{len(lessons[0].samples)} samples in {'every panel' if shared else 'each row'}"
+        ),
     )
 
 
@@ -1121,7 +1131,7 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
                 lesson.samples,
                 lesson.labels,
                 lesson.grown_candidates[0],
-                f"component 1: grown, growth rate {lesson.growth_rate:g}",
+                f"component 1: grown by {lesson.growth_rate:g}, batch 1",
             ),
             (
                 lesson.new_samples,

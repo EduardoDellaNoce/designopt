@@ -106,7 +106,8 @@ pub struct ProjectionStyle {
     pub plot_intervals: bool,
     /// Draw the solution box. Default: `true`.
     pub plot_solution_box: bool,
-    /// Overrides of the valid layer (green dots). Default: no override.
+    /// Overrides of the valid layer (green dots with a 0.5-point edge in their color; an
+    /// `edge_width` or `outline` replaces that edge). Default: no override.
     pub valid_options: MarkerOptions,
     /// Overrides of every requirement layer and of the rejected layer: a color replaces every
     /// requirement color and the rejected color; a shape replaces the requirement shapes and the
@@ -208,6 +209,30 @@ fn radius_of(area: f64) -> f64 {
     0.5 * area.sqrt() * PIXELS_PER_POINT
 }
 
+/// Return the area factor that draws a glyph at the size of the Matplotlib marker of the same
+/// scatter size.
+///
+/// A glyph of the frame has the area of the circle of its scatter size. A Matplotlib marker
+/// instead spans the scatter size: a cross reaches across the full size, a triangle has the size
+/// as base and height, and a square has the size as side. Without this factor, a Rust cross is
+/// smaller and a Rust triangle larger than the DesignOptPy mark of the same default size.
+pub(crate) fn matplotlib_area_factor(shape: MarkerShape) -> f64 {
+    match shape {
+        // Span 0.81 of the size.
+        MarkerShape::Cross => 1.54,
+        // Span 0.95 of the size.
+        MarkerShape::Plus => 1.11,
+        // Area 0.785 of the squared size, against 0.5 for the Matplotlib triangle.
+        MarkerShape::TriangleUp
+        | MarkerShape::TriangleDown
+        | MarkerShape::TriangleLeft
+        | MarkerShape::TriangleRight => 0.64,
+        // Side and diagonal 0.886 of the Matplotlib square and diamond.
+        MarkerShape::Square | MarkerShape::Diamond => 1.27,
+        _ => 1.0,
+    }
+}
+
 /// Draw one projection pair as layered markers with interval guides and the solution box.
 ///
 /// The rows form independent layers: physically infeasible rows (open rings), one layer per
@@ -221,7 +246,8 @@ fn radius_of(area: f64) -> f64 {
 /// also violates a requirement shows both marks. A rejected row has an unavailable model response
 /// (a positive-infinity deficit), which is not a finite requirement violation, so it draws no
 /// requirement mark. Default markers shrink above 400 rows (density factor
-/// `max(0.15, min(1, 400 / n))`), so a dense projection stays readable.
+/// `max(0.15, min(1, 400 / n))`), so a dense projection stays readable. Default markers have the
+/// size of the DesignOptPy marks, and the dashed guides have a white under-stroke.
 /// [`ProjectionData::grid_svg`] draws several pairs below one legend.
 ///
 /// `figure` gives the title, the size, the text sizes, the text interpreter, and the row limit
@@ -420,8 +446,121 @@ impl ProjectionData<'_> {
             fixed_height: Some(f64::from(figure.height)),
             text: legend_text(style, figure),
         };
-        crate::sso_frame::render(&spec)
+        render_square_grid(&spec)
     }
+}
+
+/// Render a figure of square panels at its fixed height without empty bands between its parts.
+///
+/// The frame centers a square data area inside its row, so a row taller than its squares leaves
+/// empty bands between the legend, the panels, and the count note. This function gives every row
+/// the height of the largest square that fits all panels, renders the figure at that natural
+/// height, and centers the drawing vertically in `spec.fixed_height`. The legend then stays
+/// directly above the panels. When that drawing is taller than the fixed height, the squares
+/// shrink until it fits, and each square stays centered in its cell. A figure whose squares
+/// cannot fit, or that has a panel that is not square, renders as [`crate::sso_frame::render`]
+/// renders it.
+pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
+    let Some(height) = spec.fixed_height else {
+        return crate::sso_frame::render(spec);
+    };
+    if spec.rows.is_empty()
+        || !spec
+            .rows
+            .iter()
+            .all(|row| row.panels.iter().all(|p| p.square))
+    {
+        return crate::sso_frame::render(spec);
+    }
+    let text = crate::sso_frame::FrameText::of(spec.text);
+    let mut natural = spec.clone();
+    natural.fixed_height = None;
+    // Two passes: the margins depend on the tick count, which depends on the row height.
+    for _ in 0..2 {
+        let side = natural
+            .rows
+            .iter()
+            .flat_map(|row| {
+                let weights: Vec<f64> = if row.weights.len() == row.panels.len() {
+                    row.weights.clone()
+                } else {
+                    vec![1.0; row.panels.len()]
+                };
+                let total: f64 = weights.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+                row.panels.iter().zip(weights).map(move |(panel, weight)| {
+                    spec.width * weight / total
+                        - crate::sso_frame::left_margin(panel, row.height, text)
+                        - crate::sso_frame::right_margin(panel, row.height, text)
+                })
+            })
+            .fold(f64::INFINITY, f64::min)
+            .floor();
+        for row in &mut natural.rows {
+            row.height = side.max(60.0);
+        }
+    }
+    let mut plot = crate::sso_frame::render(&natural)?;
+    let mut drawn = svg_height(&plot.svg);
+    // A drawing taller than the fixed height takes the excess from its rows, at most twice:
+    // the margins can change with the row height.
+    for _ in 0..2 {
+        let Some(excess) = drawn
+            .map(|drawn| drawn - height)
+            .filter(|&excess| excess > 0.0)
+        else {
+            break;
+        };
+        let rows = natural.rows.len() as f64;
+        let side = natural.rows[0].height - (excess / rows).ceil();
+        if side < 60.0 {
+            break;
+        }
+        for row in &mut natural.rows {
+            row.height = side;
+        }
+        plot = crate::sso_frame::render(&natural)?;
+        drawn = svg_height(&plot.svg);
+    }
+    match drawn
+        .filter(|&drawn| drawn <= height)
+        .and_then(|drawn| padded(&plot.svg, drawn, height))
+    {
+        Some(svg) => Ok(SvgPlot { svg, ..plot }),
+        None => crate::sso_frame::render(spec),
+    }
+}
+
+/// Return the height attribute of the root element of an SVG document of the frame.
+fn svg_height(svg: &str) -> Option<f64> {
+    let start = svg.find(" height=\"")? + 9;
+    let end = start + svg[start..].find('"')?;
+    svg[start..end].parse().ok()
+}
+
+/// Return an SVG document of the frame with the height `height` and its drawing (all elements
+/// after the background) moved down by half the added height; `None` for a document in another
+/// form.
+fn padded(svg: &str, drawn: f64, height: f64) -> Option<String> {
+    let width_start = svg.find(" width=\"")? + 8;
+    let width = &svg[width_start..width_start + svg[width_start..].find('"')?];
+    let old = format!(" height=\"{drawn}\" viewBox=\"0 0 {width} {drawn}\"");
+    if !svg.contains(&old) {
+        return None;
+    }
+    let new = format!(" height=\"{height}\" viewBox=\"0 0 {width} {height}\"");
+    let mut result = svg.replacen(&old, &new, 1);
+    let start = result.find("<rect width=\"100%\" height=\"100%\"")?;
+    let at = start + result[start..].find("/>")? + 2;
+    let close = result.rfind("</svg>")?;
+    result.insert_str(close, "</g>");
+    result.insert_str(
+        at,
+        &format!(
+            "<g transform=\"translate(0 {:.2})\">",
+            0.5 * (height - drawn)
+        ),
+    );
+    Some(result)
 }
 
 /// One legend key of a drawn layer: its key without a count, its label, its row count, and its
@@ -578,15 +717,19 @@ fn projection_panel(
                  options: &MarkerOptions,
                  defaults: (MarkerShape, [u8; 3], bool, f64, f64, String)| {
         let (shape, color, open, area, width, label) = defaults;
+        let shape = options.shape.unwrap_or(shape);
         Layer {
             rows,
             label: options.label.clone().unwrap_or(label),
-            shape: options.shape.unwrap_or(shape),
+            shape,
             color: options.color.unwrap_or(color),
             open: options.filled.map_or(open, |filled| !filled),
             faceless: options.filled == Some(false),
             outline: options.outline,
-            radius: radius_of(options.area.unwrap_or(area) * options.size.unwrap_or(1.0)),
+            radius: radius_of(
+                options.area.unwrap_or(area * matplotlib_area_factor(shape))
+                    * options.size.unwrap_or(1.0),
+            ),
             width: width * PIXELS_PER_POINT,
             edge_width: options.edge_width.map(|w| w * PIXELS_PER_POINT),
             opacity: options.opacity.unwrap_or(1.0),
@@ -605,7 +748,9 @@ fn projection_panel(
                 MarkerShape::Circle,
                 darker_color(BAD_COLOR, 0.75),
                 true,
-                22.0 * d,
+                // About 1.5 times the diameter of a requirement mark, so a ring leaves a gap
+                // around the mark inside it.
+                40.0 * d,
                 0.5 + 0.4 * d,
                 "physically infeasible".into(),
             ),
@@ -683,6 +828,14 @@ fn projection_panel(
         ),
         0,
     ));
+    // A thin edge in the dot color, as DesignOptPy draws its dots, so the dots of both
+    // implementations have one size.
+    if let Some((valid, _)) = layers.last_mut()
+        && style.valid_options.edge_width.is_none()
+        && style.valid_options.outline.is_none()
+    {
+        valid.edge_width = Some(0.5 * PIXELS_PER_POINT);
+    }
     let mut panel = Panel::new(
         AxisSpec::linear(limits[0].0, limits[0].1, labels[0]),
         AxisSpec::linear(limits[1].0, limits[1].1, labels[1]),
@@ -773,18 +926,23 @@ fn projection_panel(
         let stroke = Stroke::solid(line.color.unwrap_or(GUIDE_COLOR), width)
             .dashed(&dash.iter().map(|v| v * width).collect::<Vec<_>>())
             .faded(line.opacity.unwrap_or(1.0));
-        for x in [data.box_lower[0], data.box_upper[0]] {
-            panel.marks.push(Mark::VLine {
-                x,
-                stroke: stroke.clone(),
-            });
-        }
-        for y in [data.box_lower[1], data.box_upper[1]] {
-            panel.marks.push(Mark::HLine {
-                y,
-                x: [Pos::Frac(0.0), Pos::Frac(1.0)],
-                stroke: stroke.clone(),
-            });
+        // A narrow white under-stroke of the same dashes keeps the grey dashes apart from dense
+        // grey or red marks.
+        let backing = Stroke::exact([0xFF; 3], width + 1.6).dashed(&stroke.dash);
+        for line in [backing, stroke.clone()] {
+            for x in [data.box_lower[0], data.box_upper[0]] {
+                panel.marks.push(Mark::VLine {
+                    x,
+                    stroke: line.clone(),
+                });
+            }
+            for y in [data.box_lower[1], data.box_upper[1]] {
+                panel.marks.push(Mark::HLine {
+                    y,
+                    x: [Pos::Frac(0.0), Pos::Frac(1.0)],
+                    stroke: line.clone(),
+                });
+            }
         }
         guides.push(Key::Line {
             text: "box intervals".into(),

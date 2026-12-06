@@ -1052,14 +1052,23 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
             points,
             labels: &item.labels,
             region: Some((&item.grown_candidate, RegionState::Grown)),
-            title: format!("{method}: grown, growth rate {}", item.growth_rate),
+            title: format!("{method}: grown by {}", item.growth_rate),
         });
     }
+    // The panels of a row show one set of samples again, so the count note counts marks; the legend
+    // title names the samples once.
+    let shared = lessons
+        .iter()
+        .all(|item| item.samples == lessons[0].samples);
+    let count = lessons.first().map_or(0, |item| item.samples.nrows());
     stage_figure(
         &stages,
         ["x₁", "x₂"],
         [0.0, 1.0],
-        "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]",
+        &format!(
+            "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]; the same {count} samples in {}",
+            if shared { "every panel" } else { "each row" }
+        ),
     )
 }
 
@@ -1115,7 +1124,7 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
             points,
             labels: &lesson.labels,
             region: Some((&lesson.grown_candidates[0], RegionState::Grown)),
-            title: format!("component 1: grown, growth rate {}", lesson.growth_rate),
+            title: format!("component 1: grown by {}, batch 1", lesson.growth_rate),
         },
         Stage {
             points: columns_of(&lesson.new_samples, columns),

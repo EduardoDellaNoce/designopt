@@ -1380,7 +1380,13 @@ pub fn component_evolution(
                         title_rule.replacen(": ", ":\n", 1)
                     )
                 } else {
-                    format!("component {}; {title_rule}", j + 1)
+                    // Every panel spans the design space, so a region that reaches the frame is cut
+                    // at a design-space bound.
+                    format!(
+                        "component {} (panels span the design space)
+{title_rule}",
+                        j + 1
+                    )
                 };
                 // Entries of a 3D series legend: one per title line, one per line of each key (a
                 // label with a line break takes two), and two drawing notes. A series names the

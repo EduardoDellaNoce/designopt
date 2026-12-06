@@ -58,8 +58,8 @@ use designopt_examples::sso_figures::{
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{BLUE, MarkerShape, NEUTRAL_COLOR, darker_color};
 use designopt_plotting::{
-    AxesOptions, CandidatePlotOptions, FigureOptions, LinePattern, OverlayGeometry, OverlayLayer,
-    SsoMetricOptions, SvgPlot, sso_metric_views, svg_grid,
+    AxesOptions, CandidatePlotOptions, CandidateSliceData, FigureOptions, LinePattern,
+    OverlayGeometry, OverlayLayer, SsoMetricOptions, SvgPlot, sso_metric_views,
 };
 use designopt_regions::{CandidateRegion, GeometryWorkPolicy, Region};
 use designopt_sso::PurityRegion;
@@ -379,15 +379,16 @@ fn evenly_spaced(count: usize) -> Vec<usize> {
 
 /// Draw both component regions, their definition samples, and the analytic disk and interval.
 ///
-/// `regions` holds the two returned regions (`[x1, x3]` and `x2`). The result is one row of two panels, 960 by 593
-/// pixels in all (golden landscape), as the Python tutorial draws them. Each panel draws its component region in
-/// blue, classified by the region itself on a grid over `[-5, 5]` in each coordinate of the component
-/// (`region_slice`), and on top the definition samples of the region (inside as dark-blue dots, outside as neutral
-/// crosses; inside and outside the region are not good and bad designs) and the analytic optimum as a dashed neutral
-/// line: the circle of the largest disk for component 1, the largest interval for component 2. Component 1 uses one
-/// scale on both axes, so the disk stays round. Component 2 has no vertical axis: its region bar lies at height 0, its
-/// samples in a row above it, and the analytic interval in a row below it. The axes span `[-5.4, 5.4]`, so a
-/// sample at the edge of the grid stays whole. A region without a definition draws no samples.
+/// `regions` holds the two returned regions (`[x1, x3]` and `x2`). The result is one row of two square panels below
+/// one legend, 960 by 593 pixels in all (golden landscape), as the Python tutorial draws them. Each panel draws its
+/// component region in blue, classified by the region itself on a grid over `[-5, 5]` in each coordinate of the
+/// component (`region_slice`), and on top the definition samples of the region (inside as dark-blue dots, outside as
+/// neutral crosses; inside and outside the region are not good and bad designs) and the components of the analytic
+/// optimum as a dashed neutral line: the disk and the interval of the maximum-volume product of a disk and an
+/// interval inside the sphere. Component 1 uses one scale on both axes, so the disk stays round. Component 2 names
+/// its rows instead of a vertical axis: the samples, the region bar, and the analytic interval with solid end ticks.
+/// The axes span `[-5.4, 5.4]`, so a sample at the edge of the grid stays whole. A region without a definition draws
+/// no samples.
 ///
 /// # Errors
 ///
@@ -397,7 +398,12 @@ fn components_figure(
     disk_radius: f64,
     interval_half_width: f64,
 ) -> Result<SvgPlot> {
-    let mut plots = Vec::new();
+    // One-variable rows: the samples above the region bar, the analytic interval below it.
+    let (sample_row, reference_row) = (0.5, -0.5);
+    let mut slices = Vec::new();
+    let mut panel_layers = Vec::new();
+    let mut titles = Vec::new();
+    let mut axes = Vec::new();
     for (component, region) in regions.iter().enumerate() {
         let dimension = region.bounds().dimension();
         let envelope = DesignBox::new(
@@ -409,8 +415,7 @@ fn components_figure(
         let mut slice = region_slice(region, Some(&envelope), step)?;
         // The axes show the classified area; a frame around it would add no information.
         slice.envelope.clear();
-        // One-variable samples lie in the row above the region bar.
-        let sample_row = 0.5;
+        slices.push(slice);
         let mut layers = Vec::new();
         if let Some(definition) = region.definition() {
             let samples = definition.samples();
@@ -441,85 +446,91 @@ fn components_figure(
                 geometry: OverlayGeometry::Markers {
                     points: outside.into_iter().map(point).collect(),
                     shape: MarkerShape::Cross,
-                    size: 7.0,
+                    // The cross of DesignOptPy: as wide as the inside dots.
+                    size: 5.0,
                 },
             });
         }
-        let (title, reference_label, references): (String, &str, Vec<Vec<[f64; 2]>>) =
-            if component == 0 {
-                (
-                    format!("component 1: [{}, {}]", variable_name(0), variable_name(2)),
-                    "analytic optimum (largest disk)",
-                    vec![
-                        (0..=360)
-                            .map(|degree| {
-                                let angle = f64::from(degree).to_radians();
-                                [disk_radius * angle.cos(), disk_radius * angle.sin()]
-                            })
-                            .collect(),
-                    ],
-                )
-            } else {
-                let row = -0.5;
-                (
-                    format!("component 2: {}", variable_name(1)),
-                    "analytic optimum (largest interval)",
-                    vec![
-                        vec![[-interval_half_width, row], [interval_half_width, row]],
-                        vec![
-                            [-interval_half_width, row - 0.15],
-                            [-interval_half_width, row + 0.15],
-                        ],
-                        vec![
-                            [interval_half_width, row - 0.15],
-                            [interval_half_width, row + 0.15],
-                        ],
-                    ],
-                )
-            };
-        for (index, points) in references.into_iter().enumerate() {
-            layers.push(OverlayLayer {
-                // One legend entry names the whole reference.
-                label: if index == 0 {
-                    reference_label.into()
-                } else {
-                    String::new()
-                },
-                color: NEUTRAL_COLOR,
-                geometry: OverlayGeometry::Polyline {
-                    points,
-                    pattern: LinePattern::Dashed,
-                    line_width: 1.5,
-                },
-            });
+        // One legend entry names both components of the analytic optimum.
+        let reference_label = "analytic optimum: maximum-volume disk × interval in the sphere";
+        let dashed = |points: Vec<[f64; 2]>, label: &str| OverlayLayer {
+            label: label.into(),
+            color: NEUTRAL_COLOR,
+            geometry: OverlayGeometry::Polyline {
+                points,
+                pattern: LinePattern::Dashed,
+                line_width: 1.5,
+            },
+        };
+        if component == 0 {
+            titles.push(format!(
+                "component 1: [{}, {}]",
+                variable_name(0),
+                variable_name(2)
+            ));
+            layers.push(dashed(
+                (0..=360)
+                    .map(|degree| {
+                        let angle = f64::from(degree).to_radians();
+                        [disk_radius * angle.cos(), disk_radius * angle.sin()]
+                    })
+                    .collect(),
+                reference_label,
+            ));
+        } else {
+            titles.push(format!("component 2: {}", variable_name(1)));
+            layers.push(dashed(
+                vec![
+                    [-interval_half_width, reference_row],
+                    [interval_half_width, reference_row],
+                ],
+                reference_label,
+            ));
+            for end in [-interval_half_width, interval_half_width] {
+                layers.push(OverlayLayer {
+                    label: String::new(),
+                    color: NEUTRAL_COLOR,
+                    geometry: OverlayGeometry::Polyline {
+                        points: vec![[end, reference_row - 0.15], [end, reference_row + 0.15]],
+                        pattern: LinePattern::Solid,
+                        line_width: 1.5,
+                    },
+                });
+            }
         }
+        panel_layers.push(layers);
         let (x_label, y_label) = if component == 0 {
             (variable_name(0), variable_name(2))
         } else {
             (variable_name(1), String::new())
         };
-        plots.push(slice.layered_svg(
-            "component region",
-            &layers,
-            &FigureOptions {
-                title,
-                width: 480,
-                height: 593,
-                ..Default::default()
-            },
-            &AxesOptions {
-                x_label,
-                y_label,
-                equal_aspect: (component == 0).then_some(true),
-                x_limits: Some((-5.4, 5.4)),
-                y_limits: Some(if component == 0 {
-                    (-5.4, 5.4)
-                } else {
-                    (-1.0, 1.0)
-                }),
-                ..AxesOptions::default()
-            },
-        )?);
+        axes.push(AxesOptions {
+            x_label,
+            y_label,
+            x_limits: Some((-5.4, 5.4)),
+            y_limits: Some((-5.4, 5.4)),
+            ..AxesOptions::default()
+        });
     }
-    svg_grid(&plots, 2)
+    let panels: Vec<_> = slices
+        .iter()
+        .zip(&panel_layers)
+        .zip(&titles)
+        .zip(&axes)
+        .map(|(((slice, layers), title), axes)| (slice, layers.as_slice(), title.as_str(), axes))
+        .collect();
+    CandidateSliceData::layered_row_svg(
+        &panels,
+        &[
+            (sample_row, "samples".into()),
+            (0.0, "region".into()),
+            (reference_row, "analytic interval".into()),
+        ],
+        "component region",
+        &FigureOptions {
+            width: 960,
+            height: 480,
+            ..Default::default()
+        },
+    )
 }

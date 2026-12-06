@@ -464,7 +464,7 @@ def run(
                     disk_axes.set_aspect("equal")
                     disk_axes.set_xlabel("$x_1$")
                     disk_axes.set_ylabel("$x_3$")
-                    disk_axes.set_title("component 1: $[x_1, x_3]$")
+                    disk_axes.set_title("component 1: $[x_1, x_3]$", loc="left")
                     # Component 2: x2 and the analytic interval as a dashed line with end ticks
                     # in the bottom row, below the region bar.
                     interval_axes.plot(
@@ -479,17 +479,22 @@ def run(
                         )
                     interval_axes.set_xlim(-5.0, 5.0)
                     interval_axes.set_ylim(-1.0, 1.0)
-                    # The vertical axis of a one-variable component has no values: the rows
-                    # only keep the samples, the region, and the analytic interval apart.
-                    interval_axes.set_yticks([])
-                    interval_axes.spines["left"].set_visible(False)
+                    # The vertical axis of a one-variable component has no values: it names the
+                    # rows of the samples, the region, and the analytic interval. A square panel
+                    # shares the baseline of the disk panel.
+                    interval_axes.set_yticks(
+                        [0.5, 0.0, -0.5], ["samples", "region", "analytic interval"]
+                    )
+                    interval_axes.grid(visible=False, axis="y")
+                    interval_axes.set_box_aspect(1.0)
                     interval_axes.set_xlabel("$x_2$")
-                    interval_axes.set_title("component 2: $x_2$")
+                    interval_axes.set_title("component 2: $x_2$", loc="left")
                     figure.legend(
                         handles=[
+                            # The fill and outline of plot_region in two dimensions.
                             Patch(
-                                facecolor=to_rgba(ITEM_COLORS[0], 0.3),
-                                edgecolor=ITEM_COLORS[0],
+                                facecolor=to_rgba(ITEM_COLORS[0], 0.25),
+                                edgecolor=to_hex(darker_color(ITEM_COLORS[0])),
                                 label="component region",
                             ),
                             Line2D(
@@ -514,7 +519,12 @@ def run(
                                 [],
                                 color=NEUTRAL_COLOR,
                                 linestyle="--",
-                                label="analytic optimum (largest disk; largest interval)",
+                                # The maximum-volume product of a disk and an interval
+                                # inside the sphere, not the largest disk or interval alone.
+                                label=(
+                                    r"analytic optimum: maximum-volume disk $\times$ interval "
+                                    "in the sphere"
+                                ),
                             ),
                         ],
                         loc="outside upper center",
@@ -551,6 +561,10 @@ def run(
                                 component_indices=(0,),
                                 iteration_indices=tuple(int(index) for index in selected),
                                 layout="series",
+                                # Three columns: the exploration iterations in the first row,
+                                # the consolidation iterations in the second, as DesignOptRs
+                                # draws them.
+                                columns=3,
                                 # One name per design variable: the view indexes the names
                                 # with the full-design indices of the component.
                                 variable_names=("$x_1$", "$x_2$", "$x_3$"),

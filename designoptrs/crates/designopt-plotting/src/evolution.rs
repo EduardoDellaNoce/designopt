@@ -594,18 +594,35 @@ impl EvolutionPanel {
         }
         let mut plotted = 0;
         let mut panel_rows = Vec::new();
+        // Panels over the same two axes share them: tick labels and axis labels only on the left
+        // column and below the lowest panel of each column, so the panels can be larger.
+        let shared = k == 2
+            && panels.iter().all(|panel| {
+                panel.limits == panels[0].limits && panel.axis_labels == panels[0].axis_labels
+            });
         for (index, chunk) in panels.chunks(columns).enumerate() {
             let mut specs = Vec::new();
-            for panel in chunk {
+            for (offset, panel) in chunk.iter().enumerate() {
                 let finite: Vec<bool> = (0..panel.sample_points.nrows())
                     .map(|r| panel.sample_points.row(r).iter().all(|v| v.is_finite()))
                     .collect();
                 plotted += finite.iter().filter(|&&f| f).count();
-                specs.push(if k == 2 {
+                let mut spec = if k == 2 {
                     two_coordinate_panel(panel, &finite, figure.text_font_size)
                 } else {
                     one_coordinate_panel(panel, &finite, figure.text_font_size)
-                });
+                };
+                if shared {
+                    if offset > 0 {
+                        spec.y = spec.y.unlabeled();
+                        spec.y.label.clear();
+                    }
+                    if (index + 1) * columns + offset < panels.len() {
+                        spec.x = spec.x.unlabeled();
+                        spec.x.label.clear();
+                    }
+                }
+                specs.push(spec);
             }
             panel_rows.push(PanelRow {
                 height: 200.0,
@@ -621,13 +638,15 @@ impl EvolutionPanel {
             legend: legend_keys(panels, legend, k == 2, figure),
             rows: panel_rows,
             notes: Vec::new(),
-            items: "samples",
+            // Panels can show the same samples again (one batch at several stages), so the sum
+            // over the panels counts drawn marks, not distinct samples.
+            items: "marks",
             plotted,
             skipped: rows - plotted,
             fixed_height: Some(f64::from(figure.height)),
             text: figure.text(),
         };
-        crate::sso_frame::render(&spec)
+        crate::projection::render_square_grid(&spec)
     }
 }
 
@@ -767,7 +786,7 @@ fn edge_stroke(style: &RegionStyle) -> Stroke {
 type EdgeKey = ((u64, u64), (u64, u64));
 
 /// Return the boundary edges of a triangulation: the edges that belong to one triangle only.
-fn boundary_edges(triangles: &[[[f64; 2]; 3]]) -> Vec<[[f64; 2]; 2]> {
+pub(crate) fn boundary_edges(triangles: &[[[f64; 2]; 3]]) -> Vec<[[f64; 2]; 2]> {
     let key = |p: [f64; 2]| (p[0].to_bits(), p[1].to_bits());
     let mut counts: std::collections::HashMap<EdgeKey, (usize, [[f64; 2]; 2])> =
         std::collections::HashMap::new();
@@ -833,6 +852,108 @@ fn boundary_edges(triangles: &[[[f64; 2]; 3]]) -> Vec<[[f64; 2]; 2]> {
     result
 }
 
+/// Join boundary edges into polylines and remove the steps of the grid classification.
+///
+/// The slice triangles come from a grid classification, so their boundary is a chain of edges
+/// shorter than a grid cell. Where the interpolated crossing moves between grid rows, the chain
+/// makes steps of less than a pixel. Drawn as separate segments, these steps look like short
+/// ticks along the edge, and a dash pattern restarts at every short edge, so a dashed outline
+/// draws solid. Each chain becomes one polyline (closed loops repeat their first point), and the
+/// Douglas-Peucker simplification removes every vertex closer than `tolerance` (data units) to
+/// the simplified line. Corners larger than `tolerance` stay.
+pub(crate) fn outline_paths(edges: &[[[f64; 2]; 2]], tolerance: f64) -> Vec<Vec<[f64; 2]>> {
+    // Endpoints match within a small fraction of the tolerance.
+    let quantum = (tolerance * 1e-3).max(f64::MIN_POSITIVE);
+    let key = |p: [f64; 2]| {
+        (
+            (p[0] / quantum).round() as i64,
+            (p[1] / quantum).round() as i64,
+        )
+    };
+    // Two triangles whose shared side differs in the last bits leave that side twice in `edges`.
+    // At the tolerance it is one interior side: an even count of equal sides is interior, so
+    // only sides of odd count (and of positive length) stay on the boundary.
+    let undirected = |[p, q]: [[f64; 2]; 2]| {
+        let (a, b) = (key(p), key(q));
+        if a <= b { (a, b) } else { (b, a) }
+    };
+    let mut counts = std::collections::HashMap::<_, usize>::new();
+    for edge in edges {
+        *counts.entry(undirected(*edge)).or_default() += 1;
+    }
+    let mut kept: Vec<[[f64; 2]; 2]> = Vec::new();
+    for edge in edges {
+        let side = undirected(*edge);
+        if side.0 != side.1 && counts.get(&side).is_some_and(|count| count % 2 == 1) {
+            counts.remove(&side);
+            kept.push(*edge);
+        }
+    }
+    let edges = kept.as_slice();
+    let mut ends: std::collections::HashMap<(i64, i64), Vec<usize>> =
+        std::collections::HashMap::new();
+    for (index, [p, q]) in edges.iter().enumerate() {
+        ends.entry(key(*p)).or_default().push(index);
+        ends.entry(key(*q)).or_default().push(index);
+    }
+    let mut used = vec![false; edges.len()];
+    let mut paths = Vec::new();
+    for start in 0..edges.len() {
+        if used[start] {
+            continue;
+        }
+        used[start] = true;
+        let mut path = vec![edges[start][0], edges[start][1]];
+        // Extend the chain at its end, then at its start, until no unused edge continues it.
+        for _ in 0..2 {
+            loop {
+                let last = *path.last().expect("a path has points");
+                let next = ends
+                    .get(&key(last))
+                    .and_then(|list| list.iter().copied().find(|&index| !used[index]));
+                let Some(index) = next else { break };
+                used[index] = true;
+                let [p, q] = edges[index];
+                path.push(if key(p) == key(last) { q } else { p });
+            }
+            path.reverse();
+        }
+        paths.push(simplified(&path, tolerance));
+    }
+    paths
+}
+
+/// Return the Douglas-Peucker simplification of a polyline: the ends stay, and an inner vertex
+/// stays only when it lies farther than `tolerance` from the line through the kept vertices.
+fn simplified(points: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let first = points[0];
+    let last = points[points.len() - 1];
+    let length = (last[0] - first[0]).hypot(last[1] - first[1]);
+    // A closed loop has no line between its equal ends: measure from its first point.
+    let distance = |p: [f64; 2]| {
+        if length <= tolerance {
+            (p[0] - first[0]).hypot(p[1] - first[1])
+        } else {
+            let (dx, dy) = (last[0] - first[0], last[1] - first[1]);
+            ((p[0] - first[0]) * dy - (p[1] - first[1]) * dx).abs() / length
+        }
+    };
+    let (far, largest) = (1..points.len() - 1)
+        .map(|index| (index, distance(points[index])))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("three points have an inner vertex");
+    if largest <= tolerance {
+        return vec![first, last];
+    }
+    let mut head = simplified(&points[..=far], tolerance);
+    head.pop();
+    head.extend(simplified(&points[far..], tolerance));
+    head
+}
+
 /// Return the glyph marks of the samples of a panel in one display row layout.
 fn sample_marks(
     panel: &EvolutionPanel,
@@ -852,10 +973,30 @@ fn sample_marks(
             if color == crate::style::BAD_COLOR && paint.fill.is_some() {
                 paint.edge = Some(([0xFF; 3], 0.5));
             }
+            let radius = radius_of(
+                panel.point_size * factor * crate::projection::matplotlib_area_factor(shape),
+            );
+            if paint.fill.is_none() && class != EvolutionSampleClass::NotAcceptable {
+                // A white halo keeps an open or stroke mark of an iteration visible on the blue
+                // region fills, as DesignOptPy draws it. The plain not acceptable class of a
+                // lesson stage has no trimmed regions to tell apart and draws plain crosses: their
+                // halos would cut the region outline and the fill in a dense panel.
+                let width = paint.edge.map_or(1.0, |(_, width)| width);
+                marks.push(Mark::Glyphs {
+                    points: vec![position(row)],
+                    shape,
+                    radius,
+                    paint: GlyphPaint {
+                        fill: None,
+                        edge: Some(([0xFF; 3], width + 2.4)),
+                        opacity: 1.0,
+                    },
+                });
+            }
             marks.push(Mark::Glyphs {
                 points: vec![position(row)],
                 shape,
-                radius: radius_of(panel.point_size * factor),
+                radius,
                 paint,
             });
         }
@@ -882,6 +1023,22 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
     // A square data area over the design-space ranges, so region shapes are not stretched when
     // the ranges are equal.
     spec.square = true;
+    // About five tick steps on both axes, as DesignOptPy draws them, so equal ranges get equal
+    // ticks (5 for [-6, 6], 0.2 for [0, 1]).
+    for axis in [&mut spec.x, &mut spec.y] {
+        let ticks = crate::frame::Ticks::new(
+            crate::Axis {
+                low: axis.low,
+                high: axis.high,
+            },
+            5,
+            false,
+        );
+        // Labels with a shared power-of-ten factor keep the automatic rule.
+        if ticks.factor.is_none() {
+            axis.ticks = TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
+        }
+    }
     for region in &panel.regions {
         if region.style.fill_alpha > 0.0 {
             spec.marks.push(Mark::Triangles {
@@ -889,10 +1046,16 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
                 fill: Fill::plain(region.style.fill, region.style.fill_alpha),
             });
         }
-        spec.marks.push(Mark::Segments {
-            segments: boundary_edges(&region.slice.filled_triangles),
-            stroke: edge_stroke(&region.style),
-        });
+        // About one pixel of a 300-pixel data area: the steps of the grid outline are smaller.
+        let tolerance = 0.003
+            * (panel.limits[0][1] - panel.limits[0][0])
+                .max(panel.limits[1][1] - panel.limits[1][0]);
+        for points in outline_paths(&boundary_edges(&region.slice.filled_triangles), tolerance) {
+            spec.marks.push(Mark::Line {
+                points,
+                stroke: edge_stroke(&region.style),
+            });
+        }
     }
     spec.marks.extend(sample_marks(panel, finite, |row| {
         [panel.sample_points[[row, 0]], panel.sample_points[[row, 1]]]

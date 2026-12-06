@@ -892,7 +892,11 @@ fn main() -> LessonResult<()> {
                     .iter()
                     .enumerate()
                     .map(|(index, quantity)| {
-                        format!("violates requirement {} ({})", index + 1, quantity.name)
+                        format!(
+                            "violates requirement {} ({})",
+                            index + 1,
+                            subscripted(&quantity.name)
+                        )
                     })
                     .collect();
             } else {
@@ -956,7 +960,10 @@ fn main() -> LessonResult<()> {
                 .iter()
                 .map(|projection| {
                     let [a, b] = projection.pair;
-                    [config.variables[a].label(), config.variables[b].label()]
+                    [
+                        subscripted(&config.variables[a].label()),
+                        subscripted(&config.variables[b].label()),
+                    ]
                 })
                 .collect();
             // Square panels in one row below one legend; the header names the model that labels the samples.
@@ -1065,4 +1072,22 @@ fn main() -> LessonResult<()> {
     #[cfg(not(feature = "gui"))]
     drop(session_and_registry);
     Ok(())
+}
+
+/// Return a name with the digits after its leading letters as subscripts, such as "x₁ (mm)" for "x1 (mm)", as the other
+/// figures write variable names. A name of another form stays unchanged.
+fn subscripted(name: &str) -> String {
+    let (word, rest) = name.split_at(name.find(' ').unwrap_or(name.len()));
+    let letters = word.trim_end_matches(|c: char| c.is_ascii_digit());
+    if letters.is_empty()
+        || letters.len() == word.len()
+        || !letters.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return name.to_string();
+    }
+    let digits: String = word[letters.len()..]
+        .chars()
+        .filter_map(|c| c.to_digit(10).and_then(|d| char::from_u32(0x2080 + d)))
+        .collect();
+    format!("{letters}{digits}{rest}")
 }

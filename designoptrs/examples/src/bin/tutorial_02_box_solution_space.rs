@@ -48,10 +48,11 @@ use designopt_examples::run_results::{number, unavailable};
 use designopt_examples::sso_figures::{box_run_history, variable_name};
 use designopt_examples::{Capabilities, RunOptions, say, unit_disk};
 use designopt_plotting::style::{
-    FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, item_color, nearest_shape_height,
+    FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, darker_color, item_color,
+    nearest_shape_height,
 };
 use designopt_plotting::{
-    AxesOptions, BoxSceneStyle, Camera3d, FieldLimits, FigureOptions, LinePattern, Point3d,
+    AxesOptions, BoxSceneStyle, Camera3d, FieldLimits, FigureOptions, Line3d, LinePattern, Point3d,
     ProjectionData, ProjectionStyle, SceneLegendEntry, SceneSymbol, SsoMetricOptions, box_scene,
     ellipsoid_scene, scatter_svg, scene3d_svg, sso_metric_views,
 };
@@ -353,7 +354,8 @@ fn sphere_scene(
         [0.0, SPHERE_RADIUS, 0.0],
         [0.0, 0.0, SPHERE_RADIUS],
     ];
-    let mut scene = ellipsoid_scene([0.0; 3], radius_axes, 16, 32, &FieldLimits::default())?;
+    // 32 by 64 facets keep the outline of the sphere round at the export size.
+    let mut scene = ellipsoid_scene([0.0; 3], radius_axes, 32, 64, &FieldLimits::default())?;
     for triangle in &mut scene.triangles {
         triangle.color = GOOD_COLOR;
         // Without the shading of DesignOptPy, a lower opacity leaves the sphere too pale.
@@ -366,7 +368,8 @@ fn sphere_scene(
         &BoxSceneStyle {
             color: item_color(0),
             alpha: 0.25,
-            line_width: 2.0,
+            // 1.8 points, the box edge of DesignOptPy.
+            line_width: 2.5,
         },
     )?;
     let mut cube = box_scene(
@@ -385,6 +388,31 @@ fn sphere_scene(
     scene.lines.extend(returned.lines);
     scene.triangles.extend(returned.triangles);
     scene.lines.extend(cube.lines);
+    // The outline of the sphere: in the orthographic view of the camera, the circle of radius 5 in the screen plane
+    // through the center, in the edge tone of the sphere legend key.
+    let camera = Camera3d {
+        axis_labels: [variable_name(0), variable_name(1), variable_name(2)],
+        ..Default::default()
+    };
+    let (azimuth, elevation) = (camera.azimuth.to_radians(), camera.elevation.to_radians());
+    let horizontal = [-azimuth.sin(), azimuth.cos(), 0.0];
+    let vertical = [
+        -elevation.sin() * azimuth.cos(),
+        -elevation.sin() * azimuth.sin(),
+        elevation.cos(),
+    ];
+    let outline = |step: usize| {
+        let angle = std::f64::consts::TAU * step as f64 / 128.0;
+        [0, 1, 2].map(|axis| {
+            SPHERE_RADIUS * (angle.cos() * horizontal[axis] + angle.sin() * vertical[axis])
+        })
+    };
+    scene.lines.extend((0..128).map(|step| Line3d {
+        points: [outline(step), outline(step + 1)],
+        color: darker_color(GOOD_COLOR, 0.6),
+        width: 1.0,
+        pattern: LinePattern::Solid,
+    }));
     // `scene3d_svg` draws crosses only for bad designs, so the initial design is a neutral dot.
     scene.points.push(Point3d {
         position: [3.0, 0.0, 0.0],
@@ -416,10 +444,7 @@ fn sphere_scene(
     scene.axis_limits = Some([[-6.0, 6.0]; 3]);
     scene3d_svg(
         &scene,
-        &Camera3d {
-            axis_labels: [variable_name(0), variable_name(1), variable_name(2)],
-            ..Default::default()
-        },
+        &camera,
         &FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full),
         &AxesOptions::default(),
     )

@@ -546,7 +546,7 @@ def run(
                     inset.spines[:].set_color(NEUTRAL_COLOR)
                     # The right-aligned title ends at the inset edge, inside the figure.
                     inset.set_title(
-                        "corner, magnified", fontsize=9, color=NEUTRAL_COLOR, pad=2, loc="right"
+                        "corner, magnified", fontsize=10, color=NEUTRAL_COLOR, pad=2, loc="right"
                     )
                     for target in (axes, inset):
                         # Only the main axes adds legend entries.
@@ -712,19 +712,37 @@ def run(
                     # At most five ticks per axis keep the tick labels of the square view apart.
                     scene.locator_params(nbins=4)
                     # Green marks good designs: the ball holds every good design.
-                    # Fixed drawing order instead of depth sorting: the sphere, the box, then the
+                    # Fixed drawing order instead of depth sorting: the box, the sphere, then the
                     # dashed cube and the initial design on top, so the box faces never hide them.
+                    # The box lies inside the sphere, so the translucent sphere tints it, as in
+                    # the depth-sorted DesignOptRs scene. The box edge of 1.8 points is the
+                    # DesignOptRs edge of 2.5 pixels.
                     scene.computed_zorder = False
+                    plot_box(scene, sphere_box, color=ITEM_COLORS[0], alpha=0.25, line_width=1.8)
                     plot_sphere_3d(scene, np.zeros(3), SPHERE_RADIUS, color=GOOD_COLOR, alpha=0.15)
-                    plot_box(scene, sphere_box, color=ITEM_COLORS[0], alpha=0.25)
-                    plot_box(
-                        scene,
-                        sphere_reference,
-                        color=NEUTRAL_COLOR,
-                        alpha=0.0,
-                        line_width=1.2,
-                        linestyles="--",
+                    # The twelve cube edges are separate dashed lines. Box faces would draw each
+                    # edge twice with different dash phases, so a dashed edge could look solid.
+                    cube_corners = np.array(
+                        [
+                            [x, y, z]
+                            for x in (sphere_reference.lower[0], sphere_reference.upper[0])
+                            for y in (sphere_reference.lower[1], sphere_reference.upper[1])
+                            for z in (sphere_reference.lower[2], sphere_reference.upper[2])
+                        ]
                     )
+                    for first in range(8):
+                        for axis in range(3):
+                            if first >> (2 - axis) & 1:
+                                continue
+                            edge = cube_corners[[first, first | 1 << (2 - axis)]]
+                            scene.plot(
+                                edge[:, 0],
+                                edge[:, 1],
+                                edge[:, 2],
+                                color=NEUTRAL_COLOR,
+                                linewidth=1.2,
+                                linestyle="--",
+                            )
                     scene.scatter(
                         sphere_initial[0:1],
                         sphere_initial[1:2],
@@ -744,7 +762,7 @@ def run(
                     scene.set_zlabel("$x_3$")
                     # One scale on the three axes keeps the sphere round and the cube cubic.
                     # The zoom below one keeps the tick labels inside the figure.
-                    scene.set_box_aspect((1.0, 1.0, 1.0), zoom=0.85)
+                    scene.set_box_aspect((1.0, 1.0, 1.0), zoom=0.95)
                     # The orthographic view of DesignOptRs keeps parallel box edges parallel.
                     scene.set_proj_type("ortho")
                     scene.view_init(elev=25, azim=35)
