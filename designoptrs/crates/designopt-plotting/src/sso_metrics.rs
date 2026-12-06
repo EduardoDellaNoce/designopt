@@ -622,6 +622,37 @@ pub(crate) fn measure_cap(run: &Run<'_>, reference: Option<f64>) -> Option<f64> 
     }
 }
 
+/// Return the caption note that names the values above the top edge of a view.
+///
+/// Input: the `(iteration, value)` pairs of the off-scale values in iteration order (at least
+/// one, finite values) and the text before each value (`"+"` for a signed change, else `""`).
+/// Output: up to three values, each iteration with its value (`off scale, arrows on the top edge:
+/// k = 2: +5.29; k = 3: +1.91`); more values give their count, the first and last iteration, and
+/// the largest value. A label at each arrow stacks illegibly at adjacent iterations, and a long
+/// label does not fit at one column; the caption wraps at any width.
+pub(crate) fn off_scale_note(values: &[(usize, f64)], sign: &str) -> String {
+    let arrows = if values.len() == 1 { "arrow" } else { "arrows" };
+    if values.len() <= 3 {
+        let parts: Vec<String> = values
+            .iter()
+            .map(|(k, v)| format!("k = {k}: {sign}{}", math_number(*v)))
+            .collect();
+        return format!("off scale, {arrows} on the top edge: {}", parts.join("; "));
+    }
+    let (largest_k, largest) =
+        values.iter().copied().fold(
+            values[0],
+            |best, item| if item.1 > best.1 { item } else { best },
+        );
+    format!(
+        "off scale, {arrows} on the top edge: {} values, k = {} to {}; largest {sign}{} at k = {largest_k}",
+        values.len(),
+        values[0].0,
+        values[values.len() - 1].0,
+        math_number(largest)
+    )
+}
+
 /// View 1, `TotalMeasure`: the measure before and after trimming, the trimmed-away band, the
 /// normalized right axis, the reference line, the measure cap with off-scale marks, the final
 /// value, and the cost axis.
@@ -681,22 +712,23 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         });
     }
     let dark_blue = darker_color(BLUE, 0.7);
+    let mut off_scale = None;
     if let Some(cap) = cap {
-        for (k, value) in run.steps.iter().zip(&run.before) {
-            if value.is_finite() && *value > cap {
-                panel.marks.push(Mark::Arrow { x: *k, color: BLUE });
-                panel.marks.push(Mark::Text {
-                    x: Pos::Data(*k),
-                    y: Pos::Frac(1.0),
-                    dx: 7.0,
-                    dy: 14.0,
-                    text: format!("k = {}: {} (off scale)", *k as usize, math_number(*value)),
-                    anchor: Anchor::Start,
-                    color: dark_blue,
-                    size: FigureText::STANDARD.text,
-                    clip: false,
-                });
-            }
+        let above: Vec<(usize, f64)> = run
+            .steps
+            .iter()
+            .zip(&run.before)
+            .filter(|(_, value)| value.is_finite() && **value > cap)
+            .map(|(k, value)| (*k as usize, *value))
+            .collect();
+        for &(k, _) in &above {
+            panel.marks.push(Mark::Arrow {
+                x: k as f64,
+                color: BLUE,
+            });
+        }
+        if !above.is_empty() {
+            off_scale = Some(off_scale_note(&above, ""));
         }
     }
     if let Some(scale) = run.scale {
@@ -767,6 +799,7 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             .notes
             .push("V_ds: measure of the design space".into());
     }
+    figure.notes.extend(off_scale);
     count_into(&mut figure, &run.before);
     count_into(&mut figure, &run.after);
     figure.rows.push(PanelRow::single(run.axes_height(), panel));
@@ -1614,21 +1647,6 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
     for &k in &off_scale {
         let x = (k + 1) as f64;
         panel.marks.push(Mark::Arrow { x, color: BLUE });
-        panel.marks.push(Mark::Text {
-            x: Pos::Data(x),
-            y: Pos::Frac(1.0),
-            dx: 7.0,
-            dy: 14.0,
-            text: format!(
-                "k = {}: +{} (off scale)",
-                k + 1,
-                math_number(series.change[k])
-            ),
-            anchor: Anchor::Start,
-            color: darker_color(BLUE, 0.7),
-            size: FigureText::STANDARD.text,
-            clip: false,
-        });
         if !run.dense {
             for neighbor in [k.checked_sub(1), Some(k + 1)].into_iter().flatten() {
                 if neighbor < run.n && drawn[neighbor].is_finite() {
@@ -1648,6 +1666,13 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
     });
     if let Some(key) = run.phase_key("consolidation phase") {
         figure.legend.push(key);
+    }
+    if !off_scale.is_empty() {
+        let above: Vec<(usize, f64)> = off_scale
+            .iter()
+            .map(|&k| (k + 1, series.change[k]))
+            .collect();
+        figure.notes.push(off_scale_note(&above, "+"));
     }
     count_into(&mut figure, &series.change[1..]);
     count_into(&mut figure, &series.kept);

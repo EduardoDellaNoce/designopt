@@ -3017,34 +3017,6 @@ def _percent_text(share: float) -> str:
     return f"{share:.{decimals}f} %"
 
 
-def _edge_exit(values: FloatArray, index: int, top: float) -> float:
-    """Return the iteration where the line from an off-scale value comes back below the top.
-
-    Parameters
-    ----------
-    values : FloatArray
-        Series values in iteration order (iteration ``k`` at index ``k - 1``).
-    index : int
-        Zero-based index of a value above ``top``.
-    top : float
-        Upper limit of the axes.
-
-    Returns
-    -------
-    float
-        The one-based iteration where the segment to the next value crosses ``top`` (linear
-        interpolation), or the iteration of the value itself when the next value is missing
-        or also above ``top``. A label of the off-scale value starts there, so the line does
-        not run through it.
-    """
-    position = float(index + 1)
-    following = index + 1
-    if following < values.size and np.isfinite(values[following]) and values[following] < top:
-        value = float(values[index])
-        position += (value - top) / (value - float(values[following]))
-    return position
-
-
 def _wrapped(note: str, width: int) -> str:
     """Return a note broken into lines of at most ``width`` characters, outside math text.
 
@@ -3245,6 +3217,45 @@ def _math_number(value: float) -> str:
         return f"{value:.3g}"
     mantissa, exponent = f"{value:.2e}".split("e")
     return rf"{mantissa} \times 10^{{{int(exponent)}}}"
+
+
+def _off_scale_note(steps: FloatArray, values: FloatArray, sign: str = "") -> str:
+    """Return the caption note that names the values above the top edge of a view.
+
+    Parameters
+    ----------
+    steps : FloatArray
+        One-based iterations of the off-scale values, ascending; at least one.
+    values : FloatArray
+        The off-scale values, finite, in the same order.
+    sign : str
+        Text before each value, such as ``"+"`` for a signed change.
+
+    Returns
+    -------
+    str
+        Up to three values: each iteration with its value, such as
+        ``"off scale, arrows on the top edge: $k = 2$: $+5.29$; $k = 3$: $+1.91$"``. More
+        values: their count, the first and last iteration, and the largest value.
+
+    Notes
+    -----
+    A label at each arrow stacks illegibly when the values sit at adjacent iterations, and a
+    long label does not fit at one column. The caption wraps at any width.
+    """
+    arrows = "arrow" if steps.size == 1 else "arrows"
+    if steps.size <= 3:
+        parts = [
+            f"$k = {int(step)}$: ${sign}{_math_number(float(value))}$"
+            for step, value in zip(steps, values, strict=True)
+        ]
+        return f"off scale, {arrows} on the top edge: " + "; ".join(parts)
+    largest = int(np.argmax(values))
+    return (
+        f"off scale, {arrows} on the top edge: {steps.size} values, "
+        f"$k = {int(steps[0])}$ to ${int(steps[-1])}$; largest "
+        f"${sign}{_math_number(float(values[largest]))}$ at $k = {int(steps[largest])}$"
+    )
 
 
 def _axes_points(axis: Axes) -> tuple[float, float]:
@@ -4490,11 +4501,11 @@ def _metric_views(
             Whether the phase entry gets its own legend column instead of joining the last group.
         fixed_height : bool, default=True
             At one column, set the figure height so that the first axes is ``_PLOT_HEIGHT`` inches
-            high, whatever the legend and caption need. At the full width, keep the figure size,
-            unless the first axes would be lower than ``_PLOT_HEIGHT``: then the figure grows until
-            the axes has that height, and then to the lowest figure shape that holds it. Views with
-            several stacked axes or with rows of bars pass False: at the full width, their own
-            height snaps to the nearest figure shape.
+            high, whatever the legend and caption need, then grow it to the lowest figure shape
+            that holds it. At the full width, keep the figure size, unless the first axes would be
+            lower than ``_PLOT_HEIGHT``: then the figure grows until the axes has that height, and
+            then to the lowest figure shape that holds it. Views with several stacked axes or with
+            rows of bars pass False: their own height snaps to the nearest figure shape.
         """
 
         # Notes (entries without a line or a marker) are definitions, not keys: they go to a
@@ -4604,12 +4615,11 @@ def _metric_views(
         # At the full width, the saved image takes a figure shape (see
         # designoptpy.core.plotting.style.nearest_shape_size). A view that grew to fit its axes
         # takes the lowest shape that holds it; a view whose height follows its rows takes the
-        # nearest shape, and its rows scale with it. At one column, the plot height stays the
-        # same in every view instead.
-        if column == "full":
-            width, height = (float(value) for value in figure.get_size_inches())
-            minimum = height if fixed_height else 0.0
-            figure.set_size_inches(nearest_shape_size(width, height, minimum_height=minimum))
+        # nearest shape, and its rows scale with it. At one column, the same rule applies to
+        # the figure sized for the _PLOT_HEIGHT axes, so the axes get at least that height.
+        width, height = (float(value) for value in figure.get_size_inches())
+        minimum = height if fixed_height else 0.0
+        figure.set_size_inches(nearest_shape_size(width, height, minimum_height=minimum))
         manager = figure.canvas.manager
         if manager is not None:
             manager.set_window_title(name)
@@ -4946,7 +4956,7 @@ def _metric_views(
                 axis.set_ylim(0.0, max(axis.get_ylim()[1], 1.08 * reference_measure))
             if measure_cap is not None:
                 axis.set_ylim(0.0, measure_cap)
-                for step, value in zip(steps[off_scale], before[off_scale], strict=True):
+                for step in steps[off_scale]:
                     axis.plot(
                         [step],
                         [measure_cap],
@@ -4960,21 +4970,14 @@ def _metric_views(
                         # Half the arrow height lower, so its head ends at the top edge.
                         transform=offset_copy(axis.transData, fig=figure, y=-4.5, units="points"),
                     )
-                    axis.annotate(
-                        f"$k = {int(step)}$: ${_math_number(float(value))}$ (off scale)",
-                        xy=(_edge_exit(before, int(step) - 1, measure_cap), measure_cap),
-                        xytext=(7.0, -2.0),
-                        textcoords="offset points",
-                        ha="left",
-                        va="top",
-                        fontsize=10.5 * text_scale,
-                        color=to_hex(_darker(blue)),
-                        annotation_clip=False,
-                        path_effects=[
-                            patheffects.withStroke(
-                                linewidth=3.0, foreground=background(float(step))
-                            )
-                        ],
+                if off_scale.any():
+                    band.append(
+                        Line2D(
+                            [],
+                            [],
+                            linestyle="none",
+                            label=_off_scale_note(steps[off_scale], before[off_scale]),
+                        )
                     )
             if count and np.isfinite(after[-1]):
                 last = float(after[-1])
@@ -5427,14 +5430,26 @@ def _metric_views(
             axis.set_ylim(lower_limit, top)
             axis.yaxis.set_major_locator(MultipleLocator(0.25))
             above = np.isfinite(change) & (change > top)
-            # An off-scale value is a triangle on the top edge at its own iteration, joined to
+            # An off-scale value is an arrow on the top edge at its own iteration, joined to
             # its in-range neighbors by short-dashed lines (the dotted lines are references):
             # the line visibly breaks there. A clipped
             # solid segment would leave the edge near the next iteration (a steep line), so it
-            # read as a spike of that iteration. The label at the triangle names the value.
+            # read as a spike of that iteration. A caption note names the value.
             change_line.set_ydata(np.where(above, np.nan, change))
+            off_scale_notes = (
+                [
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label=_off_scale_note(steps[above], change[above], sign="+"),
+                    )
+                ]
+                if above.any()
+                else []
+            )
             # Over many iterations a connector spans a few points and runs along the vertical
-            # axis line, so only the arrow and its label mark the value.
+            # axis line, so only the arrow and the caption note mark the value.
             for edge_index in np.flatnonzero(above).tolist() if not dense else []:
                 for neighbor in (edge_index - 1, edge_index + 1):
                     if (
@@ -5451,7 +5466,7 @@ def _metric_views(
                             clip_on=False,
                             zorder=2,
                         )
-            for step, value in zip(steps[above], change[above], strict=True):
+            for step in steps[above]:
                 axis.plot(
                     [step],
                     [top],
@@ -5464,27 +5479,12 @@ def _metric_views(
                     # Half the arrow height lower, so its head ends at the top edge.
                     transform=offset_copy(axis.transData, fig=figure, y=-4.5, units="points"),
                 )
-                axis.annotate(
-                    f"$k = {int(step)}$: $+{_math_number(float(value))}$ (off scale)",
-                    xy=(float(step), top),
-                    xytext=(7.0, -2.0),
-                    textcoords="offset points",
-                    ha="left",
-                    va="top",
-                    fontsize=10.5 * text_scale,
-                    color=to_hex(_darker(blue)),
-                    annotation_clip=False,
-                    # The steep line from the off-scale point passes under the text.
-                    path_effects=[
-                        patheffects.withStroke(linewidth=2.5, foreground=background(float(step)))
-                    ],
-                )
             axis.set_ylabel("relative value")
             iteration_axis(axis)
             finish(
                 "TotalMeasureRelativeChange",
                 figure,
-                [[change_line, kept_line, purity_change_line], [level_key]],
+                [[change_line, kept_line, purity_change_line], [level_key, *off_scale_notes]],
             )
 
             # Size-purity path: one point per iteration, in order, numbered, shaped by phase.
@@ -6476,8 +6476,8 @@ def plot_box_metrics(
     - ``TotalMeasure``: the measure before and after trimming, the part removed by trimming, the
       normalized measure on the right axis, and the optional reference measure. The final
       measure is written above the right end of the axes and its point ringed. A measure before
-      trimming above five times the largest measure after trimming is marked on the top edge
-      with its value; the axis stops at 2.5 times that largest measure.
+      trimming above five times the largest measure after trimming is an arrow on the top edge,
+      named with its value in a caption note; the axis stops at 2.5 times that largest measure.
     - ``IntervalSizeNormalized``: the interval width of each design variable before and after
       trimming, divided by its design-space width.
     - ``IntervalBounds``: where the box sits in the design space, one panel per variable (up to
@@ -6490,8 +6490,8 @@ def plot_box_metrics(
       on top. Without a requirement space, good samples (green) and bad samples (red) are stacked.
     - ``TotalMeasureRelativeChange``: on one axis, the signed relative change of the measure after
       trimming between iterations, the fraction kept by trimming, and the sample purity. A
-      change above the axis range is a triangle on the top edge with its value, joined to its
-      neighbors by short-dashed lines.
+      change above the axis range is an arrow on the top edge, joined to its neighbors by
+      short-dashed lines and named with its value in a caption note.
     - ``NormalizedMeasureSample``: the size-purity path of the run, in iteration order, with
       callouts at the first and the last iteration. The measure axis is logarithmic when the
       measure spans more than a factor of 100.
@@ -6547,8 +6547,8 @@ def plot_box_metrics(
     column : {"full", "single"}, default="full"
         Print width of the figures. ``"full"``: a full text width, 6.4 inches with 12-point text.
         ``"single"``: one column of a two-column paper, 3.4 inches with 9-point text; legends take
-        more rows and long captions wrap. Save the figures at their own size, so the text keeps
-        its designed size in print.
+        more rows, long captions wrap, and the figure grows to the next allowed shape. Save the
+        figures at their own size, so the text keeps its designed size in print.
 
     Returns
     -------

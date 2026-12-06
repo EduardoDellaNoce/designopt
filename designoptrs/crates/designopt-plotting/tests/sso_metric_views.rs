@@ -418,14 +418,19 @@ fn growth_view_draws_only_the_run_target() {
     );
 }
 
-/// An early peak far above the trimmed measure is named on the top edge of the axis.
+/// An early peak far above the trimmed measure is marked on the top edge and named in the caption.
 #[test]
 fn off_scale_measure_names_its_value() {
     // The peak 100 lies above five times the largest trimmed measure 1.8, so the axis stops at 4.5.
     let views = sso_metric_views(&box_fixture(), &SsoMetricOptions::default()).unwrap();
     let total = &views[0];
     assert_eq!(total.name, "TotalMeasure");
-    assert!(total.plot.svg.contains("k = 1: 100 (off scale)"));
+    assert!(
+        total
+            .plot
+            .svg
+            .contains("off scale, arrow on the top edge: k = 1: 100")
+    );
 }
 
 /// Misaligned series and a stage of the wrong run kind are input errors.
