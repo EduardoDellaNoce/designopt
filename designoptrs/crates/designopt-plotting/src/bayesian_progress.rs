@@ -1199,7 +1199,7 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 /// [`BayesianHistory::segments`], so retention gaps break both lines, and an unavailable value
 /// breaks only its own line: a record without candidate scores breaks the acquisition line, not
 /// the incumbent line. Without records, the lower panel notes `no retained acquisition
-/// iteration`. The legend (with `include_legend`) lists `incumbent: best feasible design` and
+/// iteration`. The legend (with `include_legend`) lists `incumbent: best design so far` and
 /// `largest acquisition value` above the upper panel. `plotted` counts the drawn points of both
 /// panels, `skipped` the points with a nonfinite value, such as a missing initial value or a
 /// record without candidates. The count note counts the incumbents of the initial designs and the
@@ -1217,7 +1217,7 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 /// other markers, so a PF-alone search is seen first. An open marker on the upper line marks each
 /// incumbent from before the first feasible observation
 /// ([`BayesianHistory::incumbents_without_feasible_observation`]). The legend lists `incumbent:
-/// best feasible design`, `incumbent: best design (none feasible yet)` when such a marker is
+/// best design so far`, `incumbent: best design (none feasible yet)` when such a marker is
 /// drawn, and one entry per present kind (`largest acquisition value`, `largest acquisition × PF`,
 /// `largest PF (none feasible yet)`).
 ///
@@ -1573,7 +1573,7 @@ pub fn bayesian_history_svg(
 }
 
 /// Legend text of the incumbent line of the history.
-const INCUMBENT_LABEL: &str = "incumbent: best feasible design";
+const INCUMBENT_LABEL: &str = "incumbent: best design so far";
 /// Legend text of the open markers of the history: incumbents without a feasible observation.
 const WITHOUT_FEASIBLE_LABEL: &str = "incumbent: best design (none feasible yet)";
 /// About how many value ticks each history panel takes.

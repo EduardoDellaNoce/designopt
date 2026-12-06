@@ -448,6 +448,9 @@ fn modeled_feasibility_texts_follow_the_score_kind() {
         )
     );
     assert!(svg.contains("largest PF (none feasible yet)"));
+    // A PF-alone record proves an infeasible start: the legend must not claim feasibility.
+    assert!(svg.contains("incumbent: best design so far"));
+    assert!(!svg.contains("best feasible"));
     assert!(svg.contains("largest acquisition × PF"));
     // One point per kind: neither series draws a line, so no line joins the two kinds.
     assert_eq!(path_of(&svg, "largest-feasibility-weighted-line"), "");

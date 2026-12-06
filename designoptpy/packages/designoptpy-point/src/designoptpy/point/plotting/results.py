@@ -1495,6 +1495,19 @@ def _secondary_heading(text: Text) -> Text:
     return text
 
 
+def _step_decimals(step: float, ticks: Sequence[float]) -> int:
+    """Return the fewest decimals, up to 6, that write every tick of a step exactly.
+
+    The decimals of the step magnitude alone round a step of 0.25 to one decimal.
+    """
+    decimals = max(0, -int(np.floor(np.log10(step) + 1e-9)))
+    while decimals < 6 and any(
+        abs(round(tick, decimals) - tick) > 1e-9 * max(step, abs(tick)) for tick in ticks
+    ):
+        decimals += 1
+    return decimals
+
+
 class _FixedDecimalTicks:
     """Tick formatter with the decimals of the tick step of one axis.
 
@@ -1517,7 +1530,7 @@ class _FixedDecimalTicks:
         step = float(np.min(np.diff(ticks))) if ticks.size > 1 else 0.0
         if not np.isfinite(step) or step < 1e-3:
             return _tick_number(value, position)
-        decimals = max(0, -int(np.floor(np.log10(step) + 1e-9)))
+        decimals = _step_decimals(step, [float(tick) for tick in ticks])
         text = f"{value:.{decimals}f}"
         if float(text) == 0.0:
             # A minus sign before zero names no negative value.
@@ -1612,7 +1625,7 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
     inner = [tick for tick in automatic if low + gap < tick < high - gap]
     step = float(np.min(np.diff(automatic))) if len(automatic) > 1 else 0.0
     if np.isfinite(step) and step >= 1e-3:
-        decimals = max(0, -int(np.floor(np.log10(step) + 1e-9)))
+        decimals = _step_decimals(step, automatic)
         inner_labels = [
             f"{tick:.{decimals}f}".lstrip("-")
             if abs(tick) < 0.5 * step

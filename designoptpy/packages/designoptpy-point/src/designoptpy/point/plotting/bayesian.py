@@ -805,7 +805,7 @@ def _acquisition_scores(values: object, count: int) -> FloatArray:
     return scores
 
 
-INCUMBENT_LABEL = "incumbent: best feasible design"
+INCUMBENT_LABEL = "incumbent: best design so far"
 """Legend text of the incumbent line of the history."""
 
 WITHOUT_FEASIBLE_LABEL = "incumbent: best design (none feasible yet)"

@@ -860,9 +860,25 @@ pub(crate) fn boundary_edges(triangles: &[[[f64; 2]; 3]]) -> Vec<[[f64; 2]; 2]> 
 /// makes steps of less than a pixel. Drawn as separate segments, these steps look like short
 /// ticks along the edge, and a dash pattern restarts at every short edge, so a dashed outline
 /// draws solid. Each chain becomes one polyline (closed loops repeat their first point), and the
-/// Douglas-Peucker simplification removes every vertex closer than `tolerance` (data units) to
-/// the simplified line. Corners larger than `tolerance` stay.
-pub(crate) fn outline_paths(edges: &[[[f64; 2]; 2]], tolerance: f64) -> Vec<Vec<[f64; 2]>> {
+/// Douglas-Peucker simplification removes every vertex closer than about one pixel of a
+/// 300-pixel data area to the simplified line. Corners larger than that stay.
+///
+/// `spans` are the displayed widths of the x and y axes in data units. The simplification
+/// measures distances in fractions of these widths, so an axis with a small span keeps its
+/// corners when the other axis spans much more.
+pub(crate) fn outline_paths(edges: &[[[f64; 2]; 2]], spans: [f64; 2]) -> Vec<Vec<[f64; 2]>> {
+    let tolerance: f64 = 0.003;
+    let scale = spans.map(|span| {
+        if span.is_finite() && span > 0.0 {
+            span
+        } else {
+            1.0
+        }
+    });
+    let edges: Vec<[[f64; 2]; 2]> = edges
+        .iter()
+        .map(|edge| edge.map(|p| [p[0] / scale[0], p[1] / scale[1]]))
+        .collect();
     // Endpoints match within a small fraction of the tolerance.
     let quantum = (tolerance * 1e-3).max(f64::MIN_POSITIVE);
     let key = |p: [f64; 2]| {
@@ -879,11 +895,11 @@ pub(crate) fn outline_paths(edges: &[[[f64; 2]; 2]], tolerance: f64) -> Vec<Vec<
         if a <= b { (a, b) } else { (b, a) }
     };
     let mut counts = std::collections::HashMap::<_, usize>::new();
-    for edge in edges {
+    for edge in &edges {
         *counts.entry(undirected(*edge)).or_default() += 1;
     }
     let mut kept: Vec<[[f64; 2]; 2]> = Vec::new();
-    for edge in edges {
+    for edge in &edges {
         let side = undirected(*edge);
         if side.0 != side.1 && counts.get(&side).is_some_and(|count| count % 2 == 1) {
             counts.remove(&side);
@@ -919,7 +935,12 @@ pub(crate) fn outline_paths(edges: &[[[f64; 2]; 2]], tolerance: f64) -> Vec<Vec<
             }
             path.reverse();
         }
-        paths.push(simplified(&path, tolerance));
+        let path = simplified(&path, tolerance);
+        paths.push(
+            path.into_iter()
+                .map(|p| [p[0] * scale[0], p[1] * scale[1]])
+                .collect(),
+        );
     }
     paths
 }
@@ -1047,11 +1068,11 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
                 fill: Fill::plain(region.style.fill, region.style.fill_alpha),
             });
         }
-        // About one pixel of a 300-pixel data area: the steps of the grid outline are smaller.
-        let tolerance = 0.003
-            * (panel.limits[0][1] - panel.limits[0][0])
-                .max(panel.limits[1][1] - panel.limits[1][0]);
-        for points in outline_paths(&boundary_edges(&region.slice.filled_triangles), tolerance) {
+        let spans = [
+            panel.limits[0][1] - panel.limits[0][0],
+            panel.limits[1][1] - panel.limits[1][0],
+        ];
+        for points in outline_paths(&boundary_edges(&region.slice.filled_triangles), spans) {
             spec.marks.push(Mark::Line {
                 points,
                 stroke: edge_stroke(&region.style),
@@ -1294,3 +1315,7 @@ pub fn component_evolution_scene(
 #[cfg(test)]
 #[path = "../tests/private/evolution_legend_bounds.rs"]
 mod evolution_legend_bounds;
+
+#[cfg(test)]
+#[path = "../tests/private/outline_simplification.rs"]
+mod outline_simplification;

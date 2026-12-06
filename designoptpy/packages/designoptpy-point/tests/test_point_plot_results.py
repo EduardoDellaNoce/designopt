@@ -1246,3 +1246,31 @@ def test_design_variable_summaries_draw_one_three_panel_figure_per_variable(
             result, plot_options=PlotOptions(save_path=tmp_path / "summary.png")
         )
     assert set(plt.get_fignums()) == figures
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [(0.25, ["0.00", "0.25", "0.50", "0.75", "1.00"]), (2.5, ["0.0", "2.5", "5.0", "7.5", "10.0"])],
+)
+def test_fixed_decimal_ticks_write_each_tick_of_a_fractional_step_exactly(
+    step: float, expected: list[str]
+) -> None:
+    """Tick and colorbar labels keep the decimals that a step such as 0.25 or 2.5 needs."""
+    from matplotlib.ticker import FixedLocator
+
+    from designoptpy.point.plotting.results import _end_value_ticks, _FixedDecimalTicks
+
+    ticks = [step * index for index in range(5)]
+    figure, axis = plt.subplots()
+    try:
+        axis.xaxis.set_major_locator(FixedLocator(ticks))
+        formatter = _FixedDecimalTicks(axis.xaxis)
+        assert [formatter(tick, None) for tick in ticks] == expected
+        image = axis.imshow([[0.0, ticks[-1]]], vmin=-step, vmax=ticks[-1] + step)
+        colorbar = figure.colorbar(image)
+        colorbar.set_ticks(ticks)
+        _end_value_ticks(colorbar, -step, ticks[-1] + step)
+        inner = [label.get_text() for label in colorbar.ax.get_yticklabels()[1:-1]]
+        assert inner == expected
+    finally:
+        plt.close(figure)

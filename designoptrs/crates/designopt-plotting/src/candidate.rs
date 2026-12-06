@@ -1185,8 +1185,9 @@ impl CandidateSliceData {
     ///
     /// [`crate::DesignOptError::InvalidInput`] for a panel count outside 1 to 8, a slice that
     /// does not have one or two displayed coordinates, nonfinite region geometry, invalid
-    /// labels, the layer errors of [`crate::overlay_svg`], invalid `figure` or `axes`, and more
-    /// region pieces or layer points in all panels than `figure.max_points`.
+    /// labels, the layer errors of [`crate::overlay_svg`], invalid `figure` or `axes`, an axis
+    /// scale that is not linear, and more region pieces or layer points (nonfinite ones included)
+    /// in all panels than `figure.max_points`.
     pub fn layered_row_svg(
         panels: &[(&CandidateSliceData, &[OverlayLayer], &str, &AxesOptions)],
         row_names: &[(f64, String)],
@@ -1221,6 +1222,7 @@ impl CandidateSliceData {
         let mut skipped = 0usize;
         for (data, layers, title, axes) in panels {
             axes.validate()?;
+            crate::frame::require_linear_scales(axes)?;
             crate::diagnostic::label_check(title)?;
             let k = data.dimensions.len();
             if !(1..=2).contains(&k) {
@@ -1228,7 +1230,7 @@ impl CandidateSliceData {
                     "layered_row_svg requires one or two displayed dimensions",
                 ));
             }
-            let layer_points = check_layers(layers, figure)?;
+            let (layer_points, layer_count) = check_layers(layers, figure)?;
             let coordinates: Vec<[f64; 2]> = if k == 1 {
                 data.intervals
                     .iter()
@@ -1242,7 +1244,7 @@ impl CandidateSliceData {
             }
             total = total
                 .saturating_add(coordinates.len())
-                .saturating_add(layer_points.len());
+                .saturating_add(layer_count);
             let range = |displayed: usize, limits: Option<(f64, f64)>| -> (f64, f64) {
                 if let Some(limits) = limits {
                     return limits;
@@ -1304,10 +1306,9 @@ impl CandidateSliceData {
                     triangles: data.filled_triangles.clone(),
                     fill: region_fill.clone(),
                 });
-                let tolerance = 0.003 * (x.1 - x.0).max(y.1 - y.0);
                 for points in crate::evolution::outline_paths(
                     &crate::evolution::boundary_edges(&data.filled_triangles),
-                    tolerance,
+                    [x.1 - x.0, y.1 - y.0],
                 ) {
                     spec.marks.push(Mark::Line {
                         points,
@@ -1466,7 +1467,7 @@ fn slice_svg(
     if count > figure.max_points {
         return Err(invalid("candidate slice geometry exceeds max_points"));
     }
-    let layer_points = check_layers(layers, figure)?;
+    let (layer_points, _) = check_layers(layers, figure)?;
     let coordinates: Vec<[f64; 2]> = if k == 1 {
         data.intervals
             .iter()
@@ -1643,8 +1644,9 @@ fn slice_svg(
     Ok(canvas.finish(plotted, skipped))
 }
 
-/// Check overlay layers with the rules of [`crate::overlay_svg`] and return their finite points.
-fn check_layers(layers: &[OverlayLayer], figure: &FigureOptions) -> Result<Vec<[f64; 2]>> {
+/// Check overlay layers with the rules of [`crate::overlay_svg`] and return their finite points
+/// and the count of all their points, nonfinite ones included.
+fn check_layers(layers: &[OverlayLayer], figure: &FigureOptions) -> Result<(Vec<[f64; 2]>, usize)> {
     let mut total = 0usize;
     let mut points = Vec::new();
     for layer in layers {
@@ -1681,7 +1683,7 @@ fn check_layers(layers: &[OverlayLayer], figure: &FigureOptions) -> Result<Vec<[
     if total > figure.max_points {
         return Err(invalid("overlay points exceed max_points"));
     }
-    Ok(points)
+    Ok((points, total))
 }
 
 /// Return the paint of an overlay marker: filled glyphs with a darker outline for light colors,

@@ -400,3 +400,40 @@ fn projection_layers_match_the_reference_vectors() {
         assert!(plot.svg.contains(&hex(native)));
     }
 }
+
+/// The projection grid draws the caption notes of the style, as the single projection does.
+#[test]
+fn projection_grid_draws_the_style_notes() {
+    let fixture = fixture();
+    let data = ProjectionData {
+        points: fixture.points.view(),
+        is_good: &fixture.good,
+        is_physically_feasible: &fixture.feasible,
+        model_rejected: &fixture.rejected,
+        violated_requirement: &fixture.violated,
+        design_lower: [0.0, 0.0],
+        design_upper: [1.0, 1.0],
+        box_lower: [0.2, 0.25],
+        box_upper: [0.7, 0.75],
+        physical_feasibility_required: true,
+    };
+    let style = ProjectionStyle {
+        notes: vec!["caption note of the grid".into()],
+        ..two_colors()
+    };
+    let labels = [
+        ["x1".to_string(), "x2".to_string()],
+        ["x3".to_string(), "x4".to_string()],
+    ];
+    let svg = ProjectionData::grid_svg(
+        &[data.clone(), data],
+        &labels,
+        2,
+        "",
+        &style,
+        &FigureOptions::default(),
+    )
+    .unwrap()
+    .svg;
+    assert!(svg.contains("caption note of the grid"));
+}

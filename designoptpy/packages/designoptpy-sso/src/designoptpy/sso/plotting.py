@@ -2122,7 +2122,8 @@ def _fitted_figure_legend(
     columns = max(1, min(len(handles), maximum_columns))
     while True:
         legend = figure.legend(
-            list(handles),
+            # A tuple handle draws one combined key (HandlerTuple); the stubs list artists only.
+            cast(list[Artist], list(handles)),
             list(labels),
             loc="outside upper center",
             ncols=columns,

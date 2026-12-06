@@ -602,7 +602,7 @@ impl ProjectionData<'_> {
             title: figure.title.clone(),
             legend,
             rows: panel_rows,
-            notes: Vec::new(),
+            notes: style.notes.clone(),
             items: "samples",
             plotted,
             skipped,
