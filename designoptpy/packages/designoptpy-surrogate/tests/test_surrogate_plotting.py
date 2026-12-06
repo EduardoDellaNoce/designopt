@@ -871,7 +871,7 @@ def test_positive_class_selects_the_accepted_group(
         assert_allclose(
             np.column_stack(artist.get_data()).reshape(-1, 2), samples[rows], atol=1e-12
         )
-        assert artist.get_label() == label
+        assert artist.get_label() == f"{label} ({len(rows)})"
 
 
 def test_positive_class_errors() -> None:
@@ -892,17 +892,17 @@ def test_positive_class_errors() -> None:
         )
 
 
-@pytest.mark.parametrize("skip_lower_triangle,pairs", [(True, 3), (False, 6)])
-def test_scatter_matrix_holds_one_axes_per_plotted_pair(
-    skip_lower_triangle: bool, pairs: int
+@pytest.mark.parametrize("full_grid,panels", [(False, 6), (True, 9)])
+def test_scatter_matrix_holds_one_axes_per_plotted_pair_and_column(
+    full_grid: bool, panels: int
 ) -> None:
-    """The scatter matrix has one axes per plotted pair: 3 upper-triangle or 6 off-diagonal."""
+    """The matrix has 3 histograms plus 3 lower-triangle or 6 off-diagonal scatter axes."""
     figure = plot_data_scatter_full(
         np.array([[0.0, 1.0], [1.0, 0.0]]),
         np.array([2.0, 3.0]),
-        skip_lower_triangle=skip_lower_triangle,
+        full_grid=full_grid,
     )
-    assert len(figure.axes) == pairs
+    assert len(figure.axes) == panels
     assert all(axis.has_data() for axis in figure.axes)
 
 
@@ -927,8 +927,8 @@ def test_data_cross_validation_and_section_plots_show_the_affine_data() -> None:
     data_artists = collections(scatter, "observations")
     assert data_artists
     for artist in data_artists:
-        # In the upper scatter matrix, plot response horizontally and design vertically.
-        assert_allclose(artist.get_offsets(), np.column_stack((y[:, 0], x[:, 0])), atol=1e-12)
+        # In the lower scatter matrix, plot design horizontally and response vertically.
+        assert_allclose(artist.get_offsets(), np.column_stack((x[:, 0], y[:, 0])), atol=1e-12)
     cv_artists = collections(validation_plot, "held-out")
     assert cv_artists
     for artist in cv_artists:
@@ -1117,7 +1117,7 @@ def test_progress_plot_draws_only_the_selected_measures_and_iterations() -> None
     )
     titles = [figure.axes[0].get_title().split(",")[0] for figure in figures]
     # The figure order follows the records, not the order of the selection.
-    assert titles == ["Iteration 1: $f_{2}$", "Iteration 3: $f_{2}$"]
+    assert titles == ["Round 1: $f_{2}$", "Round 3: $f_{2}$"]
     # An iteration that no record holds is an input error, not an empty selection.
     with pytest.raises(ValueError, match="iterations"):
         plot_top_down_iteration_progress(result, interpolation_points=4, iterations=[4])
@@ -1312,7 +1312,7 @@ def test_progress_plot_default_selection_and_final_checkpoint() -> None:
     with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[2\]"):
         figures = plot_top_down_iteration_progress(unit_square_history(records), **options)
     titles = [figure.axes[0].get_title().split(",")[0] for figure in figures]
-    assert titles == ["Iteration 1: $f_{1}$", "Iteration 2: $f_{1}$"]
+    assert titles == ["Round 1: $f_{1}$", "Round 2: $f_{1}$"]
     assert contours_of(figures[:1])
     assert not contours_of(figures[1:])
     assert "model snapshot unavailable" in figures[1].axes[0].get_title()
@@ -1809,7 +1809,7 @@ def test_classifier_slices_legend_lists_the_boundary_when_the_first_slice_has_no
         labels_shown = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
         assert any(text.startswith("decision boundary") for text in labels_shown)
         assert any(text.startswith("predicted rejected") for text in labels_shown)
-        assert "not predicted (outside training)" in labels_shown
+        assert "outside the prediction range (training extrema)" in labels_shown
         first = figure.axes[0]
         assert not [item for item in first.collections if isinstance(item, QuadContourSet)]
         # The uniform first slice still shows the grey region outside the training box.

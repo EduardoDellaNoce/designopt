@@ -26,12 +26,12 @@
 //! A plain run records its console lines and two figures in a new run folder below `RESULTS`, then opens the figure
 //! index:
 //!
-//! - `svm_classifier_2d.svg`: two panels under the title "SVM classifier in 2-D". The left panel shows the accepted
-//!   region of the classifier with its boundary over the training range; the right panel shows the training designs
-//!   (accepted designs inside the circle as green circles, rejected designs as red crosses) and the support vectors as
-//!   dark grey rings. Both panels use the same ranges and equal axis scales.
-//! - `svm_classifier_3d.svg`: one view of the 3-D case with the accepted region (opacity 0.2), the queried envelope,
-//!   the training designs, and the support vectors, seen from azimuth -55 degrees and elevation 24 degrees.
+//! - `svm_classifier_2d.svg`: one panel with equal axis scales. The predicted sides of the classifier over the
+//!   training range (green tint accepted, red hatch rejected, a blue decision boundary between them, grey outside the
+//!   range) lie under the training designs (accepted designs inside the circle as green circles, rejected designs as
+//!   red crosses) and the support vectors as dark grey rings.
+//! - `svm_classifier_3d.svg`: one view of the 3-D case with the blue decision surface (opacity 0.35), the training
+//!   designs, and the support vectors, seen from azimuth -55 degrees and elevation 24 degrees.
 //!
 //! The two figure grids classify 40401 and 68921 designs. In the debug build of `cargo run` they take most of the run
 //! time of a saved run, about 15 times the time of `tutorial_02_box_solution_space`. `--no-save` draws no figure.
@@ -45,11 +45,11 @@
 
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{FigureColumn, FigureShape, nearest_shape_height};
+use designopt_plotting::style::BLUE;
 use designopt_plotting::{
     AxesOptions, Camera3d, CandidatePlotOptions, CandidateSliceData, ClassLabels, FigureOptions,
-    candidate_slice, candidate_slice_scene, candidate_slice_svg, classifier_training_scene,
-    classifier_training_svg, scene3d_svg, svg_grid_with_title,
+    SceneSymbol, candidate_slice, candidate_slice_scene, classifier_training_scene,
+    classifier_training_svg, scene3d_svg,
 };
 use designopt_surrogate::{
     ClassifierModel, SvmClassifier, SvmClassifierOptions, train_svm_classifier,
@@ -269,61 +269,50 @@ fn main() -> Result<()> {
 
     // The figures are drawn only when the run saves them.
     if out.folder().is_some() {
-        // 2-D: the accepted region on a 201-by-201 grid (step 0.005) and the training data, side by side with the
-        // ranges of the training envelope and one screen scale.
-        let envelope_2d = training_envelope(designs_2d.view())?;
-        // Two panels side by side below the figure title: the panel height makes the whole figure, title band
-        // included, a 2:1 figure.
-        let square_panel = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full);
-        let band = (square_panel.title_font_size + 16.0).ceil();
-        let natural = band + f64::from(square_panel.height);
-        let panel_height = (f64::from(nearest_shape_height(2 * square_panel.width, natural)) - band)
-            .round() as u32;
-        let panel_figure = |title: &str| FigureOptions {
-            title: title.into(),
-            height: panel_height,
-            ..square_panel.clone()
-        };
-        let panel_axes = AxesOptions {
-            x_label: "x1".into(),
-            y_label: "x2".into(),
-            x_limits: Some((envelope_2d.lower()[0], envelope_2d.upper()[0])),
-            y_limits: Some((envelope_2d.lower()[1], envelope_2d.upper()[1])),
-            equal_aspect: Some(true),
-            ..AxesOptions::default()
-        };
+        // 2-D: the predicted sides on a 201-by-201 grid (step 0.005) under the training data, in one panel with
+        // one screen scale, so the reader can check whether the boundary separates the two groups. The automatic
+        // axes add a margin around the training envelope, so the markers at its edges stay whole.
         let slice_2d = decision_slice(&model_2d, &square, designs_2d.view(), 0.005)?;
-        let names: Vec<String> = vec!["x1".into(), "x2".into()];
-        let boundary = candidate_slice_svg(
-            &slice_2d,
-            &names,
-            &panel_figure("SVM decision region in 2-D"),
-            &panel_axes,
-        )?;
-        let training = classifier_training_svg(
+        let decision_2d = classifier_training_svg(
             designs_2d.view(),
             ClassLabels::Boolean {
                 labels: &labels_2d,
                 positive_class: None,
             },
             model_2d.support_vectors().map(|vectors| vectors.view()),
-            &panel_figure("SVM training data in 2-D"),
-            &panel_axes,
+            Some(&slice_2d),
+            &FigureOptions {
+                title: "SVM classifier in 2-D".into(),
+                width: 800,
+                height: 800,
+                ..FigureOptions::default()
+            },
+            &AxesOptions {
+                x_label: "x\u{2081}".into(),
+                y_label: "x\u{2082}".into(),
+                equal_aspect: Some(true),
+                ..AxesOptions::default()
+            },
         )?;
-        out.write_svg(
-            "svm_classifier_2d.svg",
-            &svg_grid_with_title(
-                &[boundary, training],
-                2,
-                "SVM classifier in 2-D",
-                FigureOptions::default().title_font_size,
-            )?,
-        )?;
+        out.write_svg("svm_classifier_2d.svg", &decision_2d)?;
 
         // 3-D: the accepted region on a 41-per-axis grid (step 0.025), with the training designs and the support
         // vectors added to the same scene. The title goes into the figure options; the scene title stays empty.
         let slice_3d = decision_slice(&model_3d, &cube, designs_3d.view(), 0.025)?;
-        let mut scene = candidate_slice_scene(&slice_3d, 0.2)?;
+        let mut scene = candidate_slice_scene(&slice_3d, 0.35)?;
+        // The decision surface takes the blue of the 2-D boundary. The training range is the axes box itself, so
+        // the dashed envelope lines would repeat its edges; they and their key are dropped.
+        for triangle in &mut scene.triangles {
+            triangle.color = BLUE;
+        }
+        scene.lines.clear();
+        scene
+            .legend
+            .retain(|entry| entry.symbol == SceneSymbol::Surface);
+        for entry in &mut scene.legend {
+            entry.label = "decision boundary (accepted inside)".into();
+            entry.color = BLUE;
+        }
         let training_scene = classifier_training_scene(
             designs_3d.view(),
             ClassLabels::Boolean {
@@ -338,7 +327,7 @@ fn main() -> Result<()> {
         let camera = Camera3d {
             azimuth: -55.0,
             elevation: 24.0,
-            axis_labels: ["x1".into(), "x2".into(), "x3".into()],
+            axis_labels: ["x\u{2081}".into(), "x\u{2082}".into(), "x\u{2083}".into()],
             ..Default::default()
         };
         out.write_svg(

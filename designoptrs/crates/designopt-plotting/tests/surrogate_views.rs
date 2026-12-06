@@ -5,7 +5,8 @@
 
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
 use designopt_plotting::{
-    AxesOptions, ClassLabels, FigureOptions, classifier_training_scene, classifier_training_svg,
+    AxesOptions, CandidateSliceData, ClassLabels, FigureOptions, classifier_training_scene,
+    classifier_training_svg,
 };
 use designopt_plotting::{
     CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions, RegressionMetricsView,
@@ -216,10 +217,8 @@ fn section_band_appears_only_with_deviations() -> Result<()> {
         )?;
         parse(&plot.svg);
         assert_eq!((plot.plotted, plot.skipped), (4, 0));
-        assert!(
-            plot.svg
-                .contains("training points shown: 4; omitted as nonfinite: 0")
-        );
+        // The training data are finite, so the figure has no count note.
+        assert!(!plot.svg.contains("omitted as nonfinite"));
         assert_eq!(plot.svg.contains("±2 standard deviations"), with_deviations);
         assert_eq!(
             plot.svg.contains("includes observation noise"),
@@ -381,27 +380,79 @@ fn training_svg_names_groups_and_support_vectors() -> Result<()> {
         samples.view(),
         labels,
         Some(support.view()),
+        None,
         &options,
         &AxesOptions::default(),
     )?;
     parse(&plot.svg);
     assert_eq!((plot.plotted, plot.skipped), (3, 0));
     for text in [
-        "accepted (label: true)",
-        "rejected (label: false)",
-        "support vector",
-        "training samples shown: 3; omitted as nonfinite: 0",
+        "accepted (label: true) (2)",
+        "rejected (label: false) (1)",
+        "support vector (1)",
     ] {
         assert!(plot.svg.contains(text), "{text}");
     }
+    // Nothing is omitted, so the figure has no count note.
+    assert!(!plot.svg.contains("omitted as nonfinite"));
     let plain = classifier_training_svg(
         samples.view(),
         labels,
+        None,
         None,
         &options,
         &AxesOptions::default(),
     )?;
     assert!(!plain.svg.contains("support vector"));
+    Ok(())
+}
+
+/// A decision region draws the predicted sides under the markers and names them in the legend.
+#[test]
+fn training_svg_draws_a_decision_region_under_the_markers() -> Result<()> {
+    let samples = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    let labels = ClassLabels::Boolean {
+        labels: &[false, true, true],
+        positive_class: None,
+    };
+    let region = CandidateSliceData {
+        dimensions: vec![0, 1],
+        envelope: vec![[0.0, 1.0], [0.0, 1.0]],
+        filled_triangles: vec![[[0.5, 0.0], [1.0, 0.0], [1.0, 1.0]]],
+        ..CandidateSliceData::default()
+    };
+    let plot = classifier_training_svg(
+        samples.view(),
+        labels,
+        None,
+        Some(&region),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )?;
+    parse(&plot.svg);
+    for text in [
+        "decision boundary",
+        "predicted accepted",
+        "predicted rejected",
+        "outside the prediction range (training extrema)",
+    ] {
+        assert!(plot.svg.contains(text), "{text}");
+    }
+    assert!(plot.svg.contains("url(#classifier-rejected)"));
+    let flat = CandidateSliceData {
+        envelope: vec![[0.0, 1.0]],
+        ..region
+    };
+    let error = classifier_training_svg(
+        samples.view(),
+        labels,
+        None,
+        Some(&flat),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("two-dimensional slice"));
     Ok(())
 }
 
@@ -643,8 +694,9 @@ fn pooled_layout_draws_one_panel_per_measure() -> Result<()> {
     assert_eq!((plot.plotted, plot.skipped), (2 * 3, 0));
     let drawn = panels(&plot.svg);
     assert_eq!(drawn.len(), 2);
-    assert!(drawn[0].contains("R² = 0.75, RMSE = 0.5"));
-    assert!(drawn[1].contains("R² = 0.25, RMSE = 2"));
+    // Three significant digits with trailing zeros, as in the Python view.
+    assert!(drawn[0].contains("R² = 0.750, RMSE = 0.500"));
+    assert!(drawn[1].contains("R² = 0.250, RMSE = 2.00"));
     assert!(!plot.svg.contains("0.125"));
     assert!(
         plot.svg

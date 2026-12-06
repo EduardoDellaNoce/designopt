@@ -37,11 +37,11 @@ training accuracy. It records this console output and two figures in a new
 
 - ``svm_classifier_2d.png``: the 2-D training designs (accepted designs inside the circle as
   green circles, rejected designs as red crosses), the support vectors as dark grey rings, and
-  the decision boundary, with equal axis scales;
+  the decision boundary with the two predicted sides shaded, with equal axis scales;
 - ``svm_classifier_3d.png``: the same for the 3-D case, with the decision isosurface, in the
-  library view (elevation 24 degrees, azimuth -55 degrees).
+  library view (elevation 24 degrees, azimuth -55 degrees). Markers behind the surface recede.
 
-A legend above the axes of each figure names the marks.
+A legend beside the axes of each figure names the marks and counts the designs of each group.
 
 Then it shows the figures in windows. ``results_folder=None``, or the script option
 ``--no-save``, writes no file. ``show_figures=False``, or the script option ``--no-show``, opens
@@ -218,9 +218,10 @@ def run(
             # Matplotlib and the plotting views load only when a figure is drawn, so a run
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
+            from matplotlib.ticker import MultipleLocator
 
             from designoptpy.core.plotting.figures import save_figure
-            from designoptpy.core.plotting.style import figure_size, figure_style
+            from designoptpy.core.plotting.style import figure_style, nearest_shape_size
             from designoptpy.surrogate.classifier_plotting import (
                 plot_classifier_decision_boundary_2d,
                 plot_classifier_decision_boundary_3d,
@@ -235,32 +236,38 @@ def run(
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
                     # pyplot registers the figures, so plt.show() can display them in windows.
-                    figure_2d = plt.figure(figsize=figure_size("square"))
+                    # A landscape figure with the legend beside the square axes: the legend
+                    # has seven entries, which above the axes would take a third of the height.
+                    figure_2d = plt.figure(figsize=nearest_shape_size(8.4, 5.2))
                     figures.append(figure_2d)
                     axes_2d = figure_2d.subplots()
                     # Training designs and support vectors first, then the zero-score contour
-                    # on a 201-by-201 grid over the training range.
+                    # on a 201-by-201 grid over the training range. The shaded sides show the
+                    # predicted class of each design: green accepted, hatched red rejected.
                     plot_classifier_training_data_2d(axes_2d, model_2d, designs_2d, labels_2d)
-                    plot_classifier_decision_boundary_2d(axes_2d, model_2d, designs_2d)
+                    plot_classifier_decision_boundary_2d(
+                        axes_2d, model_2d, designs_2d, show_predicted_sides=True
+                    )
                     axes_2d.set_aspect("equal")
+                    for coordinate_axis in (axes_2d.xaxis, axes_2d.yaxis):
+                        coordinate_axis.set_major_locator(MultipleLocator(0.5))
                     axes_2d.set_xlabel("$x_{1}$")
                     axes_2d.set_ylabel("$x_{2}$")
                     axes_2d.set_title("SVM classifier in 2-D")
-                    # The five legend entries need much room; inside the axes they would cover
-                    # designs inside the circle, so the legend lies above the axes.
-                    figure_2d.legend(loc="outside upper center", ncols=1, frameon=False)
+                    figure_2d.legend(loc="outside right upper", ncols=1, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figure_2d, archive.path / "svm_classifier_2d.png")
 
-                    figure_3d = plt.figure(figsize=figure_size("square"))
+                    figure_3d = plt.figure(figsize=nearest_shape_size(8.4, 5.2))
                     figures.append(figure_3d)
                     axes_3d = figure_3d.add_subplot(projection="3d")
                     # At most five ticks per axis keep the tick labels of the square view apart.
                     axes_3d.locator_params(nbins=4)
-                    # The isosurface on a 41-per-axis grid; the plotter sets the library view.
-                    plot_classifier_training_data_3d(axes_3d, model_3d, designs_3d, labels_3d)
+                    # The isosurface on a 41-per-axis grid first; the plotter sets the library
+                    # view. The training markers then recede where the surface hides them.
                     plot_classifier_decision_boundary_3d(axes_3d, model_3d, designs_3d)
+                    plot_classifier_training_data_3d(axes_3d, model_3d, designs_3d, labels_3d)
                     # The labels of the two floor axes sit further out than the default, so
                     # they stay clear of the tick labels at the shared bottom corner.
                     axes_3d.set_xlabel("$x_{1}$", labelpad=10.0)
@@ -269,8 +276,9 @@ def run(
                     # A smaller box keeps the moved floor labels inside the square figure.
                     axes_3d.set_box_aspect(None, zoom=0.9)
                     axes_3d.set_title("SVM classifier in 3-D")
-                    # The same legend as the 2-D view, so each saved file explains its marks.
-                    figure_3d.legend(loc="outside upper center", ncols=1, frameon=False)
+                    # The same legend place as the 2-D view, so each saved file explains its
+                    # marks.
+                    figure_3d.legend(loc="outside right upper", ncols=1, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figure_3d, archive.path / "svm_classifier_3d.png")
