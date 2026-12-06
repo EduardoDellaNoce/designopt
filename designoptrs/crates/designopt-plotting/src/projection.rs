@@ -5,7 +5,7 @@
 
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
-    AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke, tick_markup,
+    AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec, tick_markup,
 };
 use crate::style::{
     BAD_COLOR, BLUE, GOOD_COLOR, GUIDE_COLOR, MarkerShape, NEUTRAL_COLOR, darker_color,
@@ -125,6 +125,27 @@ pub struct ProjectionStyle {
     pub axis_label_options: TextOptions,
     /// Size of the legend entries. Default: the legend text of `FigureOptions`.
     pub legend_options: LegendOptions,
+    /// Marker shape of each violated requirement by zero-based index; a later requirement takes
+    /// the shapes again from the first. Default: empty, which uses a cross, then a triangle,
+    /// square, diamond, and downward triangle. `bad_options.shape` replaces these shapes.
+    pub requirement_shapes: Vec<MarkerShape>,
+    /// Write tick labels with an International System of Units (SI) prefix, such as `250k` and
+    /// `1M`, on an axis whose larger limit magnitude is at least 10 000. Default: `false`, which
+    /// writes a power of ten, such as `2.50 × 10^5`.
+    pub engineering_ticks: bool,
+    /// Fill color of the part of the axes outside the design space, which shows where no row can
+    /// lie when the axis limits extend past the design-space bounds. Default: `None` (no fill).
+    pub outside_color: Option<[u8; 3]>,
+    /// Legend text of the interval guides. Default: `"box intervals"`.
+    pub interval_label: String,
+    /// Legend text of the solution box. Default: `"solution box"`.
+    pub box_label: String,
+    /// Plural noun of the rows in the count note below the plot, such as `"samples"`. Default:
+    /// `"rows"`.
+    pub items: &'static str,
+    /// Caption notes below the plot, one line each, with the markup of the figure interpreter.
+    /// Default: empty.
+    pub notes: Vec<String>,
 }
 
 impl Default for ProjectionStyle {
@@ -144,6 +165,13 @@ impl Default for ProjectionStyle {
             box_options: LineOptions::default(),
             axis_label_options: TextOptions::default(),
             legend_options: LegendOptions::default(),
+            requirement_shapes: Vec::new(),
+            engineering_ticks: false,
+            outside_color: None,
+            interval_label: "box intervals".into(),
+            box_label: "solution box".into(),
+            items: "rows",
+            notes: Vec::new(),
         }
     }
 }
@@ -182,6 +210,42 @@ const REQUIREMENT_SHAPES: [MarkerShape; 5] = [
     MarkerShape::Diamond,
     MarkerShape::TriangleDown,
 ];
+
+/// Smallest larger limit magnitude of an axis with prefixed tick labels (see
+/// [`ProjectionStyle::engineering_ticks`]). Small values keep plain labels, because the prefix
+/// `m` (milli) could be read as the unit metre.
+const PREFIX_MAGNITUDE: f64 = 1e4;
+
+/// Return `value` rounded to `digits` significant digits (at least 1), with an International
+/// System of Units (SI) prefix (k, M, G, T) from 1000 on: `250k`, `1M`, or `151.6k`. Smaller
+/// magnitudes keep plain digits, such as `2446` or `0.06543`. A negative value starts with a minus
+/// sign (U+2212); a nonfinite value reads as Rust writes it.
+fn engineering_number(value: f64, digits: usize) -> String {
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    if value == 0.0 {
+        return "0".into();
+    }
+    let digits = digits.max(1) as i32;
+    // Round first, so 999 950 with 4 digits reads 1M and not 1000k.
+    let exponent = value.abs().log10().floor() as i32;
+    let step = 10f64.powi(exponent - digits + 1);
+    let rounded = ((value / step).round() * step).abs();
+    let (scale, prefix) = [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k")]
+        .into_iter()
+        .find(|(scale, _)| rounded >= *scale * (1.0 - 1e-12))
+        .unwrap_or((1.0, ""));
+    let mantissa = rounded / scale;
+    // Digits after the point that keep `digits` significant digits of the mantissa.
+    let decimals = (digits - 1 - mantissa.log10().floor() as i32).max(0) as usize;
+    let mut text = format!("{mantissa:.decimals$}");
+    if text.contains('.') {
+        text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    let sign = if value < 0.0 { "\u{2212}" } else { "" };
+    format!("{sign}{text}{prefix}")
+}
 
 /// Pixels per typographic point at 100 pixels per inch.
 const PIXELS_PER_POINT: f64 = 100.0 / 72.0;
@@ -292,6 +356,8 @@ pub fn projection_svg(
             .filter_map(|o| o.label.as_ref()),
         )
         .chain(style.axes_labels.iter().flatten())
+        .chain([&style.interval_label, &style.box_label])
+        .chain(&style.notes)
     {
         crate::diagnostic::label_check(label)?;
     }
@@ -385,7 +451,11 @@ pub fn projection_svg(
         .max();
     if let Some(highest) = highest {
         for k in 0..=highest {
-            let shape = REQUIREMENT_SHAPES[k % REQUIREMENT_SHAPES.len()];
+            let shape = if style.requirement_shapes.is_empty() {
+                REQUIREMENT_SHAPES[k % REQUIREMENT_SHAPES.len()]
+            } else {
+                style.requirement_shapes[k % style.requirement_shapes.len()]
+            };
             let color = style.requirement_colors[k.min(style.requirement_colors.len() - 1)];
             let label = style
                 .requirement_labels
@@ -459,6 +529,54 @@ pub fn projection_svg(
         .font_size
         .map(|points| points * PIXELS_PER_POINT);
     panel.label_color = style.axis_label_options.color;
+    if style.engineering_ticks {
+        // About one tick per 70 horizontal or 45 vertical pixels of the data area, as the
+        // automatic rule of the frame; the labels then take the prefixes of the X-Ray sliders.
+        let x_count = ((f64::from(figure.width) - 100.0) / 70.0).clamp(2.0, 10.0) as usize;
+        let y_count = ((f64::from(figure.height) - 200.0) / 45.0).clamp(3.0, 8.0) as usize;
+        for (axis, count, lower, upper) in [
+            (
+                &mut panel.x,
+                x_count,
+                data.design_lower[0],
+                data.design_upper[0],
+            ),
+            (
+                &mut panel.y,
+                y_count,
+                data.design_lower[1],
+                data.design_upper[1],
+            ),
+        ] {
+            if lower.abs().max(upper.abs()) >= PREFIX_MAGNITUDE {
+                let ticks = axis
+                    .ticks(count)
+                    .into_iter()
+                    .map(|(value, _)| (value, engineering_number(value, 3)))
+                    .collect();
+                axis.ticks = TickSpec::Fixed(ticks);
+            }
+        }
+    }
+    if let Some(color) = style.outside_color {
+        // Bands between the axis limits and the design space, below every mark.
+        let (low, high) = (data.design_lower, data.design_upper);
+        let outside = [
+            ([x0, low[0]], [y0, y1]),
+            ([high[0], x1], [y0, y1]),
+            ([low[0], high[0]], [y0, low[1]]),
+            ([low[0], high[0]], [high[1], y1]),
+        ];
+        for (x, y) in outside {
+            if x[1] > x[0] && y[1] > y[0] {
+                panel.marks.push(Mark::Rect {
+                    x,
+                    y,
+                    fill: Fill::plain(color, 1.0),
+                });
+            }
+        }
+    }
     let mut legend = Vec::new();
     for layer in &layers {
         let points: Vec<[f64; 2]> = layer
@@ -540,11 +658,14 @@ pub fn projection_svg(
                 stroke: stroke.clone(),
             });
         }
-        legend.push(Key::Line {
-            text: "box intervals".into(),
-            stroke,
-            glyph: None,
-        });
+        // The legend rule of the layers: an empty label names nothing, so it gets no key.
+        if !style.interval_label.is_empty() {
+            legend.push(Key::Line {
+                text: style.interval_label.clone(),
+                stroke,
+                glyph: None,
+            });
+        }
     }
     if style.plot_solution_box {
         let line = &style.box_options;
@@ -594,11 +715,14 @@ pub fn projection_svg(
                 edge: Some(stroke.clone()),
             },
         });
-        legend.push(Key::Line {
-            text: "solution box".into(),
-            stroke,
-            glyph: None,
-        });
+        // The legend rule of the layers: an empty label names nothing, so it gets no key.
+        if !style.box_label.is_empty() {
+            legend.push(Key::Line {
+                text: style.box_label.clone(),
+                stroke,
+                glyph: None,
+            });
+        }
     }
     let plotted = finite.iter().filter(|&&f| f).count();
     // A legend size of the style replaces the legend size of the options; the legend rows keep
@@ -620,8 +744,8 @@ pub fn projection_svg(
         title: figure.title.clone(),
         legend,
         rows: vec![PanelRow::single(200.0, panel)],
-        notes: Vec::new(),
-        items: "rows",
+        notes: style.notes.clone(),
+        items: style.items,
         plotted,
         skipped: n - plotted,
         fixed_height: Some(f64::from(figure.height)),

@@ -720,6 +720,10 @@ fn line_options(value: &Bound<'_, PyAny>) -> PyResult<LineOptions> {
     Ok(result)
 }
 
+/// Count-note nouns that a projection style mapping accepts as `items`: the native field holds
+/// static text.
+const PROJECTION_ITEMS: [&str; 3] = ["rows", "samples", "points"];
+
 /// Parse a projection style mapping over the native `ProjectionStyle` default; `projection_svg`
 /// documents the keys.
 pub(super) fn projection_style_from_python(
@@ -766,6 +770,29 @@ pub(super) fn projection_style_from_python(
                     }
                 }
             }
+            "requirement_shapes" => {
+                result.requirement_shapes = value
+                    .try_iter()?
+                    .map(|item| marker_shape(&item?))
+                    .collect::<PyResult<_>>()?
+            }
+            "engineering_ticks" => result.engineering_ticks = checked_extract(&value)?,
+            "outside_color" => result.outside_color = checked_extract(&value)?,
+            "interval_label" => result.interval_label = checked_extract(&value)?,
+            "box_label" => result.box_label = checked_extract(&value)?,
+            "items" => {
+                let name: String = checked_extract(&value)?;
+                result.items = PROJECTION_ITEMS
+                    .into_iter()
+                    .find(|item| *item == name)
+                    .ok_or_else(|| {
+                        PyValueError::new_err(format!(
+                            "items must be one of {}",
+                            PROJECTION_ITEMS.join(", ")
+                        ))
+                    })?;
+            }
+            "notes" => result.notes = checked_extract(&value)?,
             name => {
                 return Err(PyValueError::new_err(format!(
                     "unknown projection style option: {name}"
@@ -859,6 +886,18 @@ pub(super) fn projection_style_to_python<'py>(
     let legend = PyDict::new(py);
     legend.set_item("font_size", style.legend_options.font_size)?;
     output.set_item("legend_options", legend)?;
+    let shapes: Vec<&str> = style
+        .requirement_shapes
+        .iter()
+        .map(|shape| shape.as_str())
+        .collect();
+    output.set_item("requirement_shapes", shapes)?;
+    output.set_item("engineering_ticks", style.engineering_ticks)?;
+    output.set_item("outside_color", style.outside_color.map(rgb))?;
+    output.set_item("interval_label", style.interval_label.clone())?;
+    output.set_item("box_label", style.box_label.clone())?;
+    output.set_item("items", style.items)?;
+    output.set_item("notes", style.notes.clone())?;
     Ok(output)
 }
 
@@ -884,6 +923,10 @@ pub(super) fn projection_style_to_python<'py>(
 ///     None.
 ///   - `axis_label_options` (`font_size` in points and `color`) and `legend_options` (`font_size`
 ///     in points).
+///   - `requirement_shapes` (marker names by requirement; empty keeps the default order),
+///     `engineering_ticks` (bool), `outside_color` ([r, g, b] or None), `interval_label` and
+///     `box_label` (legend texts; empty draws no key), `items` (the count-note noun: "rows",
+///     "samples", or "points"), and `notes` (caption lines).
 ///
 ///   Sizes are typographic points, drawn at 100/72 pixels each.
 /// - `figure` (dict or None): the figure options (title, size, record limit, and text sizes). The

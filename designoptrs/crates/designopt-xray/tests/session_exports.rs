@@ -58,7 +58,7 @@ fn session_roundtrip_retains_numeric_evidence_without_loading_model_code() {
     assert!(svg.svg.contains("<path"));
 }
 
-/// The styled projection export draws the configured violation colors and texts, and the default export keeps its own style.
+/// The styled projection export draws the configured violation colors and texts, and the bundle export draws the same styled projection.
 #[test]
 fn styled_projection_export_uses_the_quantity_colors() {
     let mut config = demo::configuration().unwrap();
@@ -102,14 +102,11 @@ fn styled_projection_export_uses_the_quantity_colors() {
         assert!(styled.svg.contains(&format!("#{r:02x}{g:02x}{b:02x}")));
         assert!(styled.svg.contains(&quantity.violation_text));
     }
-    assert!(styled.svg.contains("box intervals"));
-    let default = session.projection_svg(0, 640, 480).unwrap();
-    assert!(
-        default.svg.contains("#64beff"),
-        "the fixed solution rectangle"
-    );
-    assert!(!default.svg.contains("box intervals"));
-    assert_eq!(default.plotted, styled.plotted);
+    assert!(styled.svg.contains(">Box bounds<"));
+    let bundle = session.projection_svg(0, 640, 480).unwrap();
+    assert!(bundle.svg.contains(">Box bounds<"));
+    assert!(bundle.svg.contains("radius too large"));
+    assert_eq!(bundle.plotted, styled.plotted);
 }
 
 /// Return a current session of the demo configuration after `edit`, with 64 samples per pair and seed 9.
@@ -129,23 +126,62 @@ fn styled_session(edit: impl FnOnce(&mut designopt_xray::XRayConfig)) -> XRaySes
     session
 }
 
-/// The display options of the configuration reach the styled projection export, and default display options change nothing.
+/// The display options of the configuration reach the styled projection export, and default display options give the export style.
 #[test]
 fn styled_projection_export_applies_the_display_options() {
     use designopt_xray::{LineStyleCode, MarkerCode, PaintColor};
     let plain = styled_session(|_| {});
     let config = plain.domain.config();
+    use designopt_plotting::style::MarkerShape;
+    use designopt_plotting::{LineOptions, MarkerOptions};
+    // A default violation text names the requirement and its limit instead.
     let expected = designopt_plotting::ProjectionStyle {
         requirement_colors: config
             .quantities
             .iter()
             .map(|q| q.violation_color)
             .collect(),
-        requirement_labels: config
-            .quantities
-            .iter()
-            .map(|q| q.violation_text.clone())
-            .collect(),
+        requirement_labels: vec![
+            "Squared radius above 0.65".to_string(),
+            "Coordinate sum outside \u{2212}0.8 to 0.8".to_string(),
+        ],
+        valid_options: MarkerOptions {
+            size: Some(2.2),
+            label: Some("Good design".to_string()),
+            ..MarkerOptions::default()
+        },
+        bad_options: MarkerOptions {
+            filled: Some(true),
+            ..MarkerOptions::default()
+        },
+        infeasible_options: MarkerOptions {
+            label: Some("Physically infeasible".to_string()),
+            ..MarkerOptions::default()
+        },
+        interval_options: LineOptions {
+            color: Some([68, 68, 68]),
+            width: Some(0.8),
+            dash: Some(vec![1.0, 2.0]),
+            opacity: Some(0.7),
+        },
+        box_options: LineOptions {
+            color: Some([0, 0, 0]),
+            width: Some(1.9),
+            ..LineOptions::default()
+        },
+        requirement_shapes: vec![
+            MarkerShape::TriangleUp,
+            MarkerShape::Square,
+            MarkerShape::TriangleDown,
+            MarkerShape::Diamond,
+            MarkerShape::FilledCross,
+            MarkerShape::FilledPlus,
+        ],
+        engineering_ticks: true,
+        outside_color: Some([236, 236, 236]),
+        interval_label: "Box bounds".to_string(),
+        box_label: "Solution box".to_string(),
+        items: "samples",
         ..designopt_plotting::ProjectionStyle::default()
     };
     assert_eq!(designopt_xray::projection_style(config).unwrap(), expected);
@@ -183,7 +219,7 @@ fn styled_projection_export_applies_the_display_options() {
         )
         .unwrap();
     assert!(svg.svg.contains("#123456"));
-    assert!(!svg.svg.contains("box intervals"));
+    assert!(!svg.svg.contains(">Box bounds<"));
     assert!(
         svg.svg
             .contains("font-size=\"25\" fill=\"#654321\">x</text>")

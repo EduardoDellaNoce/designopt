@@ -6862,6 +6862,13 @@ class ProjectionStyle(TypedDict, total=False):
     box_options: LineOptions
     axis_label_options: TextOptions
     legend_options: LegendOptions
+    requirement_shapes: Sequence[str]
+    engineering_ticks: bool
+    outside_color: Color | None
+    interval_label: str
+    box_label: str
+    items: Literal["rows", "samples", "points"]
+    notes: Sequence[str]
 
 class BatchFigureRun(TypedDict):
     """Hold one run of the batch comparison views: the case ID, its reference family, its history, and the reference flag."""
