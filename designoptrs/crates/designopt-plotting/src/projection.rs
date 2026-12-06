@@ -157,7 +157,8 @@ pub struct ProjectionStyle {
     pub outside_label: String,
     /// Place the legend in a left-aligned column at the right of a square data area, so equal
     /// axis spans get equal lengths and the legend does not take height from the plot. A legend
-    /// text that is longer than 40 % of the figure width breaks into lines. Default: `false`,
+    /// text that is longer than 40 % of the figure width breaks into lines, never inside a value
+    /// range such as `0 to 320 m/s^2` or before a count. Default: `false`,
     /// which draws the legend in centered rows above a data area of the full width.
     pub legend_beside: bool,
     /// Draw vertical grid lines at the horizontal ticks. Default: `true`.
@@ -299,6 +300,31 @@ struct Layer {
     opacity: f64,
 }
 
+/// Share of the axis span within which a failure outside a box without failures counts as touching
+/// the box outline: about one marker radius in a projection figure.
+const OUTLINE_MARGIN: f64 = 0.03;
+
+/// Return `text` with no-break spaces that keep a value range together: after a number (before its
+/// unit or `to`) and after a `to` that precedes a number. A wrapped legend line then breaks before
+/// a range such as `0 to 320 m/s^2`, not inside it. Input: one legend text. Output: the same text
+/// with these spaces replaced by U+00A0.
+fn unbroken_values(text: &str) -> String {
+    let words: Vec<&str> = text.split(' ').collect();
+    let numeric = |word: &str| {
+        word.trim_start_matches(['-', '+', '('])
+            .starts_with(|c: char| c.is_ascii_digit())
+    };
+    let mut joined = String::with_capacity(text.len());
+    for (index, word) in words.iter().enumerate() {
+        joined.push_str(word);
+        if let Some(next) = words.get(index + 1) {
+            let keep = numeric(word) || (*word == "to" && numeric(next));
+            joined.push(if keep { '\u{a0}' } else { ' ' });
+        }
+    }
+    joined
+}
+
 /// Return the radius in pixels of a marker of area `s` square points (the Matplotlib scatter size).
 fn radius_of(area: f64) -> f64 {
     0.5 * area.sqrt() * PIXELS_PER_POINT
@@ -310,7 +336,8 @@ fn radius_of(area: f64) -> f64 {
 /// rings), one layer per violated performance requirement (a cross, then an open triangle,
 /// square, diamond, and downward triangle, repeated), model-rejected rows (plus signs), and valid
 /// rows (green dots). Dashed guides extend the solution-box bounds across the plot, and the
-/// solution box is drawn on top. The layers are separate diagnostics, not the acceptance set of a
+/// solution box is drawn on top. When no failure lies inside the box, the failure marks outside it
+/// within 3 % of the axis span are drawn again above the outline, so they keep their shape. The layers are separate diagnostics, not the acceptance set of a
 /// requirement space. Physical feasibility and performance are labeled independently, so a
 /// physically infeasible row that also violates a requirement shows both marks. A rejected row has
 /// an unavailable model response (a positive-infinity deficit), which is not a finite requirement
@@ -625,6 +652,26 @@ pub fn projection_svg(
     let mut legend = Vec::new();
     // The valid layer is drawn last but listed first: it is the class that a reader looks for.
     let valid_layer = layers.len() - 1;
+    // In a box without failures, a failure mark that touches the outline from outside is drawn
+    // again above the outline, so it keeps its whole shape and reads as outside. Such a box holds
+    // only valid marks, so these marks cannot hide a failure inside it. "Touches" means within
+    // OUTLINE_MARGIN of the axis span, about one marker radius.
+    let inside_box = |point: [f64; 2]| {
+        (0..2).all(|c| point[c] >= data.box_lower[c] && point[c] <= data.box_upper[c])
+    };
+    let margin = [OUTLINE_MARGIN * (x1 - x0), OUTLINE_MARGIN * (y1 - y0)];
+    let near_box = |point: [f64; 2]| {
+        (0..2).all(|c| {
+            point[c] >= data.box_lower[c] - margin[c] && point[c] <= data.box_upper[c] + margin[c]
+        }) && !inside_box(point)
+    };
+    let clean_box = layers[..valid_layer].iter().all(|layer| {
+        !layer
+            .rows
+            .iter()
+            .any(|&r| finite[r] && inside_box([data.points[[r, 0]], data.points[[r, 1]]]))
+    });
+    let mut outline_marks = Vec::new();
     for (layer_index, layer) in layers.iter().enumerate() {
         let points: Vec<[f64; 2]> = layer
             .rows
@@ -688,6 +735,17 @@ pub fn projection_svg(
                     },
                 },
             );
+        }
+        if clean_box && layer_index != valid_layer {
+            let near: Vec<[f64; 2]> = points.iter().copied().filter(|&p| near_box(p)).collect();
+            if !near.is_empty() {
+                outline_marks.push(Mark::Glyphs {
+                    points: near,
+                    shape: layer.shape,
+                    radius: layer.radius,
+                    paint,
+                });
+            }
         }
         panel.marks.push(Mark::Glyphs {
             points,
@@ -775,6 +833,7 @@ pub fn projection_svg(
                 edge: Some(stroke.clone()),
             },
         });
+        panel.marks.extend(outline_marks);
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
         if !style.box_label.is_empty() {
             legend.push(Key::Line {
@@ -819,12 +878,16 @@ pub fn projection_svg(
             | Key::Patch { text: entry, .. }
             | Key::Header { text: entry } = key
             {
-                // The count stays on the line of the word before it.
+                // The count stays on the line of the word before it, and a value range stays
+                // in one piece.
                 let joined = match entry.rfind(" (") {
                     Some(at) => format!("{}\u{a0}{}", &entry[..at], &entry[at + 1..]),
                     None => entry.clone(),
                 };
-                *entry = wrap(&joined, limit, text.legend).join("\n").replace('\u{a0}', " ");
+                let joined = unbroken_values(&joined);
+                *entry = wrap(&joined, limit, text.legend)
+                    .join("\n")
+                    .replace('\u{a0}', " ");
             }
         }
     }

@@ -186,10 +186,11 @@ impl XRaySession {
     /// a subscript such as `F_1` or `d_{1c}` written as plain text (`F₁`, `d1c`). Without explicit
     /// limits, the axes span the design-space bounds of the pair and 2 % of their span on each
     /// side, so a mark on a bound stays whole. With an empty `figure.title`, the title states the
-    /// evidence of the solution box: for model samples, how many samples inside the box are good
-    /// (valid, with physical quantities); for stored rows, how many stored points the projection
-    /// shows, and a caption note states the count inside the box. A caption note states the box
-    /// bounds of the pair, after the notes of `style`.
+    /// evidence of the solution box: how many samples (stored points) inside the box are good
+    /// (valid, with physical quantities). For stored rows, these are the rows inside the box in
+    /// every variable. A caption note, after the notes of `style`, states what the projection
+    /// samples (for stored rows, how many points it shows), the box bounds of the pair, that the
+    /// samples are evidence and not proof, and which violated requirement a bad sample shows.
     ///
     /// Output: the SVG of [`designopt_plotting::projection_svg`] with the projection rows, their
     /// labels (`Projection::row_labels`), the design and solution-box bounds of the pair, and
@@ -1102,12 +1103,17 @@ fn styled_projection_svg_of(
     // What the projection samples, then its box bounds and how to read it, as the note of a
     // DesignOptPy export states them. One paragraph wraps into fewer lines than one note each.
     let mut method = Vec::new();
-    if stored.is_some() {
-        if others {
-            method.push(
-                "Shown: the stored points inside the solution box in the other variables.".into(),
-            );
-        }
+    if let Some(stored) = stored {
+        let total = stored.number_rows();
+        method.push(if others {
+            format!(
+                "Shown: the {} of {} stored points inside the solution box in the other variables.",
+                with_thousands(rows),
+                with_thousands(total)
+            )
+        } else {
+            format!("Shown: all {} stored points.", with_thousands(total))
+        });
     } else {
         method.push(format!(
             "{} random samples{}",
@@ -1119,29 +1125,11 @@ fn styled_projection_svg_of(
             }
         ));
     }
-    if let Some(stored) = stored {
-        let total = stored.number_rows();
-        if figure.title.is_empty() {
-            figure.title = format!(
-                "{} of {} {} shown",
-                with_thousands(rows),
-                with_thousands(total),
-                if total == 1 { "point" } else { "points" }
-            );
-        }
-        style.notes.push(if inside.is_empty() {
-            "No stored point lies inside the box in every variable.".into()
-        } else {
-            format!(
-                "Inside the box in every variable: {} of {} stored points are {word} ({}).",
-                with_thousands(accepted),
-                with_thousands(inside.len()),
-                share_text(accepted, inside.len())
-            )
-        });
-    } else if figure.title.is_empty() {
+    // The title states the result of the solution box. For stored rows, the rows inside the box in
+    // the two plotted variables are the rows inside the box in every variable.
+    if figure.title.is_empty() {
         figure.title = if inside.is_empty() {
-            "Solution box: no sample".into()
+            format!("Solution box: no {noun}")
         } else {
             format!(
                 "Solution box: {} of {} {word} ({})",

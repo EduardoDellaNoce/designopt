@@ -116,7 +116,7 @@ def test_save_accepts_a_figure_width_just_below_a_whole_pixel(
     # One projection and a full legend tile: 2 * 4.02 inches at 200 DPI give 1607.9999999999998
     # pixels. Matplotlib rounds a size within 1e-8 pixel below an integer up to 1608. The export
     # is wider than the golden ratio, so its figure shape grows the height and keeps this width.
-    monkeypatch.setattr(gui, "_EXPORT_TILE", 4.02)
+    monkeypatch.setattr(gui, "_ALONE_TILE", 4.02)
     monkeypatch.setattr(gui, "_ROW_LEGEND_SHARE", 1.0)
     controller = editing_controller(tmp_path)
     try:
