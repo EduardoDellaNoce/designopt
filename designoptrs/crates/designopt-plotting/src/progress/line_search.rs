@@ -383,6 +383,17 @@ pub fn line_search_progress_svg(
         (Some((scale.unscaled(x.low), scale.unscaled(x.high))), None),
     );
     panel_axes.x_scale = scale;
+    // Trials far from the minimum can be decades above the others, which a linear axis would
+    // flatten onto one line.
+    let y_scale = AxisScale::log_if_wide(y_values.iter().copied());
+    panel_axes.y_scale = y_scale;
+    // Scaled position of a finite objective on the objective axis: a logarithmic axis is chosen
+    // only when every finite value is positive.
+    let y_at = |value: f64| {
+        y_scale
+            .scaled(value)
+            .expect("a finite objective has a position on the chosen objective axis")
+    };
     let mut panel = panel;
     panel.title = figure.title.clone();
     let reference_text = match selection {
@@ -453,7 +464,7 @@ pub fn line_search_progress_svg(
     }
     let scale_note = match scale {
         AxisScale::SymmetricLog { linear_threshold } => format!(
-            "\nstep axis: linear up to {}, logarithmic above",
+            "\nstep axis: linear up to {} (long tick), logarithmic above",
             number(linear_threshold)
         ),
         _ => String::new(),
@@ -476,8 +487,20 @@ pub fn line_search_progress_svg(
         axis_scales: true,
         ..Decor::default()
     };
-    let y = Axis::from_values(y_values.iter().copied(), None);
+    let y = Axis::from_values(y_values.iter().map(|&value| y_at(value)), None);
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
+    if let AxisScale::SymmetricLog { linear_threshold } = scale {
+        // A long tick below the step axis marks where it turns from linear to logarithmic.
+        let (px, _) = canvas.point(at(linear_threshold), y.low);
+        let bottom = canvas.top + canvas.height;
+        // The tick lies outside the clipped data group, which closes and opens again around it.
+        write!(
+            canvas.svg,
+            "</g><g class=\"linear-threshold\"><path d=\"M{px:.2},{bottom:.2}v8\" stroke=\"{}\" stroke-width=\"1.6\" fill=\"none\"/></g><g clip-path=\"url(#data)\">",
+            hex(NEUTRAL_COLOR)
+        )
+        .unwrap();
+    }
     let revealed = if animated { j + 1 } else { count };
     let (mut plotted, mut skipped) = (0usize, 0usize);
     // Guides of the revealed trials with a finite step.
@@ -507,7 +530,7 @@ pub fn line_search_progress_svg(
                 continue;
             }
             plotted += 1;
-            let (px, py) = canvas.point(at(step), value);
+            let (px, py) = canvas.point(at(step), y_at(value));
             write!(path, "{}{px:.2},{py:.2}", if active { "L" } else { "M" }).unwrap();
             active = true;
         }
@@ -548,7 +571,7 @@ pub fn line_search_progress_svg(
                 continue;
             }
             if let (true, Some(value)) = (trial.step_size.is_finite(), objective(trial)) {
-                let (px, py) = canvas.point(at(trial.step_size), value);
+                let (px, py) = canvas.point(at(trial.step_size), y_at(value));
                 marker_svg(&mut marks, shape, px, py, 4.0, color, 1.0);
             }
         }
@@ -580,7 +603,7 @@ pub fn line_search_progress_svg(
     };
     let mut marks = String::new();
     if let Some((step, value)) = marker {
-        let (px, py) = canvas.point(at(step), value);
+        let (px, py) = canvas.point(at(step), y_at(value));
         match selection {
             LineSearchSelection::Accepted => {
                 crate::frame::marker_with_edge(
@@ -606,7 +629,7 @@ pub fn line_search_progress_svg(
     if animated {
         let newest = &trace.trials[j];
         if let (true, Some(value)) = (newest.step_size.is_finite(), objective(newest)) {
-            let (px, py) = canvas.point(at(newest.step_size), value);
+            let (px, py) = canvas.point(at(newest.step_size), y_at(value));
             let mut ring = String::new();
             ring_svg(&mut ring, px, py);
             group(&mut canvas.svg, "current-trial", &ring);

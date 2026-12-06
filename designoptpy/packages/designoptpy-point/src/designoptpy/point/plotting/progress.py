@@ -41,9 +41,11 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PathCollection
+from matplotlib.figure import Figure
+from matplotlib.gridspec import GridSpecFromSubplotSpec
 from matplotlib.lines import Line2D
 from matplotlib.patheffects import withStroke
-from matplotlib.ticker import FixedLocator, FuncFormatter
+from matplotlib.ticker import FixedLocator, ScalarFormatter
 
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -99,7 +101,6 @@ from .base import (
     _set_design_axis_limits,
     _set_grid,
     _set_marker_offsets,
-    _tick_number,
     _unavailable_symbols,
     _variable_names,
 )
@@ -125,6 +126,73 @@ def _panel_grid(panel_count: int, max_columns: int = 3) -> tuple[int, int]:
     """
     columns = min(max_columns, panel_count)
     return int(np.ceil(panel_count / columns)), columns
+
+
+def _fit_corner_history(
+    figure: Figure,
+    corner_grid: GridSpecFromSubplotSpec,
+    axis: Axes,
+    pair_axes: Sequence[Axes],
+    pairs: Sequence[tuple[int, int]],
+) -> None:
+    """Give the decorations of the corner history the outer cells of its corner grid.
+
+    The tick labels, the axis labels, and the legend of the history stay out of the constrained
+    layout, so they do not widen the gaps between the pair panels. One layout pass places the
+    pair panels. The corner spans from the column of the first corner panel to the last column,
+    and from the top of the first row to the bottom of the last corner row. The function measures
+    the decorations and sets the ratios of ``corner_grid``: the legend takes the top row, the x
+    decorations the bottom row, and the y decorations the left column.
+
+    Parameters
+    ----------
+    figure : Figure
+        Owned figure with a constrained layout.
+    corner_grid : GridSpecFromSubplotSpec
+        3 x 2 grid of the corner, with the history in its middle-right cell.
+    axis : Axes
+        History axes.
+    pair_axes : Sequence[Axes]
+        Pair panels of the lower triangle, in the order of ``pairs``.
+    pairs : Sequence[tuple[int, int]]
+        Coordinate pairs ``(first, second)``; the panel of a pair sits in row ``second - 1`` and
+        column ``first``.
+    """
+    legend = axis.get_legend()
+    for artist in (axis.xaxis, axis.yaxis, legend):
+        if artist is not None:
+            artist.set_in_layout(False)
+    engine = figure.get_layout_engine()
+    if engine is None:
+        return
+    engine.execute(figure)
+    renderer = figure.canvas.get_renderer()  # type: ignore[attr-defined]
+    cells = max(second for _, second in pairs)
+    corner = max(1, cells // 2)
+    boxes = {
+        pair: panel.get_window_extent(renderer)
+        for pair, panel in zip(pairs, pair_axes, strict=True)
+    }
+    left = min(box.x0 for (first, _), box in boxes.items() if first == corner)
+    right = max(box.x1 for (first, _), box in boxes.items() if first == cells - 1)
+    top = max(box.y1 for (_, second), box in boxes.items() if second == 1)
+    bottom = min(box.y0 for (_, second), box in boxes.items() if second == corner)
+    box = axis.get_window_extent(renderer)
+    pad = 6.0
+    y_decorations = axis.yaxis.get_tightbbox(renderer)
+    x_decorations = axis.xaxis.get_tightbbox(renderer)
+    room_left = box.x0 - (box.x0 if y_decorations is None else y_decorations.x0) + pad
+    room_bottom = box.y0 - (box.y0 if x_decorations is None else x_decorations.y0) + pad
+    room_top = 0.0 if legend is None else legend.get_window_extent(renderer).height + pad
+    height = top - bottom - room_top - room_bottom
+    if height < 0.4 * (top - bottom):
+        # A tall legend in a small corner stays in the layout, which reserves its height.
+        if legend is not None:
+            legend.set_in_layout(True)
+        room_top = 0.0
+        height = top - bottom - room_bottom
+    corner_grid.set_width_ratios([room_left, max(right - left - room_left, 1.0)])
+    corner_grid.set_height_ratios([max(room_top, 1e-3), max(height, 1.0), room_bottom])
 
 
 @_close_new_figures_on_error
@@ -334,6 +402,7 @@ def plot_objective_value_progress_nd(
         and pair_count == available_pairs
         and 3 <= dimension <= MAX_TRIANGLE_VARIABLES
     )
+    corner_grid: GridSpecFromSubplotSpec | None = None
     with _figure_context(True):
         if triangle:
             cells = dimension - 1
@@ -344,9 +413,24 @@ def plot_objective_value_progress_nd(
                 )
             )
             grid = figure.add_gridspec(cells, cells)
+            # In a corner of two or more rows, the history sits in the middle cell of a 3 x 2
+            # grid. Its legend and axis decorations stay out of the constrained layout and take
+            # the outer rows and the left column (_fit_corner_history), so the pair panels keep
+            # equal gaps. The first ratios are near the final ones, so the legend chooses its
+            # columns for about the final history width. A corner of one row (three or four
+            # variables) has no room for the legend beside the history, so the history and its
+            # decorations take part in the layout.
+            corner_cell = grid[0:corner, corner:cells]
+            corner_grid = (
+                corner_cell.subgridspec(
+                    3, 2, wspace=0.0, hspace=0.0, width_ratios=(1, 7), height_ratios=(3, 6, 1)
+                )
+                if corner >= 2
+                else None
+            )
             axes = (
                 *(figure.add_subplot(grid[second - 1, first]) for first, second in pairs),
-                figure.add_subplot(grid[0:corner, corner:cells]),
+                figure.add_subplot(corner_grid[1, 1] if corner_grid is not None else corner_cell),
             )
         else:
             rows, columns = _panel_grid(panel_count)
@@ -423,6 +507,9 @@ def plot_objective_value_progress_nd(
                 label="best-design path" if population_result is not None else "design path",
             )
             end.set_label("final design")
+            # The start ring lies below the recorded markers, so the first recorded design
+            # stays visible inside the ring.
+            start.set_zorder(3.1)
             path_lines.append(cast(Line2D, line))
             end_markers.append(cast(Line2D, end))
             path_scatters.append(
@@ -540,6 +627,8 @@ def plot_objective_value_progress_nd(
         if title:
             figure.suptitle(title)
     _finish_owned_figure(figure)
+    if triangle and corner_grid is not None:
+        _fit_corner_history(figure, corner_grid, objective_axis, axes[: len(pairs)], pairs)
     if not animate:
         return _finalize_plot(PlotResult(figure, axes), plot_options, "objective_progress.png")
     # Each frame shows the first values of the plotted color data, which are the iteration
@@ -859,11 +948,18 @@ def _violation_panel(
     else:
         upper = 2.0 * tolerance if tolerance is not None and tolerance > 0.0 else 1.0
         if tolerance is not None and tolerance > 0.0:
-            # Ticks at zero, the tolerance, and twice the tolerance, each with its own value:
-            # an offset factor above the axis would collide with the legend.
-            axis.yaxis.set_major_locator(FixedLocator([0.0, tolerance, upper]))
-            axis.yaxis.set_major_formatter(FuncFormatter(_tick_number))
-    axis.set_ylim(0.0, upper)
+            # Ticks at zero and the tolerance, with one shared power of ten at the axis top, as
+            # in the other progress views. The top stays free of a tick label, so the factor
+            # can end at the axis line, clear of the legend.
+            axis.yaxis.set_major_locator(FixedLocator([0.0, tolerance]))
+            formatter = ScalarFormatter(useMathText=True)
+            formatter.set_powerlimits((-2, 4))
+            axis.yaxis.set_major_formatter(formatter)
+            axis.yaxis.get_offset_text().set_horizontalalignment("right")
+    # A margin below zero keeps the markers and the line at zero apart from the axis line; zero
+    # stays the lowest tick. On the symmetric logarithmic axis the margin lies in the linear part.
+    lower = -0.3 * threshold if symmetric_log and threshold is not None else -0.04 * upper
+    axis.set_ylim(lower, upper)
     axis.set_ylabel("largest constraint\nviolation")
     _iteration_axis(axis)
     # Empty marker sets stay hidden; see _set_marker_offsets.
@@ -1224,8 +1320,11 @@ def plot_constraint_optimization_progress(
             violation_feasible,
             styles,
             tolerance,
-            # The design-panel note states the tolerance value.
-            tolerance_label="feasibility tolerance",
+            tolerance_label=(
+                "feasibility tolerance"
+                if tolerance is None
+                else f"feasibility tolerance, {_number(tolerance, trailing_zeros=False)}"
+            ),
         )
         _set_grid(violation_axis, True)
         if include_legend:
@@ -1462,7 +1561,10 @@ def _constraint_history_plot(
             zorder=3.5,
             clip_on=False,
             # The value of an off-scale start stands beside its edge mark (below).
-            label=f"{start_name}, off scale (at the edge, dashed link)"
+            label=(
+                f"{start_name}, {_number(start_objective, trailing_zeros=False)} "
+                f"({'above' if start_objective > high else 'below'} scale)"
+            )
             if off_scale
             else start_name,
         )

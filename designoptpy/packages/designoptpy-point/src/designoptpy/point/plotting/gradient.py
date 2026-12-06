@@ -36,10 +36,11 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
-from matplotlib.patches import Rectangle
+from matplotlib.patches import FancyArrowPatch, Rectangle
 from matplotlib.patheffects import withStroke
 from matplotlib.text import Annotation
-from matplotlib.ticker import FuncFormatter, MaxNLocator, ScalarFormatter
+from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, ScalarFormatter
+from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import as_float_array
@@ -47,6 +48,7 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOLDEN_RATIO,
     GOOD_COLOR,
+    ISO_RATIO,
     NEUTRAL_COLOR,
     PHASE_COLOR,
     darker_color,
@@ -95,6 +97,10 @@ from .base import (
 WIDE_STEP_RATIO = 50.0
 """Ratio of the largest to the smallest positive trial step above which the step axis of a line
 search is symmetric logarithmic: about six halvings or doublings of the step."""
+
+WINDOW_MIN_DRAWN = 0.02
+"""Smallest width of a drawn local-view window, as a fraction of the larger whole-space span.
+A narrower window would hide under the markers at its center."""
 
 
 def _gradient_iterations(result: OptimizationResult) -> tuple[GradientIteration, ...]:
@@ -390,9 +396,10 @@ def _spatial_quiver(
 ) -> Artist:
     """Draw one arrow from ``start`` with the displacement ``delta``, in data units.
 
-    Two-dimensional arrows use ``angles="xy"``, ``scale_units="xy"``, and ``scale=1``, and
-    three-dimensional arrows use ``normalize=False``. The drawn arrow therefore has the length of
-    ``delta``. Caller ``options`` replace these keywords.
+    Two-dimensional arrows are quivers with ``angles="xy"``, ``scale_units="xy"``, and
+    ``scale=1``. Three-dimensional arrows are :class:`_Arrow3D` patches with a filled head in the
+    screen plane, as the two-dimensional heads. The drawn arrow has the length of ``delta``.
+    Caller ``options`` replace these keywords.
 
     Parameters
     ----------
@@ -403,7 +410,7 @@ def _spatial_quiver(
     delta : np.ndarray
         Arrow displacement, the shape of ``start``.
     options : Mapping[str, object]
-        Matplotlib quiver keywords.
+        Matplotlib quiver keywords (two coordinates) or ``FancyArrowPatch`` properties (three).
 
     Returns
     -------
@@ -422,19 +429,37 @@ def _spatial_quiver(
             **keyword_options,
         )
     assert isinstance(axis, Axes3D)
-    keyword_options = _artist_options({"normalize": False, "arrow_length_ratio": 0.15}, options)
-    return cast(
-        Artist,
-        axis.quiver(
-            start[0],
-            start[1],
-            start[2],
-            delta[0],
-            delta[1],
-            delta[2],
-            **keyword_options,
-        ),
-    )
+    keyword_options = _artist_options({"arrowstyle": "-|>", "mutation_scale": 14.0}, options)
+    arrow = _Arrow3D(start, start + delta, **keyword_options)
+    axis.add_artist(arrow)
+    return arrow
+
+
+class _Arrow3D(FancyArrowPatch):
+    """Arrow between two points of three-dimensional axes, drawn in the screen plane.
+
+    Each draw projects both ends with the current view, so the head is a filled triangle on the
+    screen, as the heads of the two-dimensional quivers. The arrow ends exactly at both points.
+
+    Parameters
+    ----------
+    start, end : np.ndarray
+        Data coordinates of the tail and the tip, shape (3,).
+    **options : object
+        Settable ``FancyArrowPatch`` properties, such as ``arrowstyle`` and ``color``.
+    """
+
+    def __init__(self, start: np.ndarray, end: np.ndarray, **options: object) -> None:
+        super().__init__((0.0, 0.0), (0.0, 0.0), shrinkA=0.0, shrinkB=0.0)
+        self.update(options)
+        self._ends = (np.asarray(start, dtype=np.float64), np.asarray(end, dtype=np.float64))
+
+    def do_3d_projection(self, renderer: object = None) -> float:
+        """Project both ends into the axes plane; return the nearest depth for the draw order."""
+        (x0, y0, z0), (x1, y1, z1) = self._ends
+        xs, ys, zs = proj3d.proj_transform((x0, x1), (y0, y1), (z0, z1), self.axes.M)  # type: ignore[union-attr]
+        self.set_positions((float(xs[0]), float(ys[0])), (float(xs[1]), float(ys[1])))
+        return float(np.min(zs))
 
 
 def _frame_arrow_scales(
@@ -506,10 +531,13 @@ def plot_point_gradient_progress(
     circle), and the step end (dark circle). Its limits follow the step and its arrows, with equal
     scaling of all coordinates (a cubic box for three variables). With a contour, grey marks the
     space outside the bounds, where the field ends. The right panel shows the design path through
-    the shown step, from the start (open circle) to the final design (open diamond). For two
-    variables, a dashed box on it, named "local view", marks the window of the local view, at least
-    6 % of the span wide, so that it stays larger than the final-design marker inside it. A static
-    figure shows the last retained step; an animation shows one step per frame.
+    the shown step, from the start (open circle) to the final design (open diamond), and marks the
+    step end (dark circle). For two variables, a dashed box at its true size marks the window of
+    the local view, and a leader names it "local view (left panel)". A window narrower than
+    :data:`WINDOW_MIN_DRAWN` of the span is not drawn; a vertical leader then points to its
+    center. Both panels of three variables use an orthographic projection, so the arrows keep
+    their relative lengths on the screen. A static figure shows the last retained step; an
+    animation shows one step per frame.
 
     Parameters
     ----------
@@ -621,7 +649,9 @@ def plot_point_gradient_progress(
         }
 
     with _figure_context(True):
-        figure = plt.figure(figsize=(9.6, 9.6 / GOLDEN_RATIO))
+        # Golden landscape for two variables. Three-dimensional boxes need more height for the
+        # same width, so three variables take the ISO landscape shape (sqrt 2).
+        figure = plt.figure(figsize=(9.6, 9.6 / (ISO_RATIO if dimension == 3 else GOLDEN_RATIO)))
         iteration_axis = figure.add_subplot(121, projection=projection)
         progress_axis = figure.add_subplot(122, projection=projection)
         axes = (iteration_axis, progress_axis)
@@ -651,9 +681,12 @@ def plot_point_gradient_progress(
                 assert isinstance(axis, Axes3D)
                 axis.set_zlabel(names[2])
                 limit_setters.append(axis.set_zlim)
-                # A smaller box keeps the tick labels inside the figure. The local view has
-                # equal spans on all three axes, so a cubic box keeps its directions true.
-                axis.set_box_aspect((1.0, 1.0, 1.0) if axis is iteration_axis else None, zoom=0.8)
+                # An orthographic projection keeps the relative lengths of the arrows on the
+                # screen, as the note "as long as the step" states. The local view has equal
+                # spans on all three axes, so a cubic box keeps its directions true. The zoom
+                # keeps the tick labels inside the figure.
+                axis.set_proj_type("ortho")
+                axis.set_box_aspect((1.0, 1.0, 1.0) if axis is iteration_axis else None, zoom=0.88)
                 # Few ticks keep the labels of the three axes apart; the local view has the
                 # longest tick labels, so it takes three ticks per axis.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
@@ -758,6 +791,13 @@ def plot_point_gradient_progress(
                 styles.final_point,
             ),
         )
+        # The step end of the local view, so the current step can be found on the path.
+        step_end_style = marker_style("o", 6.0, NEUTRAL_COLOR, "white", "step end")
+        step_end_style["markeredgewidth"] = 1.0
+        step_end_style["zorder"] = 4.4
+        progress_step_end = _plot_spatial_line(
+            progress_axis, empty, _artist_options(step_end_style, styles.optimum_candidate)
+        )
         # The frame callback creates the arrow names later, outside the style context, so
         # they take this font of the figure.
         label_font = FontProperties(
@@ -815,12 +855,11 @@ def plot_point_gradient_progress(
                 # when the local view is the last step.
                 zorder=4.5,
                 path_effects=[withStroke(linewidth=2.5, foreground="white")],
-                label="local view (left panel), at least 6 % wide",
             )
             progress_axis.add_patch(local_window)
             # A short leader names the window beside it, clear of the markers inside it.
             window_name = progress_axis.annotate(
-                "local view",
+                "local view (left panel)",
                 xy=(0.0, 0.0),
                 xytext=(0.0, 0.0),
                 textcoords="offset points",
@@ -862,8 +901,8 @@ def plot_point_gradient_progress(
                 accepted_path,
                 initial_point,
                 accepted_points,
+                progress_step_end,
                 progress_final,
-                *([] if local_window is None else [local_window]),
                 *_unavailable_symbols((progress_axis,)),
             ],
             title="whole design space" if show_contour else None,
@@ -1018,24 +1057,37 @@ def plot_point_gradient_progress(
             # Landmarks: every stride-th accepted design (row numbers counted from the start).
             landmark_rows = np.arange(stride, revealed.shape[0], stride)
             _set_spatial_line(accepted_points, revealed[landmark_rows])
+            _set_spatial_line(progress_step_end, revealed[-1:])
             if local_window is not None and window_name is not None:
-                # A window below 6 % of the whole-space span is drawn at that size around its
-                # center, so the box stays visible around the final-design marker; the legend
-                # says so.
-                shown_half = np.maximum(half[:2], 0.03 * np.asarray(spans[:2]))
+                # The window has its true size. A window too small to see is not drawn; the
+                # leader then stops just outside the markers at its center.
+                drawn = bool(2.0 * half[0] >= WINDOW_MIN_DRAWN * float(np.max(spans[:2])))
+                shown_half = half[:2] if drawn else np.zeros(2)
+                local_window.set_visible(drawn)
                 local_window.set_bounds(
                     float(center[0] - shown_half[0]),
                     float(center[1] - shown_half[1]),
                     float(2.0 * shown_half[0]),
                     float(2.0 * shown_half[1]),
                 )
-                # The name sits off the corner that points to the middle of the panel.
+                # The name sits off the corner that points to the middle of the panel. Without
+                # a drawn window, a vertical leader keeps the name off the last path segment,
+                # which reaches the step end from the side.
                 middle = np.array([np.mean(full_limits[0]), np.mean(full_limits[1])])
                 toward = np.where(center[:2] <= middle, 1.0, -1.0)
+                if not drawn:
+                    toward[0] = 0.0
                 corner = center[:2] + toward * shown_half
                 window_name.xy = (float(corner[0]), float(corner[1]))
-                window_name.set_position((14.0 * float(toward[0]), 14.0 * float(toward[1])))
-                window_name.set_horizontalalignment("left" if toward[0] > 0 else "right")
+                gap, length = (0.0, 10.0) if drawn else (5.0, 16.0)
+                if window_name.arrow_patch is not None:
+                    window_name.arrow_patch.shrinkB = gap
+                window_name.set_position(
+                    ((length + gap) * float(toward[0]), (length + gap) * float(toward[1]))
+                )
+                window_name.set_horizontalalignment(
+                    "center" if toward[0] == 0 else "left" if toward[0] > 0 else "right"
+                )
                 window_name.set_verticalalignment("bottom" if toward[1] > 0 else "top")
             _set_spatial_line(
                 progress_final,
@@ -1051,6 +1103,7 @@ def plot_point_gradient_progress(
                 accepted_points,
                 initial_point,
                 progress_final,
+                progress_step_end,
                 *vector_artists,
             )
 
@@ -1251,14 +1304,20 @@ def plot_point_line_search_progress(
 
     with _figure_context(ax is None):
         figure, axis = _target_axes(ax)
-        axis.set_xlim(*_finite_limits(0.0, maximum_step))
+        if ax is None and animate:
+            # The slider takes room below the panel, so an animation figure is ISO landscape
+            # (sqrt 2), and the data keep about the height of the static figure.
+            figure.set_size_inches(figure.get_figwidth(), figure.get_figwidth() / ISO_RATIO)
         scale_note = ""
         if wide_steps:
             threshold = float(np.min(positive_steps))
             axis.set_xscale("symlog", linthresh=threshold, linscale=0.6)
+            # A long tick marks where the axis turns from linear to logarithmic.
+            axis.xaxis.set_minor_locator(FixedLocator([threshold]))
+            axis.tick_params(axis="x", which="minor", length=9.0, width=1.4, color=NEUTRAL_COLOR)
             scale_note = (
-                f"\nstep axis: linear up to {_number(threshold, trailing_zeros=False)}, "
-                "logarithmic above"
+                f"\nstep axis: linear up to {_number(threshold, trailing_zeros=False)} "
+                "(long tick), logarithmic above"
             )
         else:
             # One power of ten for all tick labels (for example 0.5, 1.0, 1.5 with x 10^-3).
@@ -1266,6 +1325,13 @@ def plot_point_line_search_progress(
             formatter.set_powerlimits((-2, 4))
             axis.xaxis.set_major_formatter(formatter)
             axis.xaxis.set_major_locator(MaxNLocator(nbins=5))
+        # Two percent of the shown span on each side keeps the markers at zero and at the
+        # largest step whole.
+        display = axis.xaxis.get_transform()
+        low, high = display.transform(np.asarray(_finite_limits(0.0, maximum_step)))
+        margin = 0.02 * (high - low)
+        axis.set_xlim(*display.inverted().transform(np.array([low - margin, high + margin])))
+        plotted_objectives = [objectives, np.array([step.objective_value])]
         if plot_objective_value_along_line:
             current_design = np.asarray(step.starting_point, dtype=np.float64).reshape(-1)
             # Samples evenly spaced on the displayed axis, so a logarithmic part is smooth too.
@@ -1281,6 +1347,7 @@ def plot_point_line_search_progress(
             ).reshape(-1)
             if line_objectives.size != line_steps.size or np.any(~np.isfinite(line_objectives)):
                 raise ValueError("objective must return one finite scalar per line sample.")
+            plotted_objectives.append(line_objectives)
             axis.plot(
                 line_steps,
                 line_objectives,
@@ -1379,6 +1446,9 @@ def plot_point_line_search_progress(
             axis.xaxis.set_major_formatter(FuncFormatter(_tick_number))
         axis.set_xlabel(r"step size $\alpha$")
         axis.set_ylabel("objective")
+        # Trials far from the minimum can be decades above the others, which a linear axis would
+        # flatten onto one line.
+        _log_if_wide(axis, np.concatenate(plotted_objectives))
         _set_grid(axis, True)
         title = f"iteration {step.iteration}: {len(trace)} trials{scale_note}"
         # The reference line follows the curve, so the two longest entries share the first

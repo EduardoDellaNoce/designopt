@@ -1641,6 +1641,9 @@ def _plot_objective_contour(
         "alpha": 0.85 if light else 1.0,
         # Whole-cell masking, as in the field, so no line enters a hatched cell.
         "corner_mask": False,
+        # One line style for every level: a one-color contour set otherwise dashes the negative
+        # levels, and the dash would have no meaning here.
+        "negative_linestyles": "solid",
     }
     if "cmap" not in overrides:
         defaults["colors"] = FIELD_LINE_COLOR

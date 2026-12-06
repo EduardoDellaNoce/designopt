@@ -13,6 +13,7 @@ from collections.abc import Iterable
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.contour import QuadContourSet
+from matplotlib.patches import FancyArrowPatch
 from mpl_toolkits.mplot3d import proj3d
 from numpy.typing import ArrayLike
 
@@ -128,7 +129,7 @@ def assert_projected_vector(
     axis : Axes
         Matplotlib axes containing the artists or projection inspected by this helper.
     identifier : str
-        Artist identifier of the projected vector collection to inspect.
+        Artist identifier of the three-dimensional arrow to inspect.
     start : ArrayLike
         Finite three-component spatial origin of the vector.
     delta : ArrayLike
@@ -150,11 +151,11 @@ def assert_projected_vector(
     projected = np.column_stack(
         proj3d.proj_transform(*np.vstack((start, end)).T, axis.get_proj())[:2]
     )
+    # A three-dimensional arrow is a FancyArrowPatch whose ends are its projected positions.
     segments = [
-        np.asarray(segment)
-        for artist in axis.collections
-        if artist.get_gid() == identifier and hasattr(artist, "get_segments")
-        for segment in artist.get_segments()
+        np.asarray(artist._posA_posB, dtype=float)  # type: ignore[attr-defined]
+        for artist in axis.get_children()
+        if artist.get_gid() == identifier and isinstance(artist, FancyArrowPatch)
     ]
     assert segments, f"missing projected vector {identifier}"
     assert any(

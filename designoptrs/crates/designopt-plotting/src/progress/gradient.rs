@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, DENSE_POINTS, LANDMARK_COUNT, Placed, arrow_lines_3d, arrow_svg, at_end,
-    box_edges_3d, check_contour, check_records, compose, coordinate_limits, draw_bounds_outline,
-    draw_contour_background, entry, group, pair_panel_limits, panel_options, shown_frame,
-    snapped_cell, variable_names,
+    ARROW_HEAD, DENSE_POINTS, LANDMARK_COUNT, Placed, arrow_svg, at_end, box_edges_3d,
+    check_contour, check_records, compose, coordinate_limits, draw_bounds_outline,
+    draw_neutral_contour_background, entry, group, pair_panel_limits, panel_options, push_arrow_3d,
+    shaped_cell, shown_frame, variable_names,
 };
 use crate::diagnostic::{halo_text, label_check};
 use crate::field::ContourData;
@@ -247,6 +247,9 @@ pub(crate) fn frame_geometry(
     }
 }
 
+/// Smallest width of a drawn local-view window, as a fraction of the larger whole-space span.
+const WINDOW_MIN_DRAWN: f64 = 0.02;
+
 /// Draw the gradient and search-direction progress of a two- or three-variable gradient run.
 ///
 /// A gradient points to the local increase of the objective; the method builds a search direction
@@ -254,9 +257,9 @@ pub(crate) fn frame_geometry(
 /// nonzero gradient can remain at a bound-constrained optimum when the bounds block descent.
 ///
 /// `frame: None` draws the static view, which equals the last frame; `frame: Some(k)` draws step
-/// `k`. `figure.width` and `figure.height` set the size of each panel, `figure.max_points` bounds
-/// the drawn records, and a nonempty `figure.title` replaces the generated title. Each panel names
-/// and limits its own axes. The [crate docs](crate) state the rules that all progress views share.
+/// `k`. `figure.width` sets the width of each panel; the figure is golden landscape (ISO
+/// landscape, sqrt 2, for three variables), which sets the panel height. `figure.max_points` bounds the drawn records, and a nonempty `figure.title`
+/// replaces the generated title. Each panel names and limits its own axes. The [crate docs](crate) state the rules that all progress views share.
 ///
 /// # Panels
 ///
@@ -270,15 +273,17 @@ pub(crate) fn frame_geometry(
 ///   then reserves that line.
 /// - Whole-space panel: the contour, the design path through path rows `0..=k+1` (the start,
 ///   then the end of each step), landmark designs ("accepted design", or "1 of every {stride}"
-///   above 40 path rows) below the path, the open "start" circle, the "final design" diamond on
-///   the last frame, and the dashed outline of the local window, at least 6 % of the span wide,
-///   named "local view" beside it.
+///   above 40 path rows) below the path, the open "start" circle, the dark "step end" disk of the
+///   shown step, the "final design" diamond on the last frame, and the dashed outline of the
+///   local window at its true size, named "local view (left panel)" by a leader. A window
+///   narrower than 2 % of the larger whole-space span would hide under the markers at its center,
+///   so only a vertical leader then points to it.
 ///
 /// The local window is 1.4 times as wide as the step and the drawn arrows (an omitted arrow takes
 /// no part), with one half-width for all coordinates. With three variables, both panels are 3D
 /// scenes seen from azimuth -60° and elevation 30° (the Matplotlib default view), with the same
-/// open circles and diamonds as the two-variable view. The arrow names have the colors of their
-/// arrows. An animation frame before the last fades the "final design" entry. The local scene
+/// open circles, disks, and diamonds as the two-variable view. The arrow heads are filled
+/// triangles that face the viewer. The arrow names have the colors of their arrows. An animation frame before the last fades the "final design" entry. The local scene
 /// draws its cubic window and the whole-space scene its axis box as dashed grey edges, so the
 /// scale does not change between frames.
 ///
@@ -384,8 +389,15 @@ pub fn gradient_progress_svg(
         figure.title.clone()
     };
     let note = legend_title(step, options.arrow_scale, geometry, reserve_grey, shaded);
-    // The two panels share the nearest figure shape (2:1 for two square-ish panels).
-    let size = snapped_cell(figure, 0, 1, 2);
+    // Each panel holds a square plot below its legend, so the figure is golden landscape, as in
+    // DesignOptPy. Three-dimensional boxes need more height for the same width, so three
+    // variables take the ISO landscape shape (sqrt 2).
+    let shape = if n == 3 {
+        crate::style::FigureShape::IsoLandscape
+    } else {
+        crate::style::FigureShape::GoldenLandscape
+    };
+    let size = shaped_cell(figure, 0, 1, 2, shape);
     let (left, right) = if n == 2 {
         (
             local_panel(
@@ -587,7 +599,7 @@ fn local_panel(
             (b.1 - a.1).max(0.0)
         )
         .unwrap();
-        draw_contour_background(&mut canvas, contour);
+        draw_neutral_contour_background(&mut canvas, contour);
     }
     let start = canvas.point(step.starting_point[0], step.starting_point[1]);
     let end = canvas.point(step.point[0], step.point[1]);
@@ -777,18 +789,12 @@ fn whole_panel(
                 shape: Shape::Circle,
             },
         ),
+        step_end_entry(),
         entry(
             &final_label(animated),
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
-            },
-        ),
-        entry(
-            "local view (left panel), at least 6 % wide",
-            Handle::Outline {
-                color: NEUTRAL_COLOR,
-                dashed: true,
             },
         ),
     ];
@@ -811,7 +817,7 @@ fn whole_panel(
     let axis = |(low, high): (f64, f64)| Axis { low, high };
     let mut canvas = Canvas::new(&panel, &panel_axes, axis(x_limits), axis(y_limits), &decor)?;
     if let Some(contour) = data.contour {
-        draw_contour_background(&mut canvas, contour);
+        draw_neutral_contour_background(&mut canvas, contour);
     }
     if let Some(outline) = outline {
         draw_bounds_outline(&mut canvas, outline);
@@ -865,6 +871,20 @@ fn whole_panel(
         1.4,
     );
     group(&mut canvas.svg, "start", &marks);
+    // The step end of the local panel, so the current step can be found on the path.
+    let mut marks = String::new();
+    let (px, py) = points[revealed - 1];
+    crate::frame::marker_with_edge(
+        &mut marks,
+        Shape::Circle,
+        px,
+        py,
+        3.6,
+        NEUTRAL_COLOR,
+        1.0,
+        Some([255, 255, 255]),
+    );
+    group(&mut canvas.svg, "step-end", &marks);
     if k + 1 == data.steps.len() {
         let mut marks = String::new();
         let (px, py) = points[revealed - 1];
@@ -879,32 +899,39 @@ fn whole_panel(
         );
         group(&mut canvas.svg, "final-design", &marks);
     }
-    // A window narrower than 6 % of the whole-space span is drawn at that width around its center,
-    // so it stays larger than the final-design marker inside it.
-    let shown = |c: usize| geometry.half.max(0.03 * spans[c]);
+    // The window is drawn at its true size. A window narrower than 2 % of the whole-space span
+    // would be hidden by the markers at its center, so only the leader then points to it.
+    let drawn = 2.0 * geometry.half >= WINDOW_MIN_DRAWN * spans[0].max(spans[1]);
+    let shown = if drawn { geometry.half } else { 0.0 };
     let (a, b) = (
-        canvas.point(geometry.center[0] - shown(0), geometry.center[1] + shown(1)),
-        canvas.point(geometry.center[0] + shown(0), geometry.center[1] - shown(1)),
+        canvas.point(geometry.center[0] - shown, geometry.center[1] + shown),
+        canvas.point(geometry.center[0] + shown, geometry.center[1] - shown),
     );
     let mut window = String::new();
-    write!(
-        window,
-        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2.5\"/><rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1\" stroke-dasharray=\"3 2\"/>",
-        a.0,
-        a.1,
-        (b.0 - a.0).max(0.0),
-        (b.1 - a.1).max(0.0),
-        a.0,
-        a.1,
-        (b.0 - a.0).max(0.0),
-        (b.1 - a.1).max(0.0),
-        hex(NEUTRAL_COLOR)
-    )
-    .unwrap();
+    if drawn {
+        write!(
+            window,
+            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2.5\"/><rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1\" stroke-dasharray=\"3 2\"/>",
+            a.0,
+            a.1,
+            (b.0 - a.0).max(0.0),
+            (b.1 - a.1).max(0.0),
+            a.0,
+            a.1,
+            (b.0 - a.0).max(0.0),
+            (b.1 - a.1).max(0.0),
+            hex(NEUTRAL_COLOR)
+        )
+        .unwrap();
+    }
     // A short leader names the window off the corner that points to the middle of the panel,
-    // clear of the markers inside the window.
+    // clear of the markers inside the window. Without a drawn window, a vertical leader starts
+    // just outside the markers at the window center, off the last path segment, which reaches the
+    // step end from the side.
     let toward = [
-        if geometry.center[0] <= (x_limits.0 + x_limits.1) / 2.0 {
+        if !drawn {
+            0.0
+        } else if geometry.center[0] <= (x_limits.0 + x_limits.1) / 2.0 {
             1.0
         } else {
             -1.0
@@ -915,12 +942,16 @@ fn whole_panel(
             -1.0
         },
     ];
-    let corner = canvas.point(
-        geometry.center[0] + toward[0] * shown(0),
-        geometry.center[1] + toward[1] * shown(1),
+    let mut corner = canvas.point(
+        geometry.center[0] + toward[0] * shown,
+        geometry.center[1] + toward[1] * shown,
     );
     // Screen y grows downward.
-    let tip = (corner.0 + 16.0 * toward[0], corner.1 - 16.0 * toward[1]);
+    if !drawn {
+        corner = (corner.0 + 7.0 * toward[0], corner.1 - 7.0 * toward[1]);
+    }
+    let length = if drawn { 16.0 } else { 26.0 };
+    let tip = (corner.0 + length * toward[0], corner.1 - length * toward[1]);
     write!(
         window,
         "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\" fill=\"none\"/>",
@@ -940,8 +971,14 @@ fn whole_panel(
         } else {
             tip.1 + size * 0.8
         },
-        if toward[0] > 0.0 { "start" } else { "end" },
-        "local view",
+        if toward[0] > 0.0 {
+            "start"
+        } else if toward[0] < 0.0 {
+            "end"
+        } else {
+            "middle"
+        },
+        "local view (left panel)",
         NEUTRAL_COLOR,
         size,
     );
@@ -949,15 +986,39 @@ fn whole_panel(
     Ok(canvas.finish(revealed, 0))
 }
 
+/// Azimuth and elevation in degrees of [`scene_camera`].
+const CAMERA: (f64, f64) = (-60.0, 30.0);
+
+/// Return the unit vector of [`scene_camera`] that points out of the screen, toward the viewer.
+fn toward_viewer() -> [f64; 3] {
+    let (azimuth, elevation) = (CAMERA.0.to_radians(), CAMERA.1.to_radians());
+    [
+        azimuth.cos() * elevation.cos(),
+        azimuth.sin() * elevation.cos(),
+        elevation.sin(),
+    ]
+}
+
 /// Camera of the gradient scenes: azimuth -60° and elevation 30°, the default view of
 /// Matplotlib 3-D axes, so both implementations show a run from the same side.
 fn scene_camera(names: &[String]) -> Camera3d {
     Camera3d {
-        azimuth: -60.0,
-        elevation: 30.0,
+        azimuth: CAMERA.0,
+        elevation: CAMERA.1,
         axis_labels: [names[0].clone(), names[1].clone(), names[2].clone()],
         ..Camera3d::default()
     }
+}
+
+/// Return the legend entry of the end of the shown step: a dark disk, in both panels.
+fn step_end_entry() -> crate::frame::LegendEntry {
+    entry(
+        "step end",
+        Handle::Marker {
+            color: NEUTRAL_COLOR,
+            shape: Shape::Circle,
+        },
+    )
 }
 
 /// Return the legend entry of a start marker: an open circle, as in the two-variable view.
@@ -1014,7 +1075,7 @@ fn push_open_circle(scene: &mut Scene3d, position: [f64; 3]) {
 /// [`scene_camera`], with a half diagonal of `size` data units. The scenes keep the relative
 /// physical lengths, so the diamond is square on the screen.
 fn push_diamond(scene: &mut Scene3d, position: [f64; 3], size: f64) {
-    let (azimuth, elevation) = ((-60.0f64).to_radians(), 30.0f64.to_radians());
+    let (azimuth, elevation) = (CAMERA.0.to_radians(), CAMERA.1.to_radians());
     // Screen right and screen up of the camera, in data coordinates.
     let right = [-azimuth.sin(), azimuth.cos(), 0.0];
     let up = [
@@ -1089,12 +1150,13 @@ fn local_scene(
             continue;
         };
         let delta: [f64; 3] = std::array::from_fn(|c| tip[c] - start[c]);
-        let lines = arrow_lines_3d(start, delta, color);
-        if lines.is_empty() {
+        // A head of 8 % of the half-width is about as long as the 10-pixel heads of the
+        // two-variable view on the default panel.
+        let head = 0.08 * geometry.half;
+        if !push_arrow_3d(&mut scene, start, delta, color, toward_viewer(), head) {
             continue;
         }
         plotted += 1;
-        scene.lines.extend(lines);
         // The name sits past the tip along the arrow, moved inside the cube.
         let label: [f64; 3] =
             std::array::from_fn(|c| (tip[c] + 0.3 * delta[c]).clamp(low[c], high[c]));
@@ -1213,6 +1275,12 @@ fn whole_scene(
         });
     }
     push_open_circle(&mut scene, path[0]);
+    // The step end of the local panel, so the current step can be found on the path.
+    scene.points.push(Point3d {
+        position: path[revealed - 1],
+        color: NEUTRAL_COLOR,
+        radius: 4.0,
+    });
     let mut legend = vec![entry(
         "design path",
         Handle::Line {
@@ -1230,6 +1298,7 @@ fn whole_scene(
             shape: Shape::Circle,
         },
     ));
+    legend.push(step_end_entry());
     legend.push(final_entry(animated, last));
     render(
         &scene,

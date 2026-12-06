@@ -5,9 +5,9 @@
 
 use super::{
     ARROW_HEAD, Placed, arrow_svg, at_end, check_contour, check_records, compose,
-    coordinate_limits, draw_bounds_outline, draw_contour_background, end_result, entry, group,
-    pair_panel_limits, panel_options, ring_svg, shown_frame, snapped_cell, unavailable_entry,
-    variable_names,
+    coordinate_limits, draw_bounds_outline, draw_neutral_contour_background, end_result, entry,
+    group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
+    unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::{ContourData, FieldLimits, contours_2d};
@@ -484,9 +484,10 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// the final value only because it violates a constraint.
 ///
 /// `frame: None` draws the static view; `frame: Some(k)` draws animation frame `k`, which needs two
-/// variables. `figure.width` and `figure.height` set the size of each panel, `figure.max_points`
-/// bounds the drawn records, and a nonempty `figure.title` replaces the generated title. Each panel
-/// names, limits, and scales its own axes. The [crate docs](crate) state the rules that all
+/// variables. `figure.width` sets the width of each panel. With two variables, the figure is ISO
+/// landscape (sqrt 2), which sets the panel heights; otherwise `figure.height` sets them.
+/// `figure.max_points` bounds the drawn records, and a nonempty `figure.title` replaces the
+/// generated title. Each panel names, limits, and scales its own axes. The [crate docs](crate) state the rules that all
 /// progress views share.
 ///
 /// # Panels
@@ -505,8 +506,8 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// - Objective panel: the objective of each path row against its iteration, with the dotted
 ///   "final value, {v}" line and feasibility markers at the records.
 /// - Violation panel: the largest violation of each record against its iteration, with the dotted
-///   "feasibility tolerance" line when the shared tolerance is positive and the axis is symmetric
-///   logarithmic or the tolerance exceeds 1 % of the largest violation.
+///   "feasibility tolerance, {t}" line when the shared tolerance is positive and the axis is
+///   symmetric logarithmic or the tolerance exceeds 1 % of the largest violation.
 ///
 /// Frame `k` reveals path rows `0..=k` and their records. It rings the "current design" in the
 /// design and objective panels and the newest reached record in the violation panel.
@@ -517,9 +518,8 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// the records of rows above 0. On a linear axis, a start outside `[low - 3 pad, high + 3 pad]` of
 /// the finite record range (`pad = 0.1 (high - low)`, or `0.1 max(1, |high|)` for a constant
 /// range) limits the axis to `[low - pad, high + pad]`. The start is then an open triangle at the
-/// nearer edge, "start, {v} (off scale, at the edge; dashed link)", joined to the first record by
-/// a dashed line. The tolerance entry reads "feasibility tolerance, {t}"; without a drawn
-/// tolerance line, the legend title states the feasibility test.
+/// nearer edge, "start, {v} (above scale)" or "(below scale)", joined to the first record by a
+/// dashed line. Without a drawn tolerance line, the legend title states the feasibility test.
 ///
 /// # Axis scales
 ///
@@ -634,9 +634,9 @@ pub fn constraint_progress_svg(
     let iteration_axis =
         Axis::from_values(data.iterations.iter().map(|&i| i as f64), None).padded(0.04);
     // The design panel spans two rows on the left; the objective and violation histories stack on
-    // the right. The 2 by 2 cells take the nearest figure shape, so no row of three panels is
-    // wider than 2:1.
-    let size = snapped_cell(figure, 0, 2, 2);
+    // the right. The square design plot below its legend sets the shape: the figure is ISO
+    // landscape (sqrt 2), as in DesignOptPy.
+    let size = shaped_cell(figure, 0, 2, 2, crate::style::FigureShape::IsoLandscape);
     let design_size = (size.0, size.1 * 2);
     let design = design_panel(data, options, &names, k, animated, figure, design_size)?;
     let objective = objective_panel(data, options, k, animated, figure, size, iteration_axis)?;
@@ -955,7 +955,7 @@ fn design_panel(
     };
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     if let Some(contour) = data.contour {
-        draw_contour_background(&mut canvas, contour);
+        draw_neutral_contour_background(&mut canvas, contour);
     }
     if !region.is_empty() {
         let red = hex(BAD_COLOR);
@@ -1290,9 +1290,9 @@ fn violation_panel(
         (Some((x.low, x.high)), None),
     );
     let panel_axes = scaled_panel(panel_axes, axis.scale, y);
-    let tolerance_text = match (history_only, data.tolerance) {
-        (true, Some(t)) => format!("feasibility tolerance, {}", number(t)),
-        _ => "feasibility tolerance".to_string(),
+    let tolerance_text = match data.tolerance {
+        Some(t) => format!("feasibility tolerance, {}", number(t)),
+        None => "feasibility tolerance".to_string(),
     };
     let mut legend = Vec::new();
     let mut note = Vec::new();
@@ -1463,8 +1463,13 @@ fn history_objective_panel(
         legend.push(LegendEntry {
             text: if off_scale {
                 format!(
-                    "start, {} (off scale, at the edge; dashed link)",
-                    number(start.1)
+                    "start, {} ({} scale)",
+                    number(start.1),
+                    if shown_start > start.1 {
+                        "below"
+                    } else {
+                        "above"
+                    }
                 )
             } else {
                 "start".into()
