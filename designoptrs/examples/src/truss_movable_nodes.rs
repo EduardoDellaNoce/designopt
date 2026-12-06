@@ -83,9 +83,10 @@ use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
 use designopt_plotting::style::{CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
     AxesOptions, AzimuthRotationOptions, Camera3d, CandidateSliceData, FigureOptions, NamedPlot,
-    Scene3d, SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SvgPlot, TrussRegionLayer,
-    TrussStructureData, TrussStructureOptions, azimuth_rotation_frame, sso_comparison_views,
-    sso_metric_views, truss_structure_scene, truss_structure_with_regions_svg,
+    Scene3d, SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SvgPlot,
+    TrussDeformationOptions, TrussRegionLayer, TrussStructureData, TrussStructureOptions,
+    azimuth_rotation_frame, sso_comparison_views, sso_metric_views, truss_structure_scene,
+    truss_structure_with_regions_svg,
 };
 use designopt_point::accounting::EvaluationBudget;
 use designopt_point::constrained::{ConstrainedOptions, SqpOptions};
@@ -2234,9 +2235,18 @@ pub fn movable_node_truss_figure(
         }
         camera
     });
+    // Many overlaid sampled trusses are drawn at half the width (1.5 points), so the spread of the samples, the
+    // initial truss, and the boxes stay visible between them. One sampled truss keeps the default width. A spatial
+    // wall covers the supports with a margin of 0.2 of their range, so it does not dominate the scene.
+    let mut sample_options = TrussDeformationOptions::default();
+    if sample_count > 1 {
+        sample_options.maximum_linewidth = 2.1;
+    }
     let style = TrussStructureOptions {
+        sample_options,
         sample_colors: vec![YELLOW; sample_count],
         show_wall: true,
+        wall_margin_fraction: three_d.then_some(0.2),
         show_loads: true,
         show_legend: true,
         camera: camera.clone(),

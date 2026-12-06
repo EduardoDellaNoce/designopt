@@ -113,17 +113,18 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(&result.axial_force.to_vec()),
                 Some(result.displacements.view()),
                 100.0,
-                // A truss drawing keeps its size: it is drawn to scale, and its geometry sets the frame.
-                "",
+                "axial force (N)",
+                // A truss drawing keeps its size: it is drawn to scale, and its geometry sets the frame. The legend
+                // states the magnification of the deformed shape.
                 &FigureOptions {
-                    title: "Two-bar truss; deformation magnified 100 times".into(),
+                    title: "Two-bar truss".into(),
                     width: PANEL_SIZE[0],
                     height: PANEL_SIZE[1],
                     ..FigureOptions::default()
                 },
                 &AxesOptions {
-                    x_label: "x [m]".into(),
-                    y_label: "y [m]".into(),
+                    x_label: "x (m)".into(),
+                    y_label: "y (m)".into(),
                     ..AxesOptions::default()
                 },
             )?,

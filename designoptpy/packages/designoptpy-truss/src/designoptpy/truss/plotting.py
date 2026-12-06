@@ -63,9 +63,10 @@ smallest value. A scale of zero width is widened by a few rounding units around 
 Frame and aspect. On two-dimensional axes, the data limits include a frame margin of
 :data:`FRAME_MARGIN_FRACTION` times the largest coordinate span on every side. The margin has
 the same length in x and y, because both coordinates have one unit; Matplotlib's relative
-margins alone leave almost no room in the short direction of a flat truss. The functions keep
-the aspect ratio of the axes. Call ``axes.set_aspect("equal")`` to show the true proportions,
-also on three-dimensional axes.
+margins alone leave almost no room in the short direction of a flat truss. The frame margin
+replaces them: the functions set the relative margins of two-dimensional axes to zero. The
+functions keep the aspect ratio of the axes. Call ``axes.set_aspect("equal")`` to show the true
+proportions, also on three-dimensional axes.
 
 Colors and drawing order. The functions keep the font and sizes of the caller's axes and use
 the color roles of :mod:`designoptpy.core.plotting.style`. Tol blue marks the main geometry,
@@ -91,7 +92,7 @@ from matplotlib.axes import Axes
 from matplotlib.backend_bases import RendererBase
 from matplotlib.cbook import normalize_kwargs
 from matplotlib.collections import LineCollection, PathCollection
-from matplotlib.colors import Colormap, Normalize, is_color_like, to_hex, to_rgba
+from matplotlib.colors import Colormap, Normalize, is_color_like, to_rgba
 from matplotlib.container import BarContainer
 from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
@@ -120,7 +121,6 @@ from designoptpy.core.plotting.style import (
     PHASE_COLOR,
     SIGNED_COLORMAP,
     TOL_BRIGHT,
-    is_light_color,
 )
 from designoptpy.core.validation import validate_integer
 from designoptpy.truss.analysis import _validate_connectivity
@@ -186,7 +186,7 @@ the axes.
 """
 
 LABEL_FIT_FACTOR = 1.5
-"""Smallest ratio of bar width to text height at which a ranking writes numbers inside bars."""
+"""Smallest ratio of bar width to text height at which ranking numbers share one height."""
 
 LABEL_HEADROOM = 0.1
 """Share of the response range added beyond labeled bar ends in a response ranking."""
@@ -203,6 +203,9 @@ FLAT_TRUSS_RATIO = 0.35
 
 A flat truss gets its default colorbar above the drawing, horizontal, instead of at its side.
 """
+
+RESPONSE_MAXIMUM_LINEWIDTH = 2.0
+"""Default width, in points, of the largest area in a response plot."""
 
 COLORBAR_MINIMUM_LENGTH = 1.6
 """Smallest length, in inches, of the default two-dimensional response colorbar."""
@@ -222,6 +225,13 @@ makes them visible without hiding the undeformed shape.
 
 STRUCTURE_MAXIMUM_LINEWIDTH = 3.0
 """Default width, in points, of the largest area in the structure figure."""
+
+INITIAL_MAXIMUM_LINEWIDTH = 2.0
+"""Default width, in points, of the largest area of the initial truss in the structure figure.
+
+The initial truss is thinner than the optimized and sampled trusses, so line width tells it
+apart also when the colors look alike (grayscale, color vision deficiency).
+"""
 
 WALL_MARGIN_FRACTION = 0.1
 """Two-dimensional wall margin beyond the covered nodes, as a share of their coordinate range."""
@@ -350,14 +360,21 @@ class TrussDeformationOptions(TypedDict, total=False):
 
 
 _DEFORMATION_OPTION_NAMES = TrussDeformationOptions.__optional_keys__
-# Defaults of the optimized and sampled trusses of a structure figure.
+# Defaults of the sampled trusses of a structure figure.
 _STRUCTURE_OPTIONS: TrussDeformationOptions = {
     "deformation_scale": STRUCTURE_DEFORMATION_SCALE,
     "maximum_linewidth": STRUCTURE_MAXIMUM_LINEWIDTH,
 }
-# The initial truss is the light grey reference of the structure figure.
+# The optimized truss is blue in both layers, so its undeformed reference differs from the
+# reference of the initial truss.
+_OPTIMIZED_OPTIONS: TrussDeformationOptions = {
+    **_STRUCTURE_OPTIONS,
+    "truss_options": {"colors": TOL_BRIGHT["blue"]},
+}
+# The initial truss is the light grey, thinner reference of the structure figure.
 _INITIAL_OPTIONS: TrussDeformationOptions = {
     **_STRUCTURE_OPTIONS,
+    "maximum_linewidth": INITIAL_MAXIMUM_LINEWIDTH,
     "truss_options": {"colors": PHASE_COLOR},
 }
 
@@ -497,7 +514,7 @@ def plot_truss_element_response(
     *,
     cross_section_areas: ArrayLike = 1.0,
     minimum_linewidth: float | None = None,
-    maximum_linewidth: float = 1.0,
+    maximum_linewidth: float = RESPONSE_MAXIMUM_LINEWIDTH,
     plot_options: ArtistOptions | None = None,
     show_colorbar: bool = True,
     colorbar_options: ArtistOptions | None = None,
@@ -524,8 +541,9 @@ def plot_truss_element_response(
         As in :func:`plot_truss_deformation`.
     minimum_linewidth : float or None, default=None
         As in :func:`plot_truss_deformation`.
-    maximum_linewidth : float, default=1.0
-        As in :func:`plot_truss_deformation`.
+    maximum_linewidth : float, default=RESPONSE_MAXIMUM_LINEWIDTH
+        As in :func:`plot_truss_deformation`. The default is wider than a geometry line, so the
+        color of each element is readable.
     plot_options : mapping or None, default=None
         Collection and marker options (see the module docstring).
     show_colorbar : bool, default=True
@@ -590,10 +608,10 @@ def plot_truss_element_response(
     colorbar is several times taller than the drawing. The default colorbar is therefore a thin
     bar to the right of the axes box, as tall as the box but at least
     :data:`COLORBAR_MINIMUM_LENGTH`, and centered on the box. A flat truss (see
-    :data:`FLAT_TRUSS_RATIO`) gets a horizontal colorbar above the axes instead (``location="top"``,
-    ``shrink=0.6``, ``aspect=30``), because an equal-aspect flat truss leaves little height but
-    free width. A placement entry in ``colorbar_options`` (``location``, ``orientation``, ``cax``,
-    ``ax``, ``shrink``, ``pad``, ``fraction``, ``aspect``, ``anchor``, or ``panchor``) selects
+    :data:`FLAT_TRUSS_RATIO`) gets a horizontal colorbar above the box instead, 0.6 times the box
+    width, because an equal-aspect flat truss leaves little height but free width. A placement
+    entry in ``colorbar_options`` (``location``, ``orientation``, ``cax``, ``ax``, ``shrink``,
+    ``pad``, ``fraction``, ``aspect``, ``anchor``, or ``panchor``) selects
     Matplotlib's own placement, so that the entry takes effect. With constrained layout and an
     equal aspect ratio, give the figure a height that suits the truss; otherwise the box shrinks
     inside its layout cell and leaves empty bands. On three-dimensional axes, the defaults
@@ -665,6 +683,7 @@ def plot_truss_response_ranking(
     signed_scale: bool | None = None,
     include_zero: bool = True,
     label_extremes: int = 3,
+    count_labels: tuple[str, str, str] | None = ("compression", "zero", "tension"),
     bar_options: ArtistOptions | None = None,
 ) -> BarContainer:
     """Plot the element responses sorted from smallest to largest, one bar per element.
@@ -685,8 +704,9 @@ def plot_truss_response_ranking(
         Nonempty finite response of each element, such as the axial force.
     limit : float or None, default=None
         Positive finite limit, drawn as a dashed line at ``+limit`` and, for a diverging scale,
-        also at ``-limit``. The line lies above the bars, with a thin white casing. None draws no
-        limit line.
+        also at ``-limit``, each labeled with its value. The line lies above the bars, with a
+        thin white casing. A bar beyond a drawn line is hatched and outlined, and a legend entry
+        "over limit" names the hatch. None draws no limit line.
     signed_scale : bool or None, default=None
         As in :func:`plot_truss_element_response`.
     include_zero : bool, default=True
@@ -695,6 +715,11 @@ def plot_truss_response_ranking(
         Number of extreme bars, at least zero, that get their one-based element number: at both
         ends of the ranking for a diverging scale, and at the end of the largest magnitude for a
         sequential scale. Ties can add more (see Notes). Zero writes no numbers.
+    count_labels : tuple of str or None, default=("compression", "zero", "tension")
+        Names of the negative, zero, and positive responses. For a diverging scale, each nonempty
+        group gets the label ``"<name>: <n> bars"`` next to the zero line, in the middle of its
+        ranks. The default names suit axial forces and stresses with tension positive. None
+        writes no counts.
     bar_options : mapping or None, default=None
         Keyword arguments of :meth:`matplotlib.axes.Axes.bar` that override the defaults.
 
@@ -713,25 +738,27 @@ def plot_truss_response_ranking(
     -----
     The bars are 0.8 ranks wide for at most :data:`DENSE_ELEMENT_COUNT` elements. For more, they
     touch (width 1), so a dense ranking reads as a continuous profile. The zero line is thin dark
-    grey.
+    grey. A response within :data:`ZERO_RESPONSE_TOLERANCE` times the largest magnitude counts as
+    zero, as for the dashes of :func:`plot_truss_element_response`. A bar is over the limit only
+    when it passes the line by more than this tolerance, so a response at the limit up to rounding
+    is not marked.
 
     Element numbers:
 
     - A tie is a bar whose response differs from the last labeled response of its end by at most
       :data:`ZERO_RESPONSE_TOLERANCE` times the largest magnitude. It is named too, so equal
-      responses, for example of symmetric bars, get their numbers together. When the two ends
-      overlap (few bars), each element is named once.
-    - When the ranking is not dense and a bar is at least :data:`LABEL_FIT_FACTOR` times as wide
-      as the text height, a number goes inside a bar that is at least half as long as the longest
-      bar. It is written along the bar, in white, or in dark grey on a light bar. Neighboring
-      numbers then cannot merge.
-    - Every other number sits outside its bar end, in dark grey, and neighbors alternate between
-      two heights. The data limits then extend by :data:`LABEL_HEADROOM` of the response range,
-      so the numbers stay inside the axes.
+      responses, for example of symmetric bars, get their numbers together. The two ends can
+      therefore list different counts. When the two ends overlap (few bars), each element is
+      named once.
+    - Each number sits outside its bar end, horizontal and in dark grey. When a bar is narrower
+      than :data:`LABEL_FIT_FACTOR` times the text height, neighboring numbers alternate between
+      two heights, so they cannot merge. The data limits extend by :data:`LABEL_HEADROOM` of the
+      response range, so the numbers stay inside the axes. A legend title states "numbers: bar
+      numbers".
     - In a dense ranking (more than :data:`DENSE_ELEMENT_COUNT` bars), a bar is narrower than one
       digit. Each end then gets one label that lists its numbers in rank order, left to right
-      like the bars, for example ``"108, 109, 110"``, aligned inward at the extreme bar. It lists
-      at most :data:`LABEL_LIST_LIMIT` numbers and counts the rest ("and 94 more").
+      like the bars, for example ``"bars 108, 109, 110"``, aligned inward at the extreme bar. It
+      lists at most :data:`LABEL_LIST_LIMIT` numbers and counts the rest ("and 94 more").
     """
     response = as_float_array(element_response, name="element_response").reshape(-1)
     if response.size == 0 or np.any(~np.isfinite(response)):
@@ -746,6 +773,12 @@ def plot_truss_response_ranking(
     ranked = response[order]
     ranks = np.arange(1, response.size + 1)
     dense = response.size > DENSE_ELEMENT_COUNT
+    levels = () if limit is None else ((limit, -limit) if signed else (limit,))
+    # A bar beyond a drawn limit line by more than rounding noise is over the limit.
+    zero_limit = ZERO_RESPONSE_TOLERANCE * float(np.max(np.abs(response)))
+    over = np.zeros(response.size, dtype=bool)
+    for level in levels:
+        over |= ranked > level + zero_limit if level > 0.0 else ranked < level - zero_limit
     defaults: dict[str, object] = {
         "width": 1.0 if dense else 0.8,
         "color": cmap(norm(ranked)),
@@ -756,18 +789,37 @@ def plot_truss_response_ranking(
     with _undo_on_failure(axes):
         bars = axes.bar(ranks, ranked, **options)
         axes.axhline(0.0, color=NEUTRAL_COLOR, linewidth=0.8, zorder=2.5)
-        if limit is not None:
-            for level in (limit, -limit) if signed else (limit,):
-                # Above the bars: the line must stay visible where bars exceed it.
-                # A thin white casing keeps the dashes visible over dark bars.
-                axes.axhline(
-                    level,
-                    color=NEUTRAL_COLOR,
-                    linewidth=1.0,
-                    linestyle="--",
-                    zorder=2.6,
-                    path_effects=[patheffects.withStroke(linewidth=2.6, foreground="white")],
-                )
+        halo = [patheffects.withStroke(linewidth=2.6, foreground="white")]
+        level_axes = axes.get_yaxis_transform()  # x in axes fraction, y in data
+        for level in levels:
+            # Above the bars: the line must stay visible where bars exceed it.
+            # A thin white casing keeps the dashes visible over dark bars.
+            axes.axhline(
+                level,
+                color=NEUTRAL_COLOR,
+                linewidth=1.0,
+                linestyle="--",
+                zorder=2.6,
+                path_effects=halo,
+            )
+            # The label sits at the middle of the ranking, where the sorted bars are shortest,
+            # on the outer side of its line.
+            axes.text(
+                0.5,
+                level,
+                f"limit ${level:+g}$",
+                transform=level_axes,
+                ha="center",
+                va="bottom" if level > 0.0 else "top",
+                fontsize="small",
+                color=NEUTRAL_COLOR,
+                path_effects=[patheffects.withStroke(linewidth=3.0, foreground="white")],
+                zorder=2.7,
+            )
+        for bar, beyond in zip(bars, over, strict=True):
+            if beyond:
+                # A white hatch and a dark outline mark the bar on dark and light colors.
+                bar.set(hatch="////", hatchcolor="white", edgecolor=NEUTRAL_COLOR, linewidth=1.2)
         # Signed scale: both ends are extremes (compression and tension). Sequential scale:
         # only the end with the largest magnitude is.
         large_end = range(max(response.size - count, 0), response.size)
@@ -780,17 +832,16 @@ def plot_truss_response_ranking(
         # magnitude of the last labeled response of an end is named too. Equal responses, for
         # example of symmetric bars, then get their numbers together, and rounding noise does
         # not pick one of them.
-        tie = ZERO_RESPONSE_TOLERANCE * float(np.max(np.abs(response)))
         ends = []
         for end in (small_end, large_end):
             if len(end) and end.start == 0:
                 stop = end.stop
-                while stop < response.size and ranked[stop] <= ranked[end.stop - 1] + tie:
+                while stop < response.size and ranked[stop] <= ranked[end.stop - 1] + zero_limit:
                     stop += 1
                 end = range(0, stop)
             elif len(end):
                 start = end.start
-                while start > 0 and ranked[start - 1] >= ranked[end.start] - tie:
+                while start > 0 and ranked[start - 1] >= ranked[end.start] - zero_limit:
                     start -= 1
                 end = range(start, response.size)
             ends.append(end)
@@ -798,14 +849,10 @@ def plot_truss_response_ranking(
         if len(small_end) and len(large_end):
             # Few bars: the two ends can overlap; each element is named once.
             large_end = range(max(large_end.start, small_end.stop), large_end.stop)
-        # Numbers go inside the bars only when a bar is clearly wider than the text height.
-        # 4. The narrowest drawn bar decides, so a caller width per bar works too.
+        # Narrow bars: neighboring numbers alternate between two heights, so they cannot merge.
+        # The narrowest drawn bar decides, so a caller width per bar works too.
         narrowest = min(abs(float(bar.get_width())) for bar in bars)
-        inside = not dense and _bars_hold_labels(axes, response.size, narrowest)
-        # 5. A number inside a bar needs a long bar: it is written along the bar, in white on
-        # a dark bar. Shorter bars (for example zero responses) get their number outside.
-        long_bar = 0.5 * float(np.max(np.abs(response)))
-        outside = not inside  # becomes True when any number is placed outside its bar
+        alternate = not _bars_fit_numbers(axes, response.size, narrowest)
         for end in (small_end, large_end):
             if dense and len(end):
                 # Dense bars are narrower than one digit, so separate numbers would overlap.
@@ -821,7 +868,7 @@ def plot_truss_response_ranking(
                 elif extra > 0:
                     numbers = [f"{extra} more", *numbers[-LABEL_LIST_LIMIT:]]
                 axes.annotate(
-                    ", ".join(numbers),
+                    ("bar " if len(end) == 1 else "bars ") + ", ".join(numbers),
                     (float(ranks[outer]), value),
                     xytext=(2.0 if outer == 0 else -2.0, 3.0 if value >= 0.0 else -3.0),
                     textcoords="offset points",
@@ -833,26 +880,7 @@ def plot_truss_response_ranking(
                 continue
             for step, position in enumerate(end):
                 value = float(ranked[position])
-                if inside and abs(value) >= long_bar > 0.0:
-                    # A separate bar has room for its number inside, written along the bar: the
-                    # labeled bars are the longest, and numbers of neighbors cannot merge.
-                    face = to_hex(bars[position].get_facecolor())
-                    axes.annotate(
-                        str(int(order[position]) + 1),
-                        (float(ranks[position]), value),
-                        xytext=(0.0, -3.0 if value >= 0.0 else 3.0),
-                        textcoords="offset points",
-                        ha="center",
-                        va="top" if value >= 0.0 else "bottom",
-                        rotation=90.0,
-                        fontsize="x-small",
-                        color=NEUTRAL_COLOR if is_light_color(face) else "white",
-                    )
-                    continue
-                # Narrow or short bars: neighboring numbers above the bars alternate between
-                # two heights.
-                outside = True
-                offset = 3.0 + 9.0 * (step % 2)
+                offset = 3.0 + 9.0 * (step % 2) * float(alternate)
                 axes.annotate(
                     str(int(order[position]) + 1),
                     (float(ranks[position]), value),
@@ -863,8 +891,53 @@ def plot_truss_response_ranking(
                     fontsize="small",
                     color=NEUTRAL_COLOR,
                 )
+        if signed and count_labels is not None:
+            # Counts per sign group, written next to the zero line on the side that the bars of
+            # the group leave free: above it for the negative bars, below it for the others.
+            groups = (
+                (ranked < -zero_limit, count_labels[0], "bottom"),
+                (np.abs(ranked) <= zero_limit, count_labels[1], "bottom"),
+                (ranked > zero_limit, count_labels[2], "top"),
+            )
+            for members, name, align in groups:
+                number = int(np.count_nonzero(members))
+                if number == 0:
+                    continue
+                middle = float(np.mean(ranks[members]))
+                axes.annotate(
+                    f"{name}: {number} bar{'' if number == 1 else 's'}",
+                    (middle, 0.0),
+                    xytext=(0.0, 4.0 if align == "bottom" else -4.0),
+                    textcoords="offset points",
+                    ha="center",
+                    va=align,
+                    fontsize="small",
+                    color=NEUTRAL_COLOR,
+                )
         axes.set_xlim(0.5 - 0.5 * float(dense), response.size + 0.5 + 0.5 * float(dense))
-        if count and outside:
+        named = count > 0 and not dense
+        if named or np.any(over):
+            # The key names the hatch and states what the numbers are; the upper left corner is
+            # free, because the sorted bars start with the smallest responses.
+            handles = []
+            if np.any(over):
+                handles.append(
+                    Patch(
+                        facecolor="white",
+                        edgecolor=NEUTRAL_COLOR,
+                        hatch="////",
+                        hatchcolor=NEUTRAL_COLOR,
+                        label="over limit",
+                    )
+                )
+            axes.legend(
+                handles=handles,
+                title="numbers: bar numbers" if named else None,
+                loc="upper left",
+                fontsize="small",
+                title_fontsize="small",
+            )
+        if count:
             # Headroom beyond the labeled ends keeps the element numbers inside the axes.
             span = max(upper - min(lower, 0.0), max(upper, 0.0) - lower, abs(upper), abs(lower))
             reach = [max(upper, 0.0) + LABEL_HEADROOM * span]
@@ -1305,17 +1378,19 @@ def plot_truss_structure(
     Layers, in drawing order:
 
     1. Sampled trusses, one per row of ``sample_designs`` (:func:`plot_truss_samples`).
-    2. The initial truss, light grey. It is drawn when ``initial_design`` is given, or when the
-       base geometry has no movable coordinate (then the base is the initial truss).
-    3. The optimized truss, Tol blue, drawn only when ``optimized_design`` is given.
+    2. The initial truss, light grey and thinner. It is drawn when ``initial_design`` is given,
+       or when the base geometry has no movable coordinate (then the base is the initial truss).
+    3. The optimized truss, Tol blue in both layers, drawn only when ``optimized_design`` is
+       given.
     4. The support wall (``show_wall``), with :func:`plot_truss_wall`.
     5. Support markers (``show_supports``) and load arrows (``show_loads``), with
        :func:`plot_truss_supports_and_loads`.
     6. The legend (``show_legend``).
 
     Each truss with displacements gets an undeformed reference and its deformed copy, as in
-    :func:`plot_truss_deformation`. Afterwards the axes get an equal aspect ratio, and their axis
-    lines, ticks, and labels are hidden unless ``show_axes``.
+    :func:`plot_truss_deformation`; the reference keeps the color of its truss. Afterwards the
+    axes get an equal aspect ratio, and their axis lines, ticks, and labels are hidden unless
+    ``show_axes``.
 
     Parameters
     ----------
@@ -1340,9 +1415,11 @@ def plot_truss_structure(
         truss.
     initial_options, optimized_options, sample_options : TrussDeformationOptions, default=None
         Options of each truss kind, merged over the defaults: ``deformation_scale``
-        :data:`STRUCTURE_DEFORMATION_SCALE` and ``maximum_linewidth``
-        :data:`STRUCTURE_MAXIMUM_LINEWIDTH` for all three, and ``truss_options``
-        ``{"colors": PHASE_COLOR}`` for the initial truss.
+        :data:`STRUCTURE_DEFORMATION_SCALE` for all three; ``maximum_linewidth``
+        :data:`INITIAL_MAXIMUM_LINEWIDTH` and ``truss_options`` ``{"colors": PHASE_COLOR}`` for
+        the initial truss; ``maximum_linewidth`` :data:`STRUCTURE_MAXIMUM_LINEWIDTH` for the
+        optimized and sampled trusses, and ``truss_options`` ``{"colors": TOL_BRIGHT["blue"]}``
+        for the optimized truss.
     show_wall : bool, default=True
         Draw the support wall.
     wall_position : float, default=0.0
@@ -1401,8 +1478,11 @@ def plot_truss_structure(
     ``"sampled trusses (n)"``, ``"sampled trusses, deformed, displacement $\\times$ s"``, the wall
     label (``"support wall"``), the support labels (``"pinned support"``, ``"roller support"``),
     and ``"applied load"``. ``s`` is the deformation scale of that truss, and ``n`` is the number
-    of samples. Mathematical text writes the times sign and a minus sign, which the Computer
-    Modern text font lacks. On three-dimensional axes, the legend is drawn above every other
+    of samples; one sample reads ``"sampled truss"``. When only one truss is drawn, no second
+    truss needs a name: its entries read ``"undeformed"`` and ``"deformed, displacement
+    $\\times$ s"``, or ``"truss"`` without displacements. Mathematical text writes the times sign
+    and a minus sign, which the Computer Modern text font lacks. On three-dimensional axes, the
+    legend is drawn above every other
     artist, because Matplotlib gives the depth-sorted 3-D artists drawing orders above the
     default legend order at each draw.
     """
@@ -1446,7 +1526,7 @@ def plot_truss_structure(
         )
     colors = _sample_colors(sample_colors, len(samples), "sample_colors")
     initial_style = _deformation_options(_INITIAL_OPTIONS, initial_options)
-    optimized_style = _deformation_options(_STRUCTURE_OPTIONS, optimized_options)
+    optimized_style = _deformation_options(_OPTIMIZED_OPTIONS, optimized_options)
     sample_style = _deformation_options(_STRUCTURE_OPTIONS, sample_options)
     if initial is None and optimized is None and not len(samples):
         raise ValueError(
@@ -1533,9 +1613,17 @@ def plot_truss_structure(
                 ("initial truss", "initial truss", initial_layers, initial_style),
                 ("optimized truss", "optimized truss", optimized_layers, optimized_style),
             ]
-            if sample_layers:
+            if len(sample_layers) == 1:
+                trusses.append(("sampled truss", "sampled truss", sample_layers[0], sample_style))
+            elif sample_layers:
                 label = f"sampled trusses ({len(sample_layers)})"
                 trusses.append((label, "sampled trusses", sample_layers[0], sample_style))
+            drawn = [entry for entry in trusses if entry[2] is not None]
+            if len(drawn) == 1 and len(sample_layers) <= 1:
+                # One truss: a name such as "initial" would compare it with nothing.
+                _, _, layers, style = drawn[0]
+                label = "truss" if layers is None or layers[1] is None else "undeformed"
+                trusses = [(label, "", layers, style)]
             handles, labels = _structure_legend_entries(trusses, wall, supports, loads)
             legend_style = {"loc": "center left", **(legend_options or {})}
             legend = axes.legend(handles, labels, **cast(dict[str, Any], legend_style))
@@ -1797,8 +1885,8 @@ def _structure_legend_entries(
     trusses : list of tuple
         ``(label, name, layers, options)`` of the initial, the optimized, and the first sampled
         truss, in legend order. ``label`` names the undeformed layer, ``name`` starts the text of
-        the deformed layer, ``layers`` is None for a truss that was not drawn, and ``options``
-        holds its deformation scale.
+        the deformed layer (empty for a single truss), ``layers`` is None for a truss that was
+        not drawn, and ``options`` holds its deformation scale.
     wall : Line2D or Poly3DCollection or None
         Drawn wall.
     supports : list of PathCollection
@@ -1824,7 +1912,8 @@ def _structure_legend_entries(
         if deformed is not None:
             scale = _scale_text(float(options.get("deformation_scale", 1.0)))
             handles.append(deformed)
-            labels.append(f"{name}, deformed, displacement $\\times$ {scale}")
+            prefix = f"{name}, " if name else ""
+            labels.append(f"{prefix}deformed, displacement $\\times$ {scale}")
     if wall is not None:
         handles.append(wall)
         labels.append(str(wall.get_label()))
@@ -1885,8 +1974,8 @@ def _scale_text(value: float) -> str:
     return f"${sign}{text} \\times 10^{{{exponent}}}$"
 
 
-def _bars_hold_labels(axes: Axes, count: int, width: float) -> bool:
-    """Return whether ranking bars are wide enough to hold a rotated number inside.
+def _bars_fit_numbers(axes: Axes, count: int, width: float) -> bool:
+    """Return whether ranking bars are wide enough for one horizontal number each.
 
     Parameters
     ----------
@@ -1901,7 +1990,7 @@ def _bars_hold_labels(axes: Axes, count: int, width: float) -> bool:
     -------
     bool
         True when the drawn bar width is at least :data:`LABEL_FIT_FACTOR` times the height of
-        ``"x-small"`` text. False for axes without a figure.
+        ``"small"`` text, about the width of a two-digit number. False for axes without a figure.
 
     Notes
     -----
@@ -1913,7 +2002,7 @@ def _bars_hold_labels(axes: Axes, count: int, width: float) -> bool:
         return False
     axes_width = axes.get_position().width * figure.get_figwidth() * 72.0
     bar_width = axes_width * width / (count + 1.0)
-    text_height = FontProperties(size="x-small").get_size_in_points()
+    text_height = FontProperties(size="small").get_size_in_points()
     return bar_width >= LABEL_FIT_FACTOR * text_height
 
 
@@ -2239,8 +2328,8 @@ def _add_colorbar(
     Notes
     -----
     The default two-dimensional colorbar is an inset axes (a child axes of ``axes``) that
-    :class:`_ColorbarBoxLocator` places next to the final axes box at each draw. Constrained
-    layout reserves room for it.
+    :class:`_ColorbarBoxLocator` places next to the final axes box at each draw: at its right
+    side, or above it for a flat truss. Constrained layout reserves room for it.
     """
     caller = dict(options or {})
     figure = axes.figure
@@ -2249,27 +2338,29 @@ def _add_colorbar(
         figure.colorbar(collection, **cast(dict[str, Any], {**defaults, **caller}))
     elif _COLORBAR_PLACEMENT_OPTIONS & caller.keys():
         figure.colorbar(collection, **cast(dict[str, Any], {"ax": axes, **caller}))
-    elif flat:
-        top: dict[str, object] = {"ax": axes, "location": "top", "shrink": 0.6, "aspect": 30}
-        figure.colorbar(collection, **cast(dict[str, Any], {**top, **caller}))
     else:
         cax = axes.inset_axes((1.03, 0.0, 0.035, 1.0))
         # The typing stub names the private axes base class; the locator receives these axes.
-        cax.set_axes_locator(cast(Any, _ColorbarBoxLocator(axes)))
-        figure.colorbar(collection, cax=cax, **cast(dict[str, Any], caller))
+        cax.set_axes_locator(cast(Any, _ColorbarBoxLocator(axes, above=flat)))
+        placement = {"location": "top"} if flat else {}
+        figure.colorbar(collection, cax=cax, **cast(dict[str, Any], {**placement, **caller}))
 
 
 class _ColorbarBoxLocator:
-    """Place a vertical colorbar to the right of the final box of its parent axes.
+    """Place a colorbar to the right of, or above, the final box of its parent axes.
 
     The colorbar has a fixed width (:data:`COLORBAR_WIDTH`) and gap (:data:`COLORBAR_GAP`) in
-    inches. Its length is the height of the axes box, but at least
-    :data:`COLORBAR_MINIMUM_LENGTH`. A longer colorbar is centered on the box.
+    inches. A vertical colorbar at the right side is as long as the height of the axes box, but at
+    least :data:`COLORBAR_MINIMUM_LENGTH`. A horizontal colorbar above the box is 0.6 times the
+    width of the box, but at least :data:`COLORBAR_MINIMUM_LENGTH`. The colorbar is centered on
+    the box, so the drawing and its scale move together when the box moves inside its cell.
 
     Parameters
     ----------
     parent : matplotlib.axes.Axes
         Two-dimensional axes that hold the response collection.
+    above : bool, default=False
+        Place a horizontal colorbar above the box instead of a vertical one at its right side.
 
     Notes
     -----
@@ -2280,9 +2371,10 @@ class _ColorbarBoxLocator:
     several figures alike.
     """
 
-    def __init__(self, parent: Axes) -> None:
-        """Store the parent axes."""
+    def __init__(self, parent: Axes, *, above: bool = False) -> None:
+        """Store the parent axes and the side."""
         self.parent = parent
+        self.above = above
 
     def __call__(self, colorbar_axes: Axes, renderer: RendererBase) -> Bbox:
         """Return the colorbar box in (sub)figure coordinates, from 0 to 1.
@@ -2299,6 +2391,15 @@ class _ColorbarBoxLocator:
         assert figure is not None
         box = self.parent.get_position(original=False).transformed(figure.transSubfigure)
         dpi = figure.dpi
+        if self.above:
+            length = max(0.6 * box.width, COLORBAR_MINIMUM_LENGTH * dpi)
+            display = Bbox.from_bounds(
+                box.x0 + 0.5 * (box.width - length),
+                box.y1 + COLORBAR_GAP * dpi,
+                length,
+                COLORBAR_WIDTH * dpi,
+            )
+            return display.transformed(figure.transSubfigure.inverted())
         length = max(box.height, COLORBAR_MINIMUM_LENGTH * dpi)
         display = Bbox.from_bounds(
             box.x1 + COLORBAR_GAP * dpi,
@@ -2666,6 +2767,8 @@ def _autoscale(axes: Axes, positions: FloatArray) -> None:
         lower, upper = np.min(positions, axis=0), np.max(positions, axis=0)
         margin = FRAME_MARGIN_FRACTION * float(np.max(upper - lower))
         axes.update_datalim(np.vstack([positions, lower - margin, upper + margin]))
+        # The frame margin replaces the relative margins, which would add a second, unequal one.
+        axes.margins(0.0)
         axes.autoscale_view()
     else:
         cast(Axes3D, axes).auto_scale_xyz(*positions.T)

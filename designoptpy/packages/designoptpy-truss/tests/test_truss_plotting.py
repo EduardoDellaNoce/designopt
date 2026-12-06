@@ -506,7 +506,7 @@ def test_response_ranking_sorts_bars_and_repeats_the_response_colors(figure: Fig
     """Ranking bars sort the response, repeat its colors, and number the extremes."""
     response = np.array([2.0, -3.0, 0.5, 1.0])
     ranking_axes, truss_axes = figure.subplots(1, 2)
-    bars = plot_truss_response_ranking(ranking_axes, response, label_extremes=1)
+    bars = plot_truss_response_ranking(ranking_axes, response, label_extremes=1, count_labels=None)
     nodes = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]
     collection = plot_truss_element_response(
         truss_axes, nodes, [[0, 1], [1, 2], [2, 3], [3, 4]], response, show_colorbar=False
@@ -526,22 +526,33 @@ def test_dense_ranking_lists_extreme_numbers_in_one_label_per_end(figure: Figure
     response = np.linspace(-1.0, 1.0, 100)
     response[96] = response[97] * (1.0 - 1e-14)  # ties with the third largest response
     axes = figure.subplots()
-    plot_truss_response_ranking(axes, response, label_extremes=3)
+    plot_truss_response_ranking(axes, response, label_extremes=3, count_labels=None)
 
-    assert [text.get_text() for text in axes.texts] == ["1, 2, 3", "97, 98, 99, 100"]
+    assert [text.get_text() for text in axes.texts] == ["bars 1, 2, 3", "bars 97, 98, 99, 100"]
 
     # Many ties: the label lists the first numbers and counts the rest.
     figure.clear()
     axes = figure.subplots()
-    plot_truss_response_ranking(axes, np.zeros(100))
-    assert [text.get_text() for text in axes.texts] == ["1, 2, 3, 4, 5, 6, and 94 more"]
+    plot_truss_response_ranking(axes, np.zeros(100), count_labels=None)
+    assert [text.get_text() for text in axes.texts] == ["bars 1, 2, 3, 4, 5, 6, and 94 more"]
+
+
+def test_ranking_counts_signs_and_hatches_only_bars_beyond_the_limit(figure: Figure) -> None:
+    """A ranking counts each sign group and hatches only the bars clearly beyond the limit."""
+    axes = figure.subplots()
+    response = [-2.0, -1.0 - 1e-15, 0.0, 0.5, 3.0]
+    bars = plot_truss_response_ranking(axes, response, limit=1.0, label_extremes=0)
+
+    texts = {text.get_text() for text in axes.texts}
+    assert {"compression: 2 bars", "zero: 1 bar", "tension: 2 bars"} <= texts
+    assert [bool(bar.get_hatch()) for bar in bars] == [True, False, False, False, True]
 
 
 def test_ranking_names_each_extreme_once(figure: Figure) -> None:
     """Overlapping ends of a short ranking name each element only once."""
     axes = figure.subplots()
     # Two bars with the default three extremes per end make both ends overlap.
-    plot_truss_response_ranking(axes, [-1.0, 1.0])
+    plot_truss_response_ranking(axes, [-1.0, 1.0], count_labels=None)
 
     assert sorted(text.get_text() for text in axes.texts) == ["1", "2"]
 

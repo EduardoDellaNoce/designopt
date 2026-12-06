@@ -155,7 +155,7 @@ fn structure_figure_names_drawn_layers_in_the_legend() {
         "initial truss",
         "optimized truss",
         "optimized truss, deformed, displacement × 25",
-        "sampled trusses (1)",
+        "sampled truss",
         "support wall",
         "applied load",
     ];
@@ -174,7 +174,7 @@ fn structure_figure_names_drawn_layers_in_the_legend() {
     assert!(
         texts
             .iter()
-            .any(|text| text == "trusses shown: 3; members per truss: 4")
+            .any(|text| text == "trusses shown: 3; bars per truss: 4")
     );
     // The light initial grey and the sample cyan are darkened by the light-color rule.
     assert!(plot.svg.contains("stroke=\"#969696\""));
@@ -270,7 +270,7 @@ fn three_dimensional_structure_draws_wall_and_arrow_heads() {
     assert!(
         texts(&plot)
             .iter()
-            .any(|text| text == "trusses shown: 1; members per truss: 12")
+            .any(|text| text == "trusses shown: 1; bars per truss: 12")
     );
 }
 

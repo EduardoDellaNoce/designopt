@@ -63,6 +63,7 @@ from designoptpy.core.io import RunArchive
 from designoptpy.truss import TrussModel, TrussResult, analyze_truss, truss_strain
 
 if TYPE_CHECKING:
+    from matplotlib.artist import Artist
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
 
@@ -327,13 +328,9 @@ def run(
                             figure.add_subplot(grid[row, column], **projection)
                             for row, column in ((0, 0), (0, 1), (1, 0))
                         ]
-                        _draw_case(panels, case, deformation_scale)
+                        handles, labels = _draw_case(panels, case, deformation_scale)
                         key = figure.add_subplot(grid[1, 1])
                         key.set_axis_off()
-                        handles, labels = panels[0].get_legend_handles_labels()
-                        legend = panels[0].get_legend()
-                        if legend is not None:
-                            legend.remove()
                         key.legend(handles, labels, loc="center")
                         figure.suptitle(case.title)
                         if archive is not None:
@@ -404,7 +401,9 @@ def _print_hand_check(case: TrussCase) -> None:
         )
 
 
-def _draw_case(panels: list[Axes], case: TrussCase, deformation_scale: float) -> None:
+def _draw_case(
+    panels: list[Axes], case: TrussCase, deformation_scale: float
+) -> tuple[list[Artist], list[str]]:
     """Draw the deformation, geometric-strain, and stress panels of one case.
 
     Parameters
@@ -416,15 +415,29 @@ def _draw_case(panels: list[Axes], case: TrussCase, deformation_scale: float) ->
     deformation_scale : float
         Display magnification of the displacements in the first panel.
 
+    Returns
+    -------
+    handles : list of matplotlib.artist.Artist
+        Legend handles of the shared key: the two geometries, the supports, the load, and the
+        line styles of tension, compression, and zero force in the response panels.
+    labels : list of str
+        Legend text of each handle.
+
     Notes
     -----
-    The first panel draws the undeformed truss as a light dashed reference and the magnified
-    deformed truss as the solid result, with the supports and loads. The two response panels
-    draw the undeformed truss colored by the response; a signed response uses the signed
-    color scale, and compression bars are dashed.
+    The first panel draws the undeformed truss as a light dotted reference and the magnified
+    deformed truss as the solid result, with the supports and loads. The reference is dotted,
+    not dashed, because dashes mean compression in the response panels. The two response panels
+    draw the undeformed truss colored by the response; a signed response uses the signed color
+    scale, and compression bars are dashed. The geometric strain is shown in units of 10^-6
+    (microstrain), so its scale needs no separate power of ten. Two-dimensional panels share
+    their limits, so the three drawings have one scale. Three-dimensional panels use an
+    orthographic view.
     """
+    from matplotlib.lines import Line2D
     from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+    from designoptpy.core.plotting.style import NEUTRAL_COLOR, SIGNED_COLORMAP
     from designoptpy.truss.plotting import (
         plot_truss_deformation,
         plot_truss_element_response,
@@ -440,28 +453,30 @@ def _draw_case(panels: list[Axes], case: TrussCase, deformation_scale: float) ->
         connectivity,
         node_displacements=case.result.displacements,
         deformation_scale=deformation_scale,
+        maximum_linewidth=2.0,
+        undeformed_options={"linestyles": ":"},
     )
-    # The library sets no legend labels on the two collections.
-    undeformed.set_label("undeformed")
-    if deformed is not None:
-        deformed.set_label(f"deformed (x{deformation_scale:g})")
-    plot_truss_supports_and_loads(
+    supports, _ = plot_truss_supports_and_loads(
         deformation,
         positions,
         model.prescribed_displacements,
         model.node_forces,
         connectivity=connectivity,
     )
-    deformation.legend(fontsize="small")
     deformation.set_title("Deformation")
-    # On three-dimensional axes, a wider gap keeps the colorbar clear of the z label.
-    gap = {"pad": 0.26} if positions.shape[1] == 3 else {}
+    # A three-dimensional panel leaves free height below its flat box, and a colorbar at its
+    # side would cover the z label, so the colorbar lies below the panel.
+    gap = (
+        {"location": "bottom", "shrink": 0.7, "aspect": 30, "pad": 0.08}
+        if positions.shape[1] == 3
+        else {}
+    )
     plot_truss_element_response(
         strain,
         positions,
         connectivity,
-        case.geometric_strain,
-        colorbar_options={"label": "geometric strain (-)", **gap},
+        1e6 * case.geometric_strain,
+        colorbar_options={"label": "geometric strain ($10^{-6}$)", **gap},
     )
     strain.set_title("Geometric strain")
     plot_truss_element_response(
@@ -472,18 +487,51 @@ def _draw_case(panels: list[Axes], case: TrussCase, deformation_scale: float) ->
         colorbar_options={"label": "stress (MPa)", **gap},
     )
     stress.set_title("Stress")
+    if positions.shape[1] == 2:
+        # One scale for the three drawings: the union of the limits of every panel.
+        low = np.min([[axes.get_xlim()[0], axes.get_ylim()[0]] for axes in panels], axis=0)
+        high = np.max([[axes.get_xlim()[1], axes.get_ylim()[1]] for axes in panels], axis=0)
     for axes in panels:
         axes.set_aspect("equal")
         axes.set_xlabel("x (mm)")
         axes.set_ylabel("y (mm)")
         if isinstance(axes, Axes3D):
             axes.set_zlabel("z (mm)")
+            axes.set_proj_type("ortho")
             # The rotated x and y labels move outward, clear of the tick labels.
             for axis in (axes.xaxis, axes.yaxis):
                 axis.labelpad = 10
-            # A slightly smaller box leaves room for the tick labels inside the panel.
             limits = (axes.get_xlim(), axes.get_ylim(), axes.get_zlim())
-            axes.set_box_aspect([upper - lower for lower, upper in limits], zoom=0.85)
+            axes.set_box_aspect([upper - lower for lower, upper in limits])
+            # Few ticks: the orthographic view foreshortens the depth axis, and dense tick
+            # labels there would overlap.
+            axes.locator_params(nbins=3)
+        else:
+            axes.set_xlim(low[0], high[0])
+            axes.set_ylim(low[1], high[1])
+    # The shared key: the geometries and the analysis inputs of the first panel, then the line
+    # styles of the response panels. The sign colors are the two ends and the center of the
+    # signed color scale.
+    handles: list[Artist] = [undeformed]
+    labels = ["undeformed"]
+    if deformed is not None:
+        handles.append(deformed)
+        labels.append(f"deformed, displacement $\\times$ {deformation_scale:g}")
+    handles.extend(supports)
+    labels.extend(str(support.get_label()) for support in supports)
+    if np.any(model.node_forces):
+        handles.append(Line2D([], [], color=NEUTRAL_COLOR, linewidth=1.2, marker=">", markersize=6))
+        labels.append("applied load")
+    for fraction, style, label in (
+        (1.0, "-", "tension (solid)"),
+        (0.0, "--", "compression (dashed)"),
+        (0.5, "-", "zero force"),
+    ):
+        handles.append(
+            Line2D([], [], color=SIGNED_COLORMAP(fraction), linestyle=style, linewidth=2.0)
+        )
+        labels.append(label)
+    return handles, labels
 
 
 if __name__ == "__main__":

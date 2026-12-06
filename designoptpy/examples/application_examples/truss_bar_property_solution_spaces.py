@@ -222,6 +222,9 @@ _VALIDATION_SEED_OFFSET: Final[int] = 104_729
 # square (designoptpy.core.plotting.style.figure_size). Raster files have the shared
 # resolution of 200 dots per inch.
 _FIGURE_SIZE_CM: Final[tuple[float, float]] = ((1.0 + math.sqrt(5.0)) / 2.0 * 8.5, 8.5)
+# A planar truss of a bar-property study is long and flat, so its figure is 2:1 at the same
+# height: the truss then fills more of the frame.
+_PLANAR_TRUSS_FIGURE_SIZE_CM: Final[tuple[float, float]] = (2.0 * 8.5, 8.5)
 _ELEMENT_LABELS: Final[dict[int, tuple[str, ...]]] = {
     3: ("Element radius [m]", "Element thickness [m]", "Young's modulus [Pa]"),
     2: ("Element thickness [m]", "Young's modulus [Pa]"),
@@ -661,7 +664,7 @@ def run(
                     save_print_figure(
                         figure,
                         run_folder / stem,
-                        size=_FIGURE_SIZE_CM,
+                        size=_truss_figure_size(study) if stem == "Truss" else _FIGURE_SIZE_CM,
                         print_format=("png",),
                     )
 
@@ -1353,6 +1356,16 @@ def _plot_material_figures(
     return figures
 
 
+def _truss_figure_size(study: BarPropertyTrussStudy) -> tuple[float, float]:
+    """Return the saved size, in centimeters, of the truss figure of :func:`_plot_truss_figure`.
+
+    A planar truss gets the 2:1 size, a spatial truss the golden size of the other figures.
+    """
+    if study.definition.node_positions.shape[1] == 2:
+        return _PLANAR_TRUSS_FIGURE_SIZE_CM
+    return _FIGURE_SIZE_CM
+
+
 def _plot_truss_figure(study: BarPropertyTrussStudy) -> Figure:
     """Plot the truss with its bar numbers, the support wall, and the load.
 
@@ -1360,7 +1373,8 @@ def _plot_truss_figure(study: BarPropertyTrussStudy) -> Figure:
     -------
     matplotlib.figure.Figure
         Pyplot figure with two-dimensional axes for a planar truss and three-dimensional axes for
-        a spatial truss. The axes are hidden.
+        a spatial truss. The axes are hidden. A legend in one row below the truss names the
+        support wall and the load. Save it at :func:`_truss_figure_size`.
     """
     with plt.rc_context(figure_style()):
         figure = plt.figure()
@@ -1373,6 +1387,8 @@ def _plot_truss_figure(study: BarPropertyTrussStudy) -> Figure:
                 initial_options={"show_bar_numbers": True},
                 show_wall=True,
                 show_loads=True,
+                show_legend=True,
+                legend_options={"loc": "upper center", "bbox_to_anchor": (0.5, 0.0), "ncols": 3},
             )
         except BaseException:
             plt.close(figure)

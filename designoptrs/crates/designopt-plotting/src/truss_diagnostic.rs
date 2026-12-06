@@ -20,8 +20,12 @@ const REFERENCE_WIDTH: f64 = 1.2;
 /// Return the count note of a truss diagram. Members without a finite response are drawn as
 /// dotted lines, so the note counts them as "response unavailable", not as omitted.
 fn member_note(members: usize, unavailable: usize) -> String {
-    format!("members shown: {members}; response unavailable: {unavailable}")
+    format!("bars shown: {members}; response unavailable: {unavailable}")
 }
+
+/// Share of the largest finite response magnitude up to which a response counts as zero: rounding
+/// noise of a zero-force member, which gets no sign pattern.
+const ZERO_RESPONSE_TOLERANCE: f64 = 1e-6;
 
 /// Borrowed geometry and supplied results of a truss diagram.
 pub struct TrussData<'a> {
@@ -161,6 +165,15 @@ pub struct TrussPlotOptions {
     /// Text style of the member numbers, in 2D and in 3D. Used only with `show_bar_numbers`.
     /// Default: [`TrussTextStyle::default()`].
     pub bar_number_options: TrussTextStyle,
+    /// Stroke pattern of the displayed members with a negative response, on 2D axes; for axial
+    /// forces with tension positive, compression is dashed. The pattern is a second cue for the
+    /// sign, because both ends of the diverging map are dark and look alike in grayscale. A
+    /// response within 1e-6 times the largest finite magnitude counts as zero and keeps the
+    /// pattern of the displayed layer. An explicit `linestyle` of the displayed layer replaces
+    /// this choice. `None` keeps one pattern for every member. Not used in a 3D scene, where a
+    /// dashed segment is drawn as reference geometry below the data (see
+    /// [`LinePattern::Dashed`]). Default: `Some(LinePattern::Dashed)`.
+    pub negative_linestyle: Option<LinePattern>,
 }
 
 impl Default for TrussPlotOptions {
@@ -180,6 +193,7 @@ impl Default for TrussPlotOptions {
             undeformed_options: TrussLineStyle::default(),
             deformed_options: TrussLineStyle::default(),
             bar_number_options: TrussTextStyle::default(),
+            negative_linestyle: Some(LinePattern::Dashed),
         }
     }
 }
@@ -206,7 +220,8 @@ impl Default for TrussPlotOptions {
 /// replace these defaults. With responses, a member with a finite response keeps its response
 /// color, so a style color applies only to the reference. A member without a finite response is
 /// a dotted grey line: 1.2 pixels in 2D, and 2.2 pixels in 3D, where it sorts with the data so
-/// other members do not hide it.
+/// other members do not hide it. On 2D axes, members with a negative response are dashed by
+/// default ([`TrussPlotOptions::negative_linestyle`]).
 ///
 /// # Legend and counts
 ///
@@ -398,6 +413,19 @@ pub fn truss_diagnostic_svg(
     let reference_width = undeformed_style.linewidth.unwrap_or(REFERENCE_WIDTH);
     let reference_pattern = undeformed_style.linestyle.unwrap_or(LinePattern::Dashed);
     let displayed_pattern = displayed.linestyle.unwrap_or(LinePattern::Solid);
+    // Pattern of each displayed member on 2D axes: negative responses beyond the zero tolerance
+    // take `negative_linestyle`, unless the displayed layer sets its own pattern.
+    let zero_limit = ZERO_RESPONSE_TOLERANCE
+        * data
+            .element_response
+            .unwrap_or(&[])
+            .iter()
+            .filter(|v| v.is_finite())
+            .fold(0.0_f64, |largest, v| largest.max(v.abs()));
+    let plane_pattern = |response: f64| match style.negative_linestyle {
+        Some(pattern) if displayed.linestyle.is_none() && response < -zero_limit => pattern,
+        _ => displayed_pattern,
+    };
     // An explicit width replaces the area-scaled widths of the displayed truss.
     let member_width = |i: usize| displayed.linewidth.unwrap_or_else(|| width_of(i));
     let number_size = style
@@ -529,7 +557,7 @@ pub fn truss_diagnostic_svg(
             colorbar,
             note: escape(&note),
             equal_aspect: true,
-            items: "members",
+            items: "bars",
             ..crate::Decor::default()
         };
         let mut canvas = crate::Canvas::new(figure, axes, x, y, &decor)?;
@@ -567,7 +595,7 @@ pub fn truss_diagnostic_svg(
                     "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{:.2}\"{} stroke-linecap=\"round\"><title>member {}: {}</title></path>",
                     hex(color),
                     member_width(i),
-                    dash_attribute(displayed_pattern),
+                    dash_attribute(plane_pattern(response_of(i))),
                     i + 1,
                     crate::field::number_text(response_of(i))
                 )

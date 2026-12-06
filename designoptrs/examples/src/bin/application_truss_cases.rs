@@ -20,10 +20,11 @@
 //!
 //! The run prints for each case the displacements, reactions, axial forces (tension positive), geometric strain,
 //! constitutive strain, stress, and the equilibrium residual. After the first case, it prints the hand-statics
-//! check beside the computed values. Each figure has a case title and three panels: the undeformed reference and
-//! the magnified deformed truss with its supports and loads (`truss_structure_svg`; its legend names the layers
-//! "initial truss" and "initial truss, deformed, displacement × s"), the bars colored by geometric strain, and the
-//! bars colored by stress (`truss_diagnostic_svg`).
+//! check beside the computed values. Each figure has a case title, three panels, and a key: the undeformed reference
+//! and the magnified deformed truss with its supports and loads (`truss_structure_svg`), the bars colored by
+//! geometric strain, and the bars colored by stress (`truss_diagnostic_svg`). The key cell names the layers
+//! "undeformed" and "deformed, displacement × s", the supports, the load, and the line styles of tension,
+//! compression, and zero force.
 //!
 //! Theory: the direct stiffness method assembles one axial stiffness `E A / L` per bar into the equilibrium
 //! equations `K u = f` of the free node coordinates. The solved displacements `u` give the bar extensions, the
@@ -40,12 +41,12 @@ use std::ffi::OsString;
 use std::str::FromStr;
 
 use designopt_core::{DesignOptError, Result, format_general};
-use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, RunOutput, say};
-use designopt_plotting::style::nearest_shape_height;
+use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
+use designopt_plotting::style::{diverging_color, nearest_shape_height};
 use designopt_plotting::{
-    AxesOptions, Camera3d, FigureOptions, SvgPlot, TrussData, TrussDeformationOptions,
-    TrussPlotOptions, TrussStructureData, TrussStructureOptions, svg_grid_with_title,
-    truss_diagnostic_svg, truss_structure_svg,
+    AxesOptions, Camera3d, FigureOptions, LinePattern, SvgPlot, TrussData, TrussDeformationOptions,
+    TrussLineStyle, TrussPlotOptions, TrussStructureData, TrussStructureOptions,
+    svg_grid_with_title, truss_diagnostic_svg, truss_structure_svg,
 };
 use designopt_truss::{
     TrussModel, TrussResult, analyze_truss, prescribed_displacements_from_mask, truss_strain,
@@ -469,15 +470,26 @@ fn main() -> Result<()> {
     out.finish()
 }
 
-/// Draw the deformation, geometric-strain, and stress panels of one case below the case title.
+/// Panel size of the planar case grids, in pixels: two columns make a figure 960 pixels wide, which the PNG copy
+/// doubles.
+const CASE_PANEL_SIZE: [u32; 2] = [480, 340];
+
+/// Panel size of the spatial case grids, in pixels. A 3D scene needs more room than a plane drawing for its tick
+/// axes and its three axis names.
+const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [560, 400];
+
+/// Draw the deformation, geometric-strain, and stress panels of one case below the case title, with a key cell.
 ///
 /// Inputs: one solved case and the display magnification of the deformation panel.
-/// Output: one SVG grid of three panels in two rows of two cells. Panel (a), `truss_structure_svg`, draws the undeformed truss as the
-/// dashed grey reference and the magnified deformed truss as the solid blue result, with the support triangles
-/// (filled: pinned, white: roller) and the load arrows. Panels (b) and (c), `truss_diagnostic_svg`, draw the
-/// undeformed truss colored by the geometric strain and by the stress; a signed response uses the diverging map.
-/// Every bar has the same area, so no area widths are given. Spatial cases use the default camera with the axis
-/// names `x (mm)`, `y (mm)`, and `z (mm)`.
+/// Output: one SVG grid of four cells in two rows of two. Panel (a), `truss_structure_svg`, draws the undeformed
+/// truss as the dotted grey reference and the magnified deformed truss as the solid blue result, with the support
+/// triangles (filled: pinned, white: roller) and the load arrows. The reference is dotted, not dashed, because
+/// dashes mean compression in the response panels. Panels (b) and (c), `truss_diagnostic_svg`, draw the undeformed
+/// truss colored by the geometric strain and by the stress; a signed response uses the diverging map, and on 2D axes
+/// compression bars are dashed. The geometric strain is shown in units of 10^-6 (microstrain), so its key needs no
+/// separate power of ten. The fourth cell is the shared key (`legend_only`). Every bar has the same area, so no
+/// area widths are given. Spatial cases use an orthographic camera at azimuth -60 degrees and elevation 30 degrees,
+/// the default view of the DesignOptPy example, with the axis names `x (mm)`, `y (mm)`, and `z (mm)`.
 /// Errors: the input errors of the three figure functions and of `svg_grid_with_title`.
 fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
     let data = &case.data;
@@ -489,20 +501,27 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         .collect();
     let spatial = data.node_positions.ncols() == 3;
     let camera = spatial.then(|| Camera3d {
+        azimuth: -60.0,
+        elevation: 30.0,
         axis_labels: ["x (mm)".into(), "y (mm)".into(), "z (mm)".into()],
         ..Camera3d::default()
     });
-    // The three panels fill a 2 x 2 grid below the case title; one row of three would be about 3.7:1. The panel
-    // height makes the whole figure, title band included, the nearest figure shape (ISO 216). A truss drawing is
-    // drawn to scale inside its panel.
+    // The three panels and the key fill a 2 x 2 grid below the case title; one row of three would be about 3.7:1.
+    // The panel height makes the whole figure, title band included, the nearest figure shape (ISO 216). A truss
+    // drawing is drawn to scale inside its panel.
     let title_size = FigureOptions::default().title_font_size;
     let band = (title_size + 16.0).ceil();
-    let natural = band + 2.0 * f64::from(PANEL_SIZE[1]);
-    let figure_height = f64::from(nearest_shape_height(2 * PANEL_SIZE[0], natural));
+    let panel_size = if spatial {
+        SPATIAL_CASE_PANEL_SIZE
+    } else {
+        CASE_PANEL_SIZE
+    };
+    let natural = band + 2.0 * f64::from(panel_size[1]);
+    let figure_height = f64::from(nearest_shape_height(2 * panel_size[0], natural));
     let panel_height = ((figure_height - band) / 2.0).round() as u32;
     let panel_figure = |title: &str| FigureOptions {
         title: title.into(),
-        width: PANEL_SIZE[0],
+        width: panel_size[0],
         height: panel_height,
         ..Default::default()
     };
@@ -512,27 +531,68 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         ..Default::default()
     };
     let prescribed = prescribed_displacements_from_mask(data.fixed.view());
-    let deformation = truss_structure_svg(
-        &TrussStructureData {
-            node_forces: Some(data.node_forces.view()),
-            prescribed_displacements: Some(prescribed.view()),
-            initial_displacements: Some(case.result.displacements.view()),
-            ..TrussStructureData::new(data.node_positions.view(), &connectivity)
-        },
-        &TrussStructureOptions {
-            initial_options: TrussDeformationOptions {
-                deformation_scale,
+    let structure = TrussStructureData {
+        node_forces: Some(data.node_forces.view()),
+        prescribed_displacements: Some(prescribed.view()),
+        initial_displacements: Some(case.result.displacements.view()),
+        ..TrussStructureData::new(data.node_positions.view(), &connectivity)
+    };
+    // The deformed truss is the blue result at the width of the response bars; the reference is dotted.
+    let structure_style = TrussStructureOptions {
+        initial_options: TrussDeformationOptions {
+            deformation_scale,
+            undeformed_options: TrussLineStyle {
+                linestyle: Some(LinePattern::Dotted),
                 ..Default::default()
             },
-            show_wall: false,
-            show_supports: true,
-            show_loads: true,
-            show_axes: true,
-            show_legend: true,
-            camera: camera.clone(),
             ..Default::default()
         },
+        show_wall: false,
+        show_supports: true,
+        show_loads: true,
+        show_axes: true,
+        camera: camera.clone(),
+        ..Default::default()
+    };
+    let deformation = truss_structure_svg(
+        &structure,
+        &structure_style,
         &panel_figure("Deformation"),
+        &panel_axes,
+    )?;
+    // The key cell: the entries of the deformation panel, then the line styles of the response panels. The sign
+    // colors are the two ends and the center of the diverging map. A 3D scene draws dashed segments as references
+    // below the data, so its compression bars stay solid.
+    let compression = if spatial {
+        LinePattern::Solid
+    } else {
+        LinePattern::Dashed
+    };
+    let (tension_text, compression_text) = if spatial {
+        ("tension", "compression")
+    } else {
+        ("tension (solid)", "compression (dashed)")
+    };
+    let key = truss_structure_svg(
+        &structure,
+        &TrussStructureOptions {
+            legend_only: true,
+            extra_legend: vec![
+                (
+                    tension_text.into(),
+                    diverging_color(1.0),
+                    LinePattern::Solid,
+                ),
+                (compression_text.into(), diverging_color(0.0), compression),
+                (
+                    "zero force".into(),
+                    diverging_color(0.5),
+                    LinePattern::Solid,
+                ),
+            ],
+            ..structure_style.clone()
+        },
+        &panel_figure(""),
         &panel_axes,
     )?;
     let response = |values: &Array1<f64>, label: &str, title: &str| {
@@ -550,6 +610,8 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
             },
             &TrussPlotOptions {
                 response_label: label.into(),
+                // The width of the deformed truss, so the three drawings match.
+                maximum_linewidth: 4.2,
                 camera: camera.clone(),
                 ..Default::default()
             },
@@ -557,11 +619,13 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
             &panel_axes,
         )
     };
-    let strain = response(
-        &case.geometric_strain,
-        "geometric strain (-)",
-        "Geometric strain",
-    )?;
+    let microstrain = &case.geometric_strain * 1e6;
+    let strain = response(&microstrain, "geometric strain (10^-6)", "Geometric strain")?;
     let stress = response(&case.stress, "stress (MPa)", "Stress")?;
-    svg_grid_with_title(&[deformation, strain, stress], 2, data.title, title_size)
+    svg_grid_with_title(
+        &[deformation, strain, stress, key],
+        2,
+        data.title,
+        title_size,
+    )
 }

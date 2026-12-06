@@ -591,7 +591,7 @@ pub fn truss_svg(
     let (z, map) = scalar_key(values.iter().copied(), None);
     let mut decor = Decor {
         equal_aspect: true,
-        items: "members",
+        items: "bars",
         ..Decor::default()
     };
     if deformed {
