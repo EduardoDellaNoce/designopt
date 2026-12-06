@@ -296,7 +296,9 @@ pub struct TrussStructureOptions {
     /// `show_legend` or `legend_only`. Default: empty.
     pub extra_legend: Vec<(String, [u8; 3], Option<LinePattern>)>,
     /// Draw only the legend, centered in the figure, without trusses, axes, or count note: the
-    /// key cell of a figure grid whose other panels draw the trusses. The data and options are
+    /// key cell of a figure grid whose other panels draw the trusses. The rows hold two entries
+    /// each, so related keys (such as tension and compression) share a row when they are passed
+    /// in pairs. The data and options are
     /// still checked as for a full figure. Default: `false`.
     pub legend_only: bool,
     /// Camera of a three-column truss. `None` uses `Camera3d::default()`. A camera with
@@ -304,6 +306,12 @@ pub struct TrussStructureOptions {
     /// support, and load rules of a plane truss in a 3D view are not defined. This differs from
     /// [`crate::TrussPlotOptions::camera`], which accepts plane trusses. Default: `None`.
     pub camera: Option<Camera3d>,
+    /// Coordinate ranges `[x, y, z]`, each finite and ordered `[low, high]`, that the box of a 3D
+    /// scene covers besides the drawn primitives. Panels that pass the same ranges, each covering
+    /// its own primitives, get one box and so one scale, such as the deformation and response
+    /// panels of one truss. Not used on 2D axes. Default: `None`, which fits the box to the drawn
+    /// primitives.
+    pub scene_limits: Option<[[f64; 2]; 3]>,
 }
 
 impl Default for TrussStructureOptions {
@@ -330,6 +338,7 @@ impl Default for TrussStructureOptions {
             extra_legend: Vec::new(),
             legend_only: false,
             camera: None,
+            scene_limits: None,
         }
     }
 }
@@ -436,6 +445,7 @@ impl Default for TrussStructureOptions {
 /// - a nonfinite `wall_position`, a negative or nonfinite `wall_margin_fraction`, or a
 ///   `load_length` that is not positive and finite;
 /// - more drawn primitives than `figure.max_points`;
+/// - in a 3D figure, `scene_limits` that are not finite and ordered;
 /// - deformed coordinates, or (with `show_wall`) a wall extent, outside the floating-point range;
 /// - with `show_loads` and a nonzero load, a default arrow length of zero because all nodes
 ///   coincide (set `load_length`).
@@ -1463,12 +1473,25 @@ fn legend_entries(
 
 /// Draw the legend of a structure figure alone, centered in a figure of `figure.width` by
 /// `figure.height` pixels: the key cell of a figure grid (see
-/// [`TrussStructureOptions::legend_only`]). The rows hold as many entries as fit the width less
-/// 40 pixels, as above a full figure.
+/// [`TrussStructureOptions::legend_only`]). The rows hold two entries each, in order, so the
+/// pairs of a case key share a row: undeformed and deformed, support and load, tension and
+/// compression. When a pair does not fit the width less 40 pixels, the rows hold as many entries
+/// as fit, as above a full figure.
 fn legend_panel(legend: &[LegendEntry], figure: &FigureOptions) -> SvgPlot {
     let text = figure.text();
     let (width, height) = (f64::from(figure.width), f64::from(figure.height));
-    let rows = legend_rows(legend, width - 40.0, text.legend);
+    let available = width - 40.0;
+    let pairs_fit = legend
+        .chunks(2)
+        .all(|pair| legend_rows(pair, available, text.legend).len() <= 1);
+    let rows = if pairs_fit {
+        (0..legend.len())
+            .step_by(2)
+            .map(|start| (start..(start + 2).min(legend.len())).collect())
+            .collect()
+    } else {
+        legend_rows(legend, available, text.legend)
+    };
     let total: f64 = rows
         .iter()
         .map(|row| {
@@ -1881,7 +1904,10 @@ fn spatial_scene(
 ) -> (Scene3d, Vec<SceneLabelStyle>) {
     let members = data.connectivity.len();
     let point = |c: &Array2<f64>, node: usize| [c[[node, 0]], c[[node, 1]], c[[node, 2]]];
-    let mut scene = Scene3d::default();
+    let mut scene = Scene3d {
+        axis_limits: style.scene_limits,
+        ..Scene3d::default()
+    };
     // One text style per scene label, so each truss keeps its own member-number style.
     let mut label_styles = Vec::new();
     for truss in &plan.trusses {

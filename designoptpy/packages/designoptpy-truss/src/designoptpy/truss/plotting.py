@@ -95,6 +95,7 @@ from matplotlib.axes import Axes
 from matplotlib.backend_bases import RendererBase
 from matplotlib.cbook import normalize_kwargs
 from matplotlib.collections import LineCollection, PathCollection
+from matplotlib.colorbar import Colorbar
 from matplotlib.colors import Colormap, Normalize, is_color_like, to_rgba
 from matplotlib.container import BarContainer
 from matplotlib.font_manager import FontProperties
@@ -103,6 +104,7 @@ from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.patches import FancyArrowPatch, Patch
 from matplotlib.path import Path
+from matplotlib.ticker import FuncFormatter, Locator
 from matplotlib.transforms import Bbox
 from matplotlib.typing import ColorType, LineStyleType
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
@@ -231,6 +233,13 @@ COLORBAR_WIDTH = 0.14
 
 COLORBAR_GAP = 0.12
 """Gap, in inches, between the axes box and the default two-dimensional response colorbar."""
+
+COLORBAR_END_GAP = 0.1
+"""Share of the colorbar length within which a round tick next to a labeled end is left out.
+
+The response colorbars label both ends of the scale. A round tick closer to an end than this
+share would crowd the end label. Zero keeps its tick.
+"""
 
 STRUCTURE_DEFORMATION_SCALE = 25.0
 """Default displacement magnification of the structure figure and of sampled trusses.
@@ -571,10 +580,12 @@ def plot_truss_element_response(
     plot_options : mapping or None, default=None
         Collection and marker options (see the module docstring).
     show_colorbar : bool, default=True
-        Add a colorbar of the response scale (see Notes).
+        Add a colorbar of the response scale (see Notes). The colorbar labels both ends of the
+        scale, so the darkest colors have a value, and round ticks between them.
     colorbar_options : mapping or None, default=None
         Keyword arguments of :meth:`matplotlib.figure.Figure.colorbar`, such as ``label``,
-        ``location``, ``shrink``, ``pad``, or ``cax``.
+        ``location``, ``shrink``, ``pad``, or ``cax``. A ``ticks`` or ``format`` entry replaces
+        the end labels.
     negative_linestyle : str or tuple or None, default="--"
         Matplotlib line style of the elements with a negative response; for axial forces with
         tension positive, compression is dashed. The style is a second cue for the sign, because
@@ -2001,12 +2012,12 @@ def _structure_legend_entries(
 
 
 def _scale_text(value: float) -> str:
-    """Write a finite deformation scale as legend text.
+    """Write a finite number, such as a deformation scale, as figure text.
 
     Parameters
     ----------
     value : float
-        Finite deformation scale.
+        Finite number.
 
     Returns
     -------
@@ -2402,15 +2413,62 @@ def _add_colorbar(
     figure = axes.figure
     if isinstance(axes, Axes3D):
         defaults: dict[str, object] = {"ax": axes, "shrink": 0.7, "pad": 0.1}
-        figure.colorbar(collection, **cast(dict[str, Any], {**defaults, **caller}))
+        colorbar = figure.colorbar(collection, **cast(dict[str, Any], {**defaults, **caller}))
     elif _COLORBAR_PLACEMENT_OPTIONS & caller.keys():
-        figure.colorbar(collection, **cast(dict[str, Any], {"ax": axes, **caller}))
+        colorbar = figure.colorbar(collection, **cast(dict[str, Any], {"ax": axes, **caller}))
     else:
         cax = axes.inset_axes((1.03, 0.0, 0.035, 1.0))
         # The typing stub names the private axes base class; the locator receives these axes.
         cax.set_axes_locator(cast(Any, _ColorbarBoxLocator(axes, above=flat)))
         placement = {"location": "top"} if flat else {}
-        figure.colorbar(collection, cax=cax, **cast(dict[str, Any], {**placement, **caller}))
+        colorbar = figure.colorbar(
+            collection, cax=cax, **cast(dict[str, Any], {**placement, **caller})
+        )
+    if not {"ticks", "format"} & caller.keys():
+        _label_colorbar_ends(colorbar)
+
+
+def _label_colorbar_ends(colorbar: Colorbar) -> None:
+    """Label both ends of a colorbar scale and keep the round ticks between them.
+
+    The default locator labels round values only, so the darkest colors beyond the last round
+    tick have no value. The ticks are chosen at each draw (:class:`_EndLocator`), because the
+    number of round ticks depends on the final colorbar length. Every tick label has three
+    significant digits, as :func:`_scale_text` writes it.
+    """
+    colorbar.locator = _EndLocator(colorbar.locator)
+    colorbar.formatter = FuncFormatter(lambda value, _: _scale_text(float(value)))
+
+
+class _EndLocator(Locator):
+    """Place ticks at both ends of a colorbar and at the round ticks of a base locator.
+
+    A round tick within :data:`COLORBAR_END_GAP` of the colorbar length from an end is left out,
+    except zero, so no label crowds an end label.
+    """
+
+    def __init__(self, base: Locator) -> None:
+        # The base locator keeps the colorbar axis that it was attached to, so its number of
+        # round ticks follows the drawn colorbar length.
+        self._base = base
+
+    def __call__(self) -> Sequence[float]:
+        """Return the ticks of the current view interval of the colorbar axis."""
+        if self.axis is None:
+            return []
+        low, high = sorted(float(value) for value in self.axis.get_view_interval())
+        return self.tick_values(low, high)
+
+    def tick_values(self, vmin: float, vmax: float) -> Sequence[float]:
+        """Return both ends and the round ticks of the base locator between them."""
+        if not (isfinite(vmin) and isfinite(vmax) and vmin < vmax):
+            return list(self._base.tick_values(vmin, vmax))
+        gap = COLORBAR_END_GAP * (vmax - vmin)
+        ticks = [vmin, vmax]
+        for tick in np.asarray(self._base.tick_values(vmin, vmax), dtype=float):
+            if vmin < tick < vmax and (tick == 0.0 or min(tick - vmin, vmax - tick) >= gap):
+                ticks.append(float(tick))
+        return sorted(ticks)
 
 
 def _add_sign_key(collection: TrussLineCollection, negative_linestyle: LineStyleType) -> None:

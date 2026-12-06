@@ -694,22 +694,6 @@ pub fn truss_svg(
             },
         ];
     }
-    if values.iter().any(|&v| dashed(v)) {
-        for (text, fraction, dash) in [
-            ("positive", 1.0, None),
-            ("negative", 0.0, LinePattern::Dashed.dash_array()),
-        ] {
-            decor.legend.push(LegendEntry {
-                text: text.into(),
-                handle: Handle::Line {
-                    color: map.color(fraction),
-                    width: 3.0,
-                    dash,
-                    marker: None,
-                },
-            });
-        }
-    }
     for (filled, text) in [(true, "pinned support"), (false, "roller support")] {
         if supports.iter().any(|&(_, pinned)| pinned == filled) {
             decor.legend.push(LegendEntry {
@@ -725,6 +709,24 @@ pub fn truss_svg(
                 color: NEUTRAL_COLOR,
             },
         });
+    }
+    // The sign keys come last, so the pairs of the legend (undeformed and deformed, support and
+    // load, positive and negative) stay next to each other when the legend wraps.
+    if values.iter().any(|&v| dashed(v)) {
+        for (text, fraction, dash) in [
+            ("positive", 1.0, None),
+            ("negative", 0.0, LinePattern::Dashed.dash_array()),
+        ] {
+            decor.legend.push(LegendEntry {
+                text: text.into(),
+                handle: Handle::Line {
+                    color: map.color(fraction),
+                    width: 3.0,
+                    dash,
+                    marker: None,
+                },
+            });
+        }
     }
     if values.iter().any(|v| v.is_finite()) {
         decor.colorbar = Some(Colorbar {

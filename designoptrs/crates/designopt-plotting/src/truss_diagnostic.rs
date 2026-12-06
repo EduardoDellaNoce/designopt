@@ -154,6 +154,12 @@ pub struct TrussPlotOptions {
     /// default camera. `Some` draws a 3D scene with this camera, also for a plane truss (for
     /// example an oblique view). Default: `None`.
     pub camera: Option<Camera3d>,
+    /// Coordinate ranges `[x, y, z]`, each finite and ordered `[low, high]`, that the box of a 3D
+    /// scene covers besides the drawn primitives. Panels that pass the same ranges, each covering
+    /// its own primitives, get one box and so one scale, such as the deformation and response
+    /// panels of one truss. Not used on 2D axes. Default: `None`, which fits the box to the drawn
+    /// primitives.
+    pub scene_limits: Option<[[f64; 2]; 3]>,
     /// Line style shared by the undeformed and the deformed layer. A field of
     /// `undeformed_options` or `deformed_options` wins over the same field here. Default: every
     /// field `None`.
@@ -203,6 +209,7 @@ impl Default for TrussPlotOptions {
             area_label: "area".into(),
             response_limits: None,
             camera: None,
+            scene_limits: None,
             truss_options: TrussLineStyle::default(),
             undeformed_options: TrussLineStyle::default(),
             deformed_options: TrussLineStyle::default(),
@@ -265,6 +272,7 @@ impl Default for TrussPlotOptions {
 ///   `maximum_linewidth` lies outside (0, 32], or `minimum_linewidth` lies outside
 ///   (0, `maximum_linewidth`];
 /// - `style.response_limits` are not finite and strictly increasing;
+/// - in a 3D scene, `style.scene_limits` that are not finite and ordered;
 /// - the magnified deformed coordinates overflow;
 /// - the figure does not fit `figure`, or a 3D scene holds more than `figure.max_points`
 ///   primitives (members, references, markers, and member numbers).
@@ -712,7 +720,10 @@ pub fn truss_diagnostic_svg(
         let count = member_note(data.connectivity.len(), omitted);
         return Ok(canvas.finish_with_note(&count, plotted, omitted));
     }
-    let mut scene = Scene3d::default();
+    let mut scene = Scene3d {
+        axis_limits: style.scene_limits,
+        ..Scene3d::default()
+    };
     for (i, &[a, b]) in data.connectivity.iter().enumerate() {
         if data.node_displacements.is_some() {
             scene.lines.push(Line3d {

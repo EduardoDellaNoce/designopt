@@ -137,6 +137,10 @@ _SAMPLE_CLOUD_OPTIONS: Final[TrussDeformationOptions] = {
 }
 # A spatial wall covers the supports with a small margin, so it does not dominate the scene.
 _WALL_MARGIN_3D: Final[float] = 0.2
+# The saved crop keeps the full square of the hidden 3-D axes, and the default projection fills
+# only about half of it. The zoom brings the wall and the load node near the frame. The rotating
+# view is drawn without it (see save_movable_node_figure).
+_ZOOM_3D: Final[float] = 1.2
 # Figures are drawn in the ISO 216 landscape shape (sqrt(2):1), 17 cm wide times the figure size
 # multiplier of the catalogue entry, so two legend columns fit above the truss and the truss gets
 # the full width. The saved file is cut to the drawn content and padded back to this shape. Raster
@@ -547,6 +551,10 @@ def plot_movable_node_truss(
     boxes: tuple[tuple[Artist, ...], ...] = ()
     if box is not None:
         boxes = plot_component_boxes(axes, box, layout, color=NEUTRAL_COLOR, line_width=2.0)
+        if not three_d:
+            # A box edge on the axes limit would show only half of its stroke.
+            for artist in (item for group in boxes for item in group):
+                artist.set_clip_on(False)
     # The 3-D surfaces have no edge lines. An edge on every small triangle of the surface
     # would make it look opaque and hide the truss and the box behind it.
     region_alpha = 0.2 if three_d else 0.25
@@ -580,7 +588,11 @@ def plot_movable_node_truss(
         axes_3d.set_xlim(joined[0])
         axes_3d.set_ylim(joined[1])
         axes_3d.set_zlim(joined[2])
-        axes_3d.set_aspect("equal")
+    if three_d:
+        # Equal scales on the three axes, as set_aspect("equal") sets them, enlarged by the zoom.
+        axes_3d = cast(Axes3D, axes)
+        spans = np.ptp([axes_3d.get_xlim(), axes_3d.get_ylim(), axes_3d.get_zlim()], axis=1)
+        axes_3d.set_box_aspect(tuple(spans), zoom=_ZOOM_3D)
 
     # Step 4: one legend with the truss entries and one proxy per drawn region layer.
     legend = structure.legend
@@ -660,8 +672,9 @@ def movable_node_figure(study: MovableNodeTrussStudy) -> tuple[Figure, Axes]:
         style. Pyplot keeps it registered until ``matplotlib.pyplot.close(figure)``, so
         ``matplotlib.pyplot.show()`` can display it.
     axes : matplotlib.axes.Axes
-        ``Axes3D`` for a spatial study, with the view of :func:`movable_node_view_angles`, or
-        the Matplotlib default view when that function returns ``None``; two-dimensional axes
+        Orthographic ``Axes3D`` for a spatial study, with the view of
+        :func:`movable_node_view_angles`, or the Matplotlib default view when that function
+        returns ``None``; two-dimensional axes
         for a planar study.
     """
     width, height = movable_node_figure_size(study)
@@ -672,6 +685,8 @@ def movable_node_figure(study: MovableNodeTrussStudy) -> tuple[Figure, Axes]:
             angles = movable_node_view_angles(study)
             if angles is not None:
                 axes.view_init(elev=angles[1], azim=angles[0])
+            # Parallel edges stay parallel, as in the case grid and in DesignOptRs.
+            axes.set_proj_type("ortho")
             return figure, axes
         return figure, figure.subplots()
 
@@ -757,7 +772,8 @@ def save_movable_node_figure(
     margins pad the cut to the sqrt(2):1 landscape shape (see :func:`_shape_frame`). The
     rotation turns the camera, not the structure: 150 frames (5 s at 30 frames per second), from
     the azimuth 10 degrees in steps of 2.4 degrees, at the elevation of the static view, with
-    no repeated end frame. The camera position of the catalogue is never passed to the
+    no repeated end frame, and without the zoom of the static view, so that every view fits the
+    axes. The camera position of the catalogue is never passed to the
     rotation: it would replace the start azimuth, and an orthographic view has no camera
     distance that it could change. A planar figure gets no rotation.
     """
@@ -769,6 +785,11 @@ def save_movable_node_figure(
     )
     if not rotating_views or study.definition.node_positions.shape[1] != 3:
         return written
+    # Other azimuths can show a taller or wider drawing than the static view. Without the zoom,
+    # every view of the turn fits the axes.
+    axes_3d = cast(Axes3D, figure.axes[0])
+    spans = np.ptp([axes_3d.get_xlim(), axes_3d.get_ylim(), axes_3d.get_zlim()], axis=1)
+    axes_3d.set_box_aspect(tuple(spans), zoom=1.0)
     rotation = save_gif_video_3d_azimuth_rotation(
         figure,
         path,
