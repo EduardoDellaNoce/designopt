@@ -1162,6 +1162,30 @@ def test_full_width_item_views_of_many_items_draw_inside_the_canvas() -> None:
     assert sorted(checked) == ["ComponentMeasures", "IntervalSizeNormalized"]
 
 
+def test_fifteen_interval_widths_split_into_four_keyed_panels() -> None:
+    """Fifteen interval widths split into four panels of at most four, each with its own key."""
+    widths = np.linspace(0.6, 1.0, 15)
+    box = replace(
+        _full_box_metrics(),
+        normalized_interval_size_before_trim=np.vstack([0.5 * widths, widths]),
+        normalized_interval_size_after_trim=np.vstack([0.4 * widths, 0.95 * widths]),
+    )
+    (figure,) = [
+        figure
+        for figure in plot_box_metrics(box)
+        if figure.canvas.manager is not None
+        and figure.canvas.manager.get_window_title() == "IntervalSizeNormalized"
+    ]
+    keys = [
+        [text.get_text() for text in axis.get_legend().get_texts()]
+        for axis in figure.axes
+        if axis.get_legend() is not None
+    ]
+    assert keys == [
+        [f"$x_{{{j}}}$" for j in range(first, min(first + 4, 16))] for first in (1, 5, 9, 13)
+    ]
+
+
 def test_sample_stack_counts_good_samples_not_acceptable_and_useful_ones() -> None:
     """The good and bad sample stack uses the recorded good counts."""
     # Good includes physically infeasible designs: 8 and 9 of 10 are good, but only 5 and 6
