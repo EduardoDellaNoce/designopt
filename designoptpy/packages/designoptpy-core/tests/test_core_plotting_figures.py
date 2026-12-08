@@ -28,10 +28,12 @@ from matplotlib.backend_bases import RendererBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.text import Text
+from matplotlib.ticker import FixedLocator
 from numpy.testing import assert_allclose
 from PIL import Image, ImageSequence
 
 from designoptpy.core.plotting import (
+    ExactDecimalFormatter,
     format_figure_text,
     legend_valid,
     load_figure,
@@ -90,6 +92,24 @@ def _decode_first_video_frame(path: Path) -> Image.Image:
 def _is_nonblank(image: Image.Image) -> bool:
     """Return True if any RGB channel of the image varies across its pixels."""
     return bool(np.any(np.ptp(np.asarray(image.convert("RGB")).reshape(-1, 3), axis=0) > 0))
+
+
+@pytest.mark.parametrize(
+    ("ticks", "expected"),
+    [
+        ([0.0, 0.5, 1.0, 1.5], ["0", "0.5", "1", "1.5"]),
+        ([1.7, 1.75, 1.8], ["1.70", "1.75", "1.80"]),
+    ],
+)
+def test_exact_decimal_formatter_shares_one_decimal_count_per_axis(
+    figure: Figure, ticks: list[float], expected: list[str]
+) -> None:
+    """An axis writes "0" and "1", not "0.0", and never "1.8" beside "1.75"."""
+    axis = figure.add_subplot()
+    axis.set_xlim(ticks[0], ticks[-1])
+    axis.xaxis.set_major_locator(FixedLocator(ticks))
+    axis.xaxis.set_major_formatter(ExactDecimalFormatter(useOffset=False, useMathText=False))
+    assert axis.xaxis.get_major_formatter().format_ticks(ticks) == expected
 
 
 def test_redraw_request_returns_the_supplied_axes(figure: Figure) -> None:

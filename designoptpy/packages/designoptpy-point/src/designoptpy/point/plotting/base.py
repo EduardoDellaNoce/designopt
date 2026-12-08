@@ -77,7 +77,13 @@ from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
-from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, MultipleLocator
+from matplotlib.ticker import (
+    FixedLocator,
+    FuncFormatter,
+    MaxNLocator,
+    MultipleLocator,
+    ScalarFormatter,
+)
 from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.art3d import Line3D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -85,7 +91,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import save_figure
+from designoptpy.core.plotting.figures import ExactDecimalFormatter, save_figure
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
@@ -1379,13 +1385,26 @@ def _figure_context(
 
 
 def _finish_owned_figure(figure: Figure) -> None:
-    """Set the tick font of an owned figure and keep every legend inside the figure.
+    """Set the tick font and format of an owned figure and keep every legend inside the figure.
 
     Every tick label gets the Computer Modern font (``cmr10``), so tick labels that Matplotlib
-    creates later, outside the style context, keep it. Then :func:`_fit_legends` runs.
+    creates later, outside the style context, keep it. Every plain
+    :class:`~matplotlib.ticker.ScalarFormatter` becomes an
+    :class:`~designoptpy.core.plotting.figures.ExactDecimalFormatter` with the same offset and
+    math-text settings, so the labels of one axis share one decimal count (``0, 0.5, 1``, not
+    ``0.0, 0.5, 1.0``). Then :func:`_fit_legends` runs.
     """
     for axis in figure.axes:
         axis.tick_params(labelfontfamily="cmr10")
+        for coordinate_axis in (axis.xaxis, axis.yaxis, getattr(axis, "zaxis", None)):
+            formatter = None if coordinate_axis is None else coordinate_axis.get_major_formatter()
+            if coordinate_axis is not None and type(formatter) is ScalarFormatter:
+                coordinate_axis.set_major_formatter(
+                    ExactDecimalFormatter(
+                        useOffset=formatter.get_useOffset(),
+                        useMathText=formatter.get_useMathText(),
+                    )
+                )
     _fit_legends(figure)
 
 
@@ -2432,7 +2451,7 @@ def _draw_design_path(
         zorder=3.6,
         clip_on=False,
         in_layout=False,
-        label="final",
+        label="final design",
     )
     return line, start, end
 

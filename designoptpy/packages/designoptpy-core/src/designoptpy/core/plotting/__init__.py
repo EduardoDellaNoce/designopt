@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     )
     from designoptpy.core.plotting.figures import (
         FIGURE_FILE_SUFFIX,
+        ExactDecimalFormatter,
         format_figure_text,
         legend_valid,
         load_figure,
@@ -113,6 +114,7 @@ __all__: list[str] = [
     "SSO_COLORS",
     "TOL_BRIGHT",
     "ColumnLayout",
+    "ExactDecimalFormatter",
     "FigureColumn",
     "FigureShape",
     "color_palette_ibm",
@@ -170,6 +172,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
     ),
     "figures": (
         "FIGURE_FILE_SUFFIX",
+        "ExactDecimalFormatter",
         "format_figure_text",
         "legend_valid",
         "load_figure",

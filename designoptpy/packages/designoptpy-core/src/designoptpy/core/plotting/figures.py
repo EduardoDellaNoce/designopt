@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import gzip
 import pickle
+import re
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from math import atan2, degrees, hypot
@@ -51,6 +52,7 @@ from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.legend import Legend
 from matplotlib.text import Text
+from matplotlib.ticker import ScalarFormatter
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import FloatArray
@@ -129,6 +131,25 @@ def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axe
         for text in legend.get_texts():
             text.set_fontsize(cast(float, style["legend.fontsize"]))
     return axes
+
+
+_ZERO_FRACTION: Final = re.compile(r"(\d)\.0+(?!\d)")
+"""A decimal point followed only by zeros, as in ``1.00``."""
+
+
+class ExactDecimalFormatter(ScalarFormatter):
+    """Tick formatter that writes the labels of one axis with one decimal count.
+
+    :class:`~matplotlib.ticker.ScalarFormatter` writes every label of an axis with the fewest
+    decimals that write every tick exactly. This formatter also drops a fraction of only zeros,
+    so an axis reads ``0, 0.5, 1`` and ``0.75, 1, 1.25``, not ``0.0, 0.5, 1.0``. A label never
+    loses a nonzero decimal, so ``1.8`` never stands beside ``1.75``. The parameters, the offset,
+    and the shared power of ten are those of :class:`~matplotlib.ticker.ScalarFormatter`.
+    """
+
+    def __call__(self, x: float, pos: int | None = None) -> str:
+        """Return the label of the tick ``x`` at the tick index ``pos``."""
+        return _ZERO_FRACTION.sub(r"\1", super().__call__(x, pos))
 
 
 def request_redraw(graphics_object: Artist | Axes | Figure) -> Artist | Axes | Figure:

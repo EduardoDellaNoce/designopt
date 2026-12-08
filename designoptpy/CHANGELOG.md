@@ -4,6 +4,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- New `ExactDecimalFormatter` in `designoptpy.core.plotting`: a `ScalarFormatter` whose labels
+  drop a fraction of only zeros, so an axis reads "0, 0.5, 1" and "1.75, 1.80", never "0.0" or
+  "1.8" beside "1.75". The point and surrogate figures use it on their scalar axes, including the
+  line-search step axis and the zoomed population axes.
+- Point-result coordinate ticks and colorbar labels write a whole number without decimals
+  ("0, 0.25, 0.50, 0.75, 1"). The end labels of a negative colorbar range are padded to the tick
+  decimals, as positive ones are: "$-1.80$" beside "$-1.75$" (#34).
+- The end marker of a point design path is labeled "final design", not "final".
 - `figure_size` has seven shapes, named by side ratio and orientation: `"double_landscape"` (2:1),
   `"golden_landscape"` (the default), `"iso_landscape"` (the ISO 216 ratio, sqrt 2), `"square"`,
   `"iso_portrait"`, `"golden_portrait"`, and `"double_portrait"` (1:2). The names `"landscape"`

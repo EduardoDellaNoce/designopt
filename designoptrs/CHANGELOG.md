@@ -4,6 +4,17 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
+  times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two
+  on a vertical one, and at most 9 bins. Continuous color keys follow the vertical rule. Every
+  tick is labeled: equal-scale axes share one step without unlabeled ticks.
+- Tick labels of one axis share one decimal count, the fewest that write every tick exactly, and
+  a whole number has none: "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75".
+- The end labels of a continuous color key have at least the decimals of its tick labels: "1.80"
+  beside "1.75", not "1.8" (#34).
+- Numbers round to three significant digits before they choose their form, as in DesignOptPy:
+  3609.5 reads "3610", not "3609", and 99960 reads "1×10^5".
+- The end marker of a point-result design path is labeled "final design", not "final".
 - `FigureShape` has seven shapes, named by side ratio and orientation: `DoubleLandscape` (2:1),
   `GoldenLandscape` (the default), `IsoLandscape` (the ISO 216 ratio, sqrt 2), `Square`,
   `IsoPortrait`, `GoldenPortrait`, and `DoublePortrait` (1:2). `Landscape` and `Portrait` are
@@ -34,7 +45,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   open direction heads, and places callouts with leader lines clear of the path and markers.
 - sso_metric_views: at one column, a view with one axes keeps axes at least 0.565 times the width
   high; stage colors follow the stage identity; TotalTimeElapsed uses the full width.
-- sso_metric_views: fraction ticks read 0.0, 0.5, 1.0; value axes keep at least three ticks; legends
+- sso_metric_views: value axes keep at least three ticks; legends
   are a centered block of left-aligned rows.
 - New ProjectionData::grid_svg, EvolutionPanel::grid_svg, EvolutionLegend::region_label,
   CandidateSliceData::layered_svg, and CandidateSliceData::layered_row_svg: several square panels
