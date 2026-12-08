@@ -226,7 +226,8 @@ class ProjectionStyleBehavior(unittest.TestCase):
         self.assertEqual(set(style["legend_options"]), set(LegendOptions.__annotations__))
         self.assertIsInstance(style["rejected_color"], list)
         self.assertEqual(style["interval_options"]["width"], 2.88)
-        self.assertIsNone(style["valid_options"]["shape"])
+        # Without a configured marker, the export draws valid designs as filled circles.
+        self.assertEqual(style["valid_options"]["shape"], "circle")
         self.assertIsNone(style["axes_labels"])
         with self.assertRaises(RuntimeError):
             session.projection_svg_with_style(0, style)
