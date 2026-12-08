@@ -269,17 +269,6 @@ pub fn identifier(text: &str) -> String {
     output
 }
 
-/// Return the color of a run that needs its own color, by position: the four item colors, then
-/// darker shades of them (factor 0.62); the cycle of eight repeats.
-fn series_color(position: usize) -> [u8; 3] {
-    let color = item_color(position);
-    if position % 8 < ITEM_COLORS.len() {
-        color
-    } else {
-        darker_color(color, 0.62)
-    }
-}
-
 /// Return the runs that no other run beats in last measure for equal or less cost.
 ///
 /// Inputs: the last measure of each run (larger is better) and its total evaluations (fewer is
@@ -1486,8 +1475,8 @@ fn curve_marks(
 ///   pattern and marker (solid with a diamond, dash-dot with a pentagon, dotted with a thin
 ///   diamond). Up to six
 ///   runs, every other run has its own item color, line pattern, and marker (circle, triangle up,
-///   triangle down, filled plus, filled cross, hexagon). With more runs, up to four non-dominated
-///   runs of the cost view keep a color and the legend text `<ID> (non-dominated)`; the other runs
+///   triangle down, filled plus, filled cross, hexagon). With more runs, up to eight non-dominated
+///   runs of the cost view (one per item color) keep a color and the legend text `<ID> (non-dominated)`; the other runs
 ///   are thin grey context lines, counted in `other runs (<n>)`. The measure axis is logarithmic
 ///   when the last finite measures (box run included) are positive and span more than a factor of
 ///   100; otherwise start peaks above 1.6 times the settled values move to a short upper panel (an
@@ -1679,7 +1668,7 @@ fn evaluations_view(
             )
         } else {
             let style = CurveStyle::named(
-                series_color(position),
+                item_color(position),
                 RUN_MARKERS[position % RUN_MARKERS.len()],
                 RUN_DASHES[position % RUN_DASHES.len()],
                 dense,

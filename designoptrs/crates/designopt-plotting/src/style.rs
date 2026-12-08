@@ -3,13 +3,21 @@
 
 //! Shared look of the native SVG figures: font, colors with fixed meanings, and color maps.
 //!
-//! Every figure has a white background and dark text. The colors come from Paul Tol's "bright"
-//! palette, which stays distinguishable for the common forms of color-vision deficiency.
+//! Every figure has a white background and dark text. The colors start from Paul Tol's "bright"
+//! palette, which stays distinguishable for the common forms of color-vision deficiency (CVD).
 //! Two colors keep one meaning in every figure: green ([`GOOD_COLOR`]) marks good, accepted,
 //! or feasible designs, and red ([`BAD_COLOR`]) marks bad, rejected, or infeasible ones.
-//! Series that only need to be told apart take [`ITEM_COLORS`] (blue, cyan, yellow, and
-//! purple), so they never read as good or bad. Grey ([`NEUTRAL_COLOR`] and [`PHASE_COLOR`])
-//! is for references, shading, and annotations.
+//! Series that only need to be told apart take [`ITEM_COLORS`], so they never read as good or
+//! bad. Grey ([`NEUTRAL_COLOR`] and [`PHASE_COLOR`]) is for references, shading, and annotations.
+//!
+//! The palette is checked with a CVD simulation. The simulation of Machado, Oliveira, and
+//! Fernandes (2009) maps a color, as linear sRGB, to the color that a viewer with protanopia,
+//! deuteranopia, or tritanopia sees. The CIEDE2000 color difference (dE00) then measures how far
+//! apart two simulated colors look; about 1 is the smallest difference that the eye notices. A
+//! role color is useful only if it stays apart from every other role color under all four visions
+//! (normal and the three simulations). The item colors after Tol's four were chosen by a search
+//! for the largest worst-case dE00 over these visions, with green and red hues and greys left out
+//! because they carry other roles.
 
 /// Font stack of all text. Computer Modern (the default font of LaTeX documents) comes first.
 /// A viewer without a Computer Modern font uses Times New Roman or its default serif font.
@@ -24,14 +32,56 @@ pub const CYAN: [u8; 3] = [0x66, 0xCC, 0xEE];
 pub const YELLOW: [u8; 3] = [0xCC, 0xBB, 0x44];
 /// Paul Tol "bright" purple.
 pub const PURPLE: [u8; 3] = [0xAA, 0x33, 0x77];
+/// Periwinkle (#8888EE), the fifth item color.
+pub const PERIWINKLE: [u8; 3] = [0x88, 0x88, 0xEE];
+/// Dark brown (#664400), the sixth item color.
+pub const DARK_BROWN: [u8; 3] = [0x66, 0x44, 0x00];
+/// Ultramarine (#1100EE), the seventh item color.
+pub const ULTRAMARINE: [u8; 3] = [0x11, 0x00, 0xEE];
+/// Mauve (#BB88AA), the eighth item color.
+pub const MAUVE: [u8; 3] = [0xBB, 0x88, 0xAA];
 
 /// Color of good, accepted, or feasible designs, and only of those (Paul Tol "bright" green).
 pub const GOOD_COLOR: [u8; 3] = [0x22, 0x88, 0x33];
 /// Color of bad, rejected, or infeasible designs, and only of those (Paul Tol "bright" red).
 /// Markers in this color are drawn as crosses, so the category also survives grayscale printing.
 pub const BAD_COLOR: [u8; 3] = [0xEE, 0x66, 0x77];
-/// Colors that tell series apart without a good or bad meaning: blue, cyan, yellow, purple.
-pub const ITEM_COLORS: [[u8; 3]; 4] = [BLUE, CYAN, YELLOW, PURPLE];
+/// Dark red of the open rings that mark physically infeasible designs (#77333C).
+///
+/// It is [`BAD_COLOR`] with each channel halved, so the rings keep the "rejected" meaning of red
+/// but are much darker (CIELAB lightness L* 31) than the red crosses of bad designs (L* 61). The
+/// two stay at least CIEDE2000 24 apart under every simulated color-vision deficiency, where both
+/// reds would otherwise become the same grey.
+pub const INFEASIBLE_RING_COLOR: [u8; 3] = [0x77, 0x33, 0x3C];
+/// Eight colors that tell series apart without a good or bad meaning.
+///
+/// The first four are Paul Tol's blue, cyan, yellow, and purple. Periwinkle, dark brown,
+/// ultramarine, and mauve follow. They come from a search over the sRGB colors with 16 levels per
+/// channel, with CIELAB lightness 30 to 82, no green or red hue, and no grey. The search maximized
+/// the worst-case CIEDE2000 difference (dE00) under normal vision and simulated protanopia,
+/// deuteranopia, and tritanopia, against the other item colors, [`GOOD_COLOR`], [`BAD_COLOR`],
+/// [`NEUTRAL_COLOR`], and [`PHASE_COLOR`]. The first six colors stay at least dE00 12.8 apart from
+/// each other and from those role colors, with one exception that Tol's palette already has: blue
+/// and green are dE00 8.6 apart under tritanopia. The seventh and eighth colors bring the worst case
+/// down to 11.7 (mauve and light grey under deuteranopia), so views that draw many item lines give
+/// them another line style ([`ITEMS_PER_LINE_STYLE`]).
+pub const ITEM_COLORS: [[u8; 3]; 8] = [
+    BLUE,
+    CYAN,
+    YELLOW,
+    PURPLE,
+    PERIWINKLE,
+    DARK_BROWN,
+    ULTRAMARINE,
+    MAUVE,
+];
+/// Number of consecutive items that share one dash pattern in a view that draws many item lines.
+///
+/// The first six [`ITEM_COLORS`] stay apart by color alone. The seventh and eighth are closer to
+/// other role colors, so a view that numbers its lines (for example, a design-variable history)
+/// draws items 1 to 6 solid, items 7 to 12 dashed, and so on. The first 24 items then differ in
+/// color or dash pattern.
+pub const ITEMS_PER_LINE_STYLE: usize = 6;
 /// Dark grey for reference lines, annotations, and neutral keys.
 pub const NEUTRAL_COLOR: [u8; 3] = [0x44, 0x44, 0x44];
 /// Light grey for shaded regions and undeformed reference geometry.
@@ -413,9 +463,11 @@ designopt_core::assert_choice_names!(MarkerShape);
 /// Low end of the light objective field behind design paths: white. The field runs from this
 /// color to [`FIELD_HIGH`].
 pub(crate) const FIELD_LOW: [u8; 3] = [0xFF, 0xFF, 0xFF];
-/// High end of the light objective field: slate grey. The field stays light, so the item colors
-/// and the green and red of feasibility stay readable on top of it.
-pub(crate) const FIELD_HIGH: [u8; 3] = [0xCC, 0xD5, 0xDE];
+/// High end of the light objective field: slate grey (#97A8BA, CIELAB lightness L* 68). Ten bands
+/// then differ by about 2.3 CIEDE2000 units each, about two just-noticeable differences. The field
+/// stays lighter than the item colors and the red hatch of infeasible regions, so marks on top of
+/// it stay readable.
+pub(crate) const FIELD_HIGH: [u8; 3] = [0x97, 0xA8, 0xBA];
 /// Thin outline of the design bounds inside a padded design panel, and of the field color key.
 pub(crate) const BOUNDS_OUTLINE_COLOR: [u8; 3] = [0x9A, 0x9A, 0x9A];
 /// Low end of the objective surface of a result dashboard.
@@ -450,10 +502,11 @@ pub(crate) const BACKGROUND_COLOR: [u8; 3] = [0xFF, 0xFF, 0xFF];
 /// Near-black ink of the rings, links, and names that trace one highlighted decision through
 /// the panels of a population stage view.
 pub(crate) const HIGHLIGHT_COLOR: [u8; 3] = [0x1A, 0x1A, 0x1A];
-/// Grey of the thin contour lines of an objective background behind design markers. The
-/// point-result dashboards draw their contour lines in it at 0.5 pixels; a caller of
-/// [`crate::contour_overlay_svg`] can key its objective contours with it.
-pub const FIELD_LINE_COLOR: [u8; 3] = [0xA3, 0xAE, 0xBA];
+/// Slate grey of the thin contour lines of an objective background behind design markers
+/// (#6F7E8E, L* 52), darker than every band of the field. The point-result dashboards draw their
+/// contour lines in it at 0.5 pixels; a caller of [`crate::contour_overlay_svg`] can key its
+/// objective contours with it.
+pub const FIELD_LINE_COLOR: [u8; 3] = [0x6F, 0x7E, 0x8E];
 /// Grey edge of the open circles of population members, also used for the thin outline of the
 /// design bounds and the dotted leader of a stack note.
 pub(crate) const MEMBER_EDGE_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
@@ -470,7 +523,7 @@ pub(crate) const GRID: &str = "#e4e4e4";
 
 /// Return the item color of the series with a zero-based index.
 ///
-/// An index beyond the four item colors repeats them; then separate the series with a second cue,
+/// An index beyond the eight item colors repeats them; then separate the series with a second cue,
 /// such as a marker shape or a dashed line.
 pub fn item_color(index: usize) -> [u8; 3] {
     ITEM_COLORS[index % ITEM_COLORS.len()]
@@ -538,8 +591,8 @@ pub const SIGNED_ZERO_COLOR: [u8; 3] = [0x94, 0x94, 0x94];
 /// full (chroma 36) from one tenth of the range on, so a small value still shows its sign. The
 /// map interpolates in sRGB between anchors at most 0.25 apart in relative magnitude, which keeps
 /// L* within one unit of the linear target. The ochre arm runs along the blue-yellow axis, which
-/// stays distinct for the common forms of color-vision deficiency (protanopia CVD Delta E 15
-/// between the ends, OKLab x100), and avoids the reserved good (green) and bad (red) colors.
+/// protanopia and deuteranopia keep, and avoids the reserved good (green) and bad (red) colors.
+/// The two ends stay at least CIEDE2000 34 apart under every simulated color-vision deficiency.
 pub fn diverging_color(fraction: f64) -> [u8; 3] {
     ramp(fraction, 0.5, &DIVERGING_ANCHORS)
 }

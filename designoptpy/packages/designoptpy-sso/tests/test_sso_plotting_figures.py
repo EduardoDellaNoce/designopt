@@ -1162,8 +1162,8 @@ def test_full_width_item_views_of_many_items_draw_inside_the_canvas() -> None:
     assert sorted(checked) == ["ComponentMeasures", "IntervalSizeNormalized"]
 
 
-def test_fifteen_interval_widths_split_into_four_keyed_panels() -> None:
-    """Fifteen interval widths split into four panels of at most four, each with its own key."""
+def test_fifteen_interval_widths_split_into_three_keyed_panels() -> None:
+    """Fifteen interval widths split into three panels of five, each with its own key."""
     widths = np.linspace(0.6, 1.0, 15)
     box = replace(
         _full_box_metrics(),
@@ -1181,9 +1181,7 @@ def test_fifteen_interval_widths_split_into_four_keyed_panels() -> None:
         for axis in figure.axes
         if axis.get_legend() is not None
     ]
-    assert keys == [
-        [f"$x_{{{j}}}$" for j in range(first, min(first + 4, 16))] for first in (1, 5, 9, 13)
-    ]
+    assert keys == [[f"$x_{{{j}}}$" for j in range(first, first + 5)] for first in (1, 6, 11)]
 
 
 def test_sample_stack_counts_good_samples_not_acceptable_and_useful_ones() -> None:

@@ -147,7 +147,9 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     COLUMN_LAYOUTS,
     GOOD_COLOR,
+    INFEASIBLE_RING_COLOR,
     ITEM_COLORS,
+    ITEMS_PER_LINE_STYLE,
     NEUTRAL_COLOR,
     PHASE_COLOR,
     column_layout,
@@ -2405,7 +2407,7 @@ def plot_projection(
             {
                 "facecolors": "none",
                 # A darker red than the crosses: the rings stay apart in a dense red cloud.
-                "edgecolors": [(*darker_color(BAD_COLOR, 0.75), 1.0)],
+                "edgecolors": [to_rgba(INFEASIBLE_RING_COLOR)],
                 # About 1.5 times the diameter of a requirement mark, so a ring leaves a gap
                 # around the mark inside it.
                 "s": 40 * density,
@@ -2828,7 +2830,7 @@ def plot_selective_projection(
                         ~projection.is_feasible & (projection.requirement_violated > 0)
                     )
                 ):
-                    ring_color = to_hex(darker_color(BAD_COLOR, 0.75))
+                    ring_color = INFEASIBLE_RING_COLOR
                     texts.insert(ring_at + 1, "physically infeasible and bad")
                     keys.insert(
                         ring_at + 1,
@@ -4454,10 +4456,11 @@ def _decade_ticks(low: float, high: float, decade_ticks: Sequence[float]) -> lis
     ]
 
 
-# Most items in one panel of an item view: the four item colors, so no color repeats in a
-# panel. Most panels of a split item view: more items than these panels hold stay in one panel,
-# where only the highest and lowest lines are named.
-_ITEMS_PER_PANEL = 4
+# Most items in one panel of an item view: the item colors that stay apart by color alone, so
+# no color repeats in a panel and the dashed line keeps its meaning (before trimming). Most
+# panels of a split item view: more items than these panels hold stay in one panel, where only
+# the highest and lowest lines are named.
+_ITEMS_PER_PANEL = ITEMS_PER_LINE_STYLE
 _MAX_ITEM_PANELS = 4
 
 
@@ -4474,7 +4477,7 @@ def _item_groups(items: int) -> list[range]:
     list of range
         One range for up to ``_ITEMS_PER_PANEL`` items, or for more than ``_MAX_ITEM_PANELS``
         such panels hold. Otherwise the fewest panels that hold ``_ITEMS_PER_PANEL`` items each,
-        with sizes as equal as possible: 15 items give four panels of 4, 4, 4, and 3.
+        with sizes as equal as possible: 15 items give three panels of 5 each.
     """
     if items <= _ITEMS_PER_PANEL or items > _ITEMS_PER_PANEL * _MAX_ITEM_PANELS:
         return [range(items)]
@@ -4689,7 +4692,7 @@ def _metric_views(
     # stages) therefore take the item colors; more items repeat the colors with other markers
     # or hatches. Grey stays reserved for the phase shading and other neutral elements.
     green, red, grey = GOOD_COLOR, BAD_COLOR, PHASE_COLOR
-    blue, _, yellow, purple = ITEM_COLORS
+    blue, _, yellow, purple = ITEM_COLORS[:4]
     identity = list(ITEM_COLORS)
     region = "total" if component else "box"
     scale = _normalization_scale(metrics)
@@ -5191,8 +5194,8 @@ def _metric_views(
             group_index = next(g for g, group in enumerate(groups) if index in group)
             axis = panels[group_index]
             entries = panel_entries[group_index]
-            # Colors and markers follow the position in the panel: within a panel of up to four
-            # items, every item has its own color and marker.
+            # Colors and markers follow the position in the panel: within a panel of up to
+            # _ITEMS_PER_PANEL items, every item has its own color and marker.
             position = index - groups[group_index].start
             color = identity[position % len(identity)]
             marker = _ITEM_MARKERS[position % len(_ITEM_MARKERS)]
@@ -6780,7 +6783,7 @@ def _metric_views(
                             **styled(
                                 color=identity[index % len(identity)],
                                 linestyle=_STAGE_LINESTYLES[
-                                    (index // len(identity)) % len(_STAGE_LINESTYLES)
+                                    (index // ITEMS_PER_LINE_STYLE) % len(_STAGE_LINESTYLES)
                                 ],
                                 marker=_ITEM_MARKERS[index % len(_ITEM_MARKERS)],
                                 label=label,
@@ -7349,8 +7352,8 @@ def plot_box_metrics(
       largest measure after trimming is marked on the top edge and named with its value in a
       caption note; the axis stops at 2.5 times that largest measure.
     - ``IntervalSizeNormalized``: the interval width of each design variable before and after
-      trimming, divided by its design-space width. From 5 to 16 variables, the lines split into
-      stacked panels of at most four variables, so no item color repeats in a panel.
+      trimming, divided by its design-space width. From 7 to 24 variables, the lines split into
+      stacked panels of at most six variables, so no item color repeats in a panel.
     - ``IntervalBounds``: where the box sits in the design space, one panel per variable (up to
       six; the figure grows 1.1 inch for each panel beyond two). It needs a
       :class:`~designoptpy.sso.BoxOptimizationResult` whose iterations keep their candidate boxes

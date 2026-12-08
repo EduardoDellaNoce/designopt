@@ -1122,6 +1122,18 @@ pub(crate) fn missing_pattern(svg: &mut String) {
     .unwrap();
 }
 
+/// Define the red hatch pattern `infeasible` of an infeasible region: a faint red fill under
+/// diagonal red lines 6 pixels apart across the lines (about 0.085 inch along a horizontal). The
+/// fine hatch reads as a texture, so it stays apart from contour lines when color is lost.
+pub(crate) fn infeasible_pattern(svg: &mut String) {
+    write!(
+        svg,
+        "<defs><pattern id=\"infeasible\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{red}\" fill-opacity=\"0.06\"/><path d=\"M0,0v6\" stroke=\"{red}\" stroke-opacity=\"0.45\" stroke-width=\"1.2\"/></pattern></defs>",
+        red = hex(crate::style::BAD_COLOR)
+    )
+    .unwrap();
+}
+
 /// Draw one history line, with markers for sparse records, and close the canvas.
 /// Nonfinite coordinates or values omit their record and break the line. A record with a finite
 /// coordinate and a nonfinite value gets an open grey triangle on the horizontal axis.

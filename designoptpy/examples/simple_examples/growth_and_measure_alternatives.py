@@ -419,7 +419,7 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
     )
 
     if len(runs) > len(ITEM_COLORS):
-        raise ValueError("draw_alternatives draws at most four runs")
+        raise ValueError(f"draw_alternatives draws at most {len(ITEM_COLORS)} runs")
     with plt.rc_context(figure_style()):
         figure = plt.figure(figsize=(10.0, 5.0))
         try:

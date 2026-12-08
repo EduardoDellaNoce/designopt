@@ -35,11 +35,14 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.font_manager import FontProperties
+from matplotlib.legend import Legend
+from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch, Rectangle
 from matplotlib.patheffects import withStroke
 from matplotlib.text import Annotation
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, ScalarFormatter
+from matplotlib.transforms import Transform
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
@@ -439,6 +442,128 @@ def _spatial_quiver(
     return arrow
 
 
+GRADIENT_SHAFT_DASHES: tuple[float, tuple[float, float]] = (0.0, (1.5, 1.0))
+"""Dash pattern of the gradient-arrow shaft, in units of the 1.5-point line width.
+
+Matplotlib scales a dash pattern by the line width, so the dashes are 2.25 points long with
+1.5-point gaps: clearly shorter than the 3.7-point dashes of the grey step line.
+"""
+
+
+def _dashed_spatial_arrow(
+    axis: Axes,
+    start: np.ndarray,
+    delta: np.ndarray,
+    options: Mapping[str, object],
+) -> list[Artist]:
+    """Draw one arrow with a patterned shaft and a solid filled head, in data units.
+
+    A quiver arrow is one filled polygon, so its shaft cannot be dashed. This arrow is two
+    patches instead: a shaft along the whole vector with the ``linestyle`` of ``options``, and
+    a filled head at the tip, of the size of the quiver heads. Three-dimensional arrows use
+    :class:`_Arrow3D` for both parts.
+
+    Parameters
+    ----------
+    axis : Axes
+        Target axes; three-coordinate vectors require ``Axes3D``.
+    start : np.ndarray
+        Arrow origin, shape (2,) or (3,).
+    delta : np.ndarray
+        Arrow displacement, the shape of ``start``.
+    options : Mapping[str, object]
+        ``FancyArrowPatch`` properties of both parts, such as ``color``, ``linestyle``, and
+        ``gid``. The head is always solid.
+
+    Returns
+    -------
+    list[Artist]
+        The shaft and the head, or no artist for a zero ``delta``.
+    """
+    if not np.any(delta):
+        return []
+    tip = start + delta
+    # The head patch spans the last thousandth of the vector; its drawn size comes from
+    # mutation_scale, so this span sets only the direction.
+    base = tip - 1e-3 * delta
+    shaft_options = _artist_options({"arrowstyle": "-"}, options)
+    head_options = _artist_options(
+        {"arrowstyle": "-|>", "mutation_scale": 14.0},
+        {**options, "linestyle": "-", "label": "_nolegend_"},
+    )
+    parts: list[Artist] = []
+    for (low, high), part_options in (((start, tip), shaft_options), ((base, tip), head_options)):
+        if start.size == 2:
+            parts.append(
+                axis.add_patch(
+                    FancyArrowPatch(
+                        (float(low[0]), float(low[1])),
+                        (float(high[0]), float(high[1])),
+                        **{"shrinkA": 0.0, "shrinkB": 0.0, **part_options},
+                    )
+                )
+            )
+        else:
+            arrow = _Arrow3D(low, high, **part_options)
+            axis.add_artist(arrow)
+            parts.append(arrow)
+    return parts
+
+
+class _ArrowKey(Line2D):
+    """Legend proxy of a vector arrow, drawn by :class:`_ArrowKeyHandler`.
+
+    Parameters
+    ----------
+    color : object
+        Matplotlib color of the arrow.
+    shaft_style : object
+        Matplotlib line style of the shaft, such as ``"-"`` or :data:`GRADIENT_SHAFT_DASHES`.
+    """
+
+    def __init__(self, color: object, shaft_style: object) -> None:
+        super().__init__([], [], color=cast(Any, color), linewidth=1.5)
+        self.shaft_style = shaft_style
+
+
+class _ArrowKeyHandler(HandlerBase):
+    """Legend handler that draws an :class:`_ArrowKey` as a shaft with a filled head."""
+
+    def create_artists(
+        self,
+        legend: Legend,
+        orig_handle: Artist,
+        xdescent: float,
+        ydescent: float,
+        width: float,
+        height: float,
+        fontsize: float,
+        trans: Transform,
+    ) -> list[Artist]:
+        """Return the shaft and the head of the key of ``orig_handle``."""
+        key = cast(_ArrowKey, orig_handle)
+        middle = height / 2.0 - ydescent
+        left, right = -xdescent, width - xdescent
+        common: dict[str, Any] = {
+            "color": key.get_color(),
+            "linewidth": key.get_linewidth(),
+            "shrinkA": 0.0,
+            "shrinkB": 0.0,
+            "transform": trans,
+        }
+        shaft = FancyArrowPatch(
+            (left, middle), (right, middle), arrowstyle="-", linestyle=key.shaft_style, **common
+        )
+        head = FancyArrowPatch(
+            (right - 1.0, middle), (right, middle), arrowstyle="-|>", mutation_scale=14.0, **common
+        )
+        return [shaft, head]
+
+
+# The handler serves only the arrow keys of this module, so other legends are unchanged.
+Legend.update_default_handler_map({_ArrowKey: _ArrowKeyHandler()})
+
+
 class _Arrow3D(FancyArrowPatch):
     """Arrow between two points of three-dimensional axes, drawn in the screen plane.
 
@@ -816,24 +941,26 @@ def plot_point_gradient_progress(
             math_fontfamily=plt.rcParams["mathtext.fontset"],
         )
         # The arrows lie above the step-end and final-design markers, so their heads stay visible.
+        # The gradient arrow has a short-dashed shaft (GRADIENT_SHAFT_DASHES), so it differs from
+        # the solid search-direction arrow also when color is lost.
         gradient_options = _artist_options(
-            {"color": item_color(3), "linewidth": 1.5, "label": "gradient (ascent)", "zorder": 4.3},
+            {
+                "color": item_color(3),
+                "linewidth": 1.5,
+                "linestyle": GRADIENT_SHAFT_DASHES,
+                "label": "gradient (ascent)",
+                "zorder": 4.3,
+            },
             styles.gradient_arrow,
         )
         search_options = _artist_options(
             {"color": item_color(0), "linewidth": 1.5, "label": "search direction", "zorder": 4.3},
             styles.search_direction_arrow,
         )
-        # Proxy symbols list the arrows, which each frame creates again.
+        # Proxy symbols list the arrows, which each frame creates again. Each key draws the
+        # shaft (solid or dashed) and the filled head of its arrow.
         arrow_symbols = [
-            Line2D(
-                [],
-                [],
-                linestyle="None",
-                marker=r"$\rightarrow$",
-                markersize=14.0,
-                color=options.get("color"),
-            )
+            _ArrowKey(options.get("color", NEUTRAL_COLOR), options.get("linestyle", "-"))
             for options in (gradient_options, search_options)
         ]
         full_limits = [
@@ -940,8 +1067,8 @@ def plot_point_gradient_progress(
                 (step.gradient, step.search_direction),
                 bounds_high[:dimension] - bounds_low[:dimension],
             )
-            vector_artists.append(
-                _spatial_quiver(
+            vector_artists.extend(
+                _dashed_spatial_arrow(
                     iteration_axis,
                     previous,
                     gradient_scale * np.asarray(step.gradient, dtype=np.float64),

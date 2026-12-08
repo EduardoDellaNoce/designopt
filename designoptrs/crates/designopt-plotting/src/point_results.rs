@@ -13,9 +13,9 @@ use crate::frame::{
 };
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
-    BACKGROUND_COLOR, BAD_COLOR, BOUNDS_OUTLINE_COLOR, FIELD_LINE_COLOR, GOOD_COLOR, NEUTRAL_COLOR,
-    ORDER_EDGE_COLOR, PHASE_COLOR, POPULATION_RING_COLOR, SURFACE_HIGH, SURFACE_LOW, blend,
-    darker_color, hex, item_color,
+    BACKGROUND_COLOR, BAD_COLOR, BOUNDS_OUTLINE_COLOR, FIELD_LINE_COLOR, GOOD_COLOR,
+    ITEMS_PER_LINE_STYLE, NEUTRAL_COLOR, ORDER_EDGE_COLOR, PHASE_COLOR, POPULATION_RING_COLOR,
+    SURFACE_HIGH, SURFACE_LOW, blend, darker_color, hex, item_color,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, Camera3d, Canvas, Decor, FigureOptions, Point3d, Result, Scene3d,
@@ -36,8 +36,8 @@ const MAX_BOUNDARY_ENTRIES: usize = 4;
 const MAX_PANELS: usize = 64;
 /// Dot pattern of reference lines, such as the final value and the zero line.
 const DOT: &str = "1.5 3.5";
-/// Dash patterns that tell apart the fifth and later design variables, which repeat the four item
-/// colors: solid, dashed, dotted, dash-dot.
+/// Dash patterns of the groups of [`ITEMS_PER_LINE_STYLE`] design variables: solid, dashed, dotted,
+/// dash-dot. The seventh and later variables take a dash in addition to their item color.
 const SERIES_DASHES: [Option<&str>; 4] = [None, Some("6 3"), Some("1.5 3"), Some("6 3 1.5 3")];
 /// Dash patterns of inequality boundaries 1, 2, 3, 4 (then repeated): solid, dash-dot, dotted,
 /// dash-dot-dot, scaled by the 1.6-pixel line width.
@@ -329,7 +329,7 @@ pub struct PointResultFigure {
 ///
 /// | Panel | Condition | Content |
 /// | --- | --- | --- |
-/// | `DesignHistory` | always | every design variable against the iteration; item colors, equal-area markers, a dash for the fifth and later variables; legend above |
+/// | `DesignHistory` | always | every design variable against the iteration; item colors, equal-area markers, a dash for the seventh and later variables; legend above |
 /// | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green circles at feasible records and red crosses at infeasible designs |
 /// | `Normalized`, `NormalizedError` | `make_normalized_design_variable_plots` | each column normalized by its two finite bounds, otherwise by its history range (legend suffix `" (history range)"`); fixed intervals and constant histories map to zero; vertical range `[-0.05, 1.05]`, so markers at zero stay whole; then `normalized[last] - normalized` with a dotted zero line |
 /// | `Individual(i)`, `IndividualError(i)` | `make_individual_design_variable_plots`, per column | the values (vertical range from the display limits with `use_design_space_as_axis_limits`) and `x[last] - x` with a dotted zero line; all difference panels share one vertical range |
@@ -1010,11 +1010,11 @@ fn variable_names(names: &[String], count: usize, prefix: &str) -> Option<Vec<St
     }
 }
 
-/// Return the dash of design-variable series `index`: the first four variables are solid, the next
-/// four dashed, and so on. In a dense history, which has no markers, neighbors also differ:
-/// variable `i` takes pattern `(i + i / 4) mod 4`.
+/// Return the dash of design-variable series `index`: the first [`ITEMS_PER_LINE_STYLE`] (six)
+/// variables are solid, the next six dashed, and so on. In a dense history, which has no markers,
+/// neighbors also differ: variable `i` takes pattern `(i + i / 6) mod 4`.
 fn series_dash(index: usize, dense: bool) -> Option<&'static str> {
-    let group = index / 4;
+    let group = index / ITEMS_PER_LINE_STYLE;
     SERIES_DASHES[if dense { index + group } else { group } % SERIES_DASHES.len()]
 }
 
@@ -2192,12 +2192,7 @@ fn draw_contour_panel(
     }
     // The infeasible region: a red hatch over the cells with a positive corner mean.
     if let Some(largest) = &infeasible {
-        write!(
-            canvas.svg,
-            "<defs><pattern id=\"infeasible\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{red}\" fill-opacity=\"0.06\"/><path d=\"M0,0v6\" stroke=\"{red}\" stroke-opacity=\"0.45\" stroke-width=\"1.2\"/></pattern></defs>",
-            red = hex(BAD_COLOR)
-        )
-        .unwrap();
+        crate::chart::infeasible_pattern(&mut canvas.svg);
         let cells = cell_runs(
             &canvas,
             x_nodes,

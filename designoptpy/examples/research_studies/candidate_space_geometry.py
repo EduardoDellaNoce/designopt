@@ -1024,7 +1024,7 @@ def _draw_score(axes: Axes, grid: tuple[FloatArray, ...], *, boundary: FloatArra
     Notes
     -----
     The score is signed (at most zero inside), so the contours take the signed colormap with
-    limits symmetric about zero: blue below zero, grey at zero, and purple above. The boundary
+    limits symmetric about zero: blue below zero, grey at zero, and ochre above. The boundary
     is dark grey, so it stays apart from the blue negative contours. Proportional spacing
     places each level line at its score on the colorbar.
     """

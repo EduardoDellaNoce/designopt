@@ -513,16 +513,6 @@ def _line_shade(color: str) -> str:
     return to_hex(darker_color(color, _LINE_SHADE)) if is_light_color(color) else color
 
 
-def _series_color(position: int) -> str:
-    """Return the color of a run that gets its own color, by zero-based position.
-
-    Positions 0 to 3 get the four item colors, and positions 4 to 7 darker shades of them, so
-    a fifth run does not repeat the color of the first. The cycle then repeats.
-    """
-    color = item_color(position)
-    return color if position % 8 < len(ITEM_COLORS) else to_hex(darker_color(color, 0.62))
-
-
 def _identifier(text: str) -> str:
     """Return a case ID or option name as figure text that reads exactly as typed.
 
@@ -2571,7 +2561,7 @@ def _history_styles(
         defaults of every run and of its legend key.
     highlighted : sequence of int, default=()
         Positions of the runs that keep an item color in a batch of many runs, such as the
-        non-dominated runs of the cost view; at most four are used.
+        non-dominated runs of the cost view; at most one per item color is used.
 
     Returns
     -------
@@ -2620,7 +2610,7 @@ def _history_styles(
                 ]
                 reference_position += 1
             else:
-                color = _series_color(position)
+                color = item_color(position)
                 marker = _RUN_MARKERS[position % len(_RUN_MARKERS)]
                 line_style = _LINE_STYLES[position % len(_LINE_STYLES)]
                 position += 1
@@ -3491,7 +3481,7 @@ def _comparison_figures(
     figures: list[Figure] = []
     final = _final_values(metrics, lambda item: _last(measure(item), "measure"))
     # With many runs, the non-dominated runs of the cost view keep an item color, so the
-    # reader can follow the runs that matter; the four item colors limit them to four.
+    # reader can follow the runs that matter; the eight item colors limit them to eight.
     references = set(_reference_indices(cases))
     highlighted = [
         index for index in _non_dominated(final[0], final[2]) if index not in references
@@ -4916,8 +4906,8 @@ def plot_batch_box_metrics(
           folder ``<case ID>``.
         - ``comparison``, ``PerformanceComparison-Evaluations``: the measure and the sample
           purity of every run over its total evaluations. With more than six runs, the
-          reference runs stay dark grey, the non-dominated runs (at most four) keep an item
-          color, and the other runs become grey context lines.
+          reference runs stay dark grey, the non-dominated runs (at most eight, one per item
+          color) keep an item color, and the other runs become grey context lines.
         - ``comparison``, ``PerformanceComparison-Cost``: the last measure against the total
           evaluations, one point per run labeled with its case ID, with the front of the
           non-dominated runs and, when it differs, the front of the runs with sample purity
@@ -5262,10 +5252,9 @@ def _series_styles(
     default_label : str
         Name of the run family in default labels, such as ``"box"``.
     colors : Sequence[object] | None
-        One color per series, or ``None`` for the item colors in run order, then darker
-        shades of them from the fifth run on (see :func:`_series_color`). Both families
-        start at the first item color, so the n-th box run and the n-th component run share
-        a color and differ in line style and marker.
+        One color per series, or ``None`` for the eight item colors in run order, then
+        repeated. Both families start at the first item color, so the n-th box run and the
+        n-th component run share a color and differ in line style and marker.
     markers, line_styles : Sequence[str] | str | None
         Shared or per-series markers and line styles. ``None`` selects one line pattern and
         one marker per run position of the family (``_FAMILY_LINE_STYLES`` and
@@ -5291,7 +5280,7 @@ def _series_styles(
         else tuple(labels)
     )
     shown_colors: tuple[object, ...] = (
-        tuple(_series_color(index) for index in range(count)) if colors is None else tuple(colors)
+        tuple(item_color(index) for index in range(count)) if colors is None else tuple(colors)
     )
     shown_markers = (
         (markers,) * count
@@ -5569,8 +5558,8 @@ def plot_sso_comparison_box_component_metrics(
         and ``ComparisonFinal`` rows add the method, because variant names often repeat
         across the methods.
     box_colors, component_colors : Sequence[object] | None, default=None
-        One Matplotlib color per run of the method; None gives the item colors in run order,
-        then darker shades of them from the fifth run on.
+        One Matplotlib color per run of the method; None gives the eight item colors in run
+        order, then repeats them.
     box_markers : Sequence[str] | str | None, default=None
         One marker for all box runs or one per run; None gives square, diamond, plus, cross,
         pentagon, and thin diamond in run order, then repeats.

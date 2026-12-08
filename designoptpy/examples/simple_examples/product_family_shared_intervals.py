@@ -142,6 +142,7 @@ def _draw_figure(result: SharedIntervalResult, path: Path | None) -> Figure:
 
     from designoptpy.core.plotting.figures import save_figure
     from designoptpy.core.plotting.style import (
+        ITEMS_PER_LINE_STYLE,
         PHASE_COLOR,
         darker_color,
         figure_size,
@@ -172,7 +173,7 @@ def _draw_figure(result: SharedIntervalResult, path: Path | None) -> Figure:
             for number, row in enumerate(overlays):
                 color = item_color(number)
                 # A light color (cyan, yellow) gets a darker marker outline, as the library
-                # views do. Item colors repeat after four overlays, so a fifth is also dashed.
+                # views do. The seventh and later overlays are also dashed (ITEMS_PER_LINE_STYLE).
                 edge = darker_color(color, 0.7) if is_light_color(color) else color
                 offset = -0.3 + 0.6 * (number + 0.5) / len(overlays)
                 lower, upper = result.pattern_bounds[row]
@@ -185,7 +186,7 @@ def _draw_figure(result: SharedIntervalResult, path: Path | None) -> Figure:
                         [member + 1 + offset, member + 1 + offset],
                         [lower, upper],
                         color=color,
-                        linestyle="-" if number < 4 else "--",
+                        linestyle="-" if number < ITEMS_PER_LINE_STYLE else "--",
                         linewidth=2.0,
                         marker=_MARKERS[number % len(_MARKERS)],
                         markersize=6,

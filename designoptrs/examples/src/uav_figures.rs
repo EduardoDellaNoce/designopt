@@ -84,7 +84,7 @@ use crate::uav_results::{
 };
 use crate::uav_seed_search::UavProblem;
 
-/// One color per product (zero-based) and per group of an assignment: the four item colors and dark grey.
+/// One color per product (zero-based) and per group of an assignment: the first four item colors and dark grey.
 /// Green and red stay reserved for good and bad designs.
 pub const PRODUCT_COLORS: [[u8; 3]; 5] = [BLUE, CYAN, YELLOW, PURPLE, NEUTRAL_COLOR];
 

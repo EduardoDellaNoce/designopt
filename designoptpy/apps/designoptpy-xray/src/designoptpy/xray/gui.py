@@ -132,6 +132,7 @@ from designoptpy.core.configuration import (
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
+    INFEASIBLE_RING_COLOR,
     NEUTRAL_COLOR,
     darker_color,
     figure_style,
@@ -344,13 +345,14 @@ _VALID_EDGE_SHADE = 0.55
 # filled circles are valid designs and red open rings are physically infeasible designs, so the
 # fill (filled or open) separates the two classes also in grayscale. A ring stays open, so a
 # requirement shape drawn on the same row stays visible inside it. The ring is wider than the
-# requirement shapes, so a small gap separates it from a shape inside, and a darker shade of the
-# red separates it from a red requirement shape. Model-rejected rows have no model result,
+# requirement shapes, so a small gap separates it from a shape inside, and the much darker red
+# INFEASIBLE_RING_COLOR separates it from a red requirement shape.
+# Model-rejected rows have no model result,
 # which is neither good nor bad, so they are dark gray open squares.
 _VALID_STYLE: dict[str, object] = {"c": GOOD_COLOR, "marker": "o", "s": 16, "linewidths": 0.5}
 _INFEASIBLE_STYLE: dict[str, object] = {
     "facecolors": "none",
-    "edgecolors": darker_color(BAD_COLOR, 0.75),
+    "edgecolors": INFEASIBLE_RING_COLOR,
     "marker": "o",
     "s": 36,
     "linewidths": 1.0,
@@ -3912,7 +3914,7 @@ class XRayController:
                 )
             )
         _, ring, text = collected.get(
-            "infeasible", (BAD_COLOR, darker_color(BAD_COLOR, 0.75), "Physically infeasible")
+            "infeasible", (BAD_COLOR, INFEASIBLE_RING_COLOR, "Physically infeasible")
         )
         styles.append(
             (

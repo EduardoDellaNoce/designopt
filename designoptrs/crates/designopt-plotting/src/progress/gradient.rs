@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, DENSE_POINTS, LANDMARK_COUNT, Placed, arrow_svg, at_end, bottom_aligned,
-    box_edges_3d, check_contour, check_records, compose, coordinate_limits, draw_bounds_outline,
-    draw_neutral_contour_background, entry, fitted_canvas, group, pair_panel_limits, panel_options,
-    push_arrow_3d, shaped_cell, shown_frame, variable_names,
+    ARROW_HEAD, DENSE_POINTS, GRADIENT_SHAFT_DASH, LANDMARK_COUNT, Placed, arrow_svg, at_end,
+    bottom_aligned, box_edges_3d, check_contour, check_records, compose, coordinate_limits,
+    draw_bounds_outline, draw_neutral_contour_background, entry, fitted_canvas, group,
+    pair_panel_limits, panel_options, push_arrow_3d, shaped_cell, shown_frame, variable_names,
 };
 use crate::diagnostic::{halo_text, label_check};
 use crate::field::ContourData;
@@ -550,12 +550,14 @@ fn local_panel(
             "gradient (ascent)",
             Handle::VectorArrow {
                 color: item_color(3),
+                dash: Some(GRADIENT_SHAFT_DASH),
             },
         ),
         entry(
             "search direction",
             Handle::VectorArrow {
                 color: item_color(0),
+                dash: None,
             },
         ),
         entry(
@@ -661,9 +663,15 @@ fn local_panel(
         );
         group(&mut canvas.svg, "final-design", &marks);
     }
-    for (index, (class, name, color)) in [
-        ("gradient-arrow", "∇f", item_color(3)),
-        ("search-direction-arrow", "d", item_color(0)),
+    // The gradient shaft is short-dashed, so the two arrows differ also without color.
+    for (index, (class, name, color, dash)) in [
+        (
+            "gradient-arrow",
+            "∇f",
+            item_color(3),
+            Some(GRADIENT_SHAFT_DASH),
+        ),
+        ("search-direction-arrow", "d", item_color(0), None),
     ]
     .into_iter()
     .enumerate()
@@ -674,7 +682,7 @@ fn local_panel(
         };
         let tip_screen = canvas.point(tip[0], tip[1]);
         let mut arrow = String::new();
-        if arrow_svg(&mut arrow, start, tip_screen, color, 1.5, ARROW_HEAD) {
+        if arrow_svg(&mut arrow, start, tip_screen, color, 1.5, ARROW_HEAD, dash) {
             plotted += 1;
             // The name sits past the tip along the arrow, so it covers neither shaft nor head.
             let (dx, dy) = (tip_screen.0 - start.0, tip_screen.1 - start.1);
@@ -1149,7 +1157,8 @@ fn local_scene(
     let (mut plotted, mut skipped) = (2usize, 0usize);
     // Each arrow name has the color of its arrow and the tick-label size, without a chip.
     let mut label_styles = Vec::new();
-    for (index, (name, color)) in [("∇f", item_color(3)), ("d", item_color(0))]
+    // The gradient shaft is short-dashed, as in the two-variable view.
+    for (index, (name, color, dashed)) in [("∇f", item_color(3), true), ("d", item_color(0), false)]
         .into_iter()
         .enumerate()
     {
@@ -1161,7 +1170,15 @@ fn local_scene(
         // A head of 8 % of the half-width is about as long as the 10-pixel heads of the
         // two-variable view on the default panel.
         let head = 0.08 * geometry.half;
-        if !push_arrow_3d(&mut scene, start, delta, color, toward_viewer(), head) {
+        if !push_arrow_3d(
+            &mut scene,
+            start,
+            delta,
+            color,
+            toward_viewer(),
+            head,
+            dashed,
+        ) {
             continue;
         }
         plotted += 1;
@@ -1212,12 +1229,14 @@ fn local_scene(
             "gradient (ascent)",
             Handle::VectorArrow {
                 color: item_color(3),
+                dash: Some(GRADIENT_SHAFT_DASH),
             },
         ),
         entry(
             "search direction",
             Handle::VectorArrow {
                 color: item_color(0),
+                dash: None,
             },
         ),
         final_entry(animated, last),
