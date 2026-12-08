@@ -2110,8 +2110,9 @@ def plot_point_multiobjective_optimization_results(
     on a light-to-dark blue scale, with a colorbar. The colors therefore link a point of the front
     to its design. A final member that is in the archive gets a dark open circle around its
     archive marker; a final member that is not in the archive is a dark open square. Both lie on a
-    white halo, above the archive, so they stay visible on a dense archive. Their legend entries
-    count the final members, so members with one objective vector count separately.
+    white halo, above the archive, so they stay visible on a dense archive. Their legend entries,
+    "final, archived (m)" and "final, not archived (m)", count the final members, so members with
+    one objective vector count separately.
 
     Parameters
     ----------
@@ -2231,7 +2232,7 @@ def plot_point_multiobjective_optimization_results(
                 marks = objective_axis.scatter(
                     group[:, 0] if group.size else [],
                     group[:, 1] if group.size else [],
-                    label=f"final member, {state} ({count})",
+                    label=f"final, {state} ({count})",
                     **_artist_options(
                         {
                             "facecolors": "none",
@@ -2262,7 +2263,7 @@ def plot_point_multiobjective_optimization_results(
                         "linewidth": 0.8,
                         "marker": "None",
                         "zorder": 2.0,
-                        "label": "archive, joined in order of the first objective",
+                        "label": "archive, in first-objective order",
                     },
                     styles.objective_line,
                 ),
@@ -2571,7 +2572,6 @@ def _scalarized_columns(
     return masked, masked[-1] - masked, normalized, normalized[-1] - normalized
 
 
-@_close_new_figures_on_error
 def _note_final_stack(
     axis: Axes, points: FloatArray, shown: np.ndarray, marks: PathCollection
 ) -> Annotation | None:
@@ -2580,7 +2580,7 @@ def _note_final_stack(
     A converged run records its last designs at almost one point, under the final marker. A
     record whose center lies within one marker diameter of the final design on the page overlaps
     its marker. A note with a leader then states the count, ``"final + 3 earlier records here"``,
-    as the stack counts of the population stage views do. Call it when the layout is final.
+    as the stack counts of the population stage views do. Call it when the styled layout is final.
 
     Parameters
     ----------
@@ -2591,7 +2591,7 @@ def _note_final_stack(
     shown : np.ndarray
         Boolean mask, shape (n_designs,), of the drawn designs.
     marks : PathCollection
-        Colored markers of the drawn designs; their size gives the marker diameter.
+        Colored markers of the drawn designs; the size of the final marker gives its diameter.
 
     Returns
     -------
@@ -2602,10 +2602,11 @@ def _note_final_stack(
     figure = axis.get_figure(root=True)
     if figure is None or not shown[-1]:
         return None
-    dpi = figure.dpi
-    diameter = float(np.sqrt(marks.get_sizes()[0])) * dpi / 72.0
-    # The drawn designs on the page; the final design is the last one.
+    # The drawn designs on the page; the final design is the last one. A collection repeats its
+    # sizes over its markers, so one size or one size per marker both give the final size.
     page = axis.transData.transform(points[shown])
+    sizes = marks.get_sizes()
+    diameter = float(np.sqrt(sizes[(page.shape[0] - 1) % sizes.size])) * figure.dpi / 72.0
     count = int(np.count_nonzero(np.hypot(*(page[:-1] - page[-1]).T) < diameter))
     if count == 0:
         return None
@@ -2653,6 +2654,7 @@ def _note_final_stack(
     return note
 
 
+@_close_new_figures_on_error
 def plot_point_scalarized_objective_results(
     result: OptimizationResult,
     *,
@@ -3011,10 +3013,19 @@ def plot_point_scalarized_objective_results(
         )
     _finish_owned_figure(figure)
     _center_legends([projection_axes[0], normalized_axis])
-    # The marker overlap is measured on the page, so the notes wait for the final layout.
-    with _figure_context(True):
-        for stack in stacks:
-            _note_final_stack(*stack)
+
+    def note_final_stacks() -> None:
+        """Add the final-stack notes to the styled figure, before it is saved."""
+        # The marker overlap is measured on the page, so the notes wait for the plot options
+        # (limits, fonts) and the layout that follows them.
+        figure.draw_without_rendering()
+        with _figure_context(True):
+            for stack in stacks:
+                _note_final_stack(*stack)
+
     return _finalize_plot(
-        PlotResult(figure, axes), plot_options, "scalarized_objective_results.png"
+        PlotResult(figure, axes),
+        plot_options,
+        "scalarized_objective_results.png",
+        before_saving=note_final_stacks,
     )

@@ -2220,7 +2220,8 @@ def _label_points(
     whose box stays inside the axes, covers no marker, overlaps no earlier label, and lies
     closer to its own point than to any other point, so a reader cannot attach it to a
     neighbor: without a leader, twice as near. A label beside its point starts
-    :data:`_LABEL_GAP` points outside the drawn radius of the largest mark of its group.
+    :data:`_LABEL_GAP` points outside the drawn radius of the largest mark of its group, and
+    every label box keeps that gap from the drawn edge of each mark of its group.
     Beside a point in a vertical stack, a point of the same column counts by its vertical
     distance: the label box reaches at most one third of the way to it. A label without such a
     position is left out and reported. Labels do not take part in the constrained layout, so they
@@ -2425,8 +2426,11 @@ def _label_points(
                     )
                 )
             )
-            # The label also covers none of its own markers.
-            clear = clear and float(np.hypot(own_x, own_y).min()) > 0.6 * radius
+            # The label keeps the gap from the drawn edge of each own mark, at its own center:
+            # the members of a group can have other centers and other radii. The half pixel
+            # absorbs the rounding of a text box placed exactly at the gap.
+            edges = (np.asarray([point_radii[index] for index in group]) + _LABEL_GAP) * dpi / 72.0
+            clear = clear and bool(np.all(np.hypot(own_x, own_y) >= edges - 0.5))
             center = np.array([0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)])
             if clear and not leader and others.size:
                 # A long label beside its point could still be read as belonging to a

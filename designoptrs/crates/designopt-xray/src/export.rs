@@ -192,7 +192,8 @@ impl XRaySession {
     /// samples (for stored rows, how many points it shows), the box bounds of the pair, that the
     /// samples are evidence and not proof, and which violated requirement a bad sample shows.
     /// Above 1500 rows, the marks overlap: the note says so, and, when `style.box_shares` is
-    /// `None`, the key lists the share of each class inside the solution box.
+    /// `None` and the box holds rows, the key lists the share of each class inside the solution
+    /// box.
     ///
     /// Output: the SVG of [`designopt_plotting::projection_svg`] with the projection rows, their
     /// labels (`Projection::row_labels`), the design and solution-box bounds of the pair, and
@@ -1166,9 +1167,14 @@ fn styled_projection_svg_of(
     }
     if rows > DENSE_ROWS {
         // The marks overlap, so the key lists the share of each class inside the box; every
-        // mark stays drawn, so no failure is hidden.
+        // mark stays drawn, so no failure is hidden. An empty box has no shares to list.
+        let shares = if inside.is_empty() {
+            ""
+        } else {
+            "; the key lists the share of each class inside the solution box"
+        };
         method.push(format!(
-            "The {} {noun}s overlap at this density; the key lists the share of each class inside the solution box.",
+            "The {} {noun}s overlap at this density{shares}.",
             with_thousands(rows)
         ));
         if style.box_shares.is_none() {

@@ -8,13 +8,19 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import NoReturn
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 from point_plot_fixtures import single_step_result
 
 from designoptpy.core.arrays import FloatArray
-from designoptpy.point.plotting import PlotResult, plot_point_scalarized_objective_results
+from designoptpy.point.plotting import (
+    PlotOptions,
+    PlotResult,
+    ProgressStyleOptions,
+    plot_point_scalarized_objective_results,
+)
 from designoptpy.point.problem import ConstraintValues, OptimizationProblem
 from designoptpy.point.results import (
     EvaluationCounts,
@@ -211,21 +217,21 @@ def test_scalarized_view_rejects_an_empty_name_tuple() -> None:
         plot_point_scalarized_objective_results(_scalarized_result(), objective_value_names=())
 
 
+def _stack_notes(plot: PlotResult) -> list[str]:
+    """Return the texts of the final-stack notes of a scalarized view."""
+    return [
+        text.get_text()
+        for axis in plot.axes
+        for text in axis.texts
+        if text.get_gid() == "scalarized-final-stack"
+    ]
+
+
 def test_scalarized_projection_counts_the_records_under_the_final_marker() -> None:
     """A note counts the earlier records that share the place of the final marker."""
-
-    def notes(plot: PlotResult) -> list[str]:
-        """Return the texts of the final-stack notes of a view."""
-        return [
-            text.get_text()
-            for axis in plot.axes
-            for text in axis.texts
-            if text.get_gid() == "scalarized-final-stack"
-        ]
-
     base = _scalarized_result()
     # The path (0, 0), (0.5, 0), (1, 0) spreads its records, so no note is drawn.
-    assert notes(plot_point_scalarized_objective_results(base)) == []
+    assert _stack_notes(plot_point_scalarized_objective_results(base)) == []
     designs = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
     scalars = 0.5 * np.sum(_two_objectives(designs), axis=1)
     converged = replace(
@@ -237,6 +243,50 @@ def test_scalarized_projection_counts_the_records_under_the_final_marker() -> No
             for index, (design, scalar) in enumerate(zip(designs[1:], scalars[1:], strict=True), 1)
         ),
     )
-    assert notes(plot_point_scalarized_objective_results(converged)) == [
+    assert _stack_notes(plot_point_scalarized_objective_results(converged)) == [
         "final + 2 earlier records here"
     ]
+
+
+def test_scalarized_stack_count_uses_the_styled_limits_and_the_final_marker_size() -> None:
+    """The stack count follows the plot-option limits and the size of the final marker."""
+    result = _scalarized_result()
+    close = np.array([[0.0, 0.0], [0.99, 0.0], [1.0, 0.0]])
+    assert _stack_notes(plot_point_scalarized_objective_results(result, base_objectives=close)) == [
+        "final + 1 earlier record here"
+    ]
+    # The narrow x limits place the two records about 9 px apart, more than a 7 px marker.
+    zoomed = PlotOptions(axes_options={"xlim": (0.9, 1.1)})
+    assert (
+        _stack_notes(
+            plot_point_scalarized_objective_results(
+                result, base_objectives=close, plot_options=zoomed
+            )
+        )
+        == []
+    )
+    # About 9 px apart: outside a default marker, inside a large final marker of 400 pt^2.
+    apart = np.array([[0.0, 0.0], [0.95, 0.0], [1.0, 0.0]])
+    assert (
+        _stack_notes(plot_point_scalarized_objective_results(result, base_objectives=apart)) == []
+    )
+    large_final = ProgressStyleOptions(optimum_candidate={"s": [1.0, 1.0, 400.0]})
+    assert _stack_notes(
+        plot_point_scalarized_objective_results(
+            result, base_objectives=apart, style_options=large_final
+        )
+    ) == ["final + 1 earlier record here"]
+
+
+def test_scalarized_view_closes_its_figure_when_the_plot_options_fail() -> None:
+    """A failed call closes the figure that it created and keeps the open figures."""
+    figure = plt.figure()
+    try:
+        before = plt.get_fignums()
+        with pytest.raises(ValueError, match="dpi must be finite and positive"):
+            plot_point_scalarized_objective_results(
+                _scalarized_result(), plot_options=PlotOptions(save_options={"dpi": -1})
+            )
+        assert plt.get_fignums() == before
+    finally:
+        plt.close(figure)

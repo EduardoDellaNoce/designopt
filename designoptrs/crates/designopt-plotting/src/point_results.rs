@@ -3106,12 +3106,12 @@ fn magnification(designs: ArrayView2<'_, f64>) -> Option<(usize, usize, f64)> {
 /// Objective panel (heading "objective space; archive: non-dominated set found, not a certified
 /// Pareto front"): the archive rows sorted by the first objective (stable for ties), drawn as
 /// markers colored by their first objective on the light-to-dark blue order ramp ("archive
-/// design"). An archive of at most 40 rows is also joined by a line ("archive,
-/// joined in order of the first objective", drawn with the renderer `line_type`); a denser archive
+/// design"). An archive of at most 40 rows is also joined by a line, in the order of the first
+/// objective ("archive, in first-objective order", drawn with the renderer `line_type`); a denser archive
 /// covers such a line with its markers, so it has none. With `show_population`, each final member
 /// with finite values that equals an archive row exactly gets an open dark circle around its
-/// archive marker ("final member, archived (m)"), and each other final member with finite values
-/// is an open dark square ("final member, not archived (m)"); `m` counts the members of the
+/// archive marker ("final, archived (m)"), and each other final member with finite values
+/// is an open dark square ("final, not archived (m)"); `m` counts the members of the
 /// entry, so members with one objective vector count separately. Both marks lie on a white halo, drawn last. `Stem` draws one stem from zero per archive row
 /// instead of the line, and the vertical range then includes zero. With `SemilogX`, `SemilogY`, or `LogLog`, an archive marker or a ring whose
 /// displayed objective is not positive on a logarithmic axis has no position: it is omitted,
@@ -3277,7 +3277,7 @@ pub fn pareto_archive_svg(
     }
     if drawn_inside > 0 {
         legend.push(LegendEntry {
-            text: format!("final member, archived ({})", inside.len()),
+            text: format!("final, archived ({})", inside.len()),
             handle: Handle::OpenMarker {
                 color: outside_member_color(),
                 shape: Shape::Circle,
@@ -3287,7 +3287,7 @@ pub fn pareto_archive_svg(
     }
     if drawn_rings > 0 {
         legend.push(LegendEntry {
-            text: format!("final member, not archived ({})", ringed.len()),
+            text: format!("final, not archived ({})", ringed.len()),
             handle: Handle::OpenMarker {
                 color: outside_member_color(),
                 shape: Shape::Square,
@@ -3300,7 +3300,7 @@ pub fn pareto_archive_svg(
     let front_color = NEUTRAL_COLOR;
     if drawn_archive > 0 && joined {
         legend.push(LegendEntry {
-            text: "archive, joined in order of the first objective".into(),
+            text: "archive, in first-objective order".into(),
             handle: Handle::Line {
                 color: front_color,
                 width: 1.2,

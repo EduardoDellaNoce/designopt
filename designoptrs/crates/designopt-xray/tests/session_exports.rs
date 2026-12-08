@@ -284,8 +284,14 @@ fn styled_projection_export_draws_one_bad_class_without_a_marker_criterion() {
 /// A dense styled export keeps every mark and adds the class shares inside the solution box to the key.
 #[test]
 fn dense_styled_projection_export_lists_the_class_shares_in_the_box() {
-    let export = |samples: usize| {
-        let session = styled_session(|config| config.samples_per_pair = samples);
+    let export = |samples: usize, empty_box: bool| {
+        let session = styled_session(|config| {
+            config.samples_per_pair = samples;
+            if empty_box {
+                // A box of zero width in x_1 holds none of the random samples.
+                config.variables[0].box_upper = config.variables[0].box_lower;
+            }
+        });
         let style = designopt_xray::projection_style(session.domain.config()).unwrap();
         session
             .projection_svg_with_style(
@@ -296,13 +302,18 @@ fn dense_styled_projection_export_lists_the_class_shares_in_the_box() {
             )
             .unwrap()
     };
-    let sparse = export(64);
+    let sparse = export(64, false);
     assert!(!sparse.svg.contains("Inside the solution box"));
-    let dense = export(1600);
+    let dense = export(1600, false);
     assert_eq!(dense.plotted, 1600);
-    assert!(dense.svg.contains("overlap at this density"));
+    assert!(dense.svg.contains("overlap at this density; the key lists"));
     assert!(dense.svg.contains(">Inside the solution box:</text>"));
     assert!(dense.svg.contains(">Good design: "));
+    // Without rows inside the box, the note promises no shares.
+    let empty = export(1600, true);
+    assert!(empty.svg.contains("overlap at this density."));
+    assert!(!empty.svg.contains("the key lists"));
+    assert!(!empty.svg.contains("Inside the solution box"));
 }
 
 /// The marker area `s`, edge width `linewidths`, and opacity `alpha` reach the styled export in the units of the window.

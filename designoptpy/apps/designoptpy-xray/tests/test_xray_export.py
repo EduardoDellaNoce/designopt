@@ -94,6 +94,11 @@ def test_projection_key_lists_the_good_class_with_zero_marks() -> None:
         assert any(label.endswith("(2)") for label in labels[1:])
         # The empty class collection still draws its key symbol.
         assert controller._projection_key((0, 1), 100.0, "white").shape[0] > 0
+        # A configured label keeps the entry.
+        controller.domain.configure(plot_options_valid={"label": "acceptable design"})
+        controller.refresh(evaluate=False)
+        _, labels = controller._projection_key_entries((0, 1))
+        assert labels[0] == "Acceptable design (0)"
     finally:
         controller.close()
 

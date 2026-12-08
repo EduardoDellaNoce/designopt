@@ -2743,6 +2743,9 @@ def plot_selective_projection(
             physical_feasibility_upper_limit=physical_feasibility_upper_limit,
             batch_across_pairs=batch_across_pairs,
         )
+        # The valid (or good) collection of each panel, the last one that plot_projection
+        # returns; the legend finds the class by it and not by its configured label.
+        valid_artists: list[PathCollection] = []
         for subplot, projection in zip(axes_flat, projections, strict=False):
             first, second = projection.dimensions
             if axes_labels is not None:
@@ -2751,11 +2754,13 @@ def plot_selective_projection(
                 pair_labels = shared_axes_labels
             else:
                 pair_labels = None
-            plot_projection(
-                subplot,
-                projection,
-                axes_labels=pair_labels,
-                **projection_kwargs,
+            valid_artists.append(
+                plot_projection(
+                    subplot,
+                    projection,
+                    axes_labels=pair_labels,
+                    **projection_kwargs,
+                )[-1]
             )
             if pair_labels is None:
                 # One-based variable names, as in the other DesignOptPy figures.
@@ -2777,6 +2782,7 @@ def plot_selective_projection(
             # One legend above all panels names every category that any panel draws. A
             # category without points in every panel is left out, except the valid (or good)
             # designs: their entry always shows, so the legend tells when none is drawn.
+            valid_labels = {str(artist.get_label()) for artist in valid_artists}
             named: dict[str, Artist] = {}
             empty_valid: dict[str, Artist] = {}
             for subplot in axes_flat[: len(projections)]:
@@ -2785,11 +2791,11 @@ def plot_selective_projection(
                         isinstance(handle, PathCollection)
                         and np.asarray(handle.get_offsets()).size == 0
                     ):
-                        if label in ("valid design", "good design"):
+                        if handle in valid_artists:
                             empty_valid.setdefault(label, handle)
                         continue
                     named.setdefault(label, handle)
-            if not any(label in named for label in ("valid design", "good design")):
+            if not any(label in named for label in valid_labels):
                 named.update(empty_valid)
             # The good (or valid) designs come first, as in the other figures, and the box
             # and its interval guides (drawn, labelled artists, also with supplied labels)
@@ -2808,11 +2814,7 @@ def plot_selective_projection(
             texts = sorted(
                 named,
                 key=lambda label: (
-                    0
-                    if label in ("valid design", "good design")
-                    else 2
-                    if label in geometry_labels
-                    else 1
+                    0 if label in valid_labels else 2 if label in geometry_labels else 1
                 ),
             )
             keys: list[Artist | tuple[Artist, ...]] = [named[label] for label in texts]

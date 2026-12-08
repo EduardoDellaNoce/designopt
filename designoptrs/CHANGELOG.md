@@ -54,8 +54,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   and iteration ticks every 1, 2, or 5; count axes drop thousands separators.
 - Batch cost view: names avoid lines and each other, overlapping points share a cluster letter, and
   the cluster key with '(reference)' marks leads the footer; fronts are a light underlay and a dark
-  dash-dot purity-1 front. A name beside a front run keeps 2.5 points from the outer edge of its
-  ring.
+  dash-dot purity-1 front. A name keeps 2.5 points from the outer edge of the ring of each front
+  run that it names.
 - Batch evaluations view: named runs are drawn above grey context runs; context-run rings use the
   legend grey.
 - End labels carry leaders, move below or above their end when they would cover lines, and start
@@ -107,7 +107,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   values. Infeasible crosses are larger, with a white halo. Normalized panels use [-0.05, 1.05].
 - pareto_archive_svg: centered headings and the legend entry 'archive design'. The archive is joined
   by a line only for at most 40 designs. Archived and not-archived final members are shown with
-  counts. The magnification is measured on the drawn data area.
+  counts. The magnification is measured on the drawn data area. The legend entries read 'final,
+  archived (n)', 'final, not archived (n)', and 'archive, in first-objective order'.
 - bayesian_history_svg: the incumbent line reads 'incumbent: best design so far', with open markers,
   and the new method BayesianHistory::incumbents_without_feasible_observation. The panels have equal
   data heights. The count note names the initial designs. PF-alone squares are larger, and the lower
@@ -150,7 +151,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   share of each class among the rows inside the solution box. The Python binding accepts
   `box_shares`.
 - designopt-xray: above 1500 rows, a projection export keeps every mark, says in its note that the
-  marks overlap, and lists the class shares inside the solution box in its key.
+  marks overlap, and, when rows lie inside the solution box, lists their class shares in its key.
 - designopt-plotting: in a box without failures, projection_svg draws the failure marks that touch
   the outline from outside above it.
 - designopt-xray: the projection export uses a square plot with a side legend, requirement shapes, a

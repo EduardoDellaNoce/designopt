@@ -405,6 +405,8 @@ _TERMINATION_TEXT = {
 _MINIMUM_GRAB_PIXELS = 8.0
 # Prefix of the identifier (gid) of a requirement class collection; the requirement number follows.
 _REQUIREMENT_GID = "xray-requirement-"
+# Identifier (gid) of the valid (or good) class collection, whose label a domain can configure.
+_VALID_GID = "xray-valid"
 # Axis length in pixels per tick interval on a long axis, and the largest interval count there.
 _PIXELS_PER_TICK = 60.0
 _MOST_TICK_INTERVALS = 10
@@ -2712,8 +2714,7 @@ class XRayController:
             (
                 collection
                 for collection in axes.collections
-                if isinstance(collection, PathCollection)
-                and str(collection.get_label()) in ("valid design", "good design")
+                if isinstance(collection, PathCollection) and collection.get_gid() == _VALID_GID
             ),
             None,
         )
@@ -4603,6 +4604,7 @@ class XRayController:
         # requirement, model rejected (only with a rejected row), and valid. A configured label
         # can rename a class, so the positions identify the classes.
         infeasible_artist, valid_artist = artists[0], artists[-1]
+        valid_artist.set_gid(_VALID_GID)
         rejected_rows = projection.model_rejected
         rejected_artist = (
             artists[-2]

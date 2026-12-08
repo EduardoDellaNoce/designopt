@@ -888,7 +888,8 @@ const LABEL_GAP: f64 = 3.3;
 /// and diagonal to its point (the center of a cluster), then farther places with a thin leader.
 /// The near places keep [`LABEL_GAP`] from the outer edge of the largest drawn mark of the group
 /// (`radii`, in pixels; a run of the front carries its ring), and at least 9 pixels from the
-/// center.
+/// center. Every label box keeps that gap from the outer edge of each mark of its group, at the
+/// center of that mark.
 /// A label without a leader stands above or below its point only when no other point of the same
 /// column lies on that side; in a vertical stack, the places beside the point come first, so every
 /// name stands beside its marker.
@@ -1084,7 +1085,14 @@ pub(crate) fn label_points(
                     3.0 * (b[3] - first.1) < q.1 - first.1
                 }
             });
+            // The members of a group can have other centers and other radii, so each member
+            // keeps the gap from its own outer edge; the tolerance absorbs rounding only.
+            let own_edges_clear = group.iter().all(|&m| match (screens[m], radii.get(m)) {
+                (Some(q), Some(&r)) => gap(&b, q) >= r + LABEL_GAP - 1e-9,
+                _ => true,
+            });
             if to_own <= 0.6 * radius
+                || !own_edges_clear
                 || to_others <= radius
                 || (!leader && (!stack_clear || to_unstacked <= 2.0 * to_own))
             {
