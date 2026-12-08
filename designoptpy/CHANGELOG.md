@@ -46,6 +46,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   legend lists acceptable and useful counts before their combined count.
 - plot_box_metrics: full-width one-axes views take the golden landscape unless the axes would be
   lower than 0.234 times the width.
+- plot_box_metrics, plot_component_metrics, and the Box X-Ray matrix legend do not fail when a
+  Matplotlib release removes a private legend attribute that they use. They warn once with a
+  `RuntimeWarning` that names the attribute and the Matplotlib version, and use plain Matplotlib
+  legend columns.
 - plot_projection draws bad marks above the valid dots, shrinks dense markers to 15 % of their area,
   draws valid dots with a thin edge, and draws dashed interval guides over a white under-stroke.
 - plot_selective_projection places the legend and the panels as one block, spaces its legend title
