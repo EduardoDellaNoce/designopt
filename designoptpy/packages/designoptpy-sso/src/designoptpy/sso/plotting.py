@@ -89,6 +89,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -97,6 +98,7 @@ from itertools import combinations, product
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import patheffects
@@ -109,7 +111,7 @@ from matplotlib.container import Container
 from matplotlib.figure import Figure
 from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.legend import Legend
-from matplotlib.legend_handler import HandlerTuple
+from matplotlib.legend_handler import HandlerBase, HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.offsetbox import HPacker, VPacker
@@ -2088,7 +2090,8 @@ def _fitted_figure_legend(
     maximum_columns: int,
     title: str | None = None,
     title_fontsize: float | None = None,
-) -> Legend:
+    handler_map: dict[Artist | type, HandlerBase] | None = None,
+) -> tuple[Legend, int]:
     """Add a figure legend above the axes with the most columns that fit the figure width.
 
     Parameters
@@ -2105,11 +2108,15 @@ def _fitted_figure_legend(
         Legend title; ``None`` draws none.
     title_fontsize : float or None, default=None
         Size of the title in points; ``None`` uses the legend text size.
+    handler_map : dict or None, default=None
+        Legend handlers by handle type, added to the Matplotlib defaults.
 
     Returns
     -------
     Legend
         The legend, placed with ``loc="outside upper center"`` and without a frame.
+    int
+        Number of legend columns, from 1 to ``maximum_columns``.
 
     Notes
     -----
@@ -2134,6 +2141,7 @@ def _fitted_figure_legend(
                 plt.rcParams["legend.fontsize"] if title_fontsize is None else title_fontsize
             ),
             alignment="left",
+            handler_map=handler_map,
         )
         # A multi-line title gets the line spacing of the entries, so its lines stay apart.
         legend.get_title().set_linespacing(1.4)
@@ -2146,7 +2154,7 @@ def _fitted_figure_legend(
             or get_renderer is None
             or legend.get_window_extent(get_renderer()).width <= 0.97 * figure.bbox.width
         ):
-            return legend
+            return legend, columns
         legend.remove()
         columns -= 1
 
@@ -2911,7 +2919,7 @@ def plot_selective_projection(
                     )
             if keys:
                 # The widest legend that fits the figure, with readable markers.
-                legend = _fitted_figure_legend(
+                legend, _ = _fitted_figure_legend(
                     target_figure,
                     keys,
                     texts,
@@ -4489,9 +4497,37 @@ def _item_groups(items: int) -> list[range]:
     return groups
 
 
+# Private Legend attributes that _pack_legend_rows reads or replaces: the boxes that
+# Legend._init_legend_box builds, and the Legend._findoffset method (Matplotlib 3.11).
+_PACKED_LEGEND_ATTRIBUTES = (
+    "_legend_handle_box",
+    "_legend_title_box",
+    "_legend_box",
+    "_findoffset",
+)
+
+
+# True after the first fallback warning, so a process warns once, whichever names are missing.
+_plain_legend_columns_warned = False
+
+
+def _warn_plain_legend_columns(missing: tuple[str, ...]) -> None:
+    """Warn once per process that the legend rows fall back to plain columns."""
+    global _plain_legend_columns_warned
+    if _plain_legend_columns_warned:
+        return
+    _plain_legend_columns_warned = True
+    warnings.warn(
+        f"Matplotlib {matplotlib.__version__} Legend has no {', '.join(missing)}: the SSO metric "
+        "legends fall back to plain Matplotlib columns instead of left-aligned rows.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
+
+
 def _pack_legend_rows(
     legend: Legend, widths: Sequence[float], available: float, gap: float
-) -> None:
+) -> bool:
     """Rearrange the entries of a one-row legend into rows that fill a given width.
 
     Parameters
@@ -4505,6 +4541,13 @@ def _pack_legend_rows(
     gap : float
         Space between two entries of a row in points.
 
+    Returns
+    -------
+    bool
+        True when the entries are in rows. False when the installed Matplotlib lacks a private
+        attribute in ``_PACKED_LEGEND_ATTRIBUTES``: the legend is unchanged, and a
+        ``RuntimeWarning`` names the attribute once per process.
+
     Notes
     -----
     The entries keep their order. A row takes entries until the next entry does not fit; then
@@ -4512,8 +4555,14 @@ def _pack_legend_rows(
     This is the legend rule of DesignOptRs. A Matplotlib legend with several columns aligns
     its columns instead, so short entries in a column with a long one leave wide gaps. The
     legend keeps its handles and texts; only the packing boxes of its entries change, through
-    the private ``_legend_handle_box`` of ``Legend._init_legend_box``.
+    the private ``_legend_handle_box`` of ``Legend._init_legend_box``. Matplotlib has no
+    public way to do this, so the function checks the private names first and does not
+    raise when a Matplotlib release renames them.
     """
+    missing = tuple(name for name in _PACKED_LEGEND_ATTRIBUTES if not hasattr(legend, name))
+    if missing:
+        _warn_plain_legend_columns(missing)
+        return False
     items = [column.get_children()[0] for column in legend._legend_handle_box.get_children()]  # type: ignore[attr-defined]
     rows: list[list[Artist]] = []
     used = float("inf")
@@ -4523,7 +4572,7 @@ def _pack_legend_rows(
             used = -gap
         rows[-1].append(item)
         used += gap + width
-    fontsize = legend._fontsize  # type: ignore[attr-defined]
+    fontsize = legend.prop.get_size_in_points()
     legend._legend_handle_box = VPacker(  # type: ignore[attr-defined]
         pad=0.0,
         sep=legend.labelspacing * fontsize,
@@ -4540,6 +4589,7 @@ def _pack_legend_rows(
     legend._legend_box.axes = legend.axes  # type: ignore[attr-defined]
     # The legend places its box through this offset function (see Legend._set_loc).
     legend._legend_box.set_offset(legend._findoffset)  # type: ignore[attr-defined]
+    return True
 
 
 # Neutral elements: the consolidation shading and its boundary, reference lines, the
@@ -5059,38 +5109,49 @@ def _metric_views(
         # canvas renderer, or estimated when the canvas cannot measure text.
         get_renderer = getattr(figure.canvas, "get_renderer", None)
         if entries:
+            labels = [str(handle.get_label()) for handle in entries]
+            # A plain container of lines (the path key) draws its lines side by side.
+            handler_map: dict[Artist | type, HandlerBase] = {
+                Container: HandlerTuple(ndivide=None, pad=0.0),
+                _OverlayKey: HandlerTuple(ndivide=1),
+            }
             legend = figure.legend(
                 handles=entries,
-                labels=[str(handle.get_label()) for handle in entries],
+                labels=labels,
                 loc="outside upper center",
                 ncols=len(entries),
                 frameon=False,
                 # Without a frame, the frame padding is only empty space above the axes.
                 borderpad=0.1,
-                # A plain container of lines (the path key) draws its lines side by side.
-                handler_map={
-                    Container: HandlerTuple(ndivide=None, pad=0.0),
-                    _OverlayKey: HandlerTuple(ndivide=1),
-                },
+                handler_map=handler_map,
             )
             gap = _LEGEND_GAP * size_scale
+            fontsize = legend.prop.get_size_in_points()
+            # Each entry is its key, the padding after the key, and its text.
+            key_width = (legend.handlelength + legend.handletextpad) * fontsize
             if get_renderer is not None:
                 renderer = get_renderer()
                 widths = [
-                    column.get_children()[0].get_bbox(renderer).width * 72.0 / figure.dpi
-                    for column in legend._legend_handle_box.get_children()  # type: ignore[attr-defined]
+                    key_width + text.get_window_extent(renderer).width * 72.0 / figure.dpi
+                    for text in legend.get_texts()
                 ]
             else:
-                # About 6 points per visible character after a handle and its padding of
-                # 2.8 font sizes; mathematical text renders wider than its source.
+                # About 6 points per visible character; mathematical text renders wider than
+                # its source.
                 widths = [
-                    2.8 * legend._fontsize  # type: ignore[attr-defined]
-                    + 6.0
-                    * text_scale
-                    * len(re.sub(r"\\[A-Za-z]+|[${}_^\\]", "", str(handle.get_label())))
-                    for handle in entries
+                    key_width + 6.0 * text_scale * len(re.sub(r"\\[A-Za-z]+|[${}_^\\]", "", label))
+                    for label in labels
                 ]
-            _pack_legend_rows(legend, widths, 0.95 * 72.0 * figure.get_figwidth(), gap)
+            if not _pack_legend_rows(legend, widths, 0.95 * 72.0 * figure.get_figwidth(), gap):
+                # Without the private Legend boxes: plain columns, as many as fit the width.
+                legend.remove()
+                _fitted_figure_legend(
+                    figure,
+                    entries,
+                    labels,
+                    maximum_columns=len(entries),
+                    handler_map=handler_map,
+                )
         # Stacked panels share one label column.
         figure.align_ylabels()
         # At one column, a view with one axes over the iterations keeps the same plot height in
@@ -8872,15 +8933,14 @@ def plot_component_evolution(
                             alternating = [
                                 entry for pair in zip(*legend_rows, strict=True) for entry in pair
                             ]
-                            row_legend = _fitted_figure_legend(
+                            row_legend, row_columns = _fitted_figure_legend(
                                 figure,
                                 [entry[0] for entry in alternating],
                                 [entry[1] for entry in alternating],
                                 maximum_columns=row_width,
                                 title="\n".join(title_lines) or None,
                             )
-                            # Matplotlib keeps the column count of a legend without a getter.
-                            if cast(Any, row_legend)._ncols != row_width:
+                            if row_columns != row_width:
                                 row_legend.remove()
                                 row_legend = None
                         if row_legend is None:

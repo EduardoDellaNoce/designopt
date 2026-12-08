@@ -88,11 +88,12 @@ import io
 import re
 import sys
 import time
+import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from functools import partial
+from functools import cache, partial
 from math import ceil, floor
 from pathlib import Path
 from threading import get_ident
@@ -5077,8 +5078,12 @@ class XRayController:
                 handles, texts, **{"fontsize": size, "markerscale": size / 9.0, **choice}
             )
             if self._matrix_view:
-                # The band columns start at one height, whatever their entry heights.
-                cast(Any, legend)._legend_handle_box.align = "top"
+                # The band columns start at one height, whatever their entry heights. Matplotlib
+                # has no public option for this, so the private box is changed when it exists.
+                if hasattr(legend, "_legend_handle_box"):
+                    legend._legend_handle_box.align = "top"
+                else:
+                    _warn_baseline_legend_columns()
             extent = legend.get_window_extent(renderer)
             return bool(extent.width <= room.width and extent.height <= room.height)
 
@@ -7844,6 +7849,17 @@ def _even_legend_markers(legend: Legend | None) -> None:
     for handle in legend.legend_handles:
         if isinstance(handle, PathCollection):
             handle.set_sizes([area])
+
+
+@cache
+def _warn_baseline_legend_columns() -> None:
+    """Warn that the matrix legend columns keep the baseline alignment; the cache warns once."""
+    warnings.warn(
+        f"Matplotlib {mpl.__version__} Legend has no _legend_handle_box: the Box X-Ray matrix "
+        "legend falls back to plain Matplotlib columns, aligned at the baseline, not the top.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
 
 
 def _plot_style() -> AbstractContextManager[None]:

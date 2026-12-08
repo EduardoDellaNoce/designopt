@@ -8,13 +8,16 @@ Plot functions draw on supplied axes or own their figures; failures close only o
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import warnings
+from collections.abc import Callable, Sequence
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Never, cast
 from xml.etree import ElementTree
 
+import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -25,8 +28,10 @@ from matplotlib.container import BarContainer
 from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from matplotlib.image import imread
+from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
+from matplotlib.transforms import Bbox
 from mpl_toolkits.mplot3d import Axes3D, proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from scipy.spatial import ConvexHull
@@ -52,6 +57,7 @@ from designoptpy.sso import (
     optimize_box,
     optimize_components,
 )
+from designoptpy.sso import plotting as plotting_module
 from designoptpy.sso.models import ComponentIterationRecord
 from designoptpy.sso.plotting import (
     plot_box,
@@ -1084,8 +1090,8 @@ def test_box_timing_views_draw_the_trimming_order_and_leanness_stages() -> None:
     assert not any("not attributed" in label for label in labels)
 
 
-def test_full_width_timing_view_with_nine_stage_entries_keeps_its_y_label_and_plot_height() -> None:
-    """A full-width timing view with nine stage entries keeps its y label and plot height."""
+def _nine_stage_timing_metrics() -> BoxRunMetrics:
+    """Return a box metric record whose timing legend holds nine stage entries."""
     # Each iteration takes 0.1 s. Six stages take 2 % or more, three take 1 % and merge into one
     # minor-stages entry, and 25 % is not attributed. With the consolidation phase, the legend
     # holds the total run time and nine entries.
@@ -1100,14 +1106,18 @@ def test_full_width_timing_view_with_nine_stage_entries_keeps_its_y_label_and_pl
         "trim": 0.001,
         "convergence": 0.001,
     }
-    metrics = replace(
+    return replace(
         _full_box_metrics(),
         time_elapsed_iteration=np.array([0.1, 0.1]),
         **{f"time_elapsed_{stage}": np.array([time, time]) for stage, time in stage_times.items()},
     )
+
+
+def test_full_width_timing_view_with_nine_stage_entries_keeps_its_y_label_and_plot_height() -> None:
+    """A full-width timing view with nine stage entries keeps its y label and plot height."""
     (figure,) = [
         figure
-        for figure in plot_box_metrics(metrics)
+        for figure in plot_box_metrics(_nine_stage_timing_metrics())
         if figure.axes and figure.axes[0].get_ylabel().startswith("cumulative run time")
     ]
     (key,) = [
@@ -1125,6 +1135,79 @@ def test_full_width_timing_view_with_nine_stage_entries_keeps_its_y_label_and_pl
     # leave the axes at least the plot height of 1.92 inches.
     plot_height = figure.axes[0].get_position().height * figure.get_figheight()
     assert plot_height >= 1.92 - 0.01
+
+
+def _timing_legend_rows(figure: Figure) -> list[list[Bbox]]:
+    """Return the drawn extents of the legend texts above the axes, grouped in rows."""
+    figure.canvas.draw()
+    axes_top = figure.axes[0].get_window_extent().y1
+    extents = [
+        text.get_window_extent()
+        for legend in figure.legends
+        for text in legend.get_texts()
+        if text.get_window_extent().y0 > axes_top
+    ]
+    rows: list[list[Bbox]] = []
+    for extent in sorted(extents, key=lambda box: (-box.y0, box.x0)):
+        if rows and abs(rows[-1][0].y0 - extent.y0) < 0.5 * extent.height:
+            rows[-1].append(extent)
+        else:
+            rows.append([extent])
+    # Texts of one row share a baseline, but a text with a deeper descent starts lower.
+    return [sorted(row, key=lambda box: box.x0) for row in rows]
+
+
+def test_full_width_timing_legend_rows_start_at_one_left_edge() -> None:
+    """A full-width timing legend fills rows that start at one left edge inside the canvas."""
+    (figure,) = [
+        figure
+        for figure in plot_box_metrics(_nine_stage_timing_metrics())
+        if figure.axes and figure.axes[0].get_ylabel().startswith("time per iteration")
+    ]
+    rows = _timing_legend_rows(figure)
+    assert len(rows) >= 2
+    # Every row starts with a key of one length, so the first texts start at one x position.
+    starts = [row[0].x0 for row in rows]
+    assert max(starts) - min(starts) < 0.5
+    # Entries follow each other with one gap and one key length, not in aligned columns.
+    spaces = [right.x0 - left.x1 for row in rows for left, right in pairwise(row)]
+    assert spaces and max(spaces) - min(spaces) < 0.5
+    assert all(figure.bbox.x0 <= row[0].x0 and row[-1].x1 <= figure.bbox.x1 for row in rows)
+
+
+def test_timing_legend_without_private_legend_boxes_keeps_plain_columns_and_warns_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the private Legend boxes, the timing legend keeps plain columns and warns once."""
+    packing = plotting_module._pack_legend_rows
+
+    def pack_without_boxes(
+        legend: Legend, widths: Sequence[float], available: float, gap: float
+    ) -> bool:
+        # A Matplotlib release that renames the private box gives a legend without it.
+        del cast(Any, legend)._legend_handle_box
+        return packing(legend, widths, available, gap)
+
+    monkeypatch.setattr(plotting_module, "_pack_legend_rows", pack_without_boxes)
+    # monkeypatch restores the process-wide flag after the test.
+    monkeypatch.setattr(plotting_module, "_plain_legend_columns_warned", False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        figures = plot_box_metrics(_nine_stage_timing_metrics())
+        # Other missing names in the same process do not warn again.
+        plotting_module._warn_plain_legend_columns(("_findoffset",))
+    messages = [str(item.message) for item in caught if item.category is RuntimeWarning]
+    assert len(messages) == 1
+    assert "_legend_handle_box" in messages[0]
+    assert matplotlib.__version__ in messages[0]
+    (figure,) = [
+        figure
+        for figure in figures
+        if figure.axes and figure.axes[0].get_ylabel().startswith("time per iteration")
+    ]
+    rows = _timing_legend_rows(figure)
+    assert sum(len(row) for row in rows) == 9
+    assert all(figure.bbox.x0 <= row[0].x0 and row[-1].x1 <= figure.bbox.x1 for row in rows)
 
 
 def test_full_width_item_views_of_many_items_draw_inside_the_canvas() -> None:
@@ -1977,8 +2060,6 @@ def test_evolution_renderer_failure_closes_owned_figures_and_preserves_caller() 
 
 def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -> None:
     """Callout text avoids the size-purity path and leaders avoid markers in a crowded corner."""
-    from itertools import pairwise
-
     from matplotlib.text import Annotation, Text
 
     from designoptpy.sso.plotting import _label_iterations
