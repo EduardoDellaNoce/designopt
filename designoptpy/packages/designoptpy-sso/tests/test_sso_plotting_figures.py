@@ -802,6 +802,20 @@ def test_box_metric_series_are_rendered() -> None:
         assert any(axis.lines or axis.containers or axis.collections for axis in figure.axes)
 
 
+def test_metric_fraction_axes_write_whole_ticks_without_decimals() -> None:
+    """The sample-purity axis reads "0, 0.5, 1", not "0.0, 0.5, 1.0" (#36)."""
+    figures = plot_box_metrics(_box_metrics())
+    purity_axes = [
+        axis for figure in figures for axis in figure.axes if axis.get_ylabel() == "sample purity"
+    ]
+    assert purity_axes
+    for axis in purity_axes:
+        axis.figure.draw_without_rendering()
+        labels = [label.get_text() for label in axis.get_yticklabels()]
+        expected = ["${0}$", "${0.5}$", "${1}$"]
+        assert [label.replace(r"\mathdefault", "") for label in labels] == expected
+
+
 def test_sample_count_view_derives_no_missing_good_sample_series() -> None:
     """The sample-count view does not derive acceptable-and-useful counts from purity."""
     figures = plot_box_metrics(_box_metrics())

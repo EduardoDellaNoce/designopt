@@ -1338,3 +1338,53 @@ def test_negative_colorbar_end_labels_keep_the_tick_decimals() -> None:
         assert "$-1.75$" in labels
     finally:
         plt.close(figure)
+
+
+def test_ticks_below_a_step_of_one_thousandth_share_one_decimal_count() -> None:
+    """Ticks 1, 1.00025, ..., 1.001 read as five distinct numbers with one decimal count."""
+    from matplotlib.ticker import FixedLocator
+
+    from designoptpy.point.plotting.results import _FixedDecimalTicks
+
+    ticks = [1.0 + 0.00025 * index for index in range(5)]
+    figure, axis = plt.subplots()
+    try:
+        axis.xaxis.set_major_locator(FixedLocator(ticks))
+        formatter = _FixedDecimalTicks(axis.xaxis)
+        labels = [formatter(tick, None) for tick in ticks]
+        assert labels == ["1", "1.00025", "1.00050", "1.00075", "1.00100"]
+    finally:
+        plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "expected"),
+    [
+        (0.0015, 0.0018, ("0.00150", "0.00175", "0.00180")),
+        (1.5e-5, 1.8e-5, tuple(rf"${text} \times 10^{{-5}}$" for text in ("1.50", "1.75", "1.80"))),
+        (
+            -1.8e-5,
+            -1.5e-5,
+            tuple(rf"${text} \times 10^{{-5}}$" for text in ("-1.80", "-1.75", "-1.50")),
+        ),
+    ],
+)
+def test_small_colorbar_ranges_pad_the_end_labels_to_the_tick_decimals(
+    low: float, high: float, expected: tuple[str, str, str]
+) -> None:
+    """Below a step of 0.001, the colorbar ends have the decimals and power of the inner ticks."""
+    from matplotlib.ticker import MaxNLocator
+
+    from designoptpy.point.plotting.results import _end_value_ticks
+
+    figure, axis = plt.subplots()
+    try:
+        image = axis.imshow([[low, high]], vmin=low, vmax=high)
+        colorbar = figure.colorbar(image)
+        colorbar.ax.yaxis.set_major_locator(MaxNLocator(nbins=10, steps=[1, 2, 5, 10]))
+        _end_value_ticks(colorbar, low, high)
+        labels = [label.get_text() for label in colorbar.ax.get_yticklabels()]
+        assert (labels[0], labels[-1]) == (expected[0], expected[2])
+        assert expected[1] in labels
+    finally:
+        plt.close(figure)

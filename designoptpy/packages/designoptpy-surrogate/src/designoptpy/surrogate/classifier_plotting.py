@@ -57,13 +57,14 @@ from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.patheffects import withStroke
-from matplotlib.ticker import MaxNLocator, StrMethodFormatter
+from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import Transform
 from mpl_toolkits.mplot3d.art3d import Line3D, Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core.arrays import FloatArray, as_samples
+from designoptpy.core.plotting.figures import ExactDecimalFormatter
 from designoptpy.core.plotting.level_sets import crosses_level, marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -471,10 +472,12 @@ def plot_classifier_decision_boundary_3d(
             key.key_color, key.key_edge = _CAP_COLOR, NEUTRAL_COLOR
             axes.add_collection3d(key)
     # At most four round ticks per axis keep the tick labels of neighbouring axes apart. The
-    # tick labels have no trailing zeros, as in the two-dimensional views.
+    # tick labels share one decimal count per axis, as in the two-dimensional views.
     for coordinate_axis in (axes.xaxis, axes.yaxis, axes.zaxis):
         coordinate_axis.set_major_locator(MaxNLocator(nbins=3, steps=[1.0, 2.0, 2.5, 5.0, 10.0]))
-        coordinate_axis.set_major_formatter(StrMethodFormatter("${x:g}$"))
+        coordinate_axis.set_major_formatter(
+            ExactDecimalFormatter(useOffset=False, useMathText=True)
+        )
     return collection
 
 

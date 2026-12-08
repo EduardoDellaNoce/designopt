@@ -119,6 +119,7 @@ from matplotlib.transforms import (
 from matplotlib.typing import LineStyleType
 
 from designoptpy.core.choices import parse_choice
+from designoptpy.core.plotting.figures import use_exact_decimal_ticks
 from designoptpy.core.plotting.style import (
     COLUMN_LAYOUTS,
     ITEM_COLORS,
@@ -3448,6 +3449,7 @@ def _sensitivity_figures(
                     (individual_values[0], individual_values[1]),
                 ],
             )
+        use_exact_decimal_ticks(figure)
         _retain_figure(
             figures,
             figure,
@@ -3661,6 +3663,7 @@ def _comparison_figures(
             *((_DEGREE_NOTE,) if marked_names else ()),
         ),
     )
+    use_exact_decimal_ticks(figure)
     _retain_figure(
         figures, figure, save_folder, "PerformanceComparison-Evaluations", False, save_options
     )
@@ -3679,12 +3682,14 @@ def _comparison_figures(
                 cases, final, box_final, final_label, notes, scatter_options, measure_reference
             )
         )
+        use_exact_decimal_ticks(figures[-1])
         _retain_figure(
             figures, figures[-1], save_folder, "PerformanceComparison-Cost", False, save_options
         )
     figures.append(
         _final_values_figure(cases, final, box_final, final_label, notes, scatter_options)
     )
+    use_exact_decimal_ticks(figures[-1])
     _retain_figure(
         figures, figures[-1], save_folder, "PerformanceComparisonFinal", False, save_options
     )
@@ -5875,6 +5880,7 @@ def plot_sso_comparison_box_component_metrics(
                     ),
                 ),
             )
+            use_exact_decimal_ticks(figure)
             _retain_figure(figures, figure, folder, name, False, save_style)
 
         def round_ticks(axis: Axes) -> None:
@@ -6726,5 +6732,6 @@ def plot_sso_comparison_box_component_metrics(
         figure = _comparison_final_figure(
             rows, normalized_series, len(boxes), normalized_label_short, (normalized_note,)
         )
+        use_exact_decimal_ticks(figure)
         _retain_figure(figures, figure, folder, "ComparisonFinal", False, save_style)
     return tuple(figures)

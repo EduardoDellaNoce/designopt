@@ -7,11 +7,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
   times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two
   on a vertical one, and at most 9 bins. Continuous color keys follow the vertical rule. Every
-  tick is labeled: equal-scale axes share one step without unlabeled ticks.
+  tick is labeled, and equal-scale axes share a step when one step fits both axes.
 - Tick labels of one axis share one decimal count, the fewest that write every tick exactly, and
   a whole number has none: "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75".
 - The end labels of a continuous color key have at least the decimals of its tick labels: "1.80"
-  beside "1.75", not "1.8" (#34).
+  beside "1.75", not "1.8", also in power form beside factored ticks: "1.50×10^-5" (#34).
 - Numbers round to three significant digits before they choose their form, as in DesignOptPy:
   3609.5 reads "3610", not "3609", and 99960 reads "1×10^5".
 - The end marker of a point-result design path is labeled "final design", not "final".

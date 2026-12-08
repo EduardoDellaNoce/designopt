@@ -130,6 +130,7 @@ from designoptpy.core.configuration import (
     capture_configuration,
     configuration_status,
 )
+from designoptpy.core.plotting.figures import ExactDecimalFormatter
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
@@ -3506,8 +3507,11 @@ class XRayController:
             label_options.setdefault("fontsize", 12)
         axes.set_xlabel(name, **cast(dict[str, Any], label_options))
         self._set_profile_ticks(axes, variable)
-        if tick_formatter(lower, upper) is not None:
-            axes.xaxis.set_major_formatter(EngFormatter(sep="", useMathText=True))
+        axes.xaxis.set_major_formatter(
+            ExactDecimalFormatter(useMathText=True)
+            if tick_formatter(lower, upper) is None
+            else EngFormatter(sep="", useMathText=True)
+        )
         if not values:
             return
         position = np.concatenate(values)
@@ -5670,10 +5674,14 @@ class XRayController:
             (axes.xaxis, (x_lower, x_upper)),
             (axes.yaxis, (y_lower, y_upper)),
         ):
-            if tick_formatter(lower, upper) is not None:
-                # The prefix rule of the sliders, written as math text: the text font of the
-                # projections has no minus sign, and math text draws it from the math font.
-                axis.set_major_formatter(EngFormatter(sep="", useMathText=True))
+            # The prefix rule of the sliders, written as math text: the text font of the
+            # projections has no minus sign, and math text draws it from the math font. Other
+            # axes write every tick with one exact decimal count ("0, 0.5, 1").
+            axis.set_major_formatter(
+                ExactDecimalFormatter(useMathText=True)
+                if tick_formatter(lower, upper) is None
+                else EngFormatter(sep="", useMathText=True)
+            )
 
     def _set_ticks(self, axes: Axes, pair: tuple[int, int]) -> None:
         """Choose round ticks for the design spaces of a projection at its current size.
@@ -5713,10 +5721,13 @@ class XRayController:
                     continue
                 spacing = side * (candidate[1] - candidate[0]) / span
                 if axis is axes.xaxis:
-                    labels = [
-                        f"{value:.4g}" if formatter is None else formatter(value)
-                        for value in candidate
-                    ]
+                    if formatter is None:
+                        # The labels of the exact-decimal formatter, without math-text markup.
+                        measure = ExactDecimalFormatter(useMathText=False)
+                        measure.set_axis(axis)
+                        labels = measure.format_ticks(list(candidate))
+                    else:
+                        labels = [formatter(value) for value in candidate]
                     needed = character * max(len(label) for label in labels) + 10.0
                 else:
                     needed = line

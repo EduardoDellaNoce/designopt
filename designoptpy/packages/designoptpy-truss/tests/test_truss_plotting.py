@@ -603,3 +603,23 @@ def test_supports_and_loads_scale_extreme_loads_and_reject_infinite_supports(
     # An infinite prescribed displacement is not a free coordinate; only NaN is free.
     with pytest.raises(ValueError, match="finite or NaN"):
         plot_truss_supports_and_loads(axes, nodes, [[0.0, np.inf], [np.nan, np.nan]])
+
+
+@pytest.mark.parametrize(
+    ("ticks", "expected"),
+    [
+        (
+            [1.52, 1.55, 1.6, 1.65, 1.7, 1.75, 1.78],
+            ["1.52", "1.55", "1.60", "1.65", "1.70", "1.75", "1.78"],
+        ),
+        ([1.5, 1.6, 1.75, 1.8], ["1.50", "1.60", "1.75", "1.80"]),
+        ([-1.0, -0.5, 0.0, 0.5, 0.884], ["$-1$", "$-0.5$", "0", "0.5", "0.884"]),
+    ],
+)
+def test_colorbar_ticks_share_one_decimal_count_and_pad_the_ends(
+    ticks: list[float], expected: list[str]
+) -> None:
+    """Colorbar round ticks share exact decimals; the end labels have at least those decimals."""
+    from designoptpy.truss.plotting import _EndTickFormatter
+
+    assert _EndTickFormatter().format_ticks(ticks) == expected

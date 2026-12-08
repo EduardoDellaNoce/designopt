@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gc
 import gzip
+import locale
 import pickle
 import re
 import subprocess
@@ -94,22 +95,50 @@ def _is_nonblank(image: Image.Image) -> bool:
     return bool(np.any(np.ptp(np.asarray(image.convert("RGB")).reshape(-1, 3), axis=0) > 0))
 
 
+def _exact_labels(
+    figure: Figure, ticks: list[float], limits: tuple[float, float], *, use_locale: bool = False
+) -> list[str]:
+    """Return the labels of ``ticks`` on an axis with ``limits`` and plain exact-decimal labels."""
+    axis = figure.add_subplot()
+    axis.set_xlim(*limits)
+    axis.xaxis.set_major_locator(FixedLocator(ticks))
+    formatter = ExactDecimalFormatter(useOffset=False, useMathText=False, useLocale=use_locale)
+    axis.xaxis.set_major_formatter(formatter)
+    return formatter.format_ticks(ticks)
+
+
 @pytest.mark.parametrize(
-    ("ticks", "expected"),
+    ("ticks", "limits", "expected"),
     [
-        ([0.0, 0.5, 1.0, 1.5], ["0", "0.5", "1", "1.5"]),
-        ([1.7, 1.75, 1.8], ["1.70", "1.75", "1.80"]),
+        ([0.0, 0.5, 1.0, 1.5], (0.0, 1.5), ["0", "0.5", "1", "1.5"]),
+        ([1.7, 1.75, 1.8], (1.7, 1.8), ["1.70", "1.75", "1.80"]),
+        # ScalarFormatter alone writes "1" for 1.0001 on this range.
+        ([1.0, 1.0001, 2.0], (0.0, 2.0), ["1", "1.0001", "2"]),
     ],
 )
-def test_exact_decimal_formatter_shares_one_decimal_count_per_axis(
-    figure: Figure, ticks: list[float], expected: list[str]
+def test_exact_decimal_formatter_writes_every_tick_exactly_with_one_decimal_count(
+    figure: Figure, ticks: list[float], limits: tuple[float, float], expected: list[str]
 ) -> None:
-    """An axis writes "0" and "1", not "0.0", and never "1.8" beside "1.75"."""
-    axis = figure.add_subplot()
-    axis.set_xlim(ticks[0], ticks[-1])
-    axis.xaxis.set_major_locator(FixedLocator(ticks))
-    axis.xaxis.set_major_formatter(ExactDecimalFormatter(useOffset=False, useMathText=False))
-    assert axis.xaxis.get_major_formatter().format_ticks(ticks) == expected
+    """An axis writes "0" and "1", not "0.0", never "1.8" beside "1.75", and never rounds a tick."""
+    assert _exact_labels(figure, ticks, limits) == expected
+
+
+def test_exact_decimal_formatter_keeps_the_locale_separators(figure: Figure) -> None:
+    """A German locale keeps its group and decimal separators: "1.000,25", not "1,25"."""
+    previous = locale.setlocale(locale.LC_NUMERIC)
+    try:
+        for name in ("de_DE.UTF-8", "de_DE", "German_Germany.1252"):
+            try:
+                locale.setlocale(locale.LC_NUMERIC, name)
+                break
+            except locale.Error:
+                continue
+        else:
+            pytest.skip("No German locale (de_DE) is installed.")
+        labels = _exact_labels(figure, [1000.0, 1000.25, 1000.5], (1000.0, 1000.5), use_locale=True)
+    finally:
+        locale.setlocale(locale.LC_NUMERIC, previous)
+    assert labels == ["1.000", "1.000,25", "1.000,50"]
 
 
 def test_redraw_request_returns_the_supplied_axes(figure: Figure) -> None:

@@ -34,8 +34,8 @@ results in its ``tex.cache`` folder. :func:`format_figure_text` selects the engi
 from __future__ import annotations
 
 import gzip
+import locale
 import pickle
-import re
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from math import atan2, degrees, hypot
@@ -133,23 +133,102 @@ def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axe
     return axes
 
 
-_ZERO_FRACTION: Final = re.compile(r"(\d)\.0+(?!\d)")
-"""A decimal point followed only by zeros, as in ``1.00``."""
-
-
 class ExactDecimalFormatter(ScalarFormatter):
-    """Tick formatter that writes the labels of one axis with one decimal count.
+    """Tick formatter that writes the labels of one axis with one exact decimal count.
 
-    :class:`~matplotlib.ticker.ScalarFormatter` writes every label of an axis with the fewest
-    decimals that write every tick exactly. This formatter also drops a fraction of only zeros,
-    so an axis reads ``0, 0.5, 1`` and ``0.75, 1, 1.25``, not ``0.0, 0.5, 1.0``. A label never
-    loses a nonzero decimal, so ``1.8`` never stands beside ``1.75``. The parameters, the offset,
-    and the shared power of ten are those of :class:`~matplotlib.ticker.ScalarFormatter`.
+    The labels use the fewest decimals that write every tick exactly, and a whole number has
+    no decimals: an axis reads ``0, 0.5, 1`` and ``1.75, 1.80``, never ``0.0`` or ``1.8``
+    beside ``1.75``. The parameters, the offset, the shared power of ten, math text, and the
+    locale are those of :class:`~matplotlib.ticker.ScalarFormatter`.
+
+    Notes
+    -----
+    :class:`~matplotlib.ticker.ScalarFormatter` chooses its decimals with a tolerance of a
+    thousandth of the tick range, so ticks 1 and 1.0001 on a range of 2 both read ``1``. Here
+    the tolerance is a thousandth of the smallest gap between two ticks, after the offset and
+    the power of ten. A tick that the decimals miss by more than that is not written exactly.
     """
+
+    _decimals: int = 0
+    _whole_tolerance: float = 0.0
+
+    def set_locs(self, locs: list[float]) -> None:
+        """Set the tick locations; then choose the decimals from their scaled values."""
+        super().set_locs(locs)
+        if len(self._locs) == 0:
+            return
+        scale = 10.0**self._orderOfMagnitude
+        scaled = (np.asarray(self._locs, dtype=np.float64) - self.offset) / scale
+        gaps = np.diff(np.unique(scaled))
+        if gaps.size:
+            resolution = float(np.min(gaps))
+        else:
+            # One tick: the axis span sets the resolution, as in ScalarFormatter.
+            span = 0.0 if self.axis is None else float(np.ptp(self.axis.get_view_interval()))
+            resolution = span / scale or max(float(np.max(np.abs(scaled))), 1.0)
+        tolerance = 1e-3 * resolution
+        decimals = 0
+        # Each extra decimal divides the rounding error by ten, so the loop ends.
+        while decimals < 20 and np.max(np.abs(scaled - np.round(scaled, decimals))) > tolerance:
+            decimals += 1
+        self._decimals = decimals
+        self._whole_tolerance = tolerance
 
     def __call__(self, x: float, pos: int | None = None) -> str:
         """Return the label of the tick ``x`` at the tick index ``pos``."""
-        return _ZERO_FRACTION.sub(r"\1", super().__call__(x, pos))
+        if len(self._locs) == 0:
+            return ""
+        scaled = (x - self.offset) / 10.0**self._orderOfMagnitude
+        whole = round(scaled)
+        if abs(scaled - whole) > self._whole_tolerance:
+            return self._text(f"%1.{self._decimals}f", scaled)
+        # A whole number is exact without decimals; a rounded zero has no minus sign.
+        return self._text("%1.0f", float(whole) if whole else 0.0)
+
+    def _text(self, form: str, value: float) -> str:
+        """Write ``value`` with the printf format ``form`` in the locale, minus, and math text."""
+        math = self.get_usetex() or self.get_useMathText()
+        if self.get_useLocale():
+            text = locale.format_string(form, (value,), grouping=True)
+            # A bare comma in math text adds a space after it; braces keep it tight.
+            text = text.replace(",", "{,}") if math else text
+        else:
+            text = form % value
+        text = self.fix_minus(text)
+        return rf"$\mathdefault{{{text}}}$" if math else text
+
+
+def use_exact_decimal_ticks(figure: Figure | SubFigure, *, use_offset: bool | None = None) -> None:
+    """Give every axis of a figure with a plain scalar tick formatter exact tick decimals.
+
+    Each plain :class:`~matplotlib.ticker.ScalarFormatter` becomes an
+    :class:`ExactDecimalFormatter` with the same math-text and locale settings, so the labels
+    of one axis share one decimal count (``0, 0.5, 1``, not ``0.0, 0.5, 1.0``). Other
+    formatters stay, including an installed :class:`ExactDecimalFormatter`. A repeated call,
+    also outside the style context, therefore changes nothing.
+
+    Parameters
+    ----------
+    figure : Figure | SubFigure
+        Figure whose axes, including twin and three-dimensional axes, get the formatter.
+    use_offset : bool | None, default=None
+        Offset setting of the new formatters. None keeps the setting of each replaced
+        formatter; False writes full numbers without a shared offset.
+    """
+    for axes in figure.axes:
+        for coordinate_axis in (axes.xaxis, axes.yaxis, getattr(axes, "zaxis", None)):
+            if coordinate_axis is None:
+                continue
+            formatter = coordinate_axis.get_major_formatter()
+            if type(formatter) is not ScalarFormatter:
+                continue
+            coordinate_axis.set_major_formatter(
+                ExactDecimalFormatter(
+                    useOffset=formatter.get_useOffset() if use_offset is None else use_offset,
+                    useMathText=formatter.get_useMathText(),
+                    useLocale=formatter.get_useLocale(),
+                )
+            )
 
 
 def request_redraw(graphics_object: Artist | Axes | Figure) -> Artist | Axes | Figure:

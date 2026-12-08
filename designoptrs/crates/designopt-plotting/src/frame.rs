@@ -316,15 +316,15 @@ fn inner_marks(colorbar: &Colorbar) -> Vec<(f64, String)> {
 }
 
 /// Return the label markup of the key end `end`, written on the right of the bar with
-/// [`key_end_number`] for tick labels of `decimals`: "max 1.80" when a data extreme prints like
+/// [`key_end_number`] beside the tick labels `ticks`: "max 1.80" when a data extreme prints like
 /// the end, otherwise the end value.
-fn key_end_label(colorbar: &Colorbar, end: f64, decimals: Option<usize>) -> String {
+fn key_end_label(colorbar: &Colorbar, end: f64, ticks: &Ticks) -> String {
     match data_marks(colorbar, 0.0)
         .into_iter()
         .find(|(mark, _)| same_print(*mark, end))
     {
-        Some((mark, name)) => format!("{name} {}", key_end_number(mark, decimals)),
-        None => key_end_number(end, decimals),
+        Some((mark, name)) => format!("{name} {}", key_end_number(mark, ticks)),
+        None => key_end_number(end, ticks),
     }
 }
 
@@ -765,7 +765,7 @@ impl Canvas {
                 .map(|count| {
                     let ticks = Ticks::new(c.axis, count, c.integer);
                     [c.axis.low, c.axis.high]
-                        .map(|end| text_width(&key_end_label(c, end, ticks.decimals), text.axes))
+                        .map(|end| text_width(&key_end_label(c, end, &ticks), text.axes))
                         .into_iter()
                         .fold(ticks.max_width(text.axes), f64::max)
                 })
@@ -926,32 +926,36 @@ impl Canvas {
                 }
             }
         }
+        let mut x_bins = decor
+            .tick_count
+            .unwrap_or_else(|| auto_bins(width, 3.0 * text.axes));
         let mut x_ticks = match &decor.x_ticks {
             Some(values) => explicit_ticks(x_scale, x, values),
-            None => Ticks::for_scale(
-                x_scale,
-                x,
-                decor
-                    .tick_count
-                    .unwrap_or_else(|| auto_bins(width, 3.0 * text.axes)),
-                decor.integer_x,
-            ),
+            None => Ticks::for_scale(x_scale, x, x_bins, decor.integer_x),
         };
-        // Reduce the tick count until the horizontal labels leave a gap of at least 16 pixels.
+        // Reduce the bin count until the horizontal labels leave a gap of at least 16 pixels.
         // The density rule assumes labels at most three label heights wide; longer labels, such
-        // as "−0.75", need this check. On a logarithmic axis, fewer ticks means a larger stride
-        // between labeled decades. Explicit ticks stay as given.
-        while decor.x_ticks.is_none() && x_ticks.values.len() > 2 {
+        // as "−0.75", need this check. Several bin counts can give the same step, so the count
+        // drops until the step grows or fewer ticks remain. On a logarithmic axis, fewer ticks
+        // means a larger stride between labeled decades. Explicit ticks stay as given.
+        'fit: while decor.x_ticks.is_none() && x_ticks.values.len() > 2 {
             let spacing = width / (x.high - x.low) * x_ticks.step;
             if spacing >= x_ticks.max_width(text.axes) + 16.0 {
                 break;
             }
-            let fewer = x_ticks.values.len() - 1;
-            let next = Ticks::for_scale(x_scale, x, fewer.max(2), decor.integer_x);
-            if next.values.len() >= x_ticks.values.len() {
-                break;
+            loop {
+                if x_bins <= 1 {
+                    break 'fit;
+                }
+                x_bins -= 1;
+                let next = Ticks::for_scale(x_scale, x, x_bins, decor.integer_x);
+                if next.values.len() < x_ticks.values.len()
+                    || next.step > x_ticks.step * (1.0 + 1e-9)
+                {
+                    x_ticks = next;
+                    break;
+                }
             }
-            x_ticks = next;
         }
         // Equal screen scales share one tick step, so equal distances look equal on both axes.
         // The shared step starts at the coarser automatic step of the two axes, so both keep the
@@ -1353,9 +1357,11 @@ pub(crate) struct Ticks {
     /// Unlabeled minor tick positions in scaled values, for logarithmic axes. Empty otherwise.
     pub(crate) minor: Vec<f64>,
     /// Decimals of the labels that are not whole numbers, for linear ticks at multiples of a
-    /// step without a factor. `None` for logarithmic, explicit, and factored ticks, and for the
-    /// two-end fallback.
+    /// step, in the units of the labels (after the factor). `None` for logarithmic and explicit
+    /// ticks, and for the two-end fallback.
     pub(crate) decimals: Option<usize>,
+    /// Power of ten of `factor`; 0 without a factor.
+    pub(crate) exponent: i32,
 }
 
 impl Ticks {
@@ -1379,32 +1385,34 @@ impl Ticks {
     /// Choose the ticks of `count` bins inside `axis` by the rule of Matplotlib's `MaxNLocator`:
     /// the smallest step of 1, 2, 2.5, 5, or 10 times a power of ten that is at least the span
     /// divided by `count`, at all its multiples inside the axis. When fewer than two such ticks
-    /// fit, the count grows until two fit. `integer` keeps only integer steps. An axis whose span
-    /// is not representable keeps its two end values, labeled with three significant digits.
+    /// fit, the next smaller nice steps are tried in turn until two fit. `integer` keeps only
+    /// integer steps. An axis whose span is not representable keeps its two end values, labeled
+    /// with three significant digits.
     pub(crate) fn new(axis: Axis, count: usize, integer: bool) -> Self {
         let mut values = Vec::new();
         let mut step = f64::NAN;
-        for extra in 0..8 {
-            values.clear();
-            let count = (count.max(1) + extra) as f64;
-            let raw = (axis.high / count - axis.low / count).abs();
-            if !raw.is_finite() || raw <= 0.0 {
-                break;
-            }
-            let magnitude = 10f64.powf(raw.log10().floor());
-            step = NICE_MANTISSAS
-                .iter()
-                .map(|m| m * magnitude)
-                // An integer axis skips 2.5 but keeps 25 and 0.25 (which becomes 1 below).
-                .filter(|s| !integer || *s < 1.0 || s.fract() == 0.0)
-                .find(|s| *s >= raw * (1.0 - 1e-9))
-                .unwrap_or(10.0 * magnitude);
-            if integer {
-                step = step.max(1.0).round();
-            }
-            values = multiples(axis, step).unwrap_or_default();
-            if values.len() >= 2 {
-                break;
+        let bins = count.max(1) as f64;
+        let raw = (axis.high / bins - axis.low / bins).abs();
+        // A step of at most half the span always holds two ticks, and that step lies within one
+        // decade below the raw step, so the candidates from a hundredth of it suffice.
+        let steps: Vec<f64> = nice_steps(raw / 100.0, raw * 10.0)
+            .into_iter()
+            // An integer axis skips 2.5 but keeps 25 and 0.25 (which becomes 1 below).
+            .filter(|s| !integer || *s < 1.0 || s.fract() == 0.0)
+            .collect();
+        if let Some(first) = steps.iter().position(|s| *s >= raw * (1.0 - 1e-9)) {
+            // From the first step that is at least the raw step down to smaller ones, as
+            // `MaxNLocator` walks back when its step leaves fewer than two ticks inside.
+            for &candidate in steps[..=first].iter().rev() {
+                step = if integer {
+                    candidate.max(1.0).round()
+                } else {
+                    candidate
+                };
+                values = multiples(axis, step).unwrap_or_default();
+                if values.len() >= 2 {
+                    break;
+                }
             }
         }
         // An integer axis with a single integer inside, such as one interval row, keeps it.
@@ -1423,6 +1431,7 @@ impl Ticks {
                 factor: None,
                 minor: Vec::new(),
                 decimals: None,
+                exponent: 0,
             };
         }
         Self::labeled(axis, values, step, integer)
@@ -1485,7 +1494,8 @@ impl Ticks {
             values,
             labels,
             step,
-            decimals: factor.is_none().then_some(decimals),
+            decimals: Some(decimals),
+            exponent: if factor.is_some() { exponent } else { 0 },
             factor,
             minor: Vec::new(),
         }
@@ -1704,6 +1714,7 @@ fn scaled_ticks(mut ticks: Vec<(f64, String)>, factor: Option<String>, minor: Ve
         factor,
         minor,
         decimals: None,
+        exponent: 0,
     }
 }
 
@@ -1725,9 +1736,12 @@ pub(crate) fn signed(value: f64, decimals: usize) -> String {
 /// below 100000 use plain decimals ("3610" for 3609.5); others use "a.bc×10^k" ("1×10^5" for
 /// 99960). A nonfinite value gives "unavailable".
 pub(crate) fn number(value: f64) -> String {
-    number_form(value, |mantissa, exponent| {
-        format!("{mantissa}×10<tspan baseline-shift=\"super\" font-size=\"75%\">{exponent}</tspan>")
-    })
+    number_form(value, power_markup)
+}
+
+/// Return the power-form markup "a.bc×10^k" of a mantissa text and an exponent text.
+fn power_markup(mantissa: &str, exponent: &str) -> String {
+    format!("{mantissa}×10<tspan baseline-shift=\"super\" font-size=\"75%\">{exponent}</tspan>")
 }
 
 /// Return the three-digit number text of [`number`], with `power` writing the power form from
@@ -1754,20 +1768,38 @@ pub(crate) fn number_form(value: f64, power: impl Fn(&str, &str) -> String) -> S
     }
 }
 
-/// Return the label of a continuous key end: the [`number`] text, padded with zeros to the
-/// `decimals` of the tick labels when it is a plain decimal with fewer decimals and the value is
-/// not a whole number. An end "1.8" beside the ticks "1.75" would look rounded; "1.80" does not.
-/// The end keeps its own value, so an end such as 7.5 beside whole ticks stays "7.5".
-fn key_end_number(value: f64, decimals: Option<usize>) -> String {
+/// Return the label of a continuous key end: the [`number`] text, with its mantissa padded with
+/// zeros to the decimals of the tick labels `ticks`. The padding applies when the end has the
+/// form of the tick labels (plain beside plain labels, or the power of ten of the tick factor),
+/// shows fewer decimals, and is not a whole number in that form. An end "1.8" beside the ticks
+/// "1.75" would look rounded; "1.80" does not, nor "1.50×10^−5" beside the factored ticks
+/// "1.55". The end keeps its own value, so an end such as 7.5 beside whole ticks stays "7.5".
+fn key_end_number(value: f64, ticks: &Ticks) -> String {
     let text = number(value);
+    let Some(decimals) = ticks.decimals else {
+        return text;
+    };
+    let power = text.contains('×');
+    let exponent = if power {
+        crate::sso_text::mantissa_exponent(value).1
+    } else {
+        0
+    };
+    let scaled = scale_by_power_of_ten(value, -exponent);
     let shown = text
-        .split_once('.')
+        .split('×')
+        .next()
+        .and_then(|mantissa| mantissa.split_once('.'))
         .map_or(0, |(_, fraction)| fraction.len());
-    match decimals {
-        Some(decimals) if shown < decimals && !text.contains('×') && value != value.round() => {
-            signed(value, decimals)
-        }
-        _ => text,
+    let whole = (scaled - scaled.round()).abs() <= 1e-9 * scaled.abs().max(1.0);
+    if exponent != ticks.exponent || shown >= decimals || whole {
+        return text;
+    }
+    let mantissa = signed(scaled, decimals);
+    if power {
+        power_markup(&mantissa, &signed(exponent as f64, 0))
+    } else {
+        mantissa
     }
 }
 
@@ -2314,7 +2346,7 @@ fn draw_colorbar(
         for value in [axis.low, axis.high] {
             let y = position(value);
             write!(path, "M{:.2},{y:.2}h4", x + 14.0).unwrap();
-            let label = key_end_label(colorbar, value, ticks.decimals);
+            let label = key_end_label(colorbar, value, &ticks);
             taken.push(y);
             write!(
                 svg,

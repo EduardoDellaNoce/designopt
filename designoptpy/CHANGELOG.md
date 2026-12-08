@@ -5,12 +5,21 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 ## Unreleased
 
 - New `ExactDecimalFormatter` in `designoptpy.core.plotting`: a `ScalarFormatter` whose labels
-  drop a fraction of only zeros, so an axis reads "0, 0.5, 1" and "1.75, 1.80", never "0.0" or
-  "1.8" beside "1.75". The point and surrogate figures use it on their scalar axes, including the
-  line-search step axis and the zoomed population axes.
+  use the fewest decimals that write every tick exactly, with no decimals on a whole number, so
+  an axis reads "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75", and ticks 1 and
+  1.0001 read "1" and "1.0001". The offset, power of ten, math text, and locale stay those of
+  `ScalarFormatter`.
+- New `use_exact_decimal_ticks` in `designoptpy.core.plotting` gives every plain scalar axis of a
+  figure an `ExactDecimalFormatter`. The point, surrogate, SSO, and SSO batch figures use it, and
+  the X-ray projections and class-share profiles use the formatter, so the SSO purity axis reads
+  "0, 0.5, 1". A layout call outside the style context keeps the math-text minus sign.
 - Point-result coordinate ticks and colorbar labels write a whole number without decimals
-  ("0, 0.25, 0.50, 0.75, 1"). The end labels of a negative colorbar range are padded to the tick
-  decimals, as positive ones are: "$-1.80$" beside "$-1.75$" (#34).
+  ("0, 0.25, 0.50, 0.75, 1"), also below a tick step of 0.001 ("1, 1.00025, 1.00050"); ticks
+  below 0.001 share one power of ten. The colorbar end labels are padded to the tick decimals,
+  also for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34).
+- Truss colorbar ticks share one decimal count, and the end labels have at least that count.
+- SSO time axes write a whole number without decimals ("0, 0.25, 0.50").
+- The 3-D classifier views write their tick labels with one decimal count per axis.
 - The end marker of a point design path is labeled "final design", not "final".
 - `figure_size` has seven shapes, named by side ratio and orientation: `"double_landscape"` (2:1),
   `"golden_landscape"` (the default), `"iso_landscape"` (the ISO 216 ratio, sqrt 2), `"square"`,
