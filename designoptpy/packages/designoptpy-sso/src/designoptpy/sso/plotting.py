@@ -93,7 +93,7 @@ import warnings
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
-from functools import cache, partial
+from functools import partial
 from itertools import combinations, product
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -4507,9 +4507,16 @@ _PACKED_LEGEND_ATTRIBUTES = (
 )
 
 
-@cache
+# True after the first fallback warning, so a process warns once, whichever names are missing.
+_plain_legend_columns_warned = False
+
+
 def _warn_plain_legend_columns(missing: tuple[str, ...]) -> None:
-    """Warn that the legend rows fall back to plain columns; the cache warns once per process."""
+    """Warn once per process that the legend rows fall back to plain columns."""
+    global _plain_legend_columns_warned
+    if _plain_legend_columns_warned:
+        return
+    _plain_legend_columns_warned = True
     warnings.warn(
         f"Matplotlib {matplotlib.__version__} Legend has no {', '.join(missing)}: the SSO metric "
         "legends fall back to plain Matplotlib columns instead of left-aligned rows.",

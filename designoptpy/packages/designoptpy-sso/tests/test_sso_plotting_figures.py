@@ -1189,13 +1189,13 @@ def test_timing_legend_without_private_legend_boxes_keeps_plain_columns_and_warn
         return packing(legend, widths, available, gap)
 
     monkeypatch.setattr(plotting_module, "_pack_legend_rows", pack_without_boxes)
-    plotting_module._warn_plain_legend_columns.cache_clear()
-    try:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            figures = plot_box_metrics(_nine_stage_timing_metrics())
-    finally:
-        plotting_module._warn_plain_legend_columns.cache_clear()
+    # monkeypatch restores the process-wide flag after the test.
+    monkeypatch.setattr(plotting_module, "_plain_legend_columns_warned", False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        figures = plot_box_metrics(_nine_stage_timing_metrics())
+        # Other missing names in the same process do not warn again.
+        plotting_module._warn_plain_legend_columns(("_findoffset",))
     messages = [str(item.message) for item in caught if item.category is RuntimeWarning]
     assert len(messages) == 1
     assert "_legend_handle_box" in messages[0]
