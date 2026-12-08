@@ -281,6 +281,30 @@ fn styled_projection_export_draws_one_bad_class_without_a_marker_criterion() {
     }
 }
 
+/// A dense styled export keeps every mark and adds the class shares inside the solution box to the key.
+#[test]
+fn dense_styled_projection_export_lists_the_class_shares_in_the_box() {
+    let export = |samples: usize| {
+        let session = styled_session(|config| config.samples_per_pair = samples);
+        let style = designopt_xray::projection_style(session.domain.config()).unwrap();
+        session
+            .projection_svg_with_style(
+                0,
+                &style,
+                &designopt_plotting::FigureOptions::default(),
+                &designopt_plotting::AxesOptions::default(),
+            )
+            .unwrap()
+    };
+    let sparse = export(64);
+    assert!(!sparse.svg.contains("Inside the solution box"));
+    let dense = export(1600);
+    assert_eq!(dense.plotted, 1600);
+    assert!(dense.svg.contains("overlap at this density"));
+    assert!(dense.svg.contains(">Inside the solution box:</text>"));
+    assert!(dense.svg.contains(">Good design: "));
+}
+
 /// The marker area `s`, edge width `linewidths`, and opacity `alpha` reach the styled export in the units of the window.
 #[test]
 fn styled_projection_export_applies_marker_sizes_edge_widths_and_opacities() {

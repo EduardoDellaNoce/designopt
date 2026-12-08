@@ -82,6 +82,22 @@ def test_controller_exports_current_projection_evidence(tmp_path: Path) -> None:
         controller.close()
 
 
+def test_projection_key_lists_the_good_class_with_zero_marks() -> None:
+    """An export key names the good class with the count 0 when every sample is bad."""
+    domain = constant_measure_domain()
+    # The constant measure 0.25 violates the upper limit 0.1 at every sample.
+    domain.set_quantities_of_interest((QuantityOfInterest("q", upper=0.1),))
+    controller = create_xray_gui(domain, show=False)
+    try:
+        _, labels = controller._projection_key_entries((0, 1))
+        assert labels[0] == "Good design (0)"
+        assert any(label.endswith("(2)") for label in labels[1:])
+        # The empty class collection still draws its key symbol.
+        assert controller._projection_key((0, 1), 100.0, "white").shape[0] > 0
+    finally:
+        controller.close()
+
+
 def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path: Path) -> None:
     """After failed refresh or save, the figure and the archive keep the same rows."""
     model = _SwitchableDeficits()

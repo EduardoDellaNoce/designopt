@@ -191,6 +191,8 @@ impl XRaySession {
     /// every variable. A caption note, after the notes of `style`, states what the projection
     /// samples (for stored rows, how many points it shows), the box bounds of the pair, that the
     /// samples are evidence and not proof, and which violated requirement a bad sample shows.
+    /// Above 1500 rows, the marks overlap: the note says so, and, when `style.box_shares` is
+    /// `None`, the key lists the share of each class inside the solution box.
     ///
     /// Output: the SVG of [`designopt_plotting::projection_svg`] with the projection rows, their
     /// labels (`Projection::row_labels`), the design and solution-box bounds of the pair, and
@@ -1162,9 +1164,24 @@ fn styled_projection_svg_of(
             None => {}
         }
     }
+    if rows > DENSE_ROWS {
+        // The marks overlap, so the key lists the share of each class inside the box; every
+        // mark stays drawn, so no failure is hidden.
+        method.push(format!(
+            "The {} {noun}s overlap at this density; the key lists the share of each class inside the solution box.",
+            with_thousands(rows)
+        ));
+        if style.box_shares.is_none() {
+            style.box_shares = Some("Inside the solution box".into());
+        }
+    }
     style.notes.push(method.join(" "));
     Ok(projection_svg(&data, &style, &figure, &axes)?)
 }
+
+/// Rows of one projection above which its marks overlap so much that the share of each class is
+/// hard to judge: the DesignOptPy `_DENSE_SAMPLES`.
+const DENSE_ROWS: usize = 1500;
 
 /// Edge color of a filled mark as a share of its fill color: the DesignOptPy `_VALID_EDGE_SHADE`.
 const EDGE_SHADE: f64 = 0.55;

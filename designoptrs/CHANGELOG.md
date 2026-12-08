@@ -54,7 +54,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   and iteration ticks every 1, 2, or 5; count axes drop thousands separators.
 - Batch cost view: names avoid lines and each other, overlapping points share a cluster letter, and
   the cluster key with '(reference)' marks leads the footer; fronts are a light underlay and a dark
-  dash-dot purity-1 front.
+  dash-dot purity-1 front. A name beside a front run keeps 2.5 points from the outer edge of its
+  ring.
 - Batch evaluations view: named runs are drawn above grey context runs; context-run rings use the
   legend grey.
 - End labels carry leaders, move below or above their end when they would cover lines, and start
@@ -100,7 +101,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Particle-swarm stage views default to rows = ceil(sqrt(n)).
 - scalarized_objectives_svg: each objective pair is drawn once. One key has a pointed end for a
   start value beyond the scale and uses a log scale for wide positive ranges. A note states the
-  normalization, and automatic projection ranges are padded by 5 %.
+  normalization, and automatic projection ranges are padded by 5 %. When earlier records lie
+  under the final marker, the note 'final + n earlier records here' points to it.
 - Dashboard: opaque surface triangles remove draw-order tears. The 3-D count note counts grid
   values. Infeasible crosses are larger, with a white halo. Normalized panels use [-0.05, 1.05].
 - pareto_archive_svg: centered headings and the legend entry 'archive design'. The archive is joined
@@ -143,7 +145,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   interval_label, box_label, items, notes (also drawn by ProjectionData::grid_svg), outside_label,
   legend_beside, grid, count_note and subscripts. MarkerOptions gains edge_shade.
 - designopt-plotting: the projection legend lists the valid layer first and names the band outside
-  the design space.
+  the design space. It always lists the valid layer, with count 0 when no valid row is drawn.
+- designopt-plotting: new `ProjectionStyle::box_shares` adds to the key of `projection_svg` the
+  share of each class among the rows inside the solution box. The Python binding accepts
+  `box_shares`.
+- designopt-xray: above 1500 rows, a projection export keeps every mark, says in its note that the
+  marks overlap, and lists the class shares inside the solution box in its key.
 - designopt-plotting: in a box without failures, projection_svg draws the failure marks that touch
   the outline from outside above it.
 - designopt-xray: the projection export uses a square plot with a side legend, requirement shapes, a

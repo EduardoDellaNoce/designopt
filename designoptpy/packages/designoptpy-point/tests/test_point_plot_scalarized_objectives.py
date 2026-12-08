@@ -209,3 +209,34 @@ def test_scalarized_view_rejects_an_empty_name_tuple() -> None:
     """An empty ``objective_value_names`` tuple raises instead of selecting default names."""
     with pytest.raises(ValueError, match="objective_value_names must match"):
         plot_point_scalarized_objective_results(_scalarized_result(), objective_value_names=())
+
+
+def test_scalarized_projection_counts_the_records_under_the_final_marker() -> None:
+    """A note counts the earlier records that share the place of the final marker."""
+
+    def notes(plot: PlotResult) -> list[str]:
+        """Return the texts of the final-stack notes of a view."""
+        return [
+            text.get_text()
+            for axis in plot.axes
+            for text in axis.texts
+            if text.get_gid() == "scalarized-final-stack"
+        ]
+
+    base = _scalarized_result()
+    # The path (0, 0), (0.5, 0), (1, 0) spreads its records, so no note is drawn.
+    assert notes(plot_point_scalarized_objective_results(base)) == []
+    designs = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
+    scalars = 0.5 * np.sum(_two_objectives(designs), axis=1)
+    converged = replace(
+        base,
+        point=designs[-1],
+        objective_value=float(scalars[-1]),
+        history=tuple(
+            IterationRecord(iteration=index, point=design, objective_value=float(scalar))
+            for index, (design, scalar) in enumerate(zip(designs[1:], scalars[1:], strict=True), 1)
+        ),
+    )
+    assert notes(plot_point_scalarized_objective_results(converged)) == [
+        "final + 2 earlier records here"
+    ]

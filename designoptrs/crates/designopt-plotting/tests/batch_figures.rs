@@ -355,3 +355,52 @@ fn export_component_matches_the_reference_vector() {
         );
     }
 }
+
+/// Cost-view names keep a gap from the ring of a front run.
+#[test]
+fn cost_view_names_keep_clear_of_the_front_ring() {
+    let ids = ["a", "b", "c"];
+    let runs = [
+        one_iteration(12, 1.0, 1.2),
+        one_iteration(15, 1.0, 1.0),
+        one_iteration(9, 1.0, 1.0),
+    ];
+    let views = batch_comparison_svgs(
+        &batch(&ids, &runs),
+        None,
+        &BatchMeasureScale::default(),
+        &BatchViewOptions::default(),
+    )
+    .unwrap();
+    let svg = parsed(&views[1].plot.svg);
+    let number = |tag: &str, name: &str| -> f64 {
+        let value = tag.split(&format!(" {name}=\"")).nth(1).expect(name);
+        value.split('"').next().unwrap().parse().expect(name)
+    };
+    let rings: Vec<(f64, f64)> = svg
+        .split("<circle")
+        .skip(1)
+        .filter(|tag| tag.contains("r=\"8.00\" fill=\"none\""))
+        .map(|tag| (number(tag, "cx"), number(tag, "cy")))
+        .collect();
+    assert_eq!(rings.len(), 2, "rings of a and c");
+    for name in ["a", "c"] {
+        let tag = svg
+            .split("<text")
+            .find(|tag| tag.contains(&format!(">{name}</text>")))
+            .expect(name);
+        // The box of one letter at 12 pixels: about 5 pixels wide, 9 above and 3 below the
+        // baseline.
+        let (x, y) = (number(tag, "x"), number(tag, "y"));
+        let gap = rings
+            .iter()
+            .map(|&(cx, cy)| {
+                let gx = (x - cx).max(cx - (x + 5.0)).max(0.0);
+                let gy = (y - 9.0 - cy).max(cy - (y + 3.0)).max(0.0);
+                gx.hypot(gy)
+            })
+            .fold(f64::INFINITY, f64::min);
+        // Ring radius 8 plus half its 1.2-pixel stroke, then a gap of at least 2.5 pixels.
+        assert!(gap >= 8.6 + 2.5, "{name}: {gap}");
+    }
+}

@@ -2638,47 +2638,10 @@ class XRayController:
         Returns
         -------
         ndarray of shape (rows, columns, 4)
-            Red, green, blue, and alpha (RGBA) bytes of the key, cropped to its entries.
-
-        Notes
-        -----
-        The key holds the entries of :meth:`_export_legend_entries`: the classes that this
-        projection draws, each with its number of marks in this projection, the box entries, the
-        band outside the design space, and the enlarged marks when this projection has any. A
-        matrix tile lists only what it draws: a scatter tile its class markers, and a share tile
-        of the upper triangle its class hatches and the shade levels, without counts. The note
-        below the image states the box bounds; see :meth:`_sampling_note`.
+            Red, green, blue, and alpha (RGBA) bytes of the key, cropped to the entries of
+            :meth:`_projection_key_entries`.
         """
-        axes = self.axes[pair]
-        handles, labels = self._export_legend_entries()
-        if self._matrix_view:
-            handles, labels = self._matrix_tile_entries(handles, labels, pair[0] > pair[1])
-        # Marks of each drawn class, over its interleaved and lifted layers, as a DesignOptRs
-        # projection export counts them.
-        counts: dict[str, int] = {}
-        for collection in axes.collections:
-            rows = np.shape(collection.get_offsets())[0]
-            if (
-                isinstance(collection, PathCollection)
-                and rows
-                and not str(collection.get_label()).startswith("_")
-            ):
-                key = _class_key(collection)
-                counts[key] = counts.get(key, 0) + rows
-        lifted = any(collection.get_zorder() == _LIFTED_ZORDER for collection in axes.collections)
-        kept_handles, kept_labels = [], []
-        for handle, label in zip(handles, labels, strict=True):
-            first = handle[0] if isinstance(handle, tuple) else handle
-            if isinstance(first, PathCollection) and _class_key(first) not in counts:
-                continue
-            if label.startswith("Enlarged") and not lifted:
-                continue
-            if isinstance(handle, PathCollection) and not self._share_view:
-                # The count stays on the line of the word before it.
-                text = f"{label.replace(chr(10), ' ')}\x00({counts[_class_key(handle)]:,})"
-                label = wrap_text_to_limit(text, _LEGEND_CHARACTERS).replace("\x00", " ")
-            kept_handles.append(handle)
-            kept_labels.append(label)
+        kept_handles, kept_labels = self._projection_key_entries(pair)
         stream = io.BytesIO()
         with _plot_style():
             figure = Figure(facecolor=cast(Any, face))
@@ -2702,6 +2665,82 @@ class XRayController:
             )
         stream.seek(0)
         return _png_pixels(stream)
+
+    def _projection_key_entries(self, pair: tuple[int, int]) -> tuple[list[Any], list[str]]:
+        """Return the handles and texts of the key of one single-projection image of an export.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Zero-based horizontal and vertical variables of the projection.
+
+        Returns
+        -------
+        tuple of (list, list[str])
+            Legend handles and their texts, in key order.
+
+        Notes
+        -----
+        The key holds the entries of :meth:`_export_legend_entries`: the classes that this
+        projection draws, each with its number of marks in this projection; the valid (or good)
+        class also with 0 marks, so the key shows that it is missing; the box entries, the
+        band outside the design space, and the enlarged marks when this projection has any. A
+        matrix tile lists only what it draws: a scatter tile its class markers, and a share tile
+        of the upper triangle its class hatches and the shade levels, without counts. The note
+        below the image states the box bounds; see :meth:`_sampling_note`.
+        """
+        axes = self.axes[pair]
+        handles, labels = self._export_legend_entries()
+        if self._matrix_view:
+            handles, labels = self._matrix_tile_entries(handles, labels, pair[0] > pair[1])
+        # Marks of each drawn class, over its interleaved and lifted layers, as a DesignOptRs
+        # projection export counts them.
+        counts: dict[str, int] = {}
+        for collection in axes.collections:
+            rows = np.shape(collection.get_offsets())[0]
+            if (
+                isinstance(collection, PathCollection)
+                and rows
+                and not str(collection.get_label()).startswith("_")
+            ):
+                key = _class_key(collection)
+                counts[key] = counts.get(key, 0) + rows
+        lifted = any(collection.get_zorder() == _LIFTED_ZORDER for collection in axes.collections)
+        # The valid (or good) class always has an entry, with the count 0 when the projection
+        # draws none, so the key shows which class is missing.
+        valid = next(
+            (
+                collection
+                for collection in axes.collections
+                if isinstance(collection, PathCollection)
+                and str(collection.get_label()) in ("valid design", "good design")
+            ),
+            None,
+        )
+        if valid is not None and not (self._matrix_view or self._share_view):
+            valid_key = _class_key(valid)
+            counts.setdefault(valid_key, 0)
+            if not any(
+                isinstance(handle, PathCollection) and _class_key(handle) == valid_key
+                for handle in handles
+            ):
+                handles.insert(0, valid)
+                labels.insert(0, valid_key[:1].upper() + valid_key[1:])
+        kept_handles: list[Any] = []
+        kept_labels: list[str] = []
+        for handle, label in zip(handles, labels, strict=True):
+            first = handle[0] if isinstance(handle, tuple) else handle
+            if isinstance(first, PathCollection) and _class_key(first) not in counts:
+                continue
+            if label.startswith("Enlarged") and not lifted:
+                continue
+            if isinstance(handle, PathCollection) and not self._share_view:
+                # The count stays on the line of the word before it.
+                text = f"{label.replace(chr(10), ' ')}\x00({counts[_class_key(handle)]:,})"
+                label = wrap_text_to_limit(text, _LEGEND_CHARACTERS).replace("\x00", " ")
+            kept_handles.append(handle)
+            kept_labels.append(label)
+        return kept_handles, kept_labels
 
     def _note_pixels(self, note: str, width: float, dpi: float, face: object) -> np.ndarray:
         """Render the note of one single-projection image of an export.

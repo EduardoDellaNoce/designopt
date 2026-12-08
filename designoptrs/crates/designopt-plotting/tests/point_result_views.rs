@@ -824,6 +824,23 @@ fn scalarized_projections_mark_only_designs_with_a_recorded_scalar() {
     assert_eq!(drawn.plotted, unavailable.plotted + 3);
 }
 
+/// A projection counts the earlier records that the final marker covers on the page.
+#[test]
+fn scalarized_projection_counts_the_records_under_the_final_marker() {
+    let spread = scalarized(
+        &array![[0.0, 1.0], [0.25, 0.25], [1.0, 0.0]],
+        &[0.5, 0.25, 0.5],
+    );
+    assert!(!spread.unwrap().svg.contains("earlier record"));
+    let stacked = scalarized(
+        &array![[0.0, 0.0], [1.0, 0.0], [1.0, 0.0]],
+        &[0.5, 0.25, 0.5],
+    );
+    let svg = stacked.unwrap().svg;
+    assert!(svg.contains(">final + 1 earlier record here</text>"));
+    parse(&svg);
+}
+
 /// A large constant recorded scalar still gives every projection key a span of colors.
 #[test]
 fn scalarized_key_keeps_a_span_for_a_large_constant_scalar() {

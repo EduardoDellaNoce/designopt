@@ -420,6 +420,9 @@ _DENSE_POINTS = 40
 # Above this many runs, one color per run cannot be told apart: the reference runs keep a
 # color, and the other runs become thin grey context lines.
 _MANY_RUNS = 6
+# Gap in points between the drawn edge of a mark (a run marker or a front ring) and a label
+# beside it, so the white halo of the label does not touch the mark.
+_LABEL_GAP = 2.5
 # Line styles and markers of the colored runs of a batch. Dashed lines and squares are left
 # out: they belong to the box run in the component batch views.
 _LINE_STYLES: tuple[LineStyleType, ...] = ("-", "-.", ":", (0.0, (5.0, 1.5, 1.0, 1.5, 1.0, 1.5)))
@@ -2159,6 +2162,7 @@ def _label_points(
     below: Sequence[bool] = (),
     short: Sequence[str] | None = None,
     letters: bool = False,
+    radii: Sequence[float] = (),
 ) -> tuple[bool, bool, list[int], list[int], list[tuple[str, list[int]]]]:
     """Write a label next to each point, or group of coincident points, without collisions.
 
@@ -2191,6 +2195,10 @@ def _label_points(
         Whether a group of overlapping points gets a capital letter (a cluster letter)
         instead of a list of names. The letters run from left to right in the plot. The
         caller lists the members of each cluster (a membership key).
+    radii : sequence of float, default=()
+        For each point, the drawn radius in points of its largest mark: the marker radius
+        plus half its edge width, such as a ring around a non-dominated run. An empty
+        sequence uses the radius of a run marker for every point.
 
     Returns
     -------
@@ -2211,10 +2219,12 @@ def _label_points(
     beside its marker. It keeps the first position
     whose box stays inside the axes, covers no marker, overlaps no earlier label, and lies
     closer to its own point than to any other point, so a reader cannot attach it to a
-    neighbor: without a leader, twice as near. Beside a point in a vertical stack, a point of
-    the same column counts by its vertical distance: the label box reaches at most one third
-    of the way to it. A label without such a position is left out and reported. Labels do not take
-    part in the constrained layout, so they cannot move the axes.
+    neighbor: without a leader, twice as near. A label beside its point starts
+    :data:`_LABEL_GAP` points outside the drawn radius of the largest mark of its group.
+    Beside a point in a vertical stack, a point of the same column counts by its vertical
+    distance: the label box reaches at most one third of the way to it. A label without such a
+    position is left out and reported. Labels do not take part in the constrained layout, so they
+    cannot move the axes.
     """
     dpi = cast(Figure, axis.get_figure(root=True)).dpi
     frame = axis.get_window_extent()
@@ -2261,16 +2271,9 @@ def _label_points(
         for number, group in enumerate(clustered)
         if number < 26
     }
-    near = (
-        (7.0, 0.0, "left", "center"),
-        (-7.0, 0.0, "right", "center"),
-        (0.0, 7.0, "center", "bottom"),
-        (0.0, -7.0, "center", "top"),
-        (6.0, 5.0, "left", "bottom"),
-        (6.0, -5.0, "left", "top"),
-        (-6.0, 5.0, "right", "bottom"),
-        (-6.0, -5.0, "right", "top"),
-    )
+    # The drawn radius of the run markers, the default of each point.
+    run_radius = 0.5 * _mark(6.0) + 0.5 * _line(1.2)
+    point_radii = list(radii) if len(radii) else [run_radius] * len(texts)
     far = tuple(
         (reach * step_x, reach * step_y, horizontal, vertical)
         for reach in (18.0, 30.0, 45.0, 60.0, 80.0, 100.0)
@@ -2320,6 +2323,20 @@ def _label_points(
         column = others[np.abs(others[:, 0] - origin[0]) < diameter] if others.size else others
         column_above = bool(column.size and np.any(column[:, 1] > origin[1]))
         column_below = bool(column.size and np.any(column[:, 1] < origin[1]))
+        # The places beside the group start a small gap outside its largest drawn mark; the
+        # diagonal places keep the ratio 6 : 5 of their offsets.
+        clearance = max(point_radii[index] for index in group) + _LABEL_GAP
+        side, rise = 6.0 / 7.0 * clearance, 5.0 / 7.0 * clearance
+        near = (
+            (clearance, 0.0, "left", "center"),
+            (-clearance, 0.0, "right", "center"),
+            (0.0, clearance, "center", "bottom"),
+            (0.0, -clearance, "center", "top"),
+            (side, rise, "left", "bottom"),
+            (side, -rise, "left", "top"),
+            (-side, rise, "right", "bottom"),
+            (-side, -rise, "right", "top"),
+        )
         offsets = [*near, *far]
         if column_above or column_below:
             # In a vertical stack, every place beside the point comes first, so the names
@@ -2327,7 +2344,8 @@ def _label_points(
             offsets.sort(key=lambda offset: offset[1] != 0.0)
         positions = [(text, by_id, *offset) for text, by_id in candidates for offset in offsets]
         for text, by_id, offset_x, offset_y, horizontal, vertical in positions:
-            leader = abs(offset_x) > 10.0 or abs(offset_y) > 10.0
+            # The far places, and only they, get a leader.
+            leader = (offset_x, offset_y, horizontal, vertical) not in near
             if not leader and (
                 (offset_y > 0.0 and column_above) or (offset_y < 0.0 and column_below)
             ):
@@ -4132,6 +4150,13 @@ def _cost_figure(
             [bool(purity[index] < 1.0) for index in priority],
             [str(index + 1) for index in priority] if many else None,
             letters=many,
+            # A non-dominated run is ringed: its labels keep clear of the ring.
+            radii=[
+                0.5 * float(ring["markersize"]) + 0.5 * float(ring["markeredgewidth"])
+                if index in front
+                else 0.5 * _mark(6.0) + 0.5 * _line(1.2)
+                for index in priority
+            ],
         )
         numbered_runs = sorted(set(priority[position] for position in numbered))
         cluster_runs = [

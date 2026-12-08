@@ -973,6 +973,39 @@ def test_pareto_design_axis_limits_need_finite_displayed_bounds() -> None:
     assert_allclose(bounded.axes[1].get_ylim(), (0.0, 1.0), atol=1e-12)
 
 
+def test_pareto_objective_legend_takes_two_columns_without_shrinking_the_panel() -> None:
+    """The three-entry objective legend takes two columns and leaves the panel width unchanged."""
+    # A dense archive of 41 designs has no joining line, so the legend lists the archive and
+    # the archived and not archived final members.
+    first = np.linspace(0.0, 1.0, 41)
+    objectives = np.column_stack((first, (1.0 - np.sqrt(first)) ** 2))
+    result = replace(
+        _pareto_result(),
+        problem=OptimizationProblem.from_bounds(
+            lambda points: np.column_stack((points[:, 0], (1.0 - np.sqrt(points[:, 0])) ** 2)),
+            [0.5, 0.0],
+            [0.0, -1.0],
+            [1.0, 1.0],
+        ),
+        pareto_designs=np.column_stack((first, np.zeros(41))),
+        pareto_objectives=objectives,
+        final_population=np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 0.5]]),
+        final_population_objectives=np.vstack((objectives[[0, -1]], [[0.6, 0.6]])),
+        final_population_constraints=ConstraintValues.empty(3),
+    )
+    plotted = plot_point_multiobjective_optimization_results(result)
+    objective_axis, design_axis = plotted.axes
+    legend = objective_axis.get_legend()
+    assert legend is not None
+    assert len(legend.get_texts()) == 3
+    assert legend._ncols == 2
+    plotted.figure.draw_without_rendering()
+    assert objective_axis.get_window_extent().width >= 0.95 * design_axis.get_window_extent().width
+    box = legend.get_window_extent()
+    assert box.x0 >= 0.0
+    assert box.x1 <= plotted.figure.bbox.width
+
+
 def test_public_constraint_boundaries_return_labeled_geometry_in_given_axes() -> None:
     """Constraint boundaries draw labeled, styled geometry into the given axes only."""
     _, axis = plt.subplots()

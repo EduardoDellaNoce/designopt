@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, pairwise
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -65,7 +65,7 @@ from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
-from matplotlib.text import Text
+from matplotlib.text import Annotation, Text
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
 from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -146,6 +146,7 @@ from .base import (
     _unavailable_symbols,
     _variable_names,
 )
+from .stages import CONNECTOR_WEIGHT, HIGHLIGHT_COLOR, LEADER_COLOR, LEADER_WIDTH, _place_note
 
 _MUTED_TEXT_COLOR = "#555555"
 """Color of secondary headings and notes, as in DesignOptRs."""
@@ -190,6 +191,9 @@ NORMALIZED_OBJECTIVES_NOTE = (
     "each objective scaled to [0, 1]\nby its own recorded minimum and maximum"
 )
 """Note above the normalized panels of the scalarized view: the reference range of each column."""
+
+SCALARIZED_STACK_GID = "scalarized-final-stack"
+"""Identifier of the note that counts the earlier records under the final marker of a pair panel."""
 
 SCALARIZED_MAGNITUDE_LIMIT = 1e307
 """Largest finite objective magnitude that the scalarized objective view draws.
@@ -2275,15 +2279,11 @@ def plot_point_multiobjective_optimization_results(
                 "objective space; archive: non-dominated set found,\nnot a certified Pareto front"
             ),
             max_columns=2,
-            width_factor=1.4,
+            # Two columns fit; the legend leaves the layout (see _center_legends below), so a
+            # legend wider than the panel does not narrow it.
+            width_factor=2.0,
         )
-        # The heading and the entries are centered over the panel, as the design heading is.
-        objective_legend = objective_axis.get_legend()
-        objective_legend.set_alignment("center")
-        objective_legend.set_loc("lower center")
-        objective_legend.set_bbox_to_anchor((0.5, 1.01), transform=objective_axis.transAxes)
-        objective_legend.get_title().set_multialignment("center")
-        _secondary_heading(objective_legend.get_title())
+        _secondary_heading(objective_axis.get_legend().get_title())
         if value_colors:
             # A value-colored entry shows the middle of the ramp, not the first design.
             for handle, text in zip(
@@ -2400,6 +2400,8 @@ def plot_point_multiobjective_optimization_results(
         for axis in axes:
             _set_grid(axis, show_grid)
     _finish_owned_figure(figure)
+    # The heading and the entries are centered over the panel, as the design heading is.
+    _center_legends([objective_axis])
     figure.draw_without_rendering()
     legend_title = objective_axis.get_legend().get_title()
     if heading is not None and legend_title.get_text():
@@ -2570,6 +2572,87 @@ def _scalarized_columns(
 
 
 @_close_new_figures_on_error
+def _note_final_stack(
+    axis: Axes, points: FloatArray, shown: np.ndarray, marks: PathCollection
+) -> Annotation | None:
+    """Count the earlier records that the final marker of a pair panel hides, in a note.
+
+    A converged run records its last designs at almost one point, under the final marker. A
+    record whose center lies within one marker diameter of the final design on the page overlaps
+    its marker. A note with a leader then states the count, ``"final + 3 earlier records here"``,
+    as the stack counts of the population stage views do. Call it when the layout is final.
+
+    Parameters
+    ----------
+    axis : Axes
+        Pair panel with its final position on the page.
+    points : FloatArray
+        Projected recorded designs, shape (n_designs, 2), in recorded order.
+    shown : np.ndarray
+        Boolean mask, shape (n_designs,), of the drawn designs.
+    marks : PathCollection
+        Colored markers of the drawn designs; their size gives the marker diameter.
+
+    Returns
+    -------
+    Annotation | None
+        The note (identifier :data:`SCALARIZED_STACK_GID`), or None when the final design is not
+        drawn or no earlier record overlaps its marker.
+    """
+    figure = axis.get_figure(root=True)
+    if figure is None or not shown[-1]:
+        return None
+    dpi = figure.dpi
+    diameter = float(np.sqrt(marks.get_sizes()[0])) * dpi / 72.0
+    # The drawn designs on the page; the final design is the last one.
+    page = axis.transData.transform(points[shown])
+    count = int(np.count_nonzero(np.hypot(*(page[:-1] - page[-1]).T) < diameter))
+    if count == 0:
+        return None
+    note = axis.annotate(
+        f"final + {count} earlier record{'s' if count > 1 else ''} here",
+        xy=(float(points[-1, 0]), float(points[-1, 1])),
+        xytext=(0.0, 0.0),
+        textcoords="offset points",
+        fontsize=0.85 * plt.rcParams["font.size"],
+        color=HIGHLIGHT_COLOR,
+        # A white text halo, not a box, and a thin leader, as for the stack counts of the stage
+        # views; the leader stops at the edge of the final diamond.
+        path_effects=[patheffects.withStroke(linewidth=2.5, foreground="white")],
+        arrowprops={
+            "arrowstyle": "-",
+            "color": LEADER_COLOR,
+            "linewidth": LEADER_WIDTH,
+            "shrinkA": 1.0,
+            "shrinkB": 5.0,
+        },
+        zorder=5.0,
+        annotation_clip=False,
+        gid=SCALARIZED_STACK_GID,
+    )
+    note.set_in_layout(False)
+    # The note starts toward the middle of the panel and takes the free position of lowest cost:
+    # the recorded markers are marks to avoid, and the path line may be crossed.
+    box = axis.get_window_extent()
+    middle = (0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1))
+    note.set_horizontalalignment("left" if page[-1, 0] < middle[0] else "right")
+    note.set_verticalalignment("bottom" if page[-1, 1] < middle[1] else "top")
+    renderer = getattr(figure.canvas, "get_renderer", lambda: None)()
+    if renderer is not None:
+        steps = [
+            start + np.linspace(0.0, 1.0, 8)[:, None] * (stop - start)
+            for start, stop in pairwise(page)
+        ]
+        avoid = np.vstack(
+            [
+                np.column_stack((page, np.ones(page.shape[0]))),
+                *(np.column_stack((step, np.full(8, CONNECTOR_WEIGHT))) for step in steps),
+            ]
+        )
+        _place_note(note, renderer, box, [], avoid)
+    return note
+
+
 def plot_point_scalarized_objective_results(
     result: OptimizationResult,
     *,
@@ -2638,7 +2721,9 @@ def plot_point_scalarized_objective_results(
           "recorded scalar objective"; :func:`_recorded_value_scale` gives its scale. A design
           whose recorded scalar is not finite is not drawn there, and an undrawn start or final
           design gets no end marker and no legend entry. Without any finite scalar, the
-          projections draw no markers and the figure has no colorbar.
+          projections draw no markers and the figure has no colorbar. When earlier records lie
+          within one marker diameter of the final design on the page, a note with a leader
+          counts them: ``"final + 3 earlier records here"`` (``"scalarized-final-stack"``).
         - Difference row: ``f_i(final) - f_i`` per objective with a dotted zero line
           (identifier ``"scalarized-difference"``). A panel whose final value is unavailable
           draws no curve and says "final value unavailable".
@@ -2755,6 +2840,8 @@ def plot_point_scalarized_objective_results(
             _set_grid(axis, show_grid)
         projection_axes: list[Axes] = []
         mappable: PathCollection | None = None
+        # The pair points, drawn mask, and markers of each panel, for the final-stack notes.
+        stacks: list[tuple[Axes, FloatArray, np.ndarray, PathCollection]] = []
         for index, (first, second) in enumerate(pairs):
             axis = figure.add_subplot(grid[1 + index // columns, index % columns])
             projection_axes.append(axis)
@@ -2806,6 +2893,7 @@ def plot_point_scalarized_objective_results(
                 )
                 mappable = scatter if mappable is None else mappable
                 handles.insert(1, scatter)
+                stacks.append((axis, points, shown, scatter))
             axis.set_xlabel(names[first])
             axis.set_ylabel(names[second])
             for coordinate_axis in (axis.xaxis, axis.yaxis):
@@ -2923,6 +3011,10 @@ def plot_point_scalarized_objective_results(
         )
     _finish_owned_figure(figure)
     _center_legends([projection_axes[0], normalized_axis])
+    # The marker overlap is measured on the page, so the notes wait for the final layout.
+    with _figure_context(True):
+        for stack in stacks:
+            _note_final_stack(*stack)
     return _finalize_plot(
         PlotResult(figure, axes), plot_options, "scalarized_objective_results.png"
     )

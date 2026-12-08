@@ -873,6 +873,27 @@ def test_selective_projection_reuses_axes_and_returns_provenance() -> None:
     plt.close(figure)
 
 
+def test_selective_projection_legend_names_the_good_class_without_good_samples() -> None:
+    """The figure legend names the good designs also when no panel draws one."""
+
+    def all_bad(samples: np.ndarray) -> DesignEvaluation:
+        """Return the deficit 1 at every sample and no physical requirements."""
+        return DesignEvaluation(np.ones((len(samples), 1)), np.empty((len(samples), 0)))
+
+    result = plot_selective_projection(
+        all_bad,
+        Box(np.full(3, -0.25), np.full(3, 0.25)),
+        Box(-np.ones(3), np.ones(3)),
+        number_samples=5,
+        rng=3,
+    )
+    try:
+        texts = [text.get_text() for legend in result.figure.legends for text in legend.texts]
+        assert "good design" in texts
+    finally:
+        plt.close(result.figure)
+
+
 def test_selective_projection_provenance_replays_cross_pair_batches() -> None:
     """The returned generator state and options repeat a batched random-marker plot."""
 

@@ -6875,6 +6875,7 @@ class ProjectionStyle(TypedDict, total=False):
     grid: bool
     count_note: bool
     subscripts: bool
+    box_shares: str | None
 
 class BatchFigureRun(TypedDict):
     """Hold one run of the batch comparison views: the case ID, its reference family, its history, and the reference flag."""

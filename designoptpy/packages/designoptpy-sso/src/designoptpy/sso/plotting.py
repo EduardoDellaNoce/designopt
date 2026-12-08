@@ -2575,7 +2575,9 @@ def plot_selective_projection(
     The function runs :func:`evaluate_selective_projection` and draws each projection with
     :func:`plot_projection` in a square panel. It creates the figure, or draws into a supplied
     figure or axes, which stay the caller's. Without supplied axes, the figure gets one legend
-    above the panels. A figure that the function creates is closed again if an error occurs.
+    above the panels. It names each category that a panel draws, and always the valid (or good)
+    designs, also when no panel draws one. A figure that the function creates is closed again if
+    an error occurs.
 
     Parameters
     ----------
@@ -2773,16 +2775,22 @@ def plot_selective_projection(
                 unused_axes.remove()
         if axes is None:
             # One legend above all panels names every category that any panel draws. A
-            # category without points in every panel is left out.
+            # category without points in every panel is left out, except the valid (or good)
+            # designs: their entry always shows, so the legend tells when none is drawn.
             named: dict[str, Artist] = {}
+            empty_valid: dict[str, Artist] = {}
             for subplot in axes_flat[: len(projections)]:
                 for handle, label in zip(*subplot.get_legend_handles_labels(), strict=True):
                     if (
                         isinstance(handle, PathCollection)
                         and np.asarray(handle.get_offsets()).size == 0
                     ):
+                        if label in ("valid design", "good design"):
+                            empty_valid.setdefault(label, handle)
                         continue
                     named.setdefault(label, handle)
+            if not any(label in named for label in ("valid design", "good design")):
+                named.update(empty_valid)
             # The good (or valid) designs come first, as in the other figures, and the box
             # and its interval guides (drawn, labelled artists, also with supplied labels)
             # last.
