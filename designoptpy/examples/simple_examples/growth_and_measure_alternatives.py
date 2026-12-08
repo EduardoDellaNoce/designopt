@@ -388,7 +388,7 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
     Parameters
     ----------
     runs : sequence of AlternativeRun
-        Runs of :func:`compare_alternatives`; at most four, one for each item color.
+        Runs of :func:`compare_alternatives`; at most eight, one for each item color.
 
     Returns
     -------
@@ -400,7 +400,7 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
     Raises
     ------
     ValueError
-        If ``runs`` holds more than four runs.
+        If ``runs`` holds more than eight runs.
 
     Notes
     -----

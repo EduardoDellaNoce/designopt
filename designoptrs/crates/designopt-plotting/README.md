@@ -92,8 +92,9 @@ The adapters of the `designopt-examples` crate convert `designopt-sso` and `desi
 - **No silent thinning.** `FigureOptions::max_points` rejects too much input with an error. No figure samples its input.
 - **Good and bad colors.** `style::GOOD_COLOR` (green circles) marks good, accepted, or feasible designs, and
   `style::BAD_COLOR` (red crosses) marks bad, rejected, or infeasible designs. No other series uses them: other series
-  use `style::item_color`. All roles come from Paul Tol's colorblind-safe palette. The `palettes` module holds more
-  categorical palettes.
+  use `style::item_color`. The good and bad colors and the first four item colors come from Paul Tol's colorblind-safe
+  palette; the other four item colors were chosen to stay apart under simulated color-vision deficiencies. The
+  `palettes` module holds more categorical palettes.
 - **Sizes.** `FigureOptions::default()` is a 640 x 396 pixel golden landscape. `style::figure_size` gives the seven
   shapes (2:1, golden, ISO 216, and square, in landscape and portrait) and the single-column widths.
   `FigureOptions::set_figure_size` takes a physical size.

@@ -33,6 +33,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.backend_bases import RendererBase
 from matplotlib.collections import PathCollection
 from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
@@ -460,8 +461,7 @@ def _dashed_spatial_arrow(
 
     A quiver arrow is one filled polygon, so its shaft cannot be dashed. This arrow is two
     patches instead: a shaft along the whole vector with the ``linestyle`` of ``options``, and
-    a filled head at the tip, of the size of the quiver heads. Three-dimensional arrows use
-    :class:`_Arrow3D` for both parts.
+    an :class:`_ArrowHead` at the tip. Three-dimensional shafts use :class:`_Arrow3D`.
 
     Parameters
     ----------
@@ -483,31 +483,81 @@ def _dashed_spatial_arrow(
     if not np.any(delta):
         return []
     tip = start + delta
-    # The head patch spans the last thousandth of the vector; its drawn size comes from
-    # mutation_scale, so this span sets only the direction.
-    base = tip - 1e-3 * delta
     shaft_options = _artist_options({"arrowstyle": "-"}, options)
     head_options = _artist_options(
         {"arrowstyle": "-|>", "mutation_scale": 14.0},
         {**options, "linestyle": "-", "label": "_nolegend_"},
     )
-    parts: list[Artist] = []
-    for (low, high), part_options in (((start, tip), shaft_options), ((base, tip), head_options)):
-        if start.size == 2:
-            parts.append(
-                axis.add_patch(
-                    FancyArrowPatch(
-                        (float(low[0]), float(low[1])),
-                        (float(high[0]), float(high[1])),
-                        **{"shrinkA": 0.0, "shrinkB": 0.0, **part_options},
-                    )
-                )
+    shaft: Artist
+    if start.size == 2:
+        shaft = axis.add_patch(
+            FancyArrowPatch(
+                (float(start[0]), float(start[1])),
+                (float(tip[0]), float(tip[1])),
+                **{"shrinkA": 0.0, "shrinkB": 0.0, **shaft_options},
             )
-        else:
-            arrow = _Arrow3D(low, high, **part_options)
-            axis.add_artist(arrow)
-            parts.append(arrow)
-    return parts
+        )
+    else:
+        shaft = axis.add_artist(_Arrow3D(start, tip, **shaft_options))
+    # The head lies on the shaft, so it does not change the data limits.
+    return [shaft, axis.add_artist(_ArrowHead(start, tip, **head_options))]
+
+
+class _ArrowHead(FancyArrowPatch):
+    """Filled head at the tip of one vector, never longer than the drawn vector.
+
+    A head of fixed size on a very short vector extends behind the vector origin. Each draw
+    measures the vector on the screen, after the three-dimensional projection, and shrinks the
+    head with its outline to at most that length. A vector shorter than the outline of the
+    smallest head, which includes a vector of zero drawn length, gets no head.
+
+    Parameters
+    ----------
+    start, tip : np.ndarray
+        Data coordinates of the vector origin and tip, shape (2,) or (3,); three coordinates
+        require ``Axes3D``.
+    **options : object
+        Settable ``FancyArrowPatch`` properties. ``mutation_scale`` is the largest head size,
+        in points.
+    """
+
+    def __init__(self, start: np.ndarray, tip: np.ndarray, **options: object) -> None:
+        super().__init__((0.0, 0.0), (0.0, 0.0), arrowstyle="-|>", shrinkA=0.0, shrinkB=0.0)
+        self.update(options)
+        self._ends = (np.asarray(start, dtype=np.float64), np.asarray(tip, dtype=np.float64))
+        self._largest_scale = float(self.get_mutation_scale())
+        self._plane_ends = (self._ends[0][:2], self._ends[1][:2])
+
+    def do_3d_projection(self, renderer: object = None) -> float:
+        """Project both ends into the axes plane; return the nearest depth for the draw order."""
+        (x0, y0, z0), (x1, y1, z1) = self._ends
+        xs, ys, zs = proj3d.proj_transform((x0, x1), (y0, y1), (z0, z1), self.axes.M)  # type: ignore[union-attr]
+        self._plane_ends = (np.array([xs[0], ys[0]]), np.array([xs[1], ys[1]]))
+        return float(np.min(zs))
+
+    def draw(self, renderer: RendererBase) -> None:
+        """Draw the head, capped to the screen length of the vector."""
+        start, tip = self._plane_ends
+        screen = self.get_transform().transform(np.vstack((start, tip)))
+        length = float(np.hypot(*(screen[1] - screen[0])))
+        # Matplotlib draws the outline of the head (line width w) from the tip back: the head
+        # triangle starts w / (2 sin t) behind the tip (t is the half angle of the head), and
+        # the outline ends w / 2 behind the base. The rest of the length holds the triangle,
+        # head_length mutation scales long; the mutation scale and w are in points.
+        style = self.get_arrowstyle()
+        head_length = float(getattr(style, "head_length", 0.4))
+        head_width = float(getattr(style, "head_width", 0.2))
+        points = cast(float, renderer.points_to_pixels(1.0))
+        half_width = 0.5 * float(self.get_linewidth()) * points
+        outline = half_width * np.hypot(head_length, head_width) / head_width + half_width
+        scale = min(self._largest_scale, (length - outline) / (head_length * points))
+        if not scale > 0.0:
+            return
+        # The patch spans the last thousandth of the vector: the span sets only the direction.
+        base = tip - 1e-3 * (tip - start)
+        self.set_positions((float(base[0]), float(base[1])), (float(tip[0]), float(tip[1])))
+        self.set_mutation_scale(scale)
+        super().draw(renderer)
 
 
 class _ArrowKey(Line2D):

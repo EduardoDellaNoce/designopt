@@ -1157,7 +1157,9 @@ fn local_scene(
     let (mut plotted, mut skipped) = (2usize, 0usize);
     // Each arrow name has the color of its arrow and the tick-label size, without a chip.
     let mut label_styles = Vec::new();
-    // The gradient shaft is short-dashed, as in the two-variable view.
+    // The gradient shaft is short-dashed, as in the two-variable view. The dash applies on the
+    // screen, after projection, so the dashes and gaps keep their length in every view direction.
+    let mut line_dashes = Vec::new();
     for (index, (name, color, dashed)) in [("∇f", item_color(3), true), ("d", item_color(0), false)]
         .into_iter()
         .enumerate()
@@ -1170,16 +1172,12 @@ fn local_scene(
         // A head of 8 % of the half-width is about as long as the 10-pixel heads of the
         // two-variable view on the default panel.
         let head = 0.08 * geometry.half;
-        if !push_arrow_3d(
-            &mut scene,
-            start,
-            delta,
-            color,
-            toward_viewer(),
-            head,
-            dashed,
-        ) {
+        if !push_arrow_3d(&mut scene, start, delta, color, toward_viewer(), head) {
             continue;
+        }
+        if dashed {
+            line_dashes.resize(scene.lines.len() - 1, None);
+            line_dashes.push(Some(GRADIENT_SHAFT_DASH));
         }
         plotted += 1;
         // The name sits past the tip along the arrow, moved inside the cube.
@@ -1246,6 +1244,7 @@ fn local_scene(
         names,
         legend,
         label_styles,
+        line_dashes,
         &format!("\n{note}"),
         figure,
         size,
@@ -1333,6 +1332,7 @@ fn whole_scene(
         names,
         legend,
         Vec::new(),
+        Vec::new(),
         "
 whole design space",
         figure,
@@ -1342,17 +1342,18 @@ whole design space",
     )
 }
 
-/// Render one gradient scene with [`scene_camera`] and the given legend, label styles, note, and
-/// counts.
+/// Render one gradient scene with [`scene_camera`] and the given legend, label styles, line dashes
+/// (see `SceneRenderExtras::line_dashes`), note, and counts.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Scene, names, legend, label styles, note, figure options, size, and both counts are distinct panel inputs."
+    reason = "Scene, names, legend, label styles, line dashes, note, figure options, size, and both counts are distinct panel inputs."
 )]
 fn render(
     scene: &Scene3d,
     names: &[String],
     legend: Vec<crate::frame::LegendEntry>,
     label_styles: Vec<crate::scene::SceneLabelStyle>,
+    line_dashes: Vec<Option<&'static str>>,
     note: &str,
     figure: &FigureOptions,
     size: (u32, u32),
@@ -1371,6 +1372,7 @@ fn render(
             extra_note: note.to_string(),
             count_note: Some(count_note("records", plotted, skipped)),
             label_styles,
+            line_dashes,
             ..crate::scene::SceneRenderExtras::default()
         },
     )?;

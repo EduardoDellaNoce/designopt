@@ -113,9 +113,9 @@ AXIS_LABELS: Final[dict[ComponentName, tuple[str, ...]]] = {
     "propeller": ("Diameter [inch]", "Pitch [inch]", "Mass of four [g]"),
 }
 #: Color of each product (zero-based) and of each group (zero-based) of an assignment figure:
-#: the first four item colors (blue, cyan, yellow, purple), then dark grey. The figure data admits
+#: the first five item colors (blue, cyan, yellow, purple, periwinkle). The figure data admits
 #: at most ``MAXIMUM_PRODUCTS`` products, one per color.
-PRODUCT_COLORS: Final[tuple[str, ...]] = (*ITEM_COLORS[:4], NEUTRAL_COLOR)
+PRODUCT_COLORS: Final[tuple[str, ...]] = ITEM_COLORS[:5]
 #: Display name, marker, color, and line style of each family search in the cost figure. The
 #: line styles are those of the kinds of space in the solution-space figures.
 SERIES_STYLE: Final[dict[str, tuple[str, str, str, str]]] = {

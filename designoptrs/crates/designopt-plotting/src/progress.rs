@@ -336,9 +336,8 @@ pub(crate) const GRADIENT_SHAFT_DASH: &str = "3 2";
 /// head `head` data units long (at most 30 % of the arrow) and 70 % as wide, as the heads of the
 /// two-variable views. The head lies in the plane of the arrow and of the screen direction across
 /// it, for the unit vector `toward_viewer` that points out of the screen, so it faces the viewer.
-/// A `dashed` shaft is drawn as segments 0.3 `head` long with 0.2 `head` gaps: with a head of
-/// about 10 pixels, these are the 3-pixel dashes of [`GRADIENT_SHAFT_DASH`]. Return false, and add
-/// nothing, for a zero or nonfinite arrow.
+/// The shaft is the last segment of `scene.lines`, so a caller can dash it on the screen with
+/// `SceneRenderExtras::line_dashes`. Return false, and add nothing, for a zero or nonfinite arrow.
 pub(crate) fn push_arrow_3d(
     scene: &mut crate::Scene3d,
     start: [f64; 3],
@@ -346,7 +345,6 @@ pub(crate) fn push_arrow_3d(
     color: [u8; 3],
     toward_viewer: [f64; 3],
     head: f64,
-    dashed: bool,
 ) -> bool {
     let length = (delta[0].powi(2) + delta[1].powi(2) + delta[2].powi(2)).sqrt();
     if !length.is_finite() || length == 0.0 || !start.iter().all(|v| v.is_finite()) {
@@ -374,30 +372,14 @@ pub(crate) fn push_arrow_3d(
     }
     let norm = side.iter().map(|v| v * v).sum::<f64>().sqrt();
     let side = side.map(|v| v / norm);
-    let (dash, gap) = (0.3 * head, 0.2 * head);
-    // A zero or nonfinite head gives no dash length, so the shaft is then solid.
-    let dashed = dashed && dash > 0.0 && dash.is_finite();
     let head = head.min(0.3 * length);
     let base: [f64; 3] = std::array::from_fn(|i| tip[i] - head * unit[i]);
-    let shaft = length - head;
-    let mut from = 0.0;
-    while from < shaft {
-        let to = if dashed {
-            (from + dash).min(shaft)
-        } else {
-            shaft
-        };
-        scene.lines.push(crate::Line3d {
-            points: [
-                std::array::from_fn(|i| start[i] + from * unit[i]),
-                std::array::from_fn(|i| start[i] + to * unit[i]),
-            ],
-            color,
-            width: 1.5,
-            pattern: crate::LinePattern::Solid,
-        });
-        from = to + gap;
-    }
+    scene.lines.push(crate::Line3d {
+        points: [start, base],
+        color,
+        width: 1.5,
+        pattern: crate::LinePattern::Solid,
+    });
     let corner =
         |sign: f64| -> [f64; 3] { std::array::from_fn(|i| base[i] + sign * 0.35 * head * side[i]) };
     scene.triangles.push(crate::Triangle3d {

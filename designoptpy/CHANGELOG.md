@@ -22,7 +22,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The infeasible-region hatch of the point views is finer (`"////"`).
 - The gradient arrow of the gradient progress view has a short-dashed shaft and a solid head, in
   the view and in its legend. The search direction stays solid. `gradient_arrow` options are now
-  `FancyArrowPatch` properties.
+  `FancyArrowPatch` properties. The head shrinks to the drawn length of a short arrow and is left
+  out when its outline alone does not fit.
+- Examples: the fifth UAV product takes the fifth item color (periwinkle), not the dark grey of
+  reference lines.
 - `figure_size` has seven shapes, named by side ratio and orientation: `"double_landscape"` (2:1),
   `"golden_landscape"` (the default), `"iso_landscape"` (the ISO 216 ratio, sqrt 2), `"square"`,
   `"iso_portrait"`, `"golden_portrait"`, and `"double_portrait"` (1:2). The names `"landscape"`

@@ -20,8 +20,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   that fits.
 - The infeasible-region hatch of the point views is finer (6 px instead of 9 px).
 - The gradient arrow of the gradient progress view has a short-dashed shaft (`3 2`) and a solid
-  head, in the view and in its legend. The search direction stays solid.
+  head, in the view and in its legend. The search direction stays solid. In the three-variable
+  view, the dash applies after projection, so it also shows on arrows near the view direction.
   `Handle::VectorArrow` has a new `dash` field.
+- Examples: the fifth UAV product takes the fifth item color (`PERIWINKLE`), not the dark grey of
+  reference lines.
 - `FigureShape` has seven shapes, named by side ratio and orientation: `DoubleLandscape` (2:1),
   `GoldenLandscape` (the default), `IsoLandscape` (the ISO 216 ratio, sqrt 2), `Square`,
   `IsoPortrait`, `GoldenPortrait`, and `DoublePortrait` (1:2). `Landscape` and `Portrait` are
