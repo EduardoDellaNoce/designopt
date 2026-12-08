@@ -369,6 +369,8 @@ pub(crate) fn push_arrow_3d(
         color,
         width: 1.5,
         pattern: crate::LinePattern::Solid,
+        opacity: 1.0,
+        layer: crate::LineLayer::Data,
     });
     let corner =
         |sign: f64| -> [f64; 3] { std::array::from_fn(|i| base[i] + sign * 0.35 * head * side[i]) };
@@ -397,6 +399,8 @@ pub(crate) fn box_edges_3d(low: [f64; 3], high: [f64; 3]) -> Vec<crate::Line3d> 
                     color: PHASE_COLOR,
                     width: 0.8,
                     pattern: crate::LinePattern::Dashed,
+                    opacity: 1.0,
+                    layer: crate::LineLayer::Reference,
                 });
             }
         }

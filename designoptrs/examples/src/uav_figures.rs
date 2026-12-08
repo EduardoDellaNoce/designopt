@@ -42,13 +42,12 @@
 //!   leaves out.
 //! - In 3D, translucent triangles of one color and one opacity render as one surface, drawn whole
 //!   at the depth of its nearest point. The facet outlines stay drawn, so every region stays
-//!   visible. Dashed segments (box solution spaces) are reference geometry: the renderer draws
+//!   visible. The dashed box edges are reference lines (`LineLayer::Reference`): the renderer draws
 //!   them first and those behind the center of the data box at 40 % opacity.
-//! - In 3D assignment figures, a point has no marker shape, so the start of a group is a point of
-//!   radius 3 pixels and its optimized design a point of radius 6 pixels, in the group color. The
-//!   scene legend has no key for them: a scene key has no size, so the two keys would look the
-//!   same, and a scene point key states the number of points in its color, so a neutral key would
-//!   count only the points of a fifth group. The 2D figures keep the cross and circle keys.
+//! - In 3D assignment figures, the start of a group is a cross of radius 3 pixels and its
+//!   optimized design a disc of radius 6 pixels, in the group color. The scene legend has no key
+//!   for them: a scene point key takes the glyph of the first point in its color, so a neutral key
+//!   would show no point of the figure. The 2D figures keep the cross and circle keys.
 //!
 //! Colors follow the color roles of the plotting crate: products take [`PRODUCT_COLORS`] (no
 //! green or red, which mean good and bad), the catalogue hull is [`HULL_COLOR`], and the legend
@@ -65,10 +64,10 @@ use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
     AxesOptions, BoxSceneStyle, Camera3d, CoordinateOrder, FigureOptions, HistogramBins,
-    HistogramMarker, Line3d, LinePattern, NamedPlot, OverlayGeometry, OverlayLayer, OverlayOptions,
-    Point3d, ReferenceLine, Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle,
-    SsoMetricOptions, SvgPlot, Triangle3d, box_scene, diagnostic_svg, histogram_svg, overlay_svg,
-    scene3d_svg, sso_metric_views, svg_grid_with_title,
+    HistogramMarker, Line3d, LineLayer, LinePattern, NamedPlot, OverlayGeometry, OverlayLayer,
+    OverlayOptions, Point3d, PointRole, ReferenceLine, Scene3d, SceneLegendEntry, SceneMarker,
+    SceneSymbol, Series2d, SeriesStyle, SsoMetricOptions, SvgPlot, Triangle3d, box_scene,
+    diagnostic_svg, histogram_svg, overlay_svg, scene3d_svg, sso_metric_views, svg_grid_with_title,
 };
 use designopt_regions::{CandidateRegion, Region};
 use designopt_sso::family::FamilyOptimizationResult;
@@ -901,6 +900,8 @@ fn hull_scene_3d(
                 color,
                 width: FACET_EDGE_SCALE * line_width,
                 pattern,
+                opacity: 1.0,
+                layer: LineLayer::Data,
             });
         }
     }
@@ -932,13 +933,13 @@ fn box_layer_2d(
     });
 }
 
-/// Add the twelve edges of a 3D box with the given corners.
+/// Add the twelve edges of a 3D box with the given corners, in the given layer.
 fn box_scene_3d(
     scene: &mut Scene3d,
     lower: &Array1<f64>,
     upper: &Array1<f64>,
     color: [u8; 3],
-    pattern: LinePattern,
+    (pattern, layer): (LinePattern, LineLayer),
     line_width: f64,
 ) -> Result<()> {
     let edges = box_scene(
@@ -951,12 +952,13 @@ fn box_scene_3d(
             line_width,
         },
     )?;
-    scene.lines.extend(
-        edges
-            .lines
-            .into_iter()
-            .map(|line| Line3d { pattern, ..line }),
-    );
+    scene
+        .lines
+        .extend(edges.lines.into_iter().map(|line| Line3d {
+            pattern,
+            layer,
+            ..line
+        }));
     Ok(())
 }
 
@@ -1017,7 +1019,7 @@ fn solution_space_figure(
                     &space.box_lower,
                     &space.box_upper,
                     color,
-                    LinePattern::Dashed,
+                    (LinePattern::Dashed, LineLayer::Reference),
                     BOX_WIDTH,
                 )?;
                 if let Some(hull) = &space.component {
@@ -1059,6 +1061,7 @@ fn solution_space_figure(
                         label: name.clone(),
                         color: PRODUCT_COLORS[product],
                         symbol: SceneSymbol::Surface,
+                        count: false,
                     });
                 }
                 let mut kinds = vec![
@@ -1073,12 +1076,14 @@ fn solution_space_figure(
                         label: label.into(),
                         color: NEUTRAL_COLOR,
                         symbol,
+                        count: false,
                     });
                 }
                 scene.legend.push(SceneLegendEntry {
                     label: "Physical feasibility".into(),
                     color: HULL_COLOR,
                     symbol: SceneSymbol::Line,
+                    count: false,
                 });
             }
             let camera = Camera3d {
@@ -1421,7 +1426,7 @@ fn assignment_figure(
                     &space.box_lower,
                     &space.box_upper,
                     color,
-                    LinePattern::Solid,
+                    (LinePattern::Solid, LineLayer::Data),
                     MEMBER_WIDTH,
                 )?;
             } else if let Some(hull) = region(product) {
@@ -1453,19 +1458,22 @@ fn assignment_figure(
                     lower,
                     upper,
                     color,
-                    LinePattern::Dashed,
+                    (LinePattern::Dashed, LineLayer::Reference),
                     BOX_WIDTH,
                 )?;
             }
-            for (design, radius) in [
-                (&values.start, START_RADIUS),
-                (&values.optimized, OPTIMIZED_RADIUS),
+            for (design, radius, marker) in [
+                (&values.start, START_RADIUS, SceneMarker::Cross),
+                (&values.optimized, OPTIMIZED_RADIUS, SceneMarker::Disc),
             ] {
                 if let Some(design) = design {
                     scene.points.push(Point3d {
                         position: [design[0], design[1], design[2]],
                         color,
                         radius,
+                        opacity: 1.0,
+                        marker,
+                        role: PointRole::Design,
                     });
                 }
             }
@@ -1478,20 +1486,22 @@ fn assignment_figure(
                 } else {
                     SceneSymbol::Surface
                 },
+                count: false,
             });
         }
         scene.legend.push(SceneLegendEntry {
             label: "Group bounds".into(),
             color: NEUTRAL_COLOR,
             symbol: SceneSymbol::DashedLine,
+            count: false,
         });
-        // No key for the start and optimized points: a scene point key counts the points of its color, and
-        // these points take the group colors, so a neutral key would state a wrong count (module doc, Limits).
+        // No key for the start and optimized points: they take the group colors (module doc, Limits).
         if catalogue.is_some() {
             scene.legend.push(SceneLegendEntry {
                 label: "Physical feasibility".into(),
                 color: HULL_COLOR,
                 symbol: SceneSymbol::Line,
+                count: false,
             });
         }
         let camera = Camera3d {

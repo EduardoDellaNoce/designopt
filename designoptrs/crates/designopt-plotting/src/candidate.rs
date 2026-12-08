@@ -9,7 +9,7 @@ use crate::frame::{GlyphPaint, Handle, LegendEntry, glyph_svg, line_color};
 use crate::overlay::scaled_dash;
 use crate::style::{BLUE, MarkerShape, NEUTRAL_COLOR, darker_color, hex, is_light_color};
 use crate::{
-    AxesOptions, Axis, Canvas, Decor, FieldLimits, FigureOptions, Line3d, LinePattern,
+    AxesOptions, Axis, Canvas, Decor, FieldLimits, FigureOptions, Line3d, LineLayer, LinePattern,
     OverlayGeometry, OverlayLayer, Result, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot,
     Triangle3d, invalid,
 };
@@ -1902,6 +1902,7 @@ pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<
             label: "classifier-accepted region (interpolated boundary)".into(),
             color: BLUE,
             symbol: SceneSymbol::Surface,
+            count: false,
         }],
         ..Default::default()
     };
@@ -1920,6 +1921,8 @@ pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<
                         color: NEUTRAL_COLOR,
                         width: 1.0,
                         pattern: LinePattern::Dashed,
+                        opacity: 1.0,
+                        layer: LineLayer::Reference,
                     });
                 }
             }
@@ -1928,6 +1931,7 @@ pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<
             label: "queried envelope".into(),
             color: NEUTRAL_COLOR,
             symbol: SceneSymbol::DashedLine,
+            count: false,
         });
     }
     Ok(scene)

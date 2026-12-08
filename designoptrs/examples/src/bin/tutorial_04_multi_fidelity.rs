@@ -74,8 +74,8 @@ use designopt_examples::run_results::{
 use designopt_examples::{Capabilities, RunOptions, RunOutput, height_below_title, say};
 use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    AxesOptions, BoxSceneStyle, Camera3d, CoordinateOrder, FieldLimits, FigureOptions, LinePattern,
-    Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SvgPlot, box_scene,
+    AxesOptions, BoxSceneStyle, Camera3d, CoordinateOrder, FieldLimits, FigureOptions, LineLayer,
+    LinePattern, Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SvgPlot, box_scene,
     diagnostic_svg, ellipsoid_scene, scene3d_svg, svg_grid, svg_grid_with_title,
 };
 use designopt_sso::evaluation::{
@@ -989,6 +989,7 @@ fn boxes_figure(
         label: "sphere r = 5".into(),
         color: NEUTRAL_COLOR,
         symbol: SceneSymbol::Surface,
+        count: false,
     });
     for ((name, search, color), row) in boxes.iter().zip(comparison) {
         let candidate = &search.candidate_box;
@@ -1011,6 +1012,7 @@ fn boxes_figure(
             label: format!("{name}; sampled purity {purity}"),
             color: *color,
             symbol: SceneSymbol::Line,
+            count: false,
         });
     }
     let cube = box_scene(
@@ -1025,12 +1027,14 @@ fn boxes_figure(
     )?;
     scene.lines.extend(cube.lines.into_iter().map(|mut line| {
         line.pattern = LinePattern::Dashed;
+        line.layer = LineLayer::Reference;
         line
     }));
     scene.legend.push(SceneLegendEntry {
         label: "analytical cube".into(),
         color: NEUTRAL_COLOR,
         symbol: SceneSymbol::DashedLine,
+        count: false,
     });
     let camera = Camera3d {
         axis_labels: ["x1".into(), "x2".into(), "x3".into()],

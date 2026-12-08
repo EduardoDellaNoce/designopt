@@ -14,8 +14,8 @@ use crate::field::ContourData;
 use crate::frame::{Handle, OpenShape, Shape, count_note, marker_svg, number, open_shape_svg};
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
 use crate::{
-    Axis, Camera3d, Decor, FigureOptions, Label3d, Line3d, LinePattern, Point3d, Result, Scene3d,
-    SvgPlot, invalid,
+    Axis, Camera3d, Decor, FigureOptions, Label3d, Line3d, LineLayer, LinePattern, Point3d,
+    PointRole, Result, Scene3d, SceneMarker, SvgPlot, invalid,
 };
 use ndarray::ArrayView1;
 use std::fmt::Write;
@@ -1071,11 +1071,17 @@ fn push_open_circle(scene: &mut Scene3d, position: [f64; 3]) {
         position,
         color: NEUTRAL_COLOR,
         radius: 5.5,
+        opacity: 1.0,
+        marker: SceneMarker::Disc,
+        role: PointRole::Design,
     });
     scene.points.push(Point3d {
         position,
         color: [255, 255, 255],
         radius: 4.0,
+        opacity: 1.0,
+        marker: SceneMarker::Disc,
+        role: PointRole::Mark,
     });
 }
 
@@ -1106,6 +1112,8 @@ fn push_diamond(scene: &mut Scene3d, position: [f64; 3], size: f64) {
             color: NEUTRAL_COLOR,
             width: 1.4,
             pattern: LinePattern::Solid,
+            opacity: 1.0,
+            layer: LineLayer::Data,
         });
     }
 }
@@ -1145,6 +1153,8 @@ fn local_scene(
         color: NEUTRAL_COLOR,
         width: 1.0,
         pattern: LinePattern::Dashed,
+        opacity: 1.0,
+        layer: LineLayer::Reference,
     });
     let (mut plotted, mut skipped) = (2usize, 0usize);
     // Each arrow name has the color of its arrow and the tick-label size, without a chip.
@@ -1187,16 +1197,18 @@ fn local_scene(
         position: end,
         color: NEUTRAL_COLOR,
         radius: 4.0,
+        opacity: 1.0,
+        marker: SceneMarker::Disc,
+        role: PointRole::Design,
     });
     let mut legend = vec![start_entry("step start")];
     if options.arrow_scale.is_some() {
         legend.push(entry(
             "step",
-            Handle::Line {
+            Handle::PatternLine {
                 color: NEUTRAL_COLOR,
                 width: 1.0,
-                dash: LinePattern::Dashed.dash_array(),
-                marker: None,
+                dash: LinePattern::Dashed.dash_array(1.0),
             },
         ));
     }
@@ -1264,6 +1276,8 @@ fn whole_scene(
             color: BLUE,
             width: if rows > DENSE_POINTS { 1.0 } else { 1.4 },
             pattern: LinePattern::Solid,
+            opacity: 1.0,
+            layer: LineLayer::Data,
         });
     }
     let stride = landmark_stride(rows);
@@ -1280,6 +1294,9 @@ fn whole_scene(
             position: path[row],
             color: BLUE,
             radius: 3.6,
+            opacity: 1.0,
+            marker: SceneMarker::Disc,
+            role: PointRole::Design,
         });
     }
     push_open_circle(&mut scene, path[0]);
@@ -1288,6 +1305,9 @@ fn whole_scene(
         position: path[revealed - 1],
         color: NEUTRAL_COLOR,
         radius: 4.0,
+        opacity: 1.0,
+        marker: SceneMarker::Disc,
+        role: PointRole::Design,
     });
     let mut legend = vec![entry(
         "design path",

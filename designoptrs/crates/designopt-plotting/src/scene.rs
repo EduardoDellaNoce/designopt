@@ -5,8 +5,10 @@
 
 use crate::diagnostic::{label_check, rgb};
 use crate::field::IsosurfaceData;
-use crate::frame::{Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, text_width};
-use crate::style::{AXIS, BAD_COLOR, darker_color};
+use crate::frame::{
+    Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, open_marker_svg, text_width,
+};
+use crate::style::{AXIS, darker_color};
 use crate::{
     AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
 };
@@ -39,15 +41,48 @@ impl Default for Camera3d {
     }
 }
 
-/// One three-dimensional colored marker.
+/// One three-dimensional marker.
 #[derive(Clone, Debug)]
 pub struct Point3d {
     /// Position; a nonfinite coordinate omits the marker and counts it as skipped.
     pub position: [f64; 3],
-    /// Marker color.
+    /// Marker color: the fill of a disc, the stroke of a ring or a cross.
     pub color: [u8; 3],
     /// Radius in pixels, within `(0, 32]`.
     pub radius: f64,
+    /// Opacity within `[0, 1]`.
+    pub opacity: f64,
+    /// Glyph of the marker.
+    pub marker: SceneMarker,
+    /// What the marker stands for. The count note of [`scene3d_svg`] counts only
+    /// [`PointRole::Design`] points.
+    pub role: PointRole,
+}
+
+/// The glyph of a scene marker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SceneMarker {
+    /// A filled circle. A light color gets a darker outline. This is the default.
+    #[default]
+    Disc,
+    /// An open circle: a 1.2-pixel stroke around an empty center, so it hides nothing behind it.
+    /// For marks around other markers, such as support vectors and zero-force members.
+    Ring,
+    /// An "x" cross, for bad designs (see [`crate::style::BAD_COLOR`]), so the category also
+    /// survives grayscale printing.
+    Cross,
+}
+
+/// What a scene marker stands for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PointRole {
+    /// One design, such as a training sample, a start design, or an incumbent. This is the
+    /// default.
+    #[default]
+    Design,
+    /// A mark on the drawing that is not one more design, such as a support-vector ring around a
+    /// design, a truss node, or a zero-force mark.
+    Mark,
 }
 
 /// One three-dimensional segment, including engineering members and trajectory steps.
@@ -59,32 +94,61 @@ pub struct Line3d {
     pub color: [u8; 3],
     /// Stroke width in pixels, within `(0, 32]`.
     pub width: f64,
-    /// Stroke pattern, which also sets the drawing order.
+    /// Stroke pattern. It sets only the look; `layer` sets the drawing order.
     pub pattern: LinePattern,
+    /// Stroke opacity within `[0, 1]`.
+    pub opacity: f64,
+    /// Drawing layer.
+    pub layer: LineLayer,
+}
+
+/// The drawing layer of a scene segment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineLayer {
+    /// Data, such as members, trajectory steps, and compression members: the segment sorts by
+    /// depth with the markers and faces. This is the default.
+    #[default]
+    Data,
+    /// Reference geometry, such as an undeformed shape or a queried envelope. Reference segments
+    /// are drawn below all data. Those behind the center of the data box take 40 % of their
+    /// opacity, so a box frame reads as one solid in front of its hidden edges (no reversible
+    /// cube).
+    Reference,
 }
 
 /// The stroke pattern of a scene segment.
+///
+/// The dashes and dots scale with the line width, so a wide line keeps visible gaps. Patterned
+/// strokes have flat (butt) ends; solid strokes have round ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LinePattern {
-    /// A continuous line, for data. This is the default.
+    /// A continuous line. This is the default.
     #[default]
     Solid,
-    /// Long dashes, for reference geometry such as an undeformed shape or a queried envelope.
-    /// Dashed segments are drawn below all data; those behind the center of the data box are drawn
-    /// at 40 % opacity.
+    /// Dashes three line widths long, two widths apart.
     Dashed,
-    /// Dots, for data without a value, such as a member without a response. Dotted segments sort
-    /// and draw like solid segments, so other members do not hide them.
+    /// Square dots one line width long, two widths apart.
     Dotted,
 }
 
 impl LinePattern {
-    /// Return the SVG dash array of the pattern, or None for a solid line.
-    pub(crate) fn dash_array(self) -> Option<&'static str> {
+    /// Return the SVG dash array of the pattern for a line of `width` pixels, or None for a solid
+    /// line.
+    pub(crate) fn dash_array(self, width: f64) -> Option<String> {
         match self {
             Self::Solid => None,
-            Self::Dashed => Some("6 4"),
-            Self::Dotted => Some("1.5 3"),
+            Self::Dashed => Some(format!("{:.2} {:.2}", 3.0 * width, 2.0 * width)),
+            Self::Dotted => Some(format!("{width:.2} {:.2}", 2.0 * width)),
+        }
+    }
+
+    /// Return the SVG stroke attributes of the pattern for a line of `width` pixels, with a
+    /// leading space: the dash array and flat ends of a patterned line, or the round ends of a
+    /// solid line.
+    pub(crate) fn stroke(self, width: f64) -> String {
+        match self.dash_array(width) {
+            Some(dash) => format!(" stroke-dasharray=\"{dash}\" stroke-linecap=\"butt\""),
+            None => " stroke-linecap=\"round\"".into(),
         }
     }
 
@@ -170,13 +234,14 @@ pub struct Scene3d {
 pub enum SceneSymbol {
     /// A filled patch, for surfaces.
     Surface,
-    /// A marker, for points. The bad color ([`crate::style::BAD_COLOR`]) shows a cross.
+    /// A marker, for points: the glyph of the first point in the entry color, or a disc when no
+    /// point has that color.
     Point,
     /// A solid line.
     Line,
-    /// A dashed line, for reference geometry.
+    /// A dashed line.
     DashedLine,
-    /// A dotted line, for a second kind of reference geometry.
+    /// A dotted line.
     DottedLine,
 }
 
@@ -190,6 +255,10 @@ pub struct SceneLegendEntry {
     pub color: [u8; 3],
     /// Symbol that matches the primitives the entry names.
     pub symbol: SceneSymbol,
+    /// Append the number of finite points in the entry color to the label, such as
+    /// "accepted (38)". Set it for a group of several points; a single design needs no count.
+    /// Used only with [`SceneSymbol::Point`].
+    pub count: bool,
 }
 
 /// Convert sampled level triangles to a scene, with one color and one translucent surface per
@@ -277,6 +346,7 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
             ),
             color: color_of(index),
             symbol: SceneSymbol::Surface,
+            count: false,
         });
     }
     let mut top: Vec<Option<[f64; 3]>> = vec![None; levels.len()];
@@ -324,22 +394,30 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// has no perspective and one screen scale in both directions. The renderer paints the primitives
 /// far to near (painter sorting): a triangle sorts by its mean depth, a segment by its midpoint,
 /// and a marker at a segment end just after the nearest segment it joins, so a node lies on its
-/// members. Painter sorting is a display approximation: intersecting triangles can occlude
-/// imperfectly, and the figure proves no hidden-surface order or numerical feasibility.
+/// members. Markers, data segments, and faces share one depth order; only reference segments
+/// ([`LineLayer::Reference`]) go below all of them, and labels above. Painter sorting is a display
+/// approximation: intersecting triangles can occlude imperfectly, and the figure proves no
+/// hidden-surface order or numerical feasibility.
 ///
 /// The figure is always `figure.width` by `figure.height` pixels, and the projected scene is
-/// centered in the room that the title, notes, and legend leave. Thin grey edges draw the bounding
-/// box of the data, extended to [`Scene3d::axis_limits`] when given. Each axis with a nonzero
-/// extent carries tick values and its name from `camera.axis_labels` on one box edge: the lowest
-/// edge for an axis that runs mostly horizontally on the screen, else the leftmost edge. So a long
-/// name can sit on either side, depending on the azimuth. An axis name moves outward until it
-/// clears the tick labels and the other names. When the box text does not fit in the figure, the
-/// view is laid out again, up to three times: names break on two lines, a vertical axis name turns
-/// to read upward, and the box shrinks. The box never grows. Explicit `axes.x_limits` or
-/// `axes.y_limits` keep the first layout. A note below the title states the camera.
+/// centered in the room that the title, notes, and legend leave. The bounding box of the data,
+/// extended to [`Scene3d::axis_limits`] when given, is drawn as an open box, as Matplotlib draws
+/// 3D axes: the three faces that turn away from the viewer are light grey panes with grid lines at
+/// the labeled tick values, and no edge of the three near faces is drawn, so no box line crosses
+/// the data. Each axis with a nonzero extent carries tick values and its name from
+/// `camera.axis_labels` on one box edge, chosen as Matplotlib chooses it: the x axis on the edge
+/// at the near y side and the far z side, the y axis at the near x and far z sides, and the z
+/// axis at the near x and far y sides. So the vertical axis can be on either side, depending on
+/// the azimuth. An axis name moves outward until it clears the tick labels and the other names.
+/// The room for this text comes from the data area that the title, notes, legend, and color key
+/// leave. When the box text does not fit in the figure, the view is laid out again, up to three
+/// times: names break on two lines, a vertical axis name turns to read upward, and the box
+/// shrinks. The box never grows. Explicit `axes.x_limits` or `axes.y_limits` keep the first
+/// layout. A note below the title says "each axis normalized separately" when
+/// `camera.normalize_axes` is set, because the box then does not show physical proportions.
 ///
 /// Triangles are shaded by their angle to the viewing direction (Lambert shading with the light at
-/// the viewer), so curved surfaces read as 3D. Points in [`BAD_COLOR`] are drawn as crosses.
+/// the viewer), so curved surfaces read as 3D. Points take the glyph of [`Point3d::marker`].
 /// Labels sit on white chips and are drawn last; a label that would overlap an earlier one is left
 /// out, and a note at the lower right counts these. A surface key of `scene.legend` takes the mean
 /// opacity of the triangles in its color. Labels and notes take `figure.text_font_size`, tick
@@ -362,9 +440,11 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 ///
 /// `plotted` counts every finite primitive, written or culled; [`SvgPlot::hidden_back_faces`]
 /// counts the culled faces. Each nonfinite primitive is counted once as skipped. The count note
-/// names the kinds, such as "shown: 64 points, 163 segments, 119880 surface triangles (48218
-/// hidden back faces not drawn); omitted as nonfinite: 0"; without culled faces the parenthesis is
-/// left out.
+/// at the bottom counts designs, the points with [`PointRole::Design`]: "designs shown: 150;
+/// omitted as nonfinite: 0". Marks, segments, faces, and labels are drawing details, not designs,
+/// so the note leaves them out. When a primitive other than a design is not finite, the note adds
+/// "other items omitted as nonfinite: N". A scene without designs and without nonfinite
+/// primitives has no count note.
 ///
 /// # Errors
 ///
@@ -374,7 +454,8 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// - a camera angle is not finite, or the elevation is outside `[-90, 90]`;
 /// - an axis name, label text, or legend label is too long or holds characters that XML forbids;
 /// - the points, segments, triangles, and labels together exceed `figure.max_points`;
-/// - a marker radius or line width is outside `(0, 32]`, or a triangle opacity is outside `[0, 1]`;
+/// - a marker radius or line width is outside `(0, 32]`, or a point, line, or triangle opacity is
+///   outside `[0, 1]`;
 /// - `scene.legend` has more than 64 entries;
 /// - `scene.axis_limits` are not finite and ordered.
 pub fn scene3d_svg(
@@ -535,9 +616,8 @@ pub struct AzimuthRotationFrame {
 /// Every frame uses one fixed projected window, `[-R, R]` on both screen axes, where `R` is the
 /// radius of the sphere through the corners of the data box. An orthographic projection never
 /// lengthens a distance, and the renderer centers the data box at the origin, so this window holds
-/// the whole scene in every view direction. The camera note wraps as if its azimuth had its widest
-/// text. So every frame of one turn has the same width and height, as a GIF or a frame slider
-/// needs. A frame is not laid out again for the box text, because the scale would then change
+/// the whole scene in every view direction. So every frame of one turn has the same width and
+/// height, as a GIF or a frame slider needs. A frame is not laid out again for the box text, because the scale would then change
 /// between frames, so a long axis name beside the box can pass the figure edge. Explicit
 /// `axes.x_limits` and `axes.y_limits` replace the window in every frame. An empty scene
 /// gives frames with the empty-scene axes of [`scene3d_svg`].
@@ -644,8 +724,8 @@ pub fn azimuth_rotation_frame(
 /// ```no_run
 /// use designopt_plotting::animation::GifOptions;
 /// use designopt_plotting::{
-///     AxesOptions, AzimuthRotationOptions, Camera3d, FigureOptions, Line3d, LinePattern, Scene3d,
-///     azimuth_rotation_gif,
+///     AxesOptions, AzimuthRotationOptions, Camera3d, FigureOptions, Line3d, LineLayer, LinePattern,
+///     Scene3d, azimuth_rotation_gif,
 /// };
 ///
 /// let scene = Scene3d {
@@ -654,6 +734,8 @@ pub fn azimuth_rotation_frame(
 ///         color: designopt_plotting::style::BLUE,
 ///         width: 1.8,
 ///         pattern: LinePattern::Solid,
+///         opacity: 1.0,
+///         layer: LineLayer::Data,
 ///     }],
 ///     ..Scene3d::default()
 /// };
@@ -703,10 +785,6 @@ pub fn azimuth_rotation_gif(
     )
 }
 
-/// Widest camera-note text of an azimuth in [0, 360): three significant digits and a three-digit
-/// exponent, such as 1.11×10⁻¹⁰⁰. Every other azimuth text of [`crate::frame::number`] is shorter.
-const WIDEST_AZIMUTH: f64 = 1.11e-100;
-
 /// Crate-private additions to a scene figure that [`scene3d_svg`] leaves at their defaults.
 ///
 /// Figure functions that build a scene, such as `truss_diagnostic_svg`, use these fields to add
@@ -716,11 +794,11 @@ pub(crate) struct SceneRenderExtras {
     pub(crate) legend: Vec<LegendEntry>,
     /// Optional color key beside the scene. Default: none.
     pub(crate) colorbar: Option<Colorbar>,
-    /// Escaped note that follows the camera note. Default: empty, which adds nothing.
+    /// Escaped note below the title, after the axis-scaling note of a normalized camera. Default:
+    /// empty, which adds nothing.
     pub(crate) extra_note: String,
-    /// Count note that replaces the note of the scene primitives. When back faces are culled, the
-    /// renderer appends "; hidden back faces not drawn: N" to it. Default: none, which keeps the
-    /// note of the scene primitives.
+    /// Count note that replaces the design count of the scene. Default: none, which keeps the
+    /// design count.
     pub(crate) count_note: Option<String>,
     /// Font size of the scene labels in pixels, finite within (0,64]. The label overlap test
     /// uses it. Default: `None`, which is [`FigureOptions::text_font_size`], the size of annotation
@@ -733,8 +811,8 @@ pub(crate) struct SceneRenderExtras {
     /// text has no box and no halo. Default: true.
     pub(crate) label_chip: bool,
     /// Draw one frame of an azimuth turn: the fixed window `[-R, R]` of [`azimuth_rotation_frame`]
-    /// replaces the fitted extent of the view, and the camera note wraps as if its azimuth had its
-    /// widest text, so every frame of the turn has one size. Default: false.
+    /// replaces the fitted extent of the view, so every frame of the turn has one size. Default:
+    /// false.
     pub(crate) turn_frame: bool,
     /// Support triangles at supported nodes, drawn in screen space with
     /// [`crate::frame::support_svg`] (apex at the node). They are depth-sorted with the scene
@@ -742,8 +820,9 @@ pub(crate) struct SceneRenderExtras {
     /// segment it joins, and it is drawn before a point marker at the same node, so the marker
     /// stays on top. The box covers their positions. Default: none, which draws nothing.
     pub(crate) supports: Vec<SceneSupport>,
-    /// Draw the bounding-box axes with their ticks and axis names. False leaves them out, for
-    /// figures that hide their axes; the camera note stays. Default: true.
+    /// Draw the bounding-box axes with their panes, ticks, and axis names. False leaves them out,
+    /// for figures that hide their axes, and the scene then fills the data area with a margin of
+    /// [`BOXLESS_MARGIN`] on every side. Default: true.
     pub(crate) box_axes: bool,
     /// Text style of each scene label, in the order of `Scene3d::labels`, so labels of several
     /// sources (such as the member numbers of several trusses) keep their own styles. A label
@@ -794,10 +873,10 @@ impl Default for SceneRenderExtras {
 }
 
 /// Draw a scene with the additions of `extras`: extra legend entries, an optional color key, an
-/// optional escaped note that follows the camera note, an optional count note that replaces the
-/// note of the scene primitives, the shared and the per-label text styles, the frame rule of an
-/// azimuth turn, support triangles, and the switch of the box axes. See [`scene3d_svg`] for the
-/// drawing rules, the back-face culling, and the counts.
+/// optional escaped note below the title, an optional count note that replaces the design count,
+/// the shared and the per-label text styles, the frame rule of an azimuth turn, support
+/// triangles, and the switch of the box axes. See [`scene3d_svg`] for the drawing rules, the
+/// back-face culling, and the counts.
 /// Support triangles do not enter the counts or the primitive limit; the caller counts them.
 pub(crate) fn render_scene(
     scene: &Scene3d,
@@ -858,14 +937,21 @@ pub(crate) fn render_scene(
     if count > figure.max_points {
         return Err(invalid("scene exceeds primitive limit"));
     }
+    let unit = |value: f64| value.is_finite() && (0.0..=1.0).contains(&value);
     for p in &scene.points {
         if !p.radius.is_finite() || p.radius <= 0.0 || p.radius > 32.0 {
             return Err(invalid("marker radius must be within (0,32]"));
+        }
+        if !unit(p.opacity) {
+            return Err(invalid("marker opacity must be within [0,1]"));
         }
     }
     for line in &scene.lines {
         if !line.width.is_finite() || line.width <= 0.0 || line.width > 32.0 {
             return Err(invalid("line width must be within (0,32]"));
+        }
+        if !unit(line.opacity) {
+            return Err(invalid("line opacity must be within [0,1]"));
         }
     }
     for t in &scene.triangles {
@@ -916,27 +1002,44 @@ pub(crate) fn render_scene(
                     stroke: Some(darker_color(entry.color, 0.6)),
                 }
             }
-            SceneSymbol::Point => Handle::Marker {
-                color: entry.color,
-                shape: if entry.color == BAD_COLOR {
-                    Shape::Cross
-                } else {
-                    Shape::Circle
-                },
-            },
-            SceneSymbol::Line | SceneSymbol::DashedLine | SceneSymbol::DottedLine => Handle::Line {
-                color: entry.color,
-                width: 2.0,
-                dash: match entry.symbol {
-                    SceneSymbol::DashedLine => LinePattern::Dashed.dash_array(),
-                    SceneSymbol::DottedLine => LinePattern::Dotted.dash_array(),
-                    _ => None,
-                },
-                marker: None,
-            },
+            // A point key copies the glyph of the points in its color.
+            SceneSymbol::Point => {
+                match scene
+                    .points
+                    .iter()
+                    .find(|p| p.color == entry.color)
+                    .map_or(SceneMarker::Disc, |p| p.marker)
+                {
+                    SceneMarker::Ring => Handle::OpenMarker {
+                        color: entry.color,
+                        shape: Shape::Circle,
+                        width: RING_WIDTH,
+                    },
+                    SceneMarker::Disc => Handle::Marker {
+                        color: entry.color,
+                        shape: Shape::Circle,
+                    },
+                    SceneMarker::Cross => Handle::Marker {
+                        color: entry.color,
+                        shape: Shape::Cross,
+                    },
+                }
+            }
+            SceneSymbol::Line | SceneSymbol::DashedLine | SceneSymbol::DottedLine => {
+                let pattern = match entry.symbol {
+                    SceneSymbol::DashedLine => LinePattern::Dashed,
+                    SceneSymbol::DottedLine => LinePattern::Dotted,
+                    _ => LinePattern::Solid,
+                };
+                Handle::PatternLine {
+                    color: entry.color,
+                    width: 2.0,
+                    dash: pattern.dash_array(2.0),
+                }
+            }
         };
-        // A point entry counts the finite points of its color, as the 2D legends do.
-        let text = if entry.symbol == SceneSymbol::Point {
+        // An entry that asks for it counts the finite points of its color.
+        let text = if entry.count && entry.symbol == SceneSymbol::Point {
             let count = scene
                 .points
                 .iter()
@@ -1065,33 +1168,6 @@ pub(crate) fn render_scene(
         .map(|(low, high)| Axis { low, high })
         .unwrap_or_else(|| fitted(1));
     let span = (x.high - x.low).max(y.high - y.low);
-    // Room for the tick labels and axis names of the box, in pixels. Labels sit below the box
-    // and beside it, so the bottom and the sides get a tick label, an axis name, and 28 pixels of
-    // gaps (58 pixels at the default sizes), and the top one axis name (16 pixels). These are
-    // text heights: beside the box the text is horizontal and can need more room, which the
-    // layout checks after it draws the box (see `fit_box_text` below).
-    let side = figure.axes_font_size + figure.label_font_size + 28.0;
-    let top = figure.label_font_size;
-    if span > 0.0 {
-        let available_width =
-            figure.width as f64 - 80.0 - if colorbar.is_some() { 110.0 } else { 0.0 };
-        let available_height = (figure.height as f64 - 160.0).max(100.0);
-        let per_pixel = ((x.high - x.low) / (available_width - 2.0 * side).max(80.0))
-            .max((y.high - y.low) / (available_height - (side + top)).max(60.0));
-        let (room, top_room) = (side * per_pixel, top * per_pixel);
-        if axes.x_limits.is_none() {
-            x = Axis {
-                low: x.low - room,
-                high: x.high + room,
-            };
-        }
-        if axes.y_limits.is_none() {
-            y = Axis {
-                low: y.low - room,
-                high: y.high + top_room,
-            };
-        }
-    }
     let margin = if span > 0.0 { span * 0.05 } else { 1.0 };
     if x.low == x.high {
         x = Axis {
@@ -1105,47 +1181,39 @@ pub(crate) fn render_scene(
             high: y.high + margin,
         };
     }
-    // A view straight down or up the z axis is a plan view; its angles add nothing for a reader.
-    let camera_note = |azimuth: f64| {
-        let view = if camera.elevation.abs() == 90.0 {
-            "plan view along the z axis".to_string()
+    // Only a normalized view changes how the box reads: its proportions are then not physical.
+    // An extra note that starts with a line break begins a new line instead of a "; " part.
+    let mut note = if camera.normalize_axes {
+        "each axis normalized separately".to_string()
+    } else {
+        String::new()
+    };
+    if !extra_note.is_empty() {
+        if note.is_empty() {
+            note.push_str(extra_note.trim_start_matches('\n'));
         } else {
-            format!(
-                "orthographic view, azimuth {}°, elevation {}°",
-                crate::frame::number(azimuth),
-                crate::frame::number(camera.elevation)
-            )
-        };
-        let mut note = format!(
-            "{view}; {}",
-            if camera.normalize_axes {
-                "each axis normalized separately"
-            } else {
-                "relative physical lengths kept"
-            }
-        );
-        // An extra note that starts with a line break begins a new line instead of a "; " part.
-        if !extra_note.is_empty() {
             if !extra_note.starts_with('\n') {
                 note.push_str("; ");
             }
             note.push_str(&extra_note);
         }
-        note
-    };
-    let note = camera_note(camera.azimuth);
-    let note_wrap_text = turn_frame.then(|| camera_note(WIDEST_AZIMUTH));
+    }
     // One screen scale in both directions preserves angles and the projected shape.
-    // Point keys copy the drawn point size (the median radius of the finite points); scene
-    // points are opaque.
-    let mut radii: Vec<f64> = scene
-        .points
-        .iter()
-        .filter(|p| finite(&p.position))
-        .map(|p| p.radius)
-        .collect();
-    radii.sort_by(f64::total_cmp);
-    let legend_marker = radii.get(radii.len() / 2).map(|&radius| (radius, 1.0));
+    // Point keys copy the drawn size and opacity of the designs (the median radius and opacity of
+    // the finite design points, or of all finite points without designs).
+    let designs_only = scene.points.iter().any(|p| p.role == PointRole::Design);
+    let keyed = || {
+        scene
+            .points
+            .iter()
+            .filter(move |p| finite(&p.position) && (!designs_only || p.role == PointRole::Design))
+    };
+    let median = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values.get(values.len() / 2).copied()
+    };
+    let legend_marker = median(keyed().map(|p| p.radius).collect())
+        .zip(median(keyed().map(|p| p.opacity).collect()));
     let decor = Decor {
         legend,
         colorbar,
@@ -1153,28 +1221,55 @@ pub(crate) fn render_scene(
         equal_aspect: true,
         axes: false,
         note,
-        note_wrap_text,
         pad: false,
         colorbar_max_height: Some(320.0),
         left_margin: Some(SCENE_MARGIN),
         ..Decor::default()
     };
+    // Room for the tick labels and axis names of the box, in pixels. Labels sit below the box
+    // and beside it, so the bottom and the sides get a tick label, an axis name, and 28 pixels of
+    // gaps (58 pixels at the default sizes), and the top one axis name (16 pixels). These are
+    // text heights: beside the box the text is horizontal and can need more room, which the
+    // layout checks after it draws the box (see `fit_box_text` below). A scene without box axes
+    // keeps the same small margin on every side, so it is centered in its data area.
+    let (side, top) = if box_axes {
+        (
+            figure.axes_font_size + figure.label_font_size + 28.0,
+            figure.label_font_size,
+        )
+    } else {
+        (BOXLESS_MARGIN, BOXLESS_MARGIN)
+    };
+    if span > 0.0 && (axes.x_limits.is_none() || axes.y_limits.is_none()) {
+        // The scale comes from the data area that the title, notes, legend, and color key leave:
+        // a first canvas measures it. The widest and tallest data areas are those of
+        // `fit_box_text` below.
+        let probe = Canvas::new(figure, axes, x, y, &decor)?;
+        let widest = probe.width + 2.0 * (probe.left - SCENE_MARGIN);
+        let per_pixel = ((x.high - x.low) / (widest - 2.0 * side).max(80.0))
+            .max((y.high - y.low) / (probe.room_height - (side + top)).max(60.0));
+        if axes.x_limits.is_none() {
+            x = Axis {
+                low: x.low - side * per_pixel,
+                high: x.high + side * per_pixel,
+            };
+        }
+        if axes.y_limits.is_none() {
+            y = Axis {
+                low: y.low - side * per_pixel,
+                high: y.high + top * per_pixel,
+            };
+        }
+    }
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     // The box axes lie under the data, outside the clipped data group, so labels stay whole.
     if box_axes {
         // `names` is the form of the axis names (see `NameForm`).
         let box_axes_on = |canvas: &Canvas, names: NameForm| {
-            draw_box_axes(
-                canvas.text,
-                &cube_axes,
-                camera,
-                names,
-                &|p: [f64; 3]| {
-                    let q = project(p);
-                    canvas.point(q[0], q[1])
-                },
-                &|p: [f64; 3]| project(p)[2],
-            )
+            draw_box_axes(canvas.text, &cube_axes, camera, names, &|p: [f64; 3]| {
+                let q = project(p);
+                canvas.point(q[0], q[1])
+            })
         };
         let mut names = NameForm::OneLine;
         let mut drawn = box_axes_on(&canvas, names);
@@ -1228,17 +1323,10 @@ pub(crate) fn render_scene(
                 let box_y = extent(corners.iter().map(|&c| project(c)[1]));
                 let (box_width, box_height) = (box_x.high - box_x.low, box_y.high - box_y.low);
                 let measure = |scale: f64, names: NameForm| {
-                    draw_box_axes(
-                        canvas.text,
-                        &cube_axes,
-                        camera,
-                        names,
-                        &|p: [f64; 3]| {
-                            let q = project(p);
-                            (q[0] * scale, -q[1] * scale)
-                        },
-                        &|p: [f64; 3]| project(p)[2],
-                    )
+                    draw_box_axes(canvas.text, &cube_axes, camera, names, &|p: [f64; 3]| {
+                        let q = project(p);
+                        (q[0] * scale, -q[1] * scale)
+                    })
                 };
                 // The new scale never exceeds the current one, so the box never grows and no
                 // edge that is shorter than 40 pixels now (and so has no ticks and name) gets
@@ -1484,15 +1572,16 @@ pub(crate) fn render_scene(
             })
         })
         .collect();
-    // Dashed reference segments come first, below all data; labels come last, above every
-    // line and face, so no member crosses its number.
+    // Reference segments come first, below all data; labels come last, above every line and
+    // face, so no member crosses its number. Markers, data segments, and faces keep their depth
+    // order (the sort is stable).
     draw.sort_by_key(|(_, primitive)| match primitive {
-        Primitive::Line(_, line) if line.pattern == LinePattern::Dashed => 0,
+        Primitive::Line(_, line) if line.layer == LineLayer::Reference => 0,
         Primitive::Label(..) => 2,
         _ => 1,
     });
-    // Depth of the center of the data box: reference segments behind it are drawn lighter, so a
-    // dashed box frame reads as one solid in front of its hidden edges (no reversible cube).
+    // Depth of the center of the data box: reference segments behind it are drawn lighter (see
+    // `LineLayer::Reference`).
     let center_depth = if corners.is_empty() {
         0.0
     } else {
@@ -1506,44 +1595,57 @@ pub(crate) fn render_scene(
             }
             Primitive::Point(p, style) => {
                 let (px, py) = canvas.point(p[0], p[1]);
-                let shape = if style.color == BAD_COLOR {
-                    Shape::Cross
-                } else {
-                    Shape::Circle
-                };
-                marker_svg(
-                    &mut canvas.svg,
-                    shape,
-                    px,
-                    py,
-                    style.radius,
-                    style.color,
-                    1.0,
-                );
+                match style.marker {
+                    SceneMarker::Ring => open_marker_svg(
+                        &mut canvas.svg,
+                        Shape::Circle,
+                        px,
+                        py,
+                        style.radius,
+                        style.color,
+                        RING_WIDTH,
+                        None,
+                        style.opacity,
+                    ),
+                    SceneMarker::Disc | SceneMarker::Cross => marker_svg(
+                        &mut canvas.svg,
+                        if style.marker == SceneMarker::Cross {
+                            Shape::Cross
+                        } else {
+                            Shape::Circle
+                        },
+                        px,
+                        py,
+                        style.radius,
+                        style.color,
+                        style.opacity,
+                    ),
+                }
             }
             Primitive::Line(p, style) => {
                 let (a, b) = (
                     canvas.point(p[0][0], p[0][1]),
                     canvas.point(p[1][0], p[1][1]),
                 );
+                let opacity = if style.layer == LineLayer::Reference && *depth < center_depth {
+                    0.4 * style.opacity
+                } else {
+                    style.opacity
+                };
                 write!(
                     canvas.svg,
-                    "<path d=\"M{:.3},{:.3}L{:.3},{:.3}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\"{}{}/>",
+                    "<path d=\"M{:.3},{:.3}L{:.3},{:.3}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{}{}/>",
                     a.0,
                     a.1,
                     b.0,
                     b.1,
                     rgb(crate::frame::line_color(style.color)),
                     style.width,
-                    style
-                        .pattern
-                        .dash_array()
-                        .map(|dash| format!(" stroke-dasharray=\"{dash}\""))
-                        .unwrap_or_default(),
-                    if style.pattern == LinePattern::Dashed && *depth < center_depth {
-                        " stroke-opacity=\"0.4\""
+                    style.pattern.stroke(style.width),
+                    if opacity < 1.0 {
+                        format!(" stroke-opacity=\"{opacity:.2}\"")
                     } else {
-                        ""
+                        String::new()
                     }
                 )
                 .unwrap();
@@ -1670,59 +1772,22 @@ pub(crate) fn render_scene(
             .count()
         + projected.iter().flatten().count()
         + scene.labels.iter().filter(|l| finite(&l.position)).count();
-    // Culled back faces are counted as drawn surface triangles; the note adds how many of them
-    // the file leaves out.
-    let note = match count_note {
-        Some(note) if hidden_back_faces > 0 => {
-            format!("{note}; hidden back faces not drawn: {hidden_back_faces}")
+    // The count note counts designs; marks, segments, faces, and labels are drawing details. A
+    // nonfinite primitive of another kind is still reported, so no omission goes unnoticed.
+    let note = count_note.unwrap_or_else(|| {
+        let designs = scene.points.iter().filter(|p| p.role == PointRole::Design);
+        let shown = designs.clone().filter(|p| finite(&p.position)).count();
+        let omitted = designs.count() - shown;
+        let others = count - finite_count - omitted;
+        let mut parts = Vec::new();
+        if shown + omitted > 0 {
+            parts.push(crate::frame::count_note("designs", shown, omitted));
         }
-        Some(note) => note,
-        None => {
-            let triangles = projected.iter().flatten().count();
-            let kinds = [
-                (
-                    scene.points.iter().filter(|p| finite(&p.position)).count(),
-                    "points".to_string(),
-                ),
-                (
-                    scene
-                        .lines
-                        .iter()
-                        .filter(|l| l.points.iter().all(finite))
-                        .count(),
-                    "segments".to_string(),
-                ),
-                (
-                    triangles,
-                    if hidden_back_faces > 0 {
-                        format!(
-                            "surface triangles ({hidden_back_faces} hidden back faces not drawn)"
-                        )
-                    } else {
-                        "surface triangles".to_string()
-                    },
-                ),
-                (
-                    scene.labels.iter().filter(|l| finite(&l.position)).count() - hidden,
-                    "labels".to_string(),
-                ),
-            ];
-            let shown: Vec<String> = kinds
-                .iter()
-                .filter(|(n, _)| *n > 0)
-                .map(|(n, kind)| format!("{n} {kind}"))
-                .collect();
-            format!(
-                "shown: {}; omitted as nonfinite: {}",
-                if shown.is_empty() {
-                    "nothing".to_string()
-                } else {
-                    shown.join(", ")
-                },
-                count - finite_count
-            )
+        if others > 0 {
+            parts.push(format!("other items omitted as nonfinite: {others}"));
         }
-    };
+        parts.join("; ")
+    });
     let mut plot = canvas.finish_with_note(&note, finite_count - hidden, count - finite_count);
     plot.hidden_back_faces = hidden_back_faces;
     Ok(plot)
@@ -1731,12 +1796,24 @@ pub(crate) fn render_scene(
 /// The identity of a translucent surface: its color and the bits of its opacity.
 type SurfaceKey = ([u8; 3], u64);
 
-/// One box edge: the corner index of its low end and the screen points of both ends.
-type BoxEdge = (usize, (f64, f64), (f64, f64));
-
 /// Margin of a scene view between the left figure edge and its widest data area, in pixels.
 /// Without a color key, the canvas keeps the same margin on the right.
 const SCENE_MARGIN: f64 = 24.0;
+
+/// Margin between the projected scene and each side of its data area when the scene has no box
+/// axes, in pixels: room for half of a large marker or a support triangle at the edge.
+const BOXLESS_MARGIN: f64 = 16.0;
+
+/// Stroke width of a [`SceneMarker::Ring`] in pixels.
+const RING_WIDTH: f64 = 1.2;
+
+/// Fill of the back pane at the far end of the x, y, and z axis: the default pane colors of
+/// Matplotlib (grey 0.95, 0.90, and 0.925 at opacity 0.5) over white. The three tones tell the
+/// panes apart.
+const PANE_FILLS: [&str; 3] = ["#f9f9f9", "#f2f2f2", "#f5f5f5"];
+
+/// Stroke width of the grid lines on the back panes, in pixels.
+const GRID_WIDTH: f64 = 0.6;
 
 /// Least distance between the figure edge and the box tick labels and axis names of a scene
 /// view, in pixels. The count note also starts 8 pixels from the left figure edge.
@@ -1766,27 +1843,35 @@ enum NameForm {
 
 /// Draw the numerical scale of a scene on its bounding box (the box of the data extents).
 ///
-/// Each box edge is a thin grey line. For each original axis with a nonzero extent whose screen
-/// length is at least 40 pixels, one of the four box edges along that axis carries ticks with
-/// nice values and the axis name. Each axis takes the finest nice step (at least three ticks)
-/// whose labels do not touch each other. When physical lengths are kept, all axes then take the
-/// finest shared step of the 1, 2, 2.5, 5 sequence that gives every axis three non-touching
-/// labels; without one, each axis keeps its own step. Labels inside the edges are placed first;
-/// a box corner shared by two labeled edges gets at most one label, from the axis with fewer
-/// labels; zero is placed first. Only labeled ticks get a tick mark. The labeled edge is the
-/// lowest edge on the screen for an axis that runs mostly horizontally, the leftmost edge
-/// for an axis that runs mostly vertically; of edges that tie within 1e-6 pixel, the one nearest
-/// the viewer. Tick labels sit outside the box, along the direction from the box center to that
-/// edge. With `normalize_axes`, the ticks keep the original units, so they show the unequal
+/// The box is open, as Matplotlib draws 3D axes. For each axis, the face of the box at its far
+/// end (the end farther from the viewer) is a back face; the three back faces are panes in three
+/// light greys, outlined by thin grey edges. The edges of the three near faces are not drawn. A
+/// face of a flat box has no area and is not drawn. The far ends follow the rules of
+/// [`far_ends`].
+///
+/// For each original axis with a nonzero extent whose screen length is at least 40 pixels, one
+/// box edge carries ticks with nice values and the axis name, chosen as Matplotlib chooses it
+/// with z as the vertical axis: the x axis on the edge at the near y end and the far z end, the y
+/// axis at the near x and far z ends, and the z axis at the near x and far y ends. These edges lie
+/// on the outline of the projected box. Each axis takes the finest nice step (at least three
+/// ticks) whose labels do not touch each other. When physical lengths are kept, all axes then take
+/// the finest shared step of the 1, 2, 2.5, 5 sequence that gives every axis three non-touching
+/// labels; without one, each axis keeps its own step. Tick labels sit outside the box, along the
+/// direction from the box center to the labeled edge. The end ticks and zero of each axis are
+/// placed first, so every labeled axis keeps at least two labels: a kept label that touches one
+/// placed before moves outward in 2-pixel steps, at most 40 pixels, until it is clear. The other
+/// labels follow and are left out where they touch a placed label. Each axis then writes its
+/// labels with the fewest decimals that write all of them exactly. Only labeled ticks get a tick
+/// mark and a grid line; the grid line of a tick runs across the two panes along its axis, as in
+/// Matplotlib. With `normalize_axes`, the ticks keep the original units, so they show the unequal
 /// scales. Each axis name sits beyond its tick labels in the form `names`; a name whose text box
 /// (see [`text_box`]) would cross a tick label of any axis or a name placed before moves outward
 /// in 2-pixel steps, at most 200 pixels, until it keeps 4 pixels clear of them.
 ///
 /// Inputs: the text sizes and interpreter `sizes` (tick numbers take `sizes.axes`, the root group
-/// size, and axis names `sizes.label`); the box `axes`; the `camera` (axis names and
-/// `normalize_axes`); `names`, the form of the axis names (see [`NameForm`]); `screen`, the map
-/// from a point of the original coordinates to its screen position in pixels; and `depth`, its
-/// distance toward the viewer (larger is nearer), which breaks ties between edges. The layout
+/// size, and axis names `sizes.label`); the box `axes`; the `camera` (view angles, axis names, and
+/// `normalize_axes`); `names`, the form of the axis names (see [`NameForm`]); and `screen`, the
+/// map from a point of the original coordinates to its screen position in pixels. The layout
 /// uses only distances between screen positions, so any map with one scale in both directions
 /// and the screen y axis pointing down gives the same placement, shifted.
 /// Output: the [`BoxText`]: the SVG markup of the box, the extent of the text boxes of the tick
@@ -1798,7 +1883,6 @@ fn draw_box_axes(
     camera: &Camera3d,
     names: NameForm,
     screen: &dyn Fn([f64; 3]) -> (f64, f64),
-    depth: &dyn Fn([f64; 3]) -> f64,
 ) -> BoxText {
     if axes.iter().all(|a| a.low == a.high) {
         return BoxText {
@@ -1807,47 +1891,78 @@ fn draw_box_axes(
             crossing: false,
         };
     }
-    let corner = |c: usize| -> [f64; 3] {
-        std::array::from_fn(|i| {
-            if c >> i & 1 == 1 {
-                axes[i].high
-            } else {
-                axes[i].low
-            }
-        })
-    };
-    // All twelve edges: corner pairs that differ in one coordinate.
-    let mut out = String::new();
-    let mut frame = String::new();
-    for a in 0..8usize {
-        for (i, axis) in axes.iter().enumerate() {
-            let b = a | 1 << i;
-            if b != a && axis.low < axis.high {
-                let (p, q) = (screen(corner(a)), screen(corner(b)));
-                write!(frame, "M{:.2},{:.2}L{:.2},{:.2}", p.0, p.1, q.0, q.1).unwrap();
-            }
+    let far_high = far_ends(camera);
+    let far: [f64; 3] = std::array::from_fn(|i| {
+        if far_high[i] {
+            axes[i].high
+        } else {
+            axes[i].low
         }
+    });
+    let near: [f64; 3] = std::array::from_fn(|i| {
+        if far_high[i] {
+            axes[i].low
+        } else {
+            axes[i].high
+        }
+    });
+    let path = |points: &[[f64; 3]]| -> String {
+        let mut d = String::new();
+        for (k, &p) in points.iter().enumerate() {
+            let (x, y) = screen(p);
+            write!(d, "{}{x:.2},{y:.2}", if k == 0 { "M" } else { "L" }).unwrap();
+        }
+        d
+    };
+    let mut out = String::new();
+    // The back panes: the face at the far end of axis i spans the other two axes.
+    for (i, fill) in PANE_FILLS.iter().enumerate() {
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        if axes[j].low == axes[j].high || axes[k].low == axes[k].high {
+            continue;
+        }
+        let at = |a: f64, b: f64| {
+            let mut p = far;
+            p[j] = a;
+            p[k] = b;
+            p
+        };
+        let (j0, j1, k0, k1) = (axes[j].low, axes[j].high, axes[k].low, axes[k].high);
+        write!(
+            out,
+            "<path d=\"{}Z\" fill=\"{fill}\" stroke=\"{}\" stroke-width=\"0.8\" stroke-linejoin=\"round\"/>",
+            path(&[at(j0, k0), at(j1, k0), at(j1, k1), at(j0, k1)]),
+            crate::style::GRID_DARK
+        )
+        .unwrap();
     }
-    write!(
-        out,
-        "<path d=\"{frame}\" stroke=\"{}\" stroke-width=\"0.8\" fill=\"none\"/>",
-        crate::style::GRID_DARK
-    )
-    .unwrap();
     let center = {
-        let points: Vec<_> = (0..8).map(|c| screen(corner(c))).collect();
+        let points: Vec<_> = (0..8usize)
+            .map(|c| {
+                screen(std::array::from_fn(|i| {
+                    if c >> i & 1 == 1 {
+                        axes[i].high
+                    } else {
+                        axes[i].low
+                    }
+                }))
+            })
+            .collect();
         (
             points.iter().map(|p| p.0).sum::<f64>() / 8.0,
             points.iter().map(|p| p.1).sum::<f64>() / 8.0,
         )
     };
     let mut ticks_path = String::new();
+    let mut grid_path = String::new();
     let mut text = String::new();
-    // First choose the labeled edge of every axis, then draw: a tick label at a box corner that
-    // another labeled edge also uses would sit beside that edge's label, so it is left out.
+    // The labeled edge of every axis, chosen before the labels are placed.
     struct Chosen {
         axis: usize,
-        edge: BoxEdge,
+        /// The low end of the edge in the original coordinates.
+        start: [f64; 3],
+        /// The screen points of the low and the high end of the edge.
+        edge: ((f64, f64), (f64, f64)),
         middle: (f64, f64),
         out: (f64, f64),
         anchor: &'static str,
@@ -1859,12 +1974,16 @@ fn draw_box_axes(
         if axis.low >= axis.high {
             continue;
         }
-        // The four edges along axis i, named by the corner with the low end of axis i.
-        let edges: Vec<BoxEdge> = (0..8usize)
-            .filter(|c| c >> i & 1 == 0)
-            .map(|c| (c, screen(corner(c)), screen(corner(c | 1 << i))))
-            .collect();
-        let (_, a, b) = edges[0];
+        // The edge of Matplotlib with z vertical: x at (near y, far z), y at (near x, far z), and
+        // z at (near x, far y).
+        let start = match i {
+            0 => [axis.low, near[1], far[2]],
+            1 => [near[0], axis.low, far[2]],
+            _ => [near[0], far[1], axis.low],
+        };
+        let mut end = start;
+        end[i] = axis.high;
+        let (a, b) = (screen(start), screen(end));
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let length = (dx * dx + dy * dy).sqrt();
         if length < 40.0 {
@@ -1873,26 +1992,7 @@ fn draw_box_axes(
         // An edge at 45 degrees on the screen counts as horizontal. The 1e-6-pixel tolerance
         // keeps that rule when rounding makes one side of an exact 45-degree edge longer.
         let horizontal = dx.abs() >= dy.abs() - 1e-6;
-        let midpoint = |e: &BoxEdge| ((e.1.0 + e.2.0) / 2.0, (e.1.1 + e.2.1) / 2.0);
-        // Lowest edge on the screen (largest screen y), or leftmost edge (smallest screen x).
-        // Edges within 1e-6 pixel of the extreme tie: edges that lie on one screen line, such
-        // as two edges of a face seen edge-on, differ only by rounding, in either direction. Of
-        // tied edges, the one nearest the viewer wins, the edge that a slightly higher camera
-        // (or a slightly turned one) would show lowest or leftmost. In a side view (elevation 0)
-        // the lowest edges of both floor axes then meet at the front corner and point to
-        // opposite sides, so their names do not sit on each other.
-        let place = |e: &BoxEdge| {
-            let m = midpoint(e);
-            if horizontal { m.1 } else { -m.0 }
-        };
-        let near = |e: &&BoxEdge| depth(corner(e.0)) + depth(corner(e.0 | 1 << i));
-        let extreme = edges.iter().map(place).fold(f64::NEG_INFINITY, f64::max);
-        let edge = *edges
-            .iter()
-            .filter(|e| place(e) >= extreme - 1e-6)
-            .max_by(|e, f| near(e).total_cmp(&near(f)))
-            .expect("four edges");
-        let middle = midpoint(&edge);
+        let middle = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
         let (mut ox, mut oy) = (middle.0 - center.0, middle.1 - center.1);
         let norm = (ox * ox + oy * oy).sqrt();
         if norm > 1e-9 {
@@ -1909,7 +2009,8 @@ fn draw_box_axes(
         };
         chosen_edges.push(Chosen {
             axis: i,
-            edge,
+            start,
+            edge: (a, b),
             middle,
             out: (ox, oy),
             anchor,
@@ -1919,20 +2020,19 @@ fn draw_box_axes(
     }
     // Tick labels of all axes. Each axis takes the finest nice step whose own labels do not
     // touch each other (at least three ticks, about one per 55 pixels); a shared step follows
-    // below when one fits every axis. Labels inside the edges are placed first; a box corner
-    // shared by two labeled edges gets at most one label, from the axis with fewer labels, and
-    // only where it touches no label placed before.
+    // below when one fits every axis.
     struct TickLabel {
         axis: usize,
+        value: f64,
         x: f64,
         y: f64,
         center: f64,
         half: f64,
         text: String,
-        corner: Option<(f64, f64)>,
         tick: (f64, f64),
         out: (f64, f64),
-        zero: bool,
+        /// An end tick or zero, which the placement keeps.
+        kept: bool,
     }
     let touches = |a: &TickLabel, b: &TickLabel| {
         (a.center - b.center).abs() < a.half + b.half + 6.0 && (a.y - b.y).abs() < sizes.axes + 2.0
@@ -1940,17 +2040,14 @@ fn draw_box_axes(
     let labels_of = |chosen: &Chosen, ticks: &Ticks| -> Vec<TickLabel> {
         let i = chosen.axis;
         let (ox, oy) = chosen.out;
-        let shared: Vec<(f64, f64)> = chosen_edges
-            .iter()
-            .filter(|other| other.axis != i)
-            .flat_map(|other| [other.edge.1, other.edge.2])
-            .collect();
+        let last = ticks.values.len().saturating_sub(1);
         ticks
             .values
             .iter()
             .zip(&ticks.labels)
-            .map(|(value, label)| {
-                let mut p = corner(chosen.edge.0);
+            .enumerate()
+            .map(|(k, (value, label))| {
+                let mut p = chosen.start;
                 p[i] = *value;
                 let (px, py) = screen(p);
                 let (x, y) = (px + ox * 9.0, py + oy * 9.0 + 4.0 + oy.max(0.0) * 4.0);
@@ -1960,21 +2057,17 @@ fn draw_box_axes(
                     "end" => x - half,
                     _ => x,
                 };
-                let corner = shared
-                    .iter()
-                    .find(|q| (q.0 - px).abs() < 6.0 && (q.1 - py).abs() < 6.0)
-                    .copied();
                 TickLabel {
                     axis: i,
+                    value: *value,
                     x,
                     y,
                     center,
                     half,
                     text: label.clone(),
-                    corner,
                     tick: (px, py),
                     out: (ox, oy),
-                    zero: *value == 0.0,
+                    kept: k == 0 || k == last || *value == 0.0,
                 }
             })
             .collect()
@@ -2055,37 +2148,53 @@ fn draw_box_axes(
     // `text_box`), for the extent of the text and the crossing test.
     let mut tick_boxes: Vec<[f64; 4]> = Vec::new();
     let mut name_boxes: Vec<(usize, [f64; 4])> = Vec::new();
-    let mut count = [0usize; 3];
-    let mut drawn: Vec<&TickLabel> = Vec::new();
-    let mut used_corners: Vec<(f64, f64)> = Vec::new();
-    // Zero comes first among the labels inside the edges, so a thinned axis keeps it.
-    let mut interior: Vec<&TickLabel> = candidates.iter().filter(|c| c.corner.is_none()).collect();
-    interior.sort_by_key(|c| !c.zero);
-    let mut corners: Vec<&TickLabel> = candidates.iter().filter(|c| c.corner.is_some()).collect();
-    for label in interior {
-        if drawn.iter().any(|other| touches(label, other)) {
-            continue;
-        }
-        count[label.axis] += 1;
-        drawn.push(label);
+    // The end ticks and zero of every axis come first, so each labeled axis keeps at least two
+    // labels and its zero, also at a box corner that two labeled edges share. A kept label that
+    // touches a placed one moves outward along its own direction until it is clear, at most 40
+    // pixels; one that is still not clear stays at its first place. The other labels follow and
+    // are left out where they touch a placed label.
+    let moved = |label: &TickLabel, shift: f64| TickLabel {
+        x: label.x + label.out.0 * shift,
+        y: label.y + label.out.1 * shift,
+        center: label.center + label.out.0 * shift,
+        text: label.text.clone(),
+        ..*label
+    };
+    let (kept, others): (Vec<TickLabel>, Vec<TickLabel>) =
+        candidates.into_iter().partition(|label| label.kept);
+    let mut drawn: Vec<TickLabel> = Vec::new();
+    for label in kept {
+        let shift = (0..=20)
+            .map(|step| 2.0 * f64::from(step))
+            .find(|&shift| {
+                let at = moved(&label, shift);
+                !drawn.iter().any(|other| touches(&at, other))
+            })
+            .unwrap_or(0.0);
+        drawn.push(moved(&label, shift));
     }
-    // At a shared corner, the axis with fewer labels so far gets the label.
-    corners.sort_by_key(|c| count[c.axis]);
-    for label in corners {
-        let at = label.corner.expect("corner labels have a corner");
-        if used_corners
+    for label in others {
+        if !drawn.iter().any(|other| touches(&label, other)) {
+            drawn.push(label);
+        }
+    }
+    // One decimal rule per axis: the fewest decimals that write every drawn label exactly.
+    for axis in 0..3 {
+        let decimals = drawn
             .iter()
-            .any(|q| (q.0 - at.0).abs() < 6.0 && (q.1 - at.1).abs() < 6.0)
-            || drawn.iter().any(|other| touches(label, other))
-        {
-            continue;
+            .filter(|label| label.axis == axis)
+            .map(|label| exact_decimals(&label.text))
+            .max();
+        if let Some(decimals) = decimals {
+            for label in drawn.iter_mut().filter(|label| label.axis == axis) {
+                label.text = with_decimals(&label.text, decimals);
+            }
         }
-        used_corners.push(at);
-        count[label.axis] += 1;
-        drawn.push(label);
     }
-    // Only labeled ticks get a tick mark, so no tick looks labeled without a label.
-    for label in drawn {
+    for label in &drawn {
+        // Only labeled ticks get a tick mark and a grid line, so no tick looks labeled without
+        // a label. The grid line runs from the near edge of one pane through the edge where the
+        // two panes along the axis meet to the near edge of the other pane, as in Matplotlib.
         write!(
             ticks_path,
             "M{:.2},{:.2}l{:.2},{:.2}",
@@ -2095,6 +2204,25 @@ fn draw_box_axes(
             label.out.1 * 5.0
         )
         .unwrap();
+        let i = label.axis;
+        let mut meet = far;
+        meet[i] = label.value;
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        let mut grid = Vec::new();
+        if axes[j].low < axes[j].high {
+            let mut end = meet;
+            end[j] = near[j];
+            grid.push(end);
+        }
+        grid.push(meet);
+        if axes[k].low < axes[k].high {
+            let mut end = meet;
+            end[k] = near[k];
+            grid.push(end);
+        }
+        if grid.len() > 1 {
+            grid_path.push_str(&path(&grid));
+        }
         let anchor = chosen_edges
             .iter()
             .find(|c| c.axis == label.axis)
@@ -2109,6 +2237,14 @@ fn draw_box_axes(
         widest[label.axis] = widest[label.axis].max(width);
         leftmost[label.axis] = leftmost[label.axis].min(label.center - label.half);
         tick_boxes.push(text_box(label.x, label.y, width, sizes.axes, anchor));
+    }
+    if !grid_path.is_empty() {
+        write!(
+            out,
+            "<path d=\"{grid_path}\" stroke=\"{}\" stroke-width=\"{GRID_WIDTH}\" fill=\"none\"/>",
+            crate::style::GRID_DARK
+        )
+        .unwrap();
     }
     // Axis names. Each name keeps off the tick labels of all axes and the names placed before
     // it: when one of its line boxes (see `text_box`) would cross one, the name moves outward
@@ -2141,7 +2277,7 @@ fn draw_box_axes(
             // is centered on the height of its edge, and its right side (the descenders, a
             // quarter of the label size below the baseline) keeps 6 pixels left of its edge and
             // of the tick labels of its axis. It moves to the left.
-            let right = leftmost[i].min(chosen.edge.1.0).min(chosen.edge.2.0) - 6.0;
+            let right = leftmost[i].min(chosen.edge.0.0).min(chosen.edge.1.0) - 6.0;
             let name = format!("{}{factor}", sizes.markup(label));
             (
                 vec![name],
@@ -2229,7 +2365,7 @@ fn draw_box_axes(
             }
         }
         name_boxes.extend(boxes_at(shift).into_iter().map(|line| (i, line)));
-        let (p, q) = (chosen.edge.1, chosen.edge.2);
+        let (p, q) = chosen.edge;
         write!(ticks_path, "M{:.2},{:.2}L{:.2},{:.2}", p.0, p.1, q.0, q.1).unwrap();
     }
     write!(
@@ -2266,6 +2402,49 @@ struct BoxText {
     /// Whether an axis name found no place within its 200 pixels of movement where its boxes
     /// overlap neither a tick label of any axis nor a line of another axis name.
     crossing: bool,
+}
+
+/// Return, for each original axis, whether its high end is the far end of the box, the end
+/// farther from the viewer.
+///
+/// Input: the camera; only its angles count, because each axis is scaled by a positive factor.
+/// Output: `true` when the depth toward the viewer falls along the axis. An axis across the
+/// viewing direction (a zero depth component within 1e-12) has its low end far. When the viewing
+/// direction lies along one axis, the two other axes have no near or far end, and the rules of
+/// Matplotlib apply: looking along z, the high x and y ends are far; looking along y, the high x
+/// and the low z ends; looking along x, the low y and z ends. So the box keeps its usual panes and
+/// labeled edges in plan and side views.
+fn far_ends(camera: &Camera3d) -> [bool; 3] {
+    let [ca, sa, ce, se] = rotation(camera);
+    // The depth components of the three unit axis vectors, as in `transform`.
+    let depth = [ce * ca, ce * sa, se];
+    let across = depth.map(|d| d.abs() <= 1e-12);
+    let far_high = depth.map(|d| d < -1e-12);
+    match across {
+        [true, true, false] => [true, true, far_high[2]],
+        [true, false, true] => [true, far_high[1], false],
+        [false, true, true] => [far_high[0], false, false],
+        _ => far_high,
+    }
+}
+
+/// Return the fewest decimals that write the tick label `text` exactly: the digits after its
+/// decimal point without trailing zeros. A label without a decimal point needs none.
+fn exact_decimals(text: &str) -> usize {
+    text.split_once('.')
+        .map_or(0, |(_, fraction)| fraction.trim_end_matches('0').len())
+}
+
+/// Return the tick label `text` with `decimals` decimals, where `decimals` is at least
+/// [`exact_decimals`] of `text`: trailing zeros are removed or added, and a label without
+/// decimals loses its decimal point.
+fn with_decimals(text: &str, decimals: usize) -> String {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    if decimals == 0 {
+        return whole.to_string();
+    }
+    let fraction = fraction.trim_end_matches('0');
+    format!("{whole}.{fraction:0<decimals$}")
 }
 
 /// Return the screen box `[left, right, top, bottom]` of one line of text in pixels.

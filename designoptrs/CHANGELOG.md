@@ -120,7 +120,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - classifier_training_svg takes an optional decision_region and draws the predicted sides under the
   training data, with a two-column legend, a closed frame, and hatch lines at least 0.1 inch apart.
   It outlines the rejected crosses in white.
-- classifier_training_scene draws support vectors as light grey halos.
+- classifier_training_scene draws support vectors as open grey rings and rejected designs as
+  crosses.
 - CrossValidationPlotOptions::max_columns defaults to 5; fit metrics keep three significant digits;
   per-fold figures add a pooled-metrics footer; panel titles center on the data area; the count note
   appears only when a row is omitted.
@@ -313,6 +314,30 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Python binding: choice errors list the canonical names (`backtracking-search`, `positive-infinity`, `whole-vector`, `ties-to-even`, `worst-case`, `line-search`, and others). `hessian_model` follows the choice-name rule, so `"Lagrangian"` is accepted. The direct-controls error names `method=sampling`.
 - Python stub: removed `CandidateRegion.evidence_classification_rows` and `NativeEvaluator.evaluate`, which the binding does not provide.
 - C++ example `lbfgs_callbacks` returns None at once when the evaluation ledger denies its probe.
+- 3D scenes draw an open box as Matplotlib does: three grey back panes with grid lines at the
+  labeled ticks, no near edges, and the labeled edges that Matplotlib chooses.
+- 3D scene ticks always keep zero and the end ticks, also at a box corner that two axes share,
+  and each axis writes its labels with the fewest decimals that write all of them exactly.
+- 3D scenes size the view from the projected extent of the box and its text instead of a fixed
+  room, so the box is larger in most figures.
+- The 3D scene note reads only "each axis normalized separately", and only with
+  `normalize_axes`. The camera angles and the hidden back faces are no longer written.
+- New `Line3d::layer` (`LineLayer::Data` or `LineLayer::Reference`) sets the draw order;
+  `Line3d::pattern` sets only the look. Reference lines are drawn below the data, and those behind
+  the box center at 40 % opacity. Python: line key `layer` (`"data"` or `"reference"`).
+- New `Point3d::opacity` and `Line3d::opacity`. Python: point and line key `opacity`.
+- New `Point3d::marker` (`SceneMarker::Disc`, `Ring`, or `Cross`). Red points are no longer
+  drawn as crosses on their own; callers choose the glyph. Python: point key `marker`.
+- New `Point3d::role` (`PointRole::Design` or `PointRole::Mark`). The 3D count note counts
+  design points only: "designs shown: N; omitted as nonfinite: M". Python: point key `role`.
+- New `SceneLegendEntry::count`: a point entry adds the count of its points only when set.
+  Python: legend key `count` (default False).
+- Dotted lines scale their dots with the line width (w 2w), as dashed lines do (3w 2w), in truss
+  figures and 3D scenes, so the dots of a wide line stay apart.
+- 3D truss response panels dash the compression members, as the 2D panels do, mark zero-force
+  members with open rings, and can show the sign key.
+- Examples: the 3D figures set their glyphs, layers, and legend counts explicitly; the UAV
+  assignment scenes draw the group starts as crosses.
 
 ## 0.1.0 - 2026-11-30
 

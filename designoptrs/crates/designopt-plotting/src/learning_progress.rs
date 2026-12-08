@@ -22,8 +22,8 @@ use crate::surrogate_views::{
 };
 use crate::{
     AxesOptions, Axis, Camera3d, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Line3d,
-    LinePattern, Point3d, Result, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d,
-    escape, invalid,
+    LineLayer, LinePattern, Point3d, PointRole, Result, Scene3d, SceneLegendEntry, SceneMarker,
+    SceneSymbol, SvgPlot, Triangle3d, escape, invalid,
 };
 use designopt_core::DesignBox;
 use ndarray::{Array2, ArrayView1, ArrayView2, ArrayView3, Axis as ArrayAxis, Slice};
@@ -1872,6 +1872,7 @@ fn volume_figure(
                 ),
                 color,
                 symbol: SceneSymbol::Surface,
+                count: false,
             });
         }
         // The query box as dotted lines when it is smaller than the design-space box.
@@ -1899,6 +1900,8 @@ fn volume_figure(
                             color: GUIDE_COLOR,
                             width: 0.8,
                             pattern: LinePattern::Dotted,
+                            opacity: 1.0,
+                            layer: LineLayer::Data,
                         });
                     }
                 }
@@ -1915,6 +1918,9 @@ fn volume_figure(
             position: position(row),
             color: TRAINING_EDGE_COLOR,
             radius,
+            opacity: 1.0,
+            marker: SceneMarker::Disc,
+            role: PointRole::Design,
         }));
     scene.points.extend(
         spec.designs
@@ -1926,6 +1932,9 @@ fn volume_figure(
                 position: position(row),
                 color: BAD_COLOR,
                 radius: 4.2,
+                opacity: 1.0,
+                marker: SceneMarker::Cross,
+                role: PointRole::Mark,
             }),
     );
     scene
@@ -1934,6 +1943,9 @@ fn volume_figure(
             position: position(row),
             color: item_color(2),
             radius: 5.5,
+            opacity: 1.0,
+            marker: SceneMarker::Disc,
+            role: PointRole::Design,
         }));
     scene.legend.push(SceneLegendEntry {
         label: if spec.observation_only {
@@ -1944,18 +1956,21 @@ fn volume_figure(
         .into(),
         color: TRAINING_EDGE_COLOR,
         symbol: SceneSymbol::Point,
+        count: true,
     });
     if spec.crosses {
         scene.legend.push(SceneLegendEntry {
             label: format!("observed {name} violation (bad)"),
             color: BAD_COLOR,
             symbol: SceneSymbol::Point,
+            count: true,
         });
     }
     scene.legend.push(SceneLegendEntry {
         label: "selected (for any measure)".into(),
         color: item_color(2),
         symbol: SceneSymbol::Point,
+        count: true,
     });
     // Title lines under the title: a limit without a surface is named on the last line.
     let mut lines: Vec<String> = spec.title[1..].to_vec();

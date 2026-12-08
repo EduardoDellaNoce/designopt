@@ -165,9 +165,9 @@ pub use projection::{
     projection_svg,
 };
 pub use scene::{
-    AzimuthRotationFrame, AzimuthRotationOptions, Camera3d, Label3d, Line3d, LinePattern, Point3d,
-    Scene3d, SceneLegendEntry, SceneSymbol, Triangle3d, azimuth_rotation_frame, isosurface_scene,
-    scene3d_svg,
+    AzimuthRotationFrame, AzimuthRotationOptions, Camera3d, Label3d, Line3d, LineLayer,
+    LinePattern, Point3d, PointRole, Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol,
+    Triangle3d, azimuth_rotation_frame, isosurface_scene, scene3d_svg,
 };
 // The GIF file of a turn needs the GIF writer of the `gif-export` feature.
 #[cfg(feature = "gif-export")]

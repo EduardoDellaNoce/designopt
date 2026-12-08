@@ -75,8 +75,8 @@ use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{BAD_COLOR, BLUE, GOOD_COLOR, MarkerShape, NEUTRAL_COLOR, PURPLE};
 use designopt_plotting::{
     AxesOptions, BoxSceneStyle, Camera3d, FigureOptions, LinePattern, OverlayGeometry,
-    OverlayLayer, OverlayOptions, Point3d, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot,
-    box_scene, overlay_svg, scene3d_svg, svg_grid,
+    OverlayLayer, OverlayOptions, Point3d, PointRole, Scene3d, SceneLegendEntry, SceneMarker,
+    SceneSymbol, SvgPlot, box_scene, overlay_svg, scene3d_svg, svg_grid,
 };
 use designopt_regions::{
     CornerCut, CornerTrimmingOptions, PlanarCut, PlanarTrimmingOptions, RegionCut, RegionError,
@@ -635,7 +635,7 @@ fn panel_2d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> R
 /// Inputs: the lesson, the zero-based proposal index, and whether to draw the corner. Output: a scene of the unit cube
 /// (`axis_limits` `[0, 1]` on every axis) from the default camera (azimuth 35 degrees, elevation 25 degrees), with
 /// the axis names `x1`, `x2`, `x3` and a legend that names each drawn category once. The removed corner is a red box
-/// with face opacity 0.06 and edge width 1.2. The scene draws red points as crosses and every other point as a filled
+/// with face opacity 0.06 and edge width 1.2. The removed rows are red crosses and every other point is a filled
 /// circle, so the retained rows (blue), the preferred keep rows (green), the target (purple), and the anchor (grey)
 /// differ by color. Errors: the errors of `box_scene` and `scene3d_svg`, and a `Numerical` error for a dynamic cut.
 fn panel_3d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> Result<SvgPlot> {
@@ -668,6 +668,7 @@ fn panel_3d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> R
             label: "removed corner interior".into(),
             color: BAD_COLOR,
             symbol: SceneSymbol::Surface,
+            count: false,
         });
     }
     let anchor = corner.anchor();
@@ -682,35 +683,46 @@ fn panel_3d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> R
             .map(|(_, point)| [point[0], point[1], point[2]])
             .collect()
     };
-    // Each category: legend label, color, marker radius in pixels, and positions.
+    // Each category: legend label, color, marker radius in pixels, role, and positions. The
+    // retained and removed rows are the designs; the other categories mark some of them again.
     let categories = [
         (
             "retained by the proposal",
             BLUE,
             3.0,
+            PointRole::Design,
             rows(&|row| !removed[row]),
         ),
         (
             "removed by the proposal",
             BAD_COLOR,
             4.0,
+            PointRole::Design,
             rows(&|row| removed[row]),
         ),
         (
             "preferred keep evidence",
             GOOD_COLOR,
             4.0,
+            PointRole::Mark,
             rows(&|row| lesson.is_keep[row]),
         ),
         (
             "removal target",
             PURPLE,
             5.0,
+            PointRole::Mark,
             rows(&|row| row == lesson.target),
         ),
-        ("anchor", NEUTRAL_COLOR, 4.0, vec![anchor_row]),
+        (
+            "anchor",
+            NEUTRAL_COLOR,
+            4.0,
+            PointRole::Mark,
+            vec![anchor_row],
+        ),
     ];
-    for (label, color, radius, positions) in categories {
+    for (label, color, radius, role, positions) in categories {
         // An empty category draws nothing and gets no legend entry.
         if positions.is_empty() {
             continue;
@@ -719,6 +731,8 @@ fn panel_3d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> R
             label: label.into(),
             color,
             symbol: SceneSymbol::Point,
+            // The target and the anchor are one point each, so they get no count.
+            count: color != PURPLE && color != NEUTRAL_COLOR,
         });
         scene
             .points
@@ -726,6 +740,13 @@ fn panel_3d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> R
                 position,
                 color,
                 radius,
+                opacity: 1.0,
+                marker: if color == BAD_COLOR {
+                    SceneMarker::Cross
+                } else {
+                    SceneMarker::Disc
+                },
+                role,
             }));
     }
     scene3d_svg(

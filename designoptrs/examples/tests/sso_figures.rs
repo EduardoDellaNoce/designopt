@@ -326,38 +326,53 @@ fn grid(layout: EvolutionLayout) -> ComponentEvolutionOptions {
     }
 }
 
-/// Return the twelve screen edges `[x0, y0, x1, y1]` of each 3D box frame of an SVG figure.
-fn box_frames(svg: &str) -> Vec<Vec<[f64; 4]>> {
-    svg.split("<path d=\"")
+/// Return the screen vectors of the three edges of each 3D box of an SVG figure, one per axis.
+fn box_frames(svg: &str) -> Vec<[(f64, f64); 3]> {
+    // The open box draws three back panes, in axis order: pane `i` spans axes `i + 1` and
+    // `i + 2` (modulo 3) as the closed path `a b c d` with `b - a` along the first of them and
+    // `d - a` along the second. Panes are the closed four-corner paths with a 0.8-pixel outline.
+    let panes: Vec<[(f64, f64); 4]> = svg
+        .split("<path d=\"")
         .skip(1)
         .filter_map(|rest| {
             let (d, attributes) = rest.split_once('"')?;
             let attributes = attributes.split("/>").next()?;
-            // A frame is a path of twelve segments, 0.8 pixels wide. Its first three edges leave
-            // the low corner along the first, second, and third coordinate.
-            if !attributes.contains("stroke-width=\"0.8\" fill=\"none\"")
-                || d.matches('M').count() != 12
+            if !attributes.contains("stroke-width=\"0.8\" stroke-linejoin=\"round\"")
+                || !d.ends_with('Z')
             {
                 return None;
             }
-            let edges = d.split('M').skip(1).map(|segment| {
-                let numbers: Vec<f64> = segment
-                    .split(['L', ','])
-                    .map(|value| value.parse().unwrap())
-                    .collect();
-                [numbers[0], numbers[1], numbers[2], numbers[3]]
-            });
-            Some(edges.collect())
+            let points: Vec<(f64, f64)> = d
+                .trim_end_matches('Z')
+                .split(['M', 'L'])
+                .filter(|point| !point.is_empty())
+                .map(|point| {
+                    let (x, y) = point.split_once(',').unwrap();
+                    (x.parse().unwrap(), y.parse().unwrap())
+                })
+                .collect();
+            points.try_into().ok()
+        })
+        .collect();
+    let vector = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0, b.1 - a.1);
+    let (boxes, _) = panes.as_chunks::<3>();
+    boxes
+        .iter()
+        .map(|[first, second, _]| {
+            [
+                vector(second[0], second[3]),
+                vector(first[0], first[1]),
+                vector(first[0], first[3]),
+            ]
         })
         .collect()
 }
 
-/// Return the rows `(r0, r1)` of the screen vectors of the three box edges at the low corner of a frame.
-fn edge_rows(frame: &[[f64; 4]]) -> ([f64; 3], [f64; 3]) {
+/// Return the rows `(r0, r1)` of the screen vectors of the three box edges of a frame.
+fn edge_rows(frame: &[(f64, f64); 3]) -> ([f64; 3], [f64; 3]) {
     // An orthographic view of a cube of edge `s` maps its edges by `s P`, where the rows of `P`
     // are orthonormal, so `r0` and `r1` are orthogonal and of equal length `s`.
-    let vector = |e: &[f64; 4]| (e[2] - e[0], e[3] - e[1]);
-    let (a, b, c) = (vector(&frame[0]), vector(&frame[1]), vector(&frame[2]));
+    let [a, b, c] = *frame;
     ([a.0, b.0, c.0], [a.1, b.1, c.1])
 }
 
@@ -450,7 +465,7 @@ fn three_coordinate_series_legend_fits_its_panel() -> Result<()> {
     }
     let frames = box_frames(svg);
     assert_eq!(frames.len(), 2);
-    let size = |frame: &[[f64; 4]]| {
+    let size = |frame: &[(f64, f64); 3]| {
         let (r0, r1) = edge_rows(frame);
         (dot(r0, r0) + dot(r1, r1)).sqrt()
     };

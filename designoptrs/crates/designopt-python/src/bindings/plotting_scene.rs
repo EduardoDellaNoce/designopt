@@ -38,6 +38,31 @@ pub(super) fn line_pattern(value: &Bound<'_, PyAny>) -> PyResult<LinePattern> {
         .ok_or_else(|| PyValueError::new_err("line pattern must be solid, dashed, or dotted"))
 }
 
+/// Parse an optional name key of `item` with `parse`; a missing key gives `default`.
+fn named<T>(
+    item: &Bound<'_, PyDict>,
+    key: &str,
+    default: T,
+    parse: impl Fn(&str) -> Option<T>,
+    expected: &str,
+) -> PyResult<T> {
+    match item.get_item(key)? {
+        None => Ok(default),
+        Some(value) => {
+            let name: String = checked_extract(&value)?;
+            parse(&name).ok_or_else(|| PyValueError::new_err(format!("{key} must be {expected}")))
+        }
+    }
+}
+
+/// Parse an optional number key of `item`; a missing key gives `default`.
+fn number(item: &Bound<'_, PyDict>, key: &str, default: f64) -> PyResult<f64> {
+    item.get_item(key)?
+        .map(|v| checked_extract(&v))
+        .transpose()
+        .map(|v| v.unwrap_or(default))
+}
+
 /// A three-dimensional scene of points, lines, triangles, and labels for orthographic rendering.
 #[pyclass(name = "Scene3d", frozen, module = "designoptrs")]
 pub(super) struct PyScene3d {
@@ -49,9 +74,15 @@ impl PyScene3d {
     ///
     /// `svg` checks the work limits and the appearance.
     ///
-    /// A legend entry has `label`, optional `color` (default blue), and optional `symbol`: "surface"
-    /// (default), "point", "line", "dashed-line", or "dotted-line". A line has `points`, optional `color`,
-    /// optional `width`, and optional `pattern`: "solid" (default), "dashed", or "dotted". Optional
+    /// A point has `position`, optional `color` (default blue), `radius` (default 3), `opacity` in
+    /// `[0, 1]` (default 1), `marker`: "disc" (default), "ring", or "cross", and `role`: "design"
+    /// (default) or "mark". The count note counts the design points only; a mark (such as a support
+    /// vector ring) repeats or annotates a design. A line has `points`, optional `color`, optional
+    /// `width`, `pattern`: "solid" (default), "dashed", or "dotted", `opacity` (default 1), and `layer`:
+    /// "data" (default) or "reference". Reference lines are drawn below the data, and those behind the
+    /// box center at 40 % of their opacity. A legend entry has `label`, optional `color` (default blue),
+    /// `symbol`: "surface" (default), "point", "line", "dashed-line", or "dotted-line", and `count`
+    /// (default False): with True, a point entry adds the count of finite points of its color. Optional
     /// `axis_limits` holds one finite ordered `[low, high]` range per coordinate; the box axes then span
     /// these ranges and every finite primitive. `None` fits the box to the primitives. A nonempty `title` is
     /// drawn as the plot title, so `figure["title"]` must then be empty when the scene is rendered.
@@ -76,7 +107,10 @@ impl PyScene3d {
             ..Scene3d::default()
         };
         for item in points.unwrap_or_default() {
-            check_keys(&item, &["position", "color", "radius"])?;
+            check_keys(
+                &item,
+                &["position", "color", "radius", "opacity", "marker", "role"],
+            )?;
             result.points.push(Point3d {
                 position: checked_extract(&required(&item, "position")?)?,
                 color: item
@@ -84,15 +118,38 @@ impl PyScene3d {
                     .map(|v| checked_extract(&v))
                     .transpose()?
                     .unwrap_or(designopt_plotting::style::BLUE),
-                radius: item
-                    .get_item("radius")?
-                    .map(|v| checked_extract(&v))
-                    .transpose()?
-                    .unwrap_or(3.0),
+                radius: number(&item, "radius", 3.0)?,
+                opacity: number(&item, "opacity", 1.0)?,
+                marker: named(
+                    &item,
+                    "marker",
+                    SceneMarker::Disc,
+                    |name| match name {
+                        "disc" => Some(SceneMarker::Disc),
+                        "ring" => Some(SceneMarker::Ring),
+                        "cross" => Some(SceneMarker::Cross),
+                        _ => None,
+                    },
+                    "disc, ring, or cross",
+                )?,
+                role: named(
+                    &item,
+                    "role",
+                    PointRole::Design,
+                    |name| match name {
+                        "design" => Some(PointRole::Design),
+                        "mark" => Some(PointRole::Mark),
+                        _ => None,
+                    },
+                    "design or mark",
+                )?,
             });
         }
         for item in lines.unwrap_or_default() {
-            check_keys(&item, &["points", "color", "width", "pattern"])?;
+            check_keys(
+                &item,
+                &["points", "color", "width", "pattern", "opacity", "layer"],
+            )?;
             result.lines.push(Line3d {
                 points: checked_extract(&required(&item, "points")?)?,
                 color: item
@@ -100,16 +157,24 @@ impl PyScene3d {
                     .map(|v| checked_extract(&v))
                     .transpose()?
                     .unwrap_or(designopt_plotting::style::BLUE),
-                width: item
-                    .get_item("width")?
-                    .map(|v| checked_extract(&v))
-                    .transpose()?
-                    .unwrap_or(1.5),
+                width: number(&item, "width", 1.5)?,
                 pattern: item
                     .get_item("pattern")?
                     .map(|v| line_pattern(&v))
                     .transpose()?
                     .unwrap_or(LinePattern::Solid),
+                opacity: number(&item, "opacity", 1.0)?,
+                layer: named(
+                    &item,
+                    "layer",
+                    LineLayer::Data,
+                    |name| match name {
+                        "data" => Some(LineLayer::Data),
+                        "reference" => Some(LineLayer::Reference),
+                        _ => None,
+                    },
+                    "data or reference",
+                )?,
             });
         }
         for item in triangles.unwrap_or_default() {
@@ -138,7 +203,7 @@ impl PyScene3d {
             });
         }
         for item in legend.unwrap_or_default() {
-            check_keys(&item, &["label", "color", "symbol"])?;
+            check_keys(&item, &["label", "color", "symbol", "count"])?;
             let symbol = match item
                 .get_item("symbol")?
                 .map(|v| v.extract::<String>())
@@ -165,6 +230,11 @@ impl PyScene3d {
                     .transpose()?
                     .unwrap_or(designopt_plotting::style::BLUE),
                 symbol,
+                count: item
+                    .get_item("count")?
+                    .map(|v| checked_extract(&v))
+                    .transpose()?
+                    .unwrap_or(false),
             });
         }
         Ok(Self { inner: result })
@@ -184,6 +254,22 @@ impl PyScene3d {
             item.set_item("position", v.position)?;
             item.set_item("color", v.color.map(u16::from))?;
             item.set_item("radius", v.radius)?;
+            item.set_item("opacity", v.opacity)?;
+            item.set_item(
+                "marker",
+                match v.marker {
+                    SceneMarker::Disc => "disc",
+                    SceneMarker::Ring => "ring",
+                    SceneMarker::Cross => "cross",
+                },
+            )?;
+            item.set_item(
+                "role",
+                match v.role {
+                    PointRole::Design => "design",
+                    PointRole::Mark => "mark",
+                },
+            )?;
             points.append(item)?;
         }
         for v in &self.inner.lines {
@@ -192,6 +278,14 @@ impl PyScene3d {
             item.set_item("color", v.color.map(u16::from))?;
             item.set_item("width", v.width)?;
             item.set_item("pattern", v.pattern.as_str())?;
+            item.set_item("opacity", v.opacity)?;
+            item.set_item(
+                "layer",
+                match v.layer {
+                    LineLayer::Data => "data",
+                    LineLayer::Reference => "reference",
+                },
+            )?;
             lines.append(item)?;
         }
         for v in &self.inner.triangles {
@@ -222,6 +316,7 @@ impl PyScene3d {
                     SceneSymbol::DottedLine => "dotted-line",
                 },
             )?;
+            item.set_item("count", v.count)?;
             legend.append(item)?;
         }
         output.set_item("points", points)?;

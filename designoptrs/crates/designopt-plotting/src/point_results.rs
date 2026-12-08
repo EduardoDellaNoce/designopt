@@ -18,8 +18,8 @@ use crate::style::{
     darker_color, hex, item_color,
 };
 use crate::{
-    AxesOptions, Axis, AxisScale, Camera3d, Canvas, Decor, FigureOptions, Point3d, Result, Scene3d,
-    SvgPlot, Triangle3d, escape, invalid, svg_grid,
+    AxesOptions, Axis, AxisScale, Camera3d, Canvas, Decor, FigureOptions, Point3d, PointRole,
+    Result, Scene3d, SceneMarker, SvgPlot, Triangle3d, escape, invalid, svg_grid,
 };
 use ndarray::{Array2, ArrayView1, ArrayView2};
 use std::fmt::Write;
@@ -2827,6 +2827,9 @@ fn draw_surface_panel(
                 position: [row[0], row[1], value],
                 color: item_color(0),
                 radius: 3.0,
+                opacity: 1.0,
+                marker: SceneMarker::Disc,
+                role: PointRole::Design,
             });
         }
     }

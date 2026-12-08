@@ -5,7 +5,7 @@
 
 use designopt_plotting::{
     AxesOptions, AzimuthRotationOptions, Camera3d, DesignOptError, FigureOptions, Line3d,
-    LinePattern, Point3d, Scene3d, azimuth_rotation_frame,
+    LineLayer, LinePattern, Point3d, PointRole, Scene3d, SceneMarker, azimuth_rotation_frame,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -37,6 +37,8 @@ fn box_scene() -> Scene3d {
                     color: designopt_plotting::style::BLUE,
                     width: 1.8,
                     pattern: LinePattern::Solid,
+                    opacity: 1.0,
+                    layer: LineLayer::Data,
                 });
             }
         }
@@ -45,6 +47,9 @@ fn box_scene() -> Scene3d {
         position: corner(7),
         color: designopt_plotting::style::BLUE,
         radius: 4.0,
+        opacity: 1.0,
+        marker: SceneMarker::Disc,
+        role: PointRole::Design,
     });
     scene
 }
@@ -144,12 +149,11 @@ fn rotation_views_match_the_reference_schedule() {
                 - 180.0;
             assert!(difference.abs() <= 1e-9, "{context} frame {k}");
             assert!((0.0..360.0).contains(&frame.camera.azimuth), "{context}");
-            assert!(frame.plot.svg.contains("orthographic view, azimuth"));
         }
     }
 }
 
-/// All frames of one turn keep the root size of the first frame, also where the camera note wraps.
+/// All frames of one turn keep the root size of the first frame.
 #[test]
 fn rotation_frames_keep_one_size() {
     let scene = box_scene();
@@ -184,8 +188,7 @@ fn rotation_frames_keep_one_size() {
         );
     };
     turn(None, &FigureOptions::default());
-    // Near 440 pixels the camera note wraps for some azimuth texts and not for others.
-    for width in (400..=480).step_by(4) {
+    for width in [400, 440] {
         let options = FigureOptions {
             width,
             ..FigureOptions::default()

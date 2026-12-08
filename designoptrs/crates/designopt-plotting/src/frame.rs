@@ -95,7 +95,7 @@ pub(crate) enum Handle {
     Ramp {
         map: ColorMap,
         width: f64,
-        dash: Option<&'static str>,
+        dash: Option<String>,
     },
     /// A near-black ring around an empty center, for samples marked by a ring.
     Ring,
@@ -1990,7 +1990,8 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
                     "<path d=\"M{:.2},{middle:.2}h10\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
                     x + 10.0 * i as f64,
                     hex(map.color(fraction)),
-                    dash.map(|d| format!(" stroke-dasharray=\"{d}\""))
+                    dash.as_ref()
+                        .map(|d| format!(" stroke-dasharray=\"{d}\""))
                         .unwrap_or_default()
                 )
                 .unwrap();
