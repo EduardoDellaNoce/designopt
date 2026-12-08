@@ -118,6 +118,19 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "marker must be disc, ring, or cross"):
             Scene3d(points=[{"position": [0.0, 0.0, 0.0], "marker": "square"}])  # type: ignore[typeddict-item]
 
+    def test_scene_marker_role_and_layer_follow_the_choice_name_rule(self) -> None:
+        """Scene marker, role, and layer names ignore letter case and read back in their canonical spelling."""
+        scene = Scene3d(
+            points=[{"position": [0.0, 0.0, 0.0], "marker": "RING", "role": "Mark"}],  # type: ignore[typeddict-item]
+            lines=[{"points": [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], "layer": "REFERENCE"}],  # type: ignore[typeddict-item]
+        )
+        definition = scene.definition
+        self.assertEqual((definition["points"][0]["marker"], definition["points"][0]["role"]), ("ring", "mark"))
+        self.assertEqual(definition["lines"][0]["layer"], "reference")
+        again = Scene3d(points=definition["points"], lines=definition["lines"])
+        self.assertEqual(again.definition["points"], definition["points"])
+        self.assertEqual(again.definition["lines"], definition["lines"])
+
     def test_scene_definition_colors_are_json_integer_lists(self) -> None:
         """Every `Scene3d.definition` color is a list of three integers, so the definition survives JSON."""
         scene = Scene3d(

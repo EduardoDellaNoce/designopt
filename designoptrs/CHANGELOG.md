@@ -316,8 +316,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - C++ example `lbfgs_callbacks` returns None at once when the evaluation ledger denies its probe.
 - 3D scenes draw an open box as Matplotlib does: three grey back panes with grid lines at the
   labeled ticks, no near edges, and the labeled edges that Matplotlib chooses.
-- 3D scene ticks always keep zero and the end ticks, also at a box corner that two axes share,
-  and each axis writes its labels with the fewest decimals that write all of them exactly.
+- 3D scene ticks keep zero and the end ticks, also at a box corner that two axes share, and each
+  axis writes its labels with the fewest decimals that write all of them exactly. An axis whose
+  box edge projects to less than 40 pixels has no ticks and no name.
 - 3D scenes size the view from the projected extent of the box and its text instead of a fixed
   room, so the box is larger in most figures.
 - The 3D scene note reads only "each axis normalized separately", and only with

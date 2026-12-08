@@ -73,6 +73,29 @@ pub enum SceneMarker {
     Cross,
 }
 
+impl SceneMarker {
+    /// Return the interface name of the marker: `"disc"`, `"ring"`, or `"cross"`.
+    /// [`SceneMarker::from_name`] reads the name back.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disc => "disc",
+            Self::Ring => "ring",
+            Self::Cross => "cross",
+        }
+    }
+
+    /// Return the marker that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match designopt_core::choice!(name, ["disc", "ring", "cross"]) {
+            Some("disc") => Some(Self::Disc),
+            Some("ring") => Some(Self::Ring),
+            Some("cross") => Some(Self::Cross),
+            _ => None,
+        }
+    }
+}
+
 /// What a scene marker stands for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PointRole {
@@ -83,6 +106,27 @@ pub enum PointRole {
     /// A mark on the drawing that is not one more design, such as a support-vector ring around a
     /// design, a truss node, or a zero-force mark.
     Mark,
+}
+
+impl PointRole {
+    /// Return the interface name of the role: `"design"` or `"mark"`. [`PointRole::from_name`]
+    /// reads the name back.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Design => "design",
+            Self::Mark => "mark",
+        }
+    }
+
+    /// Return the role that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match designopt_core::choice!(name, ["design", "mark"]) {
+            Some("design") => Some(Self::Design),
+            Some("mark") => Some(Self::Mark),
+            _ => None,
+        }
+    }
 }
 
 /// One three-dimensional segment, including engineering members and trajectory steps.
@@ -116,6 +160,27 @@ pub enum LineLayer {
     Reference,
 }
 
+impl LineLayer {
+    /// Return the interface name of the layer: `"data"` or `"reference"`. [`LineLayer::from_name`]
+    /// reads the name back.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Data => "data",
+            Self::Reference => "reference",
+        }
+    }
+
+    /// Return the layer that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match designopt_core::choice!(name, ["data", "reference"]) {
+            Some("data") => Some(Self::Data),
+            Some("reference") => Some(Self::Reference),
+            _ => None,
+        }
+    }
+}
+
 /// The stroke pattern of a scene segment.
 ///
 /// The dashes and dots scale with the line width, so a wide line keeps visible gaps. Patterned
@@ -135,10 +200,19 @@ impl LinePattern {
     /// Return the SVG dash array of the pattern for a line of `width` pixels, or None for a solid
     /// line.
     pub(crate) fn dash_array(self, width: f64) -> Option<String> {
+        // Two decimals, or four significant digits in exponent form below 0.01, so a thin line
+        // keeps positive dash lengths (SVG reads "3.000e-3").
+        let length = |v: f64| {
+            if v >= 0.01 {
+                format!("{v:.2}")
+            } else {
+                format!("{v:.3e}")
+            }
+        };
         match self {
             Self::Solid => None,
-            Self::Dashed => Some(format!("{:.2} {:.2}", 3.0 * width, 2.0 * width)),
-            Self::Dotted => Some(format!("{width:.2} {:.2}", 2.0 * width)),
+            Self::Dashed => Some(format!("{} {}", length(3.0 * width), length(2.0 * width))),
+            Self::Dotted => Some(format!("{} {}", length(width), length(2.0 * width))),
         }
     }
 
@@ -404,10 +478,10 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// extended to [`Scene3d::axis_limits`] when given, is drawn as an open box, as Matplotlib draws
 /// 3D axes: the three faces that turn away from the viewer are light grey panes with grid lines at
 /// the labeled tick values, and no edge of the three near faces is drawn, so no box line crosses
-/// the data. Each axis with a nonzero extent carries tick values and its name from
-/// `camera.axis_labels` on one box edge, chosen as Matplotlib chooses it: the x axis on the edge
-/// at the near y side and the far z side, the y axis at the near x and far z sides, and the z
-/// axis at the near x and far y sides. So the vertical axis can be on either side, depending on
+/// the data. Each axis whose box edge projects to at least 40 pixels carries tick values and its
+/// name from `camera.axis_labels` on one box edge, chosen as Matplotlib chooses it: the x axis on
+/// the edge at the near y side and the far z side, the y axis at the near x and far z sides, and
+/// the z axis at the near x and far y sides. So the vertical axis can be on either side, depending on
 /// the azimuth. An axis name moves outward until it clears the tick labels and the other names.
 /// The room for this text comes from the data area that the title, notes, legend, and color key
 /// leave. When the box text does not fit in the figure, the view is laid out again, up to three
@@ -427,9 +501,12 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 ///
 /// # Translucent surfaces and back-face culling
 ///
-/// The translucent triangles of one color and opacity form one surface, written as one SVG group
-/// that carries the opacity. Inside the group the faces are opaque and drawn far to near, so only
-/// the nearest face shows at each pixel. A viewing ray that meets a closed surface enters it
+/// The translucent triangles of one color and opacity form one surface. Each face sorts by its
+/// own depth with the other marks. The faces of a surface share an SVG group that carries the
+/// opacity. Only a mark that lies in depth between faces whose screen boxes overlap its own can
+/// split the surface into several groups; the group order then keeps the depth order against
+/// that mark. Inside a group the faces are opaque and drawn far to near, so only the nearest face
+/// shows at each pixel. A viewing ray that meets a closed surface enters it
 /// through a front face before it can reach a back face, so a back face never shows. A translucent
 /// face with [`Triangle3d::closed_surface`] whose outward normal points away from the viewer is
 /// therefore not written. This about halves the size of a closed surface. Its written faces take
@@ -822,7 +899,8 @@ pub(crate) struct SceneRenderExtras {
     pub(crate) supports: Vec<SceneSupport>,
     /// Draw the bounding-box axes with their panes, ticks, and axis names. False leaves them out,
     /// for figures that hide their axes, and the scene then fills the data area with a margin of
-    /// [`BOXLESS_MARGIN`] on every side. Default: true.
+    /// at least [`BOXLESS_MARGIN`] on every side, wider where a label chip needs room. Default:
+    /// true.
     pub(crate) box_axes: bool,
     /// Text style of each scene label, in the order of `Scene3d::labels`, so labels of several
     /// sources (such as the member numbers of several trusses) keep their own styles. A label
@@ -1226,12 +1304,19 @@ pub(crate) fn render_scene(
         left_margin: Some(SCENE_MARGIN),
         ..Decor::default()
     };
+    let shared_label = SceneLabelStyle {
+        font_size: label_font_size,
+        color: label_color,
+        chip: label_chip,
+    };
+    let label_style = |index: usize| label_styles.get(index).copied().unwrap_or(shared_label);
     // Room for the tick labels and axis names of the box, in pixels. Labels sit below the box
     // and beside it, so the bottom and the sides get a tick label, an axis name, and 28 pixels of
     // gaps (58 pixels at the default sizes), and the top one axis name (16 pixels). These are
     // text heights: beside the box the text is horizontal and can need more room, which the
     // layout checks after it draws the box (see `fit_box_text` below). A scene without box axes
-    // keeps the same small margin on every side, so it is centered in its data area.
+    // keeps at least `BOXLESS_MARGIN` on every side, so it is centered in its data area, and
+    // reserves room for its labels below.
     let (side, top) = if box_axes {
         (
             figure.axes_font_size + figure.label_font_size + 28.0,
@@ -1240,24 +1325,65 @@ pub(crate) fn render_scene(
     } else {
         (BOXLESS_MARGIN, BOXLESS_MARGIN)
     };
+    // Rooms on the left, right, bottom, and top of the projected scene, in pixels.
+    let mut room = [side, side, side, top];
     if span > 0.0 && (axes.x_limits.is_none() || axes.y_limits.is_none()) {
         // The scale comes from the data area that the title, notes, legend, and color key leave:
         // a first canvas measures it. The widest and tallest data areas are those of
         // `fit_box_text` below.
         let probe = Canvas::new(figure, axes, x, y, &decor)?;
         let widest = probe.width + 2.0 * (probe.left - SCENE_MARGIN);
-        let per_pixel = ((x.high - x.low) / (widest - 2.0 * side).max(80.0))
-            .max((y.high - y.low) / (probe.room_height - (side + top)).max(60.0));
+        // Projected units per pixel that fit the scene with the rooms `[left, right, bottom, top]`.
+        let per_pixel_for = |[left, right, bottom, top]: [f64; 4]| {
+            ((x.high - x.low) / (widest - left - right).max(80.0))
+                .max((y.high - y.low) / (probe.room_height - bottom - top).max(60.0))
+        };
+        if !box_axes {
+            // A label chip reaches `[dx, dy]` pixels from its projected anchor `[u, v]`: half its
+            // width and height, and one label more where the label moves beside a point marker
+            // (see the label placement below). A side gets the room that its labels pass the
+            // scene by. That room is measured at the scale of the largest rooms, which has more
+            // units per pixel than the final scale, so each label keeps its room at the final
+            // scale.
+            let reach: Vec<([f64; 2], [f64; 2])> = scene
+                .labels
+                .iter()
+                .enumerate()
+                .filter(|(_, label)| finite(&label.position))
+                .map(|(index, label)| {
+                    let q = project(label.position);
+                    let size = label_style(index).font_size;
+                    let half = crate::frame::text_width(&escape(&label.text), size) / 2.0 + 4.0;
+                    let beside = scene.points.iter().any(|p| p.position == label.position);
+                    let chip = (size + 3.0) / 2.0;
+                    let dx = if beside { 2.0 * half + 5.0 } else { half };
+                    let dy = if beside { size + chip } else { chip };
+                    ([q[0], q[1]], [dx, dy])
+                })
+                .collect();
+            let largest = |k: usize| reach.iter().map(|r| r.1[k]).fold(side, f64::max);
+            let coarse = per_pixel_for([largest(0), largest(0), largest(1), largest(1)]);
+            for ([u, v], [dx, dy]) in reach {
+                let passing = [
+                    dx - (u - x.low) / coarse,
+                    dx - (x.high - u) / coarse,
+                    dy - (v - y.low) / coarse,
+                    dy - (y.high - v) / coarse,
+                ];
+                room = std::array::from_fn(|k| room[k].max(passing[k]));
+            }
+        }
+        let per_pixel = per_pixel_for(room);
         if axes.x_limits.is_none() {
             x = Axis {
-                low: x.low - side * per_pixel,
-                high: x.high + side * per_pixel,
+                low: x.low - room[0] * per_pixel,
+                high: x.high + room[1] * per_pixel,
             };
         }
         if axes.y_limits.is_none() {
             y = Axis {
-                low: y.low - side * per_pixel,
-                high: y.high + top * per_pixel,
+                low: y.low - room[2] * per_pixel,
+                high: y.high + room[3] * per_pixel,
             };
         }
     }
@@ -1486,70 +1612,40 @@ pub(crate) fn render_scene(
             draw.push(((q[0][2] + q[1][2]) / 2.0, Primitive::Line(q, l)));
         }
     }
-    // Opaque triangles sort one by one. Translucent triangles of one color and opacity form one
-    // surface, drawn as a whole at the depth of its nearest point; see `Primitive::Surface`.
+    // Every triangle sorts by its mean depth. A translucent face enters as a surface of one face;
+    // `group_surfaces` below joins the faces of one color and opacity into surface groups.
     let projected: Vec<Option<[[f64; 3]; 3]>> = scene
         .triangles
         .iter()
         .map(|t| t.points.iter().all(finite).then(|| t.points.map(project)))
         .collect();
     let facing = smooth_facing(&projected);
-    let mut surfaces: Vec<(SurfaceKey, Vec<usize>)> = Vec::new();
-    for (index, t) in scene.triangles.iter().enumerate() {
-        let Some(q) = projected[index] else { continue };
-        if t.opacity >= 1.0 {
-            draw.push((
-                (q[0][2] + q[1][2] + q[2][2]) / 3.0,
-                Primitive::Triangle(q, t.color, facing[index]),
-            ));
-        } else {
-            let key = (t.color, t.opacity.to_bits());
-            match surfaces.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, members)) => members.push(index),
-                None => surfaces.push((key, vec![index])),
-            }
-        }
-    }
     // Back-face culling (see `scene3d_svg`): a face of a closed surface whose outward normal
     // points away from the viewer is covered by a nearer front face of the same surface, so it is
-    // counted but not written. The depth of a group still uses all its faces.
+    // counted but not written.
     let mut hidden_back_faces = 0usize;
-    for ((color, opacity), members) in surfaces {
-        let nearest = members
-            .iter()
-            .flat_map(|&i| projected[i].expect("finite member").map(|v| v[2]))
-            .fold(f64::NEG_INFINITY, f64::max);
-        let mut faces: Vec<SurfaceFace> = Vec::with_capacity(members.len());
-        for &i in &members {
-            let q = projected[i].expect("finite member");
-            let closed = scene.triangles[i].closed_surface;
-            if closed && toward_viewer(&q) < 0.0 {
-                hidden_back_faces += 1;
-            } else {
-                faces.push((q, facing[i], closed));
-            }
-        }
-        faces.sort_by(|a, b| {
-            let depth = |q: &[[f64; 3]; 3]| q[0][2] + q[1][2] + q[2][2];
-            depth(&a.0).total_cmp(&depth(&b.0))
-        });
-        if !faces.is_empty() {
+    for (index, t) in scene.triangles.iter().enumerate() {
+        let Some(q) = projected[index] else { continue };
+        let depth = (q[0][2] + q[1][2] + q[2][2]) / 3.0;
+        if t.opacity >= 1.0 {
+            draw.push((depth, Primitive::Triangle(q, t.color, facing[index])));
+        } else if t.closed_surface && toward_viewer(&q) < 0.0 {
+            hidden_back_faces += 1;
+        } else {
             draw.push((
-                nearest,
-                Primitive::Surface(faces, color, f64::from_bits(opacity)),
+                depth,
+                Primitive::Surface(
+                    vec![(q, facing[index], t.closed_surface)],
+                    t.color,
+                    t.opacity,
+                ),
             ));
         }
     }
-    let shared_label = SceneLabelStyle {
-        font_size: label_font_size,
-        color: label_color,
-        chip: label_chip,
-    };
     for (index, label) in scene.labels.iter().enumerate() {
         if finite(&label.position) {
             let q = project(label.position);
-            let style = label_styles.get(index).copied().unwrap_or(shared_label);
-            draw.push((q[2], Primitive::Label(q, label, style)));
+            draw.push((q[2], Primitive::Label(q, label, label_style(index))));
         }
     }
     draw.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1587,6 +1683,7 @@ pub(crate) fn render_scene(
     } else {
         corners.iter().map(|&c| project(c)[2]).sum::<f64>() / corners.len() as f64
     };
+    let draw = group_surfaces(draw, |primitive| primitive_extent(&canvas, primitive));
     for (depth, primitive) in &draw {
         match primitive {
             Primitive::Support(p, filled) => {
@@ -1800,8 +1897,8 @@ type SurfaceKey = ([u8; 3], u64);
 /// Without a color key, the canvas keeps the same margin on the right.
 const SCENE_MARGIN: f64 = 24.0;
 
-/// Margin between the projected scene and each side of its data area when the scene has no box
-/// axes, in pixels: room for half of a large marker or a support triangle at the edge.
+/// Least margin between the projected scene and each side of its data area when the scene has no
+/// box axes, in pixels: room for half of a large marker or a support triangle at the edge.
 const BOXLESS_MARGIN: f64 = 16.0;
 
 /// Stroke width of a [`SceneMarker::Ring`] in pixels.
@@ -2510,6 +2607,199 @@ const CULLED_SEAM_WIDTH: f64 = 0.8;
 /// and whether it belongs to a closed surface whose back faces are culled.
 type SurfaceFace = ([[f64; 3]; 3], f64, bool);
 
+/// Join the one-face surfaces of a drawing list, in paint order, into surface groups.
+///
+/// Two primitives are ordered when their screen boxes overlap and their depth ranges are apart
+/// (see [`Extent`]); primitives whose depth ranges overlap, such as a marker on a surface, have
+/// no one correct order. The groups keep the paint order of every ordered pair. A face joins the
+/// open group of its surface, which is not painted yet. An open group is painted, and closed,
+/// just before the first primitive that is ordered with one of its faces, or at the end. A face
+/// of a surface without an open group joins the last painted group of the surface when the face
+/// is ordered with nothing painted after that group; otherwise it opens a new group. The faces of
+/// a group stay in paint order, far to near.
+fn group_surfaces<'a>(
+    draw: Vec<(f64, Primitive<'a>)>,
+    extent: impl Fn(&Primitive<'a>) -> Extent,
+) -> Vec<(f64, Primitive<'a>)> {
+    /// An open group: its surface, the depth of its first face, its faces, and their extents and
+    /// the screen box around them.
+    struct Open<'a> {
+        key: SurfaceKey,
+        depth: f64,
+        surface: Primitive<'a>,
+        faces: Vec<Extent>,
+        hull: [f64; 4],
+    }
+    /// The last painted group of a surface: its slot in the paint order and the extents painted
+    /// after it.
+    struct Painted {
+        key: SurfaceKey,
+        slot: usize,
+        after: Vec<Extent>,
+    }
+    /// Paint `entry` at the end, with the extents of what it paints.
+    fn paint<'a>(
+        out: &mut Vec<(f64, Primitive<'a>)>,
+        painted: &mut [Painted],
+        entry: (f64, Primitive<'a>),
+        extents: &[Extent],
+    ) {
+        for group in painted.iter_mut() {
+            group.after.extend_from_slice(extents);
+        }
+        out.push(entry);
+    }
+    /// Paint and close an open group.
+    fn close<'a>(out: &mut Vec<(f64, Primitive<'a>)>, painted: &mut Vec<Painted>, open: Open<'a>) {
+        let slot = out.len();
+        paint(out, painted, (open.depth, open.surface), &open.faces);
+        let last = Painted {
+            key: open.key,
+            slot,
+            after: Vec::new(),
+        };
+        match painted.iter_mut().find(|group| group.key == open.key) {
+            Some(group) => *group = last,
+            None => painted.push(last),
+        }
+    }
+    let ordered = |a: &Extent, b: &Extent| {
+        a[0] <= b[1] && b[0] <= a[1] && a[2] <= b[3] && b[2] <= a[3] && (a[5] < b[4] || b[5] < a[4])
+    };
+    // Whether `area` is ordered with a face of `group`; the screen box around the faces first
+    // rules out most primitives.
+    let meets = |group: &Open, area: &Extent| {
+        let h = group.hull;
+        h[0] <= area[1]
+            && area[0] <= h[1]
+            && h[2] <= area[3]
+            && area[2] <= h[3]
+            && group.faces.iter().any(|face| ordered(face, area))
+    };
+    let mut out: Vec<(f64, Primitive<'a>)> = Vec::with_capacity(draw.len());
+    let mut open: Vec<Open<'a>> = Vec::new();
+    let mut painted: Vec<Painted> = Vec::new();
+    for (depth, primitive) in draw {
+        let area = extent(&primitive);
+        let key = match &primitive {
+            Primitive::Surface(_, color, opacity) => Some((*color, opacity.to_bits())),
+            _ => None,
+        };
+        // Close each open group of another surface that this primitive must cover.
+        let mut k = 0;
+        while k < open.len() {
+            if Some(open[k].key) != key && meets(&open[k], &area) {
+                close(&mut out, &mut painted, open.remove(k));
+            } else {
+                k += 1;
+            }
+        }
+        let (Some(key), Primitive::Surface(face, color, opacity)) = (key, &primitive) else {
+            paint(&mut out, &mut painted, (depth, primitive), &[area]);
+            continue;
+        };
+        let (face, color, opacity) = (face.clone(), *color, *opacity);
+        let box_of = |a: &Extent| [a[0], a[1], a[2], a[3]];
+        if let Some(group) = open.iter_mut().find(|group| group.key == key) {
+            if let Primitive::Surface(faces, ..) = &mut group.surface {
+                faces.extend(face);
+            }
+            let h = group.hull;
+            group.hull = [
+                h[0].min(area[0]),
+                h[1].max(area[1]),
+                h[2].min(area[2]),
+                h[3].max(area[3]),
+            ];
+            group.faces.push(area);
+        } else if let Some(slot) = painted
+            .iter()
+            .find(|group| group.key == key && !group.after.iter().any(|b| ordered(b, &area)))
+            .map(|group| group.slot)
+        {
+            if let Primitive::Surface(faces, ..) = &mut out[slot].1 {
+                faces.extend(face);
+            }
+            for group in painted.iter_mut().filter(|group| group.slot < slot) {
+                group.after.push(area);
+            }
+        } else {
+            open.push(Open {
+                key,
+                depth,
+                surface: Primitive::Surface(face, color, opacity),
+                faces: vec![area],
+                hull: box_of(&area),
+            });
+        }
+    }
+    for group in open {
+        close(&mut out, &mut painted, group);
+    }
+    out
+}
+
+/// The reach of a primitive: the screen box `[left, right, top, bottom]` in pixels that it can
+/// paint, with one pixel for antialiasing, and its depth range `[near low, near high]` in
+/// projected units. A marker reaches as far in depth as on the screen, as a ball would.
+type Extent = [f64; 6];
+
+/// Return the [`Extent`] of a primitive. A label returns the whole plane in front of every depth,
+/// because labels are painted last: every face is ordered before it.
+fn primitive_extent(canvas: &Canvas, primitive: &Primitive) -> Extent {
+    // Projected units per pixel; one screen scale holds in both directions.
+    let unit = (canvas.x.high - canvas.x.low) / canvas.width;
+    let around = |points: &mut dyn Iterator<Item = &[f64; 3]>, reach: f64| {
+        points.fold(
+            [
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |[left, right, top, bottom, low, high], p| {
+                let (x, y) = canvas.point(p[0], p[1]);
+                [
+                    left.min(x - reach),
+                    right.max(x + reach),
+                    top.min(y - reach),
+                    bottom.max(y + reach),
+                    low.min(p[2] - reach * unit),
+                    high.max(p[2] + reach * unit),
+                ]
+            },
+        )
+    };
+    match primitive {
+        // A cross reaches 1.23 radii with its stroke, a ring one radius plus its stroke.
+        Primitive::Point(p, style) => around(
+            &mut std::iter::once(p),
+            1.25 * style.radius + RING_WIDTH + 1.0,
+        ),
+        Primitive::Line(p, style) => around(&mut p.iter(), style.width / 2.0 + 1.0),
+        Primitive::Triangle(p, ..) => around(&mut p.iter(), SEAM_WIDTH / 2.0 + 1.0),
+        Primitive::Surface(faces, ..) => around(
+            &mut faces.iter().flat_map(|face| face.0.iter()),
+            CULLED_SEAM_WIDTH / 2.0 + 1.0,
+        ),
+        // The support triangle hangs below its apex at the node.
+        Primitive::Support(p, _) => around(
+            &mut std::iter::once(p),
+            crate::frame::SUPPORT_WIDTH.max(crate::frame::SUPPORT_HEIGHT) + 2.0,
+        ),
+        Primitive::Label(..) => [
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+        ],
+    }
+}
+
 /// Draw one opaque projected face with its full style and the seam stroke in its own color.
 fn face_svg(canvas: &mut Canvas, p: &[[f64; 3]; 3], color: [u8; 3], facing: f64) {
     let d = face_path(canvas, p);
@@ -2677,9 +2967,9 @@ enum Primitive<'a> {
     Line([[f64; 3]; 2], &'a Line3d),
     /// An opaque face: projected vertices, color, and facing (see [`smooth_facing`]).
     Triangle([[f64; 3]; 3], [u8; 3], f64),
-    /// The written translucent faces of one color and opacity, sorted far to near, drawn as one
-    /// group (culled back faces are left out). Its depth is that of its nearest point, so a nested
-    /// inner surface is drawn before the outer surface that encloses it.
+    /// Written translucent faces of one color and opacity, far to near, drawn as one group (culled
+    /// back faces are left out). It enters the depth sort with one face at its mean depth;
+    /// [`group_surfaces`] joins the faces.
     Surface(Vec<SurfaceFace>, [u8; 3], f64),
     /// A label at its projected position, with its resolved text style.
     Label([f64; 3], &'a Label3d, SceneLabelStyle),

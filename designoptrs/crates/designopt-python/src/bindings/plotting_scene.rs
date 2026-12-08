@@ -124,23 +124,14 @@ impl PyScene3d {
                     &item,
                     "marker",
                     SceneMarker::Disc,
-                    |name| match name {
-                        "disc" => Some(SceneMarker::Disc),
-                        "ring" => Some(SceneMarker::Ring),
-                        "cross" => Some(SceneMarker::Cross),
-                        _ => None,
-                    },
+                    SceneMarker::from_name,
                     "disc, ring, or cross",
                 )?,
                 role: named(
                     &item,
                     "role",
                     PointRole::Design,
-                    |name| match name {
-                        "design" => Some(PointRole::Design),
-                        "mark" => Some(PointRole::Mark),
-                        _ => None,
-                    },
+                    PointRole::from_name,
                     "design or mark",
                 )?,
             });
@@ -168,11 +159,7 @@ impl PyScene3d {
                     &item,
                     "layer",
                     LineLayer::Data,
-                    |name| match name {
-                        "data" => Some(LineLayer::Data),
-                        "reference" => Some(LineLayer::Reference),
-                        _ => None,
-                    },
+                    LineLayer::from_name,
                     "data or reference",
                 )?,
             });
@@ -255,21 +242,8 @@ impl PyScene3d {
             item.set_item("color", v.color.map(u16::from))?;
             item.set_item("radius", v.radius)?;
             item.set_item("opacity", v.opacity)?;
-            item.set_item(
-                "marker",
-                match v.marker {
-                    SceneMarker::Disc => "disc",
-                    SceneMarker::Ring => "ring",
-                    SceneMarker::Cross => "cross",
-                },
-            )?;
-            item.set_item(
-                "role",
-                match v.role {
-                    PointRole::Design => "design",
-                    PointRole::Mark => "mark",
-                },
-            )?;
+            item.set_item("marker", v.marker.as_str())?;
+            item.set_item("role", v.role.as_str())?;
             points.append(item)?;
         }
         for v in &self.inner.lines {
@@ -279,13 +253,7 @@ impl PyScene3d {
             item.set_item("width", v.width)?;
             item.set_item("pattern", v.pattern.as_str())?;
             item.set_item("opacity", v.opacity)?;
-            item.set_item(
-                "layer",
-                match v.layer {
-                    LineLayer::Data => "data",
-                    LineLayer::Reference => "reference",
-                },
-            )?;
+            item.set_item("layer", v.layer.as_str())?;
             lines.append(item)?;
         }
         for v in &self.inner.triangles {

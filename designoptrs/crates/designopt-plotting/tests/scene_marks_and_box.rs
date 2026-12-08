@@ -7,8 +7,9 @@
 use designopt_plotting::style::{BAD_COLOR, BLUE, NEUTRAL_COLOR};
 use designopt_plotting::{
     AxesOptions, Camera3d, FigureOptions, Line3d, LineLayer, LinePattern, Point3d, PointRole,
-    Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol, TrussData, TrussPlotOptions, scene3d_svg,
-    truss_diagnostic_svg,
+    Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol, Triangle3d, TrussData, TrussPlotOptions,
+    TrussStructureData, TrussStructureOptions, TrussTextStyle, scene3d_svg, truss_diagnostic_svg,
+    truss_structure_svg,
 };
 use ndarray::array;
 
@@ -115,12 +116,124 @@ fn line_patterns_scale_with_width() {
         lines: vec![
             line(LinePattern::Dotted, 3.0),
             line(LinePattern::Dashed, 2.0),
+            line(LinePattern::Dashed, 0.001),
         ],
         ..Scene3d::default()
     };
     let svg = draw(&scene, false);
     assert!(svg.contains("stroke-dasharray=\"3.00 6.00\""));
     assert!(svg.contains("stroke-dasharray=\"6.00 4.00\""));
+    // A thin line keeps positive dash lengths.
+    assert!(svg.contains("stroke-dasharray=\"3.000e-3 2.000e-3\""));
+}
+
+/// A translucent face behind a marker is painted before it, even when a nearer face of the same
+/// surface lies elsewhere on the screen.
+#[test]
+fn translucent_faces_sort_by_depth_with_markers() {
+    let face = |z: f64, [x, y]: [f64; 2]| Triangle3d {
+        points: [
+            [x - 1.0, y - 1.0, z],
+            [x + 1.0, y - 1.0, z],
+            [x, y + 1.0, z],
+        ],
+        color: BLUE,
+        opacity: 0.5,
+        closed_surface: false,
+    };
+    // From above, the depth is z: the far face covers the marker, the near face lies apart.
+    let scene = Scene3d {
+        points: vec![point(
+            [0.0; 3],
+            BAD_COLOR,
+            SceneMarker::Disc,
+            PointRole::Mark,
+        )],
+        triangles: vec![face(-1.0, [0.0, 0.0]), face(1.0, [5.0, 5.0])],
+        ..Scene3d::default()
+    };
+    let camera = Camera3d {
+        azimuth: 0.0,
+        elevation: 90.0,
+        ..Camera3d::default()
+    };
+    let svg = scene3d_svg(
+        &scene,
+        &camera,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap()
+    .svg;
+    let data = &svg[svg.find("<g clip-path=\"url(#data)\">").unwrap()..];
+    let marker = data.find("fill=\"#ee6677\"").expect("marker");
+    let surface = data.find("<g opacity=\"0.500\"").expect("surface group");
+    assert!(surface < marker, "the far face is painted after the marker");
+}
+
+/// Member-number chips at the top edge of a 3D truss without box axes stay inside the data area,
+/// also at the largest font size.
+#[test]
+fn boxless_scene_keeps_large_label_chips_inside() {
+    // From azimuth 0, the top member runs along y at one screen height: its number sits on the
+    // upper edge of the projected truss. The truss is tall, so the height of the data area binds.
+    let nodes = array![[0.0, 0.0, 1.0], [0.0, 0.5, 1.0], [0.0, 0.25, -3.0]];
+    let connectivity = [[0, 1], [1, 2]];
+    let mut style = TrussStructureOptions {
+        show_axes: false,
+        show_legend: false,
+        show_wall: false,
+        camera: Some(Camera3d {
+            azimuth: 0.0,
+            ..Camera3d::default()
+        }),
+        ..TrussStructureOptions::default()
+    };
+    style.initial_options.show_bar_numbers = true;
+    style.initial_options.bar_number_options = TrussTextStyle {
+        fontsize: Some(64.0),
+        ..TrussTextStyle::default()
+    };
+    let svg = truss_structure_svg(
+        &TrussStructureData::new(nodes.view(), &connectivity),
+        &style,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap()
+    .svg;
+    // `tag` holds the attributes of one rect, after "<rect ".
+    let number = |tag: &str, key: &str| -> f64 {
+        let tag = format!(" {}", &tag[..tag.find("/>").unwrap()]);
+        let start = tag.find(&format!(" {key}=\"")).expect(key) + key.len() + 3;
+        tag[start..start + tag[start..].find('"').unwrap()]
+            .parse()
+            .unwrap()
+    };
+    let rect = |tag: &str| {
+        let (x, y) = (number(tag, "x"), number(tag, "y"));
+        [x, x + number(tag, "width"), y, y + number(tag, "height")]
+    };
+    let clip = svg
+        .split("<clipPath id=\"data\"><rect ")
+        .nth(1)
+        .expect("clip");
+    let [left, right, top, bottom] = rect(clip);
+    let chips: Vec<[f64; 4]> = svg
+        .split("<rect ")
+        .skip(1)
+        .filter(|tag| tag.contains("fill-opacity=\"0.92\""))
+        .map(rect)
+        .collect();
+    assert_eq!(chips.len(), 2);
+    for [x0, x1, y0, y1] in chips {
+        assert!(
+            x0 >= left && x1 <= right && y0 >= top && y1 <= bottom,
+            "chip {:?} outside data area {:?}",
+            [x0, x1, y0, y1],
+            [left, right, top, bottom]
+        );
+    }
 }
 
 /// The box labels zero and both end ticks of every axis, also in a small view where the end
