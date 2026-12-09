@@ -971,7 +971,7 @@ fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
                 let words: Vec<&str> = panel.title_left.split(' ').collect();
                 let half = text_width(&text.markup(&panel.title_left), size) / 2.0;
                 let split = (1..words.len())
-                    .filter(|&k| words[..k].join(" ").matches('$').count().is_multiple_of(2))
+                    .filter(|&k| crate::math_delimiters(&words[..k].join(" ")).is_multiple_of(2))
                     .min_by(|&a, &b| {
                         let gap = |k: usize| {
                             (text_width(&text.markup(&words[..k].join(" ")), size) - half).abs()
@@ -1049,7 +1049,7 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
             } else {
                 words.push(word.to_string());
             }
-            if word.matches('$').count() % 2 == 1 {
+            if crate::math_delimiters(word) % 2 == 1 {
                 open = !open;
             }
         }

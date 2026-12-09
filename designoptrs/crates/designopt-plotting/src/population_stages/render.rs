@@ -767,7 +767,7 @@ fn wrap_words(text: &str, width: f64, size: f64, interpreter: TextInterpreter) -
             None => words.push(word.to_string()),
         }
         let last = words.len() - 1;
-        if words[last].matches('$').count() % 2 == 1 {
+        if crate::math_delimiters(&words[last]) % 2 == 1 {
             // A mathematics span opens: the next words join this one until it closes.
             open = Some(last);
             in_math = true;

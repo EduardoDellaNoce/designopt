@@ -365,6 +365,34 @@ fn literal_interpreter_keeps_carets_as_text() {
     assert_eq!(TextInterpreter::from_name("latex"), None);
 }
 
+/// An escaped dollar sign is literal and leaves the next mathematics span intact.
+#[test]
+fn escaped_dollar_sign_keeps_the_next_mathematics_span() {
+    let options = FigureOptions {
+        title: "Cost (\\$) and $x_{1}$".into(),
+        ..FigureOptions::default()
+    };
+    let svg = history_svg(&[1.0, 2.0, 3.0], &options, &AxesOptions::default())
+        .unwrap()
+        .svg;
+    assert!(svg.contains(
+        "Cost ($) and <tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">1</tspan>"
+    ));
+}
+
+/// A subscript group without its closing brace keeps its last character.
+#[test]
+fn unclosed_subscript_group_keeps_its_last_character() {
+    let axes = AxesOptions {
+        y_label: "$x_{abc$".into(),
+        ..AxesOptions::default()
+    };
+    let svg = history_svg(&[1.0, 2.0, 3.0], &FigureOptions::default(), &axes)
+        .unwrap()
+        .svg;
+    assert!(svg.contains("<tspan baseline-shift=\"sub\" font-size=\"85%\">abc</tspan>"));
+}
+
 /// Mathematics spans draw subscripts in every figure, and default names are italic with a subscript.
 #[test]
 fn mathematics_spans_draw_subscripts_in_axis_labels_legends_and_default_names() {

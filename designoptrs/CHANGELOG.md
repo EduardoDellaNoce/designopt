@@ -28,8 +28,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   the legend size. The SSO run-history, comparison, and batch views follow their width class.
 - Every title, axis label, legend entry, and note goes through one markup rule: a `$...$` span is
   mathematics (italic variables, upright words, `_{}` subscripts, `^{}` superscripts, and
-  `\mathrm{}`), and a power such as `m^3` outside a span is a superscript. Before, only the SSO
-  frame views drew mathematics spans.
+  `\mathrm{}`), and a power such as `m^3` outside a span is a superscript. `\$` is a literal
+  dollar sign that does not delimit a span. Before, only the SSO frame views drew mathematics spans.
 - Default names are `$x_{1}$`, `$x_{2}$`, ... and `$f_{1}$`, ...: an italic letter with a subscript
   index, as DesignOptPy draws them, not `x1` or `x₁`. Built-in labels write their subscripts the
   same way (`$V/V_{box}$`, `$V_{k}/V_{k-1}$`, `$x_{r1}$`).

@@ -534,8 +534,8 @@ pub enum TextInterpreter {
     /// of two or more letters is an upright word (`after`, `ds`), and a hyphen is a minus sign.
     /// `\mathrm{...}` keeps its letters upright, and `\ ` and `\,` are a space. Outside the
     /// spans, a power such as "^3" or "^-2" is a superscript, so "m^3" or "m s^-2" read as typeset
-    /// units (m³, m s⁻²); a "^" without digits stays. An unpaired dollar sign and other TeX
-    /// commands stay literal text.
+    /// units (m³, m s⁻²); a "^" without digits stays. `\$` is a literal dollar sign that does not
+    /// open or close a span. An unpaired dollar sign and other TeX commands stay literal text.
     #[default]
     Tex,
     /// Show every character literally: "m^3" stays "m^3".
@@ -1007,8 +1007,8 @@ fn label_markup(text: &str, interpreter: TextInterpreter) -> String {
     if interpreter == TextInterpreter::None {
         return escape(text);
     }
-    let parts: Vec<&str> = text.split('$').collect();
-    // An odd number of dollar signs leaves the last one unpaired: it stays literal.
+    let parts = math_parts(text);
+    // An odd number of delimiters leaves the last one unpaired: it stays literal.
     let paired = if parts.len() % 2 == 1 {
         parts.len()
     } else {
@@ -1026,6 +1026,35 @@ fn label_markup(text: &str, interpreter: TextInterpreter) -> String {
         out.push_str(&power_markup(&format!("${}", parts[paired])));
     }
     out
+}
+
+/// Split `text` at the dollar signs that delimit mathematics spans (see [`label_markup`]).
+///
+/// `\$` is a literal dollar sign: it does not delimit a span, and each part holds it as `$`.
+/// The parts alternate between text outside and inside a span, starting outside.
+pub(crate) fn math_parts(text: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '$' {
+            parts.push(String::new());
+            continue;
+        }
+        let part = parts.last_mut().expect("parts starts with one part");
+        if c == '\\' && chars.peek() == Some(&'$') {
+            part.push('$');
+            chars.next();
+        } else {
+            part.push(c);
+        }
+    }
+    parts
+}
+
+/// Return the number of dollar signs of `text` that delimit mathematics spans (see
+/// [`math_parts`]). An odd count means that a span opens in `text` and does not close.
+pub(crate) fn math_delimiters(text: &str) -> usize {
+    math_parts(text).len() - 1
 }
 
 /// Escape a text outside mathematics spans and write each power ("^3", "^-2") as a superscript
@@ -1071,25 +1100,24 @@ fn math_markup(math: &str) -> String {
 fn math_span(math: &str, upright: bool) -> String {
     use std::fmt::Write as _;
     let chars: Vec<char> = math.chars().collect();
-    // Index after the brace that closes the group opened at `open`, or the end of the text.
-    let group_end = |open: usize| {
+    // The group opened at `open`: its inside text and the index after its closing brace. A group
+    // without a closing brace runs to the end of the text.
+    let group = |open: usize| -> (String, usize) {
         let mut depth = 0;
-        for (k, &d) in chars.iter().enumerate().skip(open) {
-            depth += match d {
-                '{' => 1,
-                '}' => -1,
-                _ => 0,
-            };
-            if depth == 0 {
-                return k + 1;
-            }
-        }
-        chars.len()
-    };
-    let inside = |open: usize, end: usize| -> String {
-        chars[open + 1..end.saturating_sub(1).max(open + 1)]
-            .iter()
-            .collect()
+        let close = (open..chars.len())
+            .find(|&k| {
+                depth += match chars[k] {
+                    '{' => 1,
+                    '}' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            })
+            .unwrap_or(chars.len());
+        (
+            chars[open + 1..close].iter().collect(),
+            (close + 1).min(chars.len()),
+        )
     };
     let mut out = String::new();
     let mut i = 0;
@@ -1097,9 +1125,9 @@ fn math_span(math: &str, upright: bool) -> String {
         let c = chars[i];
         let rest: String = chars[i..].iter().take(8).collect();
         if rest == "\\mathrm{" {
-            let end = group_end(i + 7);
-            out.push_str(&math_span(&inside(i + 7, end), true));
-            i = end;
+            let (inside, next) = group(i + 7);
+            out.push_str(&math_span(&inside, true));
+            i = next;
             continue;
         }
         if c == '\\' && matches!(chars.get(i + 1), Some(' ' | ',')) {
@@ -1110,8 +1138,7 @@ fn math_span(math: &str, upright: bool) -> String {
         if (c == '_' || c == '^') && i + 1 < chars.len() {
             // The argument: a braced group, or a signed digit run, or one character.
             let (argument, next) = if chars[i + 1] == '{' {
-                let end = group_end(i + 1);
-                (inside(i + 1, end), end)
+                group(i + 1)
             } else if c == '^' && matches!(chars[i + 1], '-' | '\u{2212}' | '0'..='9') {
                 let digits = chars[i + 2..]
                     .iter()
