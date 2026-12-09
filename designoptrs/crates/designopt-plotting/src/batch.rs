@@ -177,6 +177,12 @@ pub struct SensitivityView<'a> {
 
 /// Iterations of a run above which only its last point keeps a marker.
 const DENSE_POINTS: usize = 40;
+/// Width in pixels of the line of a named run, against which the history view states each curve
+/// width (see [`curve_line`]).
+const CURVE_LINE: f64 = 1.6;
+/// Radius in pixels of the marker of a named run, against which the history view states each
+/// curve marker radius (see [`curve_marker`]).
+const CURVE_MARKER: f64 = 3.0;
 /// Runs above which only the reference and the highlighted runs keep a color.
 const MANY_RUNS: usize = 6;
 /// Markers of the colored runs, in position order. Squares and diamonds belong to the box and
@@ -1357,6 +1363,19 @@ impl Run {
     }
 }
 
+/// Return the drawn width in pixels of a history curve line that the view states as `width`
+/// against [`CURVE_LINE`]: the data line width of the size table at the scale of the width class
+/// ([`FigureText::line_width`]) times that ratio. A named run draws the table line.
+fn curve_line(sizes: FigureText, width: f64) -> f64 {
+    width / CURVE_LINE * sizes.line_width()
+}
+
+/// Return the drawn radius in pixels of a history curve marker that the view states as `radius`
+/// against [`CURVE_MARKER`], as [`curve_line`] does for the marker radius of the size table.
+fn curve_marker(sizes: FigureText, radius: f64) -> f64 {
+    radius / CURVE_MARKER * sizes.marker_radius()
+}
+
 /// Line and marker style of one curve of the history view.
 #[derive(Clone)]
 struct CurveStyle {
@@ -1394,13 +1413,14 @@ impl CurveStyle {
     /// Return the style of a named run: color, marker, and a dash pattern in multiples of the line
     /// width; dotted patterns get a 1.35 times thicker line, as in the SSO comparison views.
     fn named(
+        sizes: FigureText,
         color: [u8; 3],
         marker: MarkerShape,
         pattern: &[f64],
         dense: bool,
         label: String,
     ) -> Self {
-        let base = if dense { 1.5 } else { 1.6 };
+        let base = curve_line(sizes, if dense { 1.5 } else { 1.6 });
         let dotted = !pattern.is_empty() && pattern.iter().step_by(2).all(|d| *d <= 1.0);
         let width = if dotted { 1.35 * base } else { base };
         Self {
@@ -1408,7 +1428,7 @@ impl CurveStyle {
             width,
             dash: pattern.iter().map(|d| d * width).collect(),
             marker,
-            radius: if dense { 3.6 } else { 3.0 },
+            radius: curve_marker(sizes, if dense { 3.6 } else { 3.0 }),
             every: !dense,
             label: Some(label),
             paint: solid(color),
@@ -1423,6 +1443,7 @@ impl CurveStyle {
 /// `taken` holds the points that earlier curves of the panel marked: runs with equal values
 /// alternate their markers along the shared points (see `SharedMarks`).
 fn curve_marks(
+    sizes: FigureText,
     style: &CurveStyle,
     x: &[f64],
     y: &[f64],
@@ -1468,7 +1489,7 @@ fn curve_marks(
         marks.push(Mark::Glyphs {
             points: vec![points[last]],
             shape: style.marker,
-            radius: style.radius.max(3.6),
+            radius: style.radius.max(curve_marker(sizes, 3.6)),
             // A context run keeps the light grey of its legend key: a darker ring would be a
             // color that the legend does not show.
             paint: if style.color == CONTEXT_COLOR {
@@ -1649,7 +1670,7 @@ fn evaluations_view(
     let mut curves: Vec<(&Run, CurveStyle)> = Vec::new();
     if let Some(run) = box_run {
         let dense = run.len() > DENSE_POINTS;
-        let width = if dense { 1.4 } else { 1.6 };
+        let width = curve_line(sizes, if dense { 1.4 } else { 1.6 });
         curves.push((
             run,
             CurveStyle {
@@ -1657,7 +1678,7 @@ fn evaluations_view(
                 width,
                 dash: BOX_DASH.iter().map(|d| d * width).collect(),
                 marker: MarkerShape::Square,
-                radius: 5.0,
+                radius: curve_marker(sizes, 5.0),
                 every: false,
                 label: Some("box run".into()),
                 paint: if run.open() {
@@ -1680,10 +1701,10 @@ fn evaluations_view(
         let style = if many && !run.reference && !highlighted.contains(&index) {
             CurveStyle {
                 color: CONTEXT_COLOR,
-                width: 0.8,
+                width: curve_line(sizes, 0.8),
                 dash: Vec::new(),
                 marker: MarkerShape::Circle,
-                radius: 1.8,
+                radius: curve_marker(sizes, 1.8),
                 every: false,
                 label: None,
                 paint: CONTEXT_PAINT,
@@ -1694,6 +1715,7 @@ fn evaluations_view(
             let marker = REFERENCE_MARKERS[reference_position % REFERENCE_MARKERS.len()];
             reference_position += 1;
             CurveStyle::named(
+                sizes,
                 REFERENCE_RUN_COLOR,
                 marker,
                 pattern,
@@ -1702,6 +1724,7 @@ fn evaluations_view(
             )
         } else {
             let style = CurveStyle::named(
+                sizes,
                 item_color(position),
                 RUN_MARKERS[position % RUN_MARKERS.len()],
                 RUN_DASHES[position % RUN_DASHES.len()],
@@ -1791,6 +1814,7 @@ fn evaluations_view(
     for (run, style) in drawing {
         let open_end = run.open();
         let (marks, opened) = curve_marks(
+            sizes,
             style,
             &run.x,
             &run.measure,
@@ -1802,6 +1826,7 @@ fn evaluations_view(
         main.marks.extend(marks);
         if let Some(panel) = strip.as_mut() {
             let (marks, opened) = curve_marks(
+                sizes,
                 style,
                 &run.x,
                 &run.measure,
@@ -1813,6 +1838,7 @@ fn evaluations_view(
             panel.marks.extend(marks);
         }
         let (marks, _) = curve_marks(
+            sizes,
             style,
             &run.x,
             &run.purity,
