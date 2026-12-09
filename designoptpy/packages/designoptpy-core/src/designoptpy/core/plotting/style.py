@@ -41,9 +41,11 @@ All sizes are in points (1/72 inch) of the printed figure, so a size table holds
 output format. Text has categories (:data:`TEXT_SIZE_FACTORS`): tick labels, general text,
 legend entries, and notes share the base size; axis labels and panel titles are one step
 larger, and figure titles one more. A title is therefore never smaller than the axis labels
-below it. Code that draws text names its category (:func:`text_size`) instead of a number, so
-every figure follows one table. Notes (:data:`NEUTRAL_COLOR`) are dark grey at the legend size,
-and both notes and legends are centered under or over the panels that they describe.
+below it. A panel too narrow for its title wraps the title onto two lines or shortens it, and
+shrinks it only when no form fits. Code that draws text names its category (:func:`text_size`)
+instead of a number, so every figure follows one table. Notes (:data:`NEUTRAL_COLOR`) are dark
+grey at the legend size, and both notes and legends are centered under or over the panels that
+they describe.
 
 A figure has one of two print widths (:data:`COLUMN_LAYOUTS`). The full width suits a
 screen, a report page, or a figure that a paper scales down. The single-column width is drawn
@@ -181,7 +183,8 @@ TEXT_SIZE_FACTORS: Final[Mapping[TextCategory, float]] = MappingProxyType(
 - ``"note"``: method and count notes, drawn in :data:`NEUTRAL_COLOR`.
 - ``"axis_label"``: axis labels and color-key titles.
 - ``"panel_title"``: the title of one panel (axes). It equals the axis label, so a panel title
-  is never the weakest text of its panel.
+  is never the weakest text of its panel. The one exception is a title that fits its panel in
+  no wrapped or shortened form; it shrinks, to at least :data:`MINIMUM_TEXT_SIZE`.
 - ``"figure_title"``: the title of a figure or a grid of panels (``suptitle``).
 
 At the full width with :data:`FONT_SIZE`, this gives 10, 11, and 12 points.
@@ -201,6 +204,18 @@ SPINE_WIDTH: Final[float] = 0.8
 
 GRID_WIDTH: Final[float] = 0.5
 """Width in points of the grid lines, at every print width."""
+
+LEGEND_SPACING: Final[Mapping[str, float]] = MappingProxyType(
+    {"handlelength": 1.6, "handletextpad": 0.5, "columnspacing": 1.2, "labelspacing": 0.3}
+)
+"""Legend metrics in multiples of the legend text size, by :class:`matplotlib.legend.Legend` option.
+
+A symbol is 1.6 long, with a gap of 0.5 to its text, 1.2 between columns, and 0.3 between rows.
+Matplotlib's defaults (2.0, 0.8, 2.0, 0.5) cost about 1.5 text heights more per entry, enough to
+drop a column from a single-column legend. :func:`figure_style` sets these values. A legend that
+can be built again after its style context ends, for example by an animation frame, passes them
+directly: ``axes.legend(..., **LEGEND_SPACING)``.
+"""
 
 
 @dataclass(frozen=True)
@@ -238,6 +253,13 @@ single-column layout is drawn at 3.4 inches instead, with text, data lines, and 
 of their full size. Its smallest text is then 8 points, the minimum that most journals ask
 for, and it prints at that size without scaling. Spines (0.8 point) and grid lines (0.5 point)
 are already near the thinnest lines that print reliably, so they do not scale.
+"""
+
+MINIMUM_TEXT_SIZE: Final[float] = FONT_SIZE * COLUMN_LAYOUTS["single"].scale
+"""Smallest text size in points of any figure: 8, the base size of the single-column layout.
+
+A view that shrinks text to make it fit, such as many row names or a long title in a narrow
+panel, stops at this size.
 """
 
 
@@ -595,10 +617,7 @@ def figure_style(
     through the generic ``serif`` family, because a figure resolves a generic family again
     each time it draws, also outside this context.
 
-    The legend metrics are compact, in multiples of the legend text size: a symbol 1.6 long,
-    a gap of 0.5 to its text, 1.2 between columns, and 0.3 between rows. Matplotlib's
-    defaults (2.0, 0.8, 2.0, 0.5) cost about 1.5 text heights more per entry, enough to drop a
-    column from a single-column legend.
+    The legend metrics are the compact :data:`LEGEND_SPACING`.
 
     The line colors cycle through :data:`ITEM_COLORS`, so a series without an explicit color
     is never green or red. The constrained layout reserves room for legends and colorbars.
@@ -626,10 +645,10 @@ def figure_style(
         "legend.fontsize": size("legend"),
         "legend.title_fontsize": size("legend"),
         "legend.frameon": False,
-        "legend.handlelength": 1.6,
-        "legend.handletextpad": 0.5,
-        "legend.columnspacing": 1.2,
-        "legend.labelspacing": 0.3,
+        "legend.handlelength": LEGEND_SPACING["handlelength"],
+        "legend.handletextpad": LEGEND_SPACING["handletextpad"],
+        "legend.columnspacing": LEGEND_SPACING["columnspacing"],
+        "legend.labelspacing": LEGEND_SPACING["labelspacing"],
         "axes.linewidth": SPINE_WIDTH,
         "xtick.major.width": SPINE_WIDTH,
         "ytick.major.width": SPINE_WIDTH,
