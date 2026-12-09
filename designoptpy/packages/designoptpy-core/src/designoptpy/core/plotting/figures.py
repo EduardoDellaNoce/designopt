@@ -412,8 +412,12 @@ def format_figure_text(
         for title in (axes.title, *side_titles):
             if isinstance(title, Text):
                 categorized.append((title, title_font_size))
-    # Matplotlib has no public accessor for the text objects of the figure labels.
-    for owner in (figure, *figure.subfigs):
+    # Matplotlib has no public accessor for the text objects of the figure labels. Subfigures
+    # can nest, so collect every level.
+    owners: list[Figure | SubFigure] = [figure]
+    for owner in owners:
+        owners.extend(owner.subfigs)
+    for owner in owners:
         for name, size in (
             ("_suptitle", figure_title_font_size),
             ("_supxlabel", label_font_size),

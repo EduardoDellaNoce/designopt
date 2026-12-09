@@ -208,8 +208,10 @@ def test_legend_valid_without_valid_entries_removes_the_old_legend(figure: Figur
 
 
 def test_figure_text_formatting_applies_title_size_and_interpreter(figure: Figure) -> None:
-    """Panel titles on every side and figure titles get their category sizes."""
-    axes = figure.subplots()
+    """Panel titles on every side and figure titles, also of nested subfigures, get their sizes."""
+    nested = figure.subfigures(1, 2)[1].subfigures(1, 1)
+    nested.suptitle("nested")
+    axes = figure.subfigs[0].subplots()
     axes.plot([0, 1], [0, 1], label="series")
     axes.set_title("$title$")
     axes.set_title("left", loc="left")
@@ -232,6 +234,8 @@ def test_figure_text_formatting_applies_title_size_and_interpreter(figure: Figur
     assert_allclose(axes.title.get_fontsize(), 11, rtol=1e-12)
     assert_allclose(left_title.get_fontsize(), 11, rtol=1e-12)
     assert_allclose(suptitle.get_fontsize(), 13, rtol=1e-12)
+    nested_title = next(text for text in figure.findobj(match=Text) if text.get_text() == "nested")
+    assert_allclose(nested_title.get_fontsize(), 13, rtol=1e-12)
     assert not axes.title.get_parse_math()
 
 
