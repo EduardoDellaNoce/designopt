@@ -90,8 +90,8 @@ const FULL_AXES_RATIO: f64 = 1.5 / 6.4;
 ///
 /// Stage timers measure parts of an iteration and can overlap or miss work, so the timing views
 /// report the time that no stage covers ("not attributed to a stage") instead of hiding it. The
-/// views use the default text sizes of [`crate::FigureOptions`] with the
-/// [`crate::TextInterpreter::Tex`] markup.
+/// views use the text sizes of their width class (see [`crate::FigureText::for_column`]) with
+/// the [`crate::TextInterpreter::Tex`] markup.
 ///
 /// # Views
 ///
@@ -318,6 +318,8 @@ pub(crate) struct Run<'a> {
     pub(crate) normalized_before: Option<Vec<f64>>,
     /// Figure width in pixels.
     pub(crate) width: f64,
+    /// Text sizes of the width class.
+    pub(crate) text: FigureText,
     /// Factor of every row height: the height scale of the width class, times the factor of the
     /// shape frame when a view is built for it.
     pub(crate) height_scale: f64,
@@ -419,6 +421,7 @@ impl<'a> Run<'a> {
             scale,
             normalized_before,
             width: f64::from(column.width()),
+            text: FigureText::for_column(column),
             height_scale: column.height_scale(),
         }
     }
@@ -451,7 +454,7 @@ impl<'a> Run<'a> {
             let widest = ticks
                 .labels
                 .iter()
-                .map(|t| text_width(t, FigureText::STANDARD.axes))
+                .map(|t| text_width(t, self.text.axes))
                 .fold(0.0, f64::max);
             let spacing = data_width * ticks.step / (self.x_range[1] - self.x_range[0]);
             let kept: Vec<(f64, String)> = ticks
@@ -542,10 +545,7 @@ impl<'a> Run<'a> {
             .iter()
             .map(|&k| thousands(spent[k as usize - 1] as f64))
             .collect();
-        let used: f64 = labels
-            .iter()
-            .map(|l| text_width(l, FigureText::STANDARD.axes))
-            .sum();
+        let used: f64 = labels.iter().map(|l| text_width(l, self.text.axes)).sum();
         if used > 0.5 * (self.width - 110.0) {
             let last = labels.len().saturating_sub(1);
             for (position, label) in labels.iter_mut().enumerate() {
@@ -608,8 +608,8 @@ pub(crate) fn open(color: [u8; 3]) -> GlyphPaint {
     }
 }
 
-/// Return a figure with no panels yet.
-pub(crate) fn figure(width: f64) -> FigureSpec {
+/// Return a figure with no panels yet, `width` pixels wide with the sizes of `text`.
+pub(crate) fn figure(width: f64, text: FigureText) -> FigureSpec {
     FigureSpec {
         width,
         title: String::new(),
@@ -620,7 +620,7 @@ pub(crate) fn figure(width: f64) -> FigureSpec {
         plotted: 0,
         skipped: 0,
         fixed_height: None,
-        text: FigureText::STANDARD,
+        text,
         options: Default::default(),
     }
 }
@@ -984,7 +984,7 @@ fn axis_power(top: f64) -> Option<i32> {
 /// normalized right axis, the reference line, the measure cap with off-scale marks (or a
 /// logarithmic axis, see [`measure_log_scale`]), the final value, and the cost axis.
 fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -> FigureSpec {
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let log = measure_log_scale(run);
     let cap = if log {
         None
@@ -1252,7 +1252,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     if present.is_empty() {
         return None;
     }
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let items = present.iter().map(|m| m.ncols()).max().unwrap_or(0);
     let column = |matrix: Option<&ndarray::Array2<f64>>, j: usize| -> Option<Vec<f64>> {
         matrix
@@ -1399,7 +1399,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
         }
         if split {
             // The key of the panel stands beside it, in place of line-end names.
-            let [room, need] = crate::sso_frame::side_key_size(&keys, FigureText::STANDARD);
+            let [room, need] = crate::sso_frame::side_key_size(&keys, run.text);
             panel.right_room = room;
             panel.min_height = need;
             panel.side_key = keys;
@@ -1492,11 +1492,11 @@ fn name_line_ends(
     height: f64,
     item_name: fn(usize) -> String,
 ) {
-    // The series names at the line ends: 13 pixels beside the 12-pixel general text, with the
+    // The series names at the line ends: 13/12 of the general text size, with the
     // baseline `dy` below the anchor, one font size of text above the baseline and a quarter
     // font size below it.
     let per_pixel = top / height;
-    let (size, dy) = (FigureText::STANDARD.text * 13.0 / 12.0, 4.5);
+    let (size, dy) = (run.text.text * 13.0 / 12.0, 4.5);
     ends.sort_by(|a, b| a.0.total_cmp(&b.0));
     let extent = [size - dy, dy + 0.25 * size];
     // When the names do not fit beside the axes one line apart, only the lines that end highest
@@ -1552,7 +1552,7 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
         return None;
     }
     let shown = variables.min(MAX_BOUND_PANELS);
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let height = 84.0 * run.height_scale;
     let mut missing = vec![0.0; run.n];
     for j in 0..shown {
@@ -1697,7 +1697,7 @@ pub(crate) fn nice_top(largest: f64) -> f64 {
 /// View 4, `GrowthRate`: the growth rate above the sample purity, the purity target and its
 /// binomial band, and the notes on the adaptation rule.
 fn growth_rate(run: &Run<'_>, target: Option<f64>) -> FigureSpec {
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let rate = &run.history.growth_rate;
     let top = match finite_max(rate.iter().copied()) {
         Some(largest) if largest > 0.0 => 1.06 * nice_top(largest),
@@ -1941,7 +1941,7 @@ fn phase_boundary(run: &Run<'_>) -> Vec<Mark> {
 /// View 5, `NumberLabelSamplePoints`: good and bad samples as stacked bars, or the evaluated
 /// samples with the recorded label counts under requirement spaces.
 fn sample_counts(run: &Run<'_>) -> FigureSpec {
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let h = run.history;
     let evaluated: Vec<f64> = h.evaluations.iter().map(|&e| e as f64).collect();
     let largest = evaluated.iter().copied().fold(0.0, f64::max);
@@ -2125,7 +2125,7 @@ type LineSpec<'a> = (&'a [f64], [u8; 3], MarkerShape, Vec<f64>, f64, &'a str);
 /// View 6, `TotalMeasureRelativeChange`: the relative change after trimming, the fraction kept
 /// by trimming, and the purity, with references at 0 and 1 and off-scale marks above the axis.
 fn relative_change(run: &Run<'_>) -> FigureSpec {
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let series = relative_change_series(run);
     let [bottom, top] = series.limits;
     let quarter_ticks: Vec<(f64, String)> = {
@@ -2254,7 +2254,7 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
 /// measure axis follows the range rule of `TotalMeasure` ([`measure_log_range`]): smaller
 /// measures are marked on the bottom edge at their purity and named in a caption note.
 fn measure_sample(run: &Run<'_>) -> FigureSpec {
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let (values, label) = match &run.normalized_before {
         Some(values) => (values.clone(), "$V/V_{ds}$ before trimming"),
         None => (run.before.clone(), "$V$ before trimming"),
@@ -2362,7 +2362,7 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
                 text: format!("{} below the axis", iteration_span(&steps)),
                 anchor: if right { Anchor::Start } else { Anchor::End },
                 color: NEUTRAL_COLOR,
-                size: FigureText::STANDARD.text,
+                size: run.text.text,
                 clip: false,
             });
         }
@@ -2469,7 +2469,7 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         path: points.clone(),
         ring: 6.5,
         marker: radius,
-        size: FigureText::STANDARD.text,
+        size: run.text.text,
         color: NEUTRAL_COLOR,
     });
     figure.legend.push(Key::Arrow {
@@ -2614,7 +2614,7 @@ fn direction_steps(
 /// a recorded padding share.
 fn padding_ratio(run: &Run<'_>) -> Option<FigureSpec> {
     let padding = finite_or_nan(run.history.padding_ratio.as_ref()?);
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let mut panel = Panel::new(
         run.iteration_axis(true),
         AxisSpec::linear(0.0, 1.05, "padding share").with_ticks(fraction_ticks()),
@@ -2875,7 +2875,7 @@ fn time_elapsed(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
     if timing.stage_series.is_empty() && timing.iteration.is_none() {
         return None;
     }
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let mut marks = run.shading();
     let (factor, unit);
     let top;
@@ -3010,7 +3010,7 @@ fn cumulative_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         _ => finite_or_nan(&run.history.cumulative_time),
     };
     let largest = finite_max(cumulative.iter().copied())?;
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let (factor, unit) = time_unit(largest);
     // Headroom above the curve holds the three-line phase notes with some space to the top
     // edge.
@@ -3155,7 +3155,7 @@ fn cumulative_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
             text,
             anchor: Anchor::End,
             color: NEUTRAL_COLOR,
-            size: FigureText::STANDARD.text,
+            size: run.text.text,
             clip: true,
         });
     }
@@ -3291,7 +3291,7 @@ pub(crate) fn time_text(total: f64, run_time: f64) -> String {
 ///
 /// The axis ends where the text of every bar fits beside its bar, so the bars take the whole
 /// width that their texts leave, and no room is reserved twice.
-fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64) -> Panel {
+fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64, sizes: FigureText) -> Panel {
     let largest = rows.iter().map(|r| r.total).fold(0.0, f64::max);
     let (factor, unit) = time_unit(largest);
     // A bar of value v with a text of w pixels (and 4 pixels before it) fits when
@@ -3299,10 +3299,7 @@ fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64) -> Panel {
     let needed = rows
         .iter()
         .map(|r| {
-            let text = text_width(
-                &crate::escape(&time_text(r.total, run_time)),
-                FigureText::STANDARD.text,
-            );
+            let text = text_width(&crate::escape(&time_text(r.total, run_time)), sizes.text);
             let share = ((text + 8.0) / data_width.max(1.0)).min(0.8);
             r.total * factor / (1.0 - share)
         })
@@ -3342,7 +3339,7 @@ fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64) -> Panel {
             text,
             anchor: Anchor::Start,
             color: [0x22; 3],
-            size: FigureText::STANDARD.text,
+            size: sizes.text,
             clip: false,
         });
     }
@@ -3350,14 +3347,9 @@ fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64) -> Panel {
 }
 
 /// Return the width in pixels of the widest row label of time rows.
-fn label_width(rows: &[TimeRow]) -> f64 {
+fn label_width(rows: &[TimeRow], text: FigureText) -> f64 {
     rows.iter()
-        .map(|r| {
-            text_width(
-                &crate::escape(&r.label.replace('\n', " ")),
-                FigureText::STANDARD.axes,
-            )
-        })
+        .map(|r| text_width(&crate::escape(&r.label.replace('\n', " ")), text.axes))
         .fold(0.0, f64::max)
 }
 
@@ -3367,14 +3359,18 @@ fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
     if !timing.stacked || timing.aligned.is_empty() {
         return None;
     }
-    let mut figure = figure(run.width);
+    let mut figure = figure(run.width, run.text);
     let rows = time_rows(timing);
     let row_height = 30.0 * run.height_scale.max(0.8);
-    let labels = label_width(&rows.top).max(rows.detail.as_deref().map_or(0.0, label_width));
+    let labels = label_width(&rows.top, run.text).max(
+        rows.detail
+            .as_deref()
+            .map_or(0.0, |detail| label_width(detail, run.text)),
+    );
     // The frame margins of a panel without a vertical axis label: tick labels, 23 pixels left
     // and 14 pixels right of the data area.
     let data_width = run.width - labels - 23.0 - 14.0;
-    let mut top_panel = time_panel(&rows.top, timing.run_time, data_width);
+    let mut top_panel = time_panel(&rows.top, timing.run_time, data_width, run.text);
     let (factor, unit) = time_unit(timing.run_time);
     top_panel.title_right = vec![format!(
         "run time {} {unit} over {} iterations",
@@ -3382,13 +3378,13 @@ fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         run.n
     )];
     // A note, not a title: the general text size, in the neutral color.
-    top_panel.title_right_size = Some(FigureText::STANDARD.text);
+    top_panel.title_right_size = Some(run.text.text);
     figure.rows.push(PanelRow::single(
         (rows.top.len() as f64 + 0.4) * row_height,
         top_panel,
     ));
     if let Some(detail) = &rows.detail {
-        let mut panel = time_panel(detail, timing.run_time, data_width);
+        let mut panel = time_panel(detail, timing.run_time, data_width, run.text);
         panel.title_left = format!(
             "minor stages (each < 2 % of the run){}, summed in the grey bar above",
             if rows.small_unattributed {
@@ -3398,10 +3394,11 @@ fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
             }
         );
         // The title starts at the left edge of the axes, right of the row labels.
-        let room = run.width - 50.0 - label_width(&rows.top).max(label_width(detail));
+        let room =
+            run.width - 50.0 - label_width(&rows.top, run.text).max(label_width(detail, run.text));
         // A note, not a title: the general text size, in the neutral color, below the weight
         // of the axis labels.
-        let size = FigureText::STANDARD.text;
+        let size = run.text.text;
         panel.title_left_size = Some(size);
         panel.title_left_color = Some(NEUTRAL_COLOR);
         let lines = crate::sso_frame::wrap(&panel.title_left, room.max(120.0), size);

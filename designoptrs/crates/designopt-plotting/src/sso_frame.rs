@@ -6,24 +6,23 @@
 use crate::fonts::text_width;
 use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten};
 use crate::style::{
-    AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, MUTED_TEXT,
-    MarkerShape, TEXT, hex, nearest_shape_height,
+    AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, GRID_PIXELS,
+    MUTED_TEXT, MarkerShape, SPINE_PIXELS, TEXT, hex, nearest_shape_height,
 };
 use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, escape, invalid, label_markup};
 use std::fmt::Write;
 
 /// Text sizes of the frame in pixels, from the categories of a [`FigureText`]: tick labels take
-/// the axes size (the size of the root group), legend entries the legend size, panel titles and
-/// row headings 14/16 of the label size (panel captions), axis labels 15/16 of the label size,
-/// the figure title the title size, and caption notes and the count note the general text size.
-/// At the default sizes these are 14, 14, 14, 15, 18, and 12 pixels.
+/// the axes size (the size of the root group), legend entries and notes the legend size, panel
+/// titles, row headings, and axis labels the label size, and the figure title the title size.
+/// A panel title is never smaller than an axis label.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FrameText {
     /// Tick labels of every axis.
     ticks: f64,
     /// Legend entries.
     legend: f64,
-    /// Height of one legend row: 1.5 legend sizes (21 at the default).
+    /// Height of one legend row (see [`FigureText::legend_row`]).
     legend_row: f64,
     /// Panel titles and row headings.
     caption: f64,
@@ -47,10 +46,10 @@ impl FrameText {
             ticks: text.axes,
             legend: text.legend,
             legend_row: text.legend_row(),
-            caption: text.label * 14.0 / 16.0,
-            label: text.label * 15.0 / 16.0,
+            caption: text.label,
+            label: text.label,
             title: text.title,
-            note: text.text,
+            note: text.legend,
             interpreter: text.interpreter,
             subscripts: false,
         }
@@ -2381,7 +2380,7 @@ fn draw_panel(
     }
     write!(
         svg,
-        "<path d=\"{grid}\" stroke=\"{GRID}\" stroke-width=\"0.8\" fill=\"none\"/><g clip-path=\"url(#panel-{clip})\">"
+        "<path d=\"{grid}\" stroke=\"{GRID}\" stroke-width=\"{GRID_PIXELS:.2}\" fill=\"none\"/><g clip-path=\"url(#panel-{clip})\">"
     )
     .unwrap();
     let mut outside = String::new();
@@ -2672,7 +2671,7 @@ fn draw_panel(
     }
     write!(
         svg,
-        "<path d=\"{axes}\" stroke=\"{AXIS}\" stroke-width=\"1\" fill=\"none\"/>"
+        "<path d=\"{axes}\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\" fill=\"none\"/>"
     )
     .unwrap();
     // Break marks: two short diagonal strokes at each end of the broken edge.

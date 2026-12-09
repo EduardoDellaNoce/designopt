@@ -11,8 +11,8 @@ use crate::frame::{
 };
 use crate::panels::nest;
 use crate::style::{
-    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, TEXT,
-    nearest_shape_height,
+    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, SPINE_PIXELS,
+    TEXT, nearest_shape_height,
 };
 use crate::{
     AxesOptions, Axis, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Result, SvgPlot,
@@ -603,7 +603,7 @@ fn section_grid(
 
     // Training points: smaller than in a full scatter (a fifth, as in the scatter matrix).
     // Projected points are context, not data on the section, so they stay quieter than the line.
-    let (radius, opacity) = scatter_marker(rows);
+    let (radius, opacity) = scatter_marker(rows, text);
     let radius = radius * 0.65;
     let opacity = if projected {
         opacity * 0.5
@@ -1203,7 +1203,7 @@ fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData, dense:
     let tint = rgb(accepted_tint());
     write!(
         canvas.svg,
-        "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"/><path d=\"{path}\" fill=\"{tint}\" stroke=\"{tint}\" stroke-width=\"0.3\"/><rect {envelope} fill=\"none\" stroke=\"{}\" stroke-width=\"1\"/><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"none\" stroke=\"{AXIS}\" stroke-width=\"1\"/>",
+        "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"/><path d=\"{path}\" fill=\"{tint}\" stroke=\"{tint}\" stroke-width=\"0.3\"/><rect {envelope} fill=\"none\" stroke=\"{}\" stroke-width=\"1\"/><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"none\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\"/>",
         rgb(BLUE),
         2.0 * BOUNDARY_WIDTH,
         rgb(PHASE_EDGE_COLOR),
@@ -1238,8 +1238,8 @@ fn cross_outline_svg(svg: &mut String, x: f64, y: f64, radius: f64) {
 /// width, as in the Python views.
 const HATCH_SPACING: f64 = 0.025;
 
-/// Smallest horizontal distance between the lines of the rejected-side hatch, in pixels: 0.1 inch
-/// at 96 pixels per inch, as in the Python views. In a narrow plot, closer lines would cover the
+/// Smallest horizontal distance between the lines of the rejected-side hatch, in pixels: about
+/// 0.1 inch at 100 pixels per inch, as in the Python views. In a narrow plot, closer lines would cover the
 /// red crosses on the hatch.
 const MIN_HATCH_DISTANCE: f64 = 9.6;
 
@@ -1412,7 +1412,7 @@ pub fn classifier_training_svg(
     };
     let x = Axis::from_values(values(0).into_iter(), axes.x_limits);
     let y = Axis::from_values(values(1).into_iter(), axes.y_limits);
-    let (radius, opacity) = scatter_marker(rows);
+    let (radius, opacity) = scatter_marker(rows, figure.text());
     // Dense data get lighter, thinner rings, which scale with the smaller class markers.
     let (ring_color, ring_width) = if rows > 40 {
         (DENSE_SUPPORT_RING_COLOR, 1.0)
@@ -1588,7 +1588,7 @@ pub fn classifier_training_scene(
     let support = support_rows(support_vectors, 3)?;
     label_check(&groups.accepted_text)?;
     label_check(&groups.rejected_text)?;
-    let (radius, _) = scatter_marker(samples.nrows());
+    let (radius, _) = scatter_marker(samples.nrows(), FigureText::STANDARD);
     let position = |row: ArrayView1<'_, f64>| [row[0], row[1], row[2]];
     let mut scene = Scene3d::default();
     for (group, color, marker) in [
@@ -2045,7 +2045,7 @@ pub fn cross_validation_svg(
         .floor();
     let residual_height = (side / 2.0).max(60.0).floor();
     let cell_width = (gutter + side + RIGHT_MARGIN).max(0.0) as u32;
-    let (radius, opacity) = scatter_marker(rows);
+    let (radius, opacity) = scatter_marker(rows, text);
     let blue = item_color(0);
     let neutral = rgb(NEUTRAL_COLOR);
     let reference = |canvas: &mut Canvas, from: (f64, f64), to: (f64, f64)| {

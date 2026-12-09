@@ -199,11 +199,13 @@ pub use truss_structure::{
 /// Every view takes it. A view with Cartesian axes of its own choice also takes [`AxesOptions`];
 /// a view that lays out its own panels takes only this record.
 ///
-/// Text sizes are in pixels, the SVG user unit: 1 pixel is 1/96 inch, or 0.75 point. Each text of
-/// a figure belongs to one of five size categories (`text_font_size`, `axes_font_size`,
-/// `label_font_size`, `title_font_size`, `legend_font_size`). A text that the figures draw smaller
-/// or larger than its category, such as a 13-pixel histogram caption among 16-pixel labels, keeps
-/// its ratio to the category size. Layout bands (title, notes, legend rows, tick labels, axis
+/// Text sizes are in pixels, the SVG user unit. A figure has 100 pixels per printed inch
+/// ([`style::PIXELS_PER_INCH`]), so 1 point is 100/72 = 1.389 pixels. Each text of a figure belongs
+/// to one of five size categories (`text_font_size`, `axes_font_size`, `label_font_size`,
+/// `title_font_size`, `legend_font_size`). The defaults are the size table of [`style`] at the
+/// full width: 10 points for general text, tick labels, and legends, 11 points for axis labels and
+/// panel titles, and 12 points for figure titles. A text that the figures draw smaller or larger
+/// than its category keeps its ratio to the category size. Layout bands (title, notes, legend rows, tick labels, axis
 /// labels) grow with their text, so a larger size leaves a smaller data area. A text that no
 /// longer fits gives an input error before any SVG is written, such as "figure is too small",
 /// "figure is too narrow", or the 32768-pixel limit of a composed figure.
@@ -221,19 +223,19 @@ pub struct FigureOptions {
     /// Size of general text, in pixels; finite and positive. It covers method notes, count notes,
     /// direct line labels, annotation chips (such as truss member numbers and scene label chips),
     /// "interval unavailable" marks, scene notes, and every other text without a category.
-    /// Default: 12.
+    /// Default: 13.89 (10 points).
     pub text_font_size: f64,
     /// Size of tick labels, in pixels; finite and positive. It covers the tick labels of axes and
     /// color keys and the numbers on scene box edges; the root `<g font-size>` of a figure carries
-    /// it. Default: 14.
+    /// it. Default: 13.89 (10 points).
     pub axes_font_size: f64,
     /// Size of axis labels, in pixels; finite and positive. It covers axis labels, color-key
-    /// titles, scene axis names, and panel captions. Default: 16.
+    /// titles, scene axis names, and panel titles. Default: 15.28 (11 points).
     pub label_font_size: f64,
-    /// Size of figure and grid titles, in pixels; finite and positive. Default: 18.
+    /// Size of figure and grid titles, in pixels; finite and positive. Default: 16.67 (12 points).
     pub title_font_size: f64,
-    /// Size of legend entries, in pixels; finite and positive. A legend row is 1.5 times this size
-    /// high. Default: 14.
+    /// Size of legend entries and of method and count notes, in pixels; finite and positive. A
+    /// legend row is 1.3 times this size high. Default: 13.89 (10 points).
     pub legend_font_size: f64,
     /// Whether markup in titles, axis labels, color-key labels, scene axis names, truss key labels,
     /// and candidate-slice unit labels is processed. [`projection_svg`] and
@@ -241,14 +243,18 @@ pub struct FigureOptions {
     /// other legend entries and notes are always literal. Tick labels are numbers that the figure
     /// writes, so their powers of ten stay superscripts. Default: [`TextInterpreter::Tex`].
     pub interpreter: TextInterpreter,
+    /// Width class of the size table. It scales the data line widths and marker sizes by
+    /// [`style::FigureColumn::scale`]: 1 for `Full`, 0.8 for `Single`. Set it with
+    /// [`FigureOptions::with_shape`], which also takes the width and the text sizes of the class.
+    /// Default: [`style::FigureColumn::Full`].
+    pub column: style::FigureColumn,
 }
 
 /// The default size is the full-width landscape figure of [`style::figure_size`] (width / height
-/// is the golden ratio). Its 14-pixel text on a 640-pixel width has the ratio of the Matplotlib
-/// defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal column, the text is about 5.4 pt and a
-/// 1.8-pixel line about 0.7 pt; set larger text sizes, or a smaller `width` and `height`, for
-/// larger text at that size. A 3D view or an equal-scale view takes the square size of
-/// [`style::figure_size`] instead ([`FigureOptions::with_shape`]).
+/// is the golden ratio), 6.4 inches wide at 100 pixels per inch, with the full-width size table.
+/// For a figure in one column of a two-column paper, use [`FigureOptions::with_shape`] with
+/// [`style::FigureColumn::Single`]: it prints 3.4 inches wide with 8-point text. A 3D view or an
+/// equal-scale view takes the square size of [`style::figure_size`] instead.
 impl Default for FigureOptions {
     /// Return the defaults that the field docs state.
     fn default() -> Self {
@@ -267,15 +273,18 @@ impl Default for FigureOptions {
             title_font_size: FigureText::STANDARD.title,
             legend_font_size: FigureText::STANDARD.legend,
             interpreter: FigureText::STANDARD.interpreter,
+            column: style::FigureColumn::Full,
         }
     }
 }
 
 impl FigureOptions {
-    /// Return [`FigureOptions::default`] with `width` and `height` from [`style::figure_size`].
+    /// Return [`FigureOptions::default`] with `width` and `height` from [`style::figure_size`] and
+    /// the text sizes and `column` of the width class.
     ///
-    /// For example, `(FigureShape::Square, FigureColumn::Full)` gives 480 by 480 pixels. Use it in
-    /// a struct update for a 3D view:
+    /// For example, `(FigureShape::Square, FigureColumn::Full)` gives 480 by 480 pixels, and
+    /// `(FigureShape::GoldenLandscape, FigureColumn::Single)` gives 340 by 210 pixels with text,
+    /// lines, and markers at 0.8 of their full size. Use it in a struct update for a 3D view:
     ///
     /// ```text
     /// FigureOptions {
@@ -285,9 +294,16 @@ impl FigureOptions {
     /// ```
     pub fn with_shape(shape: style::FigureShape, column: style::FigureColumn) -> Self {
         let [width, height] = style::figure_size(shape, column);
+        let text = FigureText::for_column(column);
         Self {
             width,
             height,
+            text_font_size: text.text,
+            axes_font_size: text.axes,
+            label_font_size: text.label,
+            title_font_size: text.title,
+            legend_font_size: text.legend,
+            column,
             ..Self::default()
         }
     }
@@ -318,15 +334,15 @@ impl FigureOptions {
         Ok(())
     }
 
-    /// Set `width` and `height` from a physical figure size, at 96 pixels per inch, rounded to
-    /// whole pixels.
+    /// Set `width` and `height` from a physical figure size, at 100 pixels per inch
+    /// ([`style::PIXELS_PER_INCH`]), rounded to whole pixels.
     ///
     /// `size` is `[width, height]` in `units`, two finite positive values. Each side becomes
-    /// `(value * pixels_per_unit).round()`, with px 1, pt 96/72, in 96, cm 96/2.54, and mm
-    /// 96/25.4. Other fields do not change, so the text sizes keep their pixel values and a smaller
-    /// figure shows relatively larger text. SVG and CSS define the pixel as 1/96 inch, so an SVG
-    /// with `width="302"` is 8 cm wide when it is printed or embedded at its natural size.
-    /// Rounding changes a side by at most half a pixel (0.13 mm).
+    /// `(value * pixels_per_unit).round()`, with px 1, pt 100/72, in 100, cm 100/2.54, and mm
+    /// 100/25.4. Other fields do not change, so the text sizes keep their pixel values and a
+    /// smaller figure shows relatively larger text. The figure prints at the requested size when
+    /// it is placed at 100 pixels per inch, the scale of all size tables of this crate. Rounding
+    /// changes a side by at most half a pixel (0.13 mm).
     ///
     /// # Errors
     ///
@@ -365,6 +381,7 @@ impl FigureOptions {
             title: self.title_font_size,
             legend: self.legend_font_size,
             interpreter: self.interpreter,
+            scale: self.column.scale(),
         }
     }
 }
@@ -539,12 +556,12 @@ impl TextInterpreter {
 
 /// Physical length units of a figure size for [`FigureOptions::set_figure_size`].
 ///
-/// The SVG user unit is the CSS reference pixel, 1/96 inch. Screen-relative units (a fraction of
-/// the screen, or a multiple of the system font size) do not exist: an SVG file has no screen and
-/// no system font.
+/// The SVG user unit is the pixel, 1/100 printed inch ([`style::PIXELS_PER_INCH`]).
+/// Screen-relative units (a fraction of the screen, or a multiple of the system font size) do not
+/// exist: an SVG file has no screen and no system font.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LengthUnit {
-    /// The CSS reference pixel, 1/96 inch: the SVG user unit. Default.
+    /// The pixel, 1/100 printed inch: the SVG user unit. Default.
     #[default]
     Pixels,
     /// The typographic point, 1/72 inch.
@@ -582,24 +599,26 @@ impl LengthUnit {
         }
     }
 
-    /// Return the SVG pixels in one unit: 1, 96/72, 96, 96/2.54, or 96/25.4.
+    /// Return the SVG pixels in one unit: 1, 100/72, 100, 100/2.54, or 100/25.4.
     fn pixels_per_unit(self) -> f64 {
+        let inch = style::PIXELS_PER_INCH;
         match self {
             Self::Pixels => 1.0,
-            Self::Points => 96.0 / 72.0,
-            Self::Inches => 96.0,
-            Self::Centimeters => 96.0 / 2.54,
-            Self::Millimeters => 96.0 / 25.4,
+            Self::Points => inch / 72.0,
+            Self::Inches => inch,
+            Self::Centimeters => inch / 2.54,
+            Self::Millimeters => inch / 25.4,
         }
     }
 }
 
-/// Resolved text sizes and markup rule of one figure: the five size categories of
-/// [`FigureOptions`] in pixels and its [`TextInterpreter`].
+/// Resolved text sizes, line scale, and markup rule of one figure: the five size categories of
+/// [`FigureOptions`] in pixels, the [`style::FigureColumn::scale`] of its data lines and markers,
+/// and its [`TextInterpreter`].
 ///
-/// Every renderer takes its font sizes and its text-width estimates from this record, so no
-/// literal font size remains in a renderer. [`FigureOptions::text`] fills it; views without
-/// [`FigureOptions`] use [`FigureText::STANDARD`], the defaults of [`FigureOptions::default`].
+/// Every renderer takes its font sizes, line widths, and marker sizes from this record, so no
+/// literal size remains in a renderer. [`FigureOptions::text`] fills it; views without
+/// [`FigureOptions`] use [`FigureText::for_column`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FigureText {
     /// General text: notes, annotation chips, and every text without a category.
@@ -610,34 +629,63 @@ pub(crate) struct FigureText {
     pub(crate) label: f64,
     /// Figure and grid titles.
     pub(crate) title: f64,
-    /// Legend entries.
+    /// Legend entries and notes.
     pub(crate) legend: f64,
     /// Markup rule of titles and labels.
     pub(crate) interpreter: TextInterpreter,
+    /// Factor on the data line widths and marker sizes of the full-width table.
+    pub(crate) scale: f64,
 }
 
 impl FigureText {
-    /// The default text sizes and interpreter, the single source of the [`FigureOptions::default`]
-    /// values: 12 (general text), 14 (tick labels), 16 (axis labels), 18 (titles), and 14 (legend
-    /// entries) pixels with [`TextInterpreter::Tex`]. Views that take no [`FigureOptions`] draw
-    /// these.
-    pub(crate) const STANDARD: Self = Self {
-        text: 12.0,
-        axes: 14.0,
-        label: 16.0,
-        title: 18.0,
-        legend: 14.0,
-        interpreter: TextInterpreter::Tex,
-    };
+    /// The full-width size table with [`TextInterpreter::Tex`], the single source of the
+    /// [`FigureOptions::default`] values.
+    pub(crate) const STANDARD: Self = Self::for_column(style::FigureColumn::Full);
+
+    /// Return the size table of a width class in pixels, with [`TextInterpreter::Tex`]: general
+    /// text, tick labels, and legend entries [`style::FONT_SIZE`] points, axis labels
+    /// [`style::LABEL_SIZE_FACTOR`] times that, and titles [`style::TITLE_SIZE_FACTOR`] times
+    /// that, all scaled by [`style::FigureColumn::scale`].
+    pub(crate) const fn for_column(column: style::FigureColumn) -> Self {
+        let base = style::FONT_SIZE * style::PIXELS_PER_POINT * column.scale();
+        Self {
+            text: base,
+            axes: base,
+            label: base * style::LABEL_SIZE_FACTOR,
+            title: base * style::TITLE_SIZE_FACTOR,
+            legend: base,
+            interpreter: TextInterpreter::Tex,
+            scale: column.scale(),
+        }
+    }
+
+    /// Return the width of a data line in pixels: [`style::LINE_WIDTH`] points times the scale
+    /// (2.08 pixels at the full width).
+    pub(crate) fn line_width(self) -> f64 {
+        style::LINE_WIDTH * style::PIXELS_PER_POINT * self.scale
+    }
+
+    /// Return the width of a line among many (a dense history or many overlapping paths) in
+    /// pixels: 0.7 data line widths, so neighboring lines stay apart.
+    pub(crate) fn dense_line_width(self) -> f64 {
+        0.7 * self.line_width()
+    }
+
+    /// Return the radius of a data marker in pixels: half of [`style::MARKER_SIZE`] points times
+    /// the scale (3.13 pixels at the full width).
+    pub(crate) fn marker_radius(self) -> f64 {
+        0.5 * style::MARKER_SIZE * style::PIXELS_PER_POINT * self.scale
+    }
 
     /// Escape label text and apply the markup of the interpreter (see [`label_markup`]).
     pub(crate) fn markup(self, text: &str) -> String {
         label_markup(text, self.interpreter)
     }
 
-    /// Return the height of one legend row in pixels: 1.5 times the legend size (21 at 14).
+    /// Return the height of one legend row in pixels: the legend size and the row gap
+    /// [`style::LEGEND_ROW_GAP`], 1.3 legend sizes (18.06 at the full width).
     pub(crate) fn legend_row(self) -> f64 {
-        1.5 * self.legend
+        (1.0 + style::LEGEND_ROW_GAP) * self.legend
     }
 }
 

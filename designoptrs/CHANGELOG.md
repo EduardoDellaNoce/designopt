@@ -14,6 +14,17 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `--embed-fonts` (`RunOptions::embed_fonts`, default off) embed the CMU Serif glyphs that a figure
   uses as `@font-face` subsets, so the SVG shows the same font in every viewer. Default SVGs still
   name the font only.
+- Figure sizes follow the shared size table of DesignOptPy at 100 pixels per printed inch: 10-point
+  tick labels, legend entries, notes, and general text, 11-point axis labels and panel titles,
+  12-point figure titles, 1.5-point data lines, 4.5-point markers, 0.8-point spines, and 0.5-point
+  grid lines. A physical figure size converts at 100 pixels per inch, not 96.
+- `style::FigureColumn::Single` is 340 pixels wide (3.4 inches), not 320, and scales text, data
+  lines, and markers by 0.8 (8-point text). The new `FigureOptions::column` field carries the width
+  class; `FigureOptions::with_shape` sets it. The Python `figure` dict takes a `column` key.
+- Legend gaps and handle lengths are fractions of the legend text size (handle 1.6, handle gap 0.5,
+  column gap 1.2, row gap 0.3), so a legend keeps its proportions at every size.
+- SSO panel titles and row headings take the axis-label size, not a smaller one, and SSO notes take
+  the legend size. The SSO run-history, comparison, and batch views follow their width class.
 
 - Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
   times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two

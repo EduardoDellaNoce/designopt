@@ -5624,7 +5624,8 @@ HistoryRendererName: TypeAlias = Literal['line', 'stairs', 'stem', 'semilogx', '
 LinePatternName: TypeAlias = Literal['solid', 'dashed', 'dotted']
 
 class FigureOptions(TypedDict, total=False):
-    """Set the native figure title, size, text sizes in pixels, markup, and item limit."""
+    """Set the native figure title, width class, size, text sizes in pixels, markup, and item limit."""
+    column: FigureColumnName
     title: str
     width: int
     height: int

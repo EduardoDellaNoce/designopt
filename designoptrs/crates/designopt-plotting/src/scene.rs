@@ -887,7 +887,7 @@ pub(crate) struct SceneRenderExtras {
     pub(crate) count_note: Option<String>,
     /// Font size of the scene labels in pixels, finite within (0,64]. The label overlap test
     /// uses it. Default: `None`, which is [`FigureOptions::text_font_size`], the size of annotation
-    /// chips (12 pixels by default).
+    /// chips.
     pub(crate) label_font_size: Option<f64>,
     /// Text color of the scene labels. A light color is drawn with its channels scaled by 0.6.
     /// Default: [`crate::style::NEUTRAL_COLOR`].

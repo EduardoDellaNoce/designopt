@@ -373,7 +373,11 @@ pub(crate) fn diagnostic_layout(
     // Light colors (cyan, yellow) keep at least 1.5 px, so they stay visible on white.
     let fixed_width = extras.line_width;
     let line_width = |s: &Series2d| -> f64 {
-        let width = fixed_width.unwrap_or(if dense(s) { 1.3 } else { 1.8 });
+        let width = fixed_width.unwrap_or(if dense(s) {
+            figure.text().dense_line_width()
+        } else {
+            figure.text().line_width()
+        });
         if is_light_color(s.color) {
             width.max(1.5)
         } else {
@@ -630,7 +634,7 @@ pub(crate) fn diagnostic_layout(
         let stroke = rgb(crate::frame::line_color(s.color));
         let marker = marker_of(index, s);
         let (radius, opacity) = if matches!(s.style, SeriesStyle::Scatter) {
-            scatter_marker(s.points.len())
+            scatter_marker(s.points.len(), figure.text())
         } else {
             (3.6, 1.0)
         };

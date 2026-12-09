@@ -14,7 +14,8 @@ use crate::frame::{
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
     AXIS, BACKGROUND, BAD_COLOR, FigureColumn, FigureShape, GUIDE_COLOR, NEUTRAL_COLOR,
-    PHASE_COLOR, PHASE_EDGE_COLOR, TRAINING_EDGE_COLOR, darker_color, figure_size, hex, item_color,
+    PHASE_COLOR, PHASE_EDGE_COLOR, SPINE_PIXELS, TRAINING_EDGE_COLOR, darker_color, figure_size,
+    hex, item_color,
 };
 use crate::surrogate_views::{
     ComposedFigure, GridCell, column_names, column_selection, compose_figure, counted,
@@ -460,8 +461,7 @@ struct FigureSpec<'v> {
 /// `designs shown: N; omitted as nonfinite: 0`. `model_available` is false exactly for the
 /// observation-only figures; the function prints no warning.
 ///
-/// Text: the figures draw the default text sizes of [`FigureOptions`] (12-pixel notes, 14-pixel
-/// tick labels and legend entries, 16-pixel axis labels, 18-pixel titles) with the
+/// Text: the figures draw the default text sizes of [`FigureOptions`] with the
 /// [`crate::TextInterpreter::Tex`] markup; [`ProgressPlotOptions`] has no text-size fields.
 ///
 /// # Errors
@@ -1308,7 +1308,7 @@ fn draw_map(canvas: &mut Canvas, layers: &MapLayers<'_>) -> Result<()> {
     let (x, y, width, height) = rectangle(canvas, layers.view);
     write!(
         canvas.svg,
-        "<rect x=\"{x:.3}\" y=\"{y:.3}\" width=\"{width:.3}\" height=\"{height:.3}\" fill=\"none\" stroke=\"{AXIS}\" stroke-width=\"1\"/>"
+        "<rect x=\"{x:.3}\" y=\"{y:.3}\" width=\"{width:.3}\" height=\"{height:.3}\" fill=\"none\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\"/>"
     )
     .unwrap();
     // A design with an observed violation shows its cross alone: a circle under the cross

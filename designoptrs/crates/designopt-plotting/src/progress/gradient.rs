@@ -856,7 +856,11 @@ fn whole_panel(
         line,
         "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\" stroke-linejoin=\"round\"/>",
         hex(BLUE),
-        if dense { 1.0 } else { 1.4 }
+        if dense {
+            canvas.text.dense_line_width()
+        } else {
+            canvas.text.line_width()
+        }
     )
     .unwrap();
     let mut marks = String::new();

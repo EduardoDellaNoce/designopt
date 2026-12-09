@@ -175,6 +175,8 @@ struct Ctx<'a> {
     /// First consolidation iteration shared by every run.
     shared_start: Option<usize>,
     width: f64,
+    /// Text sizes of the width class.
+    text: FigureText,
     /// Factor of every row height: the height scale of the width class, times the factor of the
     /// shape frame when a view is built for it.
     height_scale: f64,
@@ -188,7 +190,8 @@ struct Ctx<'a> {
 ///
 /// `box_runs` hold box histories and `component_runs` component histories. Each run keeps one
 /// color, marker, and line pattern in every view (see [`SsoComparisonRun`]). The views use the
-/// default text sizes of [`crate::FigureOptions`] with the [`crate::TextInterpreter::Tex`] markup.
+/// text sizes of their width class (see [`crate::FigureText::for_column`]) with the
+/// [`crate::TextInterpreter::Tex`] markup.
 ///
 /// # Views
 ///
@@ -821,7 +824,12 @@ impl<'a> Ctx<'a> {
         longest: usize,
     ) -> Self {
         let dense = longest > DENSE_POINTS;
-        let width = if dense { 1.5 } else { 1.6 };
+        let text = FigureText::for_column(column);
+        let width = if dense {
+            text.dense_line_width()
+        } else {
+            text.line_width()
+        };
         let headed = box_runs
             .iter()
             .chain(component_runs)
@@ -899,6 +907,7 @@ impl<'a> Ctx<'a> {
             x_range: [1.0 - pad, longest as f64 + pad],
             shared_start,
             width: f64::from(column.width()),
+            text,
             height_scale: column.height_scale(),
             headed,
             single,
@@ -1037,7 +1046,7 @@ impl<'a> Ctx<'a> {
         }
         // The legend centers each row, so every row gets the same width: each text is padded
         // to the widest entry of its column (see `padded`).
-        let size = FigureText::STANDARD.legend;
+        let size = self.text.legend;
         let headers = ["box runs:", "component runs:"];
         let widths: Vec<f64> = (0..2)
             .map(|family| {
@@ -1257,7 +1266,7 @@ impl<'a> Ctx<'a> {
         height: f64,
         shared: bool,
     ) -> (Vec<Mark>, f64, f64) {
-        let size = FigureText::STANDARD.text;
+        let size = self.text.text;
         let ends: Vec<EndName> = members
             .iter()
             .filter_map(|&i| {
@@ -1300,11 +1309,11 @@ impl<'a> Ctx<'a> {
             .iter()
             .map(|end| text_width(&crate::escape(&end.text), size) + 10.0)
             .fold(0.0, f64::max);
-        let text = FrameText::of(FigureText::STANDARD);
+        let text = FrameText::of(self.text);
         let width =
             (self.width - left_margin(&sized, height, text) - right_margin(&sized, height, text))
                 .max(20.0);
-        end_labels(panel, &ends, &obstacles, width, height)
+        end_labels(panel, &ends, &obstacles, width, height, self.text.text)
     }
 
     /// Return the open-marker and degree captions of a view.
@@ -1422,7 +1431,7 @@ impl<'a> Ctx<'a> {
                     text: format!("{} ({})", number(value), s.label),
                     anchor: Anchor::Middle,
                     color: [0x22; 3],
-                    size: FigureText::STANDARD.text,
+                    size: self.text.text,
                     clip: false,
                 });
             }
@@ -1480,7 +1489,7 @@ impl<'a> Ctx<'a> {
 
     /// Return a history view over the iterations: one line per run.
     fn history_view(&self, view: &HistoryView<'_>) -> FigureSpec {
-        let mut figure = figure(self.width);
+        let mut figure = figure(self.width, self.text);
         let curves: Vec<(Vec<f64>, Vec<f64>)> = self
             .series
             .iter()
@@ -1521,7 +1530,7 @@ impl<'a> Ctx<'a> {
                     text: "growth rate\nnot recorded".into(),
                     anchor: Anchor::Middle,
                     color: NEUTRAL_COLOR,
-                    size: FigureText::STANDARD.text,
+                    size: self.text.text,
                     clip: true,
                 });
             }
@@ -1578,7 +1587,7 @@ impl<'a> Ctx<'a> {
     /// View 6, `MeasureRatioPurity`: the measure ratio of consecutive iterations above the
     /// sample purity, with a fixed break when a ratio exceeds 2.
     fn ratio_view(&self) -> FigureSpec {
-        let mut figure = figure(self.width);
+        let mut figure = figure(self.width, self.text);
         let curves: Vec<(Vec<f64>, Vec<f64>)> = self
             .series
             .iter()
@@ -1635,7 +1644,7 @@ impl<'a> Ctx<'a> {
                 anchor: Anchor::Start,
                 // Dark text, as the other guide names: the line grey is too light for text.
                 color: NEUTRAL_COLOR,
-                size: FigureText::STANDARD.text,
+                size: self.text.text,
                 clip: false,
             });
             marks.append(&mut main.marks);
@@ -1683,7 +1692,7 @@ impl<'a> Ctx<'a> {
                 purity.min_height = needed;
                 main.right_room = room;
             }
-            let guide_room = text_width(GUIDE_NAME, FigureText::STANDARD.text) + 10.0;
+            let guide_room = text_width(GUIDE_NAME, self.text.text) + 10.0;
             main.right_room = main.right_room.max(guide_room);
             purity.right_room = purity.right_room.max(guide_room);
             heights.clear();
@@ -1714,7 +1723,7 @@ impl<'a> Ctx<'a> {
     /// View 7, `PurityNormalizedMeasure`: the consolidation path of each run in the plane of
     /// purity and normalized measure, with detail panels near purity 1.
     fn path_view(&self) -> FigureSpec {
-        let mut figure = figure(self.wide_width());
+        let mut figure = figure(self.wide_width(), self.text);
         let detail_low = 0.9;
         let paths: Vec<Option<(Vec<f64>, Vec<f64>)>> = self
             .series
@@ -2182,7 +2191,7 @@ impl<'a> Ctx<'a> {
     /// View 8, `EvaluationsPurityNormalizedMeasure`: the normalized measure and the purity
     /// over the cumulative evaluations.
     fn evaluations_view(&self) -> FigureSpec {
-        let mut figure = figure(self.width);
+        let mut figure = figure(self.width, self.text);
         let curves: Vec<(Vec<f64>, Vec<f64>)> = self
             .series
             .iter()
@@ -2286,7 +2295,7 @@ impl<'a> Ctx<'a> {
     /// View 9, `ComparisonFinal`: one row per run with the last normalized measure, the last
     /// purity, and the total evaluations.
     fn final_view(&self) -> FigureSpec {
-        let mut figure = figure(self.wide_width());
+        let mut figure = figure(self.wide_width(), self.text);
         let count = self.series.len();
         let last = |values: &[f64]| values.last().copied().unwrap_or(f64::NAN);
         let measure: Vec<f64> = self.series.iter().map(|s| last(&normalized(s))).collect();
@@ -2378,7 +2387,7 @@ impl<'a> Ctx<'a> {
                         text: "unavailable".into(),
                         anchor: Anchor::Middle,
                         color: NEUTRAL_COLOR,
-                        size: FigureText::STANDARD.text,
+                        size: self.text.text,
                         clip: true,
                     });
                     continue;
@@ -2410,7 +2419,7 @@ impl<'a> Ctx<'a> {
                         text,
                         anchor,
                         color: VALUE_TEXT,
-                        size: FigureText::STANDARD.text,
+                        size: self.text.text,
                         clip: false,
                     });
                 }

@@ -711,7 +711,7 @@ pub(crate) fn bottom_aligned(plot: SvgPlot, height: u32) -> Result<SvgPlot> {
 /// Compose panels into one figure of `rows` by `columns` cells of `cell` pixels, below a title band
 /// that every figure reserves, so the static view and every frame of a view have one root size
 /// whatever their title. The band is the title size of `text` plus 16 pixels, rounded to whole
-/// pixels (34 pixels for the default 18-pixel title). A panel is aligned to the top left of its
+/// pixels. A panel is aligned to the top left of its
 /// first cell; a panel spanning several cells is as large as those cells. Panel identifiers stay
 /// unique.
 ///
@@ -729,8 +729,8 @@ pub(crate) fn compose(
 }
 
 /// Compose panels as [`compose`] does, with `notes` as extra lines below the title, at 13/12 of
-/// the general text size of `text` (13 pixels by default). The title band grows by one note line
-/// per note, the note size plus 5 pixels (18 pixels by default), so only a figure with notes (for
+/// the general text size of `text`. The title band grows by one note line per note, the note
+/// size plus 5 pixels, so only a figure with notes (for
 /// example the zoom caption of a static population view) is taller than its frames. The band is
 /// rounded to whole pixels.
 pub(crate) fn compose_with_notes(

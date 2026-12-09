@@ -981,7 +981,11 @@ fn pair_panel(
     }
     // A white casing under the path keeps it apart from the grey contour lines, also where the
     // small pair panels of the triangle draw it over dense levels.
-    let width = if dense { 1.6 } else { 2.0 };
+    let width = if dense {
+        canvas.text.dense_line_width()
+    } else {
+        canvas.text.line_width()
+    };
     let mut line = String::new();
     write!(
         line,
@@ -1184,7 +1188,11 @@ fn objective_panel(
         .filter(|p| **p == RowPlace::Nonpositive)
         .count();
     let plotted = places.len() - nonfinite - nonpositive;
-    let width = if rows > DENSE_POINTS { 1.1 } else { 1.5 };
+    let width = if rows > DENSE_POINTS {
+        canvas.text.dense_line_width()
+    } else {
+        canvas.text.line_width()
+    };
     let mut history = String::new();
     if line == HistoryLine::Stem {
         // A stem from zero to each drawn value; no line joins two values. The baseline at zero

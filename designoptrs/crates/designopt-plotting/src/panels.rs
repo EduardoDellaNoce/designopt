@@ -520,7 +520,7 @@ pub fn scatter_matrix_svg(
     }
     write!(svg, "<g font-size=\"{}\">", text.axes).unwrap();
     // Legend markers copy the plotted matrix markers (a fifth smaller than in a full scatter).
-    let (radius, opacity) = crate::frame::scatter_marker(samples.nrows());
+    let (radius, opacity) = crate::frame::scatter_marker(samples.nrows(), figure.text());
     crate::frame::draw_legend(
         &mut svg,
         &legend,

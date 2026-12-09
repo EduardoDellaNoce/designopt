@@ -110,11 +110,11 @@ pub fn population_svg(
     }
     // The legend markers copy the size and opacity of the plotted markers.
     let decor = Decor {
-        legend_marker: Some(scatter_marker(points.len())),
+        legend_marker: Some(scatter_marker(points.len(), figure.text())),
         ..decor
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
-    let (radius, opacity) = scatter_marker(points.len());
+    let (radius, opacity) = scatter_marker(points.len(), figure.text());
     for &(index, x, y) in &points {
         let (px, py) = canvas.point(x, y);
         let color = match ranks {
@@ -249,7 +249,7 @@ pub fn surrogate_svg(
     };
     // The legend markers copy the size and opacity of the plotted markers.
     let decor = Decor {
-        legend_marker: Some(scatter_marker(points.len())),
+        legend_marker: Some(scatter_marker(points.len(), figure.text())),
         ..decor
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
@@ -266,7 +266,7 @@ pub fn surrogate_svg(
         )
         .unwrap();
     }
-    let (radius, opacity) = scatter_marker(points.len());
+    let (radius, opacity) = scatter_marker(points.len(), figure.text());
     let bar_opacity = if points.len() > 40 { 0.45 } else { 0.8 };
     let mut bars = String::new();
     for &(x, y, sigma) in &points {
@@ -460,7 +460,7 @@ pub fn surrogate_residual_svg(
     };
     // The legend markers copy the size and opacity of the plotted markers.
     let decor = Decor {
-        legend_marker: Some(scatter_marker(points.len())),
+        legend_marker: Some(scatter_marker(points.len(), figure.text())),
         ..decor
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
@@ -472,7 +472,7 @@ pub fn surrogate_residual_svg(
         hex(NEUTRAL_COLOR)
     )
     .unwrap();
-    let (radius, opacity) = scatter_marker(points.len());
+    let (radius, opacity) = scatter_marker(points.len(), figure.text());
     let bar_opacity = if points.len() > 40 { 0.45 } else { 0.8 };
     let mut bars = String::new();
     for &(x, y, sigma) in &points {

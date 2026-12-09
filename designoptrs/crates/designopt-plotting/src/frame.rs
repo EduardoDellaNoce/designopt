@@ -27,7 +27,9 @@
 
 use crate::fonts::text_width;
 use crate::style::{
-    AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, MarkerShape, TEXT, hex, is_light_color,
+    AXIS, BACKGROUND, FONT_FAMILY, GRID, GRID_PIXELS, LEGEND_COLUMN_GAP, LEGEND_HANDLE_GAP,
+    LEGEND_HANDLE_LENGTH, LEGEND_ROW_GAP, MUTED_TEXT, MarkerShape, SPINE_PIXELS, TEXT, hex,
+    is_light_color,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
@@ -1058,7 +1060,7 @@ impl Canvas {
             if decor.grid {
                 write!(
                     svg,
-                    "<path d=\"{grid}\" stroke=\"{GRID}\" stroke-width=\"0.8\" fill=\"none\"/>"
+                    "<path d=\"{grid}\" stroke=\"{GRID}\" stroke-width=\"{GRID_PIXELS:.2}\" fill=\"none\"/>"
                 )
                 .unwrap();
             }
@@ -1081,7 +1083,7 @@ impl Canvas {
             }
             write!(
                 svg,
-                "<path d=\"{ticks}\" stroke=\"{AXIS}\" stroke-width=\"1\" fill=\"none\"/>"
+                "<path d=\"{ticks}\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\" fill=\"none\"/>"
             )
             .unwrap();
             for (value, label) in x_ticks
@@ -1854,8 +1856,9 @@ pub(crate) fn legend_rows(entries: &[LegendEntry], available: f64, size: f64) ->
     rows
 }
 
-/// Width of a legend handle: 14 pixels for a marker, 30 pixels for a line or patch.
-fn handle_width(handle: &Handle) -> f64 {
+/// Width of a legend handle for entry text of `size` pixels: 14 pixels for a marker, and the
+/// legend handle length ([`LEGEND_HANDLE_LENGTH`] legend sizes) for a line or patch.
+fn handle_width(handle: &Handle, size: f64) -> f64 {
     match handle {
         Handle::Marker { .. }
         | Handle::OutlinedMarker { .. }
@@ -1873,7 +1876,7 @@ fn handle_width(handle: &Handle) -> f64 {
         | Handle::VectorArrow { .. }
         | Handle::Area { .. }
         | Handle::PatternLine { .. }
-        | Handle::ExactLine { .. } => 30.0,
+        | Handle::ExactLine { .. } => LEGEND_HANDLE_LENGTH * size,
     }
 }
 
@@ -1887,18 +1890,19 @@ fn entry_lines(entry: &LegendEntry) -> Vec<&str> {
     }
 }
 
-/// Width of one legend entry with text of `size` pixels: handle, gap, widest text line, and the
-/// space before the next entry.
+/// Width of one legend entry with text of `size` pixels: handle, the gap
+/// [`LEGEND_HANDLE_GAP`], the widest text line, and the gap [`LEGEND_COLUMN_GAP`] before the
+/// next entry, both in multiples of `size`.
 fn entry_width(entry: &LegendEntry, size: f64) -> f64 {
     let text = entry_lines(entry)
         .iter()
         .map(|line| text_width(line, size))
         .fold(0.0, f64::max);
-    handle_width(&entry.handle) + 6.0 + text + 22.0
+    handle_width(&entry.handle, size) + (LEGEND_HANDLE_GAP + LEGEND_COLUMN_GAP) * size + text
 }
 
 /// Return the height of legend rows for entry text of `size` pixels: each row takes one row
-/// height (1.5 times `size`, 21 pixels at 14) per line of its entry with the most lines, so a row
+/// height (`1 + LEGEND_ROW_GAP` times `size`) per line of its entry with the most lines, so a row
 /// of one-line entries is one row height high.
 pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>], size: f64) -> f64 {
     rows.iter()
@@ -1907,7 +1911,7 @@ pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>], size: 
                 .map(|&i| entry_lines(&entries[i]).len())
                 .max()
                 .unwrap_or(1) as f64
-                * 1.5
+                * (1.0 + LEGEND_ROW_GAP)
                 * size
         })
         .sum()
@@ -1915,8 +1919,8 @@ pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>], size: 
 
 /// Draw the legend rows centered above the data area, with entry text of `size` pixels (the
 /// legend size of [`FigureOptions`]), written as an explicit `font-size`. An entry with a line
-/// break in its text writes one line per row height (1.5 times `size`), with its handle at the
-/// middle of its lines.
+/// break in its text writes one line per row height (`1 + LEGEND_ROW_GAP` times `size`), with
+/// its handle at the middle of its lines.
 pub(crate) fn draw_legend(
     svg: &mut String,
     entries: &[LegendEntry],
@@ -1926,25 +1930,25 @@ pub(crate) fn draw_legend(
     marker: Option<(f64, f64)>,
     size: f64,
 ) {
-    let row_height = 1.5 * size;
+    let row_height = (1.0 + LEGEND_ROW_GAP) * size;
     let mut row_top = top;
     for row in rows {
         let total: f64 = row
             .iter()
             .map(|&i| entry_width(&entries[i], size))
             .sum::<f64>()
-            - 22.0;
+            - LEGEND_COLUMN_GAP * size;
         let mut x = (figure_width - total) / 2.0;
         for &index in row {
             let entry = &entries[index];
             let lines = entry_lines(entry);
             let middle = row_top + lines.len() as f64 * row_height / 2.0;
-            draw_handle(svg, &entry.handle, x, middle, marker);
+            draw_handle(svg, &entry.handle, x, middle, marker, size);
             for (line_index, line) in lines.iter().enumerate() {
                 write!(
                     svg,
                     "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{line}</text>",
-                    x + handle_width(&entry.handle) + 6.0,
+                    x + handle_width(&entry.handle, size) + LEGEND_HANDLE_GAP * size,
                     row_top + (line_index as f64 + 0.5) * row_height + size * 0.35,
                 )
                 .unwrap();
@@ -1955,13 +1959,26 @@ pub(crate) fn draw_legend(
     }
 }
 
-/// Draw one legend handle 30 pixels wide, centered vertically on `middle`. `marker` gives the
-/// radius and opacity of the plotted markers, which marker handles copy.
-fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: Option<(f64, f64)>) {
-    // Keys copy the plotted markers exactly. Markers smaller than 3.5 pixels are drawn as a row
-    // of three, 6 pixels apart, as the dense data show them, so the key stays legible.
-    let (radius, alpha) = marker.unwrap_or((4.5, 1.0));
-    let spots: Vec<(f64, f64)> = if radius < 3.5 {
+/// Draw one legend handle of [`handle_width`] for entry text of `size` pixels, centered
+/// vertically on `middle`. `marker` gives the radius and opacity of the plotted markers, which
+/// marker handles copy.
+fn draw_handle(
+    svg: &mut String,
+    handle: &Handle,
+    x: f64,
+    middle: f64,
+    marker: Option<(f64, f64)>,
+    size: f64,
+) {
+    // Line, patch, and arrow handles span the legend handle length.
+    let length = LEGEND_HANDLE_LENGTH * size;
+    // Keys copy the plotted markers exactly. Without plotted markers, a key takes the table marker
+    // of its legend size (0.225 legend sizes, the ratio of the full-width table). Markers under
+    // 0.7 of that radius are drawn as a row of three, 6 pixels apart, as the dense data show
+    // them, so the key stays legible.
+    let table_radius = 0.225 * size;
+    let (radius, alpha) = marker.unwrap_or((table_radius, 1.0));
+    let spots: Vec<(f64, f64)> = if radius < 0.7 * table_radius {
         vec![(x + 1.0, middle), (x + 7.0, middle), (x + 13.0, middle)]
     } else {
         vec![(x + 7.0, middle)]
@@ -1975,22 +1992,23 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
         } => {
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h30\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
                 hex(line_color(*color)),
                 dash.map(|d| format!(" stroke-dasharray=\"{d}\""))
                     .unwrap_or_default()
             )
             .unwrap();
             if let Some(shape) = marker {
-                marker_svg(svg, *shape, x + 15.0, middle, 4.0, *color, 1.0);
+                marker_svg(svg, *shape, x + length / 2.0, middle, radius, *color, 1.0);
             }
         }
         Handle::Outline { color, dashed } => {
             write!(
                 svg,
-                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"28\" height=\"12\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"{}/>",
+                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"12\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"{}/>",
                 x + 1.0,
                 middle - 6.0,
+                length - 2.0,
                 hex(*color),
                 if *dashed {
                     " stroke-dasharray=\"5 3\""
@@ -2004,8 +2022,9 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
             for (i, fraction) in [0.1, 0.5, 0.9].into_iter().enumerate() {
                 write!(
                     svg,
-                    "<path d=\"M{:.2},{middle:.2}h10\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
-                    x + 10.0 * i as f64,
+                    "<path d=\"M{:.2},{middle:.2}h{:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                    x + length / 3.0 * i as f64,
+                    length / 3.0,
                     hex(map.color(fraction)),
                     dash.as_ref()
                         .map(|d| format!(" stroke-dasharray=\"{d}\""))
@@ -2039,10 +2058,26 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
             shape,
             width,
         } => {
-            open_marker_svg(svg, *shape, x + 7.0, middle, 4.5, *color, *width, None, 1.0);
+            open_marker_svg(
+                svg,
+                *shape,
+                x + 7.0,
+                middle,
+                table_radius,
+                *color,
+                *width,
+                None,
+                1.0,
+            );
         }
         Handle::Arrow { color } => {
-            arrow_svg(svg, (x + 1.0, middle), (x + 29.0, middle), *color, 1.8);
+            arrow_svg(
+                svg,
+                (x + 1.0, middle),
+                (x + length - 1.0, middle),
+                *color,
+                1.8,
+            );
         }
         Handle::ErrorBar { color } => {
             write!(
@@ -2070,7 +2105,7 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
         } => {
             write!(
                 svg,
-                "<rect x=\"{x:.2}\" y=\"{:.2}\" width=\"30\" height=\"12\" fill=\"{fill}\" fill-opacity=\"{opacity}\"{}/>",
+                "<rect x=\"{x:.2}\" y=\"{:.2}\" width=\"{length:.2}\" height=\"12\" fill=\"{fill}\" fill-opacity=\"{opacity}\"{}/>",
                 middle - 6.0,
                 stroke
                     .map(|c| format!(" stroke=\"{}\" stroke-width=\"1.2\"", hex(c)))
@@ -2079,15 +2114,16 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
             .unwrap();
         }
         Handle::OpenShapeMarker { edge, shape } => {
-            open_shape_svg(svg, *shape, x + 7.0, middle, 4.5, *edge, 1.4);
+            open_shape_svg(svg, *shape, x + 7.0, middle, table_radius, *edge, 1.4);
         }
         Handle::VectorArrow { color, dash } => {
             let stroke = hex(*color);
             let dash = dash.map_or(String::new(), |d| format!(" stroke-dasharray=\"{d}\""));
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h20\" stroke=\"{stroke}\" stroke-width=\"1.5\"{dash} fill=\"none\"/><path d=\"M{:.2},{middle:.2}l-9,-3.5v7Z\" fill=\"{stroke}\"/>",
-                x + 29.0
+                "<path d=\"M{x:.2},{middle:.2}h{:.2}\" stroke=\"{stroke}\" stroke-width=\"1.5\"{dash} fill=\"none\"/><path d=\"M{:.2},{middle:.2}l-9,-3.5v7Z\" fill=\"{stroke}\"/>",
+                length - 10.0,
+                x + length - 1.0
             )
             .unwrap();
         }
@@ -2117,9 +2153,10 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
             };
             write!(
                 svg,
-                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"28\" height=\"12\" {fill}{stroke}/>",
+                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"12\" {fill}{stroke}/>",
                 x + 1.0,
-                middle - 6.0
+                middle - 6.0,
+                length - 2.0
             )
             .unwrap();
         }
@@ -2133,7 +2170,7 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
             };
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h30\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
                 hex(stroke),
                 dash.as_ref()
                     .map(|d| format!(" stroke-dasharray=\"{d}\""))
@@ -2141,7 +2178,9 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
             )
             .unwrap();
         }
-        Handle::Glyph { shape, paint } => glyph_svg(svg, *shape, x + 7.0, middle, 4.5, *paint),
+        Handle::Glyph { shape, paint } => {
+            glyph_svg(svg, *shape, x + 7.0, middle, table_radius, *paint)
+        }
     }
 }
 
@@ -2385,7 +2424,7 @@ fn draw_colorbar(
     }
     write!(
         svg,
-        "<path d=\"{path}\" stroke=\"{AXIS}\" stroke-width=\"1\"/>"
+        "<path d=\"{path}\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\"/>"
     )
     .unwrap();
     // The title wraps when it is longer than the key; the margin reserved room for two lines.
@@ -3025,17 +3064,21 @@ pub(crate) fn line_color(color: [u8; 3]) -> [u8; 3] {
     }
 }
 
-/// Marker radius and opacity for a scatter of `count` points: smaller, translucent markers
-/// for dense data, so overlapping points remain readable.
-pub(crate) fn scatter_marker(count: usize) -> (f64, f64) {
+/// Marker radius and opacity for a scatter of `count` points in a figure with the sizes of `text`.
+///
+/// Up to 40 points take the table marker ([`FigureText::marker_radius`]) opaque. Denser data take
+/// smaller, translucent markers, so overlapping points remain readable: 0.8 of the radius at
+/// opacity 0.9 up to 200 points, 0.6 at 0.7 up to 1000, and 0.53 at 0.6 above.
+pub(crate) fn scatter_marker(count: usize, text: FigureText) -> (f64, f64) {
+    let radius = text.marker_radius();
     if count > 1000 {
-        (2.4, 0.6)
+        (0.53 * radius, 0.6)
     } else if count > 200 {
-        (2.7, 0.7)
+        (0.6 * radius, 0.7)
     } else if count > 40 {
-        (3.6, 0.9)
+        (0.8 * radius, 0.9)
     } else {
-        (4.5, 1.0)
+        (radius, 1.0)
     }
 }
 

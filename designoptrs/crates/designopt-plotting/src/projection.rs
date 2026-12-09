@@ -86,9 +86,8 @@ pub struct TextOptions {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegendOptions {
     /// Font size of the entry texts in points, finite and positive. It replaces
-    /// [`FigureOptions::legend_font_size`], and a legend row is 1.5 times that size high. The entry
-    /// handles keep their size. `None` keeps `FigureOptions::legend_font_size` (14 pixels by
-    /// default).
+    /// [`FigureOptions::legend_font_size`], and a legend row is 1.3 times that size high. The entry
+    /// handles keep their size. `None` keeps `FigureOptions::legend_font_size`.
     pub font_size: Option<f64>,
 }
 

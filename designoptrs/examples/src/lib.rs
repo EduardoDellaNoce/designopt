@@ -91,7 +91,7 @@ pub const PANEL_SIZE: [u32; 2] = [640, 453];
 /// A square figure whose title is too long for one line puts a part of it into the grid title of
 /// `designopt_plotting::svg_grid_with_title`. With this view height, the title band takes its room inside the
 /// frame instead of above it. The band height comes from `designopt_plotting::svg_grid_size`, so both functions
-/// use one rule: `ceil(title_font_size + 16)` pixels (34 pixels at 18, so 446 pixels in a 480-pixel frame).
+/// use one rule: `ceil(title_font_size + 16)` pixels (33 pixels at the 12-point default title, so 447 pixels in a 480-pixel frame).
 ///
 /// `frame` is the `[width, height]` of the saved figure in pixels (width 240 to 8192, height 100 to 8192).
 /// `title_font_size` is the title size in pixels, finite and positive. The result is `frame[1]` less the band.

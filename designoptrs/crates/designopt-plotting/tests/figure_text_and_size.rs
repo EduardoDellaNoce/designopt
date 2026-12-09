@@ -171,25 +171,27 @@ fn curves(options: FigureOptions) -> designopt_plotting::SvgPlot {
 
 /// Assert the sizes of the title, axis labels, tick labels, legend entries, and count note.
 fn assert_categories(drawn: &[DrawnText], [text, axes, label, title, legend]: [f64; 5]) {
-    assert_eq!(size_of(drawn, "Sizes"), Some(title), "title");
-    assert_eq!(size_of(drawn, "step"), Some(label), "horizontal label");
-    assert_eq!(size_of(drawn, "value"), Some(label), "vertical label");
+    let close =
+        |size: Option<f64>, expected: f64| size.is_some_and(|s| (s - expected).abs() < 1e-9);
+    assert!(close(size_of(drawn, "Sizes"), title), "title");
+    assert!(close(size_of(drawn, "step"), label), "horizontal label");
+    assert!(close(size_of(drawn, "value"), label), "vertical label");
     let ticks: Vec<&DrawnText> = drawn
         .iter()
         .filter(|item| item.text.replace('\u{2212}', "-").parse::<f64>().is_ok())
         .collect();
     assert!(ticks.len() >= 4, "tick labels");
     assert!(
-        ticks.iter().all(|item| item.size == Some(axes)),
+        ticks.iter().all(|item| close(item.size, axes)),
         "tick labels"
     );
-    assert_eq!(size_of(drawn, "alpha"), Some(legend), "legend entry");
-    assert_eq!(size_of(drawn, "beta"), Some(legend), "legend entry");
+    assert!(close(size_of(drawn, "alpha"), legend), "legend entry");
+    assert!(close(size_of(drawn, "beta"), legend), "legend entry");
     let note = drawn
         .iter()
         .find(|item| item.text.starts_with("data points shown: "))
         .expect("count note");
-    assert_eq!(note.size, Some(text), "count note");
+    assert!(close(note.size, text), "count note");
 }
 
 /// The size options reach each text category and the titles of the other figure frames.
@@ -311,15 +313,25 @@ fn text_size_options_reach_each_text_category() {
     assert!((title - 13.0 * 15.0 / 18.0).abs() <= 1e-12, "{title}");
 }
 
-/// The default options keep the former figure text sizes.
+/// The default options draw the full-width size table: 10, 10, 11, 12, and 10 points.
 #[test]
-fn default_text_sizes_keep_the_current_figure_text() {
+fn default_text_sizes_follow_the_size_table() {
     let options = FigureOptions {
         title: "Sizes".into(),
         ..FigureOptions::default()
     };
     let drawn = texts(&curves(options).svg);
-    assert_categories(&drawn, [12.0, 14.0, 16.0, 18.0, 14.0]);
+    let points = |size: f64| size * 100.0 / 72.0;
+    assert_categories(
+        &drawn,
+        [
+            points(10.0),
+            points(10.0),
+            points(11.0),
+            points(12.0),
+            points(10.0),
+        ],
+    );
 }
 
 /// The interpreter decides the markup: `Tex` writes "m^3" as a power, and `None` keeps it literal.
@@ -358,15 +370,12 @@ fn literal_interpreter_keeps_carets_as_text() {
     assert_eq!(TextInterpreter::from_name("latex"), None);
 }
 
-/// Physical sizes convert at 96 pixels per inch, and invalid sizes leave the figure size unchanged.
+/// Physical sizes convert at 100 pixels per inch, and invalid sizes leave the figure size unchanged.
 #[test]
-fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
+fn physical_figure_sizes_convert_at_100_pixels_per_inch() {
     let vector = reference_vector("G197-figure-size-units.json");
     let mut checked = 0;
     for case in vector["cases"].as_array().expect("cases") {
-        if case["python_only"].as_bool() == Some(true) {
-            continue;
-        }
         let name = case["units"].as_str().expect("units");
         let units = LengthUnit::from_name(name).expect("a shared unit name");
         assert_eq!(units.as_str(), name);
@@ -375,7 +384,7 @@ fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
         options
             .set_figure_size([value("size", 0), value("size", 1)], units)
             .unwrap();
-        let expected = |i: usize| (value("size_inches", i) * 96.0).round() as u32;
+        let expected = |i: usize| (value("size_inches", i) * 100.0).round() as u32;
         assert_eq!(
             (options.width, options.height),
             (expected(0), expected(1)),
@@ -383,7 +392,7 @@ fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 4);
+    assert_eq!(checked, 5);
     for (size, units) in [
         ([2.0, 2.0], LengthUnit::Centimeters),
         ([0.0, 4.0], LengthUnit::Inches),
