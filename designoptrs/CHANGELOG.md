@@ -319,6 +319,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - 3D scene ticks keep zero and the end ticks, also at a box corner that two axes share, and each
   axis writes its labels with the fewest decimals that write all of them exactly. An axis whose
   box edge projects to less than 40 pixels has no ticks and no name.
+- 3D scenes paint each translucent surface in depth order with the markers, segments, and other
+  surfaces that it overlaps: the face that shows at a mark is painted before the mark when the mark
+  lies in front of the face plane, and after it when the mark lies behind. A mark that touches the
+  plane has no order. A surface splits into separate groups only where a mark must lie between two
+  of its faces, and only one group strokes an edge that two groups share.
 - 3D scenes size the view from the projected extent of the box and its text instead of a fixed
   room, so the box is larger in most figures.
 - The 3D scene note reads only "each axis normalized separately", and only with

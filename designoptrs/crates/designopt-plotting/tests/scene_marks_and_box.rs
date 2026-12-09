@@ -171,6 +171,54 @@ fn translucent_faces_sort_by_depth_with_markers() {
     assert!(surface < marker, "the far face is painted after the marker");
 }
 
+/// A tilted translucent face orders with a marker by its plane depth at the marker.
+#[test]
+fn tilted_face_orders_by_its_plane_at_the_marker() {
+    // From above, the depth is z, and the face plane reaches z = -0.5 at the marker's place.
+    let svg = |marker_z: f64| {
+        let scene = Scene3d {
+            points: vec![point(
+                [0.0, -0.5, marker_z],
+                BAD_COLOR,
+                SceneMarker::Disc,
+                PointRole::Mark,
+            )],
+            triangles: vec![Triangle3d {
+                points: [[-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [0.0, 1.0, 1.0]],
+                color: BLUE,
+                opacity: 0.5,
+                closed_surface: false,
+            }],
+            ..Scene3d::default()
+        };
+        let camera = Camera3d {
+            azimuth: 0.0,
+            elevation: 90.0,
+            ..Camera3d::default()
+        };
+        scene3d_svg(
+            &scene,
+            &camera,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap()
+        .svg
+    };
+    let face_first = |svg: &str| {
+        let data = &svg[svg.find("<g clip-path=\"url(#data)\">").unwrap()..];
+        data.find("<g opacity=\"0.500\"").unwrap() < data.find("fill=\"#ee6677\"").unwrap()
+    };
+    assert!(
+        face_first(&svg(0.0)),
+        "the face behind the marker covers it"
+    );
+    assert!(
+        !face_first(&svg(-0.8)),
+        "the face in front of the marker is under it"
+    );
+}
+
 /// Member-number chips at the top edge of a 3D truss without box axes stay inside the data area,
 /// also at the largest font size.
 #[test]

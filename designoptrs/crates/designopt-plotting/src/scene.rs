@@ -501,17 +501,23 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 ///
 /// # Translucent surfaces and back-face culling
 ///
-/// The translucent triangles of one color and opacity form one surface. Each face sorts by its
-/// own depth with the other marks. The faces of a surface share an SVG group that carries the
-/// opacity. Only a mark that lies in depth between faces whose screen boxes overlap its own can
-/// split the surface into several groups; the group order then keeps the depth order against
-/// that mark. Inside a group the faces are opaque and drawn far to near, so only the nearest face
-/// shows at each pixel. A viewing ray that meets a closed surface enters it
-/// through a front face before it can reach a back face, so a back face never shows. A translucent
-/// face with [`Triangle3d::closed_surface`] whose outward normal points away from the viewer is
-/// therefore not written. This about halves the size of a closed surface. Its written faces take
-/// a wider seam stroke, which grows the silhouette by 0.2 pixel. Faces of open surfaces and opaque
-/// faces are always written.
+/// The translucent triangles of one color and opacity form one surface. The faces of a surface
+/// share an SVG group that carries the opacity. Inside a group the faces are opaque and drawn far
+/// to near, so only the nearest face shows at each pixel. A surface splits into several groups
+/// only where the depth order needs it. A mark (a point, a segment, an opaque face, or a face of
+/// another surface) is compared with the face that shows at its place, the nearest face of the
+/// surface there: the mark is painted after that face when it lies in front of the face plane,
+/// and before the face when it lies behind it. A mark that touches the plane has no one correct
+/// order. Each written face strokes its edges with a thin seam in its own color, which closes the
+/// anti-aliasing cracks between neighboring faces. On an edge that two groups of one surface
+/// share, only the group painted first strokes it, so the seam does not show the opacity twice;
+/// a faint line can remain.
+///
+/// A viewing ray that meets a closed surface enters it through a front face before it can reach a
+/// back face, so a back face never shows. A translucent face with [`Triangle3d::closed_surface`]
+/// whose outward normal points away from the viewer is therefore not written. This about halves
+/// the size of a closed surface. Its written faces take a wider seam stroke, which grows the
+/// silhouette by 0.2 pixel. Faces of open surfaces and opaque faces are always written.
 ///
 /// # Counts
 ///
@@ -1635,7 +1641,12 @@ pub(crate) fn render_scene(
             draw.push((
                 depth,
                 Primitive::Surface(
-                    vec![(q, facing[index], t.closed_surface)],
+                    vec![SurfaceFace {
+                        points: q,
+                        facing: facing[index],
+                        closed: t.closed_surface,
+                        seams: [true; 3],
+                    }],
                     t.color,
                     t.opacity,
                 ),
@@ -1683,7 +1694,8 @@ pub(crate) fn render_scene(
     } else {
         corners.iter().map(|&c| project(c)[2]).sum::<f64>() / corners.len() as f64
     };
-    let draw = group_surfaces(draw, |primitive| primitive_extent(&canvas, primitive));
+    let mut draw = group_surfaces(&canvas, draw);
+    share_seams(&mut draw);
     for (depth, primitive) in &draw {
         match primitive {
             Primitive::Support(p, filled) => {
@@ -1756,7 +1768,7 @@ pub(crate) fn render_scene(
                 // group carries the shared style; `currentColor` takes the `color` of each face.
                 // Faces of closed surfaces take the wider seam, because their back faces are
                 // culled; when the group mixes both kinds, those faces state their own width.
-                let group_seam = if faces.iter().all(|face| face.2) {
+                let group_seam = if faces.iter().all(|face| face.closed) {
                     CULLED_SEAM_WIDTH
                 } else {
                     SEAM_WIDTH
@@ -1766,9 +1778,10 @@ pub(crate) fn render_scene(
                     "<g opacity=\"{opacity:.3}\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"{group_seam}\" stroke-linejoin=\"round\">"
                 )
                 .unwrap();
-                for (p, facing, closed) in faces {
-                    let d = face_path(&canvas, p);
-                    let seam = if *closed {
+                for face in faces {
+                    let d = face_path(&canvas, &face.points);
+                    let color = shade(*color, face.facing);
+                    let seam = if face.closed {
                         CULLED_SEAM_WIDTH
                     } else {
                         SEAM_WIDTH
@@ -1778,12 +1791,25 @@ pub(crate) fn render_scene(
                     } else {
                         format!(" stroke-width=\"{seam}\"")
                     };
+                    if face.seams == [true; 3] {
+                        write!(canvas.svg, "<path color=\"{color}\" d=\"{d}\"{width}/>").unwrap();
+                        continue;
+                    }
+                    // An edge that an earlier group of this surface strokes stays unstroked here
+                    // (see `share_seams`); the other edges take an open path with round ends.
                     write!(
                         canvas.svg,
-                        "<path color=\"{}\" d=\"{d}\"{width}/>",
-                        shade(*color, *facing)
+                        "<path color=\"{color}\" d=\"{d}\" stroke=\"none\"/>"
                     )
                     .unwrap();
+                    if face.seams.contains(&true) {
+                        write!(
+                            canvas.svg,
+                            "<path color=\"{color}\" d=\"{}\" fill=\"none\" stroke-linecap=\"round\"{width}/>",
+                            seam_path(&canvas, &face.points, face.seams)
+                        )
+                        .unwrap();
+                    }
                 }
                 canvas.svg.push_str("</g>");
             }
@@ -2603,140 +2629,520 @@ const SEAM_WIDTH: f64 = 0.4;
 /// drawing with back faces.
 const CULLED_SEAM_WIDTH: f64 = 0.8;
 
-/// One translucent face of a surface group: projected vertices, facing (see [`smooth_facing`]),
-/// and whether it belongs to a closed surface whose back faces are culled.
-type SurfaceFace = ([[f64; 3]; 3], f64, bool);
+/// One written translucent face of a surface group.
+#[derive(Clone, Copy)]
+struct SurfaceFace {
+    /// Projected vertices.
+    points: [[f64; 3]; 3],
+    /// How directly the face looks at the viewer; see [`smooth_facing`].
+    facing: f64,
+    /// Whether the face belongs to a closed surface whose back faces are culled.
+    closed: bool,
+    /// Whether the face strokes its edge `k`, from vertex `k` to vertex `k + 1` (see
+    /// [`share_seams`]).
+    seams: [bool; 3],
+}
 
-/// Join the one-face surfaces of a drawing list, in paint order, into surface groups.
+/// How a translucent face must be painted against a mark of the paint order.
+#[derive(Clone, Copy, PartialEq)]
+enum FaceOrder {
+    /// The face lies behind the mark: it is painted first.
+    Before,
+    /// The face lies in front of the mark: it is painted after it.
+    After,
+}
+
+/// A translucent face that [`group_surfaces`] places: its depth key, the face, and its [`Extent`].
+type FaceToPlace = (f64, SurfaceFace, Extent);
+
+/// A mark of the paint order: a primitive and the extents of what it paints, one for each face of
+/// a surface group and one for any other primitive, with the extent around them.
+struct Mark<'a> {
+    depth: f64,
+    primitive: Primitive<'a>,
+    extents: Vec<Extent>,
+    hull: Extent,
+}
+
+/// Place the one-face surfaces of a drawing list into surface groups, and return the paint order.
 ///
-/// Two primitives are ordered when their screen boxes overlap and their depth ranges are apart
-/// (see [`Extent`]); primitives whose depth ranges overlap, such as a marker on a surface, have
-/// no one correct order. The groups keep the paint order of every ordered pair. A face joins the
-/// open group of its surface, which is not painted yet. An open group is painted, and closed,
-/// just before the first primitive that is ordered with one of its faces, or at the end. A face
-/// of a surface without an open group joins the last painted group of the surface when the face
-/// is ordered with nothing painted after that group; otherwise it opens a new group. The faces of
-/// a group stay in paint order, far to near.
+/// Reference segments stay below and labels above every face, as the layer sort put them. The
+/// other primitives that are not translucent faces are the marks. Two marks that overlap on
+/// screen keep their order; marks that do not overlap can move past each other. Surfaces are
+/// placed one at a time, the surface whose nearest face is farthest first, and each placed group
+/// becomes a mark for the surfaces after it.
+///
+/// Each mark is compared with a surface at its probes (see [`mark_probes`]). At a probe, only the
+/// face that shows there is ordered with the mark: the nearest face of the surface whose screen
+/// triangle holds the probe. Inside a group, that face covers the faces behind it. The face plane
+/// at the probe decides: the face is painted before a mark in front of it and after a mark behind
+/// it. A mark that crosses the plane, as a ball as deep as its screen reach, has no order with the
+/// face, and neither has a mark that probes put on both sides of the face. The placement is then a
+/// topological sort in rounds:
+///
+/// 1. Paint, in order, each mark that waits for no face and overlaps no earlier mark that still
+///    waits.
+/// 2. When no more mark can be painted, paint every face that waits for no mark as one group, far
+///    to near.
+///
+/// Marks are painted as early as possible and faces as late as possible, so a surface splits only
+/// where a mark must lie between two of its faces. Marks wholly inside a closed surface and marks
+/// wholly in front of it therefore do not split it. When no mark and no face can be painted (a
+/// depth cycle, such as a steep face between two overlapping marks), the first waiting mark is
+/// painted.
+///
+/// Memory grows linearly with the primitives: the probe pairs, the waits, and the bins of one
+/// surface at a time. Each probe looks for the face that shows at it in one bin cell. Time grows
+/// with each surface times the marks placed before it, so many small overlapping surfaces cost
+/// time quadratic in their count.
 fn group_surfaces<'a>(
+    canvas: &Canvas,
     draw: Vec<(f64, Primitive<'a>)>,
-    extent: impl Fn(&Primitive<'a>) -> Extent,
 ) -> Vec<(f64, Primitive<'a>)> {
-    /// An open group: its surface, the depth of its first face, its faces, and their extents and
-    /// the screen box around them.
-    struct Open<'a> {
-        key: SurfaceKey,
-        depth: f64,
-        surface: Primitive<'a>,
-        faces: Vec<Extent>,
-        hull: [f64; 4],
-    }
-    /// The last painted group of a surface: its slot in the paint order and the extents painted
-    /// after it.
-    struct Painted {
-        key: SurfaceKey,
-        slot: usize,
-        after: Vec<Extent>,
-    }
-    /// Paint `entry` at the end, with the extents of what it paints.
-    fn paint<'a>(
-        out: &mut Vec<(f64, Primitive<'a>)>,
-        painted: &mut [Painted],
-        entry: (f64, Primitive<'a>),
-        extents: &[Extent],
-    ) {
-        for group in painted.iter_mut() {
-            group.after.extend_from_slice(extents);
-        }
-        out.push(entry);
-    }
-    /// Paint and close an open group.
-    fn close<'a>(out: &mut Vec<(f64, Primitive<'a>)>, painted: &mut Vec<Painted>, open: Open<'a>) {
-        let slot = out.len();
-        paint(out, painted, (open.depth, open.surface), &open.faces);
-        let last = Painted {
-            key: open.key,
-            slot,
-            after: Vec::new(),
-        };
-        match painted.iter_mut().find(|group| group.key == open.key) {
-            Some(group) => *group = last,
-            None => painted.push(last),
-        }
-    }
-    let ordered = |a: &Extent, b: &Extent| {
-        a[0] <= b[1] && b[0] <= a[1] && a[2] <= b[3] && b[2] <= a[3] && (a[5] < b[4] || b[5] < a[4])
-    };
-    // Whether `area` is ordered with a face of `group`; the screen box around the faces first
-    // rules out most primitives.
-    let meets = |group: &Open, area: &Extent| {
-        let h = group.hull;
-        h[0] <= area[1]
-            && area[0] <= h[1]
-            && h[2] <= area[3]
-            && area[2] <= h[3]
-            && group.faces.iter().any(|face| ordered(face, area))
-    };
-    let mut out: Vec<(f64, Primitive<'a>)> = Vec::with_capacity(draw.len());
-    let mut open: Vec<Open<'a>> = Vec::new();
-    let mut painted: Vec<Painted> = Vec::new();
+    let unit = (canvas.x.high - canvas.x.low) / canvas.width;
+    let (mut below, mut above) = (Vec::new(), Vec::new());
+    // Every mark stays at its place in `marks`; `order` holds the paint order of their indices.
+    let mut marks: Vec<Mark<'a>> = Vec::with_capacity(draw.len());
+    let mut surfaces: Vec<(SurfaceKey, Vec<FaceToPlace>)> = Vec::new();
     for (depth, primitive) in draw {
-        let area = extent(&primitive);
-        let key = match &primitive {
-            Primitive::Surface(_, color, opacity) => Some((*color, opacity.to_bits())),
-            _ => None,
-        };
-        // Close each open group of another surface that this primitive must cover.
-        let mut k = 0;
-        while k < open.len() {
-            if Some(open[k].key) != key && meets(&open[k], &area) {
-                close(&mut out, &mut painted, open.remove(k));
-            } else {
-                k += 1;
+        match &primitive {
+            Primitive::Line(_, line) if line.layer == LineLayer::Reference => {
+                below.push((depth, primitive));
+            }
+            Primitive::Label(..) => above.push((depth, primitive)),
+            Primitive::Surface(faces, color, opacity) => {
+                let key = (*color, opacity.to_bits());
+                let face = (depth, faces[0], primitive_extent(canvas, &primitive));
+                match surfaces.iter_mut().find(|(other, _)| *other == key) {
+                    Some((_, faces)) => faces.push(face),
+                    None => surfaces.push((key, vec![face])),
+                }
+            }
+            _ => {
+                let area = primitive_extent(canvas, &primitive);
+                marks.push(Mark {
+                    depth,
+                    primitive,
+                    extents: vec![area],
+                    hull: area,
+                });
             }
         }
-        let (Some(key), Primitive::Surface(face, color, opacity)) = (key, &primitive) else {
-            paint(&mut out, &mut painted, (depth, primitive), &[area]);
+    }
+    let mut order: Vec<usize> = (0..marks.len()).collect();
+    // The faces are in paint order, so the last face of a surface is its nearest one.
+    surfaces.sort_by(|a, b| a.1[a.1.len() - 1].0.total_cmp(&b.1[b.1.len() - 1].0));
+    for ((color, opacity), faces) in surfaces {
+        let points: Vec<[[f64; 3]; 3]> = faces.iter().map(|(_, face, _)| face.points).collect();
+        let bins = FaceBins::new(&points);
+        // A face joins one unit with each face that covers it: the nearest face at its center or
+        // at a corner, when that face lies more than one pixel nearer there (a union-find forest).
+        // The faces of a unit are placed together, so that inside their group the nearest face
+        // covers the others and the surface keeps one layer.
+        let mut root: Vec<usize> = (0..points.len()).collect();
+        let find = |root: &mut [usize], mut f: usize| {
+            while root[f] != f {
+                root[f] = root[root[f]];
+                f = root[f];
+            }
+            f
+        };
+        for f in 0..points.len() {
+            let p = points[f];
+            let center = [0, 1, 2].map(|i| (p[0][i] + p[1][i] + p[2][i]) / 3.0);
+            for [x, y, depth] in [center, p[0], p[1], p[2]] {
+                if let Some((g, cover)) = bins.nearest_over(&points, x, y)
+                    && cover > depth + unit
+                {
+                    let (a, b) = (find(&mut root, f), find(&mut root, g));
+                    root[a] = b;
+                }
+            }
+        }
+        let units: Vec<usize> = (0..points.len()).map(|f| find(&mut root, f)).collect();
+        // The order of each (unit, mark) pair that a probe sets; None marks a pair that probes
+        // put on both sides, such as a segment that pierces the surface.
+        let mut pairs: std::collections::HashMap<(usize, usize), Option<FaceOrder>> =
+            Default::default();
+        let hull = faces.iter().fold(
+            [
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |h, (_, _, a)| {
+                [
+                    h[0].min(a[0]),
+                    h[1].max(a[1]),
+                    h[2].min(a[2]),
+                    h[3].max(a[3]),
+                ]
+            },
+        );
+        let mut probes = Vec::new();
+        for (k, &m) in order.iter().enumerate() {
+            let mark = &marks[m];
+            let h = mark.hull;
+            if h[1] < hull[0] || hull[1] < h[0] || h[3] < hull[2] || hull[3] < h[2] {
+                continue;
+            }
+            let reach = reach(&mark.primitive) * unit;
+            mark_probes(mark, &points, &bins, &mut probes);
+            for &[x, y, depth] in &probes {
+                // The face that shows at the probe, the nearest face there, sets the order of its
+                // unit.
+                let Some((f, shown)) = bins.nearest_over(&points, x, y) else {
+                    continue;
+                };
+                // A mark that crosses the face plane, as a ball of its reach would, has no order.
+                let side = if shown < depth - reach {
+                    FaceOrder::Before
+                } else if shown > depth + reach {
+                    FaceOrder::After
+                } else {
+                    continue;
+                };
+                pairs
+                    .entry((units[f], k))
+                    .and_modify(|old| {
+                        if *old != Some(side) {
+                            *old = None;
+                        }
+                    })
+                    .or_insert(Some(side));
+            }
+        }
+        // Each unit waits for the marks that it must follow, and each mark for the units that it
+        // must follow. The lists name what to release when a unit or a mark is painted. A unit is
+        // named by its root face, and a mark by its place `k` in `order`.
+        let mut unit_waits = vec![0usize; faces.len()];
+        let mut mark_waits = vec![0usize; order.len()];
+        let mut units_after_mark: Vec<Vec<usize>> = vec![Vec::new(); order.len()];
+        let mut marks_after_unit: Vec<Vec<usize>> = vec![Vec::new(); faces.len()];
+        for ((u, k), side) in pairs {
+            match side {
+                Some(FaceOrder::After) => {
+                    unit_waits[u] += 1;
+                    units_after_mark[k].push(u);
+                }
+                Some(FaceOrder::Before) => {
+                    mark_waits[k] += 1;
+                    marks_after_unit[u].push(k);
+                }
+                None => {}
+            }
+        }
+        let mut painted = vec![false; order.len()];
+        let mut faces: Vec<Option<FaceToPlace>> = faces.into_iter().map(Some).collect();
+        let mut placed: Vec<usize> = Vec::with_capacity(order.len() + 1);
+        loop {
+            // 1. Paint each mark that waits for no face and overlaps no earlier waiting mark.
+            let mut waiting: Vec<usize> = Vec::new();
+            for k in 0..order.len() {
+                if painted[k] {
+                    continue;
+                }
+                let blocked = waiting
+                    .iter()
+                    .any(|&w| marks_overlap(&marks[order[w]], &marks[order[k]]));
+                if mark_waits[k] > 0 || blocked {
+                    waiting.push(k);
+                    continue;
+                }
+                for &u in &units_after_mark[k] {
+                    unit_waits[u] -= 1;
+                }
+                painted[k] = true;
+                placed.push(order[k]);
+            }
+            // 2. Paint every face whose unit waits for no mark as one group.
+            let ready: Vec<usize> = (0..faces.len())
+                .filter(|&f| faces[f].is_some() && unit_waits[units[f]] == 0)
+                .collect();
+            if ready.is_empty() {
+                // A depth cycle: the first waiting mark stops waiting and is painted next round.
+                match waiting.first() {
+                    Some(&k) => mark_waits[k] = 0,
+                    None => break,
+                }
+                continue;
+            }
+            let mut group = Mark {
+                depth: faces[ready[0]]
+                    .as_ref()
+                    .expect("ready faces are unpainted")
+                    .0,
+                primitive: Primitive::Surface(Vec::new(), color, f64::from_bits(opacity)),
+                extents: Vec::new(),
+                hull: [
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                ],
+            };
+            for f in ready {
+                let (_, face, area) = faces[f].take().expect("ready faces are unpainted");
+                if units[f] == f {
+                    for &k in &marks_after_unit[f] {
+                        mark_waits[k] = mark_waits[k].saturating_sub(1);
+                    }
+                }
+                if let Primitive::Surface(faces, ..) = &mut group.primitive {
+                    faces.push(face);
+                }
+                group.extents.push(area);
+                let h = group.hull;
+                group.hull = [
+                    h[0].min(area[0]),
+                    h[1].max(area[1]),
+                    h[2].min(area[2]),
+                    h[3].max(area[3]),
+                    h[4].min(area[4]),
+                    h[5].max(area[5]),
+                ];
+            }
+            marks.push(group);
+            placed.push(marks.len() - 1);
+        }
+        order = placed;
+    }
+    let mut marks: Vec<Option<Mark<'a>>> = marks.into_iter().map(Some).collect();
+    let painted = order.into_iter().map(|m| {
+        let mark = marks[m].take().expect("each mark is in the order once");
+        (mark.depth, mark.primitive)
+    });
+    below.into_iter().chain(painted).chain(above).collect()
+}
+
+/// Return whether two marks can paint the same pixel: whether an extent of one meets an extent of
+/// the other on screen.
+fn marks_overlap(a: &Mark, b: &Mark) -> bool {
+    boxes_meet(&a.hull, &b.hull)
+        && a.extents
+            .iter()
+            .any(|x| boxes_meet(x, &b.hull) && b.extents.iter().any(|y| boxes_meet(x, y)))
+}
+
+/// Return whether the screen boxes of two [`Extent`]s meet.
+fn boxes_meet(a: &Extent, b: &Extent) -> bool {
+    a[0] <= b[1] && b[0] <= a[1] && a[2] <= b[3] && b[2] <= a[3]
+}
+
+/// Write into `probes` the probes of a mark against a surface: the points `[x, y, depth]`, in
+/// projected units, at which [`group_surfaces`] compares the mark with the face that shows there.
+///
+/// Inputs: the mark, the projected faces of the surface and their bins, and the buffer to fill,
+/// which is cleared first.
+/// A point or a support is probed at its node and a segment at points spaced as the bin cells, at
+/// most 1025. An opaque face, and each face of a placed group, is probed at its center and at the
+/// center of each face of the surface that it covers on screen, so that a large face meets every
+/// face below or above it.
+fn mark_probes(mark: &Mark, faces: &[[[f64; 3]; 3]], bins: &FaceBins, probes: &mut Vec<[f64; 3]>) {
+    probes.clear();
+    let center = |p: &[[f64; 3]; 3]| [0, 1, 2].map(|i| (p[0][i] + p[1][i] + p[2][i]) / 3.0);
+    let mut cover = |area: &[[f64; 3]; 3]| {
+        probes.push(center(area));
+        // A face center inside the area lies in a cell that the area box meets, and the face is
+        // listed in that cell. Each face is taken only from the cell of its center.
+        let (xs, ys) = (area.map(|v| v[0]), area.map(|v| v[1]));
+        let (c0, r0) = bins.cell(
+            xs.into_iter().fold(f64::INFINITY, f64::min),
+            ys.into_iter().fold(f64::INFINITY, f64::min),
+        );
+        let (c1, r1) = bins.cell(
+            xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
+            ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
+        );
+        for row in r0..=r1 {
+            for column in c0..=c1 {
+                for &f in &bins.cells[row * bins.columns + column] {
+                    let [x, y, _] = center(&faces[f]);
+                    if bins.cell(x, y) != (column, row) {
+                        continue;
+                    }
+                    if let Some(depth) = depth_under(area, x, y) {
+                        probes.push([x, y, depth]);
+                    }
+                }
+            }
+        }
+    };
+    match &mark.primitive {
+        Primitive::Point(p, _) | Primitive::Support(p, _) => probes.push(*p),
+        Primitive::Line([a, b], _) => {
+            let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let steps = (length / bins.size).ceil().clamp(1.0, 1024.0) as usize;
+            probes.extend((0..=steps).map(|k| {
+                let t = k as f64 / steps as f64;
+                [0, 1, 2].map(|i| a[i] + t * (b[i] - a[i]))
+            }));
+        }
+        Primitive::Triangle(p, ..) => cover(p),
+        Primitive::Surface(group, ..) => group.iter().for_each(|face| cover(&face.points)),
+        // Labels are painted after every face.
+        Primitive::Label(..) => {}
+    }
+}
+
+/// The faces of one surface binned by their screen boxes, to find the faces over a point.
+///
+/// The cell side is the root mean square of the face box sides, but at least the box of all
+/// faces divided into about twice the root of the face count in each direction. So a face covers
+/// a few cells on average, the cells hold a number of entries linear in the faces, and the cell
+/// count is at most about four times the face count.
+struct FaceBins {
+    left: f64,
+    top: f64,
+    /// The side of a cell, in projected units.
+    size: f64,
+    columns: usize,
+    rows: usize,
+    /// The faces whose screen box meets each cell, row by row.
+    cells: Vec<Vec<usize>>,
+}
+
+impl FaceBins {
+    /// Bin projected faces.
+    fn new(faces: &[[[f64; 3]; 3]]) -> Self {
+        let bounds = |p: &[[f64; 3]; 3]| {
+            let (xs, ys) = (p.map(|v| v[0]), p.map(|v| v[1]));
+            [
+                xs.iter().copied().fold(f64::INFINITY, f64::min),
+                xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                ys.iter().copied().fold(f64::INFINITY, f64::min),
+                ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            ]
+        };
+        let boxes: Vec<[f64; 4]> = faces.iter().map(bounds).collect();
+        let all = boxes.iter().fold(
+            [
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].max(b[1]),
+                    a[2].min(b[2]),
+                    a[3].max(b[3]),
+                ]
+            },
+        );
+        let count = faces.len().max(1) as f64;
+        let mean_square = boxes
+            .iter()
+            .map(|b| (b[1] - b[0]) * (b[3] - b[2]))
+            .sum::<f64>()
+            / count;
+        let widest = (all[1] - all[0]).max(all[3] - all[2]);
+        let size = mean_square
+            .sqrt()
+            .max(widest / (2.0 * count.sqrt()).ceil())
+            .max(f64::MIN_POSITIVE);
+        let columns = ((all[1] - all[0]) / size) as usize + 1;
+        let rows = ((all[3] - all[2]) / size) as usize + 1;
+        let mut bins = FaceBins {
+            left: all[0],
+            top: all[2],
+            size,
+            columns,
+            rows,
+            cells: vec![Vec::new(); columns * rows],
+        };
+        for (f, b) in boxes.iter().enumerate() {
+            let (c0, r0) = bins.cell(b[0], b[2]);
+            let (c1, r1) = bins.cell(b[1], b[3]);
+            for row in r0..=r1 {
+                for column in c0..=c1 {
+                    bins.cells[row * columns + column].push(f);
+                }
+            }
+        }
+        bins
+    }
+
+    /// Return the column and row of the cell that holds `(x, y)`, clamped to the grid.
+    fn cell(&self, x: f64, y: f64) -> (usize, usize) {
+        let index =
+            |offset: f64, count: usize| ((offset / self.size).max(0.0) as usize).min(count - 1);
+        (
+            index(x - self.left, self.columns),
+            index(y - self.top, self.rows),
+        )
+    }
+
+    /// Return the nearest face over `(x, y)`, the face that shows there, with its depth there
+    /// (see [`depth_under`]), or None when no face lies over the point.
+    fn nearest_over(&self, faces: &[[[f64; 3]; 3]], x: f64, y: f64) -> Option<(usize, f64)> {
+        let (column, row) = self.cell(x, y);
+        self.cells[row * self.columns + column]
+            .iter()
+            .filter_map(|&f| Some((f, depth_under(&faces[f], x, y)?)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+}
+
+/// Return the depth of a projected face at `(x, y)` when the point lies inside the face on screen,
+/// by barycentric interpolation of the vertex depths. None outside the face and for a face seen
+/// edge-on.
+fn depth_under(face: &[[f64; 3]; 3], x: f64, y: f64) -> Option<f64> {
+    let (left, right) = (
+        face.iter().map(|v| v[0]).fold(f64::INFINITY, f64::min),
+        face.iter().map(|v| v[0]).fold(f64::NEG_INFINITY, f64::max),
+    );
+    let (low, high) = (
+        face.iter().map(|v| v[1]).fold(f64::INFINITY, f64::min),
+        face.iter().map(|v| v[1]).fold(f64::NEG_INFINITY, f64::max),
+    );
+    if x < left || x > right || y < low || y > high {
+        return None;
+    }
+    let area = toward_viewer(face);
+    if area == 0.0 {
+        return None;
+    }
+    let weight =
+        |a: &[f64; 3], b: &[f64; 3]| ((a[0] - x) * (b[1] - y) - (a[1] - y) * (b[0] - x)) / area;
+    let w = [
+        weight(&face[1], &face[2]),
+        weight(&face[2], &face[0]),
+        weight(&face[0], &face[1]),
+    ];
+    w.iter()
+        .all(|&v| v >= 0.0)
+        .then(|| w[0] * face[0][2] + w[1] * face[1][2] + w[2] * face[2][2])
+}
+
+/// Leave one seam stroke on each edge that two groups of one surface share.
+///
+/// Two groups of one surface are blended separately. Where both stroke a shared edge, the strokes
+/// overlap and the surface shows twice its opacity along a thin line. Each such edge therefore
+/// keeps the stroke of the group painted first; the face of a later group leaves that edge
+/// unstroked. A faint line can remain where the kept stroke reaches past the edge. Edges are
+/// matched by their projected end points, which faces that share a vertex share exactly.
+fn share_seams(draw: &mut [(f64, Primitive)]) {
+    let point = |v: &[f64; 3]| [v[0], v[1]].map(|c| if c == 0.0 { 0 } else { c.to_bits() });
+    let mut first_group: std::collections::HashMap<(SurfaceKey, [[u64; 2]; 2]), usize> =
+        Default::default();
+    for (index, (_, primitive)) in draw.iter_mut().enumerate() {
+        let Primitive::Surface(faces, color, opacity) = primitive else {
             continue;
         };
-        let (face, color, opacity) = (face.clone(), *color, *opacity);
-        let box_of = |a: &Extent| [a[0], a[1], a[2], a[3]];
-        if let Some(group) = open.iter_mut().find(|group| group.key == key) {
-            if let Primitive::Surface(faces, ..) = &mut group.surface {
-                faces.extend(face);
+        let surface = (*color, opacity.to_bits());
+        for face in faces.iter_mut() {
+            for k in 0..3 {
+                let (a, b) = (point(&face.points[k]), point(&face.points[(k + 1) % 3]));
+                let edge = if a <= b { [a, b] } else { [b, a] };
+                face.seams[k] = *first_group.entry((surface, edge)).or_insert(index) == index;
             }
-            let h = group.hull;
-            group.hull = [
-                h[0].min(area[0]),
-                h[1].max(area[1]),
-                h[2].min(area[2]),
-                h[3].max(area[3]),
-            ];
-            group.faces.push(area);
-        } else if let Some(slot) = painted
-            .iter()
-            .find(|group| group.key == key && !group.after.iter().any(|b| ordered(b, &area)))
-            .map(|group| group.slot)
-        {
-            if let Primitive::Surface(faces, ..) = &mut out[slot].1 {
-                faces.extend(face);
-            }
-            for group in painted.iter_mut().filter(|group| group.slot < slot) {
-                group.after.push(area);
-            }
-        } else {
-            open.push(Open {
-                key,
-                depth,
-                surface: Primitive::Surface(face, color, opacity),
-                faces: vec![area],
-                hull: box_of(&area),
-            });
         }
     }
-    for group in open {
-        close(&mut out, &mut painted, group);
-    }
-    out
 }
 
 /// The reach of a primitive: the screen box `[left, right, top, bottom]` in pixels that it can
@@ -2744,60 +3150,66 @@ fn group_surfaces<'a>(
 /// projected units. A marker reaches as far in depth as on the screen, as a ball would.
 type Extent = [f64; 6];
 
+/// Return how far a primitive paints past its projected points, in pixels, with one pixel for
+/// antialiasing. A label reaches everywhere, because labels are painted last.
+fn reach(primitive: &Primitive) -> f64 {
+    match primitive {
+        // A cross reaches 1.23 radii with its stroke, a ring one radius plus its stroke.
+        Primitive::Point(_, style) => 1.25 * style.radius + RING_WIDTH + 1.0,
+        Primitive::Line(_, style) => style.width / 2.0 + 1.0,
+        Primitive::Triangle(..) => SEAM_WIDTH / 2.0 + 1.0,
+        Primitive::Surface(..) => CULLED_SEAM_WIDTH / 2.0 + 1.0,
+        // The support triangle hangs below its apex at the node.
+        Primitive::Support(..) => {
+            crate::frame::SUPPORT_WIDTH.max(crate::frame::SUPPORT_HEIGHT) + 2.0
+        }
+        Primitive::Label(..) => f64::INFINITY,
+    }
+}
+
 /// Return the [`Extent`] of a primitive. A label returns the whole plane in front of every depth,
-/// because labels are painted last: every face is ordered before it.
+/// because labels are painted last.
 fn primitive_extent(canvas: &Canvas, primitive: &Primitive) -> Extent {
     // Projected units per pixel; one screen scale holds in both directions.
     let unit = (canvas.x.high - canvas.x.low) / canvas.width;
-    let around = |points: &mut dyn Iterator<Item = &[f64; 3]>, reach: f64| {
-        points.fold(
-            [
-                f64::INFINITY,
+    let reach = reach(primitive);
+    let points: Vec<&[f64; 3]> = match primitive {
+        Primitive::Point(p, _) | Primitive::Support(p, _) => vec![p],
+        Primitive::Line(p, _) => p.iter().collect(),
+        Primitive::Triangle(p, ..) => p.iter().collect(),
+        Primitive::Surface(faces, ..) => faces.iter().flat_map(|face| &face.points).collect(),
+        Primitive::Label(..) => {
+            return [
                 f64::NEG_INFINITY,
                 f64::INFINITY,
                 f64::NEG_INFINITY,
                 f64::INFINITY,
-                f64::NEG_INFINITY,
-            ],
-            |[left, right, top, bottom, low, high], p| {
-                let (x, y) = canvas.point(p[0], p[1]);
-                [
-                    left.min(x - reach),
-                    right.max(x + reach),
-                    top.min(y - reach),
-                    bottom.max(y + reach),
-                    low.min(p[2] - reach * unit),
-                    high.max(p[2] + reach * unit),
-                ]
-            },
-        )
+                f64::INFINITY,
+                f64::INFINITY,
+            ];
+        }
     };
-    match primitive {
-        // A cross reaches 1.23 radii with its stroke, a ring one radius plus its stroke.
-        Primitive::Point(p, style) => around(
-            &mut std::iter::once(p),
-            1.25 * style.radius + RING_WIDTH + 1.0,
-        ),
-        Primitive::Line(p, style) => around(&mut p.iter(), style.width / 2.0 + 1.0),
-        Primitive::Triangle(p, ..) => around(&mut p.iter(), SEAM_WIDTH / 2.0 + 1.0),
-        Primitive::Surface(faces, ..) => around(
-            &mut faces.iter().flat_map(|face| face.0.iter()),
-            CULLED_SEAM_WIDTH / 2.0 + 1.0,
-        ),
-        // The support triangle hangs below its apex at the node.
-        Primitive::Support(p, _) => around(
-            &mut std::iter::once(p),
-            crate::frame::SUPPORT_WIDTH.max(crate::frame::SUPPORT_HEIGHT) + 2.0,
-        ),
-        Primitive::Label(..) => [
+    points.into_iter().fold(
+        [
+            f64::INFINITY,
             f64::NEG_INFINITY,
             f64::INFINITY,
             f64::NEG_INFINITY,
             f64::INFINITY,
-            f64::INFINITY,
-            f64::INFINITY,
+            f64::NEG_INFINITY,
         ],
-    }
+        |[left, right, top, bottom, low, high], p| {
+            let (x, y) = canvas.point(p[0], p[1]);
+            [
+                left.min(x - reach),
+                right.max(x + reach),
+                top.min(y - reach),
+                bottom.max(y + reach),
+                low.min(p[2] - reach * unit),
+                high.max(p[2] + reach * unit),
+            ]
+        },
+    )
 }
 
 /// Draw one opaque projected face with its full style and the seam stroke in its own color.
@@ -2843,6 +3255,22 @@ fn face_path(canvas: &Canvas, p: &[[f64; 3]; 3]) -> String {
         t(q[2][0] - q[1][0]),
         t(q[2][1] - q[1][1])
     )
+}
+
+/// Return the SVG path data of the stroked edges of one projected face, such as
+/// `M1255.7,860.9L1253.9,859.6`: one subpath for each edge `k` with `seams[k]` set, from vertex
+/// `k` to vertex `k + 1`, on the 0.1-pixel grid of [`face_path`].
+fn seam_path(canvas: &Canvas, p: &[[f64; 3]; 3], seams: [bool; 3]) -> String {
+    let grid = |v: &[f64; 3]| {
+        let (x, y) = canvas.point(v[0], v[1]);
+        [x, y].map(|c| (c * 10.0).round() / 10.0 + 0.0)
+    };
+    let mut d = String::new();
+    for k in (0..3).filter(|&k| seams[k]) {
+        let (a, b) = (grid(&p[k]), grid(&p[(k + 1) % 3]));
+        write!(d, "M{},{}L{},{}", a[0], a[1], b[0], b[1]).unwrap();
+    }
+    d
 }
 
 /// Return the component of the face normal toward the viewer, `(q1 - q0) × (q2 - q0)` along the
@@ -2969,7 +3397,7 @@ enum Primitive<'a> {
     Triangle([[f64; 3]; 3], [u8; 3], f64),
     /// Written translucent faces of one color and opacity, far to near, drawn as one group (culled
     /// back faces are left out). It enters the depth sort with one face at its mean depth;
-    /// [`group_surfaces`] joins the faces.
+    /// [`group_surfaces`] joins the faces and [`share_seams`] sets their seams.
     Surface(Vec<SurfaceFace>, [u8; 3], f64),
     /// A label at its projected position, with its resolved text style.
     Label([f64; 3], &'a Label3d, SceneLabelStyle),
