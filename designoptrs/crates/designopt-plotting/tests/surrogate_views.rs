@@ -543,7 +543,7 @@ fn three_digits(value: f64) -> String {
     text.replace('-', "\u{2212}")
 }
 
-/// The per-fold figure draws one panel per fold with that fold's rows and metrics.
+/// The per-fold figure draws one panel per fold with its rows and metrics, and a pooled footer.
 #[test]
 fn per_fold_panels_match_the_reference_vector() -> Result<()> {
     let vector = reference_vector("G150-fold-panels.json");
@@ -612,6 +612,9 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
             "fold {fold}"
         );
     }
+    // The pooled footer draws the default measure name as mathematics, not as raw markup.
+    assert!(plot.svg.contains("all folds pooled: <tspan font-style=\"italic\">f</tspan>"));
+    assert!(!plot.svg.contains("$f_{1}$"));
     // A fold without a metric record reads unavailable for both metrics.
     let missing = [fold_views[0], None, fold_views[2]];
     let plot = cross_validation_svg(

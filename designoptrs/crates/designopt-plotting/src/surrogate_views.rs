@@ -2310,10 +2310,10 @@ pub fn cross_validation_svg(
     }
     // Per-fold panels show the metrics of one fold; the footer line under the panels gives the
     // pooled metrics of every measure, as in the Python view, so the reader can compare each
-    // fold with the whole.
+    // fold with the whole. The measure names carry markup, such as the default `$f_{1}$`.
     let mut footer = Vec::new();
     if per_fold && options.show_metrics {
-        footer.push(format!(
+        footer.push(text.markup(&format!(
             "all folds pooled: {}",
             (0..measures)
                 .map(|measure| format!(
@@ -2326,7 +2326,7 @@ pub fn cross_validation_svg(
                 ))
                 .collect::<Vec<_>>()
                 .join("; ")
-        ));
+        )));
     }
     if residuals {
         footer.push("error = held-out prediction − observation".into());
