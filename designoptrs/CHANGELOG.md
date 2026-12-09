@@ -43,7 +43,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `surrogate_sections_svg`, and `top_down_iteration_progress_svg`, the box note of a scatter matrix,
   and the `No finite results` note of an empty histogram. A note wider than the figure wraps after
   its separators, then at spaces; a panel grid no longer widens for its count note. A 3D scene with
-  labels keeps one line above its count note for the count of labels left out because they overlap.
+  labels keeps its own wrapped lines above its count note for the count of labels left out because
+  they overlap.
 - An SSO panel title that is wider than its panel wraps onto two lines, and shrinks only when two
   lines still do not fit, to at least 8 points.
 - Cross-validation markers follow the DesignOptPy point sizes: the table marker at opacity 0.9 up to

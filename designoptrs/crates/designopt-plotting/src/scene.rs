@@ -1321,8 +1321,11 @@ pub(crate) fn render_scene(
         colorbar_max_height: Some(320.0),
         left_margin: Some(SCENE_MARGIN),
         // The overlap of labels is known only after the layout, so a scene with a label keeps
-        // the line of the left-out label note.
-        reserve_note_line: scene.labels.iter().any(|label| finite(&label.position)),
+        // the lines of the left-out label note. At most every finite label is left out.
+        reserved_note: match scene.labels.iter().filter(|l| finite(&l.position)).count() {
+            0 => None,
+            labels => Some(left_out_note(labels)),
+        },
         ..Decor::default()
     };
     let shared_label = SceneLabelStyle {
@@ -1896,7 +1899,7 @@ pub(crate) fn render_scene(
     // Left-out labels are not shown, so they do not count as plotted. A note on the line above
     // the count note counts them.
     if hidden > 0 {
-        canvas.note_above_count(&format!("labels left out because they overlap: {hidden}"));
+        canvas.note_above_count(&left_out_note(hidden));
     }
     // A surface group holds many triangles, so the count uses the finite primitives, not the
     // entries of the drawing list.
@@ -3625,6 +3628,11 @@ enum Primitive<'a> {
     Label([f64; 3], &'a Label3d, SceneLabelStyle),
     /// A support triangle in screen space: the projected node and whether it is filled (pinned).
     Support([f64; 3], bool),
+}
+
+/// Return the note that counts the `hidden` labels a scene leaves out for overlap.
+fn left_out_note(hidden: usize) -> String {
+    format!("labels left out because they overlap: {hidden}")
 }
 
 /// Test all coordinates of one spatial point.

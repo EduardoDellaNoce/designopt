@@ -41,7 +41,7 @@ fn draw(scene: &Scene3d, normalize_axes: bool) -> String {
     .svg
 }
 
-/// The note of labels left out for overlap takes its own line above the count note.
+/// The note of labels left out for overlap wraps on its own lines above the count note.
 #[test]
 fn left_out_label_note_does_not_cross_the_count_note() {
     let mut scene = Scene3d {
@@ -58,24 +58,46 @@ fn left_out_label_note_does_not_cross_the_count_note() {
             text: format!("design {k}"),
         });
     }
-    let svg = draw(&scene, false);
-    // The opening tag of the text element that holds `content`.
-    let tag = |content: &str| {
-        let end = svg.find(content).expect(content);
-        let start = svg[..end].rfind("<text").unwrap();
-        svg[start..end].to_string()
+    let default = FigureOptions::default();
+    let narrow = FigureOptions {
+        width: 340,
+        height: 400,
+        legend_font_size: 24.0,
+        ..FigureOptions::default()
     };
-    let baseline = |tag: &str| -> f64 {
-        let rest = &tag[tag.find(" y=\"").unwrap() + 4..];
-        rest[..rest.find('"').unwrap()].parse().unwrap()
-    };
-    let hidden = tag(">labels left out because they overlap: 4<");
-    let count = tag(">designs shown: 5; omitted as nonfinite: 0<");
-    let size = FigureOptions::default().legend_font_size;
-    assert!(
-        baseline(&count) - baseline(&hidden) >= size,
-        "{hidden} {count}"
-    );
+    for (figure, wrapped) in [(default, false), (narrow, true)] {
+        let svg = scene3d_svg(
+            &scene,
+            &Camera3d::default(),
+            &figure,
+            &AxesOptions::default(),
+        )
+        .unwrap()
+        .svg;
+        // The baseline and the content of each text element, in document order.
+        let texts: Vec<(f64, &str)> = svg
+            .split("<text ")
+            .skip(1)
+            .filter_map(|element| {
+                let rest = &element[element.find(" y=\"")? + 4..];
+                let content = &element[element.find('>')? + 1..element.find("</text>")?];
+                Some((rest[..rest.find('"')?].parse().ok()?, content))
+            })
+            .collect();
+        let count = texts.len() - 1;
+        assert_eq!(texts[count].1, "designs shown: 5; omitted as nonfinite: 0");
+        let first = texts
+            .iter()
+            .position(|(_, content)| content.starts_with("labels left out"))
+            .expect("the left-out label note");
+        let note: Vec<&str> = texts[first..count].iter().map(|(_, line)| *line).collect();
+        assert_eq!(note.join(" "), "labels left out because they overlap: 4");
+        assert_eq!(note.len() > 1, wrapped, "{note:?}");
+        // Each line, also the last note line above the count line, is one legend size lower.
+        for pair in texts[first..].windows(2) {
+            assert!(pair[1].0 - pair[0].0 >= figure.legend_font_size, "{pair:?}");
+        }
+    }
 }
 
 /// The footer counts the 150 designs, not the support-vector rings drawn over 84 of them.

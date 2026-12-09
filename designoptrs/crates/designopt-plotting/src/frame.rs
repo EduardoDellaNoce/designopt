@@ -26,6 +26,7 @@
 //! axis has no shared power-of-ten factor.
 
 use crate::fonts::text_width;
+use crate::panels::{COUNT_LINE_GAP, count_lines, write_count_lines};
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, GRID, GRID_PIXELS, LEGEND_COLUMN_GAP, LEGEND_HANDLE_GAP,
     LEGEND_HANDLE_LENGTH, LEGEND_ROW_GAP, MUTED_TEXT, MarkerShape, SPINE_PIXELS, TEXT, hex,
@@ -454,9 +455,11 @@ pub(crate) struct Decor {
     /// Reserve the band of the horizontal-axis label also when the label is empty, so panels
     /// of one matrix row get the same data height.
     pub(crate) reserve_x_label: bool,
-    /// Reserve one line above the count note, for a note that the view writes only after its
-    /// layout: a scene with labels counts there the labels that it leaves out for overlap.
-    pub(crate) reserve_note_line: bool,
+    /// Escaped widest text of a note that the view writes only after its layout, with
+    /// [`Canvas::note_above_count`]. The figure reserves the lines that this text needs at the
+    /// figure width above the count note. A scene with labels counts there the labels that it
+    /// leaves out for overlap. `None` reserves nothing.
+    pub(crate) reserved_note: Option<String>,
     /// Reserve the band of the title also when the title is empty, so the panels of one stack,
     /// of which only the first carries the title, get the same data height.
     pub(crate) reserve_title: bool,
@@ -501,7 +504,7 @@ impl Default for Decor {
             top_band: None,
             items: "items",
             reserve_x_label: false,
-            reserve_note_line: false,
+            reserved_note: None,
             reserve_title: false,
             colorbar_max_height: None,
             grid: true,
@@ -667,10 +670,6 @@ pub(crate) fn scaled_count_note(
 /// area keeps at least the height that it has in a figure of this height, unless both ranges are
 /// explicit.
 const MIN_FIGURE_HEIGHT: f64 = 200.0;
-
-/// Gap between the note line that [`Decor::reserve_note_line`] keeps and the count note line, in
-/// pixels.
-const NOTE_LINE_GAP: f64 = 4.0;
 
 /// Return the input error "this plot draws linear axes only: set x_scale and y_scale to linear"
 /// unless `axes.x_scale` and `axes.y_scale` are both [`AxisScale::Linear`].
@@ -847,11 +846,10 @@ impl Canvas {
             tick_band + if label_band { text.label + 10.0 } else { 0.0 } + text.legend + 6.0
         } else {
             text.legend + 12.0
-        } + if decor.reserve_note_line {
-            text.legend + NOTE_LINE_GAP
-        } else {
-            0.0
-        };
+        } + decor.reserved_note.as_ref().map_or(0.0, |note| {
+            count_lines(note, figure_width, text.legend).len() as f64
+                * (text.legend + COUNT_LINE_GAP)
+        });
         // Horizontal layout: the color key on the right of the data area. Left of the bar, a mark
         // column holds the labels of the data extremes inside the key ("min −1.75"); right of
         // the bar, the label column holds the tick labels and the end labels.
@@ -1341,17 +1339,22 @@ impl Canvas {
         self.finish_with_note(&note, plotted, nonfinite + nonpositive)
     }
 
-    /// Write an escaped note centered on the line that [`Decor::reserve_note_line`] keeps above
-    /// the count note. The data group stays open.
+    /// Write an escaped note on the lines that [`Decor::reserved_note`] keeps above the count
+    /// note: centered, at the legend size, and wrapped to the figure width. The note must not be
+    /// wider than the reserved text, or its first lines leave the reserved band. The data group
+    /// stays open.
     pub(crate) fn note_above_count(&mut self, note: &str) {
-        write!(
-            self.svg,
-            "</g><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{note}</text><g>",
-            self.figure_width / 2.0,
-            self.figure_height - 7.0 - self.text.legend - NOTE_LINE_GAP,
-            self.text.legend
-        )
-        .unwrap();
+        let lines = count_lines(note, self.figure_width, self.text.legend);
+        self.svg.push_str("</g>");
+        // The last note line sits one line step above the count note line.
+        write_count_lines(
+            &mut self.svg,
+            &lines,
+            self.figure_width,
+            self.figure_height - self.text.legend - COUNT_LINE_GAP,
+            self.text.legend,
+        );
+        self.svg.push_str("<g>");
     }
 
     /// Close the data group and the document with a given count note (escaped markup).
