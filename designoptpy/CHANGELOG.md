@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `plot_point_optimization_contour_2d` draws an equal-scale map in the ISO landscape shape,
+  not a square: the key beside the map took width, so the square figure left white bands above
+  and below the map. The map now takes about 85 % of the figure height instead of 68 %.
 - The seven figure shapes are documented as defaults that the views choose, not as the only
   allowed sizes; 2:1 is the widest advised shape for a row of panels. The movable-node truss
   example draws a planar truss wider than 3:1 (36-coordinate-planar) in a 4:1 band under its
