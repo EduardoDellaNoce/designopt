@@ -257,13 +257,10 @@ fn subset_face(
     let mut remapper = subsetter::GlyphRemapper::new();
     // The first glyph of every font is the .notdef glyph.
     remapper.remap(0);
-    let mut map: Vec<(u16, u16)> = Vec::new();
+    let mut map: Vec<(u32, u16)> = Vec::new();
     for &character in characters {
-        if let (Ok(code), Some(glyph)) = (
-            u16::try_from(u32::from(character)),
-            face.glyph_index(character),
-        ) {
-            map.push((code, remapper.remap(glyph.0)));
+        if let Some(glyph) = face.glyph_index(character) {
+            map.push((u32::from(character), remapper.remap(glyph.0)));
         }
     }
     let subset = subsetter::subset(data, 0, &remapper)
@@ -294,20 +291,29 @@ fn read_tables(font: &[u8]) -> Option<Vec<([u8; 4], Vec<u8>)>> {
         .collect()
 }
 
-/// Return a cmap table with one format 4 subtable (Windows platform, Unicode BMP encoding) that
-/// maps each (character code, glyph) pair of `map`, sorted by code.
+/// Return a cmap table that maps each (character code, glyph) pair of `map`, sorted by code.
 ///
-/// Each character gets a segment of its own, with the glyph as an offset (idDelta) from the code;
-/// the closing segment at U+FFFF that the format requires follows.
-fn character_map(map: &[(u16, u16)]) -> Vec<u8> {
-    let mut segments: Vec<(u16, u16)> = map.to_vec();
-    segments.sort_unstable();
+/// The table has two Windows-platform subtables. Format 4 (Unicode BMP encoding) holds the codes
+/// up to U+FFFF, for readers that know only this format. Format 12 (Unicode full encoding) holds
+/// all codes, including mathematical letters such as U+1D703 above U+FFFF, which format 4 cannot
+/// express. Each character gets a segment or group of its own.
+fn character_map(map: &[(u32, u16)]) -> Vec<u8> {
+    let mut map: Vec<(u32, u16)> = map.to_vec();
+    map.sort_unstable();
+    let push = |value: u16, bytes: &mut Vec<u8>| bytes.extend_from_slice(&value.to_be_bytes());
+    let push32 = |value: u32, bytes: &mut Vec<u8>| bytes.extend_from_slice(&value.to_be_bytes());
+
+    // Format 4: each BMP code is a segment with the glyph as an offset (idDelta) from the code;
+    // the closing segment at U+FFFF that the format requires follows.
+    let mut segments: Vec<(u16, u16)> = map
+        .iter()
+        .filter_map(|&(code, glyph)| Some((u16::try_from(code).ok()?, glyph)))
+        .collect();
     segments.push((0xFFFF, 0));
     let count = segments.len() as u16;
     let entry_selector = 15 - count.leading_zeros() as u16;
     let search_range = 2 * (1 << entry_selector);
-    let mut subtable: Vec<u8> = Vec::new();
-    let push = |value: u16, bytes: &mut Vec<u8>| bytes.extend_from_slice(&value.to_be_bytes());
+    let mut basic: Vec<u8> = Vec::new();
     let length = 16 + 8 * usize::from(count);
     for value in [
         4,
@@ -318,14 +324,14 @@ fn character_map(map: &[(u16, u16)]) -> Vec<u8> {
         entry_selector,
         2 * count - search_range,
     ] {
-        push(value, &mut subtable);
+        push(value, &mut basic);
     }
     for &(code, _) in &segments {
-        push(code, &mut subtable); // endCode
+        push(code, &mut basic); // endCode
     }
-    push(0, &mut subtable); // reservedPad
+    push(0, &mut basic); // reservedPad
     for &(code, _) in &segments {
-        push(code, &mut subtable); // startCode
+        push(code, &mut basic); // startCode
     }
     for &(code, glyph) in &segments {
         // idDelta: glyph = (code + delta) mod 65536; the closing segment maps to glyph 0.
@@ -334,17 +340,36 @@ fn character_map(map: &[(u16, u16)]) -> Vec<u8> {
         } else {
             glyph.wrapping_sub(code)
         };
-        push(delta, &mut subtable);
+        push(delta, &mut basic);
     }
     for _ in &segments {
-        push(0, &mut subtable); // idRangeOffset
+        push(0, &mut basic); // idRangeOffset
     }
+
+    // Format 12: each code is a group of one (start code, end code, start glyph).
+    let mut full: Vec<u8> = Vec::new();
+    push(12, &mut full);
+    push(0, &mut full); // reserved
+    push32((16 + 12 * map.len()) as u32, &mut full); // length
+    push32(0, &mut full); // language
+    push32(map.len() as u32, &mut full);
+    for &(code, glyph) in &map {
+        push32(code, &mut full);
+        push32(code, &mut full);
+        push32(u32::from(glyph), &mut full);
+    }
+
     let mut table = Vec::new();
-    for value in [0_u16, 1, 3, 1] {
-        push(value, &mut table); // version 0, one subtable, platform 3, encoding 1
+    push(0, &mut table); // version
+    push(2, &mut table); // two subtables, sorted by platform and encoding
+    let header = 4 + 2 * 8;
+    for (encoding, offset) in [(1_u16, header), (10, header + basic.len())] {
+        push(3, &mut table); // Windows platform
+        push(encoding, &mut table);
+        push32(offset as u32, &mut table);
     }
-    table.extend_from_slice(&12_u32.to_be_bytes());
-    table.extend_from_slice(&subtable);
+    table.extend_from_slice(&basic);
+    table.extend_from_slice(&full);
     table
 }
 

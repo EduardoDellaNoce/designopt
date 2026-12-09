@@ -30,11 +30,11 @@ fn decode_base64(text: &str) -> Vec<u8> {
     bytes
 }
 
-/// The embedded faces map every drawn character, Roman and italic, and leave the figure as it was.
+/// The embedded faces map every drawn character, including one above U+FFFF, and keep the figure.
 #[test]
 fn embedded_subset_maps_every_drawn_character_of_its_face() {
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"300\" height=\"60\">\
-        <g font-family=\"'CMU Serif'\"><text x=\"4\" y=\"20\">Good &amp; bad: 12 \u{2212}3<title>hover</title></text>\
+        <g font-family=\"'CMU Serif'\"><text x=\"4\" y=\"20\">Good &amp; bad: 12 \u{2212}3 \u{1D703}<title>hover</title></text>\
         <text x=\"4\" y=\"40\"><tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">r1</tspan></text></g></svg>";
     let plot = SvgPlot {
         svg: svg.into(),
@@ -67,10 +67,11 @@ fn embedded_subset_maps_every_drawn_character_of_its_face() {
     );
     for (style, font) in &fonts {
         let face = ttf_parser::Face::parse(font, 0).expect("the subset is an OpenType font");
+        // The mixed element puts all its characters in both faces.
         let drawn = if style == "italic" {
-            "x"
+            "xr1"
         } else {
-            "Good& bad:12\u{2212}3r1"
+            "Good& bad:12\u{2212}3\u{1D703}xr1"
         };
         for character in drawn.chars() {
             let glyph = face.glyph_index(character);
