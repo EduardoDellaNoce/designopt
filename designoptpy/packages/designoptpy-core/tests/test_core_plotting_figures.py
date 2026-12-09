@@ -312,6 +312,24 @@ def test_save_figure_caps_the_long_side_of_a_large_raster_image(
     assert "(1920x960 pixels, 160 DPI: the 1920-pixel cap)" in capsys.readouterr().out
 
 
+def test_save_figure_caps_the_saved_image_also_past_the_canvas(
+    figure: Figure, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The cap and its console line use the saved image: a crop past the canvas, a fractional size."""
+    figure.set_size_inches(6.0, 3.0)
+    figure.add_subplot().plot([0, 1], [0, 1])
+    figure.text(1.35, 0.5, "Outside annotation", fontsize=18)
+    save_figure(figure, tmp_path / "cropped", crop=True, pickle_file=False)
+    figure.clear()
+    figure.set_size_inches(12.004, 6.004)
+    save_figure(figure, tmp_path / "fractional", pickle_file=False)
+    console = capsys.readouterr().out
+    for name in ("cropped", "fractional"):
+        with Image.open(tmp_path / f"{name}.png") as image:
+            assert max(image.size) <= 1920
+            assert f"({image.size[0]}x{image.size[1]} pixels" in console
+
+
 def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:
     """A size in centimeters converts at 2.54 centimeters per inch."""
     assert set_figure_size(figure, [10, 5], units="centimeters") is figure
