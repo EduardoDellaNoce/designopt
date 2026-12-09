@@ -69,6 +69,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core.plotting import save_figure
 from designoptpy.core.plotting.style import (
+    FONT_SIZE,
     ITEM_COLORS,
     NEUTRAL_COLOR,
     TOL_BRIGHT,
@@ -294,9 +295,10 @@ def draw_family_figures(
         # the caller shows them, and the convergence figures, which are only saved, at all.
         # plt.ioff() turns it off here and restores it on exit. The figures, axes, and texts
         # are created inside the style context, because Matplotlib copies most settings when
-        # it creates an artist. The text scales with the base size (see the Notes); 12 points
-        # is the default text size of the shared style.
-        with plt.ioff(), plt.rc_context(figure_style(font_size=12.0 * _text_scale(settings))):
+        # it creates an artist. The text scales with the base size (see the Notes) of the
+        # shared style, FONT_SIZE.
+        base_size = FONT_SIZE * _text_scale(settings)
+        with plt.ioff(), plt.rc_context(figure_style(font_size=base_size)):
             if search_metric_figures and data.search_metrics is not None:
                 started = time.perf_counter()
                 print("Drawing the convergence figures of every SSO search.", flush=True)

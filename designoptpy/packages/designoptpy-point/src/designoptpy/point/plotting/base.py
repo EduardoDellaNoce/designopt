@@ -92,12 +92,14 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
     ITEMS_PER_LINE_STYLE,
+    LEGEND_SPACING,
     NEUTRAL_COLOR,
     FigureColumn,
     darker_color,
     figure_style,
     is_light_color,
     item_color,
+    text_size,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.problem import (
@@ -339,10 +341,13 @@ class PlotOptions(ImmutableArrayRecord):
         Options for the z-axis label of each three-dimensional axes.
     show_grid : bool | str, default=True
         True shows the major grid and False hides it. ``"minor"`` also shows minor gridlines.
-    axis_font_size : float, default=12.0
-        Font size of tick labels and axis labels, in points, finite and positive.
-    title_font_size : float, default=14.0
-        Font size of the axes titles, in points, finite and positive.
+    axis_font_size : float | None, default=None
+        Font size of tick labels and axis labels, in points, finite and positive. None keeps
+        the tick-label and axis-label sizes of the shared style
+        (:data:`designoptpy.core.plotting.style.TEXT_SIZE_FACTORS`).
+    title_font_size : float | None, default=None
+        Font size of the axes titles, in points, finite and positive. None keeps the
+        panel-title size of the shared style.
 
     Raises
     ------
@@ -364,8 +369,8 @@ class PlotOptions(ImmutableArrayRecord):
     ylabel_options: Mapping[str, Any] | None = None
     zlabel_options: Mapping[str, Any] | None = None
     show_grid: bool | str = True
-    axis_font_size: float = 12.0
-    title_font_size: float = 14.0
+    axis_font_size: float | None = None
+    title_font_size: float | None = None
 
     def __post_init__(self) -> None:
         """Validate the fields and store read-only copies; the class docstring states the rules."""
@@ -392,6 +397,8 @@ class PlotOptions(ImmutableArrayRecord):
             if value is not None and not isinstance(value, Mapping):
                 raise TypeError(f"{name} must be a mapping when supplied.")
         for name in ("axis_font_size", "title_font_size"):
+            if getattr(self, name) is None:
+                continue
             value = float(getattr(self, name))
             if value <= 0.0 or not np.isfinite(value):
                 raise ValueError(f"{name} must be finite and positive.")
@@ -1769,7 +1776,7 @@ def _field_colorbar(
         cax=colorbar_axis,
         label=f"{label}, levels at quantiles" if quantile_levels else label,
     )
-    label_size = 0.85 * plt.rcParams["font.size"]
+    label_size = text_size("tick")
     colorbar.ax.tick_params(labelsize=label_size)
     if filled is not None:
         colorbar.add_lines(lines)
@@ -1822,12 +1829,12 @@ def _legend_above(
     labels : Sequence[str] | None
         Entry texts; None uses the labels of ``handles``.
     title : str | None
-        Left-aligned legend title, or None.
+        Legend title, centered above the entries, or None.
     max_columns : int
         Largest number of columns.
     heading : bool
-        True sets the title in the panel-title size, as the name of the panel; False in the
-        legend size, as a note about the panel.
+        True sets the title in the panel-title size, as the name of the panel; False makes it a
+        note about the panel, in the note size and color of the shared style.
     width_factor : float
         Largest width of the entries, as a multiple of the axes width. A panel with a colorbar
         beside it can take a wider legend.
@@ -1857,8 +1864,16 @@ def _legend_above(
     box = axis.get_window_extent()
     root = axis.get_figure(root=True)
     figure_width = box.x1 if root is None else root.get_window_extent().width
-    # The legend starts at the left edge of the axes and must also end inside the figure.
-    limit = min(width_factor * box.width, figure_width - box.x0 - 6.0)
+    center = 0.5 * (box.x0 + box.x1)
+    start = _LEGEND_COLUMN_STARTS.get(axis)
+    # A centered legend must end inside the figure on both sides; a column legend can start at
+    # the left edge of its grid column instead (see _build_legend).
+    room = (
+        2.0 * min(center, figure_width - center) - 12.0
+        if start is None
+        else (1.0 - start) * figure_width - 6.0
+    )
+    limit = min(width_factor * box.width, room)
     chosen = 1
     for columns in range(min(max_columns, len(handles)), 0, -1):
         # Balanced rows: the same row count with the fewest columns.
@@ -1881,7 +1896,10 @@ _LEGEND_COLUMN_STARTS: WeakKeyDictionary[Axes, float] = WeakKeyDictionary()
 
 
 def _place_legend_in_column(axis: Axes, start: float) -> None:
-    """Start the present and later legends above an axes at the left edge of its grid column.
+    """Let legends above an axes start at the left edge of its grid column when they are wide.
+
+    A later legend of :func:`_build_legend` is centered over the axes. When that would reach
+    left of the grid column, it starts at the left edge of the column instead.
 
     Parameters
     ----------
@@ -1929,9 +1947,10 @@ def _build_legend(
     """Build the legend above one axes with a given number of columns.
 
     Matplotlib lays out the columns of a legend once, when it is built, so a legend with another
-    column count is a new legend. The legend replaces an earlier legend of the axes. It starts at
-    the left edge of the axes, or of its grid column for a column legend
-    (:func:`_place_legend_in_column`).
+    column count is a new legend. The legend replaces an earlier legend of the axes. It is
+    centered over the axes. A column legend (:func:`_place_legend_in_column`) wider than that
+    allows starts at the left edge of its grid column instead, so it does not reach into the
+    column to its left.
 
     Parameters
     ----------
@@ -1944,9 +1963,10 @@ def _build_legend(
     columns : int
         Number of columns, positive.
     title : str | None
-        Left-aligned title, or None.
+        Title, centered above the entries, or None.
     heading : bool
-        True sets the title in the panel-title size; False in the legend size.
+        True sets the title in the panel-title size; False makes it a note: the note size and
+        the note color of the shared style.
     fonts : tuple[FontProperties, FontProperties | None] | None
         Entry and title fonts of a legend that this one replaces, or None for the fonts of the
         current style. A rebuilt legend can be built after its style context has ended.
@@ -1957,31 +1977,18 @@ def _build_legend(
         The new legend.
     """
     entry_font, title_font = fonts if fonts is not None else (None, None)
-    # A column legend (_place_legend_in_column) starts at a figure x position, just above the
-    # axes.
-    start = _LEGEND_COLUMN_STARTS.get(axis)
-    root = axis.get_figure(root=True)
-    anchor: dict[str, Any] = (
-        {"bbox_to_anchor": (0.0, 1.01)}
-        if start is None or root is None
-        else {
-            "bbox_to_anchor": (start, 1.01),
-            "bbox_transform": blended_transform_factory(root.transFigure, axis.transAxes),
-        }
-    )
     legend = axis.legend(
         handles,
         labels,
         prop=entry_font,
-        loc="lower left",
-        **anchor,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.01),
         ncols=columns,
         frameon=False,
         borderaxespad=0.2,
-        handlelength=1.6,
-        handletextpad=0.5,
-        columnspacing=1.2,
-        alignment="left",
+        alignment="center",
+        # Explicit, because animation frames rebuild legends outside the style context.
+        **LEGEND_SPACING,
         # A tuple of symbols shows them side by side, for example the first and the last color
         # of an order.
         handler_map={tuple: HandlerTuple(ndivide=None, pad=0.2)},
@@ -1989,13 +1996,26 @@ def _build_legend(
     if title is not None:
         legend.set_title(
             title,
-            prop=title_font
-            or FontProperties(
-                size=plt.rcParams["axes.titlesize" if heading else "legend.fontsize"]
-            ),
+            prop=title_font or FontProperties(size=text_size("panel_title" if heading else "note")),
         )
-        # Lines of a note title get room for subscripts and superscripts.
+        # Lines of a note title get room for subscripts and superscripts, and each line is
+        # centered, not only the block.
         legend.get_title().set_linespacing(1.3)
+        legend.get_title().set_multialignment("center")
+        if not heading:
+            legend.get_title().set_color(NEUTRAL_COLOR)
+    # A column legend (_place_legend_in_column) wider than its centered place allows starts at
+    # the left edge of its grid column, a figure x position, just above the axes.
+    start = _LEGEND_COLUMN_STARTS.get(axis)
+    root = axis.get_figure(root=True)
+    if start is not None and root is not None:
+        box = axis.get_window_extent()
+        half = 0.5 * legend.get_window_extent().width
+        if 0.5 * (box.x0 + box.x1) - half < start * root.bbox.width:
+            legend.set_loc("lower left")
+            legend.set_bbox_to_anchor(
+                (start, 1.01), transform=blended_transform_factory(root.transFigure, axis.transAxes)
+            )
     _show_legend_symbols(legend)
     _LEGEND_SOURCES[legend] = (list(handles), columns, heading)
     if start is not None:
@@ -2262,9 +2282,6 @@ def _figure_legend_above(
             loc="outside upper center",
             ncols=columns,
             frameon=False,
-            handlelength=1.6,
-            handletextpad=0.5,
-            columnspacing=1.6,
         )
         _show_legend_symbols(legend)
         if legend.get_window_extent().width <= 0.96 * width:
@@ -2943,10 +2960,12 @@ def _finalize_plot(
         for line in axis.lines:
             if options.line_options is not None:
                 line.set(**dict(options.line_options))
-        axis.tick_params(labelsize=options.axis_font_size)
-        axis.xaxis.label.set_fontsize(options.axis_font_size)
-        axis.yaxis.label.set_fontsize(options.axis_font_size)
-        axis.title.set_fontsize(options.title_font_size)
+        if options.axis_font_size is not None:
+            axis.tick_params(labelsize=options.axis_font_size)
+            axis.xaxis.label.set_fontsize(options.axis_font_size)
+            axis.yaxis.label.set_fontsize(options.axis_font_size)
+        if options.title_font_size is not None:
+            axis.title.set_fontsize(options.title_font_size)
         if options.title_options is not None:
             axis.title.set(**dict(options.title_options))
         if options.xlabel_options is not None:

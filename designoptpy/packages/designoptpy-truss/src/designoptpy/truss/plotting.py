@@ -126,6 +126,7 @@ from designoptpy.core.plotting.style import (
     PHASE_COLOR,
     SIGNED_COLORMAP,
     TOL_BRIGHT,
+    text_size,
 )
 from designoptpy.core.validation import validate_integer
 from designoptpy.truss.analysis import _validate_connectivity
@@ -892,7 +893,7 @@ def plot_truss_response_ranking(
                 textcoords="offset points",
                 ha="center",
                 va="bottom" if level > 0.0 else "top",
-                fontsize="small",
+                fontsize=text_size("text"),
                 color=NEUTRAL_COLOR,
                 path_effects=[patheffects.withStroke(linewidth=3.0, foreground="white")],
                 zorder=2.7,
@@ -955,7 +956,7 @@ def plot_truss_response_ranking(
                     textcoords="offset points",
                     ha="left" if outer == 0 else "right",
                     va="bottom" if value >= 0.0 else "top",
-                    fontsize="small",
+                    fontsize=text_size("text"),
                     color=NEUTRAL_COLOR,
                 )
                 continue
@@ -969,7 +970,7 @@ def plot_truss_response_ranking(
                     textcoords="offset points",
                     ha="center",
                     va="bottom" if value >= 0.0 else "top",
-                    fontsize="small",
+                    fontsize=text_size("text"),
                     color=NEUTRAL_COLOR,
                 )
         if signed and count_labels is not None:
@@ -992,7 +993,7 @@ def plot_truss_response_ranking(
                     textcoords="offset points",
                     ha="center",
                     va=align,
-                    fontsize="small",
+                    fontsize=text_size("text"),
                     color=NEUTRAL_COLOR,
                 )
         axes.set_xlim(0.5 - 0.5 * float(dense), response.size + 0.5 + 0.5 * float(dense))
@@ -1015,8 +1016,8 @@ def plot_truss_response_ranking(
                 handles=handles,
                 title="labels: bar numbers" if named else None,
                 loc="upper left",
-                fontsize="small",
-                title_fontsize="small",
+                fontsize=text_size("legend"),
+                title_fontsize=text_size("legend"),
             )
         if count:
             # Headroom beyond the labeled ends keeps the element numbers inside the axes.
@@ -2569,7 +2570,7 @@ def _add_sign_key(collection: TrussLineCollection, negative_linestyle: LineStyle
     colorbar.ax.legend(
         handles,
         ["positive", "negative"],
-        fontsize="small",
+        fontsize=text_size("legend"),
         frameon=False,
         handlelength=2.4,
         borderaxespad=0.0,
@@ -3015,7 +3016,7 @@ def _add_midpoint_labels(
     defaults: dict[str, object] = {
         "horizontalalignment": "center",
         "verticalalignment": "center",
-        "fontsize": "small",
+        "fontsize": text_size("text"),
         "color": NEUTRAL_COLOR,
         "zorder": 3,
         "path_effects": [patheffects.withStroke(linewidth=2.5, foreground="white")],

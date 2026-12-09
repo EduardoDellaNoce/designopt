@@ -38,7 +38,7 @@ from matplotlib.widgets import Slider
 
 from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.io.outputs import rename_staged, staged_output_files
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, text_size
 from designoptpy.point.problem import _as_real_scalar
 
 from .base import _close_new_figures_on_error, _savefig_keywords, _sync_legend_entries
@@ -569,7 +569,7 @@ def plot_create_gif_video_slider(
             transform=slider.ax.transAxes,
             horizontalalignment="right",
             verticalalignment="top",
-            fontsize=0.8 * plt.rcParams["font.size"],
+            fontsize=text_size("note"),
             color=NEUTRAL_COLOR,
             gid=FADED_NOTE_GID,
         )

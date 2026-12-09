@@ -71,6 +71,7 @@ from designoptpy.core.plotting.style import (
     GOOD_COLOR,
     NEUTRAL_COLOR,
     figure_style,
+    text_size,
 )
 from designoptpy.surrogate.boundary_plotting import (
     _CONTOUR_STYLE,
@@ -1368,7 +1369,7 @@ def plot_classifier_slices(
                     f"slab {_two_decimals(float(edges[index]))} to "
                     f"{_two_decimals(float(edges[index + 1]))}"
                     + ("" if drawn else "\nno decision boundary here"),
-                    fontsize=10.0,
+                    fontsize=text_size("panel_title"),
                 )
                 if row == rows - 1 or index + columns >= count:
                     axis.set_xlabel(names[0])
@@ -1381,7 +1382,7 @@ def plot_classifier_slices(
             figure.supxlabel(
                 f"regions use the stated {names[2]}; points show all designs of the stated "
                 f"slab, labeled at their own {names[2]}",
-                fontsize=10.0,
+                fontsize=text_size("note"),
                 color=NEUTRAL_COLOR,
             )
             engine = figure.get_layout_engine()

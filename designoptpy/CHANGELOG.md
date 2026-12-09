@@ -4,6 +4,44 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- One size table for every DesignOptPy figure (#36): 10-point tick labels, general text,
+  legends, and notes; 11-point axis labels and panel titles; 12-point figure titles;
+  1.5-point data lines; 4.5-point markers; 0.8-point spines and 0.5-point grid lines. The
+  previous base size was 12 points. New in `designoptpy.core.plotting`: `FONT_SIZE`,
+  `TEXT_SIZE_FACTORS`, `TextCategory`, `text_size`, `LINE_WIDTH`, `MARKER_SIZE`,
+  `SPINE_WIDTH`, and `GRID_WIDTH`. The figures name a text category instead of a literal size.
+- The single-column layout scales text, data lines, and markers by one factor, 0.8, so its
+  smallest text is 8 points (was 0.75 for text, 0.85 for lines, and 0.7 for markers).
+  `ColumnLayout` has one `scale` field in place of `text_scale`, `line_scale`, and
+  `mark_scale`.
+- New `LEGEND_SPACING` in `designoptpy.core.plotting`: compact legend metrics of symbol
+  length 1.6, symbol gap 0.5, column gap 1.2, and row gap 0.3 text sizes. `figure_style` sets
+  them, and the point-view legends pass them directly, so a legend that an animation frame
+  rebuilds keeps them. `style_axes` defaults to the new sizes.
+- New `MINIMUM_TEXT_SIZE` (8 points) in `designoptpy.core.plotting`: no view shrinks text below
+  it. The row names of the batch comparison dot chart keep the tick size, and the figure grows
+  with the run count; only a batch too large for a 1:2 figure shrinks its names, to at least
+  8 points (was 6 points from 50 runs on).
+- `format_figure_text` gives figure titles (`suptitle`) the new `figure_title_font_size`
+  (12 points), left and right axes titles the panel-title size, legend titles the legend size,
+  and `supxlabel` and `supylabel` the axis-label size. They took `text_font_size`.
+- A panel title is at least as large as the axis labels of its panel. The X-Ray projection
+  titles, such as "Solution box: 33 of 256 good", were smaller than the axis labels. A narrow
+  X-Ray tile now wraps its titles onto two lines first, then shortens them, and shrinks them,
+  to at least 8 points, only when no form fits, as in a dense matrix view. The Bayesian
+  acquisition and history panel titles have the panel-title size (were the legend size).
+- Notes are dark grey (`NEUTRAL_COLOR`) at the legend size and centered below or above the
+  panels, line by line, and the legends above point panels are centered over their panel.
+  Point-view notes were black and left-aligned; X-Ray export notes and SSO notes were
+  left-aligned.
+- `PlotOptions.axis_font_size` and `PlotOptions.title_font_size`, and the `axis_font_size` of
+  `plot_point_optimization_contour_2d`, default to None, which keeps the sizes of the shared
+  style (were 12, 14, and 14 points).
+- Stage-figure titles and notes break after semicolons, then after commas, and a last line
+  never holds one word alone.
+- The cross-validation markers and the other sparse surrogate scatters have the shared marker
+  size (4.5-point diameter); they stay translucent. The SSO interval-width markers also base
+  on it (were 6 points), and their light-line underlays scale with the single-column layout.
 - New `ExactDecimalFormatter` in `designoptpy.core.plotting`: a `ScalarFormatter` whose labels
   use the fewest decimals that write every tick exactly, with no decimals on a whole number, so
   an axis reads "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75", and ticks 1 and

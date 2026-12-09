@@ -61,6 +61,7 @@ from designoptpy.core.plotting.style import (
     PHASE_COLOR,
     darker_color,
     item_color,
+    text_size,
 )
 from designoptpy.point.results import GradientIteration, OptimizationResult
 
@@ -211,7 +212,7 @@ def plot_gradients(
                 ncols=2,
                 frameon=False,
                 title="even and odd iterations as separate lines (a zig-zag shows as two curves)",
-                title_fontsize=plt.rcParams["legend.fontsize"],
+                title_fontsize=text_size("legend"),
             )
     _finish_owned_figure(figure)
     return PlotResult(figure=figure, axes=axes)
@@ -309,7 +310,7 @@ def plot_line_search(
                 textcoords="offset points",
                 horizontalalignment="right" if index > 0 else "center",
                 verticalalignment="bottom",
-                fontsize=0.85 * plt.rcParams["font.size"],
+                fontsize=text_size("text"),
                 color=NEUTRAL_COLOR,
                 path_effects=[withStroke(linewidth=2.5, foreground="white")],
             )
@@ -1113,7 +1114,7 @@ def plot_point_gradient_progress(
                 xy=(0.0, 0.0),
                 xytext=(0.0, 0.0),
                 textcoords="offset points",
-                fontsize=0.85 * plt.rcParams["font.size"],
+                fontsize=text_size("text"),
                 color=NEUTRAL_COLOR,
                 path_effects=[withStroke(linewidth=2.5, foreground="white")],
                 arrowprops={"arrowstyle": "-", "color": NEUTRAL_COLOR, "linewidth": 0.8},

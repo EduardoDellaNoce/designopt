@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import matplotlib.pyplot as plt
 import pytest
 
 from designoptpy.core.plotting.style import (
@@ -14,22 +15,35 @@ from designoptpy.core.plotting.style import (
     figure_size,
     figure_style,
     nearest_shape_size,
+    text_size,
 )
 
 
 def test_single_column_style_draws_at_print_size() -> None:
-    """The single-column style is 3.4 inches wide with 9-point text; an unknown width fails."""
+    """The single-column style is 3.4 inches wide with 8-point text; an unknown width fails."""
     full = figure_style()
     single = figure_style(column="single")
     assert full["figure.figsize"] == (6.4, pytest.approx(3.955417528))
-    assert full["font.size"] == 12.0
+    assert full["font.size"] == 10.0
     # Both sizes are golden landscapes: 6.4 / 1.618 = 3.955 and 3.4 / 1.618 = 2.101 inches.
     assert single["figure.figsize"] == (3.4, pytest.approx(2.101315562))
-    # A 6.4-inch figure with 12-point text shows about 6.4-point text in one column.
-    assert single["font.size"] == pytest.approx(9.0)
-    assert single["lines.linewidth"] == pytest.approx(0.85 * 1.8)
+    # One factor, 0.8, scales text, data lines, and markers; spines keep their width.
+    assert single["font.size"] == pytest.approx(8.0)
+    assert single["lines.linewidth"] == pytest.approx(0.8 * 1.5)
+    assert single["axes.linewidth"] == full["axes.linewidth"]
     with pytest.raises(ValueError, match="column"):
         figure_style(column="half")  # type: ignore[arg-type]
+
+
+def test_titles_are_never_smaller_than_axis_labels() -> None:
+    """Panel and figure titles are at least as large as axis labels, at both print widths."""
+    for column in ("full", "single"):
+        settings = figure_style(column=column)
+        with plt.rc_context(settings):
+            assert text_size("panel_title") == settings["axes.titlesize"]
+            assert text_size("panel_title") >= text_size("axis_label") > text_size("tick")
+            assert text_size("figure_title") > text_size("panel_title")
+            assert text_size("note") == settings["legend.fontsize"]
 
 
 @pytest.mark.parametrize("column", ["full", "single"])

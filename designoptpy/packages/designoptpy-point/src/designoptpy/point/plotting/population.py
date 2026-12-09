@@ -56,6 +56,7 @@ from designoptpy.core.plotting.style import (
     FigureColumn,
     figure_size,
     item_color,
+    text_size,
 )
 from designoptpy.point.results import PopulationIteration, PopulationOptimizationResult
 
@@ -242,7 +243,7 @@ def plot_population(
                     textcoords="offset points",
                     ha="center",
                     va="top",
-                    fontsize=0.85 * plt.rcParams["font.size"],
+                    fontsize=text_size("text"),
                     color=NEUTRAL_COLOR,
                 )
         else:
@@ -1319,7 +1320,7 @@ def _current_next_panels(
     _FOOTNOTE_LINES[figure] = (contour_note, "")
     figure.supxlabel(
         contour_note,
-        fontsize=0.8 * plt.rcParams["font.size"],
+        fontsize=text_size("note"),
         color=NEUTRAL_COLOR,
         gid=STACK_FOOTNOTE_GID,
         visible=bool(contour_note),

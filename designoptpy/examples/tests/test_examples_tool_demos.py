@@ -294,7 +294,8 @@ def test_color_gallery_lists_every_palette_and_colormap() -> None:
     families = [palette.family for palette in gallery.palettes]
     # The cmocean maps need the optional cmocean package of designoptpy-core[colors].
     assert families == ["roles", "ibm", "okabe-ito"] + ["tol"] * 18
-    assert gallery.palettes[0].colors.shape == (8, 3)
+    # Good, bad, the eight item colors, neutral, and phase.
+    assert gallery.palettes[0].colors.shape == (12, 3)
     assert len({palette.name for palette in gallery.palettes}) == 21
     maps = [(entry.family, entry.invert) for entry in gallery.colormaps]
     assert maps == (

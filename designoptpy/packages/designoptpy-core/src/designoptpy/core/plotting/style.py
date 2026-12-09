@@ -37,6 +37,16 @@ Text that lies on data stays readable with one of two treatments: a thin white o
 halo, :func:`matplotlib.patheffects.withStroke`) for a label on thin lines, and a white box
 for a label on thick bars or fills.
 
+All sizes are in points (1/72 inch) of the printed figure, so a size table holds for every
+output format. Text has categories (:data:`TEXT_SIZE_FACTORS`): tick labels, general text,
+legend entries, and notes share the base size; axis labels and panel titles are one step
+larger, and figure titles one more. A title is therefore never smaller than the axis labels
+below it. A panel too narrow for its title wraps the title onto two lines or shortens it, and
+shrinks it only when no form fits. Code that draws text names its category (:func:`text_size`)
+instead of a number, so every figure follows one table. Notes (:data:`NEUTRAL_COLOR`) are dark
+grey at the legend size, and both notes and legends are centered under or over the panels that
+they describe.
+
 A figure has one of two print widths (:data:`COLUMN_LAYOUTS`). The full width suits a
 screen, a report page, or a figure that a paper scales down. The single-column width is drawn
 at the size of one column of a two-column paper, so its text keeps its size in print.
@@ -79,6 +89,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal
 
+from matplotlib import rcParams
 from matplotlib.colors import LinearSegmentedColormap, to_rgba
 
 from designoptpy.core.choices import parse_choice
@@ -101,6 +112,11 @@ type FigureShape = Literal[
     "double_portrait",
 ]
 """Shape of a figure: a side ratio and an orientation (see :func:`figure_size`)."""
+
+type TextCategory = Literal[
+    "tick", "text", "legend", "note", "axis_label", "panel_title", "figure_title"
+]
+"""Role of a text in a figure, which sets its size (see :data:`TEXT_SIZE_FACTORS`)."""
 
 GOLDEN_RATIO: Final[float] = (1.0 + math.sqrt(5.0)) / 2.0
 """The golden ratio, (1 + sqrt(5)) / 2 = 1.6180339887..., the side ratio of the golden shapes."""
@@ -142,6 +158,66 @@ inch frame, and the square fits a page column and a screen without scrolling.
 """
 
 
+FONT_SIZE: Final[float] = 10.0
+"""Base text size in points of a full-width figure: tick labels, general text, legends, notes.
+
+Ten points is the body text size of most papers, so figure text reads as part of the page.
+"""
+
+TEXT_SIZE_FACTORS: Final[Mapping[TextCategory, float]] = MappingProxyType(
+    {
+        "tick": 1.0,
+        "text": 1.0,
+        "legend": 1.0,
+        "note": 1.0,
+        "axis_label": 1.1,
+        "panel_title": 1.1,
+        "figure_title": 1.2,
+    }
+)
+"""Size of each :data:`TextCategory`, in multiples of the base text size.
+
+- ``"tick"``: axis and color-key tick labels.
+- ``"text"``: general text, such as direct line labels, annotations, and member numbers.
+- ``"legend"``: legend entries and legend titles.
+- ``"note"``: method and count notes, drawn in :data:`NEUTRAL_COLOR`.
+- ``"axis_label"``: axis labels and color-key titles.
+- ``"panel_title"``: the title of one panel (axes). It equals the axis label, so a panel title
+  is never the weakest text of its panel. The one exception is a title that fits its panel in
+  no wrapped or shortened form; it shrinks, to at least :data:`MINIMUM_TEXT_SIZE`.
+- ``"figure_title"``: the title of a figure or a grid of panels (``suptitle``).
+
+At the full width with :data:`FONT_SIZE`, this gives 10, 11, and 12 points.
+"""
+
+LINE_WIDTH: Final[float] = 1.5
+"""Width in points of a data line (curves, paths, box edges) in a full-width figure."""
+
+MARKER_SIZE: Final[float] = 4.5
+"""Diameter in points of a data marker in a full-width figure: three data line widths.
+
+A marker of three line widths stays visible on its line and does not hide its neighbors.
+"""
+
+SPINE_WIDTH: Final[float] = 0.8
+"""Width in points of the axis lines (spines) and the tick marks, at every print width."""
+
+GRID_WIDTH: Final[float] = 0.5
+"""Width in points of the grid lines, at every print width."""
+
+LEGEND_SPACING: Final[Mapping[str, float]] = MappingProxyType(
+    {"handlelength": 1.6, "handletextpad": 0.5, "columnspacing": 1.2, "labelspacing": 0.3}
+)
+"""Legend metrics in multiples of the legend text size, by :class:`matplotlib.legend.Legend` option.
+
+A symbol is 1.6 long, with a gap of 0.5 to its text, 1.2 between columns, and 0.3 between rows.
+Matplotlib's defaults (2.0, 0.8, 2.0, 0.5) cost about 1.5 text heights more per entry, enough to
+drop a column from a single-column legend. :func:`figure_style` sets these values. A legend that
+can be built again after its style context ends, for example by an animation frame, passes them
+directly: ``axes.legend(..., **LEGEND_SPACING)``.
+"""
+
+
 @dataclass(frozen=True)
 class ColumnLayout:
     """Print width of a figure and the scale of its text, lines, and markers.
@@ -153,46 +229,37 @@ class ColumnLayout:
     height : float
         Default figure height in inches: the width divided by the golden ratio, so the
         default figure is a golden landscape.
-    text_scale : float
-        Factor on the text sizes of the full-width figure.
-    line_scale : float
-        Factor on the line widths of the full-width figure.
-    mark_scale : float
-        Factor on the marker sizes of the full-width figure.
+    scale : float
+        Factor on the text sizes, data line widths, and marker sizes of the full-width
+        figure. Spines, tick marks, and grid lines keep their width at every print width.
     """
 
     width: float
     height: float
-    text_scale: float
-    line_scale: float
-    mark_scale: float
+    scale: float
 
 
 COLUMN_LAYOUTS: Final[Mapping[FigureColumn, ColumnLayout]] = MappingProxyType(
     {
-        "full": ColumnLayout(
-            width=6.4,
-            height=6.4 / GOLDEN_RATIO,
-            text_scale=1.0,
-            line_scale=1.0,
-            mark_scale=1.0,
-        ),
-        "single": ColumnLayout(
-            width=3.4,
-            height=3.4 / GOLDEN_RATIO,
-            text_scale=0.75,
-            line_scale=0.85,
-            mark_scale=0.7,
-        ),
+        "full": ColumnLayout(width=6.4, height=6.4 / GOLDEN_RATIO, scale=1.0),
+        "single": ColumnLayout(width=3.4, height=3.4 / GOLDEN_RATIO, scale=0.8),
     }
 )
 """Sizes of the two print widths, by :data:`FigureColumn` value.
 
 One column of a two-column paper is about 3.4 inches wide. A 6.4-inch figure scaled to that
-width shrinks 12-point text to about 6.4 points, below the size of the paper text. The
-single-column layout is drawn at 3.4 inches instead: its text is 9 points (0.75 of the full
-size), so it prints at 9 points without scaling. Lines keep 0.85 of their width and markers
-0.7 of their size, so markers along a line do not touch on the narrower axes.
+width shrinks 10-point text to about 5.3 points, below the size of the paper text. The
+single-column layout is drawn at 3.4 inches instead, with text, data lines, and markers at 0.8
+of their full size. Its smallest text is then 8 points, the minimum that most journals ask
+for, and it prints at that size without scaling. Spines (0.8 point) and grid lines (0.5 point)
+are already near the thinnest lines that print reliably, so they do not scale.
+"""
+
+MINIMUM_TEXT_SIZE: Final[float] = FONT_SIZE * COLUMN_LAYOUTS["single"].scale
+"""Smallest text size in points of any figure: 8, the base size of the single-column layout.
+
+A view that shrinks text to make it fit, such as many row names or a long title in a narrow
+panel, stops at this size.
 """
 
 
@@ -367,7 +434,7 @@ views that draw many item lines give them another line style (:data:`ITEMS_PER_L
 """
 
 NEUTRAL_COLOR: Final[str] = "#444444"
-"""Dark grey for reference lines, annotations, and neutral keys."""
+"""Dark grey for reference lines, annotations, notes, and neutral keys."""
 
 PHASE_COLOR: Final[str] = TOL_BRIGHT["grey"]
 """Light grey for shaded regions such as a consolidation phase."""
@@ -511,19 +578,19 @@ def is_light_color(color: str) -> bool:
 
 
 def figure_style(
-    *, font_size: float = 12.0, column: FigureColumn = "full"
+    *, font_size: float = FONT_SIZE, column: FigureColumn = "full"
 ) -> dict[RcKeyType, object]:
     """Return the Matplotlib settings of a DesignOptPy figure.
 
     Parameters
     ----------
-    font_size : float, default=12.0
-        Base text size of the full-width figure in points, positive. Axis labels and titles
-        are 1.125 times larger and legends 0.92 times as large. The single-column layout
-        scales all of them by its ``text_scale``.
+    font_size : float, default=FONT_SIZE
+        Base text size of the full-width figure in points, positive. Each text category takes
+        its factor of :data:`TEXT_SIZE_FACTORS` times this size. The single-column layout
+        scales all of them, the data line width, and the marker size by its ``scale``.
     column : {"full", "single"}, default="full"
         Print width (see :data:`COLUMN_LAYOUTS`). It sets the default figure size, a golden
-        landscape, and the text, line, and marker scales. For another shape, pass
+        landscape, and the scale of the text, lines, and markers. For another shape, pass
         ``figsize=figure_size(...)`` when you create the figure.
 
     Returns
@@ -550,34 +617,81 @@ def figure_style(
     through the generic ``serif`` family, because a figure resolves a generic family again
     each time it draws, also outside this context.
 
+    The legend metrics are the compact :data:`LEGEND_SPACING`.
+
     The line colors cycle through :data:`ITEM_COLORS`, so a series without an explicit color
     is never green or red. The constrained layout reserves room for legends and colorbars.
     """
     layout = column_layout(column)
-    text_size = font_size * layout.text_scale
+    scale = layout.scale
+
+    def size(category: TextCategory) -> float:
+        """Return the size in points of one text category at this print width."""
+        return TEXT_SIZE_FACTORS[category] * font_size * scale
+
     settings: dict[RcKeyType, object] = {
         "font.family": "cmr10",
         "mathtext.fontset": "cm",
         "axes.formatter.use_mathtext": True,
         "axes.unicode_minus": False,
         "axes.prop_cycle": f"cycler(color={list(ITEM_COLORS)!r})",
-        "font.size": text_size,
-        "axes.labelsize": 1.125 * text_size,
-        "axes.titlesize": 1.125 * text_size,
-        "legend.fontsize": 0.92 * text_size,
+        "font.size": size("text"),
+        "xtick.labelsize": size("tick"),
+        "ytick.labelsize": size("tick"),
+        "axes.labelsize": size("axis_label"),
+        "axes.titlesize": size("panel_title"),
+        "figure.labelsize": size("axis_label"),
+        "figure.titlesize": size("figure_title"),
+        "legend.fontsize": size("legend"),
+        "legend.title_fontsize": size("legend"),
         "legend.frameon": False,
-        "axes.linewidth": 0.8,
+        "legend.handlelength": LEGEND_SPACING["handlelength"],
+        "legend.handletextpad": LEGEND_SPACING["handletextpad"],
+        "legend.columnspacing": LEGEND_SPACING["columnspacing"],
+        "legend.labelspacing": LEGEND_SPACING["labelspacing"],
+        "axes.linewidth": SPINE_WIDTH,
+        "xtick.major.width": SPINE_WIDTH,
+        "ytick.major.width": SPINE_WIDTH,
         "axes.spines.top": False,
         "axes.spines.right": False,
         "axes.grid": True,
         "grid.alpha": 0.3,
-        "grid.linewidth": 0.6,
+        "grid.linewidth": GRID_WIDTH,
         "axes.axisbelow": True,
-        "lines.linewidth": 1.8 * layout.line_scale,
-        "lines.markersize": 4.5 * layout.mark_scale,
+        "lines.linewidth": LINE_WIDTH * scale,
+        "lines.markersize": MARKER_SIZE * scale,
         "figure.figsize": (layout.width, layout.height),
         "figure.constrained_layout.use": True,
         "figure.constrained_layout.w_pad": 0.12,
         "figure.constrained_layout.h_pad": 0.1,
     }
     return settings
+
+
+def text_size(category: str) -> float:
+    """Return the size in points of a text category under the current Matplotlib settings.
+
+    Inside ``matplotlib.pyplot.rc_context(figure_style(...))`` the result is the size of the
+    category at that print width. Outside it, the result follows the caller's base text size
+    (the ``font.size`` setting), so text drawn into a caller's axes keeps the caller's scale.
+
+    Parameters
+    ----------
+    category : {"tick", "text", "legend", "note", "axis_label", "panel_title", "figure_title"}
+        Text role (see :data:`TEXT_SIZE_FACTORS`). The name follows the choice-name rule of
+        :mod:`designoptpy.core.choices`.
+
+    Returns
+    -------
+    float
+        Positive size in points: ``TEXT_SIZE_FACTORS[category] * rcParams["font.size"]``.
+
+    Raises
+    ------
+    TypeError
+        If ``category`` is not a string.
+    ValueError
+        If ``category`` is not one of the listed values.
+    """
+    factor = TEXT_SIZE_FACTORS[parse_choice(category, TEXT_SIZE_FACTORS, name="category")]
+    return factor * float(rcParams["font.size"])

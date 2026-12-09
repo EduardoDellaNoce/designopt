@@ -47,10 +47,10 @@ def test_stored_controls_and_empty_panels_show_actual_row_counts() -> None:
         }
         assert "Data points: 3" in displayed_text(controller)
         assert controller.window.samples_field is None
-        # Axis labels have 12 points from the first draw.
+        # Axis labels have 11 points from the first draw.
         for axes in controller.axes.values():
-            assert axes.xaxis.label.get_fontsize() == pytest.approx(12)
-            assert axes.yaxis.label.get_fontsize() == pytest.approx(12)
+            assert axes.xaxis.label.get_fontsize() == pytest.approx(11)
+            assert axes.yaxis.label.get_fontsize() == pytest.approx(11)
         retained = controller.runtime.projection_result
         controller.window.sliders[1].values_changed.emit(0.0, 1.0)
         assert controller.active_job is None

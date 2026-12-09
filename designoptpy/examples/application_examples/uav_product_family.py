@@ -359,9 +359,9 @@ class UavFigureOptions:
         three-coordinate component, cost ``(6.4, 3.955)``, one assignment ``(4.8, 4.8)`` for
         three coordinates and ``(6.4, 5.0)`` for two, run distributions ``(4.0, 2.472)`` per
         panel, and compensation work counts ``(6.4, 3.955)``. The text scales with the
-        figures: for ``figure_size=(W, H)``, its base size is ``12 * scale`` points with
-        ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 12 points and ``(3.2, 2.2)``
-        gives 6 points. Below the default size, a 3-D solution-space figure also gets a right
+        figures: for ``figure_size=(W, H)``, its base size is ``10 * scale`` points with
+        ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 10 points and ``(3.2, 2.2)``
+        gives 5 points. Below the default size, a 3-D solution-space figure also gets a right
         margin of ``(1 - scale) * 25`` points for its z labels (the Notes of
         ``uav_product_family_figures._draw_solution_spaces`` explain why). Tradeoff: markers
         and line widths keep their point sizes, so they are relatively larger in a reduced

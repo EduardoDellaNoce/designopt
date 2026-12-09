@@ -472,7 +472,7 @@ def test_invalid_stage_requests_are_rejected() -> None:
 
 
 def test_single_column_stage_figure_has_print_width_and_text_size() -> None:
-    """A one-column stage figure is 3.4 inches wide with 9-point text; bad layouts raise."""
+    """A one-column stage figure is 3.4 inches wide with 8-point text; bad layouts raise."""
 
     result = population_stage_result("differential_evolution")
     plotted = plot_population_progress(result, stage="differential_evolution", column="single")
@@ -481,7 +481,7 @@ def test_single_column_stage_figure_has_print_width_and_text_size() -> None:
     # The upper row of a pair hides its x tick labels; the lower row shows them.
     tick_label = plotted.axes[2].get_xticklabels()[0]
     # Tick labels take the base text size of the figure style.
-    assert tick_label.get_fontsize() == pytest.approx(9.0)
+    assert tick_label.get_fontsize() == pytest.approx(8.0)
     with pytest.raises(ValueError, match="column"):
         plot_population_progress(result, stage="differential_evolution", column="half")  # type: ignore[arg-type]
     # One row of all pairs is wider than two columns, so its panels would collapse.

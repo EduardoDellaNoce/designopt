@@ -51,7 +51,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size, item_color
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size, item_color, text_size
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.methods.bayesian_optimization import (
     AcquisitionFunction,
@@ -628,7 +628,7 @@ def _bayesian_progress_frame(
             ha="center",
             va="center",
             color=NEUTRAL_COLOR,
-            fontsize=0.9 * plt.rcParams["font.size"],
+            fontsize=text_size("note"),
         )
         acquisition_axis.tick_params(left=False, labelleft=False)
         acquisition_axis.grid(False)
@@ -672,7 +672,7 @@ def _bayesian_progress_frame(
     acquisition_axis.set_title(
         panel_title,
         loc="left",
-        fontsize=plt.rcParams["legend.fontsize"],
+        fontsize=text_size("panel_title"),
         pad=PANEL_TITLE_PAD,
     )
     acquisition_axis.set_xlabel("$x_{1}$")
@@ -719,7 +719,7 @@ def _name_selected_design(acquisition_axis: Axes, design: float) -> None:
             f"dotted line: selected design, $x_{{1}}$ = {_number(design)}",
         ),
         loc="left",
-        fontsize=plt.rcParams["legend.fontsize"],
+        fontsize=text_size("panel_title"),
         pad=PANEL_TITLE_PAD,
     )
 
@@ -1100,7 +1100,7 @@ def plot_bayesian_progress_1d(
                     ha="center",
                     va="center",
                     color=NEUTRAL_COLOR,
-                    fontsize=0.9 * plt.rcParams["font.size"],
+                    fontsize=text_size("note"),
                     # A white box keeps the note readable where a line still crosses it.
                     bbox={"facecolor": "white", "edgecolor": "none", "pad": 2.0},
                     zorder=3.0,
@@ -1292,7 +1292,7 @@ def plot_bayesian_history(
                 ha="center",
                 va="center",
                 color=NEUTRAL_COLOR,
-                fontsize=0.9 * plt.rcParams["font.size"],
+                fontsize=text_size("note"),
             )
         # The axis starts a little below zero, so the marks of zero scores stay whole.
         top = acquisition_axis.get_ylim()[1] if records else 1.0
@@ -1318,7 +1318,7 @@ def plot_bayesian_history(
         acquisition_axis.set_title(
             panel_title,
             loc="left",
-            fontsize=plt.rcParams["legend.fontsize"],
+            fontsize=text_size("panel_title"),
             pad=PANEL_TITLE_PAD,
         )
         _iteration_axis(acquisition_axis)

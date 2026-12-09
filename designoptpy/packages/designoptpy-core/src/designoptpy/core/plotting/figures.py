@@ -58,7 +58,7 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.choices import choice_key, parse_choice
 from designoptpy.core.io.outputs import staged_output_files
-from designoptpy.core.plotting.style import RASTER_DPI, figure_style
+from designoptpy.core.plotting.style import FONT_SIZE, RASTER_DPI, figure_style
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -70,7 +70,7 @@ _FIGURE_FILE_WARNING: Final = "Figure file not written"
 """Start of the warning when a figure cannot be pickled; a warning filter can match it."""
 
 
-def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axes:
+def style_axes(axes: Axes, *, font_size: float = FONT_SIZE, grid: bool = True) -> Axes:
     """Give existing axes the sizes, grid, and frame of a DesignOptPy figure.
 
     The function changes only ``axes``, not the global Matplotlib settings or other figures.
@@ -79,7 +79,7 @@ def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axe
     ----------
     axes : matplotlib.axes.Axes
         Axes to modify.
-    font_size : float, default=12.0
+    font_size : float, default=FONT_SIZE
         Positive base text size in points, as in
         :func:`designoptpy.core.plotting.style.figure_style`.
     grid : bool, default=True
@@ -111,7 +111,7 @@ def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axe
         raise ValueError("font_size must be finite and positive")
     style = figure_style(font_size=font_size)
     label_size = cast(float, style["axes.labelsize"])
-    axes.tick_params(labelsize=font_size)
+    axes.tick_params(labelsize=cast(float, style["xtick.labelsize"]))
     axes.xaxis.label.set_fontsize(label_size)
     axes.yaxis.label.set_fontsize(label_size)
     axes.title.set_fontsize(cast(float, style["axes.titlesize"]))
@@ -294,19 +294,21 @@ def format_figure_text(
     figure: Figure,
     *,
     interpreter: str = "tex",
-    text_font_size: float = 12.0,
-    axes_font_size: float = 12.0,
-    label_font_size: float = 13.5,
-    title_font_size: float = 13.5,
-    legend_font_size: float = 11.04,
+    text_font_size: float = 10.0,
+    axes_font_size: float = 10.0,
+    label_font_size: float = 11.0,
+    title_font_size: float = 11.0,
+    legend_font_size: float = 10.0,
+    figure_title_font_size: float = 12.0,
     use_minimum_font_size: bool = True,
 ) -> Figure:
     """Set the text sizes and the text engine of every existing text object of one figure.
 
-    Each text object gets one size: tick labels, axis labels, centered axes titles, and legend
-    texts get their category size. Every other text object, such as a left or right axes title,
-    a legend title, or a figure title (``suptitle``), gets ``text_font_size``. The defaults are
-    the sizes of :func:`designoptpy.core.plotting.style.figure_style` with its 12-point base.
+    Each text object gets the size of its category: tick labels, axis labels (also the figure
+    axis labels ``supxlabel`` and ``supylabel``), axes titles (centered, left, and right),
+    legend entries and titles, and figure titles (``suptitle``). Every other text object gets
+    ``text_font_size``. The defaults are the full-width sizes of
+    :data:`designoptpy.core.plotting.style.TEXT_SIZE_FACTORS`.
 
     Parameters
     ----------
@@ -323,16 +325,18 @@ def format_figure_text(
         - ``"none"``: every character is literal; ``$`` signs are shown.
 
         The module docstring compares the two engines.
-    text_font_size : float, default=12.0
+    text_font_size : float, default=10.0
         Positive size in points of the other text objects.
-    axes_font_size : float, default=12.0
+    axes_font_size : float, default=10.0
         Positive tick-label size in points.
-    label_font_size : float, default=13.5
+    label_font_size : float, default=11.0
         Positive axis-label size in points.
-    title_font_size : float, default=13.5
-        Positive axes-title size in points.
-    legend_font_size : float, default=11.04
-        Positive legend-text size in points.
+    title_font_size : float, default=11.0
+        Positive axes-title (panel title) size in points.
+    legend_font_size : float, default=10.0
+        Positive size in points of the legend entries and legend titles.
+    figure_title_font_size : float, default=12.0
+        Positive figure-title size in points.
     use_minimum_font_size : bool, default=True
         True keeps an existing larger size: each text gets the larger of its stored size and
         its category size.
@@ -373,7 +377,14 @@ def format_figure_text(
     """
 
     sizes = np.asarray(
-        [text_font_size, axes_font_size, label_font_size, title_font_size, legend_font_size]
+        [
+            text_font_size,
+            axes_font_size,
+            label_font_size,
+            title_font_size,
+            legend_font_size,
+            figure_title_font_size,
+        ]
     )
     if np.any(~np.isfinite(sizes)) or np.any(sizes <= 0):
         raise ValueError("font sizes must be finite and positive")
@@ -396,10 +407,29 @@ def format_figure_text(
                 (label, axes_font_size) for label in axis.get_ticklabels(which="both")
             )
             categorized.append((axis.label, label_font_size))
-        categorized.append((axes.title, title_font_size))
+        # Matplotlib keeps the left and right titles as separate private text objects.
+        side_titles = (getattr(axes, "_left_title", None), getattr(axes, "_right_title", None))
+        for title in (axes.title, *side_titles):
+            if isinstance(title, Text):
+                categorized.append((title, title_font_size))
+    # Matplotlib has no public accessor for the text objects of the figure labels. Subfigures
+    # can nest, so collect every level.
+    owners: list[Figure | SubFigure] = [figure]
+    for owner in owners:
+        owners.extend(owner.subfigs)
+    for owner in owners:
+        for name, size in (
+            ("_suptitle", figure_title_font_size),
+            ("_supxlabel", label_font_size),
+            ("_supylabel", label_font_size),
+        ):
+            text = getattr(owner, name, None)
+            if isinstance(text, Text):
+                categorized.append((text, size))
     # Axes legends and figure-level legends (``figure.legend``) are both legend texts.
     for legend in figure.findobj(match=Legend):
         categorized.extend((text, legend_font_size) for text in legend.get_texts())
+        categorized.append((legend.get_title(), legend_font_size))
     category_ids = {id(text) for text, _ in categorized}
     for text in figure.findobj(match=Text):
         if id(text) not in category_ids:
