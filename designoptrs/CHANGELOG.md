@@ -361,8 +361,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - 3D scenes draw an open box as Matplotlib does: three grey back panes with grid lines at the
   labeled ticks, no near edges, and the labeled edges that Matplotlib chooses.
 - 3D scene ticks keep zero and the end ticks, also at a box corner that two axes share, and each
-  axis writes its labels with the fewest decimals that write all of them exactly. An axis whose
-  box edge projects to less than 40 pixels has no ticks and no name.
+  axis writes its labels with the fewest decimals that write all of them exactly, and none for a
+  whole number ("−5, −2.5, 0"). An axis whose box edge projects to less than 40 pixels has no
+  ticks and no name.
 - 3D scenes paint each translucent surface in depth order with the markers, segments, and other
   surfaces that it overlaps on screen, by an exact overlap test of their footprints: a face is
   painted before a mark that lies in front of it over the whole overlap, and after a mark that lies
