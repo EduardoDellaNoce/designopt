@@ -192,7 +192,6 @@ fn styled_projection_export_applies_the_display_options() {
         legend_beside: true,
         grid: false,
         count_note: false,
-        subscripts: true,
         ..designopt_plotting::ProjectionStyle::default()
     };
     assert_eq!(designopt_xray::projection_style(config).unwrap(), expected);
@@ -307,7 +306,7 @@ fn dense_styled_projection_export_lists_the_class_shares_in_the_box() {
     let dense = export(1600, false);
     assert_eq!(dense.plotted, 1600);
     assert!(dense.svg.contains("overlap at this density; the key lists"));
-    assert!(dense.svg.contains(">Inside the solution box:</text>"));
+    assert!(dense.svg.contains(">Inside the solution box:"));
     assert!(dense.svg.contains(">Good design: "));
     // Without rows inside the box, the note promises no shares.
     let empty = export(1600, true);

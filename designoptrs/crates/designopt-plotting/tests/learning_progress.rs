@@ -13,6 +13,9 @@ use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 
+/// The markup of the default measure name `$f_{1}$`: an italic f with the subscript 1.
+const F1: &str = "<tspan font-style=\"italic\">f</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">1</tspan>";
+
 /// Prediction closure of a snapshot.
 type Model<'a> = Box<dyn FnMut(ArrayView2<'_, f64>) -> Result<Array2<f64>> + 'a>;
 
@@ -334,14 +337,14 @@ fn progress_figures_name_limits_and_missing_snapshots() -> Result<()> {
     assert_eq!(figures.len(), 2);
     let predicted = &figures[0].plot.svg;
     for text in [
-        "predicted f1 = 0.5 (lower limit)",
-        "predicted f1 = 1.5 (upper limit)",
-        "model before the update",
-        "predicted f1 violation (bad)",
-        "observed f1 violation (bad)",
-        "3 training designs, 2 with an observed violation",
+        format!("predicted {F1} = 0.5 (lower limit)"),
+        format!("predicted {F1} = 1.5 (upper limit)"),
+        "model before the update".into(),
+        format!("predicted {F1} violation (bad)"),
+        format!("observed {F1} violation (bad)"),
+        "3 training designs, 2 with an observed violation".into(),
     ] {
-        assert!(predicted.contains(text), "missing {text}");
+        assert!(predicted.contains(&text), "missing {text}");
     }
     let observed = &figures[1].plot.svg;
     assert!(!figures[1].model_available);
@@ -394,7 +397,8 @@ fn three_variable_progress_draws_volumes_and_slices() -> Result<()> {
     let (plotted, svg) = draw(None, true)?;
     assert_eq!(plotted, 4);
     assert!(
-        svg.contains("violated where f1 &lt; 0.5") && svg.contains("violated where f1 &gt; 1.5")
+        svg.contains(&format!("violated where {F1} &lt; 0.5"))
+            && svg.contains(&format!("violated where {F1} &gt; 1.5"))
     );
     assert!(svg.contains("designs shown: 4; omitted as nonfinite: 0"));
     let (plotted, svg) = draw(Some(2), true)?;
@@ -432,7 +436,7 @@ fn violation_area(svg: &str) -> f64 {
 /// Return the width and height in pixels of the closed frame rectangle of a map.
 fn frame_size(svg: &str) -> (f64, f64) {
     let end = svg
-        .find(" fill=\"none\" stroke=\"#444444\" stroke-width=\"1\"/>")
+        .find(" fill=\"none\" stroke=\"#444444\" stroke-width=\"1.11\"/>")
         .expect("closed map frame");
     let start = svg[..end].rfind("<rect").expect("frame rectangle");
     let attribute = |name: &str| -> f64 {

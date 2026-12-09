@@ -19,10 +19,74 @@
 //! for the largest worst-case dE00 over these visions, with green and red hues and greys left out
 //! because they carry other roles.
 
-/// Font stack of all text. Computer Modern (the default font of LaTeX documents) comes first.
-/// A viewer without a Computer Modern font uses Times New Roman or its default serif font.
-pub const FONT_FAMILY: &str =
-    "'CMU Serif', 'Latin Modern Roman', 'Computer Modern', 'Times New Roman', serif";
+/// Font stack of all text: CMU Serif, the Computer Modern of LaTeX documents, which the crate
+/// bundles (see the `fonts` module of the crate).
+///
+/// Layout measures text in CMU Serif. A viewer without it takes Latin Modern Roman, which has the
+/// same widths, or one of the Times-like faces, which are narrower, so text keeps inside its
+/// room. They come before the generic `serif`, which is often the wider DejaVu Serif on Linux.
+pub const FONT_FAMILY: &str = "'CMU Serif', 'Latin Modern Roman', 'Computer Modern', \
+     'Liberation Serif', 'Nimbus Roman', 'TeX Gyre Termes', 'Times New Roman', serif";
+
+/// Pixels per printed inch of every figure: 640 pixels print 6.4 inches wide.
+///
+/// The pixel is the SVG user unit. Every size of this module that is given in points converts at
+/// [`PIXELS_PER_POINT`]. The PNG copies of the examples take 2 raster pixels per pixel, so they
+/// have 200 raster pixels per printed inch, as the DesignOptPy images.
+pub const PIXELS_PER_INCH: f64 = 100.0;
+
+/// Pixels per typographic point (1/72 inch): 100/72 = 1.389.
+pub const PIXELS_PER_POINT: f64 = PIXELS_PER_INCH / 72.0;
+
+/// Base text size in points of a full-width figure: tick labels, general text, legend entries,
+/// and notes.
+///
+/// Ten points is the body text size of most papers, so figure text reads as part of the page.
+/// [`FigureColumn::scale`] scales it for a single-column figure.
+pub const FONT_SIZE: f64 = 10.0;
+
+/// Size of axis labels, color-key titles, and panel titles, in multiples of [`FONT_SIZE`]: 11 points
+/// at the full width. A panel title equals the axis labels, so it is never the weakest text of its
+/// panel.
+pub const LABEL_SIZE_FACTOR: f64 = 1.1;
+
+/// Size of figure and grid titles, in multiples of [`FONT_SIZE`]: 12 points at the full width.
+pub const TITLE_SIZE_FACTOR: f64 = 1.2;
+
+/// Smallest text size in points of any figure: 8, the base size of the single-column figure.
+///
+/// A view that shrinks text to make it fit, such as a long title in a narrow panel, stops at this
+/// size. Most journals ask for at least 8 points at the printed size.
+pub const MINIMUM_TEXT_SIZE: f64 = 8.0;
+
+/// Width in points of a data line (curves, paths, box edges) in a full-width figure.
+pub const LINE_WIDTH: f64 = 1.5;
+
+/// Diameter in points of a data marker in a full-width figure: three data line widths.
+///
+/// A marker of three line widths stays visible on its line and does not hide its neighbors. A
+/// view with many markers draws them smaller (see the marker rule of each view).
+pub const MARKER_SIZE: f64 = 4.5;
+
+/// Width in points of the axis lines (spines) and the tick marks, at every print width.
+pub const SPINE_WIDTH: f64 = 0.8;
+
+/// Width in points of the grid lines, at every print width.
+pub const GRID_WIDTH: f64 = 0.5;
+
+/// [`SPINE_WIDTH`] in pixels (1.11), the stroke width of axis lines and tick marks.
+pub(crate) const SPINE_PIXELS: f64 = SPINE_WIDTH * PIXELS_PER_POINT;
+/// [`GRID_WIDTH`] in pixels (0.69), the stroke width of grid lines.
+pub(crate) const GRID_PIXELS: f64 = GRID_WIDTH * PIXELS_PER_POINT;
+
+/// Length of a line or patch symbol of a legend entry, in multiples of the legend text size (em).
+pub const LEGEND_HANDLE_LENGTH: f64 = 1.6;
+/// Gap between a legend symbol and its text, in em.
+pub const LEGEND_HANDLE_GAP: f64 = 0.5;
+/// Gap between two legend entries of one row, in em.
+pub const LEGEND_COLUMN_GAP: f64 = 1.2;
+/// Gap between two legend rows, in em: a row is 1.3 legend sizes high.
+pub const LEGEND_ROW_GAP: f64 = 0.3;
 
 /// Paul Tol "bright" blue.
 pub const BLUE: [u8; 3] = [0x44, 0x77, 0xAA];
@@ -110,17 +174,21 @@ pub(crate) const DENSE_SUPPORT_RING_COLOR: [u8; 3] = [0x66, 0x66, 0x66];
 
 /// Width class of a figure: the full text width of a page, or one column of a two-column paper.
 ///
-/// The SSO run-history views ([`crate::sso_metric_views`], [`crate::sso_comparison_views`]) and
-/// [`figure_size`] take it. `Full` draws 640 pixels wide. `Single` draws 453 pixels wide, with
-/// heights scaled by 453/640. The text stays 14 pixels at every width. A paper prints a full-width
-/// figure 6.4 inches wide with 12-point text and a single-column figure 3.4 inches wide with
-/// 9-point text, so the single-column text-to-width ratio is 1.41 times larger: 640 / 1.41 = 453.
+/// [`figure_size`], [`crate::FigureOptions::with_shape`], and the SSO run-history views
+/// ([`crate::sso_metric_views`], [`crate::sso_comparison_views`]) take it. `Full` draws 640
+/// pixels (6.4 inches) wide and `Single` 340 pixels (3.4 inches) wide, at [`PIXELS_PER_INCH`].
+///
+/// A 6.4-inch figure scaled to a 3.4-inch column would shrink 10-point text to about 5.3 points,
+/// below the size of the paper text. The single-column figure is drawn at 3.4 inches instead, with
+/// text, data lines, and markers at [`FigureColumn::scale`] (0.8) of their full size. Its smallest
+/// text is then [`MINIMUM_TEXT_SIZE`], and it prints at that size without scaling. Spines and grid
+/// lines are already near the thinnest lines that print reliably, so they do not scale.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FigureColumn {
     /// The full text width (640 pixels).
     #[default]
     Full,
-    /// One column of a two-column paper (453 pixels).
+    /// One column of a two-column paper (340 pixels).
     Single,
 }
 
@@ -143,15 +211,24 @@ impl FigureColumn {
         }
     }
 
-    /// Return the figure width in pixels: 640 for `Full`, 453 for `Single`.
+    /// Return the figure width in pixels: 640 for `Full`, 340 for `Single`.
     pub const fn width(self) -> u32 {
         match self {
             Self::Full => 640,
-            Self::Single => 453,
+            Self::Single => 340,
         }
     }
 
-    /// Return the factor that scales the full-width heights: 1 for `Full`, 453/640 for `Single`.
+    /// Return the factor on the text sizes, data line widths, and marker sizes of the full-width
+    /// figure: 1 for `Full`, 0.8 for `Single`.
+    pub const fn scale(self) -> f64 {
+        match self {
+            Self::Full => 1.0,
+            Self::Single => 0.8,
+        }
+    }
+
+    /// Return the factor that scales the full-width heights: 1 for `Full`, 340/640 for `Single`.
     pub fn height_scale(self) -> f64 {
         f64::from(self.width()) / 640.0
     }
@@ -284,16 +361,16 @@ impl FigureShape {
 ///
 /// | Shape | `Full` | `Single` | Rule |
 /// | --- | --- | --- | --- |
-/// | `DoubleLandscape` | 640 x 320 | 453 x 280 | column width `w`, height `w / 2`; golden at `Single` |
-/// | `GoldenLandscape` | 640 x 396 | 453 x 280 | column width `w`, height `w / φ` |
-/// | `IsoLandscape` | 640 x 453 | 453 x 320 | column width `w`, height `w / √2` |
-/// | `Square` | 480 x 480 | 453 x 453 | side `min(480, w)` |
-/// | `IsoPortrait` | 601 x 850 | 453 x 641 | width `w`, height `w √2`; above 850, height 850 |
-/// | `GoldenPortrait` | 525 x 850 | 453 x 733 | width `w`, height `w φ`; above 850, height 850 |
-/// | `DoublePortrait` | 425 x 850 | 425 x 850 | width `w`, height `2 w`; above 850, height 850 |
+/// | `DoubleLandscape` | 640 x 320 | 340 x 210 | column width `w`, height `w / 2`; golden at `Single` |
+/// | `GoldenLandscape` | 640 x 396 | 340 x 210 | column width `w`, height `w / φ` |
+/// | `IsoLandscape` | 640 x 453 | 340 x 240 | column width `w`, height `w / √2` |
+/// | `Square` | 480 x 480 | 340 x 340 | side `min(480, w)` |
+/// | `IsoPortrait` | 601 x 850 | 340 x 481 | width `w`, height `w √2`; above 850, height 850 |
+/// | `GoldenPortrait` | 525 x 850 | 340 x 550 | width `w`, height `w φ`; above 850, height 850 |
+/// | `DoublePortrait` | 425 x 850 | 340 x 680 | width `w`, height `2 w`; above 850, height 850 |
 ///
 /// `φ` is the [`GOLDEN_RATIO`]. A capped portrait shape keeps its ratio: its width is 850 times
-/// the ratio. At `Single`, `DoubleLandscape` takes the `GoldenLandscape` size: a 227-pixel height
+/// the ratio. At `Single`, `DoubleLandscape` takes the `GoldenLandscape` size: a 170-pixel height
 /// leaves too little room for data below a title and a legend. [`crate::FigureOptions::default`]
 /// takes the full-width golden landscape size.
 ///
@@ -512,8 +589,8 @@ pub const FIELD_LINE_COLOR: [u8; 3] = [0x6F, 0x7E, 0x8E];
 pub(crate) const MEMBER_EDGE_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
 /// Main text color.
 pub(crate) const TEXT: &str = "#222222";
-/// Secondary text color, for counts and method notes.
-pub(crate) const MUTED_TEXT: &str = "#555555";
+/// Secondary text color, for counts and notes: dark grey `#444444`, as in DesignOptPy.
+pub(crate) const MUTED_TEXT: &str = "#444444";
 /// Axis lines and tick marks.
 pub(crate) const AXIS: &str = "#444444";
 /// Box edges of 3D scenes, darker than the grid so they stay visible behind surfaces.

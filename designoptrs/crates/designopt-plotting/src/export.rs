@@ -11,9 +11,10 @@
 /// before it draws.
 ///
 /// Rasterization samples the vector figure on a pixel grid. `resvg` parses the SVG text into a `usvg` tree, lays out
-/// its text with the system fonts, and paints the tree with antialiasing at `scale` raster pixels per SVG pixel. A
-/// larger scale keeps thin lines and small text readable, at a quadratic cost in memory. An opaque white background
-/// makes the premultiplied pixels equal to plain RGBA values, so the PNG stores the colors of the figure.
+/// its text with the bundled CMU Serif faces (the system fonts serve other characters), and paints the tree with
+/// antialiasing at `scale` raster pixels per SVG pixel. A larger scale keeps thin lines and small text readable, at a
+/// quadratic cost in memory. An opaque white background makes the premultiplied pixels equal to plain RGBA values, so
+/// the PNG stores the colors of the figure.
 ///
 /// No build writes a Portable Document Format (PDF) copy. The vector converter `svg2pdf` converts the `usvg` parse
 /// tree, and no released `svg2pdf` reads the `usvg` 0.50 tree of the `resvg` 0.50 renderer of this crate (the newest
@@ -158,12 +159,12 @@ mod raster {
     use std::io::Write as _;
     use std::path::Path;
 
-    /// Writer of PNG copies of SVG figures, with the system fonts loaded once.
+    /// Writer of PNG copies of SVG figures, with the bundled CMU Serif faces and the system fonts loaded once.
     ///
     /// Create one exporter and reuse it for every figure of a run: loading the system fonts takes far longer than
     /// rendering one figure.
     pub struct FigureExporter {
-        /// SVG parser options with the system fonts.
+        /// SVG parser options with the bundled faces and the system fonts.
         parser: usvg::Options<'static>,
     }
 
@@ -185,17 +186,18 @@ mod raster {
     }
 
     impl FigureExporter {
-        /// Return an exporter with the system fonts of this machine.
+        /// Return an exporter with the bundled CMU Serif Roman and Italic faces and the system fonts of this machine.
         ///
-        /// Text uses the font stack of the figure style. A machine without those fonts renders a substitute font; a
-        /// machine without any font renders no text, which [`FigureExporter::font_faces`] reports as zero.
+        /// Text uses the font stack of the figure style, so it draws in the bundled CMU Serif on every machine. The
+        /// system fonts serve only the characters that CMU Serif does not have.
         pub fn new() -> Self {
             let mut parser = usvg::Options::default();
+            crate::fonts::register_faces(parser.fontdb_mut());
             parser.fontdb_mut().load_system_fonts();
             Self { parser }
         }
 
-        /// Return the number of font faces available to the renderer; zero means that text is not rendered.
+        /// Return the number of font faces available to the renderer: the two bundled faces and the system fonts.
         pub fn font_faces(&self) -> usize {
             self.parser.fontdb.len()
         }

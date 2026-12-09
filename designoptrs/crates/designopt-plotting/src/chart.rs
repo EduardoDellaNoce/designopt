@@ -158,7 +158,7 @@ pub fn scatter_svg_colored_with_boxes(
         .map(|category| LegendEntry {
             text: format!(
                 "{} ({})",
-                escape(&category.label),
+                figure.text().markup(&category.label),
                 finite
                     .iter()
                     .filter(|point| colors[point.0] == category.color)
@@ -172,7 +172,7 @@ pub fn scatter_svg_colored_with_boxes(
         .collect();
     for overlay in boxes.iter().filter(|b| !b.label.is_empty()) {
         legend.push(LegendEntry {
-            text: escape(&overlay.label),
+            text: figure.text().markup(&overlay.label),
             handle: Handle::Outline {
                 color: overlay.color,
                 dashed: overlay.dashed,
@@ -188,11 +188,11 @@ pub fn scatter_svg_colored_with_boxes(
     };
     // The legend markers copy the size and opacity of the plotted markers.
     let decor = Decor {
-        legend_marker: Some(scatter_marker(finite.len())),
+        legend_marker: Some(scatter_marker(finite.len(), figure.text())),
         ..decor
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
-    let (radius, opacity) = scatter_marker(finite.len());
+    let (radius, opacity) = scatter_marker(finite.len(), figure.text());
     let mut samples = String::new();
     for &(index, x, y) in &finite {
         let (px, py) = canvas.point(x, y);
@@ -324,11 +324,11 @@ pub fn scatter_svg(
     }
     // The legend markers copy the size and opacity of the plotted markers.
     let decor = Decor {
-        legend_marker: Some(scatter_marker(finite.len())),
+        legend_marker: Some(scatter_marker(finite.len(), figure.text())),
         ..decor
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
-    let (radius, opacity) = scatter_marker(finite.len());
+    let (radius, opacity) = scatter_marker(finite.len(), figure.text());
     for &(index, x, y) in &finite {
         let (px, py) = canvas.point(x, y);
         let (color, shape) = match labels {
@@ -386,7 +386,7 @@ pub(crate) fn scatter_panel(
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
     // Matrix panels are small: markers are a fifth smaller than in a full scatter.
-    let (radius, opacity) = scatter_marker(finite.len());
+    let (radius, opacity) = scatter_marker(finite.len(), figure.text());
     let radius = radius * 0.8;
     for &(index, x, y) in &finite {
         let (px, py) = canvas.point(x, y);
@@ -1161,9 +1161,9 @@ fn draw_history(
     let nonpositive = records.len() - nonfinite - shown;
     // Dense histories drop the per-record markers and use a thinner line.
     let (line_width, markers) = if shown > 40 {
-        (1.3, false)
+        (canvas.text.dense_line_width(), false)
     } else {
-        (1.8, true)
+        (canvas.text.line_width(), true)
     };
     let mut active = false;
     let mut path = String::new();

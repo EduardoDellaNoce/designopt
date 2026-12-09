@@ -444,8 +444,8 @@ pub fn gradient_progress_svg(
     )
 }
 
-/// Return the legend title of the local panel: the iteration, the norms, the arrow rule, and the
-/// grey-area line (a blank line when another frame needs it), joined by line breaks.
+/// Return the legend title of the local panel as markup: the iteration, the norms, the arrow rule,
+/// and the grey-area line (a blank line when another frame needs it), joined by line breaks.
 fn legend_title(
     step: &GradientStep<'_>,
     arrow_scale: Option<f64>,
@@ -462,7 +462,7 @@ fn legend_title(
     let mut lines = vec![
         format!("local view of iteration {}:", step.iteration),
         format!(
-            "‖∇f‖₂ = {}, ‖d‖₂ = {}, step length ‖αd‖₂ = {}",
+            "‖∇$f$‖$_{{2}}$ = {}, ‖$d$‖$_{{2}}$ = {}, step length ‖α$d$‖$_{{2}}$ = {}",
             number(norm(step.gradient.iter().copied())),
             number(norm(step.search_direction.iter().copied())),
             number(displacement)
@@ -479,7 +479,11 @@ fn legend_title(
             String::new()
         });
     }
-    lines.join("\n")
+    lines
+        .iter()
+        .map(|line| crate::label_markup(line, crate::TextInterpreter::Tex))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Return the legend text "final design", marked "(at end)" in an animation frame.
@@ -696,7 +700,7 @@ fn local_panel(
                 "middle"
             };
             // The names have the tick-label size, so they read as part of the panel. The baseline
-            // offsets are 10 and 4 pixels for 12-pixel text; they follow the size.
+            // offsets are 10/12 and 4/12 of that size.
             let size = canvas.text.axes;
             let baseline = if uy < -0.3 {
                 0.0
@@ -856,7 +860,11 @@ fn whole_panel(
         line,
         "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\" stroke-linejoin=\"round\"/>",
         hex(BLUE),
-        if dense { 1.0 } else { 1.4 }
+        if dense {
+            canvas.text.dense_line_width()
+        } else {
+            canvas.text.line_width()
+        }
     )
     .unwrap();
     let mut marks = String::new();

@@ -314,8 +314,10 @@ fn text_options_set_the_axis_label_and_legend_sizes() {
         "legend entry of 12 points"
     );
     let plain = draw(&fixture(), &labeled).unwrap();
+    // Axis labels take the label size of the figure, written with two decimals (15.28).
+    let label_size = format!("{:.2}", FigureOptions::default().label_font_size);
     for label in ["first", "second"] {
-        let text = format!("font-size=\"15\">{label}</text>");
+        let text = format!("font-size=\"{label_size}\">{label}</text>");
         assert!(plain.svg.contains(&text), "no {text}");
     }
     assert!(plain.svg.contains("\">valid design (1)</text>"));

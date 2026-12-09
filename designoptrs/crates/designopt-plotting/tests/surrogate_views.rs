@@ -543,7 +543,7 @@ fn three_digits(value: f64) -> String {
     text.replace('-', "\u{2212}")
 }
 
-/// The per-fold figure draws one panel per fold with that fold's rows and metrics.
+/// The per-fold figure draws one panel per fold with its rows and metrics, and a pooled footer.
 #[test]
 fn per_fold_panels_match_the_reference_vector() -> Result<()> {
     let vector = reference_vector("G150-fold-panels.json");
@@ -612,6 +612,12 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
             "fold {fold}"
         );
     }
+    // The pooled footer draws the default measure name as mathematics, not as raw markup.
+    assert!(
+        plot.svg
+            .contains("all folds pooled: <tspan font-style=\"italic\">f</tspan>")
+    );
+    assert!(!plot.svg.contains("$f_{1}$"));
     // A fold without a metric record reads unavailable for both metrics.
     let missing = [fold_views[0], None, fold_views[2]];
     let plot = cross_validation_svg(
@@ -625,6 +631,39 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
         plot.svg
             .contains("fold 2: R² = unavailable, RMSE = unavailable")
     );
+    Ok(())
+}
+
+/// A wrapped footer keeps a separator inside a subscript or an entity in one well-formed line.
+#[test]
+fn pooled_footer_wraps_markup_with_inner_separators() -> Result<()> {
+    let truth = array![[0.0], [1.0], [2.0]];
+    let predictions = array![[0.1], [0.9], [2.2]];
+    let fold_index = [0, 0, 0];
+    let (r_squared, rmse) = (array![f64::NAN], array![0.1]);
+    let metrics = RegressionMetricsView {
+        r_squared: r_squared.view(),
+        rmse: rmse.view(),
+    };
+    let data = CrossValidationData {
+        true_measures: truth.view(),
+        predictions: predictions.view(),
+        fold_index: &fold_index,
+        metrics,
+        fold_metrics: &[Some(metrics)],
+    };
+    for name in [
+        r"$\mathrm{RMSE}_{lift, drag}$",
+        "$f_{lift coefficient & drag coefficient}$",
+    ] {
+        let options = CrossValidationPlotOptions {
+            panels: CrossValidationPanels::PerFold,
+            measure_names: Some(vec![name.into()]),
+            panel_width: 240,
+            ..Default::default()
+        };
+        parse(&cross_validation_svg(&data, &options)?.svg);
+    }
     Ok(())
 }
 

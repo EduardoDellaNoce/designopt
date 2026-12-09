@@ -128,6 +128,7 @@ fn help_text_lists_the_usage_and_only_the_accepted_common_options() {
             "--no-save",
             "--output",
             "--figure-formats",
+            "--embed-fonts",
             "--help,"
         ],
         "{full}"

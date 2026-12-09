@@ -556,7 +556,7 @@ fn figure_size_below_the_panel_limits_is_rejected() {
 fn figure_size_scales_the_figures_and_their_text() {
     let study = Study::run();
     let options = UavFigureOptions {
-        // Twice the default 640 x 396, so the title text doubles from 18 to 36 pixels.
+        // Twice the default 640 x 396, so the 12-point title (16.67 pixels) doubles.
         figure_size: Some([1280, 792]),
         ..Default::default()
     };
@@ -565,17 +565,14 @@ fn figure_size_scales_the_figures_and_their_text() {
         .plot
         .svg;
     assert_eq!(root_size(cost), [1280, 792]);
-    assert_eq!(
-        text_size(cost, "motor: e = -0.01, complexity cost 3.5e+06"),
-        36.0
-    );
+    let title = text_size(cost, "motor: e = -0.01, complexity cost 3.5e+06");
+    assert!((title - 2.0 * 12.0 * 100.0 / 72.0).abs() < 1e-9, "{title}");
     let spaces = &figure(&figures, "component-1-motor/solution-spaces")
         .plot
         .svg;
-    // Two columns and three rows of 3D tiles of twice 420 x 460, plus a title band of 36 + 16.
-    assert_eq!(root_size(spaces), [2 * 840, 3 * 920 + 52]);
-    assert_eq!(
-        text_size(spaces, "Component 1: motor solution spaces"),
-        36.0
-    );
+    // Two columns and three rows of 3D tiles of twice 420 x 460, plus a title band of the doubled
+    // title size and 16 pixels, rounded up: ceil(33.33 + 16) = 50.
+    assert_eq!(root_size(spaces), [2 * 840, 3 * 920 + 50]);
+    let title = text_size(spaces, "Component 1: motor solution spaces");
+    assert!((title - 2.0 * 12.0 * 100.0 / 72.0).abs() < 1e-9, "{title}");
 }

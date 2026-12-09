@@ -188,7 +188,7 @@ pub fn histogram_counts(values: &[f64], bins: HistogramBins) -> Result<Histogram
 /// [`crate::style::NEUTRAL_COLOR`], solid or dashed, over the bars. A labeled marker is named in the
 /// legend above the axes. The horizontal axis covers the bin edges and the finite marker values with
 /// 4 % margins. The vertical axis runs from zero to 1.05 times the largest count. Explicit limits
-/// replace them and clip. Without a finite value, the figure shows the centered text
+/// replace them and clip. Without a finite value, the figure shows the centered note
 /// `No finite results` and no axes, with `plotted = 0`.
 ///
 /// # Errors
@@ -246,12 +246,13 @@ pub fn histogram_svg(
         }
         write!(
             svg,
-            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\">No finite results</text><text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">No finite results</text><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
             width / 2.0,
             height / 2.0,
-            text.text,
+            text.legend,
+            width / 2.0,
             height - 7.0,
-            text.text,
+            text.legend,
             count_note("values", 0, histogram.skipped)
         )
         .unwrap();

@@ -221,7 +221,7 @@ pub(crate) fn shown_frame(frame: Option<usize>, count: usize) -> Result<usize> {
     }
 }
 
-/// Return the names of `count` design variables: the supplied names, or `x1`, `x2`, ... (one-based).
+/// Return the names of `count` design variables: the supplied names, or `$x_{1}$`, `$x_{2}$`, ... (one-based).
 ///
 /// Errors: an input error, naming `field`, when the supplied list does not have one name per
 /// variable, or when a name is too long or holds characters that XML forbids.
@@ -231,7 +231,7 @@ pub(crate) fn variable_names(
     field: &str,
 ) -> Result<Vec<String>> {
     match names {
-        None => Ok((1..=count).map(|k| format!("x{k}")).collect()),
+        None => Ok((1..=count).map(|k| crate::default_name("x", k)).collect()),
         Some(names) => {
             if names.len() != count {
                 return Err(invalid(&format!(
@@ -246,10 +246,10 @@ pub(crate) fn variable_names(
     }
 }
 
-/// Return a legend entry with escaped text.
+/// Return a legend entry with the text markup of [`TextInterpreter::Tex`](crate::TextInterpreter::Tex).
 pub(crate) fn entry(text: &str, handle: Handle) -> LegendEntry {
     LegendEntry {
-        text: escape(text),
+        text: crate::label_markup(text, crate::TextInterpreter::Tex),
         handle,
     }
 }
@@ -599,10 +599,10 @@ pub(crate) struct Placed {
     pub(crate) column: usize,
 }
 
-/// Return the size in pixels of the note lines below the title of a composed figure: 13 pixels
-/// beside the 12-pixel general text, so 13/12 of the general size of `text`.
+/// Return the size in pixels of the note lines below the title of a composed figure: the legend
+/// size of `text`, the size of every note.
 pub(crate) fn title_note_size(text: FigureText) -> f64 {
-    text.text * 13.0 / 12.0
+    text.legend
 }
 
 /// Return the cell size `(width, height)` in pixels of a composed figure of `rows` by `columns`
@@ -711,7 +711,7 @@ pub(crate) fn bottom_aligned(plot: SvgPlot, height: u32) -> Result<SvgPlot> {
 /// Compose panels into one figure of `rows` by `columns` cells of `cell` pixels, below a title band
 /// that every figure reserves, so the static view and every frame of a view have one root size
 /// whatever their title. The band is the title size of `text` plus 16 pixels, rounded to whole
-/// pixels (34 pixels for the default 18-pixel title). A panel is aligned to the top left of its
+/// pixels. A panel is aligned to the top left of its
 /// first cell; a panel spanning several cells is as large as those cells. Panel identifiers stay
 /// unique.
 ///
@@ -728,9 +728,9 @@ pub(crate) fn compose(
     compose_with_notes(title, &[], text, cell, rows, columns, panels)
 }
 
-/// Compose panels as [`compose`] does, with `notes` as extra lines below the title, at 13/12 of
-/// the general text size of `text` (13 pixels by default). The title band grows by one note line
-/// per note, the note size plus 5 pixels (18 pixels by default), so only a figure with notes (for
+/// Compose panels as [`compose`] does, with `notes` as extra lines below the title, at the legend
+/// size of `text` (see [`title_note_size`]). The title band grows by one note line per note, the note
+/// size plus 5 pixels, so only a figure with notes (for
 /// example the zoom caption of a static population view) is taller than its frames. The band is
 /// rounded to whole pixels.
 pub(crate) fn compose_with_notes(

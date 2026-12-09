@@ -4,7 +4,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_plotting::style::FigureColumn;
+use designopt_plotting::style::{FigureColumn, LINE_WIDTH, MARKER_SIZE, PIXELS_PER_POINT};
 use designopt_plotting::{
     DesignOptError, GrowthTarget, SsoBoxBounds, SsoMetricOptions, SsoPhase, SsoRunHistory,
     SsoRunKind, SsoStage, StageTimeSeries, sso_metric_views,
@@ -296,11 +296,11 @@ fn one_and_two_row_views_fill_the_golden_frame() {
     };
     for view in sso_metric_views(&box_fixture(), &single).unwrap() {
         let size = root_size(&view.plot.svg);
-        assert!(size[0] == 453 && size[1] >= 280, "{}: {size:?}", view.name);
+        assert!(size[0] == 340 && size[1] >= 210, "{}: {size:?}", view.name);
         if view.name == "TotalMeasure" {
             // One axes at least 0.565 times the width high, with its legend, cost axis, and
             // final-value title, takes the square-root-of-two portrait frame.
-            assert_eq!(size, [453, 641]);
+            assert_eq!(size, [340, 481]);
         }
     }
     // A third variable that repeats the first one.
@@ -326,6 +326,51 @@ fn attribute(element: &str, name: &str) -> Option<f64> {
     let start = element.find(&format!(" {name}=\""))? + name.len() + 3;
     let end = start + element[start..].find('"')?;
     element[start..end].parse().ok()
+}
+
+/// The primary data line and marker take the size table, scaled by 0.8 in a single column.
+#[test]
+fn single_column_scales_data_lines_and_markers() {
+    // The widest path stroke and the smallest circle (the data markers) of the measure view.
+    let sizes = |column: FigureColumn| {
+        let options = SsoMetricOptions {
+            column,
+            ..Default::default()
+        };
+        let views = sso_metric_views(&box_fixture(), &options).unwrap();
+        let svg = &views
+            .iter()
+            .find(|v| v.name == "TotalMeasure")
+            .unwrap()
+            .plot
+            .svg;
+        let elements = |tag: &str, name: &str| -> Vec<f64> {
+            svg.split(tag)
+                .skip(1)
+                .filter_map(|element| attribute(&element[..element.find('>').unwrap()], name))
+                .collect()
+        };
+        let widest = elements("<path", "stroke-width")
+            .into_iter()
+            .fold(0.0, f64::max);
+        let smallest = elements("<circle", "r")
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        [widest, smallest]
+    };
+    // A 1.5-point line and a 4.5-point marker diameter at 100 pixels per inch.
+    let table = [
+        LINE_WIDTH * PIXELS_PER_POINT,
+        0.5 * MARKER_SIZE * PIXELS_PER_POINT,
+    ];
+    for (column, scale) in [(FigureColumn::Full, 1.0), (FigureColumn::Single, 0.8)] {
+        for (drawn, size) in sizes(column).into_iter().zip(table) {
+            assert!(
+                (drawn - scale * size).abs() < 0.01,
+                "{column:?}: {drawn} vs {size}"
+            );
+        }
+    }
 }
 
 /// A tall line-end name stack names only the highest and lowest lines, inside the 396-pixel frame.

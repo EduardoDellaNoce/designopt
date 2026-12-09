@@ -8,7 +8,8 @@ use super::{
     Camera3d, PANE_FILLS, Point3d, PointRole, Scene3d, SceneLegendEntry, SceneMarker,
     SceneRenderExtras, SceneSymbol, boxes_cross, render_scene, scene3d_svg, text_box,
 };
-use crate::frame::{ColorMap, Colorbar, text_width};
+use crate::fonts::text_width;
+use crate::frame::{ColorMap, Colorbar};
 use crate::style::{AXIS, FigureColumn, FigureShape, item_color};
 use crate::{AxesOptions, Axis, FigureOptions, TrussData, TrussPlotOptions, truss_diagnostic_svg};
 use ndarray::Array2;
@@ -16,7 +17,7 @@ use ndarray::Array2;
 /// The axis names of the propeller views of the UAV example.
 const LONG_NAMES: [&str; 3] = ["Diameter [inch]", "Pitch [inch]", "Mass of four [g]"];
 
-/// [`LONG_NAMES`] with a longer name of the vertical axis, 215 pixels on one line.
+/// [`LONG_NAMES`] with a longer name of the vertical axis, about 13 em on one line.
 const LONGER_NAMES: [&str; 3] = [
     "Diameter [inch]",
     "Pitch [inch]",
@@ -211,6 +212,7 @@ fn box_width(svg: &str) -> f64 {
 fn name_faults(svg: &str, key: bool) -> Vec<String> {
     // Each name line lies inside the figure and, with a key, left of the data-area edge; no line
     // crosses a tick label or another name. Lines of one name are 1.2 sizes apart and never cross.
+    // Text positions have two decimals, so a name placed flush with an edge can pass it by 0.005.
     let root = &svg[..svg.find('>').expect("root tag")];
     let (width, height) = (
         number(root, "width").unwrap(),
@@ -226,7 +228,8 @@ fn name_faults(svg: &str, key: bool) -> Vec<String> {
     let shrink = |b: &[f64; 4]| [b[0] + 1e-6, b[1] - 1e-6, b[2] + 1e-6, b[3] - 1e-6];
     for (k, (name, text)) in boxes.names.iter().enumerate() {
         let [left, right, top, bottom] = *name;
-        if left < -1e-6 || right > right_limit + 1e-6 || top < -1e-6 || bottom > height + 1e-6 {
+        let slack = 0.005 + 1e-6;
+        if left < -slack || right > right_limit + slack || top < -slack || bottom > height + slack {
             faults.push(format!(
                 "{text:?} at [{left:.2}, {right:.2}] x [{top:.2}, {bottom:.2}] leaves \
                  [0, {right_limit:.2}] x [0, {height:.2}]"
@@ -311,7 +314,7 @@ fn long_axis_name_beside_the_box_stays_inside_a_square_view() {
 #[test]
 fn square_view_laid_out_again_keeps_its_requested_size() {
     let reference = assignment_view(["x", "y", "z"]);
-    let svg = assignment_view(LONG_NAMES);
+    let svg = assignment_view(LONGER_NAMES);
     assert!(
         box_width(&svg) < box_width(&reference) - 1.0,
         "the view is not laid out again: its box is {:.2} pixels wide, the reference box {:.2}",

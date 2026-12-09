@@ -514,7 +514,7 @@ mod gif_export {
         /// (the Pillow rule). A delay under 10 ms is stored as 0, which viewers replace with their
         /// own default.
         pub delay_centiseconds: u16,
-        /// Font faces available to the renderer; zero means that text was not rendered.
+        /// Font faces available to the renderer: the two bundled CMU Serif faces and the system fonts.
         pub font_faces: usize,
         /// Sum of the `SvgPlot::plotted` counts of the frames.
         pub plotted: usize,
@@ -612,7 +612,7 @@ mod gif_export {
         options: GifOptions,
         /// Stored delay in hundredths of a second.
         delay_centiseconds: u16,
-        /// SVG parser options with the system fonts, loaded once.
+        /// SVG parser options with the bundled CMU Serif faces and the system fonts, loaded once.
         parser: usvg::Options<'static>,
         /// Written frames.
         frames: usize,
@@ -667,6 +667,7 @@ mod gif_export {
                 .tempfile_in(parent)
                 .map_err(|error| io_error("stage GIF file", &path, error))?;
             let mut parser = usvg::Options::default();
+            crate::fonts::register_faces(parser.fontdb_mut());
             parser.fontdb_mut().load_system_fonts();
             Ok(Self {
                 path,

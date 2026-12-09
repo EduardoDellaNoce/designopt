@@ -22,7 +22,8 @@
 //! they do not prove that a returned region is acceptable, and they do not isolate interacting
 //! option effects.
 
-use crate::frame::{GlyphPaint, Ticks, text_width};
+use crate::fonts::text_width;
+use crate::frame::{GlyphPaint, Ticks};
 use crate::sso_comparison::{
     ALTERNATE_NOTE, BOX_DASHES, COMPONENT_DASHES, DEGREE_NOTE, SharedMarks, count_into, fit_shape,
     fixed_decimals, history_scale, is_wide, log_limits, nice_ticks, purity_ticks,
@@ -73,16 +74,16 @@ pub struct BatchMeasureScale {
     /// Measure axis label of the last-value views. Default: `"last measure V"`.
     pub final_label: String,
     /// Caption lines, in order, before the notes of each view. Default: the one line
-    /// `"V: measure before trimming, in the units of the design space"`.
+    /// `"$V$: measure before trimming, in the units of the design space"`.
     pub notes: Vec<String>,
     /// Value and name of a dashed guide line in the cost and sensitivity views, such as
-    /// `(1.0, "V = V_box")`. Default: `None` (no guide).
+    /// `(1.0, "$V = V_{box}$")`. Default: `None` (no guide).
     pub measure_reference: Option<(f64, String)>,
 }
 
 /// Caption of the measure.
 pub(crate) const MEASURE_NOTE: &str =
-    "V: measure before trimming, in the units of the design space";
+    "$V$: measure before trimming, in the units of the design space";
 
 impl Default for BatchMeasureScale {
     /// Return the raw scale that the field docs state.
@@ -103,18 +104,19 @@ impl BatchMeasureScale {
     /// `normalization` is the box measure, finite and positive (the views reject another value).
     /// `source` says where it comes from, such as `given box measure`, `last sampled box measure
     /// before trimming`, or `returned box measure`. The result has the labels
-    /// `relative measure\nV / V_box` and `last relative measure\nV / V_box`, the notes
-    /// `V: measure ...` and `V_box: <source>, <normalization>`, and the guide `(1.0, "V = V_box")`.
+    /// `relative measure\n$V/V_{box}$` and `last relative measure\n$V/V_{box}$`, the notes
+    /// `$V$: measure ...` and `$V_{box}$: <source>, <normalization>`, and the guide
+    /// `(1.0, "$V = V_{box}$")`.
     pub fn relative(normalization: f64, source: &str) -> Self {
         Self {
             normalization: Some(normalization),
-            history_label: "relative measure\nV / V_box".into(),
-            final_label: "last relative measure\nV / V_box".into(),
+            history_label: "relative measure\n$V/V_{box}$".into(),
+            final_label: "last relative measure\n$V/V_{box}$".into(),
             notes: vec![
                 MEASURE_NOTE.into(),
-                format!("V_box: {source}, {}", number(normalization)),
+                format!("$V_{{box}}$: {source}, {}", number(normalization)),
             ],
-            measure_reference: Some((1.0, "V = V_box".into())),
+            measure_reference: Some((1.0, "$V = V_{box}$".into())),
         }
     }
 }
@@ -122,7 +124,7 @@ impl BatchMeasureScale {
 /// Print width and size cap of the batch views.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchViewOptions {
-    /// Print width: `Full` (640 pixels; 720 for the dot chart) or `Single` (453 pixels). Default:
+    /// Print width: `Full` (640 pixels; 720 for the dot chart) or `Single` (340 pixels). Default:
     /// `Full`.
     pub column: FigureColumn,
     /// Largest number of records one view may draw, at least 1; more records are an error, not
@@ -175,6 +177,12 @@ pub struct SensitivityView<'a> {
 
 /// Iterations of a run above which only its last point keeps a marker.
 const DENSE_POINTS: usize = 40;
+/// Width in pixels of the line of a named run, against which the history view states each curve
+/// width (see [`curve_line`]).
+const CURVE_LINE: f64 = 1.6;
+/// Radius in pixels of the marker of a named run, against which the history view states each
+/// curve marker radius (see [`curve_marker`]).
+const CURVE_MARKER: f64 = 3.0;
 /// Runs above which only the reference and the highlighted runs keep a color.
 const MANY_RUNS: usize = 6;
 /// Markers of the colored runs, in position order. Squares and diamonds belong to the box and
@@ -424,16 +432,16 @@ pub(crate) fn count_texts(counts: &[f64]) -> Vec<String> {
 }
 
 /// Return the axis label of a narrow side-by-side panel: unchanged at full width; at one column,
-/// each line wrapped at 14 characters, with `V / V_box` kept on one line.
+/// each line wrapped at 14 characters. A mathematics span (`$V/V_{box}$`) has no space, so it
+/// stays on one line.
 fn panel_label(text: &str, single: bool) -> String {
     if !single {
         return text.to_string();
     }
     let mut lines = Vec::new();
     for line in text.split('\n') {
-        let kept = line.replace("V / V_box", "V\u{a0}/\u{a0}V_box");
         let mut current = String::new();
-        for word in kept.split(' ').filter(|w| !w.is_empty()) {
+        for word in line.split(' ').filter(|w| !w.is_empty()) {
             if current.is_empty() {
                 current = word.to_string();
             } else if current.chars().count() + 1 + word.chars().count() <= 14 {
@@ -548,11 +556,11 @@ fn guide_name(
     points: &[[f64; 2]],
     width: f64,
     height: f64,
+    text_size: f64,
 ) -> Mark {
     // The baseline stands 6 pixels above the line, so the descender of an underscore, as in
     // "V_box", stays clear of the dashes.
     const LIFT: f64 = 6.0;
-    let text_size = FigureText::STANDARD.text;
     let w = text_width(&crate::escape(name), text_size);
     let screen_points: Vec<(f64, f64)> = points
         .iter()
@@ -675,8 +683,9 @@ pub(crate) fn end_labels(
     obstacles: &[Vec<[f64; 2]>],
     width: f64,
     height: f64,
+    size: f64,
 ) -> (Vec<Mark>, f64, f64) {
-    let (size, dy) = (FigureText::STANDARD.text, 4.0);
+    let dy = 4.0;
     // One font size of text above the baseline and a quarter font size below it; the baseline
     // lies `dy` below the anchor.
     let extent = [size - dy, dy + 0.25 * size];
@@ -860,7 +869,7 @@ pub(crate) struct PointLabels {
     pub(crate) clusters: Vec<(char, Vec<usize>)>,
 }
 
-/// Gap in pixels (2.5 points at 96 pixels per inch) between the outer edge of a drawn mark and a
+/// Gap in pixels (2.4 points at 100 pixels per inch) between the outer edge of a drawn mark and a
 /// label beside it, so a name does not touch the ring of a front run.
 const LABEL_GAP: f64 = 3.3;
 
@@ -889,6 +898,10 @@ const LABEL_GAP: f64 = 3.3;
 /// most one third of the way to it. A leader keeps 1.25 marker diameters from every other marker
 /// and crosses no label or earlier leader. A label without such a place is left out and
 /// reported.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The panel, the points and their marks, the obstacles, the canvas size, and the text size are distinct inputs of one placement."
+)]
 pub(crate) fn label_points(
     panel: &Panel,
     points: &[([f64; 2], String)],
@@ -897,8 +910,8 @@ pub(crate) fn label_points(
     lines: &[Vec<[f64; 2]>],
     line_width: f64,
     [width, height]: [f64; 2],
+    size: f64,
 ) -> PointLabels {
-    let size = FigureText::STANDARD.text;
     // Clearance radius around a marker of radius 4.2, and the marker diameter.
     let (radius, merge) = (5.0, 8.4);
     let at = |p: [f64; 2]| screen(panel, p, width, height);
@@ -1350,6 +1363,19 @@ impl Run {
     }
 }
 
+/// Return the drawn width in pixels of a history curve line that the view states as `width`
+/// against [`CURVE_LINE`]: the data line width of the size table at the scale of the width class
+/// ([`FigureText::line_width`]) times that ratio. A named run draws the table line.
+fn curve_line(sizes: FigureText, width: f64) -> f64 {
+    width / CURVE_LINE * sizes.line_width()
+}
+
+/// Return the drawn radius in pixels of a history curve marker that the view states as `radius`
+/// against [`CURVE_MARKER`], as [`curve_line`] does for the marker radius of the size table.
+fn curve_marker(sizes: FigureText, radius: f64) -> f64 {
+    radius / CURVE_MARKER * sizes.marker_radius()
+}
+
 /// Line and marker style of one curve of the history view.
 #[derive(Clone)]
 struct CurveStyle {
@@ -1387,13 +1413,14 @@ impl CurveStyle {
     /// Return the style of a named run: color, marker, and a dash pattern in multiples of the line
     /// width; dotted patterns get a 1.35 times thicker line, as in the SSO comparison views.
     fn named(
+        sizes: FigureText,
         color: [u8; 3],
         marker: MarkerShape,
         pattern: &[f64],
         dense: bool,
         label: String,
     ) -> Self {
-        let base = if dense { 1.5 } else { 1.6 };
+        let base = curve_line(sizes, if dense { 1.5 } else { 1.6 });
         let dotted = !pattern.is_empty() && pattern.iter().step_by(2).all(|d| *d <= 1.0);
         let width = if dotted { 1.35 * base } else { base };
         Self {
@@ -1401,7 +1428,7 @@ impl CurveStyle {
             width,
             dash: pattern.iter().map(|d| d * width).collect(),
             marker,
-            radius: if dense { 3.6 } else { 3.0 },
+            radius: curve_marker(sizes, if dense { 3.6 } else { 3.0 }),
             every: !dense,
             label: Some(label),
             paint: solid(color),
@@ -1416,6 +1443,7 @@ impl CurveStyle {
 /// `taken` holds the points that earlier curves of the panel marked: runs with equal values
 /// alternate their markers along the shared points (see `SharedMarks`).
 fn curve_marks(
+    sizes: FigureText,
     style: &CurveStyle,
     x: &[f64],
     y: &[f64],
@@ -1461,7 +1489,7 @@ fn curve_marks(
         marks.push(Mark::Glyphs {
             points: vec![points[last]],
             shape: style.marker,
-            radius: style.radius.max(3.6),
+            radius: style.radius.max(curve_marker(sizes, 3.6)),
             // A context run keeps the light grey of its legend key: a darker ring would be a
             // color that the legend does not show.
             paint: if style.color == CONTEXT_COLOR {
@@ -1486,8 +1514,9 @@ fn curve_marks(
 /// measure of a run at iteration `k` is `measure_before_trim[k]` divided by `scale.normalization`
 /// (raw without one). The last measure, last purity, and total evaluations are the values of the
 /// last iteration; a nonfinite last value is unavailable, not replaced by an earlier value. Case
-/// IDs are drawn as typed (see [`identifier`]). The views draw the default text sizes of
-/// [`crate::FigureOptions`] with the [`crate::TextInterpreter::Tex`] markup.
+/// IDs are drawn as typed (see [`identifier`]). The views draw the text sizes of
+/// their width class (see [`crate::FigureOptions::with_shape`]) with the
+/// [`crate::TextInterpreter::Tex`] markup.
 ///
 /// The result is `PerformanceComparison-Evaluations`, then `PerformanceComparison-Cost` when the
 /// finite totals of the runs (the box run does not count) take more than one distinct value, then
@@ -1626,7 +1655,8 @@ fn evaluations_view(
     height_scale: f64,
 ) -> FigureSpec {
     let single = column == FigureColumn::Single;
-    let mut figure = figure(f64::from(column.width()));
+    let sizes = FigureText::for_column(column);
+    let mut figure = figure(f64::from(column.width()), sizes);
     let lasts: Vec<[f64; 3]> = runs.iter().map(Run::last).collect();
     let many = runs.len() > MANY_RUNS;
     let measures: Vec<f64> = lasts.iter().map(|l| l[0]).collect();
@@ -1640,7 +1670,7 @@ fn evaluations_view(
     let mut curves: Vec<(&Run, CurveStyle)> = Vec::new();
     if let Some(run) = box_run {
         let dense = run.len() > DENSE_POINTS;
-        let width = if dense { 1.4 } else { 1.6 };
+        let width = curve_line(sizes, if dense { 1.4 } else { 1.6 });
         curves.push((
             run,
             CurveStyle {
@@ -1648,7 +1678,7 @@ fn evaluations_view(
                 width,
                 dash: BOX_DASH.iter().map(|d| d * width).collect(),
                 marker: MarkerShape::Square,
-                radius: 5.0,
+                radius: curve_marker(sizes, 5.0),
                 every: false,
                 label: Some("box run".into()),
                 paint: if run.open() {
@@ -1671,10 +1701,10 @@ fn evaluations_view(
         let style = if many && !run.reference && !highlighted.contains(&index) {
             CurveStyle {
                 color: CONTEXT_COLOR,
-                width: 0.8,
+                width: curve_line(sizes, 0.8),
                 dash: Vec::new(),
                 marker: MarkerShape::Circle,
-                radius: 1.8,
+                radius: curve_marker(sizes, 1.8),
                 every: false,
                 label: None,
                 paint: CONTEXT_PAINT,
@@ -1685,6 +1715,7 @@ fn evaluations_view(
             let marker = REFERENCE_MARKERS[reference_position % REFERENCE_MARKERS.len()];
             reference_position += 1;
             CurveStyle::named(
+                sizes,
                 REFERENCE_RUN_COLOR,
                 marker,
                 pattern,
@@ -1693,6 +1724,7 @@ fn evaluations_view(
             )
         } else {
             let style = CurveStyle::named(
+                sizes,
                 item_color(position),
                 RUN_MARKERS[position % RUN_MARKERS.len()],
                 RUN_DASHES[position % RUN_DASHES.len()],
@@ -1782,6 +1814,7 @@ fn evaluations_view(
     for (run, style) in drawing {
         let open_end = run.open();
         let (marks, opened) = curve_marks(
+            sizes,
             style,
             &run.x,
             &run.measure,
@@ -1793,6 +1826,7 @@ fn evaluations_view(
         main.marks.extend(marks);
         if let Some(panel) = strip.as_mut() {
             let (marks, opened) = curve_marks(
+                sizes,
                 style,
                 &run.x,
                 &run.measure,
@@ -1804,6 +1838,7 @@ fn evaluations_view(
             panel.marks.extend(marks);
         }
         let (marks, _) = curve_marks(
+            sizes,
             style,
             &run.x,
             &run.purity,
@@ -1834,7 +1869,7 @@ fn evaluations_view(
             },
             anchor: Anchor::Middle,
             color: DARK_TEXT,
-            size: FigureText::STANDARD.text,
+            size: sizes.text,
             clip: false,
         });
     }
@@ -1873,7 +1908,7 @@ fn evaluations_view(
             })
             .collect();
         // The data width before the names set the right room: the room of the longest name.
-        let size = FigureText::STANDARD.text;
+        let size = sizes.text;
         main.right_room = ends
             .iter()
             .map(|end| text_width(&crate::escape(&end.text), size) + 10.0)
@@ -1883,7 +1918,8 @@ fn evaluations_view(
             - left_margin(&main, main_height, text)
             - right_margin(&main, main_height, text))
         .max(20.0);
-        let (marks, room, needed) = end_labels(&main, &ends, &obstacles, width, main_height);
+        let (marks, room, needed) =
+            end_labels(&main, &ends, &obstacles, width, main_height, sizes.text);
         main.marks.extend(marks);
         main.right_room = room;
         // A fitted frame grows the row until the stack fits (see `shape_frame`).
@@ -1927,7 +1963,7 @@ fn evaluations_view(
             .count();
         figure.legend.push(Key::Line {
             text: format!("other runs ({others})"),
-            stroke: Stroke::exact(CONTEXT_COLOR, 0.8),
+            stroke: Stroke::exact(CONTEXT_COLOR, curve_line(sizes, 0.8)),
             glyph: Some((MarkerShape::Circle, CONTEXT_PAINT)),
         });
     }
@@ -2007,7 +2043,8 @@ fn cost_view(
 ) -> FigureSpec {
     let single = column == FigureColumn::Single;
     let height = 300.0 * height_scale;
-    let mut figure = figure(f64::from(column.width()));
+    let sizes = FigureText::for_column(column);
+    let mut figure = figure(f64::from(column.width()), sizes);
     let lasts: Vec<[f64; 3]> = runs.iter().map(Run::last).collect();
     let measure: Vec<f64> = lasts.iter().map(|l| l[0]).collect();
     let purity: Vec<f64> = lasts.iter().map(|l| l[1]).collect();
@@ -2193,6 +2230,7 @@ fn cost_view(
         &lines,
         FRONT_WIDTH,
         [width, height],
+        sizes.text,
     );
     panel.marks.extend(placed.marks);
     let unlabeled: Vec<usize> = placed.unlabeled.iter().map(|&k| priority[k]).collect();
@@ -2201,9 +2239,9 @@ fn cost_view(
             .map(|i| [evaluations[i], measure[i]])
             .collect();
         drawn.extend(box_last.map(|last| [last[2], last[0]]));
-        panel
-            .marks
-            .push(guide_name(&panel, *value, name, &drawn, width, height));
+        panel.marks.push(guide_name(
+            &panel, *value, name, &drawn, width, height, sizes.text,
+        ));
     }
     figure.rows.push(PanelRow::single(height, panel));
     // Legend.
@@ -2313,7 +2351,8 @@ fn final_view(
     } else {
         FigureColumn::Full
     };
-    let mut figure = figure(f64::from(column.width()));
+    let sizes = FigureText::for_column(column);
+    let mut figure = figure(f64::from(column.width()), sizes);
     let has_box = box_run.is_some();
     let count = runs.len() + usize::from(has_box);
     // Rows from the top: the box run first, then the runs in case order.
@@ -2509,7 +2548,7 @@ fn final_view(
             let Some(fraction) = panels[index].x.fraction(values[i]) else {
                 continue;
             };
-            let needed = text_width(&crate::escape(&text), FigureText::STANDARD.text) + 9.0;
+            let needed = text_width(&crate::escape(&text), sizes.text) + 9.0;
             let dot = fraction * panel_width;
             let right = if single {
                 let (fits_right, fits_left) = (dot + needed <= panel_width, dot - needed >= 0.0);
@@ -2525,7 +2564,7 @@ fn final_view(
                 text,
                 anchor: if right { Anchor::Start } else { Anchor::End },
                 color: VALUE_TEXT,
-                size: FigureText::STANDARD.text,
+                size: sizes.text,
                 clip: false,
             });
         }
@@ -2563,8 +2602,9 @@ fn final_view(
 
 /// Draw the one-option sensitivity view of one selection.
 ///
-/// Each `measure` is divided by `scale.normalization`. The view draws the default text sizes of
-/// [`crate::FigureOptions`] with the [`crate::TextInterpreter::Tex`] markup.
+/// Each `measure` is divided by `scale.normalization`. The view draws the text sizes of
+/// its width class (see [`crate::FigureOptions::with_shape`]) with the
+/// [`crate::TextInterpreter::Tex`] markup.
 ///
 /// The result is one figure with three stacked panels that share the option value as horizontal
 /// coordinate: the last measure, the total evaluations (`0` to `1.15 max(1, largest finite
@@ -2645,7 +2685,8 @@ fn sensitivity_figure(
         140.0 * height_scale,
         112.0 * height_scale,
     ];
-    let mut figure = figure(f64::from(column.width()));
+    let sizes = FigureText::for_column(column);
+    let mut figure = figure(f64::from(column.width()), sizes);
     let mut individual: Vec<[f64; 4]> = view.individual.iter().map(|p| drawn(p, scale)).collect();
     let mut started: Vec<Option<f64>> = view.individual.iter().map(|p| p.started_rate).collect();
     let mut order: Vec<usize> = (0..individual.len()).collect();
@@ -2796,7 +2837,7 @@ fn sensitivity_figure(
                     text: format!("ran at {}", number(rate(i))),
                     anchor: Anchor::Middle,
                     color: NEUTRAL_COLOR,
-                    size: FigureText::STANDARD.text,
+                    size: sizes.text,
                     clip: true,
                 });
             }
@@ -2863,7 +2904,7 @@ fn sensitivity_figure(
             text: format!("initial growth capped at {}", general(limit)),
             anchor: if inside { Anchor::Start } else { Anchor::End },
             color: NEUTRAL_COLOR,
-            size: FigureText::STANDARD.text,
+            size: sizes.text,
             clip: true,
         });
         mark_notes.push(format!(
@@ -2946,7 +2987,7 @@ fn sensitivity_figure(
                 text: format!("{:.3}", point[3]),
                 anchor: Anchor::Middle,
                 color: DARK_TEXT,
-                size: FigureText::STANDARD.text,
+                size: sizes.text,
                 clip: false,
             });
         }
@@ -2975,7 +3016,7 @@ fn sensitivity_figure(
             text: format!("all: {text}"),
             anchor: Anchor::Middle,
             color: DARK_TEXT,
-            size: FigureText::STANDARD.text,
+            size: sizes.text,
             clip: false,
         });
     }
@@ -3014,7 +3055,7 @@ fn sensitivity_figure(
                 anchor: Anchor::Start,
                 color: NEUTRAL_COLOR,
                 // 11 pixels beside the 12-pixel general text.
-                size: FigureText::STANDARD.text * 11.0 / 12.0,
+                size: sizes.text * 11.0 / 12.0,
                 clip: false,
             });
         }
@@ -3026,7 +3067,7 @@ fn sensitivity_figure(
             .map(|p| [p[0], p[1]])
             .collect();
         let panel = &figure.rows[0].panels[0];
-        let mark = guide_name(panel, *value, name, &drawn, width, heights[0]);
+        let mark = guide_name(panel, *value, name, &drawn, width, heights[0], sizes.text);
         figure.rows[0].panels[0].marks.push(mark);
     }
     // Legend.

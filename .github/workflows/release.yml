@@ -83,6 +83,13 @@ jobs:
             esac
           done
           ls wheelhouse
+      # The extension embeds the CMU Serif fonts, so each wheel must carry their license text.
+      - name: Check the bundled font license
+        shell: bash
+        run: |
+          for wheel in wheelhouse/*.whl; do
+            python -c "import sys, zipfile; names = zipfile.ZipFile(sys.argv[1]).namelist(); sys.exit(None if any(n.endswith('.dist-info/licenses/crates/designopt-plotting/fonts/OFL.txt') for n in names) else sys.argv[1] + ' lacks OFL.txt')" "$wheel"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: dist-designoptrs-${{ matrix.os }}-${{ matrix.target }}

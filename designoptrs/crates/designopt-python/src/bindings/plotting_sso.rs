@@ -798,7 +798,6 @@ pub(super) fn projection_style_from_python(
             "legend_beside" => result.legend_beside = checked_extract(&value)?,
             "grid" => result.grid = checked_extract(&value)?,
             "count_note" => result.count_note = checked_extract(&value)?,
-            "subscripts" => result.subscripts = checked_extract(&value)?,
             "box_shares" => result.box_shares = checked_extract(&value)?,
             name => {
                 return Err(PyValueError::new_err(format!(
@@ -910,7 +909,6 @@ pub(super) fn projection_style_to_python<'py>(
     output.set_item("legend_beside", style.legend_beside)?;
     output.set_item("grid", style.grid)?;
     output.set_item("count_note", style.count_note)?;
-    output.set_item("subscripts", style.subscripts)?;
     output.set_item("box_shares", style.box_shares.clone())?;
     Ok(output)
 }
@@ -944,9 +942,8 @@ pub(super) fn projection_style_to_python<'py>(
 ///     "samples", or "points"), `notes` (caption paragraphs), `outside_label` (legend text of the
 ///     band of `outside_color`), `legend_beside` (legend column beside a square plot), `grid`
 ///     (vertical grid lines), `count_note` (False leaves out the count note while no row is
-///     omitted), `subscripts` (draw `_{...}` lowered), and `box_shares` (str or None: the header
-///     of a legend list of the class shares among the rows inside the solution box; None lists
-///     none).
+///     omitted), and `box_shares` (str or None: the header of a legend list of the class shares
+///     among the rows inside the solution box; None lists none).
 ///
 ///   Sizes are typographic points, drawn at 100/72 pixels each.
 /// - `figure` (dict or None): the figure options (title, size, record limit, and text sizes). The

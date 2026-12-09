@@ -1,5 +1,5 @@
 {
-  "description": "designoptpy.core.plotting.set_figure_size(figure, size, units=units) on a figure with dpi=100, read back with figure.get_size_inches(). Physical units convert at 1 in = 2.54 cm = 25.4 mm = 72 pt: size_inches = size / units_per_inch. Pixels convert through the figure resolution (size / dpi); the case marked python_only does not apply to DesignOptRs, whose pixel is the CSS reference pixel of 1/96 inch. Compare size_inches with relative tolerance 1e-12. Generated with Python 3.13.5, Matplotlib 3.11.1, and Pillow 13.0.0.",
+  "description": "designoptpy.core.plotting.set_figure_size(figure, size, units=units) on a figure with dpi=100, read back with figure.get_size_inches(). Physical units convert at 1 in = 2.54 cm = 25.4 mm = 72 pt: size_inches = size / units_per_inch. Pixels convert through the figure resolution (size / dpi); the DesignOptRs pixel is also 1/100 inch. Compare size_inches with relative tolerance 1e-12. Generated with Python 3.13.5, Matplotlib 3.11.1, and Pillow 13.0.0.",
   "cases": [
     {
       "name": "inches",
@@ -64,8 +64,7 @@
       "size_inches": [
         6.4,
         4.8
-      ],
-      "python_only": true
+      ]
     }
   ]
 }

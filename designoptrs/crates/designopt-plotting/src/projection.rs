@@ -3,7 +3,8 @@
 
 //! Styled two-coordinate projection of sampled designs with their requirement labels.
 
-use crate::frame::{GlyphPaint, text_width};
+use crate::fonts::text_width;
+use crate::frame::GlyphPaint;
 use crate::sso_frame::{
     AxisSpec, FigureSpec, Fill, FrameOptions, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec,
     tick_markup, wrap,
@@ -85,9 +86,8 @@ pub struct TextOptions {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegendOptions {
     /// Font size of the entry texts in points, finite and positive. It replaces
-    /// [`FigureOptions::legend_font_size`], and a legend row is 1.5 times that size high. The entry
-    /// handles keep their size. `None` keeps `FigureOptions::legend_font_size` (14 pixels by
-    /// default).
+    /// [`FigureOptions::legend_font_size`], and a legend row is 1.3 times that size high. The entry
+    /// handles keep their size. `None` keeps `FigureOptions::legend_font_size`.
     pub font_size: Option<f64>,
 }
 
@@ -169,9 +169,6 @@ pub struct ProjectionStyle {
     /// `false` leaves it out while no row is omitted, for a figure whose title or notes state the
     /// count. Default: `true`.
     pub count_note: bool,
-    /// Draw a braced subscript `_{...}` in the axis labels, legend texts, title, and notes lowered
-    /// at 85 % of the size, such as `d_{1c}`. Another underscore stays. Default: `false`.
-    pub subscripts: bool,
     /// Header of a list, after the legend entries, of the share of each class among the rows
     /// inside the solution box in the two plotted coordinates. The header takes the row count,
     /// such as "inside the solution box: 1,589 rows", and each class entry its share, such as
@@ -210,7 +207,6 @@ impl Default for ProjectionStyle {
             legend_beside: false,
             grid: true,
             count_note: true,
-            subscripts: false,
             box_shares: None,
         }
     }
@@ -501,7 +497,6 @@ pub fn projection_svg(
         options: FrameOptions {
             legend_beside: style.legend_beside,
             quiet_count: !style.count_note,
-            subscripts: style.subscripts,
         },
     };
     crate::sso_frame::render(&spec)
@@ -644,7 +639,6 @@ impl ProjectionData<'_> {
             options: FrameOptions {
                 legend_beside: false,
                 quiet_count: !style.count_note,
-                subscripts: style.subscripts,
             },
         };
         render_square_grid(&spec)
