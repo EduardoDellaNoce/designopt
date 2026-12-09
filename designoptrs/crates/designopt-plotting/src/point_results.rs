@@ -8,8 +8,8 @@ use crate::chart::{HistoryLine, HistoryRenderer, draw_stems, has_position};
 use crate::diagnostic::label_check;
 use crate::field::{ContourSegment, FieldLimits, contours_2d, polylines};
 use crate::frame::{
-    ColorMap, Colorbar, Handle, LegendEntry, Shape, arrow_svg, key_color, line_color, marker_svg,
-    marker_with_edge, number, open_marker_svg,
+    ColorMap, Colorbar, Handle, ItemCount, LegendEntry, Omission, Shape, arrow_svg, key_color,
+    line_color, marker_svg, marker_with_edge, number, omit, open_marker_svg,
 };
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
@@ -404,7 +404,7 @@ pub struct PointResultFigure {
 /// Values that a logarithmic axis cannot place: on a logarithmic iteration axis the initial row
 /// (iteration 0) has no position, and on a logarithmic value axis a value that is not positive has
 /// none. The panel omits the vertex and the marker of that record, breaks the line there, and
-/// counts it in `skipped`; the count note adds "omitted as nonpositive on a log axis: k". A dotted
+/// counts it in `skipped`; the count note names it "omitted as nonpositive on a log axis". A dotted
 /// final-value or zero line and a feasibility mark without a position are not drawn, and their
 /// legend entries are left out; they add no count. Omission is chosen over clipping, which would
 /// draw the line from the panel edge at a false height.
@@ -423,7 +423,9 @@ pub struct PointResultFigure {
 /// Result signals: `panels` lists the drawn panels; `figure.plotted` and `figure.skipped` sum the
 /// panel counts (records of the history panels, designs of the contour panel, colored designs of
 /// the pairwise panels, and primitives of the surface scene), so a design shown in several panels
-/// counts once per panel.
+/// counts once per panel. The one count note below the figure, written only when an item is
+/// omitted, counts each record once: as omitted when at least one panel omits it. The grid values
+/// of the surface have their own clause.
 ///
 /// Limits: a cell-wise field and infeasible region; no callback evaluation. The panels name their
 /// own axes, keys, limits, and scales.
@@ -492,6 +494,9 @@ pub fn point_optimization_results_svg(
         true,
     );
     let mut plots = Vec::with_capacity(plan.panels.len());
+    // One omission reason per record, over all panels, and the grid values of the surface.
+    let mut records = vec![None; history.iterations.len()];
+    let mut grid = None;
     for (index, &panel) in plan.panels.iter().enumerate() {
         let title = if index == 0 {
             figure.title.clone()
@@ -519,6 +524,7 @@ pub fn point_optimization_results_svg(
                 },
                 &panel_figure,
                 "iteration",
+                &mut records,
             )?,
             ResultPanel::ObjectiveHistory => {
                 let values = history.objective_values.to_vec();
@@ -556,6 +562,7 @@ pub fn point_optimization_results_svg(
                     },
                     &panel_figure,
                     "iteration",
+                    &mut records,
                 )?
             }
             ResultPanel::Normalized => draw_history_panel(
@@ -571,6 +578,7 @@ pub fn point_optimization_results_svg(
                 },
                 &panel_figure,
                 "iteration",
+                &mut records,
             )?,
             ResultPanel::NormalizedError => draw_history_panel(
                 &HistoryPanel {
@@ -586,6 +594,7 @@ pub fn point_optimization_results_svg(
                 },
                 &panel_figure,
                 "iteration",
+                &mut records,
             )?,
             ResultPanel::Individual(c) => draw_history_panel(
                 &HistoryPanel {
@@ -599,6 +608,7 @@ pub fn point_optimization_results_svg(
                 },
                 &panel_figure,
                 "iteration",
+                &mut records,
             )?,
             ResultPanel::IndividualError(c) => draw_history_panel(
                 &HistoryPanel {
@@ -615,6 +625,7 @@ pub fn point_optimization_results_svg(
                 },
                 &panel_figure,
                 "iteration",
+                &mut records,
             )?,
             ResultPanel::Pairwise(pair) => {
                 // One legend above the first pairwise panel explains the symbols of all of them,
@@ -625,10 +636,23 @@ pub fn point_optimization_results_svg(
                 let last = plan.panels[index + 1..]
                     .iter()
                     .all(|p| !matches!(p, ResultPanel::Pairwise(_)));
-                draw_pairwise_panel(data, style, &plan, pair, [first, last], &panel_figure)?
+                draw_pairwise_panel(
+                    data,
+                    style,
+                    &plan,
+                    pair,
+                    [first, last],
+                    &panel_figure,
+                    &mut records,
+                )?
             }
             ResultPanel::Contour => draw_contour_panel(data, style, &plan, &panel_figure)?,
-            ResultPanel::Surface => draw_surface_panel(data, style, &plan, &panel_figure)?,
+            ResultPanel::Surface => {
+                let (plot, count) =
+                    draw_surface_panel(data, style, &plan, &panel_figure, &mut records)?;
+                grid = Some(count);
+                plot
+            }
         };
         plots.push(plot);
     }
@@ -638,7 +662,17 @@ pub fn point_optimization_results_svg(
         SubplotStructure::Vertical => 1,
     };
     Ok(PointResultFigure {
-        figure: with_count_note(svg_grid(&plots, columns)?, "items", true, figure)?,
+        figure: with_count_note(
+            svg_grid(&plots, columns)?,
+            &[
+                Some(ItemCount::of("records", &records, plan.panels.len() > 1)),
+                grid,
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>(),
+            figure,
+        )?,
         panels: plan.panels,
     })
 }
@@ -1477,12 +1511,17 @@ struct PanelAxes {
 /// axis, or a value at zero or below on a logarithmic value axis) is skipped as nonpositive and
 /// named in the count note. A nonfinite value at an iteration that the horizontal axis can show
 /// gets the open grey triangle of missing values on the horizontal axis.
+///
+/// `records` holds one omission reason per row of the figure ([`crate::frame::ItemCount::of`]).
+/// The panel adds the rows that it omits, unless it shows a message: the message then explains
+/// why the whole curve is missing.
 fn draw_history_panel(
     panel: &HistoryPanel<'_>,
     figure: &FigureOptions,
     x_label: &str,
+    records: &mut [Option<Omission>],
 ) -> Result<SvgPlot> {
-    Ok(draw_history_panel_with_top(panel, figure, x_label)?.0)
+    Ok(draw_history_panel_with_top(panel, figure, x_label, records)?.0)
 }
 
 /// Draw one history panel as [`draw_history_panel`] does, and also return the height in pixels
@@ -1491,6 +1530,7 @@ fn draw_history_panel_with_top(
     panel: &HistoryPanel<'_>,
     figure: &FigureOptions,
     x_label: &str,
+    records: &mut [Option<Omission>],
 ) -> Result<(SvgPlot, f64)> {
     let scales = panel.scales;
     let dense = panel.iterations.len() > DENSE_POINTS;
@@ -1634,11 +1674,23 @@ fn draw_history_panel_with_top(
             .zip(&curve.values)
             .map(|(&i, &v)| canvas.try_point(i, v))
             .collect();
-        for (point, value) in points.iter().zip(&curve.values) {
-            match point {
-                Some(_) => plotted += 1,
-                None if !value.is_finite() => nonfinite += 1,
-                None => nonpositive += 1,
+        for (row, (point, value)) in points.iter().zip(&curve.values).enumerate() {
+            let reason = match point {
+                Some(_) => {
+                    plotted += 1;
+                    continue;
+                }
+                None if !value.is_finite() => {
+                    nonfinite += 1;
+                    Omission::Nonfinite
+                }
+                None => {
+                    nonpositive += 1;
+                    Omission::Nonpositive
+                }
+            };
+            if panel.message.is_none() {
+                omit(records, row, reason);
             }
         }
         let drawn: Vec<(f64, f64)> = points.iter().flatten().copied().collect();
@@ -2573,10 +2625,12 @@ fn scalar_key_range(scalars: &[f64]) -> Option<Axis> {
 /// and final markers, and the colored markers on the order ramp with a dark navy edge
 /// (`ORDER_EDGE_COLOR`), then the stack note of the final marker (see [`ProjectionPanel`]).
 /// Counts: `plotted` is the number of colored markers; `skipped` counts the points without one
-/// (a nonfinite scalar or coordinate). The automatic ranges cover the finite points.
+/// (a nonfinite scalar or coordinate). The panel adds these rows to `records`, one omission
+/// reason per row of the figure. The automatic ranges cover the finite points.
 fn draw_projection_panel(
     panel: &ProjectionPanel<'_>,
     figure: &FigureOptions,
+    records: &mut [Option<Omission>],
 ) -> Result<(SvgPlot, f64)> {
     let rows = panel.points.len();
     let dense = rows > DENSE_POINTS;
@@ -2739,6 +2793,11 @@ fn draw_projection_panel(
         .unwrap();
         canvas.svg.push_str("<g>");
     }
+    for (row, (point, &shown)) in screen.iter().zip(&panel.shown).enumerate() {
+        if point.is_none() || !shown || !markers {
+            omit(records, row, Omission::Nonfinite);
+        }
+    }
     let top = canvas.top;
     Ok((canvas.finish(plotted, rows - plotted), top))
 }
@@ -2846,6 +2905,7 @@ fn draw_pairwise_panel(
     pair: [usize; 2],
     [first, last]: [bool; 2],
     figure: &FigureOptions,
+    records: &mut [Option<Omission>],
 ) -> Result<SvgPlot> {
     let history = &data.history;
     let scalars = history.objective_values;
@@ -2878,18 +2938,22 @@ fn draw_pairwise_panel(
         top_band: None,
         tick_count: None,
     };
-    Ok(draw_projection_panel(&panel, figure)?.0)
+    Ok(draw_projection_panel(&panel, figure, records)?.0)
 }
 
-/// Draw the surface panel of a two-variable dashboard as a 3D scene.
+/// Draw the surface panel of a two-variable dashboard as a 3D scene, and return it with the count
+/// of its grid values for the count note of the dashboard.
+///
 /// Counts: the scene primitives (two triangles per cell and the drawn designs); a design with a
-/// nonfinite recorded value is skipped and counted.
+/// nonfinite recorded value is skipped and counted. The panel writes no count note. It adds an
+/// undrawn recorded design to `records`, one omission reason per row of the figure.
 fn draw_surface_panel(
     data: &PointResultData<'_>,
     style: &PointResultPlotOptions,
     plan: &DashboardPlan,
     figure: &FigureOptions,
-) -> Result<SvgPlot> {
+    records: &mut [Option<Omission>],
+) -> Result<(SvgPlot, ItemCount)> {
     let landscape = data
         .landscape
         .as_ref()
@@ -2935,12 +2999,17 @@ fn draw_surface_panel(
     }
     if style.show_surface_scatter {
         let history = &data.history;
-        for (row, &value) in history
+        for (index, (row, &value)) in history
             .designs
             .rows()
             .into_iter()
             .zip(history.objective_values)
+            .enumerate()
         {
+            // The scene draws a point only when all its coordinates are finite.
+            if !value.is_finite() {
+                omit(records, index, Omission::Nonfinite);
+            }
             scene.points.push(Point3d {
                 position: [row[0], row[1], value],
                 color: item_color(0),
@@ -2960,35 +3029,23 @@ fn draw_surface_panel(
         ],
         ..Camera3d::default()
     };
-    // The note counts grid values, the unit of the landscape, not the drawn triangles, so the
-    // panel keeps its own note when a grid value is not finite. The counts of the panel stay the
-    // drawn primitives.
-    let shown = values.iter().filter(|v| v.is_finite()).count();
-    let mut count_note = String::new();
-    if shown < values.len() {
-        count_note = format!(
-            "grid values shown: {shown}; omitted as nonfinite: {}",
-            values.len() - shown
-        );
-        if style.show_surface_scatter {
-            write!(
-                count_note,
-                "; recorded designs shown: {}",
-                scene.points.len()
-            )
-            .unwrap();
-        }
-    }
-    render_scene(
+    // The dashboard note counts grid values, the unit of the landscape, not the drawn triangles.
+    // The counts of the panel stay the drawn primitives.
+    let grid: Vec<Option<Omission>> = values
+        .iter()
+        .map(|v| (!v.is_finite()).then_some(Omission::Nonfinite))
+        .collect();
+    let plot = render_scene(
         &scene,
         &camera,
         figure,
         &AxesOptions::default(),
         SceneRenderExtras {
-            count_note: Some(count_note),
+            count_note: Some(String::new()),
             ..SceneRenderExtras::default()
         },
-    )
+    )?;
+    Ok((plot, ItemCount::of("grid values", &grid, false)))
 }
 
 /// A Pareto archive with its final population and the design bounds, borrowed from the caller.
@@ -3157,10 +3214,10 @@ fn magnification(designs: ArrayView2<'_, f64>) -> Option<(usize, usize, f64)> {
 /// Result signals: `plotted` counts the drawn markers (archive markers in both panels, every
 /// objective marker of the one-variable design panel, and the squares of the members outside the
 /// archive); the front line and the circles of the members in the archive, which mark drawn
-/// archive markers, are not counted. The count notes name designs, except in the one-variable design panel, which
-/// draws one marker per objective of each design. `skipped` counts population rows with a nonfinite value and the objective-panel
-/// markers that a logarithmic axis cannot place. A population hidden by `show_population: false`
-/// adds to neither count.
+/// archive markers, are not counted. `skipped` counts population rows with a nonfinite value and
+/// the objective-panel markers that a logarithmic axis cannot place. A population hidden by
+/// `show_population: false` adds to neither count. The one count note below the figure, written
+/// only when an item is omitted, counts archive designs and final members outside the archive.
 ///
 /// Limits: the design panel always has linear axes.
 ///
@@ -3581,10 +3638,27 @@ pub fn pareto_archive_svg(
         }
     }
     let design_panel = canvas.finish(plotted, 0);
+    // The design panel draws every archive design; the objective panel omits a mark that a
+    // logarithmic axis cannot place. Members in the archive are archive designs.
+    let mut counts = vec![ItemCount {
+        items: "archive designs",
+        shown: drawn_archive,
+        nonfinite: 0,
+        nonpositive: front.len() - drawn_archive,
+        shared: true,
+    }];
+    if population.is_some() {
+        counts.push(ItemCount {
+            items: "final members outside the archive",
+            shown: drawn_rings,
+            nonfinite: invalid_rows,
+            nonpositive: ring_points.len() - drawn_rings,
+            shared: false,
+        });
+    }
     with_count_note(
         svg_grid(&[objective_panel, design_panel], 2)?,
-        "items",
-        true,
+        &counts,
         figure,
     )
 }
@@ -3825,7 +3899,9 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 /// end on the side of the start), so their colors differ.
 ///
 /// Result signals: the counts sum the panel counts. History panels count drawn values and skip
-/// unavailable ones; a projection counts its colored markers and skips the other designs.
+/// unavailable ones; a projection counts its colored markers and skips the other designs. The one
+/// count note below the figure counts each record once: as omitted when at least one panel omits
+/// it. A difference panel without a final value shows a message instead and adds no omission.
 ///
 /// Limits: at most 7 objectives (the 64-panel limit of [`svg_grid`]).
 ///
@@ -3952,6 +4028,8 @@ pub fn scalarized_objectives_svg(
         }
     };
     let mut plots = Vec::with_capacity(4 * grid_columns + pair_rows * grid_columns);
+    // One omission reason per record, over all panels.
+    let mut records = vec![None; rows];
     for i in 0..k {
         let panel = HistoryPanel {
             y_limits: style.fit_objective_axis_limits.then(|| fitted[i]),
@@ -3967,6 +4045,7 @@ pub fn scalarized_objectives_svg(
             &panel,
             &history_figure(plots.len()),
             "iteration",
+            &mut records,
         )?);
     }
     end_row(&mut plots);
@@ -4017,7 +4096,7 @@ pub fn scalarized_objectives_svg(
             title: String::new(),
             ..figure.clone()
         };
-        let (plot, top) = draw_projection_panel(&panel, &projection_figure)?;
+        let (plot, top) = draw_projection_panel(&panel, &projection_figure, &mut records)?;
         pair_top = pair_top.or(Some(top));
         plots.push(plot);
     }
@@ -4045,6 +4124,7 @@ pub fn scalarized_objectives_svg(
             &panel,
             &history_figure(plots.len()),
             "iteration",
+            &mut records,
         )?);
     }
     end_row(&mut plots);
@@ -4063,8 +4143,12 @@ pub fn scalarized_objectives_svg(
             scales,
         )
     };
-    let (plot, legend_top) =
-        draw_history_panel_with_top(&normalized, &history_figure(plots.len()), "iteration")?;
+    let (plot, legend_top) = draw_history_panel_with_top(
+        &normalized,
+        &history_figure(plots.len()),
+        "iteration",
+        &mut records,
+    )?;
     plots.push(plot);
     // The legend of the normalized panel names the curves of both panels; the neighbor takes
     // its band above the data, so the two data areas align.
@@ -4086,21 +4170,21 @@ pub fn scalarized_objectives_svg(
         &normalized_differences,
         &history_figure(plots.len()),
         "iteration",
+        &mut records,
     )?);
     end_row(&mut plots);
-    with_count_note(svg_grid(&plots, grid_columns)?, "items", true, figure)
+    with_count_note(
+        svg_grid(&plots, grid_columns)?,
+        &[ItemCount::of("records", &records, true)],
+        figure,
+    )
 }
 
-/// Return a composed figure with its one count note below it, written only when a panel omits an
-/// item (see [`crate::panels::with_footer_note`]). The panels write no note of their own.
-/// `scaled` names the omission of a value that a logarithmic axis cannot show as a second reason.
-fn with_count_note(
-    grid: SvgPlot,
-    items: &str,
-    scaled: bool,
-    figure: &FigureOptions,
-) -> Result<SvgPlot> {
-    let note = crate::frame::panels_count_note(items, grid.plotted, grid.skipped, scaled);
+/// Return a composed figure with its one count note of the distinct source items `counts` below
+/// it, written only when an item is omitted ([`crate::frame::figure_count_note`] and
+/// [`crate::panels::with_footer_note`]). The panels write no note of their own.
+fn with_count_note(grid: SvgPlot, counts: &[ItemCount], figure: &FigureOptions) -> Result<SvgPlot> {
+    let note = crate::escape(&crate::frame::figure_count_note(counts));
     crate::panels::with_footer_note(grid, &note, figure.text().legend)
 }
 
@@ -4208,7 +4292,8 @@ impl Default for DesignVariableSummaryPlotOptions {
 /// Numerical domain: finite iterations and designs; bounds may be infinite outward.
 ///
 /// Result signals: each figure sums the counts of its three panels (`plotted` values with a
-/// position, `skipped` values without one), so a record counts once per panel.
+/// position, `skipped` values without one), so a record counts once per panel. The one count note
+/// below each figure counts each record once: as omitted when at least one panel omits it.
 ///
 /// # Errors
 ///
@@ -4350,6 +4435,8 @@ pub fn design_variable_summaries_svg(
             })
             .fold(0.0, f64::max);
         let mut plots = Vec::with_capacity(panels.len());
+        // One omission reason per record, over the three panels.
+        let mut records = vec![None; iterations.len()];
         for (index, panel) in panels.iter_mut().enumerate() {
             panel.left_margin = Some(margin);
             let panel_figure = FigureOptions {
@@ -4362,13 +4449,16 @@ pub fn design_variable_summaries_svg(
             };
             // The panels share the iteration axis; only the lowest one names it.
             let x_label = if index == 2 { "iteration" } else { "" };
-            plots.push(draw_history_panel(panel, &panel_figure, x_label)?);
+            plots.push(draw_history_panel(
+                panel,
+                &panel_figure,
+                x_label,
+                &mut records,
+            )?);
         }
-        let scaled = scales.x != AxisScale::Linear || scales.y != AxisScale::Linear;
         figures.push(with_count_note(
             svg_grid(&plots, 1)?,
-            "records",
-            scaled,
+            &[ItemCount::of("records", &records, true)],
             figure,
         )?);
     }

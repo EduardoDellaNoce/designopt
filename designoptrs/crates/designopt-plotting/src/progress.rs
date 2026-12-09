@@ -32,7 +32,7 @@ pub use population::{
 
 use crate::diagnostic::label_check;
 use crate::field::ContourData;
-use crate::frame::{Handle, LegendEntry};
+use crate::frame::{Handle, ItemCount, LegendEntry};
 use crate::landscape::ObjectiveBackground;
 use crate::style::{BACKGROUND, FONT_FAMILY, PHASE_COLOR, TEXT, hex};
 use crate::{
@@ -580,7 +580,7 @@ pub(crate) fn snapped_cell(
 ) -> (u32, u32) {
     let text = figure.text();
     let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * notes as f64).round()
-        + footer_band(0, text);
+        + footer_band(0, 1, text);
     let width = figure.width.saturating_mul(columns as u32);
     let natural = band + f64::from(figure.height) * rows as f64;
     let target = f64::from(crate::style::nearest_shape_height(width, natural));
@@ -605,7 +605,7 @@ pub(crate) fn shaped_cell(
 ) -> (u32, u32) {
     let text = figure.text();
     let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * notes as f64).round()
-        + footer_band(0, text);
+        + footer_band(0, 1, text);
     let width = f64::from(figure.width.saturating_mul(columns as u32));
     let height = ((width / shape.ratio()).round() - band) / rows as f64;
     (figure.width, height.round().max(200.0) as u32)
@@ -679,17 +679,38 @@ pub(crate) struct Captions<'a> {
     /// such as what the contour bands mean. Every frame of a view passes the same footnotes, so
     /// the frames keep one size.
     pub(crate) footnotes: &'a [String],
-    /// Plural noun of the items that the panels count, such as "records", for the count note.
-    pub(crate) items: &'a str,
-    /// True when a panel can omit an item because a logarithmic axis cannot show its zero or
-    /// negative value. The count note then names both reasons.
-    pub(crate) scaled: bool,
+    /// Distinct source items of the shown frame, one entry per kind, for the one count note of
+    /// the figure ([`crate::frame::figure_count_note`]).
+    pub(crate) counts: &'a [ItemCount],
+    /// The largest counts of any frame of the view ([`ItemCount::max`]). Their note sets the
+    /// lines of the count-note band, so every frame keeps one size. The static view passes its
+    /// own counts.
+    pub(crate) bound: &'a [ItemCount],
+}
+
+impl Captions<'_> {
+    /// Return the count note of the shown frame and the number of lines that the band reserves
+    /// for it in a figure `width` pixels wide at the note size `size`: the wrapped lines of the
+    /// note of the largest counts, and at least one line.
+    fn count_note(&self, width: f64, size: f64) -> (Vec<String>, usize) {
+        let lines = |counts: &[ItemCount]| {
+            let note = escape(&crate::frame::figure_count_note(counts));
+            if note.is_empty() {
+                Vec::new()
+            } else {
+                crate::panels::count_lines(&note, width, size)
+            }
+        };
+        let note = lines(self.counts);
+        let reserved = lines(self.bound).len().max(note.len()).max(1);
+        (note, reserved)
+    }
 }
 
 /// Return the height in pixels of the footer band of a composed figure: the footnote lines and
-/// the line of the count note, which every figure reserves (see [`compose`]).
-pub(crate) fn footer_band(footnote_lines: usize, text: FigureText) -> f64 {
-    crate::frame::count_band(footnote_lines + 1, title_note_size(text)).round()
+/// the `count_lines` lines of the count note (see [`compose`]).
+pub(crate) fn footer_band(footnote_lines: usize, count_lines: usize, text: FigureText) -> f64 {
+    crate::frame::count_band(footnote_lines + count_lines, title_note_size(text)).round()
 }
 
 /// Compose panels into one figure of `rows` by `columns` cells of `cell` pixels, between a title
@@ -703,8 +724,9 @@ pub(crate) fn footer_band(footnote_lines: usize, text: FigureText) -> f64 {
 /// cells is as large as those cells. Panel identifiers stay unique.
 ///
 /// The panels write no count note of their own ([`crate::frame::CountNote::InFigure`]). The figure
-/// writes one count note in its reserved line, only when a panel omits an item: the panel counts
-/// summed, so an item in several panels counts once per panel.
+/// writes one count note of the distinct source items in `captions`, wrapped to the figure width,
+/// only when an item is omitted. Its band holds the note of the largest counts of the view
+/// ([`Captions::bound`]), and at least one line.
 ///
 /// Output: the figure with the summed panel counts. Errors: an input error when the figure exceeds
 /// 32768 pixels per side or a panel is not a generated SVG document.
@@ -727,7 +749,8 @@ pub(crate) fn compose(
         .iter()
         .flat_map(|footnote| crate::panels::count_lines(&escape(footnote), width as f64, note_size))
         .collect();
-    let footer = footer_band(footnote_lines.len(), text);
+    let (count, count_lines) = captions.count_note(width as f64, note_size);
+    let footer = footer_band(footnote_lines.len(), count_lines, text);
     // The height stays a number until it passes the size check, so a huge title size gives the
     // size error instead of an integer overflow.
     let height = band + (cell.1 as usize * rows) as f64 + footer;
@@ -791,22 +814,18 @@ pub(crate) fn compose(
         plotted += placed.plot.plotted;
         skipped += placed.plot.skipped;
     }
-    // The footnotes stand above the count-note line, which stays empty unless an item is omitted.
+    // The footnotes stand above the count-note lines, which stay empty unless an item is omitted.
     let mut footer_text = String::new();
     crate::panels::write_count_lines(
         &mut footer_text,
         &footnote_lines,
         width as f64,
-        height as f64 - (note_size + crate::panels::COUNT_LINE_GAP),
+        height as f64 - count_lines as f64 * (note_size + crate::panels::COUNT_LINE_GAP),
         note_size,
     );
-    let count = crate::frame::panels_count_note(captions.items, plotted, skipped, captions.scaled);
     crate::panels::write_count_lines(
         &mut footer_text,
-        &[count]
-            .into_iter()
-            .filter(|note| !note.is_empty())
-            .collect::<Vec<_>>(),
+        &count,
         width as f64,
         height as f64,
         note_size,

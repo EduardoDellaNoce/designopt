@@ -327,12 +327,10 @@ fn logarithmic_iteration_axis_omits_and_counts_the_initial_row() {
     // The initial row of the three design series and of the objective series.
     assert_eq!(logarithmic.figure.skipped, line.figure.skipped + 4);
     assert_eq!(logarithmic.figure.plotted + 4, line.figure.plotted);
-    assert!(
-        logarithmic
-            .figure
-            .svg
-            .contains("omitted as nonfinite or nonpositive on a log axis: 4")
-    );
+    // The figure note counts the initial record once, although four series omit it.
+    let note = &logarithmic.figure.svg;
+    assert!(note.contains("records shown: 2;"));
+    assert!(note.contains("omitted from at least one panel as nonpositive on a log axis: 1"));
     parse(&logarithmic.figure.svg);
 }
 
@@ -379,10 +377,17 @@ fn pareto_archive_counts_archive_rows_and_skips_invalid_members() {
     // The ring at f1 = 0 has no position on the logarithmic first-objective axis.
     assert_eq!((logarithmic.plotted, logarithmic.skipped), (4, 2));
     assert!(!logarithmic.svg.contains("final, not archived"));
+    // The NaN member and the unplaced ring are named once each, by their own reason.
     assert!(
         logarithmic
             .svg
-            .contains("omitted as nonfinite or nonpositive on a log axis: 2")
+            .contains("final members outside the archive shown: 0")
+    );
+    assert!(logarithmic.svg.contains("omitted as nonfinite: 1"));
+    assert!(
+        logarithmic
+            .svg
+            .contains("; as nonpositive on a log axis: 1")
     );
     parse(&logarithmic.svg);
 }
@@ -882,4 +887,46 @@ fn scalarized_key_keeps_a_span_for_a_large_constant_scalar() {
             .collect();
         assert!(colors.len() > 1, "{colors:?}");
     }
+}
+
+/// A dashboard writes one count note: each record once, a surface design without a value as
+/// omitted, and the grid values in their own clause.
+#[test]
+fn dashboard_writes_one_count_note_for_records_and_grid_values() {
+    let iterations = [0.0, 1.0, 2.0];
+    let designs = array![[0.8, 0.6], [0.4, 0.3], [0.1, 0.0]];
+    let objective = [1.0, f64::NAN, 0.01];
+    let (x, y) = ([-1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]);
+    let mut field = quadratic(&x, &y);
+    field[[0, 0]] = f64::INFINITY;
+    let data = PointResultData {
+        history: PointHistoryData {
+            iterations: &iterations,
+            designs: designs.view(),
+            objective_values: &objective,
+            lower_bounds: &[-1.0, -1.0],
+            upper_bounds: &[1.0, 1.0],
+            feasible: None,
+        },
+        landscape: Some(LandscapeData {
+            x: &x,
+            y: &y,
+            objective: Some(field.view()),
+            inequality: Vec::new(),
+            equality: Vec::new(),
+        }),
+        gradient: None,
+    };
+    let style = PointResultPlotOptions {
+        show_surface_scatter: true,
+        ..PointResultPlotOptions::default()
+    };
+    let svg = point_optimization_results_svg(&data, &style, &FigureOptions::default())
+        .unwrap()
+        .figure
+        .svg;
+    assert_eq!(svg.matches(" shown: ").count(), 2);
+    assert!(svg.contains("records shown: 2;"));
+    assert!(svg.contains("grid values shown: 8;"));
+    parse(&svg);
 }

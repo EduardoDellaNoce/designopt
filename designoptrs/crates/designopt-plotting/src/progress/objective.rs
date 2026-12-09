@@ -11,7 +11,8 @@ use super::{
 };
 use crate::diagnostic::label_check;
 use crate::frame::{
-    ColorMap, Handle, LegendEntry, OpenShape, Shape, marker_with_edge, number, open_shape_svg,
+    ColorMap, Handle, ItemCount, LegendEntry, Omission, OpenShape, Shape, marker_with_edge, number,
+    open_shape_svg,
 };
 use crate::landscape::ObjectiveBackground;
 use crate::style::{BLUE, FigureShape, NEUTRAL_COLOR, darker_color, hex, item_color};
@@ -379,14 +380,15 @@ pub(crate) fn objective_scales(
 /// `SemilogY`, and `LogLog` keep their fixed logarithmic axes. A logarithmic iteration axis has no
 /// place for the start row (iteration 0), and a logarithmic objective axis has none for an
 /// objective at or below zero. The objective panel omits such a row, breaks the line there, and
-/// notes it as "omitted as nonpositive on a log axis". It also omits the final-value line and its
+/// the count note names it as "nonpositive on a log axis". It also omits the final-value line and its
 /// legend entry when the final value has no place. The pair panels draw every row.
 ///
 /// # Counts
 ///
 /// Each pair panel counts its revealed path rows, its drawn population members, and its drawn
 /// arrow; the objective panel counts its drawn rows. Nonfinite objectives and population members,
-/// and rows that a logarithmic axis cannot place, are counted as skipped.
+/// and rows that a logarithmic axis cannot place, are counted as skipped. The one count note of
+/// the figure counts each record and population member once, also when several panels draw it.
 ///
 /// # Errors
 ///
@@ -658,11 +660,24 @@ pub fn objective_progress_svg(
         row: objective_cell.row,
         column: objective_cell.column,
     });
+    // The records only grow with the frame, so the last frame has the most; population sizes
+    // can change from frame to frame.
+    let mut counts = vec![record_count(data, scales, k)];
+    let mut bound = vec![record_count(data, scales, rows - 1)];
+    if data.populations.is_some() {
+        counts.push(member_count(data, &pairs, k));
+        bound.push(
+            (0..rows)
+                .map(|frame| member_count(data, &pairs, frame))
+                .reduce(ItemCount::max)
+                .expect("a run has at least one row"),
+        );
+    }
     compose(
         &title,
         Captions {
-            items: "records",
-            scaled: scales.0 != AxisScale::Linear || scales.1 != AxisScale::Linear,
+            counts: &counts,
+            bound: &bound,
             ..Captions::default()
         },
         figure.text(),
@@ -671,6 +686,45 @@ pub fn objective_progress_svg(
         grid_columns,
         panels,
     )
+}
+
+/// Return the count of the records of frame `k`, the path rows `0..=k`, for the count note of
+/// the figure. The objective panel omits a record whose objective is not finite, or that a
+/// logarithmic axis of `scales` cannot place; the pair panels draw every record.
+fn record_count(
+    data: &ObjectiveProgressData<'_>,
+    scales: (AxisScale, AxisScale),
+    k: usize,
+) -> ItemCount {
+    let placed = |scale: AxisScale, value: f64| scale.scaled(value).is_some_and(f64::is_finite);
+    let records: Vec<Option<Omission>> = (0..=k)
+        .map(|row| {
+            let value = data.objective[row];
+            if !value.is_finite() {
+                Some(Omission::Nonfinite)
+            } else if placed(scales.0, data.iterations[row] as f64) && placed(scales.1, value) {
+                None
+            } else {
+                Some(Omission::Nonpositive)
+            }
+        })
+        .collect();
+    ItemCount::of("records", &records, true)
+}
+
+/// Return the count of the members of population `k`, for the count note of the figure. A pair
+/// panel omits a member with a nonfinite coordinate of its pair. Needs `data.populations`.
+fn member_count(data: &ObjectiveProgressData<'_>, pairs: &[[usize; 2]], k: usize) -> ItemCount {
+    let populations = data.populations.expect("called with populations");
+    let members: Vec<Option<Omission>> = populations[k]
+        .rows()
+        .into_iter()
+        .map(|member| {
+            let finite = pairs.iter().flatten().all(|&c| member[c].is_finite());
+            (!finite).then_some(Omission::Nonfinite)
+        })
+        .collect();
+    ItemCount::of("population members", &members, pairs.len() > 1)
 }
 
 /// Shared inputs of the panels of one figure.

@@ -2168,15 +2168,10 @@ fn place_callouts(
     placed
 }
 
-/// Draw one placed callout: a thin leader with a white edge, so a crossing that no position
-/// avoids reads as one line over the other, and the text with a white halo.
-fn draw_callout(
-    svg: &mut String,
-    callout: &PlacedCallout,
-    size: f64,
-    color: [u8; 3],
-    text: FrameText,
-) {
+/// Draw the leader of one placed callout: a thin line with a white edge, so a crossing that no
+/// position avoids reads as one line over the other. [`draw_panel`] draws every leader below the
+/// markers, so a leader never cuts a marker.
+fn draw_leader(svg: &mut String, callout: &PlacedCallout) {
     let (start, end) = (callout.start, callout.end);
     let length = (end.0 - start.0).hypot(end.1 - start.1);
     // The leader stops 1.5 pixels short of the text.
@@ -2194,6 +2189,16 @@ fn draw_callout(
         start.0, start.1, stop.0, stop.1, start.0, start.1, stop.0, stop.1
     )
     .unwrap();
+}
+
+/// Draw the text of one placed callout with a white halo, above the markers.
+fn draw_callout_text(
+    svg: &mut String,
+    callout: &PlacedCallout,
+    size: f64,
+    color: [u8; 3],
+    text: FrameText,
+) {
     let anchor = match callout.side {
         CalloutSide::Left => Anchor::Start,
         CalloutSide::Center => Anchor::Middle,
@@ -2374,7 +2379,57 @@ fn draw_panel(
     )
     .unwrap();
     let mut outside = String::new();
+    // Callouts are placed before any mark is drawn. Their leaders lie below the markers, from
+    // the first glyph mark on, so a leader never cuts a marker; their texts and rings lie above.
+    let callout_grid = (
+        x_ticks
+            .iter()
+            .filter_map(|(v, _)| px(*v))
+            .collect::<Vec<f64>>(),
+        y_ticks
+            .iter()
+            .filter_map(|(v, _)| py(*v))
+            .collect::<Vec<f64>>(),
+    );
+    let mut placed_callouts: Vec<Vec<PlacedCallout>> = Vec::new();
     for mark in &panel.marks {
+        if let Mark::Callouts {
+            items,
+            path,
+            ring,
+            marker,
+            size,
+            ..
+        } = mark
+        {
+            let screen: Vec<Option<(f64, f64)>> = path.iter().map(|p| point(*p)).collect();
+            let style = CalloutStyle {
+                ring: *ring,
+                marker: *marker,
+                size: *size,
+            };
+            placed_callouts.push(place_callouts(
+                items,
+                &screen,
+                rect,
+                &callout_grid,
+                style,
+                text,
+            ));
+        }
+    }
+    let mut leaders = !placed_callouts.is_empty();
+    let mut callout_index = 0;
+    for mark in &panel.marks {
+        // The leaders keep the clipping of the callouts: they lie outside the clipped group.
+        if leaders && matches!(mark, Mark::Glyphs { .. } | Mark::Callouts { .. }) {
+            svg.push_str("</g>");
+            for callout in placed_callouts.iter().flatten() {
+                draw_leader(svg, callout);
+            }
+            write!(svg, "<g clip-path=\"url(#panel-{clip})\">").unwrap();
+            leaders = false;
+        }
         match mark {
             Mark::Line { points, stroke } => {
                 let mut d = String::new();
@@ -2537,33 +2592,11 @@ fn draw_panel(
                     }
                 }
             }
-            Mark::Callouts {
-                items,
-                path,
-                ring,
-                marker,
-                size,
-                color,
-            } => {
-                let screen: Vec<Option<(f64, f64)>> = path.iter().map(|p| point(*p)).collect();
-                let grid = (
-                    x_ticks
-                        .iter()
-                        .filter_map(|(v, _)| px(*v))
-                        .collect::<Vec<f64>>(),
-                    y_ticks
-                        .iter()
-                        .filter_map(|(v, _)| py(*v))
-                        .collect::<Vec<f64>>(),
-                );
-                let callouts = CalloutStyle {
-                    ring: *ring,
-                    marker: *marker,
-                    size: *size,
-                };
-                for placed in place_callouts(items, &screen, rect, &grid, callouts, text) {
-                    draw_callout(&mut outside, &placed, *size, *color, text);
+            Mark::Callouts { size, color, .. } => {
+                for placed in &placed_callouts[callout_index] {
+                    draw_callout_text(&mut outside, placed, *size, *color, text);
                 }
+                callout_index += 1;
             }
             Mark::Ring {
                 point: p,

@@ -10,7 +10,9 @@ use super::{
     panel_options, push_arrow_3d, shaped_cell, shown_frame, variable_names,
 };
 use crate::diagnostic::{halo_text, label_check};
-use crate::frame::{Handle, OpenShape, Shape, marker_svg, number, open_shape_svg};
+use crate::frame::{
+    Handle, ItemCount, Omission, OpenShape, Shape, marker_svg, number, open_shape_svg,
+};
 use crate::landscape::ObjectiveBackground;
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
 use crate::{
@@ -423,11 +425,26 @@ pub fn gradient_progress_svg(
             whole_scene(data, &names, &full, k, animated, figure, size)?,
         )
     };
+    // The local panel omits an arrow of the shown step whose vector or tip is not finite.
+    let arrows = |geometry: &FrameGeometry| {
+        let reasons: Vec<Option<Omission>> = geometry
+            .tips
+            .iter()
+            .map(|tip| tip.is_none().then_some(Omission::Nonfinite))
+            .collect();
+        ItemCount::of("step arrows", &reasons, false)
+    };
+    let counts = [arrows(geometry)];
+    let bound = [geometries
+        .iter()
+        .map(arrows)
+        .reduce(ItemCount::max)
+        .expect("checked: at least one step")];
     compose(
         &title,
         Captions {
-            items: "records",
-            scaled: false,
+            counts: &counts,
+            bound: &bound,
             ..Captions::default()
         },
         figure.text(),

@@ -208,7 +208,7 @@ impl Default for DiagnosticExtras {
             line_width: None,
             labels: Vec::new(),
             items: "data points",
-            count_note: crate::frame::CountNote::Line,
+            count_note: crate::frame::CountNote::Drawn,
             gap_marks: true,
             gap_legend: true,
             missing_cells: Vec::new(),

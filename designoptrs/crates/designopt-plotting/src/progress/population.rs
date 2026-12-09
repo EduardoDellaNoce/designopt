@@ -10,7 +10,9 @@ use super::{
 };
 use crate::diagnostic::label_check;
 use crate::fonts::text_width;
-use crate::frame::{Handle, LegendEntry, Shape, draw_legend, marker_with_edge, open_marker_svg};
+use crate::frame::{
+    Handle, ItemCount, LegendEntry, Omission, Shape, draw_legend, marker_with_edge, open_marker_svg,
+};
 use crate::landscape::ObjectiveBackground;
 use crate::population_stages::{ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
 use crate::style::{BACKGROUND, BLUE, FONT_FAMILY, MEMBER_EDGE_COLOR, TEXT};
@@ -259,8 +261,8 @@ struct PanelPlan {
 ///
 /// Each panel counts its drawn members; a member with a nonfinite coordinate of the pair is counted
 /// as skipped. Contours and edge triangles add no count. When a panel skips a member, the figure
-/// writes one note below the panels: "current and next positions shown, summed over the panels:
-/// {n}; omitted as nonfinite: {m}".
+/// writes one note below the panels. It counts each member of the current and next populations
+/// once, as omitted when it has a nonfinite coordinate of a shown variable.
 ///
 /// # Errors
 ///
@@ -371,11 +373,18 @@ pub fn population_progress_svg(
         .map(|_| CONTOUR_NOTE.to_string())
         .into_iter()
         .collect();
+    let counts = [member_count(shown, &variables, panel_count > 1)];
+    let bound = [data
+        .frames
+        .iter()
+        .map(|frame| member_count(frame, &variables, panel_count > 1))
+        .reduce(ItemCount::max)
+        .expect("validated: at least one generation")];
     let captions = Captions {
         notes: &caption,
         footnotes: &footnotes,
-        items: "current and next positions",
-        scaled: false,
+        counts: &counts,
+        bound: &bound,
     };
     let unavailable = contour.is_some_and(|c| !c.lines().omitted_cells.is_empty());
     let text = figure.text();
@@ -496,7 +505,7 @@ pub fn population_progress_svg(
         })
         .sum();
     let figure_height =
-        band + footer_band(footnote_lines, text) + f64::from(figure.height) * matrix as f64;
+        band + footer_band(footnote_lines, 1, text) + f64::from(figure.height) * matrix as f64;
     let natural = (needed * matrix as f64 / figure_height).ln();
     let nearest = |wide_enough: bool| {
         crate::style::FigureShape::ALL
@@ -524,6 +533,24 @@ pub fn population_progress_svg(
         });
     }
     compose(&title, captions, text, cell, matrix, matrix, panels)
+}
+
+/// Return the count of the members of the current and next populations of `frame`, for the
+/// count note of the figure. A panel omits a member with a nonfinite coordinate of its pair, so a
+/// member counts as omitted when a coordinate of the shown `variables` is not finite. `shared`:
+/// the figure has several panels.
+fn member_count(frame: &PopulationFrame<'_>, variables: &[usize], shared: bool) -> ItemCount {
+    let reasons: Vec<Option<Omission>> = frame
+        .current
+        .rows()
+        .into_iter()
+        .chain(frame.next.rows())
+        .map(|member| {
+            let finite = variables.iter().all(|&v| member[v].is_finite());
+            (!finite).then_some(Omission::Nonfinite)
+        })
+        .collect();
+    ItemCount::of("current and next members", &reasons, shared)
 }
 
 /// Note below the title of a view with an objective landscape: what the bands mean.
@@ -585,7 +612,9 @@ fn compose_matrix(
         .iter()
         .flat_map(|f| crate::panels::count_lines(&escape(f), grid_width, title_note_size(text)))
         .collect();
-    let footer = footer_band(footnote_lines.len(), text);
+    // The count note wraps at the grid width; the figure is at least as wide.
+    let (count_text, count_lines) = captions.count_note(grid_width, title_note_size(text));
+    let footer = footer_band(footnote_lines.len(), count_lines, text);
     let grid_height = f64::from(upper) * (matrix - 1) as f64 + f64::from(cell_height) + footer;
     let natural = grid_width / (band + grid_height);
     let ratio = crate::style::FigureShape::ALL
@@ -694,18 +723,15 @@ fn compose_matrix(
     }
     // The footnotes and the one count note of the figure, as `compose` writes them.
     let note_size = title_note_size(text);
-    let count = crate::frame::panels_count_note(captions.items, plotted, skipped, captions.scaled);
     let mut footer_text = String::new();
     crate::panels::write_count_lines(
         &mut footer_text,
         &footnote_lines,
         width,
-        height - (note_size + crate::panels::COUNT_LINE_GAP),
+        height - count_lines as f64 * (note_size + crate::panels::COUNT_LINE_GAP),
         note_size,
     );
-    if !count.is_empty() {
-        crate::panels::write_count_lines(&mut footer_text, &[count], width, height, note_size);
-    }
+    crate::panels::write_count_lines(&mut footer_text, &count_text, width, height, note_size);
     if !footer_text.is_empty() {
         write!(svg, "<g font-family=\"{FONT_FAMILY}\">{footer_text}</g>").unwrap();
     }

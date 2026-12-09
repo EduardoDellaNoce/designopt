@@ -402,14 +402,17 @@ pub(crate) fn scalar_key(
 /// A count note names how many items a figure shows and how many it omits because a required
 /// value is not finite. It is a result signal: a figure writes it exactly when it omits an item,
 /// so a nonzero omitted count is always visible, and a figure without omissions has no note.
-/// A figure of several panels writes at most one count note.
+/// A figure of several panels writes at most one count note ([`figure_count_note`]). Every note
+/// wraps to the figure width ([`count_lines`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum CountNote {
-    /// Reserve one line at the bottom, for a view that counts its omitted items only while it
-    /// draws. [`Canvas::finish`] writes the note there when an item is omitted. The line stays
-    /// empty otherwise, so every frame of an animation keeps one size.
+    /// Reserve the wrapped lines of the longest note that the canvas can write, for a view that
+    /// counts its omitted items only while it draws. That note has every count at
+    /// `FigureOptions::max_points` and names the log-axis reason when an axis is logarithmic.
+    /// [`Canvas::finish`] writes the note there when an item is omitted. The lines stay empty
+    /// otherwise, so every frame of an animation keeps one size.
     #[default]
-    Line,
+    Drawn,
     /// The escaped count note, known before the layout, or empty when nothing is omitted. The
     /// band holds its lines wrapped to the figure width ([`count_lines`]), so an empty note
     /// reserves no line. The view passes the same note to [`Canvas::finish_with_note`].
@@ -421,10 +424,18 @@ pub(crate) enum CountNote {
 
 impl CountNote {
     /// Return the number of note lines that the band of a figure `width` pixels wide holds at the
-    /// legend size `size`.
-    fn lines(&self, width: f64, size: f64) -> usize {
+    /// legend size `size`. A [`CountNote::Drawn`] band holds the note of `items` with every count
+    /// at `max_items`, with the log-axis reason when `scaled`.
+    fn lines(&self, items: &str, max_items: usize, scaled: bool, width: f64, size: f64) -> usize {
         match self {
-            Self::Line => 1,
+            Self::Drawn => {
+                let note = if scaled {
+                    scaled_count_note(items, max_items, max_items, max_items)
+                } else {
+                    count_note(items, max_items, max_items)
+                };
+                count_lines(&note, width, size).len()
+            }
             Self::Known(note) if note.is_empty() => 0,
             Self::Known(note) => count_lines(note, width, size).len(),
             Self::InFigure => 0,
@@ -498,8 +509,8 @@ pub(crate) struct Decor {
     pub(crate) top_band: Option<f64>,
     /// Plural noun of the counted items in the count note, such as "samples" or "members".
     pub(crate) items: &'static str,
-    /// Where the count note goes and how many lines its band holds. Default: one line
-    /// ([`CountNote::Line`]).
+    /// Where the count note goes and how many lines its band holds. Default:
+    /// [`CountNote::Drawn`].
     pub(crate) count_note: CountNote,
     /// Reserve the band of the horizontal-axis label also when the label is empty, so panels
     /// of one matrix row get the same data height.
@@ -552,7 +563,7 @@ impl Default for Decor {
             left_margin: None,
             top_band: None,
             items: "items",
-            count_note: CountNote::Line,
+            count_note: CountNote::Drawn,
             reserve_x_label: false,
             reserved_note: None,
             reserve_title: false,
@@ -592,6 +603,8 @@ pub(crate) struct Canvas {
     items: &'static str,
     /// The count note rule of [`Decor::count_note`].
     count_note: CountNote,
+    /// Lines of the count-note band ([`CountNote::lines`]).
+    count_lines: usize,
 }
 
 /// Return whether both axis labels end with the same unit in parentheses, such as "(mm)".
@@ -698,27 +711,100 @@ pub(crate) fn count_note(items: &str, shown: usize, omitted: usize) -> String {
     format!("{items} shown: {shown}; omitted as nonfinite: {omitted}")
 }
 
+/// Why a figure omits a source item. When an item is omitted for both reasons, the later variant
+/// ([`Omission::Nonfinite`]) names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Omission {
+    /// A logarithmic axis cannot show a zero or negative value.
+    Nonpositive,
+    /// A required value is not finite.
+    Nonfinite,
+}
+
+/// Counts of the distinct source items of one kind, such as the records of a history, in a figure
+/// of several panels.
+///
+/// An item counts once, also when several panels draw it. It counts as omitted when at least one
+/// panel omits it. These counts are the figure note only: `SvgPlot::plotted` and `skipped` keep
+/// their sums of panel marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ItemCount {
+    /// Plural noun of the items, such as "records".
+    pub(crate) items: &'static str,
+    /// Items that every panel draws.
+    pub(crate) shown: usize,
+    /// Items omitted because a required value is not finite.
+    pub(crate) nonfinite: usize,
+    /// Finite items omitted because a logarithmic axis cannot show a zero or negative value.
+    pub(crate) nonpositive: usize,
+    /// Several panels draw these items. The note then says "omitted from at least one panel".
+    pub(crate) shared: bool,
+}
+
+impl ItemCount {
+    /// Return the counts of `reasons`, one entry per source item: the reason why at least one
+    /// panel omits the item, or `None` when every panel draws it.
+    pub(crate) fn of(items: &'static str, reasons: &[Option<Omission>], shared: bool) -> Self {
+        let count = |wanted: Omission| reasons.iter().filter(|r| **r == Some(wanted)).count();
+        Self {
+            items,
+            shown: reasons.iter().filter(|r| r.is_none()).count(),
+            nonfinite: count(Omission::Nonfinite),
+            nonpositive: count(Omission::Nonpositive),
+            shared,
+        }
+    }
+
+    /// Return the counts with each number at the larger value of `self` and `other`. The note of
+    /// the result is at least as long as the note of either, so it bounds the band of an
+    /// animation.
+    pub(crate) fn max(self, other: Self) -> Self {
+        Self {
+            shown: self.shown.max(other.shown),
+            nonfinite: self.nonfinite.max(other.nonfinite),
+            nonpositive: self.nonpositive.max(other.nonpositive),
+            ..self
+        }
+    }
+}
+
+/// Note that a panel omits source item `index` for `reason`. When an earlier panel omitted it for
+/// another reason, the later variant of [`Omission`] stays.
+pub(crate) fn omit(reasons: &mut [Option<Omission>], index: usize, reason: Omission) {
+    reasons[index] = reasons[index].max(Some(reason));
+}
+
 /// Return the one count note of a figure of several panels, or an empty note when no panel omits
 /// an item (see [`CountNote`]).
 ///
-/// `plotted` and `skipped` sum the panel counts, so an item in several panels counts once per
-/// panel; the note says so. With `scaled`, a panel can also omit an item whose zero or negative
-/// value a logarithmic axis cannot show, and the note names both reasons.
-pub(crate) fn panels_count_note(
-    items: &str,
-    plotted: usize,
-    skipped: usize,
-    scaled: bool,
-) -> String {
-    if skipped == 0 {
-        return String::new();
+/// Each kind of item with an omission gives one clause, such as "records shown: 2; omitted from at
+/// least one panel as nonfinite: 1; as nonpositive on a log axis: 1". A reason with a zero count
+/// is left out.
+pub(crate) fn figure_count_note(counts: &[ItemCount]) -> String {
+    let mut clauses = Vec::new();
+    for count in counts {
+        if count.nonfinite + count.nonpositive == 0 {
+            continue;
+        }
+        let place = if count.shared {
+            " from at least one panel"
+        } else {
+            ""
+        };
+        clauses.push(format!("{} shown: {}", count.items, count.shown));
+        // The first reason says where the items are omitted; a second one only names itself.
+        let mut lead = format!("omitted{place} ");
+        for (number, reason) in [
+            (count.nonfinite, "nonfinite"),
+            (count.nonpositive, "nonpositive on a log axis"),
+        ] {
+            if number > 0 {
+                clauses.push(format!("{lead}as {reason}: {number}"));
+                lead.clear();
+            }
+        }
     }
-    let reason = if scaled {
-        "nonfinite or nonpositive on a log axis"
-    } else {
-        "nonfinite"
-    };
-    format!("{items} shown, summed over the panels: {plotted}; omitted as {reason}: {skipped}")
+    clauses.join("; ")
 }
 
 /// Return the count note of [`count_note`], followed by the count of items omitted because a
@@ -911,11 +997,16 @@ impl Canvas {
         }
         let has_x_label = decor.axes && !axes.x_label.is_empty();
         let has_y_label = decor.axes && decor.vertical_axis && !axes.y_label.is_empty();
-        // The count-note band: one line is the legend size and 6 pixels.
-        let count_band = count_band(
-            decor.count_note.lines(figure_width, text.legend),
+        // The count-note band: one line step per line ([`count_band`]).
+        let scaled = x_scale == AxisScale::Log || y_scale == AxisScale::Log;
+        let reserved_lines = decor.count_note.lines(
+            decor.items,
+            figure.max_points,
+            scaled,
+            figure_width,
             text.legend,
         );
+        let count_band = count_band(reserved_lines, text.legend);
         let bottom = if decor.axes {
             let label_band = has_x_label || decor.reserve_x_label;
             let tick_band = if decor.x_tick_labels {
@@ -1354,6 +1445,7 @@ impl Canvas {
             text,
             items: decor.items,
             count_note: decor.count_note.clone(),
+            count_lines: reserved_lines,
         })
     }
 
@@ -1435,7 +1527,7 @@ impl Canvas {
     /// stays open.
     pub(crate) fn note_above_count(&mut self, note: &str) {
         let lines = count_lines(note, self.figure_width, self.text.legend);
-        let below = self.count_note.lines(self.figure_width, self.text.legend);
+        let below = self.count_lines;
         self.svg.push_str("</g>");
         // The last note line sits one line step above the count-note band.
         write_count_lines(
@@ -1450,8 +1542,7 @@ impl Canvas {
 
     /// Close the data group and the document with a given count note (escaped markup). An empty
     /// note writes nothing. A [`CountNote::InFigure`] panel never writes the note: its figure
-    /// writes one note for all panels. A [`CountNote::Known`] note wraps to the figure width; a
-    /// [`CountNote::Line`] note stays on its one line.
+    /// writes one note for all panels. Otherwise the note wraps to the figure width.
     pub(crate) fn finish_with_note(
         mut self,
         note: &str,
@@ -1459,27 +1550,15 @@ impl Canvas {
         skipped: usize,
     ) -> SvgPlot {
         self.svg.push_str("</g>");
-        match &self.count_note {
-            _ if note.is_empty() => {}
-            CountNote::InFigure => {}
-            CountNote::Line => write!(
-                self.svg,
-                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{note}</text>",
-                self.figure_width / 2.0,
-                self.figure_height - 7.0,
-                self.text.legend
-            )
-            .unwrap(),
-            CountNote::Known(_) => {
-                let lines = count_lines(note, self.figure_width, self.text.legend);
-                write_count_lines(
-                    &mut self.svg,
-                    &lines,
-                    self.figure_width,
-                    self.figure_height,
-                    self.text.legend,
-                );
-            }
+        if !note.is_empty() && self.count_note != CountNote::InFigure {
+            let lines = count_lines(note, self.figure_width, self.text.legend);
+            write_count_lines(
+                &mut self.svg,
+                &lines,
+                self.figure_width,
+                self.figure_height,
+                self.text.legend,
+            );
         }
         self.svg.push_str("</g></svg>");
         SvgPlot {

@@ -12,6 +12,7 @@ use designopt_plotting::{
     projection_svg,
 };
 use ndarray::{Array2, array};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Six projection rows that cover every layer: valid, infeasible, violations, and model rejected.
@@ -76,6 +77,70 @@ fn hex(color: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
 }
 
+/// Parse the SVG document and return the attributes of every element, by name.
+/// The key `#text` holds the text content that directly follows a start tag.
+fn elements(plot: &SvgPlot) -> Vec<BTreeMap<String, String>> {
+    let mut reader = quick_xml::Reader::from_str(&plot.svg);
+    let mut found: Vec<BTreeMap<String, String>> = Vec::new();
+    let mut open = false;
+    loop {
+        let event = reader.read_event().unwrap();
+        if let quick_xml::events::Event::Text(text) = &event
+            && open
+            && let Some(element) = found.last_mut()
+        {
+            element.insert(
+                "#text".into(),
+                String::from_utf8_lossy(text.as_ref()).into_owned(),
+            );
+        }
+        open = matches!(event, quick_xml::events::Event::Start(_));
+        match event {
+            quick_xml::events::Event::Start(tag) | quick_xml::events::Event::Empty(tag) => {
+                found.push(
+                    tag.attributes()
+                        .map(|attribute| {
+                            let attribute = attribute.unwrap();
+                            (
+                                std::str::from_utf8(attribute.key.as_ref())
+                                    .unwrap()
+                                    .to_owned(),
+                                std::str::from_utf8(&attribute.value).unwrap().to_owned(),
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    found
+}
+
+/// An expected attribute value: a text, or a number within 0.01.
+enum Value<'a> {
+    Text(&'a str),
+    Number(f64),
+}
+
+/// Count the elements that carry every expected attribute.
+fn count(plot: &SvgPlot, expected: &[(&str, Value)]) -> usize {
+    elements(plot)
+        .iter()
+        .filter(|element| {
+            expected.iter().all(|(key, value)| {
+                element.get(*key).is_some_and(|found| match value {
+                    Value::Text(text) => found == text,
+                    Value::Number(number) => found
+                        .parse::<f64>()
+                        .is_ok_and(|found| (found - number).abs() <= 0.01),
+                })
+            })
+        })
+        .count()
+}
+
 /// The legend lists the valid layer first, then infeasible, requirements, and rejected, with their row counts.
 #[test]
 fn projection_layers_follow_the_reference_order() {
@@ -135,31 +200,39 @@ fn key_lists_the_empty_valid_layer_and_the_box_shares() {
 fn interval_guides_follow_plot_intervals() {
     // Points convert at 100/72 pixels per point: 1.2 points are 1.67 pixels, 1.8 points 2.50.
     let with = draw(&fixture(), &two_colors()).unwrap();
-    assert!(with.svg.contains("box intervals"));
+    let interval = "#888888";
+    assert_eq!(count(&with, &[("#text", Value::Text("box intervals"))]), 1);
     assert_eq!(
-        with.svg.matches("stroke=\"#888888\"").count(),
+        count(
+            &with,
+            &[
+                ("stroke", Value::Text(interval)),
+                ("stroke-width", Value::Number(1.67))
+            ]
+        ),
         5,
-        "four guides and one key"
-    );
-    assert_eq!(
-        with.svg
-            .matches("stroke=\"#888888\" stroke-width=\"1.67\"")
-            .count(),
-        5,
-        "guides of 1.2 points"
+        "four guides of 1.2 points and one key"
     );
     let box_color = hex(darker_color(designopt_plotting::style::BLUE, 0.7));
     assert_eq!(
-        with.svg
-            .matches(&format!("stroke=\"{box_color}\" stroke-width=\"2.50\""))
-            .count(),
+        count(
+            &with,
+            &[
+                ("stroke", Value::Text(&box_color)),
+                ("stroke-width", Value::Number(2.5))
+            ]
+        ),
         2,
         "the box of 1.8 points and its key"
     );
     assert_eq!(
-        with.svg
-            .matches("stroke=\"#ffffff\" stroke-width=\"5.00\"")
-            .count(),
+        count(
+            &with,
+            &[
+                ("stroke", Value::Text("#ffffff")),
+                ("stroke-width", Value::Number(5.0))
+            ]
+        ),
         1,
         "the under-stroke of 3.6 points"
     );
@@ -171,8 +244,11 @@ fn interval_guides_follow_plot_intervals() {
         },
     )
     .unwrap();
-    assert!(!without.svg.contains("box intervals"));
-    assert!(!without.svg.contains("stroke=\"#888888\""));
+    assert_eq!(
+        count(&without, &[("#text", Value::Text("box intervals"))]),
+        0
+    );
+    assert_eq!(count(&without, &[("stroke", Value::Text(interval))]), 0);
 }
 
 /// Marker area, edge width, and opacity overrides replace the layer defaults.
@@ -200,18 +276,24 @@ fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
     };
     let plot = draw(&fixture(), &style).unwrap();
     // An area of 144 square points is a radius of 8.33 pixels; 2.16 points are 3 pixels.
-    let ring = format!(
-        "r=\"8.33\" fill=\"none\" stroke=\"{}\" stroke-width=\"3.00\" opacity=\"0.35\"",
-        hex(INFEASIBLE_RING_COLOR)
-    );
-    assert_eq!(plot.svg.matches(&ring).count(), 2, "two infeasible rows");
-    let dot = format!(
-        "fill=\"{0}\" stroke=\"{0}\" stroke-width=\"2.50\"/>",
-        hex(GOOD_COLOR)
-    );
-    assert!(plot.svg.contains(&dot), "outlined valid circle");
+    let ring = hex(INFEASIBLE_RING_COLOR);
+    let ring = [
+        ("r", Value::Number(8.33)),
+        ("fill", Value::Text("none")),
+        ("stroke", Value::Text(&ring)),
+        ("stroke-width", Value::Number(3.0)),
+        ("opacity", Value::Number(0.35)),
+    ];
+    assert_eq!(count(&plot, &ring), 2, "two infeasible rows");
+    let good = hex(GOOD_COLOR);
+    let dot = [
+        ("fill", Value::Text(&good)),
+        ("stroke", Value::Text(&good)),
+        ("stroke-width", Value::Number(2.5)),
+    ];
+    assert!(count(&plot, &dot) > 0, "outlined valid circle");
     assert_eq!(
-        plot.svg.matches("stroke-opacity=\"0.40\"").count(),
+        count(&plot, &[("stroke-opacity", Value::Number(0.4))]),
         5,
         "four guides and one key"
     );
@@ -276,8 +358,12 @@ fn stroke_marks_take_the_face_paint() {
     );
     // The open triangle of requirement 2 and the open square of requirement 3, each in the plot
     // and in its legend key.
-    let open = format!("fill=\"none\" stroke=\"{}\"", hex(color));
-    assert_eq!(plot.svg.matches(&open).count(), 4, "open shapes");
+    let stroke = hex(color);
+    let open = [
+        ("fill", Value::Text("none")),
+        ("stroke", Value::Text(&stroke)),
+    ];
+    assert_eq!(count(&plot, &open), 4, "open shapes");
 }
 
 /// The text options set the axis-label and legend sizes in points.
@@ -304,24 +390,33 @@ fn text_options_set_the_axis_label_and_legend_sizes() {
     .unwrap();
     // 18 points are 25 pixels and 12 points 16.67 pixels at 100/72 pixels per point.
     for label in ["first", "second"] {
-        let text = format!("font-size=\"25\" fill=\"#123456\">{label}</text>");
-        assert!(styled.svg.contains(&text), "no {text}");
+        let text = [
+            ("#text", Value::Text(label)),
+            ("font-size", Value::Number(25.0)),
+            ("fill", Value::Text("#123456")),
+        ];
+        assert_eq!(count(&styled, &text), 1, "no styled {label}");
     }
-    assert!(
-        styled
-            .svg
-            .contains("font-size=\"16.67\">valid design (1)</text>"),
-        "legend entry of 12 points"
-    );
+    let legend = [
+        ("#text", Value::Text("valid design (1)")),
+        ("font-size", Value::Number(16.67)),
+    ];
+    assert_eq!(count(&styled, &legend), 1, "legend entry of 12 points");
     let plain = draw(&fixture(), &labeled).unwrap();
     // Axis labels take the label size of the figure, written with two decimals (15.28).
-    let label_size = format!("{:.2}", FigureOptions::default().label_font_size);
+    let label_size = FigureOptions::default().label_font_size;
     for label in ["first", "second"] {
-        let text = format!("font-size=\"{label_size}\">{label}</text>");
-        assert!(plain.svg.contains(&text), "no {text}");
+        let text = [
+            ("#text", Value::Text(label)),
+            ("font-size", Value::Number(label_size)),
+        ];
+        assert_eq!(count(&plain, &text), 1, "no {label} at the label size");
     }
-    assert!(plain.svg.contains("\">valid design (1)</text>"));
-    assert!(!plain.svg.contains("font-size=\"16.67\""));
+    assert_eq!(
+        count(&plain, &[("#text", Value::Text("valid design (1)"))]),
+        1
+    );
+    assert_eq!(count(&plain, &[("font-size", Value::Number(16.67))]), 0);
     let error = draw(
         &fixture(),
         &ProjectionStyle {

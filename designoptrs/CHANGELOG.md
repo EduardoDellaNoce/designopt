@@ -5,11 +5,16 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 ## Unreleased
 
 - A count note ("records shown: N; omitted as nonfinite: M") appears only when a figure omits an
-  item, and a figure of several panels writes at most one: the sum over its panels, centered at
-  the legend size below them. The panels no longer repeat a note with M = 0. Truss structure
-  figures omit nothing and have no count note.
+  item, and a figure of several panels writes at most one, centered at the legend size below
+  them. It counts each source item once, also when several panels draw it ("omitted from at
+  least one panel"), and wraps to the figure width; an animation reserves the lines of its
+  longest note. The dashboard surface counts its grid values in a clause of that note, and an
+  undrawn surface design counts as omitted. The panels no longer repeat a note with M = 0.
+  Truss structure figures omit nothing and have no count note.
 - Removed `ProjectionStyle::count_note` and the Python `count_note` style key: the note follows
   the rule above in every view.
+- SSO callout leaders lie below the markers and the callout texts above them, so a leader never
+  cuts a marker.
 - An open marker (`GlyphPaint` without a fill) has no face, so two close rings both stay
   visible. A marker that needs a white face sets it explicitly.
 - The population-progress figure writes its contour note as a footnote below the panels, in the
