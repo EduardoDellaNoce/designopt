@@ -73,6 +73,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
+from designoptpy.core.plotting.figures import ItemCount, set_omission_note
 from designoptpy.core.plotting.style import (
     ISO_RATIO,
     NEUTRAL_COLOR,
@@ -123,6 +124,7 @@ from .base import (
     _finalize_plot,
     _finish_owned_figure,
     _finite_limits,
+    _history_omissions,
     _history_renderer,
     _iteration_axis,
     _landscape_batches,
@@ -554,6 +556,8 @@ def plot_point_optimization_results(
     -------
     PlotResult
         The figure and its data axes in panel order, without the colorbar axes.
+        An omission note below the panels counts the records and grid values that a panel leaves out
+        (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
     Raises
     ------
@@ -1077,6 +1081,42 @@ def plot_point_optimization_results(
             )
 
         axes = tuple(axes_list)
+        # One omission note for the figure: a record counts once, as omitted when at least one
+        # panel leaves it out. The surface counts its grid values separately.
+        missing = np.zeros(iterations.size, dtype=bool)
+        unplaced = np.zeros(iterations.size, dtype=bool)
+        grid_values: list[ItemCount] = []
+        for panel, variable in panels:
+            drawn: np.ndarray | None = None
+            if panel == "design_history":
+                drawn = history
+            elif panel == "objective_history":
+                drawn = np.asarray(result.objective_history, dtype=np.float64)
+            elif panel == "normalized":
+                drawn = normalized
+            elif panel == "normalized_error":
+                drawn = normalized[-1] - normalized
+            elif panel in {"individual", "individual_error"}:
+                assert variable is not None
+                drawn = history[:, variable]
+                if panel == "individual_error":
+                    drawn = history[-1, variable] - drawn
+            elif panel == "pairwise" or (panel == "surface" and show_surface_scatter):
+                # A design without a finite recorded value gets no marker.
+                missing |= ~recorded
+            if panel == "surface" and contour_data is not None:
+                grid_values.append(ItemCount.of("grid values", ~np.isfinite(contour_data[2])))
+            if drawn is not None:
+                nonfinite, nonpositive = _history_omissions(iterations, drawn, renderer)
+                missing |= nonfinite
+                unplaced |= nonpositive
+        set_omission_note(
+            figure,
+            [
+                ItemCount.of("records", missing, unplaced, shared=len(panels) > 1),
+                *grid_values,
+            ],
+        )
     _finish_owned_figure(figure)
     _center_legends([axis for axis in axes_list if axis not in row_legend_axes])
     return _finalize_plot(
@@ -1830,6 +1870,8 @@ def plot_point_design_variable_summaries(
     tuple[PlotResult, ...]
         One result per design variable, in variable order. Each ``axes`` tuple holds the value,
         difference, and normalized panels; the normalized panel has the y range ``[0, 1.05]``.
+        An omission note below the panels counts the records that a panel leaves out
+        (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
     Raises
     ------
@@ -1880,11 +1922,17 @@ def plot_point_design_variable_summaries(
             )
             axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
             value_axis, difference_axis, normalized_axis = axes
+            # A record counts once in the omission note, as omitted when one panel leaves it out.
+            missing = np.zeros(iterations.size, dtype=bool)
+            unplaced = np.zeros(iterations.size, dtype=bool)
             for axis, data in (
                 (value_axis, values),
                 (difference_axis, values[-1] - values),
                 (normalized_axis, normalized),
             ):
+                nonfinite, nonpositive = _history_omissions(iterations, data, renderer)
+                missing |= nonfinite
+                unplaced |= nonpositive
                 _plot_variable_histories(
                     axis,
                     iterations,
@@ -1901,6 +1949,7 @@ def plot_point_design_variable_summaries(
             difference_axis.set_ylabel(f"final minus current {names[variable]}")
             normalized_axis.set_ylabel(f"normalized {names[variable]}{suffix}")
             normalized_axis.set_ylim(0.0, 1.05)
+            set_omission_note(figure, [ItemCount.of("records", missing, unplaced, shared=True)])
             # One y range and one tick set for value and difference, so lengths compare directly.
             value_limits = (
                 _design_limits(result, variable)
@@ -2186,6 +2235,8 @@ def plot_point_multiobjective_optimization_results(
     -------
     PlotResult
         The figure and its two axes: objective space, then design space.
+        An omission note below the panels counts the archive designs and final members that a panel
+        leaves out (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
     Raises
     ------
@@ -2443,6 +2494,26 @@ def plot_point_multiobjective_optimization_results(
             _end_value_ticks(colorbar, low, high)
         for axis in axes:
             _set_grid(axis, show_grid)
+        # The design panel draws every archive design; the objective panel omits a mark that a
+        # logarithmic axis cannot place. Members in the archive are archive designs.
+        _, archive_unplaced = _history_omissions(front[:, 0], front[:, 1], renderer)
+        counts = [
+            ItemCount.of(
+                "archive designs",
+                np.zeros(front.shape[0], dtype=bool),
+                archive_unplaced,
+                shared=True,
+            )
+        ]
+        if show_population:
+            outside = members[~on_front] if members.size else np.zeros((0, 2))
+            counts.append(
+                ItemCount.of(
+                    "final members outside the archive",
+                    *_history_omissions(outside[:, 0], outside[:, 1], renderer),
+                )
+            )
+        set_omission_note(figure, counts)
     _finish_owned_figure(figure)
     # The heading and the entries are centered over the panel, as the design heading is.
     _center_legends([objective_axis])
@@ -2755,6 +2826,8 @@ def plot_point_scalarized_objective_results(
         The axes are, in order: the ``n_objectives`` history panels, the pair panels, the
         ``n_objectives`` difference panels, the normalized panel, and the normalized-difference
         panel. Colorbar axes are not included.
+        An omission note below the panels counts the records that a panel leaves out
+        (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
         - History row: raw objective ``i`` against the iteration (artist identifier
           ``"scalarized-objective-history"``).
@@ -3047,6 +3120,23 @@ def plot_point_scalarized_objective_results(
         engine = figure.get_layout_engine()
         if isinstance(engine, ConstrainedLayoutEngine):
             engine.set(w_pad=SCALARIZED_COLUMN_PAD)
+        # A record counts once in the omission note, as omitted when one panel leaves it out. A
+        # difference panel without a final value states that instead, so it adds no omission.
+        missing = np.zeros(iterations.size, dtype=bool)
+        unplaced = np.zeros(iterations.size, dtype=bool)
+        for values in (
+            masked,
+            differences[:, available],
+            normalized,
+            normalized_differences[:, available],
+        ):
+            nonfinite, nonpositive = _history_omissions(iterations, values, renderer)
+            missing |= nonfinite
+            unplaced |= nonpositive
+        if pairs:
+            # A projection draws a design only with a finite scalar.
+            missing |= ~finite_scalars
+        set_omission_note(figure, [ItemCount.of("records", missing, unplaced, shared=True)])
         axes = (
             *history_axes,
             *projection_axes,

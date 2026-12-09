@@ -46,6 +46,7 @@ from designoptpy.core.plotting import (
     style_axes,
     use_exact_decimal_ticks,
 )
+from designoptpy.core.plotting.figures import ItemCount, set_omission_note
 
 
 @pytest.fixture
@@ -876,3 +877,26 @@ def test_default_jpeg2000_video_decodes_and_restores_the_camera(
         assert image.width > 0 and image.height > 0
         assert _is_nonblank(image)
     assert_allclose((axes.elev, axes.azim, axes.roll), original_view, atol=1e-12)
+
+
+def test_omission_note_appears_only_with_an_omitted_item(figure: Figure) -> None:
+    """A figure without omissions has no note; a nonzero omitted count is written."""
+    assert set_omission_note(figure, [ItemCount.of("records", [False, False])]) is None
+    label = set_omission_note(figure, [ItemCount.of("records", [True, False], shared=True)])
+    assert label is not None and label.get_visible()
+    assert label.get_text() == "records shown: 1; omitted from at least one panel as nonfinite: 1"
+
+
+def test_omission_note_of_an_animation_updates_one_label_with_stable_lines(figure: Figure) -> None:
+    """Each frame rewrites the same footer label and keeps the line count of the largest note."""
+    figure.set_size_inches(3.4, 3.0)
+    bound = [ItemCount.of("records", [True] * 50, [False] * 50)]
+    bound = [bound[0].largest(ItemCount.of("records", [False] * 50, [True] * 50))]
+    first = set_omission_note(figure, [ItemCount.of("records", [False])], bound=bound)
+    last = set_omission_note(figure, bound, bound=bound)
+    assert first is last and last is not None
+    assert len([text for text in figure.texts if text is last]) <= 1
+    reserved = last.get_text().count("\n")
+    assert reserved >= 1
+    first = set_omission_note(figure, [ItemCount.of("records", [False])], bound=bound)
+    assert first is not None and first.get_text().count("\n") == reserved

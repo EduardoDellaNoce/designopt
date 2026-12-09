@@ -8,6 +8,13 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   without the cap of 3, and coincident markers count once. A leader through a dense marker
   cluster now ranks below a leader past one marker. Leaders lie below the markers and the
   callout texts above them, so a leader never cuts a marker.
+- An omission note below the panels names the source items that a figure leaves out, such as
+  "records shown: 2; omitted from at least one panel as nonfinite: 1". It appears only when an
+  item is omitted, once per figure, and counts each item once also when several panels draw
+  it. Views: the point dashboard, design-variable summaries, Pareto archive, scalarized
+  objectives, objective and constrained progress (updated per animation frame), and the
+  surrogate scatter matrices and cross-validation plots. New in
+  `designoptpy.core.plotting.figures`: `ItemCount`, `omission_note`, and `set_omission_note`.
 
 - `plot_point_optimization_contour_2d` draws an equal-scale map in the ISO landscape shape,
   not a square: the key beside the map took width, so the square figure left white bands above

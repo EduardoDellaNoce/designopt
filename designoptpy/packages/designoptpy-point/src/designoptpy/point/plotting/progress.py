@@ -47,7 +47,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patheffects import withStroke
 from matplotlib.ticker import FixedLocator
 
-from designoptpy.core.plotting.figures import ExactDecimalFormatter
+from designoptpy.core.plotting.figures import ExactDecimalFormatter, ItemCount, set_omission_note
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
@@ -88,6 +88,7 @@ from .base import (
     _figure_context,
     _finalize_plot,
     _finish_owned_figure,
+    _history_omissions,
     _history_renderer,
     _iteration_axis,
     _landscape_settings,
@@ -290,6 +291,8 @@ def plot_objective_value_progress_nd(
     -------
     PlotResult | AnimationController
         The static figure and its axes, the objective axes last, or an animation controller.
+        An omission note below the panels counts the records and population members that a panel
+        leaves out (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
     Raises
     ------
@@ -645,6 +648,44 @@ def plot_objective_value_progress_nd(
             _legend_above(objective_axis)
         if title:
             figure.suptitle(title)
+
+        def omission_counts(frame: int) -> list[ItemCount]:
+            """Return the records of rows ``0..frame`` and the members of the shown population.
+
+            The objective panel omits a record that its axes cannot show; a pair panel omits a
+            member with a nonfinite coordinate of its pair.
+            """
+            stop = frame + 1
+            counts = [
+                ItemCount.of(
+                    "records",
+                    *_history_omissions(
+                        iteration_coordinates[:stop], objective_history[:stop], renderer
+                    ),
+                    shared=True,
+                )
+            ]
+            if population_result is not None:
+                members: np.ndarray
+                if not animate:
+                    members = population_result.final_population
+                elif frame == 0 or not population_frames:
+                    members = population_result.initial_population
+                else:
+                    members = population_frames[
+                        min(frame - 1, len(population_frames) - 1)
+                    ].population
+                columns = sorted({coordinate for pair in pairs for coordinate in pair})
+                missing = ~np.isfinite(members[:, columns]).all(axis=1)
+                counts.append(ItemCount.of("population members", missing, shared=len(pairs) > 1))
+            return counts
+
+        last = objective_history.size - 1
+        bound = omission_counts(last)
+        if animate:
+            for frame in range(last):
+                bound = [a.largest(b) for a, b in zip(bound, omission_counts(frame), strict=True)]
+        set_omission_note(figure, omission_counts(last), bound=bound)
     _finish_owned_figure(figure)
     if triangle and corner_grid is not None:
         _fit_corner_history(figure, corner_grid, objective_axis, axes[: len(pairs)], pairs)
@@ -710,6 +751,7 @@ def plot_objective_value_progress_nd(
                 )
                 updated.append(artist)
         figure.suptitle(f"{algorithm or 'Optimization'}, iteration {iteration_coordinates[frame]}")
+        set_omission_note(figure, omission_counts(frame), bound=bound)
         return tuple(updated)
 
     def ringed_update(frame: int) -> tuple[Artist, ...]:
@@ -1080,6 +1122,8 @@ def plot_constraint_optimization_progress(
     PlotResult | AnimationController
         The static figure with its design, objective, and violation axes, in that order (the
         design axes only for two variables), or an animation controller.
+        An omission note below the panels counts the records that a panel leaves out
+        (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
     Raises
     ------
@@ -1364,6 +1408,12 @@ def plot_constraint_optimization_progress(
                 max_columns=3,
             )
         figure.suptitle(optimization_method or "Constrained optimization")
+        # A record is omitted from a history panel when its objective or its violation is not
+        # finite. The records only grow with the frame, so the last frame bounds the note.
+        record_missing = ~np.isfinite(np.asarray(objective_values, dtype=np.float64))
+        record_missing[constrained_frames.astype(int)[~np.isfinite(violation_values)]] = True
+        bound = [ItemCount.of("records", record_missing, shared=True)]
+        set_omission_note(figure, bound, bound=bound)
     _finish_owned_figure(figure)
     if not animate:
         return _finalize_plot(
@@ -1428,6 +1478,11 @@ def plot_constraint_optimization_progress(
         figure.suptitle(
             f"{optimization_method or 'Constrained optimization'}, "
             f"iteration {iteration_coordinates[frame]}"
+        )
+        set_omission_note(
+            figure,
+            [ItemCount.of("records", record_missing[:stop], shared=True)],
+            bound=bound,
         )
         return (
             latest_feasible,
@@ -1650,5 +1705,15 @@ def _constraint_history_plot(
             f"{np.asarray(records[-1].point).size} variables: "
             "history panels only"
         )
+        # The start and each constraint record; a panel omits one whose objective or violation
+        # is not finite.
+        start_missing = not np.isfinite(start_objective) or (
+            start_state is not None and not np.isfinite(start_state[0])
+        )
+        record_violation = violation[violation.size - len(records) :]
+        missing = np.concatenate(
+            ([start_missing], ~(np.isfinite(objectives) & np.isfinite(record_violation)))
+        )
+        set_omission_note(figure, [ItemCount.of("records", missing, shared=True)])
     _finish_owned_figure(figure)
     return _finalize_plot(PlotResult(figure, axes), plot_options, "constraint_progress.png")

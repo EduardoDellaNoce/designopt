@@ -123,7 +123,7 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import use_exact_decimal_ticks
+from designoptpy.core.plotting.figures import ItemCount, set_omission_note, use_exact_decimal_ticks
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -726,6 +726,8 @@ def plot_data_scatter_full(
         grid column share the horizontal axis. Only the bottom row and the left column
         carry labels. A note states the sample, design-variable, and measure counts. The
         figure grows with the grid, so many columns stay readable.
+        An omission note below the panels counts the samples that a panel leaves out
+        (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
     Raises
     ------
@@ -845,9 +847,12 @@ def plot_data_scatter_full(
                 f"(0 to {int(peak)} samples, marked on the {marked} histogram)\n"
                 "tinted: measure against design variable"
             )
+            # A sample with a nonfinite value is missing from at least one panel.
+            samples = [ItemCount.of("samples", ~np.isfinite(data).all(axis=1), shared=True)]
             if full_grid or size < 3:
-                figure.supxlabel(note, fontsize=text_size("note"), color=NEUTRAL_COLOR)
+                set_omission_note(figure, samples, footer=note)
             else:
+                set_omission_note(figure, samples)
                 # The empty upper triangle holds the note, next to the matrix.
                 figure.text(
                     0.97,
@@ -917,11 +922,13 @@ def _measure_variable_matrix(
                         axis.set_xlabel(x_names[column])
                     if column == 0:
                         axis.set_ylabel(y_names[row])
-            figure.supxlabel(
-                f"{_count(designs.shape[0], 'sample')}, "
+            # A sample with a nonfinite value is missing from at least one panel.
+            missing = ~(np.isfinite(designs).all(axis=1) & np.isfinite(outputs).all(axis=1))
+            set_omission_note(
+                figure,
+                [ItemCount.of("samples", missing, shared=rows * columns > 1)],
+                footer=f"{_count(designs.shape[0], 'sample')}, "
                 f"{_count(columns, 'design variable')}, {_count(rows, 'measure')}",
-                fontsize=text_size("note"),
-                color=NEUTRAL_COLOR,
             )
             figure.align_ylabels()
             _keep_off_edges(figure)
@@ -994,6 +1001,8 @@ def plot_cross_validation_predictions(
         (``"per-fold"``, ordered by measure, then by fold), and a legend above them that
         states the sample and fold counts. With ``show_residuals``, each panel is followed in
         ``figure.axes`` by its residual axes.
+        An omission note below the panels counts the held-out predictions that a panel leaves out
+        (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
     Raises
     ------
@@ -1222,8 +1231,14 @@ def plot_cross_validation_predictions(
             if show_residuals:
                 # The residual panels share one definition, stated once under the panels.
                 footer.append("error = held-out prediction $-$ observation")
-            if footer:
-                figure.supxlabel("\n".join(footer), fontsize=text_size("note"), color=NEUTRAL_COLOR)
+            # One held-out prediction per sample and measure; a panel and its residual panel
+            # omit it when the prediction or the observation is not finite.
+            missing = ~(np.isfinite(truth) & np.isfinite(predictions))
+            set_omission_note(
+                figure,
+                [ItemCount.of("held-out predictions", missing, shared=show_residuals)],
+                footer="\n".join(footer),
+            )
             figure.align_ylabels()
             _keep_off_edges(figure)
             if show_residuals:
