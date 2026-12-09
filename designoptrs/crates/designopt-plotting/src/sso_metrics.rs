@@ -74,7 +74,11 @@ const PHASE_ALPHA: f64 = 0.25;
 const BAND_ALPHA: f64 = 0.22;
 /// Grey of the bars of the evaluated samples in `NumberLabelSamplePoints`, drawn at 0.55 opacity.
 const EVALUATED_GREY: [u8; 3] = [0xBB; 3];
-/// Marker radius of the lines at the full width, in pixels (see [`Run::mark_size`]).
+/// Width in pixels of the primary data line, against which the views state each data line width
+/// (see [`Run::line_width`]).
+const LINE: f64 = 1.8;
+/// Radius in pixels of the primary marker, against which the views state each marker radius (see
+/// [`Run::marker_radius`]).
 const MARKER: f64 = 3.3;
 /// Natural data-area height of a single-axes view at full width, in pixels. Every view is then
 /// fitted to a shape frame (see [`sso_metric_views`]), so this height sets only the first layout
@@ -492,14 +496,22 @@ impl<'a> Run<'a> {
         if labeled { axis } else { axis.unlabeled() }
     }
 
-    /// Return a full-width data line width or marker radius in pixels times the scale of the
-    /// width class (1 for `Full`, 0.8 for `Single`), as DesignOptPy scales its marks.
+    /// Return the drawn width in pixels of a data line that the view states as `width` against
+    /// the primary width [`LINE`].
     ///
-    /// The full-width sizes of these views keep their DesignOptPy proportions, so they are not
-    /// the single data line and marker of the size table. Reference lines, shading edges, and
-    /// glyph outlines keep their pixel widths.
-    pub(crate) fn mark_size(&self, full: f64) -> f64 {
-        full * self.text.scale
+    /// The primary line takes the data line width of the size table at the scale of the width
+    /// class ([`FigureText::line_width`]). A secondary or dense line keeps its ratio to the
+    /// primary line, as in DesignOptPy. Reference lines, shading edges, and glyph outlines keep
+    /// their pixel widths.
+    pub(crate) fn line_width(&self, width: f64) -> f64 {
+        width / LINE * self.text.line_width()
+    }
+
+    /// Return the drawn radius in pixels of a marker that the view states as `radius` against
+    /// the primary radius [`MARKER`]: the marker radius of the size table at the scale of the
+    /// width class ([`FigureText::marker_radius`]) times that ratio.
+    pub(crate) fn marker_radius(&self, radius: f64) -> f64 {
+        radius / MARKER * self.text.marker_radius()
     }
 
     /// Return the marks of the consolidation shading: the band and its boundary line.
@@ -1054,17 +1066,17 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         });
     }
     let before_stroke = if run.dense {
-        Stroke::solid(BLUE, run.mark_size(0.8))
+        Stroke::solid(BLUE, run.line_width(0.8))
             .dashed(&[6.0, 2.0])
             .faded(0.7)
     } else {
-        Stroke::solid(BLUE, run.mark_size(1.4)).dashed(&DASHED)
+        Stroke::solid(BLUE, run.line_width(1.4)).dashed(&DASHED)
     };
     panel.marks.push(Mark::Line {
         points: run.points(&before),
         stroke: before_stroke.clone(),
     });
-    let after_width = run.mark_size(if run.dense { 1.1 } else { 1.8 });
+    let after_width = run.line_width(if run.dense { 1.1 } else { 1.8 });
     panel.marks.push(Mark::Line {
         points: run.points(&after),
         stroke: Stroke::solid(BLUE, after_width),
@@ -1073,13 +1085,13 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         panel.marks.push(Mark::Glyphs {
             points: run.points(&before),
             shape: MarkerShape::Circle,
-            radius: run.mark_size(MARKER),
+            radius: run.marker_radius(MARKER),
             paint: open(BLUE),
         });
         panel.marks.push(Mark::Glyphs {
             points: run.points(&after),
             shape: MarkerShape::Circle,
-            radius: run.mark_size(MARKER),
+            radius: run.marker_radius(MARKER),
             paint: filled(BLUE),
         });
     }
@@ -1177,7 +1189,7 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
     });
     figure.legend.push(Key::Line {
         text: "after trimming".into(),
-        stroke: Stroke::solid(BLUE, run.mark_size(1.8)),
+        stroke: Stroke::solid(BLUE, run.line_width(1.8)),
         glyph: (!run.dense).then_some((MarkerShape::Circle, filled(BLUE))),
     });
     figure.legend.push(Key::Patch {
@@ -1333,11 +1345,11 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 // Over many iterations the line before trimming is thin and light: the solid
                 // line after trimming carries the item.
                 let stroke = if run.dense {
-                    Stroke::solid(edge, run.mark_size(0.7))
+                    Stroke::solid(edge, run.line_width(0.7))
                         .dashed(&DASHED)
                         .faded(0.45)
                 } else {
-                    Stroke::solid(edge, run.mark_size(1.4)).dashed(&DASHED)
+                    Stroke::solid(edge, run.line_width(1.4)).dashed(&DASHED)
                 };
                 panel.marks.push(Mark::Line {
                     points: run.points(values),
@@ -1347,14 +1359,14 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     panel.marks.push(Mark::Glyphs {
                         points: run.points(values),
                         shape,
-                        radius: run.mark_size(MARKER * 0.95),
+                        radius: run.marker_radius(MARKER * 0.95),
                         paint: open(color),
                     });
                 }
                 count_into(&mut figure, values);
             }
             if let Some(values) = &after {
-                let width = run.mark_size(if run.dense { 1.0 } else { 1.8 });
+                let width = run.line_width(if run.dense { 1.0 } else { 1.8 });
                 if light {
                     // A darker line 0.4 (long runs) or 0.5 pixels wider lies under a light line,
                     // so a dark edge outlines it on white and on the shading (as in DesignOptPy).
@@ -1362,7 +1374,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                         points: run.points(values),
                         stroke: Stroke::solid(
                             edge,
-                            width + run.mark_size(if run.dense { 0.4 } else { 0.5 }),
+                            width + run.line_width(if run.dense { 0.4 } else { 0.5 }),
                         ),
                     });
                 }
@@ -1382,7 +1394,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 panel.marks.push(Mark::Glyphs {
                     points: marked,
                     shape,
-                    radius: run.mark_size(if run.dense { MARKER * 0.8 } else { MARKER }),
+                    radius: run.marker_radius(if run.dense { MARKER * 0.8 } else { MARKER }),
                     paint: filled(color),
                 });
                 count_into(&mut figure, values);
@@ -1396,9 +1408,9 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 }
             }
             let key_stroke = if after.is_some() {
-                Stroke::solid(color, run.mark_size(1.8))
+                Stroke::solid(color, run.line_width(1.8))
             } else {
-                Stroke::solid(edge, run.mark_size(1.4)).dashed(&DASHED)
+                Stroke::solid(edge, run.line_width(1.4)).dashed(&DASHED)
             };
             keys.push(Key::Line {
                 text: (series.item_name)(j),
@@ -1433,7 +1445,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             text: "before trimming".into(),
             stroke: Stroke::solid(
                 NEUTRAL_COLOR,
-                run.mark_size(if run.dense { 0.7 } else { 1.4 }),
+                run.line_width(if run.dense { 0.7 } else { 1.4 }),
             )
             .dashed(&DASHED)
             .faded(if run.dense { 0.45 } else { 1.0 }),
@@ -1445,7 +1457,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             text: "after trimming".into(),
             stroke: Stroke::solid(
                 NEUTRAL_COLOR,
-                run.mark_size(if run.dense { 1.0 } else { 1.8 }),
+                run.line_width(if run.dense { 1.0 } else { 1.8 }),
             ),
             glyph: None,
         });
@@ -1627,13 +1639,13 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
         for values in [&lower_after, &upper_after] {
             panel.marks.push(Mark::Line {
                 points: run.points(values),
-                stroke: Stroke::solid(line_color, run.mark_size(1.4)),
+                stroke: Stroke::solid(line_color, run.line_width(1.4)),
             });
             if !run.dense {
                 panel.marks.push(Mark::Glyphs {
                     points: run.points(values),
                     shape: MarkerShape::Circle,
-                    radius: run.mark_size(2.2),
+                    radius: run.marker_radius(2.2),
                     paint: filled(color),
                 });
             }
@@ -1641,7 +1653,7 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
         for values in [&lower_before, &upper_before] {
             panel.marks.push(Mark::Line {
                 points: run.points(values),
-                stroke: Stroke::solid(line_color, run.mark_size(0.8)).dashed(&DASHED),
+                stroke: Stroke::solid(line_color, run.line_width(0.8)).dashed(&DASHED),
             });
         }
         for values in [&lower_before, &upper_before, &lower_after, &upper_after] {
@@ -1682,7 +1694,7 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
     });
     figure.legend.push(Key::Line {
         text: "bounds before trimming".into(),
-        stroke: Stroke::solid(NEUTRAL_COLOR, run.mark_size(0.8)).dashed(&DASHED),
+        stroke: Stroke::solid(NEUTRAL_COLOR, run.line_width(0.8)).dashed(&DASHED),
         glyph: None,
     });
     if let Some(key) = run.phase_key("consolidation phase") {
@@ -1732,13 +1744,13 @@ fn growth_rate(run: &Run<'_>, target: Option<f64>) -> FigureSpec {
     upper.marks.extend(run.shading());
     upper.marks.push(Mark::Line {
         points: run.points(rate),
-        stroke: Stroke::solid(BLUE, run.mark_size(if run.dense { 1.1 } else { 1.8 })),
+        stroke: Stroke::solid(BLUE, run.line_width(if run.dense { 1.1 } else { 1.8 })),
     });
     if !run.dense {
         upper.marks.push(Mark::Glyphs {
             points: run.points(rate),
             shape: MarkerShape::Circle,
-            radius: run.mark_size(MARKER),
+            radius: run.marker_radius(MARKER),
             paint: filled(BLUE),
         });
     }
@@ -1821,13 +1833,13 @@ fn growth_rate(run: &Run<'_>, target: Option<f64>) -> FigureSpec {
     }
     lower.marks.push(Mark::Line {
         points: run.points(&run.purity),
-        stroke: Stroke::solid(PURPLE, run.mark_size(if run.dense { 1.1 } else { 1.8 })),
+        stroke: Stroke::solid(PURPLE, run.line_width(if run.dense { 1.1 } else { 1.8 })),
     });
     if !run.dense {
         lower.marks.push(Mark::Glyphs {
             points: run.points(&run.purity),
             shape: MarkerShape::Diamond,
-            radius: run.mark_size(2.6),
+            radius: run.marker_radius(2.6),
             paint: filled(PURPLE),
         });
     }
@@ -2037,7 +2049,7 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
                         BLUE,
                         MarkerShape::Square,
                         filled(BLUE),
-                        run.mark_size(MARKER),
+                        run.marker_radius(MARKER),
                     ));
                 }
                 if let Some(values) = &h.number_useful_designs {
@@ -2047,7 +2059,7 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
                         PURPLE,
                         MarkerShape::TriangleUp,
                         open(PURPLE),
-                        run.mark_size(MARKER + 0.2),
+                        run.marker_radius(MARKER + 0.2),
                     ));
                 }
             }
@@ -2058,7 +2070,7 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
                     GOOD_COLOR,
                     MarkerShape::Circle,
                     filled(GOOD_COLOR),
-                    run.mark_size(MARKER - 0.6),
+                    run.marker_radius(MARKER - 0.6),
                 ));
             }
             let mut keys = Vec::new();
@@ -2066,7 +2078,7 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
                 let values: Vec<f64> = values.iter().map(|&v| v as f64).collect();
                 panel.marks.push(Mark::Line {
                     points: run.points(&values),
-                    stroke: Stroke::solid(color, run.mark_size(if run.dense { 1.1 } else { 1.8 })),
+                    stroke: Stroke::solid(color, run.line_width(if run.dense { 1.1 } else { 1.8 })),
                 });
                 if !run.dense {
                     panel.marks.push(Mark::Glyphs {
@@ -2078,7 +2090,7 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
                 }
                 keys.push(Key::Line {
                     text: label.into(),
-                    stroke: Stroke::solid(color, run.mark_size(1.8)),
+                    stroke: Stroke::solid(color, run.line_width(1.8)),
                     glyph: (!run.dense).then_some((shape, paint)),
                 });
                 count_into(&mut figure, &values);
@@ -2180,14 +2192,14 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
         .map(|(k, v)| if off_scale.contains(&k) { f64::NAN } else { *v })
         .collect();
     let olive = darker_color(YELLOW, 0.75);
-    let width = run.mark_size(if run.dense { 1.1 } else { 1.8 });
+    let width = run.line_width(if run.dense { 1.1 } else { 1.8 });
     let lines: [LineSpec<'_>; 3] = [
         (
             &drawn,
             BLUE,
             MarkerShape::Circle,
             Vec::new(),
-            run.mark_size(MARKER),
+            run.marker_radius(MARKER),
             "$(V_k - V_{k-1})/V_{k-1}$, after trimming",
         ),
         (
@@ -2197,7 +2209,7 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
             // Long dashes at every run length, so the pattern names one series: dash-dot names
             // the purity of a long run.
             vec![6.0 * width, 2.0 * width],
-            run.mark_size(MARKER),
+            run.marker_radius(MARKER),
             "kept by trimming, $V_{after}/V_{before}$",
         ),
         (
@@ -2211,7 +2223,7 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
             } else {
                 Vec::new()
             },
-            run.mark_size(2.6),
+            run.marker_radius(2.6),
             "sample purity",
         ),
     ];
@@ -2328,7 +2340,7 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
     // Path segments from light grey (first) to dark grey (last).
     let segments = run.n.saturating_sub(1);
     let mut segment_colors = Vec::with_capacity(segments);
-    let path_width = run.mark_size(if run.dense { 0.6 } else { 1.4 });
+    let path_width = run.line_width(if run.dense { 0.6 } else { 1.4 });
     for k in 0..segments {
         let fraction = if segments > 1 {
             k as f64 / (segments - 1) as f64
@@ -2401,7 +2413,7 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         .collect();
     // Many iterations get smaller points, so the cloud does not merge into one blot: circles 6
     // pixels wide (4.3 points, as in DesignOptPy) and squares of the same area.
-    let radius = run.mark_size(if run.dense { 3.0 } else { MARKER + 0.4 });
+    let radius = run.marker_radius(if run.dense { 3.0 } else { MARKER + 0.4 });
     panel.marks.push(Mark::Heads {
         segments: direction_steps(&fractions, peak, run.exploration_end)
             .into_iter()
@@ -2501,9 +2513,9 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
             "path, early → late".into()
         },
         stroke: if run.dense {
-            Stroke::solid([0x80; 3], run.mark_size(1.0)).faded(0.5)
+            Stroke::solid([0x80; 3], run.line_width(1.0)).faded(0.5)
         } else {
-            Stroke::solid([0x80; 3], run.mark_size(1.4))
+            Stroke::solid([0x80; 3], run.line_width(1.4))
         },
     });
     let key_color = |color: [u8; 3]| if run.dense { NEUTRAL_COLOR } else { color };
@@ -2655,17 +2667,17 @@ fn padding_ratio(run: &Run<'_>) -> Option<FigureSpec> {
         }
         panel.marks.push(Mark::Line {
             points: outline,
-            stroke: Stroke::solid(BLUE, run.mark_size(0.7)),
+            stroke: Stroke::solid(BLUE, run.line_width(0.7)),
         });
     } else {
         panel.marks.push(Mark::Line {
             points: run.points(&padding),
-            stroke: Stroke::solid(BLUE, run.mark_size(1.8)),
+            stroke: Stroke::solid(BLUE, run.line_width(1.8)),
         });
         panel.marks.push(Mark::Glyphs {
             points: run.points(&padding),
             shape: MarkerShape::Circle,
-            radius: run.mark_size(MARKER),
+            radius: run.marker_radius(MARKER),
             paint: filled(BLUE),
         });
     }
@@ -2981,8 +2993,9 @@ fn time_elapsed(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
             for (index, (label, values)) in series.iter().enumerate() {
                 let color = item_color(index);
                 let shape = ITEM_MARKERS[index % ITEM_MARKERS.len()];
-                let stroke = Stroke::solid(color, run.mark_size(if run.dense { 1.1 } else { 1.8 }))
-                    .dashed(PATTERNS[(index / ITEMS_PER_LINE_STYLE) % 4]);
+                let stroke =
+                    Stroke::solid(color, run.line_width(if run.dense { 1.1 } else { 1.8 }))
+                        .dashed(PATTERNS[(index / ITEMS_PER_LINE_STYLE) % 4]);
                 let values = scaled(values, factor);
                 marks.push(Mark::Line {
                     points: run.points(&values),
@@ -2992,7 +3005,7 @@ fn time_elapsed(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
                     marks.push(Mark::Glyphs {
                         points: run.points(&values),
                         shape,
-                        radius: run.mark_size(MARKER),
+                        radius: run.marker_radius(MARKER),
                         paint: filled(color),
                     });
                 }
@@ -3116,14 +3129,14 @@ fn cumulative_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         points: run.points(&curve),
         stroke: Stroke::solid(
             NEUTRAL_COLOR,
-            run.mark_size(if run.dense { 1.1 } else { 1.8 }),
+            run.line_width(if run.dense { 1.1 } else { 1.8 }),
         ),
     });
     if !run.dense {
         panel.marks.push(Mark::Glyphs {
             points: run.points(&curve),
             shape: MarkerShape::Circle,
-            radius: run.mark_size(2.5),
+            radius: run.marker_radius(2.5),
             paint: filled(NEUTRAL_COLOR),
         });
     }
@@ -3186,7 +3199,7 @@ fn cumulative_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
     }
     figure.legend.push(Key::Line {
         text: format!("total run time{total_text}"),
-        stroke: Stroke::solid(NEUTRAL_COLOR, run.mark_size(1.8)),
+        stroke: Stroke::solid(NEUTRAL_COLOR, run.line_width(1.8)),
         glyph: Some((MarkerShape::Circle, filled(NEUTRAL_COLOR))),
     });
     figure.legend.extend(layer_keys);

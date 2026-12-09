@@ -4,7 +4,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_plotting::style::FigureColumn;
+use designopt_plotting::style::{FigureColumn, LINE_WIDTH, MARKER_SIZE, PIXELS_PER_POINT};
 use designopt_plotting::{
     DesignOptError, GrowthTarget, SsoBoxBounds, SsoMetricOptions, SsoPhase, SsoRunHistory,
     SsoRunKind, SsoStage, StageTimeSeries, sso_metric_views,
@@ -328,7 +328,7 @@ fn attribute(element: &str, name: &str) -> Option<f64> {
     element[start..end].parse().ok()
 }
 
-/// A single-column view draws its data lines and markers at 0.8 of their full-width size.
+/// The primary data line and marker take the size table, scaled by 0.8 in a single column.
 #[test]
 fn single_column_scales_data_lines_and_markers() {
     // The widest path stroke and the smallest circle (the data markers) of the measure view.
@@ -358,9 +358,18 @@ fn single_column_scales_data_lines_and_markers() {
             .fold(f64::INFINITY, f64::min);
         [widest, smallest]
     };
-    let [full, single] = [sizes(FigureColumn::Full), sizes(FigureColumn::Single)];
-    for (full, single) in full.into_iter().zip(single) {
-        assert!((single - 0.8 * full).abs() < 0.01, "{single} vs {full}");
+    // A 1.5-point line and a 4.5-point marker diameter at 100 pixels per inch.
+    let table = [
+        LINE_WIDTH * PIXELS_PER_POINT,
+        0.5 * MARKER_SIZE * PIXELS_PER_POINT,
+    ];
+    for (column, scale) in [(FigureColumn::Full, 1.0), (FigureColumn::Single, 0.8)] {
+        for (drawn, size) in sizes(column).into_iter().zip(table) {
+            assert!(
+                (drawn - scale * size).abs() < 0.01,
+                "{column:?}: {drawn} vs {size}"
+            );
+        }
     }
 }
 
