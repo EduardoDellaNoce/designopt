@@ -4,6 +4,27 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- New `ExactDecimalFormatter` in `designoptpy.core.plotting`: a `ScalarFormatter` whose labels
+  use the fewest decimals that write every tick exactly, with no decimals on a whole number, so
+  an axis reads "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75", and ticks 1 and
+  1.0001 read "1" and "1.0001". When more than 20 decimals would be needed, each label gets
+  its own exact significant digits, so a nonzero tick never reads as zero. The offset, power of
+  ten, math text, and locale stay those of `ScalarFormatter`.
+- New `use_exact_decimal_ticks` in `designoptpy.core.plotting` gives every plain scalar axis of a
+  figure an `ExactDecimalFormatter` with the same offset (also a forced numeric offset), math
+  text, `usetex`, and locale settings. The point, surrogate, SSO, and SSO batch figures use it, and
+  the X-ray projections and class-share profiles use the formatter, so the SSO purity axis reads
+  "0, 0.5, 1". A layout call outside the style context keeps the math-text minus sign.
+- Point-result coordinate ticks and colorbar labels write a whole number without decimals
+  ("0, 0.25, 0.50, 0.75, 1"), also below a tick step of 0.001 ("1, 1.00025, 1.00050"); ticks
+  below 0.001 share one power of ten. The colorbar end labels are padded to the tick decimals,
+  also for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34).
+- Truss colorbar ticks share one decimal count, and the end labels have at least that count.
+  When the round ticks are below 0.001 or at least 100000, all labels are mantissas of one
+  common factor, shown once at the colorbar end: "1.50, 1.55, ..., 1.80" with "×10⁻⁵".
+- SSO time axes write a whole number without decimals ("0, 0.25, 0.50").
+- The 3-D classifier views write their tick labels with one decimal count per axis.
+- The end marker of a point design path is labeled "final design", not "final".
 - `ITEM_COLORS` has eight colors: blue, cyan, yellow, purple, periwinkle `#8888EE`, dark brown
   `#664400`, ultramarine `#1100EE`, and mauve `#BB88AA`. Simulated protanopia, deuteranopia, and
   tritanopia keep every role pair at least CIEDE2000 11.5 apart, except blue and the good green
@@ -68,6 +89,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   legend lists acceptable and useful counts before their combined count.
 - plot_box_metrics: full-width one-axes views take the golden landscape unless the axes would be
   lower than 0.234 times the width.
+- plot_box_metrics, plot_component_metrics, and the Box X-Ray matrix legend do not fail when a
+  Matplotlib release removes a private legend attribute that they use. They warn once with a
+  `RuntimeWarning` that names the attribute and the Matplotlib version, and use plain Matplotlib
+  legend columns.
 - plot_projection draws bad marks above the valid dots, shrinks dense markers to 15 % of their area,
   draws valid dots with a thin edge, and draws dashed interval guides over a white under-stroke.
 - plot_selective_projection places the legend and the panels as one block, spaces its legend title
@@ -87,7 +112,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   dash-dot line on top.
 - Batch cost view: names avoid lines and each other, overlapping points share a cluster letter, and
   a short cluster key with '(reference)' marks is written in the caption; the many-run view is
-  square.
+  square. A name keeps 2.5 points from the outer edge of the ring of each front run that it names.
 - Batch and comparison views: open markers (last sample purity below 1) have a white face and a ring
   no heavier than the run line.
 - End labels avoid drawn lines, carry leaders when moved, and use darker text for light run colors.
@@ -136,7 +161,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Zoom, sample and count notes are footnotes. Titles hold the method and the decision.
 - One-column stage figures use one shared legend, grouped by stage.
 - Names avoid leader crossings, long leaders, velocity arrows and other names. Overlapping rings
-  share one name. Leaders are thin and light grey, and step arrows end at the ring edge.
+  share one name. Leaders are thin and light grey, and step arrows end at the ring edge. A name or
+  a leader does not cover the highlighted links, such as the link from a GA child to its parent.
 - Particle-swarm stage views default to rows = ceil(sqrt(n)) and a two-column legend.
 - New texts: 'child' in all GA texts, 'member paired with a child', 'step of the highlighted
   particle', 'links to its personal and global best positions', and 'parent 1'.
@@ -144,7 +170,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   single-population progress view uses the square shape.
 - Scalarized objectives view: each objective pair is drawn once, with one shared color key. The key
   handles a start value beyond the scale and uses a log scale for wide positive ranges. The bottom
-  row states its normalization.
+  row states its normalization. When earlier records lie under the final marker, the note
+  'final + n earlier records here' points to it.
 - Optimization dashboard: one shared colorbar for the projections. The landscape legend is outside
   the layout. The 3-D surface is orthographic (azimuth 35 degrees, elevation 25 degrees), with box
   edges, angle shading and horizontal axis names. The dashboard shows one variable legend when the
@@ -153,7 +180,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Normalized panels use the range [-0.05, 1.05], so markers at zero stay whole.
 - Pareto view: centered headings and the legend entry 'archive design'. The archive is joined by a
   line only for at most 40 designs. Final members are marked as archived (open circle) or not
-  archived (open square), with counts. The magnification is measured on the drawn panel.
+  archived (open square), with counts. The magnification is measured on the drawn panel. The
+  objective legend has two columns above the panel and fits in its width, so it does not make the
+  panel narrower. Its entries read 'final, archived (n)', 'final, not archived (n)', and 'archive,
+  in first-objective order'.
 - Bayesian history: the incumbent line reads 'incumbent: best design so far', with open markers
   before the first feasible observation, the x label 'iteration (0: initial designs)', larger
   PF-alone squares, and a lower axis that starts below 0.
@@ -216,6 +246,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - X-Ray: in a box without failures, failures that touch the box outline from outside are drawn above
   it.
 - X-Ray: the enlarged-mark legend entry and the Class shares note use the defined terms.
+- X-Ray: the key of a single-projection export always lists the good (or valid) design class,
+  with its configured label and count 0 when the projection has no such sample.
+- plot_selective_projection: the legend always names the valid (or good) designs, with their
+  configured label, also when none is drawn.
 - `simplex` keeps pivoting until its dual certificate passes. When no column is material but the
   certificate fails, it enters the column with the largest attainable gain, within the pivot budget.
   SLP and the simplex no longer report NUMERICAL_ERROR when several small LP gains add up past the

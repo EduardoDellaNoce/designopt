@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, pairwise
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -65,7 +65,7 @@ from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
-from matplotlib.text import Text
+from matplotlib.text import Annotation, Text
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
 from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -146,6 +146,7 @@ from .base import (
     _unavailable_symbols,
     _variable_names,
 )
+from .stages import CONNECTOR_WEIGHT, HIGHLIGHT_COLOR, LEADER_COLOR, LEADER_WIDTH, _place_note
 
 _MUTED_TEXT_COLOR = "#555555"
 """Color of secondary headings and notes, as in DesignOptRs."""
@@ -190,6 +191,9 @@ NORMALIZED_OBJECTIVES_NOTE = (
     "each objective scaled to [0, 1]\nby its own recorded minimum and maximum"
 )
 """Note above the normalized panels of the scalarized view: the reference range of each column."""
+
+SCALARIZED_STACK_GID = "scalarized-final-stack"
+"""Identifier of the note that counts the earlier records under the final marker of a pair panel."""
 
 SCALARIZED_MAGNITUDE_LIMIT = 1e307
 """Largest finite objective magnitude that the scalarized objective view draws.
@@ -1496,7 +1500,7 @@ def _secondary_heading(text: Text) -> Text:
 
 
 def _step_decimals(step: float, ticks: Sequence[float]) -> int:
-    """Return the fewest decimals, up to 6, that write every tick of a step exactly.
+    """Return the fewest decimals, up to 20, that write every tick of a step exactly.
 
     The decimals of the step magnitude alone round a step of 0.25 to one decimal. The
     tolerance is a thousandth of the step. For ticks on multiples of a step of 1, 2, 2.5, or 5
@@ -1504,22 +1508,64 @@ def _step_decimals(step: float, ticks: Sequence[float]) -> int:
     floating-point error of a tick that the step can resolve is far below the tolerance.
     """
     decimals = max(0, -int(np.floor(np.log10(step) + 1e-9)))
-    while decimals < 6 and any(abs(round(tick, decimals) - tick) > 1e-3 * step for tick in ticks):
+    while decimals < 20 and any(abs(round(tick, decimals) - tick) > 1e-3 * step for tick in ticks):
         decimals += 1
     return decimals
 
 
-class _FixedDecimalTicks:
-    """Tick formatter with the decimals of the tick step of one axis.
+def _tick_format(ticks: Sequence[float]) -> tuple[int, int] | None:
+    """Return the shared power of ten and the decimals of the tick labels of one axis.
 
-    Every label of the axis then has one decimal count, for example ``0.010`` beside ``0.015``.
-    A step below 0.001 keeps the number form of :func:`_tick_number`. A class instance, unlike a
-    closure, can be pickled into an editable figure file.
+    Ticks whose largest magnitude is below 0.001 share the power of ten of that magnitude, as
+    :func:`_number` writes such small values (``1.55 x 10^-5``). Other ticks have the power 0,
+    so their labels are plain decimals. The decimals are those of :func:`_step_decimals` for
+    the ticks divided by the power of ten. Fewer than two distinct finite ticks give ``None``.
+    """
+    values = np.asarray(ticks, dtype=np.float64)
+    if values.size < 2 or not np.all(np.isfinite(values)):
+        return None
+    largest = float(np.max(np.abs(values)))
+    exponent = int(np.floor(np.log10(largest))) if 0.0 < largest < 1e-3 else 0
+    scaled = values / 10.0**exponent
+    step = float(np.min(np.diff(scaled)))
+    if not step > 0.0:
+        return None
+    return exponent, _step_decimals(step, [float(tick) for tick in scaled])
+
+
+def _decimal_tick(value: float, decimals: int, exponent: int = 0) -> str:
+    """Return a tick label with the decimals of its axis, or none for a whole number.
+
+    The label writes ``value`` divided by ``10**exponent``; a nonzero ``exponent`` adds the
+    factor ``x 10^exponent`` in math text. A whole number is exact as written (``0``, ``1``);
+    every other label keeps all decimals of the axis (``0.50`` beside ``0.25``), so no label
+    looks rounded. A negative label is math text, which has the minus sign that the Computer
+    Modern text font lacks.
+    """
+    text = f"{value / 10.0**exponent:.{decimals}f}"
+    if not text.partition(".")[2].strip("0"):
+        text = text.partition(".")[0]
+    if float(text) == 0.0:
+        # A minus sign before zero names no negative value.
+        return text.lstrip("-")
+    if exponent:
+        return f"${text} \\times 10^{{{exponent}}}$"
+    return f"${text}$" if value < 0.0 else text
+
+
+class _FixedDecimalTicks:
+    """Tick formatter with one decimal count per axis and full numbers, without an offset.
+
+    The labels follow :func:`_tick_format` and :func:`_decimal_tick`, for example ``0.010``
+    beside ``0.015``, ``0`` beside ``0.5``, and ``1.00025`` beside ``1.001``. Ticks below 0.001
+    share one power of ten. An axis with fewer than two ticks keeps the number form of
+    :func:`_tick_number`. A class instance, unlike a closure, can be pickled into an editable
+    figure file.
 
     Parameters
     ----------
     axis : XAxis | YAxis
-        Axis whose major locator sets the step.
+        Axis whose major locator sets the ticks.
     """
 
     def __init__(self, axis: XAxis | YAxis) -> None:
@@ -1527,17 +1573,11 @@ class _FixedDecimalTicks:
 
     def __call__(self, value: float, position: int | None) -> str:
         """Return the label of the tick ``value``; Matplotlib passes the unused ``position``."""
-        ticks = np.asarray(self.axis.get_major_locator()(), dtype=np.float64)
-        step = float(np.min(np.diff(ticks))) if ticks.size > 1 else 0.0
-        if not np.isfinite(step) or step < 1e-3:
+        form = _tick_format([float(tick) for tick in self.axis.get_major_locator()()])
+        if form is None:
             return _tick_number(value, position)
-        decimals = _step_decimals(step, [float(tick) for tick in ticks])
-        text = f"{value:.{decimals}f}"
-        if float(text) == 0.0:
-            # A minus sign before zero names no negative value.
-            return text.lstrip("-")
-        # Math text has the minus sign that the Computer Modern text font lacks.
-        return f"${text}$" if value < 0.0 else text
+        exponent, decimals = form
+        return _decimal_tick(value, decimals, exponent)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1606,10 +1646,11 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
     """Put ticks on the two end values of a linear colorbar and keep the inner ticks between.
 
     An inner tick within 8 % of the range of an end value is left out, so no two labels overlap.
-    The inner labels share the decimals of their step, for example ``1.60`` beside ``1.65``, as
-    in DesignOptRs. The end labels have the number form of :func:`_tick_number`, with at least
-    the decimals of the inner labels (``1.80``, not ``1.8``), so an end value does not look
-    rounded.
+    The inner labels follow :func:`_tick_format`, for example ``1.60`` beside ``1.65``, as in
+    DesignOptRs. The end labels have the number form of :func:`_tick_number`, padded with zeros
+    to the decimals of the inner labels when they share their power of ten (``1.80``, not
+    ``1.8``; ``1.50 x 10^-5`` beside ``1.55 x 10^-5``), so an end value does not look rounded.
+    An end at a whole number keeps no decimals, as a whole tick does.
 
     Parameters
     ----------
@@ -1624,28 +1665,30 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
     gap = 0.08 * (high - low)
     automatic = [float(tick) for tick in colorbar.get_ticks()]
     inner = [tick for tick in automatic if low + gap < tick < high - gap]
-    step = float(np.min(np.diff(automatic))) if len(automatic) > 1 else 0.0
-    if np.isfinite(step) and step >= 1e-3:
-        decimals = _step_decimals(step, automatic)
-        inner_labels = [
-            f"{tick:.{decimals}f}".lstrip("-")
-            if abs(tick) < 0.5 * step
-            else f"${tick:.{decimals}f}$"
-            if tick < 0.0
-            else f"{tick:.{decimals}f}"
-            for tick in inner
-        ]
-    else:
-        decimals = 0
-        inner_labels = [_tick_number(tick, None) for tick in inner]
+    form = _tick_format(automatic)
+    exponent, decimals = form or (0, 0)
+    inner_labels = [
+        _tick_number(tick, None) if form is None else _decimal_tick(tick, decimals, exponent)
+        for tick in inner
+    ]
 
     def end_label(value: float) -> str:
         """Return the end label with at least the decimals of the inner labels."""
         text = _tick_number(value, None)
-        # Only a plain nonnegative decimal can take more decimals; the value is rounded again.
-        if not text.replace(".", "", 1).isdigit() or len(text.partition(".")[2]) >= decimals:
+        # The end label has the form of the inner labels when it has their power of ten, as
+        # :func:`_number` chooses it from the three-digit rounding.
+        rounded = f"{value:.2e}"
+        small_or_large = value != 0.0 and not 1e-3 <= abs(float(rounded)) < 1e5
+        own_exponent = int(rounded.partition("e")[2]) if small_or_large else 0
+        scaled = value / 10.0**exponent
+        shown = text.strip("$").split(" ")[0].partition(".")[2]
+        if (
+            own_exponent != exponent
+            or len(shown) >= decimals
+            or abs(scaled - round(scaled)) <= 1e-9 * max(1.0, abs(scaled))
+        ):
             return text
-        return f"{value:.{decimals}f}"
+        return _decimal_tick(value, decimals, exponent)
 
     colorbar.set_ticks(
         [low, *inner, high],
@@ -2106,8 +2149,9 @@ def plot_point_multiobjective_optimization_results(
     on a light-to-dark blue scale, with a colorbar. The colors therefore link a point of the front
     to its design. A final member that is in the archive gets a dark open circle around its
     archive marker; a final member that is not in the archive is a dark open square. Both lie on a
-    white halo, above the archive, so they stay visible on a dense archive. Their legend entries
-    count the final members, so members with one objective vector count separately.
+    white halo, above the archive, so they stay visible on a dense archive. Their legend entries,
+    "final, archived (m)" and "final, not archived (m)", count the final members, so members with
+    one objective vector count separately.
 
     Parameters
     ----------
@@ -2227,7 +2271,7 @@ def plot_point_multiobjective_optimization_results(
                 marks = objective_axis.scatter(
                     group[:, 0] if group.size else [],
                     group[:, 1] if group.size else [],
-                    label=f"final member, {state} ({count})",
+                    label=f"final, {state} ({count})",
                     **_artist_options(
                         {
                             "facecolors": "none",
@@ -2258,7 +2302,7 @@ def plot_point_multiobjective_optimization_results(
                         "linewidth": 0.8,
                         "marker": "None",
                         "zorder": 2.0,
-                        "label": "archive, joined in order of the first objective",
+                        "label": "archive, in first-objective order",
                     },
                     styles.objective_line,
                 ),
@@ -2275,15 +2319,11 @@ def plot_point_multiobjective_optimization_results(
                 "objective space; archive: non-dominated set found,\nnot a certified Pareto front"
             ),
             max_columns=2,
-            width_factor=1.4,
+            # Two columns fit; the legend leaves the layout (see _center_legends below), so a
+            # legend wider than the panel does not narrow it.
+            width_factor=2.0,
         )
-        # The heading and the entries are centered over the panel, as the design heading is.
-        objective_legend = objective_axis.get_legend()
-        objective_legend.set_alignment("center")
-        objective_legend.set_loc("lower center")
-        objective_legend.set_bbox_to_anchor((0.5, 1.01), transform=objective_axis.transAxes)
-        objective_legend.get_title().set_multialignment("center")
-        _secondary_heading(objective_legend.get_title())
+        _secondary_heading(objective_axis.get_legend().get_title())
         if value_colors:
             # A value-colored entry shows the middle of the ramp, not the first design.
             for handle, text in zip(
@@ -2400,6 +2440,8 @@ def plot_point_multiobjective_optimization_results(
         for axis in axes:
             _set_grid(axis, show_grid)
     _finish_owned_figure(figure)
+    # The heading and the entries are centered over the panel, as the design heading is.
+    _center_legends([objective_axis])
     figure.draw_without_rendering()
     legend_title = objective_axis.get_legend().get_title()
     if heading is not None and legend_title.get_text():
@@ -2569,6 +2611,88 @@ def _scalarized_columns(
     return masked, masked[-1] - masked, normalized, normalized[-1] - normalized
 
 
+def _note_final_stack(
+    axis: Axes, points: FloatArray, shown: np.ndarray, marks: PathCollection
+) -> Annotation | None:
+    """Count the earlier records that the final marker of a pair panel hides, in a note.
+
+    A converged run records its last designs at almost one point, under the final marker. A
+    record whose center lies within one marker diameter of the final design on the page overlaps
+    its marker. A note with a leader then states the count, ``"final + 3 earlier records here"``,
+    as the stack counts of the population stage views do. Call it when the styled layout is final.
+
+    Parameters
+    ----------
+    axis : Axes
+        Pair panel with its final position on the page.
+    points : FloatArray
+        Projected recorded designs, shape (n_designs, 2), in recorded order.
+    shown : np.ndarray
+        Boolean mask, shape (n_designs,), of the drawn designs.
+    marks : PathCollection
+        Colored markers of the drawn designs; the size of the final marker gives its diameter.
+
+    Returns
+    -------
+    Annotation | None
+        The note (identifier :data:`SCALARIZED_STACK_GID`), or None when the final design is not
+        drawn or no earlier record overlaps its marker.
+    """
+    figure = axis.get_figure(root=True)
+    if figure is None or not shown[-1]:
+        return None
+    # The drawn designs on the page; the final design is the last one. A collection repeats its
+    # sizes over its markers, so one size or one size per marker both give the final size.
+    page = axis.transData.transform(points[shown])
+    sizes = marks.get_sizes()
+    diameter = float(np.sqrt(sizes[(page.shape[0] - 1) % sizes.size])) * figure.dpi / 72.0
+    count = int(np.count_nonzero(np.hypot(*(page[:-1] - page[-1]).T) < diameter))
+    if count == 0:
+        return None
+    note = axis.annotate(
+        f"final + {count} earlier record{'s' if count > 1 else ''} here",
+        xy=(float(points[-1, 0]), float(points[-1, 1])),
+        xytext=(0.0, 0.0),
+        textcoords="offset points",
+        fontsize=0.85 * plt.rcParams["font.size"],
+        color=HIGHLIGHT_COLOR,
+        # A white text halo, not a box, and a thin leader, as for the stack counts of the stage
+        # views; the leader stops at the edge of the final diamond.
+        path_effects=[patheffects.withStroke(linewidth=2.5, foreground="white")],
+        arrowprops={
+            "arrowstyle": "-",
+            "color": LEADER_COLOR,
+            "linewidth": LEADER_WIDTH,
+            "shrinkA": 1.0,
+            "shrinkB": 5.0,
+        },
+        zorder=5.0,
+        annotation_clip=False,
+        gid=SCALARIZED_STACK_GID,
+    )
+    note.set_in_layout(False)
+    # The note starts toward the middle of the panel and takes the free position of lowest cost:
+    # the recorded markers are marks to avoid, and the path line may be crossed.
+    box = axis.get_window_extent()
+    middle = (0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1))
+    note.set_horizontalalignment("left" if page[-1, 0] < middle[0] else "right")
+    note.set_verticalalignment("bottom" if page[-1, 1] < middle[1] else "top")
+    renderer = getattr(figure.canvas, "get_renderer", lambda: None)()
+    if renderer is not None:
+        steps = [
+            start + np.linspace(0.0, 1.0, 8)[:, None] * (stop - start)
+            for start, stop in pairwise(page)
+        ]
+        avoid = np.vstack(
+            [
+                np.column_stack((page, np.ones(page.shape[0]))),
+                *(np.column_stack((step, np.full(8, CONNECTOR_WEIGHT))) for step in steps),
+            ]
+        )
+        _place_note(note, renderer, box, [], avoid)
+    return note
+
+
 @_close_new_figures_on_error
 def plot_point_scalarized_objective_results(
     result: OptimizationResult,
@@ -2638,7 +2762,9 @@ def plot_point_scalarized_objective_results(
           "recorded scalar objective"; :func:`_recorded_value_scale` gives its scale. A design
           whose recorded scalar is not finite is not drawn there, and an undrawn start or final
           design gets no end marker and no legend entry. Without any finite scalar, the
-          projections draw no markers and the figure has no colorbar.
+          projections draw no markers and the figure has no colorbar. When earlier records lie
+          within one marker diameter of the final design on the page, a note with a leader
+          counts them: ``"final + 3 earlier records here"`` (``"scalarized-final-stack"``).
         - Difference row: ``f_i(final) - f_i`` per objective with a dotted zero line
           (identifier ``"scalarized-difference"``). A panel whose final value is unavailable
           draws no curve and says "final value unavailable".
@@ -2755,6 +2881,8 @@ def plot_point_scalarized_objective_results(
             _set_grid(axis, show_grid)
         projection_axes: list[Axes] = []
         mappable: PathCollection | None = None
+        # The pair points, drawn mask, and markers of each panel, for the final-stack notes.
+        stacks: list[tuple[Axes, FloatArray, np.ndarray, PathCollection]] = []
         for index, (first, second) in enumerate(pairs):
             axis = figure.add_subplot(grid[1 + index // columns, index % columns])
             projection_axes.append(axis)
@@ -2806,6 +2934,7 @@ def plot_point_scalarized_objective_results(
                 )
                 mappable = scatter if mappable is None else mappable
                 handles.insert(1, scatter)
+                stacks.append((axis, points, shown, scatter))
             axis.set_xlabel(names[first])
             axis.set_ylabel(names[second])
             for coordinate_axis in (axis.xaxis, axis.yaxis):
@@ -2923,6 +3052,19 @@ def plot_point_scalarized_objective_results(
         )
     _finish_owned_figure(figure)
     _center_legends([projection_axes[0], normalized_axis])
+
+    def note_final_stacks() -> None:
+        """Add the final-stack notes to the styled figure, before it is saved."""
+        # The marker overlap is measured on the page, so the notes wait for the plot options
+        # (limits, fonts) and the layout that follows them.
+        figure.draw_without_rendering()
+        with _figure_context(True):
+            for stack in stacks:
+                _note_final_stack(*stack)
+
     return _finalize_plot(
-        PlotResult(figure, axes), plot_options, "scalarized_objective_results.png"
+        PlotResult(figure, axes),
+        plot_options,
+        "scalarized_objective_results.png",
+        before_saving=note_final_stacks,
     )

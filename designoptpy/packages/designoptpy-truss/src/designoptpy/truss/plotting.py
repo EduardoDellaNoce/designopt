@@ -104,7 +104,7 @@ from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.patches import FancyArrowPatch, Patch
 from matplotlib.path import Path
-from matplotlib.ticker import FuncFormatter, Locator
+from matplotlib.ticker import Formatter, Locator
 from matplotlib.transforms import Bbox
 from matplotlib.typing import ColorType, LineStyleType
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
@@ -2440,11 +2440,79 @@ def _label_colorbar_ends(colorbar: Colorbar) -> None:
 
     The default locator labels round values only, so the darkest colors beyond the last round
     tick have no value. The ticks are chosen at each draw (:class:`_EndLocator`), because the
-    number of round ticks depends on the final colorbar length. Every tick label has three
-    significant digits, as :func:`_scale_text` writes it.
+    number of round ticks depends on the final colorbar length. The labels follow
+    :class:`_EndTickFormatter`.
     """
     colorbar.locator = _EndLocator(colorbar.locator)
-    colorbar.formatter = FuncFormatter(lambda value, _: _scale_text(float(value)))
+    colorbar.formatter = _EndTickFormatter()
+
+
+class _EndTickFormatter(Formatter):
+    """Label the round ticks of a colorbar with one exact decimal count, and pad the end labels.
+
+    The ticks of :class:`_EndLocator` are the two ends, first and last, and the round ticks
+    between them. The round ticks take the fewest decimals that write each of them exactly, and
+    a whole number has none: ``0, 0.25, 0.50``, never ``0.5`` beside ``0.25``. An end label has
+    the form of :func:`_scale_text`, padded with zeros to the decimals of the round ticks
+    (``1.80``, not ``1.8``), so an end value does not look rounded.
+
+    When the largest round tick is below 0.001 or at least 100000, all labels are mantissas of
+    one common power of ten, which shows once at the end of the colorbar as its offset text:
+    ``1.50, 1.55, ..., 1.80`` with the factor 10^-5. A class instance, unlike a ``lambda``, can
+    be pickled into an editable figure file.
+    """
+
+    def __init__(self) -> None:
+        self._exponent = 0
+
+    def __call__(self, x: float, pos: int | None = None) -> str:
+        """Return the :func:`_scale_text` label of one value; ``pos`` is not used."""
+        return _scale_text(float(x))
+
+    def get_offset(self) -> str:
+        """Return the common factor of the last :meth:`format_ticks` call, or ``""`` for none."""
+        return f"$\\times 10^{{{self._exponent}}}$" if self._exponent else ""
+
+    def format_ticks(self, values: Sequence[float]) -> list[str]:
+        """Return the labels of all ticks of the colorbar, ends first and last."""
+        ticks = [float(value) for value in values]
+        inner = ticks[1:-1]
+        largest = max((abs(tick) for tick in inner), default=0.0)
+        self._exponent = 0
+        if len(ticks) < 3 or largest == 0.0:
+            return [_scale_text(tick) for tick in ticks]
+        if not 1e-3 <= largest < 1e5:
+            # Scale in two steps, as in _scale_text, so no power leaves the floating-point range.
+            self._exponent = floor(log10(largest))
+            half = trunc(-self._exponent / 2)
+            ticks = [tick * 10.0**half * 10.0 ** (-self._exponent - half) for tick in ticks]
+            inner = ticks[1:-1]
+            largest = max(abs(tick) for tick in inner)
+        # Round ticks are short decimals; the tolerance covers only floating-point error.
+        decimals = 0
+        while decimals < 12 and any(
+            abs(round(tick, decimals) - tick) > 1e-9 * largest for tick in inner
+        ):
+            decimals += 1
+
+        def fixed(value: float) -> str:
+            """Return ``value`` with the round-tick decimals, or none for a whole number."""
+            text = f"{value:.{decimals}f}"
+            if not text.partition(".")[2].strip("0"):
+                text = text.partition(".")[0]
+            text = text.lstrip("-") if float(text) == 0.0 else text
+            # Math text has the minus sign that the Computer Modern text font lacks.
+            return f"${text}$" if text.startswith("-") else text
+
+        def end(value: float) -> str:
+            """Return the end label, padded to the round-tick decimals in fixed-point form."""
+            text = _scale_text(value)
+            shown = text.strip("$").partition(".")[2]
+            if "times" in text or len(shown) >= decimals or value == round(value):
+                return text
+            return fixed(value)
+
+        return [end(ticks[0]), *(fixed(tick) for tick in inner), end(ticks[-1])]
 
 
 class _EndLocator(Locator):

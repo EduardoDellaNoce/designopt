@@ -89,6 +89,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -97,6 +98,7 @@ from itertools import combinations, product
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import patheffects
@@ -109,7 +111,7 @@ from matplotlib.container import Container
 from matplotlib.figure import Figure
 from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.legend import Legend
-from matplotlib.legend_handler import HandlerTuple
+from matplotlib.legend_handler import HandlerBase, HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.offsetbox import HPacker, VPacker
@@ -142,6 +144,7 @@ from designoptpy.core.arrays import (
 )
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
+from designoptpy.core.plotting.figures import use_exact_decimal_ticks
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -2090,7 +2093,8 @@ def _fitted_figure_legend(
     maximum_columns: int,
     title: str | None = None,
     title_fontsize: float | None = None,
-) -> Legend:
+    handler_map: dict[Artist | type, HandlerBase] | None = None,
+) -> tuple[Legend, int]:
     """Add a figure legend above the axes with the most columns that fit the figure width.
 
     Parameters
@@ -2107,11 +2111,15 @@ def _fitted_figure_legend(
         Legend title; ``None`` draws none.
     title_fontsize : float or None, default=None
         Size of the title in points; ``None`` uses the legend text size.
+    handler_map : dict or None, default=None
+        Legend handlers by handle type, added to the Matplotlib defaults.
 
     Returns
     -------
     Legend
         The legend, placed with ``loc="outside upper center"`` and without a frame.
+    int
+        Number of legend columns, from 1 to ``maximum_columns``.
 
     Notes
     -----
@@ -2136,6 +2144,7 @@ def _fitted_figure_legend(
                 plt.rcParams["legend.fontsize"] if title_fontsize is None else title_fontsize
             ),
             alignment="left",
+            handler_map=handler_map,
         )
         # A multi-line title gets the line spacing of the entries, so its lines stay apart.
         legend.get_title().set_linespacing(1.4)
@@ -2148,7 +2157,7 @@ def _fitted_figure_legend(
             or get_renderer is None
             or legend.get_window_extent(get_renderer()).width <= 0.97 * figure.bbox.width
         ):
-            return legend
+            return legend, columns
         legend.remove()
         columns -= 1
 
@@ -2569,7 +2578,9 @@ def plot_selective_projection(
     The function runs :func:`evaluate_selective_projection` and draws each projection with
     :func:`plot_projection` in a square panel. It creates the figure, or draws into a supplied
     figure or axes, which stay the caller's. Without supplied axes, the figure gets one legend
-    above the panels. A figure that the function creates is closed again if an error occurs.
+    above the panels. It names each category that a panel draws, and always the valid (or good)
+    designs, also when no panel draws one. A figure that the function creates is closed again if
+    an error occurs.
 
     Parameters
     ----------
@@ -2735,6 +2746,9 @@ def plot_selective_projection(
             physical_feasibility_upper_limit=physical_feasibility_upper_limit,
             batch_across_pairs=batch_across_pairs,
         )
+        # The valid (or good) collection of each panel, the last one that plot_projection
+        # returns; the legend finds the class by it and not by its configured label.
+        valid_artists: list[PathCollection] = []
         for subplot, projection in zip(axes_flat, projections, strict=False):
             first, second = projection.dimensions
             if axes_labels is not None:
@@ -2743,11 +2757,13 @@ def plot_selective_projection(
                 pair_labels = shared_axes_labels
             else:
                 pair_labels = None
-            plot_projection(
-                subplot,
-                projection,
-                axes_labels=pair_labels,
-                **projection_kwargs,
+            valid_artists.append(
+                plot_projection(
+                    subplot,
+                    projection,
+                    axes_labels=pair_labels,
+                    **projection_kwargs,
+                )[-1]
             )
             if pair_labels is None:
                 # One-based variable names, as in the other DesignOptPy figures.
@@ -2767,16 +2783,23 @@ def plot_selective_projection(
                 unused_axes.remove()
         if axes is None:
             # One legend above all panels names every category that any panel draws. A
-            # category without points in every panel is left out.
+            # category without points in every panel is left out, except the valid (or good)
+            # designs: their entry always shows, so the legend tells when none is drawn.
+            valid_labels = {str(artist.get_label()) for artist in valid_artists}
             named: dict[str, Artist] = {}
+            empty_valid: dict[str, Artist] = {}
             for subplot in axes_flat[: len(projections)]:
                 for handle, label in zip(*subplot.get_legend_handles_labels(), strict=True):
                     if (
                         isinstance(handle, PathCollection)
                         and np.asarray(handle.get_offsets()).size == 0
                     ):
+                        if handle in valid_artists:
+                            empty_valid.setdefault(label, handle)
                         continue
                     named.setdefault(label, handle)
+            if not any(label in named for label in valid_labels):
+                named.update(empty_valid)
             # The good (or valid) designs come first, as in the other figures, and the box
             # and its interval guides (drawn, labelled artists, also with supplied labels)
             # last.
@@ -2794,11 +2817,7 @@ def plot_selective_projection(
             texts = sorted(
                 named,
                 key=lambda label: (
-                    0
-                    if label in ("valid design", "good design")
-                    else 2
-                    if label in geometry_labels
-                    else 1
+                    0 if label in valid_labels else 2 if label in geometry_labels else 1
                 ),
             )
             keys: list[Artist | tuple[Artist, ...]] = [named[label] for label in texts]
@@ -2913,7 +2932,7 @@ def plot_selective_projection(
                     )
             if keys:
                 # The widest legend that fits the figure, with readable markers.
-                legend = _fitted_figure_legend(
+                legend, _ = _fitted_figure_legend(
                     target_figure,
                     keys,
                     texts,
@@ -2922,6 +2941,8 @@ def plot_selective_projection(
                 )
                 if owns_figure:
                     _center_legend_and_panels(target_figure, legend)
+        if owns_figure:
+            use_exact_decimal_ticks(target_figure)
         _emit_metric_views(
             (("SelectiveDesignSpaceProjection", target_figure),),
             save_folder=save_folder,
@@ -3250,7 +3271,7 @@ def _scaled_tick_formatter(axis: Axis, factor: float) -> FuncFormatter:
     -------
     FuncFormatter
         Formatter that writes ``value * factor`` with as many decimals as the tick step
-        needs: steps of 0.25 give 0.00, 0.25, 0.50, and steps of 5 give 0, 5, 10.
+        needs: steps of 0.25 give 0, 0.25, 0.50, and steps of 5 give 0, 5, 10.
 
     Notes
     -----
@@ -3279,7 +3300,8 @@ def _scaled_tick_text(value: float, _position: int | None, *, axis: Axis, factor
     Returns
     -------
     str
-        ``value * factor`` with the decimals of the smallest positive scaled tick step.
+        ``value * factor`` with the decimals of the smallest positive scaled tick step, or
+        without decimals for a whole number.
     """
     steps = np.abs(np.diff(np.asarray(axis.get_majorticklocs(), dtype=float))) * factor
     steps = steps[steps > 0.0]
@@ -3289,7 +3311,9 @@ def _scaled_tick_text(value: float, _position: int | None, *, axis: Axis, factor
         if step > 0.0
         else 0
     )
-    return f"{value * factor:.{decimals}f}"
+    text = f"{value * factor:.{decimals}f}"
+    # A whole number is exact without decimals: "0", "0.25", "0.50", "1".
+    return text.partition(".")[0] if not text.partition(".")[2].strip("0") else text
 
 
 def _identity(value: ArrayLike) -> ArrayLike:
@@ -4492,9 +4516,37 @@ def _item_groups(items: int) -> list[range]:
     return groups
 
 
+# Private Legend attributes that _pack_legend_rows reads or replaces: the boxes that
+# Legend._init_legend_box builds, and the Legend._findoffset method (Matplotlib 3.11).
+_PACKED_LEGEND_ATTRIBUTES = (
+    "_legend_handle_box",
+    "_legend_title_box",
+    "_legend_box",
+    "_findoffset",
+)
+
+
+# True after the first fallback warning, so a process warns once, whichever names are missing.
+_plain_legend_columns_warned = False
+
+
+def _warn_plain_legend_columns(missing: tuple[str, ...]) -> None:
+    """Warn once per process that the legend rows fall back to plain columns."""
+    global _plain_legend_columns_warned
+    if _plain_legend_columns_warned:
+        return
+    _plain_legend_columns_warned = True
+    warnings.warn(
+        f"Matplotlib {matplotlib.__version__} Legend has no {', '.join(missing)}: the SSO metric "
+        "legends fall back to plain Matplotlib columns instead of left-aligned rows.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
+
+
 def _pack_legend_rows(
     legend: Legend, widths: Sequence[float], available: float, gap: float
-) -> None:
+) -> bool:
     """Rearrange the entries of a one-row legend into rows that fill a given width.
 
     Parameters
@@ -4508,6 +4560,13 @@ def _pack_legend_rows(
     gap : float
         Space between two entries of a row in points.
 
+    Returns
+    -------
+    bool
+        True when the entries are in rows. False when the installed Matplotlib lacks a private
+        attribute in ``_PACKED_LEGEND_ATTRIBUTES``: the legend is unchanged, and a
+        ``RuntimeWarning`` names the attribute once per process.
+
     Notes
     -----
     The entries keep their order. A row takes entries until the next entry does not fit; then
@@ -4515,8 +4574,14 @@ def _pack_legend_rows(
     This is the legend rule of DesignOptRs. A Matplotlib legend with several columns aligns
     its columns instead, so short entries in a column with a long one leave wide gaps. The
     legend keeps its handles and texts; only the packing boxes of its entries change, through
-    the private ``_legend_handle_box`` of ``Legend._init_legend_box``.
+    the private ``_legend_handle_box`` of ``Legend._init_legend_box``. Matplotlib has no
+    public way to do this, so the function checks the private names first and does not
+    raise when a Matplotlib release renames them.
     """
+    missing = tuple(name for name in _PACKED_LEGEND_ATTRIBUTES if not hasattr(legend, name))
+    if missing:
+        _warn_plain_legend_columns(missing)
+        return False
     items = [column.get_children()[0] for column in legend._legend_handle_box.get_children()]  # type: ignore[attr-defined]
     rows: list[list[Artist]] = []
     used = float("inf")
@@ -4526,7 +4591,7 @@ def _pack_legend_rows(
             used = -gap
         rows[-1].append(item)
         used += gap + width
-    fontsize = legend._fontsize  # type: ignore[attr-defined]
+    fontsize = legend.prop.get_size_in_points()
     legend._legend_handle_box = VPacker(  # type: ignore[attr-defined]
         pad=0.0,
         sep=legend.labelspacing * fontsize,
@@ -4543,6 +4608,7 @@ def _pack_legend_rows(
     legend._legend_box.axes = legend.axes  # type: ignore[attr-defined]
     # The legend places its box through this offset function (see Legend._set_loc).
     legend._legend_box.set_offset(legend._findoffset)  # type: ignore[attr-defined]
+    return True
 
 
 # Neutral elements: the consolidation shading and its boundary, reference lines, the
@@ -5002,7 +5068,7 @@ def _metric_views(
         phase_label: str | None = "consolidation phase",
         fixed_height: bool = True,
     ) -> None:
-        """Add the figure legend above the axes, then retain the figure.
+        """Give the scalar axes exact tick decimals, add the figure legend, then retain the figure.
 
         Parameters
         ----------
@@ -5035,6 +5101,8 @@ def _metric_views(
                 and str(handle.get_marker()).lower() in ("none", "")
             )
 
+        # "0, 0.5, 1", not "0.0, 0.5, 1.0" (see use_exact_decimal_ticks).
+        use_exact_decimal_ticks(figure)
         notes = [handle for group in groups for handle in group if is_note(handle)]
         entries = [handle for group in groups for handle in group if not is_note(handle)]
         if notes:
@@ -5062,38 +5130,49 @@ def _metric_views(
         # canvas renderer, or estimated when the canvas cannot measure text.
         get_renderer = getattr(figure.canvas, "get_renderer", None)
         if entries:
+            labels = [str(handle.get_label()) for handle in entries]
+            # A plain container of lines (the path key) draws its lines side by side.
+            handler_map: dict[Artist | type, HandlerBase] = {
+                Container: HandlerTuple(ndivide=None, pad=0.0),
+                _OverlayKey: HandlerTuple(ndivide=1),
+            }
             legend = figure.legend(
                 handles=entries,
-                labels=[str(handle.get_label()) for handle in entries],
+                labels=labels,
                 loc="outside upper center",
                 ncols=len(entries),
                 frameon=False,
                 # Without a frame, the frame padding is only empty space above the axes.
                 borderpad=0.1,
-                # A plain container of lines (the path key) draws its lines side by side.
-                handler_map={
-                    Container: HandlerTuple(ndivide=None, pad=0.0),
-                    _OverlayKey: HandlerTuple(ndivide=1),
-                },
+                handler_map=handler_map,
             )
             gap = _LEGEND_GAP * size_scale
+            fontsize = legend.prop.get_size_in_points()
+            # Each entry is its key, the padding after the key, and its text.
+            key_width = (legend.handlelength + legend.handletextpad) * fontsize
             if get_renderer is not None:
                 renderer = get_renderer()
                 widths = [
-                    column.get_children()[0].get_bbox(renderer).width * 72.0 / figure.dpi
-                    for column in legend._legend_handle_box.get_children()  # type: ignore[attr-defined]
+                    key_width + text.get_window_extent(renderer).width * 72.0 / figure.dpi
+                    for text in legend.get_texts()
                 ]
             else:
-                # About 6 points per visible character after a handle and its padding of
-                # 2.8 font sizes; mathematical text renders wider than its source.
+                # About 6 points per visible character; mathematical text renders wider than
+                # its source.
                 widths = [
-                    2.8 * legend._fontsize  # type: ignore[attr-defined]
-                    + 6.0
-                    * text_scale
-                    * len(re.sub(r"\\[A-Za-z]+|[${}_^\\]", "", str(handle.get_label())))
-                    for handle in entries
+                    key_width + 6.0 * text_scale * len(re.sub(r"\\[A-Za-z]+|[${}_^\\]", "", label))
+                    for label in labels
                 ]
-            _pack_legend_rows(legend, widths, 0.95 * 72.0 * figure.get_figwidth(), gap)
+            if not _pack_legend_rows(legend, widths, 0.95 * 72.0 * figure.get_figwidth(), gap):
+                # Without the private Legend boxes: plain columns, as many as fit the width.
+                legend.remove()
+                _fitted_figure_legend(
+                    figure,
+                    entries,
+                    labels,
+                    maximum_columns=len(entries),
+                    handler_map=handler_map,
+                )
         # Stacked panels share one label column.
         figure.align_ylabels()
         # At one column, a view with one axes over the iterations keeps the same plot height in
@@ -8786,6 +8865,7 @@ def plot_component_evolution(
                             handle.set_sizes([30.0])
                 if series:
                     continue
+                use_exact_decimal_ticks(figure)
                 if figure_formatter is not None:
                     figure_formatter(figure)
                 _retain_figure(
@@ -8875,15 +8955,14 @@ def plot_component_evolution(
                             alternating = [
                                 entry for pair in zip(*legend_rows, strict=True) for entry in pair
                             ]
-                            row_legend = _fitted_figure_legend(
+                            row_legend, row_columns = _fitted_figure_legend(
                                 figure,
                                 [entry[0] for entry in alternating],
                                 [entry[1] for entry in alternating],
                                 maximum_columns=row_width,
                                 title="\n".join(title_lines) or None,
                             )
-                            # Matplotlib keeps the column count of a legend without a getter.
-                            if cast(Any, row_legend)._ncols != row_width:
+                            if row_columns != row_width:
                                 row_legend.remove()
                                 row_legend = None
                         if row_legend is None:
@@ -8912,6 +8991,7 @@ def plot_component_evolution(
                             fontsize=10.0,
                             labelcolor=NEUTRAL_COLOR,
                         )
+                use_exact_decimal_ticks(figure)
                 if figure_formatter is not None:
                     figure_formatter(figure)
                 _retain_figure(

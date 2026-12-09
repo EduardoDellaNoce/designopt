@@ -45,12 +45,13 @@ from matplotlib.patches import FancyArrowPatch, Rectangle
 from matplotlib.path import Path
 from matplotlib.patheffects import withStroke
 from matplotlib.text import Annotation
-from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, ScalarFormatter
+from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
 from matplotlib.transforms import Transform
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import as_float_array
+from designoptpy.core.plotting.figures import ExactDecimalFormatter
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOLDEN_RATIO,
@@ -1581,8 +1582,8 @@ def plot_point_line_search_progress(
                 "(long tick), logarithmic above"
             )
         else:
-            # One power of ten for all tick labels (for example 0.5, 1.0, 1.5 with x 10^-3).
-            formatter = ScalarFormatter(useMathText=True)
+            # One power of ten for all tick labels (for example 0.5, 1, 1.5 with x 10^-3).
+            formatter = ExactDecimalFormatter(useMathText=True)
             formatter.set_powerlimits((-2, 4))
             axis.xaxis.set_major_formatter(formatter)
             axis.xaxis.set_major_locator(MaxNLocator(nbins=5))

@@ -117,13 +117,13 @@ from matplotlib.ticker import (
     FuncFormatter,
     MaxNLocator,
     NullLocator,
-    ScalarFormatter,
 )
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
 from designoptpy.core.choices import parse_choice
+from designoptpy.core.plotting.figures import use_exact_decimal_ticks
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -448,22 +448,17 @@ def _keep_off_edges(figure: Figure) -> None:
     ``$f_{1}$`` in an axis label, can reach slightly below that box and touch the edge of a
     saved figure. The function therefore shrinks the layout rectangle by 1.5 % at each edge,
     and below the band that :func:`_figure_legend` reserves for a legend with a fixed row
-    count. It also gives every default (scalar) tick formatter of the figure the format of
-    :func:`_tick_label`.
+    count. It also gives the scalar axes exact tick decimals without an offset
+    (:func:`~designoptpy.core.plotting.figures.use_exact_decimal_ticks`).
 
     Parameters
     ----------
     figure : Figure
         Figure with the constrained layout of :func:`figure_style`.
     """
-    # One tick format in every figure: no trailing zeros ("0", "0.5", "1"), so figures
-    # with steps of one and of one half look alike.
-    for axes in figure.axes:
-        for coordinate_axis in (axes.xaxis, axes.yaxis, getattr(axes, "zaxis", None)):
-            if coordinate_axis is not None and isinstance(
-                coordinate_axis.get_major_formatter(), ScalarFormatter
-            ):
-                coordinate_axis.set_major_formatter(FuncFormatter(_tick_label))
+    # One tick format in every figure: "0, 0.5, 1" and "0.25, 0.50, 0.75", never "0.5" beside
+    # "0.25". Full numbers without an offset keep each label readable on its own.
+    use_exact_decimal_ticks(figure, use_offset=False)
     engine = figure.get_layout_engine()
     if isinstance(engine, ConstrainedLayoutEngine):
         # A legend outside the layout keeps its reserved band at the top.

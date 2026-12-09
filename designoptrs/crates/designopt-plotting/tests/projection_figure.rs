@@ -106,6 +106,30 @@ fn projection_layers_follow_the_reference_order() {
     }
 }
 
+/// The key names the valid layer without a valid row, and `box_shares` lists the classes in the box.
+#[test]
+fn key_lists_the_empty_valid_layer_and_the_box_shares() {
+    let mut fixture = fixture();
+    fixture.good = [false; 6];
+    let plain = draw(&fixture, &two_colors()).unwrap().svg;
+    assert!(plain.contains("valid design (0)"));
+    assert!(!plain.contains("Inside the box"));
+    let style = ProjectionStyle {
+        box_shares: Some("Inside the box".into()),
+        ..two_colors()
+    };
+    let svg = draw(&fixture, &style).unwrap().svg;
+    // Rows 2, 3, and 6 lie inside the box: one infeasible row and two requirement violations.
+    for text in [
+        "Inside the box: 3 rows",
+        "valid design: 0 %",
+        "physically infeasible: 33 %",
+        "violates requirement 2: 0 %",
+    ] {
+        assert!(svg.contains(&format!(">{text}</text>")), "{text}");
+    }
+}
+
 /// `plot_intervals` switches the four dashed guides, whose default widths are in points.
 #[test]
 fn interval_guides_follow_plot_intervals() {

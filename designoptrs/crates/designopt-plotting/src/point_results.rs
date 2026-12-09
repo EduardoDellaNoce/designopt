@@ -14,8 +14,8 @@ use crate::frame::{
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
     BACKGROUND_COLOR, BAD_COLOR, BOUNDS_OUTLINE_COLOR, FIELD_LINE_COLOR, GOOD_COLOR,
-    ITEMS_PER_LINE_STYLE, NEUTRAL_COLOR, ORDER_EDGE_COLOR, PHASE_COLOR, POPULATION_RING_COLOR,
-    SURFACE_HIGH, SURFACE_LOW, blend, darker_color, hex, item_color,
+    HIGHLIGHT_COLOR, ITEMS_PER_LINE_STYLE, NEUTRAL_COLOR, ORDER_EDGE_COLOR, PHASE_COLOR,
+    POPULATION_RING_COLOR, SURFACE_HIGH, SURFACE_LOW, blend, darker_color, hex, item_color,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, Camera3d, Canvas, Decor, FigureOptions, Point3d, Result, Scene3d,
@@ -2350,7 +2350,7 @@ fn path_end_entries(drawn: [bool; 2]) -> Vec<LegendEntry> {
         },
     };
     let end = LegendEntry {
-        text: "final".into(),
+        text: "final design".into(),
         handle: Handle::OpenMarker {
             color: NEUTRAL_COLOR,
             shape: Shape::Diamond,
@@ -2412,6 +2412,11 @@ struct ProjectionPanel<'a> {
     ends: [bool; 2],
     /// Draw the legend above the panel.
     legend: bool,
+    /// Count the shown earlier records that the final marker covers: when one or more lie within
+    /// one marker diameter of the final design on the page, a note "final + n earlier records
+    /// here" points to the final marker. A converged search often ends on designs that it
+    /// recorded before, and the final marker then hides them.
+    stack_note: bool,
     /// Horizontal and vertical axis labels, plain text.
     labels: [String; 2],
     /// Fixed ranges, screen scale, and bounds outline.
@@ -2555,9 +2560,9 @@ fn scalar_key_range(scalars: &[f64]) -> Option<Axis> {
 ///
 /// Drawing order: the bounds outline, the path line (breaking at a nonfinite point), the start
 /// and final markers, and the colored markers on the order ramp with a dark navy edge
-/// (`ORDER_EDGE_COLOR`). Counts: `plotted` is the number of colored markers; `skipped` counts the
-/// points without one (a nonfinite scalar or coordinate). The automatic ranges cover the finite
-/// points.
+/// (`ORDER_EDGE_COLOR`), then the stack note of the final marker (see [`ProjectionPanel`]).
+/// Counts: `plotted` is the number of colored markers; `skipped` counts the points without one
+/// (a nonfinite scalar or coordinate). The automatic ranges cover the finite points.
 fn draw_projection_panel(
     panel: &ProjectionPanel<'_>,
     figure: &FigureOptions,
@@ -2662,8 +2667,8 @@ fn draw_projection_panel(
     );
     draw_path_ends(&mut canvas, start, last);
     let mut plotted = 0;
+    let radius = if dense { 2.2 } else { 3.5 };
     if let Some(key) = panel.key.filter(|_| markers) {
-        let radius = if dense { 2.2 } else { 3.5 };
         for ((point, &shown), &scalar) in screen.iter().zip(&panel.shown).zip(panel.scalars) {
             if let (Some((px, py)), true) = (*point, shown) {
                 marker_with_edge(
@@ -2678,6 +2683,19 @@ fn draw_projection_panel(
                 );
                 plotted += 1;
             }
+        }
+    }
+    if let Some(final_point) = last.filter(|_| panel.stack_note && markers) {
+        let covered = |p: &Option<(f64, f64)>| {
+            p.is_some_and(|(x, y)| (x - final_point.0).hypot(y - final_point.1) <= 2.0 * radius)
+        };
+        let earlier = screen[..rows - 1]
+            .iter()
+            .zip(&panel.shown)
+            .filter(|&(p, &shown)| shown && covered(p))
+            .count();
+        if earlier > 0 {
+            draw_final_stack_note(&mut canvas, final_point, earlier, &screen);
         }
     }
     // A start beyond the key gets a pointed key end on its side, outside the clipped data group.
@@ -2712,6 +2730,97 @@ fn draw_projection_panel(
     Ok((canvas.finish(plotted, rows - plotted), top))
 }
 
+/// Draw the note "final + n earlier records here" beside the final marker at `point`, with a thin
+/// leader to it.
+///
+/// The note takes the first of eight places (12 or 26 pixels from the marker, on the side toward
+/// the panel center first) that lies in the data area and covers the fewest points of `screen`.
+fn draw_final_stack_note(
+    canvas: &mut Canvas,
+    point: (f64, f64),
+    earlier: usize,
+    screen: &[Option<(f64, f64)>],
+) {
+    let text = format!(
+        "final + {earlier} earlier record{} here",
+        if earlier > 1 { "s" } else { "" }
+    );
+    let font = canvas.text.text;
+    let width = crate::frame::text_width(&text, font);
+    let center = (
+        canvas.left + 0.5 * canvas.width,
+        canvas.top + 0.5 * canvas.height,
+    );
+    let toward = |offset: f64, middle: f64, at: f64| if at <= middle { offset } else { -offset };
+    let mut places = Vec::with_capacity(8);
+    for gap in [12.0, 26.0] {
+        let (across, up) = (
+            toward(gap, center.0, point.0),
+            toward(gap, center.1, point.1),
+        );
+        for (dx, dy) in [(across, up), (-across, up), (across, -up), (-across, -up)] {
+            // The box spans [left, right] x [top, bottom] in screen pixels.
+            let left = if dx > 0.0 {
+                point.0 + dx
+            } else {
+                point.0 + dx - width
+            };
+            let top = if dy > 0.0 {
+                point.1 + dy
+            } else {
+                point.1 + dy - font
+            };
+            places.push([left, top, left + width, top + font]);
+        }
+    }
+    let inside = |b: &[f64; 4]| {
+        b[0] >= canvas.left
+            && b[2] <= canvas.left + canvas.width
+            && b[1] >= canvas.top
+            && b[3] <= canvas.top + canvas.height
+    };
+    let covers = |b: &[f64; 4]| {
+        screen
+            .iter()
+            .flatten()
+            .filter(|(x, y)| {
+                (b[0] - 4.0..=b[2] + 4.0).contains(x) && (b[1] - 4.0..=b[3] + 4.0).contains(y)
+            })
+            .count()
+    };
+    let spot = places
+        .iter()
+        .filter(|b| inside(b))
+        .min_by_key(|b| covers(b))
+        .copied()
+        .unwrap_or(places[0]);
+    let end = (
+        point.0.clamp(spot[0], spot[2]),
+        point.1.clamp(spot[1], spot[3]),
+    );
+    // The leader starts at the edge of the final diamond, so the marker stays whole.
+    let length = (end.0 - point.0).hypot(end.1 - point.1);
+    let start = (
+        point.0 + 5.0 * (end.0 - point.0) / length,
+        point.1 + 5.0 * (end.1 - point.1) / length,
+    );
+    write!(
+        canvas.svg,
+        "<g class=\"final-stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.6\"/><text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{font}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
+        start.0,
+        start.1,
+        end.0,
+        end.1,
+        hex(PHASE_COLOR),
+        spot[0],
+        spot[3] - 0.2 * font,
+        hex(HIGHLIGHT_COLOR),
+        hex(BACKGROUND_COLOR),
+        escape(&text),
+    )
+    .unwrap();
+}
+
 /// Draw one pairwise projection panel of the dashboard: the recorded path in coordinates `pair`
 /// (across, up) with its start and final markers, and every design with a finite recorded scalar
 /// colored by that scalar on one key shared by all pairwise panels ([`ScalarKey`]). `first` gives
@@ -2744,6 +2853,7 @@ fn draw_pairwise_panel(
         // The start and the final design are always drawn: designs are finite.
         ends: [true, true],
         legend: first,
+        stack_note: false,
         labels: [plan.names[pair[0]].clone(), plan.names[pair[1]].clone()],
         axes: design_axes(
             plan,
@@ -2991,12 +3101,12 @@ fn magnification(designs: ArrayView2<'_, f64>) -> Option<(usize, usize, f64)> {
 /// Objective panel (heading "objective space; archive: non-dominated set found, not a certified
 /// Pareto front"): the archive rows sorted by the first objective (stable for ties), drawn as
 /// markers colored by their first objective on the light-to-dark blue order ramp ("archive
-/// design"). An archive of at most 40 rows is also joined by a line ("archive,
-/// joined in order of the first objective", drawn with the renderer `line_type`); a denser archive
+/// design"). An archive of at most 40 rows is also joined by a line, in the order of the first
+/// objective ("archive, in first-objective order", drawn with the renderer `line_type`); a denser archive
 /// covers such a line with its markers, so it has none. With `show_population`, each final member
 /// with finite values that equals an archive row exactly gets an open dark circle around its
-/// archive marker ("final member, archived (m)"), and each other final member with finite values
-/// is an open dark square ("final member, not archived (m)"); `m` counts the members of the
+/// archive marker ("final, archived (m)"), and each other final member with finite values
+/// is an open dark square ("final, not archived (m)"); `m` counts the members of the
 /// entry, so members with one objective vector count separately. Both marks lie on a white halo, drawn last. `Stem` draws one stem from zero per archive row
 /// instead of the line, and the vertical range then includes zero. With `SemilogX`, `SemilogY`, or `LogLog`, an archive marker or a ring whose
 /// displayed objective is not positive on a logarithmic axis has no position: it is omitted,
@@ -3162,7 +3272,7 @@ pub fn pareto_archive_svg(
     }
     if drawn_inside > 0 {
         legend.push(LegendEntry {
-            text: format!("final member, archived ({})", inside.len()),
+            text: format!("final, archived ({})", inside.len()),
             handle: Handle::OpenMarker {
                 color: outside_member_color(),
                 shape: Shape::Circle,
@@ -3172,7 +3282,7 @@ pub fn pareto_archive_svg(
     }
     if drawn_rings > 0 {
         legend.push(LegendEntry {
-            text: format!("final member, not archived ({})", ringed.len()),
+            text: format!("final, not archived ({})", ringed.len()),
             handle: Handle::OpenMarker {
                 color: outside_member_color(),
                 shape: Shape::Square,
@@ -3185,7 +3295,7 @@ pub fn pareto_archive_svg(
     let front_color = NEUTRAL_COLOR;
     if drawn_archive > 0 && joined {
         legend.push(LegendEntry {
-            text: "archive, joined in order of the first objective".into(),
+            text: "archive, in first-objective order".into(),
             handle: Handle::Line {
                 color: front_color,
                 width: 1.2,
@@ -3655,7 +3765,7 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 /// | Row group | Content |
 /// | --- | --- |
 /// | first row, `k` panels | raw objective `i` against the iteration, in the item color, marker, and dash of column `i`; vertical label its name |
-/// | next rows, one panel per pair `i < j` | the recorded designs at `(f_i, f_j)` colored by their recorded scalar on the order ramp (dark navy edge), over a thin grey line in recorded order ("recorded order"), with the start (open circle) and final (open diamond) markers under the colored marker of their design; the first pair panel has the legend, and the last one the shared color key `"recorded {scalar_name}"` |
+/// | next rows, one panel per pair `i < j` | the recorded designs at `(f_i, f_j)` colored by their recorded scalar on the order ramp (dark navy edge), over a thin grey line in recorded order ("recorded order"), with the start (open circle) and final (open diamond) markers under the colored marker of their design; the note "final + n earlier records here" when n drawn earlier designs lie within one marker diameter of the final design on the page; the first pair panel has the legend, and the last one the shared color key `"recorded {scalar_name}"` |
 /// | next row, `k` panels | `f_i(final) - f_i` with a dotted zero line, label `"final minus current {name}"`; without a final value, no curve and the centered text "final value unavailable" |
 /// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, the note "each objective scaled to [0, 1] / by its own recorded minimum and maximum" above the legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized") |
 ///
@@ -3861,6 +3971,7 @@ pub fn scalarized_objectives_svg(
             // The first projection explains its symbols; the others take its band above the
             // data, so the data areas of the row align.
             legend: index == 0,
+            stack_note: true,
             labels: [names[i].clone(), names[j].clone()],
             axes: DesignAxes {
                 x: style.fit_objective_axis_limits.then(|| fitted[i]),

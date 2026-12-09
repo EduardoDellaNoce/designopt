@@ -45,8 +45,9 @@ from matplotlib.figure import Figure
 from matplotlib.gridspec import GridSpecFromSubplotSpec
 from matplotlib.lines import Line2D
 from matplotlib.patheffects import withStroke
-from matplotlib.ticker import FixedLocator, ScalarFormatter
+from matplotlib.ticker import FixedLocator
 
+from designoptpy.core.plotting.figures import ExactDecimalFormatter
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
@@ -969,7 +970,7 @@ def _violation_panel(
             # in the other progress views. The top stays free of a tick label, so the factor
             # can end at the axis line, clear of the legend.
             axis.yaxis.set_major_locator(FixedLocator([0.0, tolerance]))
-            formatter = ScalarFormatter(useMathText=True)
+            formatter = ExactDecimalFormatter(useMathText=True)
             formatter.set_powerlimits((-2, 4))
             axis.yaxis.set_major_formatter(formatter)
             axis.yaxis.get_offset_text().set_horizontalalignment("right")

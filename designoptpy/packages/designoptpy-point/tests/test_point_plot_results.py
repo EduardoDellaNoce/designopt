@@ -973,6 +973,41 @@ def test_pareto_design_axis_limits_need_finite_displayed_bounds() -> None:
     assert_allclose(bounded.axes[1].get_ylim(), (0.0, 1.0), atol=1e-12)
 
 
+def test_pareto_objective_legend_takes_two_columns_without_shrinking_the_panel() -> None:
+    """The three-entry objective legend takes two columns that fit in the panel column."""
+    # A dense archive of 41 designs has no joining line, so the legend lists the archive and
+    # the archived and not archived final members.
+    first = np.linspace(0.0, 1.0, 41)
+    objectives = np.column_stack((first, (1.0 - np.sqrt(first)) ** 2))
+    result = replace(
+        _pareto_result(),
+        problem=OptimizationProblem.from_bounds(
+            lambda points: np.column_stack((points[:, 0], (1.0 - np.sqrt(points[:, 0])) ** 2)),
+            [0.5, 0.0],
+            [0.0, -1.0],
+            [1.0, 1.0],
+        ),
+        pareto_designs=np.column_stack((first, np.zeros(41))),
+        pareto_objectives=objectives,
+        final_population=np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 0.5]]),
+        final_population_objectives=np.vstack((objectives[[0, -1]], [[0.6, 0.6]])),
+        final_population_constraints=ConstraintValues.empty(3),
+    )
+    plotted = plot_point_multiobjective_optimization_results(result)
+    objective_axis, design_axis = plotted.axes
+    legend = objective_axis.get_legend()
+    assert legend is not None
+    assert len(legend.get_texts()) == 3
+    assert legend._ncols == 2
+    plotted.figure.draw_without_rendering()
+    assert objective_axis.get_window_extent().width >= 0.95 * design_axis.get_window_extent().width
+    box = legend.get_window_extent()
+    assert box.x0 >= 0.0
+    assert box.x1 <= plotted.figure.bbox.width
+    # The two columns fit in the grid column of the panel: half the figure width.
+    assert box.width <= 0.5 * plotted.figure.bbox.width
+
+
 def test_public_constraint_boundaries_return_labeled_geometry_in_given_axes() -> None:
     """Constraint boundaries draw labeled, styled geometry into the given axes only."""
     _, axis = plt.subplots()
@@ -1251,24 +1286,24 @@ def test_design_variable_summaries_draw_one_three_panel_figure_per_variable(
 @pytest.mark.parametrize(
     ("start", "step", "expected"),
     [
-        (0.0, 0.25, ["0.00", "0.25", "0.50", "0.75", "1.00"]),
-        (0.0, 2.5, ["0.0", "2.5", "5.0", "7.5", "10.0"]),
+        (0.0, 0.25, ["0", "0.25", "0.50", "0.75", "1"]),
+        (0.0, 2.5, ["0", "2.5", "5", "7.5", "10"]),
         (
             1e8,
             0.25,
-            ["100000000.00", "100000000.25", "100000000.50", "100000000.75", "100000001.00"],
+            ["100000000", "100000000.25", "100000000.50", "100000000.75", "100000001"],
         ),
         (
             1e14,
             0.25,
-            [f"1000000000000{tail}" for tail in ("00.00", "00.25", "00.50", "00.75", "01.00")],
+            [f"1000000000000{tail}" for tail in ("00", "00.25", "00.50", "00.75", "01")],
         ),
     ],
 )
 def test_fixed_decimal_ticks_write_each_tick_of_a_fractional_step_exactly(
     start: float, step: float, expected: list[str]
 ) -> None:
-    """Tick and colorbar labels keep the decimals that a step such as 0.25 or 2.5 needs."""
+    """Tick and colorbar labels share the decimals of a step such as 0.25; whole ticks have none."""
     from matplotlib.ticker import FixedLocator
 
     from designoptpy.point.plotting.results import _end_value_ticks, _FixedDecimalTicks
@@ -1285,5 +1320,71 @@ def test_fixed_decimal_ticks_write_each_tick_of_a_fractional_step_exactly(
         _end_value_ticks(colorbar, start - step, ticks[-1] + step)
         inner = [label.get_text() for label in colorbar.ax.get_yticklabels()[1:-1]]
         assert inner == expected
+    finally:
+        plt.close(figure)
+
+
+def test_negative_colorbar_end_labels_keep_the_tick_decimals() -> None:
+    """The end labels of a negative colorbar range are padded to the tick decimals (#34)."""
+    from designoptpy.point.plotting.results import _end_value_ticks
+
+    figure, axis = plt.subplots()
+    try:
+        image = axis.imshow([[-1.8, -1.5]], vmin=-1.8, vmax=-1.5)
+        colorbar = figure.colorbar(image)
+        _end_value_ticks(colorbar, -1.8, -1.5)
+        labels = [label.get_text() for label in colorbar.ax.get_yticklabels()]
+        assert (labels[0], labels[-1]) == ("$-1.80$", "$-1.50$")
+        assert "$-1.75$" in labels
+    finally:
+        plt.close(figure)
+
+
+def test_ticks_below_a_step_of_one_thousandth_share_one_decimal_count() -> None:
+    """Ticks 1, 1.00025, ..., 1.001 read as five distinct numbers with one decimal count."""
+    from matplotlib.ticker import FixedLocator
+
+    from designoptpy.point.plotting.results import _FixedDecimalTicks
+
+    ticks = [1.0 + 0.00025 * index for index in range(5)]
+    figure, axis = plt.subplots()
+    try:
+        axis.xaxis.set_major_locator(FixedLocator(ticks))
+        formatter = _FixedDecimalTicks(axis.xaxis)
+        labels = [formatter(tick, None) for tick in ticks]
+        assert labels == ["1", "1.00025", "1.00050", "1.00075", "1.00100"]
+    finally:
+        plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "expected"),
+    [
+        (0.0015, 0.0018, ("0.00150", "0.00175", "0.00180")),
+        (1.5e-5, 1.8e-5, tuple(rf"${text} \times 10^{{-5}}$" for text in ("1.50", "1.75", "1.80"))),
+        (
+            -1.8e-5,
+            -1.5e-5,
+            tuple(rf"${text} \times 10^{{-5}}$" for text in ("-1.80", "-1.75", "-1.50")),
+        ),
+    ],
+)
+def test_small_colorbar_ranges_pad_the_end_labels_to_the_tick_decimals(
+    low: float, high: float, expected: tuple[str, str, str]
+) -> None:
+    """Below a step of 0.001, the colorbar ends have the decimals and power of the inner ticks."""
+    from matplotlib.ticker import MaxNLocator
+
+    from designoptpy.point.plotting.results import _end_value_ticks
+
+    figure, axis = plt.subplots()
+    try:
+        image = axis.imshow([[low, high]], vmin=low, vmax=high)
+        colorbar = figure.colorbar(image)
+        colorbar.ax.yaxis.set_major_locator(MaxNLocator(nbins=10, steps=[1, 2, 5, 10]))
+        _end_value_ticks(colorbar, low, high)
+        labels = [label.get_text() for label in colorbar.ax.get_yticklabels()]
+        assert (labels[0], labels[-1]) == (expected[0], expected[2])
+        assert expected[1] in labels
     finally:
         plt.close(figure)

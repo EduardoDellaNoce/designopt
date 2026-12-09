@@ -87,7 +87,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import save_figure
+from designoptpy.core.plotting.figures import save_figure, use_exact_decimal_ticks
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
@@ -1388,13 +1388,16 @@ def _figure_context(
 
 
 def _finish_owned_figure(figure: Figure) -> None:
-    """Set the tick font of an owned figure and keep every legend inside the figure.
+    """Set the tick font and format of an owned figure and keep every legend inside the figure.
 
     Every tick label gets the Computer Modern font (``cmr10``), so tick labels that Matplotlib
-    creates later, outside the style context, keep it. Then :func:`_fit_legends` runs.
+    creates later, outside the style context, keep it. The scalar axes get exact tick decimals
+    (:func:`~designoptpy.core.plotting.figures.use_exact_decimal_ticks`). Then
+    :func:`_fit_legends` runs.
     """
     for axis in figure.axes:
         axis.tick_params(labelfontfamily="cmr10")
+    use_exact_decimal_ticks(figure)
     _fit_legends(figure)
 
 
@@ -2466,7 +2469,7 @@ def _draw_design_path(
         zorder=3.6,
         clip_on=False,
         in_layout=False,
-        label="final",
+        label="final design",
     )
     return line, start, end
 
@@ -2886,6 +2889,7 @@ def _finalize_plot(
     default_filename: str,
     *,
     legend_handles: Mapping[Axes, Sequence[Artist]] | None = None,
+    before_saving: Callable[[], None] | None = None,
 ) -> PlotResult:
     """Apply plot options to a finished plot, then save it and close it when the options say so.
 
@@ -2905,6 +2909,9 @@ def _finalize_plot(
     legend_handles : Mapping[Axes, Sequence[Artist]] | None, optional
         Legend symbols of selected axes, for symbols that the automatic discovery cannot find.
         Other axes use the artists of their legend.
+    before_saving : Callable[[], None] | None, optional
+        Step that runs after the styling and before the saving, also without options. A plot
+        uses it for artists that depend on the styled page layout.
 
     Returns
     -------
@@ -2918,6 +2925,8 @@ def _finalize_plot(
     """
 
     if options is None:
+        if before_saving is not None:
+            before_saving()
         return result
     if options.figure_options is not None:
         result.figure.set(**dict(options.figure_options))
@@ -2990,6 +2999,8 @@ def _finalize_plot(
     # colorbars and legends; only a caller figure without a layout engine is tightened.
     if result.figure.get_layout_engine() is None:
         result.figure.tight_layout()
+    if before_saving is not None:
+        before_saving()
     if options.save_path is not None:
         target = Path(options.save_path)
         if target.suffix == "":
