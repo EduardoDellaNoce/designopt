@@ -188,14 +188,18 @@ const PORTRAIT_HEIGHT_CAP: u32 = 850;
 ///   figures.
 /// - ISO ([`ISO_RATIO`]): a 2 by 2 or 4 by 3 grid of panels, and a square view with a key beside it.
 /// - Double (2:1): two square panels side by side, and low, wide content such as one row of value
-///   strips. No figure is wider: a wider figure prints its panels too small, so a longer row of
-///   panels wraps into a grid.
+///   strips. For a row of panels, 2:1 is the widest advised shape: a wider figure prints its
+///   panels too small, so a longer row of panels wraps into a grid.
 /// - Square: every 3D view, two-coordinate views with one screen scale on both axes, surrogate
 ///   prediction-against-truth plots, and learning-progress maps. A 3D view or an equal-scale view
 ///   fills a square region, so a wider frame leaves empty sides.
 ///
 /// A figure whose natural height follows its content (a height per panel row) takes the shape
 /// nearest to that height ([`nearest_shape_height`]), and its rows fill the shape.
+///
+/// The views choose these shapes as defaults; they are not the only allowed sizes. Any other size
+/// is fine when the caller asks for it, or when the content needs it, such as a drawing to scale
+/// of a long, flat truss (4:1).
 ///
 /// The size is the size of the saved image: the title, the legend, and the notes take their room
 /// inside it, and the data area gets the rest.

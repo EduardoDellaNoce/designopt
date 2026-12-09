@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The `FigureShape` docs state that the seven shapes are defaults that the views choose; any
+  other size is fine when the caller asks for it or the content needs it, and 2:1 is the widest
+  advised shape for a row of panels.
 - `png_fitting_scale` takes a `max_side` cap. The example runs cap the long side of a PNG copy
   at 1920 pixels; a larger figure gets the largest scale that fits, and the `PNG:` line names
   the cap. Smaller figures keep scale 2 (200 pixels per inch).

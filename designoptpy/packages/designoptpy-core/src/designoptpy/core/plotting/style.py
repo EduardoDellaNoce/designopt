@@ -53,8 +53,10 @@ at the size of one column of a two-column paper, so its text keeps its size in p
 Functions that create figures take a ``column`` option with these two values and read the
 sizes from :func:`column_layout`.
 
-A figure also has one of seven shapes (:func:`figure_size`). Each shape has one of four side
-ratios, in landscape or in portrait:
+The views choose one of seven default shapes (:func:`figure_size`). These shapes are defaults,
+not the only allowed sizes: any other size is fine when the caller asks for it, or when the
+content needs it, such as a drawing to scale of a long, flat truss (4:1). Each shape has one of
+four side ratios, in landscape or in portrait:
 
 - The golden ratio (:data:`GOLDEN_RATIO`, 1.618) is the side ratio whose rectangle, less a
   square, leaves a rectangle of the same shape. Many readers find it a balanced frame. A golden
@@ -65,8 +67,8 @@ ratios, in landscape or in portrait:
   so a grid of 2 by 2 ISO panels is an ISO figure again. It suits a 4 by 3 grid of panels and a
   square view with a key beside it.
 - The double ratio (2:1) suits two square panels side by side, or low and wide content such
-  as one row of value strips. No figure is wider than 2:1: a wider figure prints its panels
-  too small, so a longer row of panels wraps into a grid.
+  as one row of value strips. For a row of panels, 2:1 is the widest advised shape: a wider
+  figure prints its panels too small, so a longer row of panels wraps into a grid.
 - A square figure suits a three-dimensional (3-D) view and a two-dimensional view whose two
   axes have the same scale. A 3-D axes keeps a fixed box aspect, and an axes with equal scales
   keeps the aspect of its data ranges. In a wide frame, both leave empty space at the sides.
