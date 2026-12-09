@@ -5,9 +5,8 @@
 
 use crate::diagnostic::{label_check, rgb};
 use crate::field::IsosurfaceData;
-use crate::frame::{
-    Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, open_marker_svg, text_width,
-};
+use crate::fonts::text_width;
+use crate::frame::{Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, open_marker_svg};
 use crate::style::{AXIS, darker_color};
 use crate::{
     AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
@@ -1369,7 +1368,7 @@ pub(crate) fn render_scene(
                 .map(|(index, label)| {
                     let q = project(label.position);
                     let size = label_style(index).font_size;
-                    let half = crate::frame::text_width(&escape(&label.text), size) / 2.0 + 4.0;
+                    let half = crate::fonts::text_width(&escape(&label.text), size) / 2.0 + 4.0;
                     let beside = scene.points.iter().any(|p| p.position == label.position);
                     let chip = (size + 3.0) / 2.0;
                     let dx = if beside { 2.0 * half + 5.0 } else { half };
@@ -1832,7 +1831,7 @@ pub(crate) fn render_scene(
             Primitive::Label(p, label, style) => {
                 let (mut px, mut py) = canvas.point(p[0], p[1]);
                 let size = style.font_size;
-                let half = crate::frame::text_width(&escape(&label.text), size) / 2.0 + 4.0;
+                let half = crate::fonts::text_width(&escape(&label.text), size) / 2.0 + 4.0;
                 // A label at a point marker moves beside it, so it does not cover it: to the
                 // diagonal place (upper right, upper left, lower right, lower left) that the
                 // fewest segment samples cross, one label size above or below the marker.

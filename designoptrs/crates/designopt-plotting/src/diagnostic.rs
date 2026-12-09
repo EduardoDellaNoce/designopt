@@ -719,7 +719,7 @@ pub(crate) fn diagnostic_layout(
     // Direct labels take the general text size.
     let size = canvas.text.text;
     let crowding = |x0: f64, y0: f64, anchor: &str, text: &str| {
-        let width = crate::frame::text_width(text, size);
+        let width = crate::fonts::text_width(text, size);
         let left = match anchor {
             "end" => x0 - width,
             "middle" => x0 - width / 2.0,
@@ -842,7 +842,7 @@ pub(crate) fn halo_text(
 /// does not show between the characters, as it would with a halo around the glyphs only.
 /// `text` is escaped markup; `size` is the font size in pixels.
 pub(crate) fn label_chip(svg: &mut String, x: f64, y: f64, text: &str, color: [u8; 3], size: f64) {
-    let width = crate::frame::text_width(text, size) + 6.0;
+    let width = crate::fonts::text_width(text, size) + 6.0;
     let height = size + 3.0;
     write!(
         svg,

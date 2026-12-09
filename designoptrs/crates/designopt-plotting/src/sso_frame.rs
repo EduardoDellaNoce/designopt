@@ -3,7 +3,8 @@
 
 //! Multi-panel figure frame of the SSO run-history, comparison, and region-evolution views.
 
-use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten, text_width};
+use crate::fonts::text_width;
+use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten};
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, MUTED_TEXT,
     MarkerShape, TEXT, hex, nearest_shape_height,
@@ -195,40 +196,6 @@ fn math_markup(math: &str) -> String {
 /// that the frame writes, so their markup does not depend on the interpreter.
 pub(crate) fn tick_markup(text: &str) -> String {
     label_markup(text, TextInterpreter::Tex)
-}
-
-/// Return the drawn width in pixels of SVG text markup at `size` pixels.
-///
-/// The text of a `tspan` with a relative `font-size` (a subscript or superscript of
-/// [`frame_markup`] or [`label_markup`]) counts at that smaller size, so a mathematics span is
-/// measured as drawn, not as a run of full-size characters.
-pub(crate) fn markup_width(markup: &str, size: f64) -> f64 {
-    let mut width = 0.0;
-    // Size factor of each open tspan; the base text has 1.
-    let mut factors = vec![1.0];
-    let mut rest = markup;
-    while let Some(start) = rest.find('<') {
-        let factor = *factors.last().expect("the base factor stays");
-        width += text_width(&rest[..start], size * factor);
-        let end = rest[start..]
-            .find('>')
-            .map_or(rest.len(), |e| start + e + 1);
-        let tag = &rest[start..end];
-        if tag.starts_with("</tspan") {
-            if factors.len() > 1 {
-                factors.pop();
-            }
-        } else if tag.starts_with("<tspan") {
-            let relative = tag
-                .split_once("font-size=\"")
-                .and_then(|(_, value)| value.split_once("%\""))
-                .and_then(|(percent, _)| percent.parse::<f64>().ok())
-                .map_or(1.0, |percent| percent / 100.0);
-            factors.push(factor * relative);
-        }
-        rest = &rest[end..];
-    }
-    width + text_width(rest, size * factors.last().expect("the base factor stays"))
 }
 
 /// Tick rule of one axis.
@@ -1039,7 +1006,7 @@ fn tick_width(axis: &AxisSpec, count: usize, text: FrameText) -> f64 {
     }
     axis.ticks(count)
         .iter()
-        .map(|(_, label)| markup_width(&tick_markup(label), text.ticks))
+        .map(|(_, label)| text_width(&tick_markup(label), text.ticks))
         .fold(0.0, f64::max)
 }
 
@@ -1119,7 +1086,7 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
                 format!("{line} {word}")
             };
             if !line.is_empty()
-                && markup_width(&frame_markup(&candidate, TextInterpreter::Tex), size) > limit
+                && text_width(&frame_markup(&candidate, TextInterpreter::Tex), size) > limit
             {
                 result.push(std::mem::take(&mut line));
                 line = word.to_string();
@@ -1137,7 +1104,7 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
 fn key_width(key: &Key, text: FrameText) -> f64 {
     let width = key.markup(text).map_or(0.0, |m| {
         m.split('\n')
-            .map(|line| markup_width(line, text.legend))
+            .map(|line| text_width(line, text.legend))
             .fold(0.0, f64::max)
     });
     key.handle_width() + 6.0 + width + 18.0
@@ -2038,7 +2005,7 @@ fn place_callouts(
         };
         // The text box with 3 pixels of halo on each side.
         let half = (
-            0.5 * markup_width(&text.markup(label), style.size) + 3.0,
+            0.5 * text_width(&text.markup(label), style.size) + 3.0,
             0.55 * style.size + 1.0,
         );
         let adjacent: Vec<usize> = [index.checked_sub(1), Some(*index)]
@@ -2382,7 +2349,7 @@ fn draw_panel(
         while count > 2 {
             let widest = x_ticks
                 .iter()
-                .map(|(_, t)| markup_width(&tick_markup(t), text.ticks))
+                .map(|(_, t)| text_width(&tick_markup(t), text.ticks))
                 .fold(0.0, f64::max);
             let spacing = if x_ticks.len() > 1 {
                 rect.width / (x_ticks.len() - 1) as f64

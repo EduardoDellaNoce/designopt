@@ -19,6 +19,8 @@ figure-export = ["dep:resvg"]
 designopt-core = { path = "../designopt-core", version = "0.1.0" }
 gif = { version = "0.14", optional = true }
 ndarray.workspace = true
+# Reads the glyph advance widths of the bundled CMU Serif faces for text measurement.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 # The default feature raster-images decodes images embedded in an SVG with JPEG and WebP
 # decoders; the figures of this crate embed no raster image, so it stays off.
 resvg = { version = "0.50", optional = true, default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }

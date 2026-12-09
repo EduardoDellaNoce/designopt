@@ -22,7 +22,8 @@
 //! they do not prove that a returned region is acceptable, and they do not isolate interacting
 //! option effects.
 
-use crate::frame::{GlyphPaint, Ticks, text_width};
+use crate::fonts::text_width;
+use crate::frame::{GlyphPaint, Ticks};
 use crate::sso_comparison::{
     ALTERNATE_NOTE, BOX_DASHES, COMPONENT_DASHES, DEGREE_NOTE, SharedMarks, count_into, fit_shape,
     fixed_decimals, history_scale, is_wide, log_limits, nice_ticks, purity_ticks,

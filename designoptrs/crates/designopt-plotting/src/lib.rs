@@ -44,6 +44,8 @@ mod evolution;
 // Saved figure formats and, with the `figure-export` feature, PNG copies of SVG figures.
 mod export;
 mod field;
+// Bundled CMU Serif faces, text measurement, and the font subset of an SVG.
+mod fonts;
 mod frame;
 mod geometry;
 // Histograms of observed values with the NumPy bin rules.

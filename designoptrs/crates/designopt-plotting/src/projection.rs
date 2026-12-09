@@ -3,7 +3,8 @@
 
 //! Styled two-coordinate projection of sampled designs with their requirement labels.
 
-use crate::frame::{GlyphPaint, text_width};
+use crate::fonts::text_width;
+use crate::frame::GlyphPaint;
 use crate::sso_frame::{
     AxisSpec, FigureSpec, Fill, FrameOptions, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec,
     tick_markup, wrap,

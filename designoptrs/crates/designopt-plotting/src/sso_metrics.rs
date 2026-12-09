@@ -3,10 +3,11 @@
 
 //! Single-run view suite of stochastic solution space optimization (SSO) histories.
 
-use crate::frame::{GlyphPaint, scale_by_power_of_ten, text_width};
+use crate::fonts::text_width;
+use crate::frame::{GlyphPaint, scale_by_power_of_ten};
 use crate::sso_frame::{
     Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, Mark, Panel, PanelRow, Pos,
-    Stroke, TickSpec, TopAxis, frame_markup, label_stack_height, markup_width, render, shape_frame,
+    Stroke, TickSpec, TopAxis, frame_markup, label_stack_height, render, shape_frame,
     spread_labels,
 };
 use crate::sso_history::validate_history;
@@ -1513,7 +1514,7 @@ fn name_line_ends(
         let color = item_color(*j);
         let text_color = text_color(color);
         let name = item_name(*j);
-        room = room.max(markup_width(&frame_markup(&name, TextInterpreter::Tex), size) + 12.0);
+        room = room.max(text_width(&frame_markup(&name, TextInterpreter::Tex), size) + 12.0);
         if (position - value).abs() / per_pixel > 2.0 || *end < run.n as f64 {
             panel.marks.push(Mark::Line {
                 points: vec![[*end, *value], [run.x_range[1], *position]],

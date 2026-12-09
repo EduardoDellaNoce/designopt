@@ -4,6 +4,13 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `designopt-plotting` bundles CMU Serif Roman and Italic (Computer Modern Unicode, SIL Open Font
+  License 1.1). PNG and GIF copies draw their text in it on every machine. Layout measures text
+  with the glyph widths of these faces instead of a per-character estimate that was about 10 %
+  too wide, so legend gaps are even and labels get the room they need.
+- The SVG font stack names `Liberation Serif`, `Nimbus Roman`, and `TeX Gyre Termes` before the
+  generic `serif`, so a viewer without CMU Serif takes a narrower Times-like face, not DejaVu Serif.
+
 - Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
   times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two
   on a vertical one, and at most 9 bins. Continuous color keys follow the vertical rule. Every

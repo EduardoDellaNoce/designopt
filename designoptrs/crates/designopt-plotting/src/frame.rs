@@ -25,6 +25,7 @@
 //! `2, ..., 9 × 10^k` (on a symmetric logarithmic axis only beyond the threshold). A logarithmic
 //! axis has no shared power-of-ten factor.
 
+use crate::fonts::text_width;
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, MarkerShape, TEXT, hex, is_light_color,
 };
@@ -1814,47 +1815,6 @@ fn key_factor_baseline(size: f64) -> f64 {
 pub(crate) fn scale_by_power_of_ten(value: f64, power: i32) -> f64 {
     let half = power / 2;
     value * 10f64.powi(half) * 10f64.powi(power - half)
-}
-
-/// Estimate the width of text markup in a serif font, in pixels. Each character class takes the
-/// wider of its Computer Modern (CMU Serif, the first font asked for) and Times New Roman (the
-/// usual fallback) widths, in half-ems, so text never runs past its room with either font; with
-/// Times, text then leaves about 10 % spare room. Tags and `<title>` text, which a viewer shows
-/// only on hover, do not count.
-pub(crate) fn text_width(markup: &str, size: f64) -> f64 {
-    let visible;
-    let markup = match (markup.find("<title>"), markup.find("</title>")) {
-        (Some(start), Some(end)) if end > start => {
-            visible = format!("{}{}", &markup[..start], &markup[end + 8..]);
-            visible.as_str()
-        }
-        _ => markup,
-    };
-    let mut inside = false;
-    let mut count = 0.0;
-    let mut entity = false;
-    for c in markup.chars() {
-        match c {
-            '<' => inside = true,
-            '>' => inside = false,
-            '&' if !inside => {
-                entity = true;
-                count += 1.0;
-            }
-            ';' if entity => entity = false,
-            _ if inside || entity => {}
-            'W' => count += 2.05,
-            'M' => count += 1.85,
-            'm' => count += 1.67,
-            'w' => count += 1.45,
-            c if c.is_ascii_uppercase() => count += 1.5,
-            c if " .,:;'|ilfj[]".contains(c) => count += 0.67,
-            c if "rt()".contains(c) => count += 0.78,
-            c if c.is_ascii_digit() => count += 1.0,
-            _ => count += 1.0,
-        }
-    }
-    count * size * 0.5
 }
 
 /// Split legend entries into rows that fit `available` pixels, for entry text of `size` pixels.

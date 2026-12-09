@@ -4,7 +4,8 @@
 //! Comparison views of several box and component SSO run histories.
 
 use crate::batch::{EndName, VALUE_TEXT, count_axis, end_labels, row_widths};
-use crate::frame::{GlyphPaint, text_width};
+use crate::fonts::text_width;
+use crate::frame::GlyphPaint;
 use crate::sso_frame::{
     Anchor, AxisSpec, FigureSpec, Fill, FrameText, Key, Mark, Panel, PanelRow, Pos, Stroke,
     TickSpec, left_margin, render, right_margin, shape_frame,

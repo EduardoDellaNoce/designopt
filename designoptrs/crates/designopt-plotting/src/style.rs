@@ -19,10 +19,14 @@
 //! for the largest worst-case dE00 over these visions, with green and red hues and greys left out
 //! because they carry other roles.
 
-/// Font stack of all text. Computer Modern (the default font of LaTeX documents) comes first.
-/// A viewer without a Computer Modern font uses Times New Roman or its default serif font.
-pub const FONT_FAMILY: &str =
-    "'CMU Serif', 'Latin Modern Roman', 'Computer Modern', 'Times New Roman', serif";
+/// Font stack of all text: CMU Serif, the Computer Modern of LaTeX documents, which the crate
+/// bundles (see the `fonts` module of the crate).
+///
+/// Layout measures text in CMU Serif. A viewer without it takes Latin Modern Roman, which has the
+/// same widths, or one of the Times-like faces, which are narrower, so text keeps inside its
+/// room. They come before the generic `serif`, which is often the wider DejaVu Serif on Linux.
+pub const FONT_FAMILY: &str = "'CMU Serif', 'Latin Modern Roman', 'Computer Modern', \
+     'Liberation Serif', 'Nimbus Roman', 'TeX Gyre Termes', 'Times New Roman', serif";
 
 /// Paul Tol "bright" blue.
 pub const BLUE: [u8; 3] = [0x44, 0x77, 0xAA];

@@ -4,9 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::diagnostic::{label_check, rgb};
+use crate::fonts::text_width;
 use crate::frame::{
     Handle, LegendEntry, Shape, Ticks, count_note, draw_legend, legend_rows, marker_svg, number,
-    scatter_marker, text_width,
+    scatter_marker,
 };
 use crate::panels::nest;
 use crate::style::{

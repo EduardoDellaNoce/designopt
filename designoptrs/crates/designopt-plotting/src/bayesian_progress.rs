@@ -1002,7 +1002,7 @@ fn centered_note(canvas: &mut Canvas, lines: &[String], size: f64, center: Optio
     let line = size + 4.0;
     let box_width = lines
         .iter()
-        .map(|t| crate::frame::text_width(&escape(t), size))
+        .map(|t| crate::fonts::text_width(&escape(t), size))
         .fold(0.0, f64::max)
         + 8.0;
     let box_height = line * lines.len() as f64 + 4.0;

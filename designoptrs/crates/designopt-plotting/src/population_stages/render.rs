@@ -9,7 +9,8 @@ use super::{
     check_history, join_names, record_notes, record_title, resolve_pairs,
 };
 use crate::field::{FieldLimits, contours_2d};
-use crate::frame::{Canvas, Decor, Shape, marker_with_edge, open_marker_svg, text_width};
+use crate::fonts::text_width;
+use crate::frame::{Canvas, Decor, Shape, marker_with_edge, open_marker_svg};
 use crate::style::{
     BACKGROUND, BACKGROUND_COLOR, FIELD_LINE_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR,
     MEMBER_EDGE_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,

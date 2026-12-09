@@ -2746,7 +2746,7 @@ fn draw_final_stack_note(
         if earlier > 1 { "s" } else { "" }
     );
     let font = canvas.text.text;
-    let width = crate::frame::text_width(&text, font);
+    let width = crate::fonts::text_width(&text, font);
     let center = (
         canvas.left + 0.5 * canvas.width,
         canvas.top + 0.5 * canvas.height,
