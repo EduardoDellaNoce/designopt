@@ -672,7 +672,7 @@ def _bayesian_progress_frame(
     acquisition_axis.set_title(
         panel_title,
         loc="left",
-        fontsize=text_size("legend"),
+        fontsize=text_size("panel_title"),
         pad=PANEL_TITLE_PAD,
     )
     acquisition_axis.set_xlabel("$x_{1}$")
@@ -719,7 +719,7 @@ def _name_selected_design(acquisition_axis: Axes, design: float) -> None:
             f"dotted line: selected design, $x_{{1}}$ = {_number(design)}",
         ),
         loc="left",
-        fontsize=text_size("legend"),
+        fontsize=text_size("panel_title"),
         pad=PANEL_TITLE_PAD,
     )
 
@@ -1318,7 +1318,7 @@ def plot_bayesian_history(
         acquisition_axis.set_title(
             panel_title,
             loc="left",
-            fontsize=text_size("legend"),
+            fontsize=text_size("panel_title"),
             pad=PANEL_TITLE_PAD,
         )
         _iteration_axis(acquisition_axis)

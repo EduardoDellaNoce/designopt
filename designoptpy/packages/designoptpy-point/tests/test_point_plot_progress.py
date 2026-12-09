@@ -38,6 +38,7 @@ from point_plot_fixtures import (
 )
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.plotting.style import LEGEND_SPACING
 from designoptpy.point import (
     DifferentialEvolutionOptions,
     EvaluationOptions,
@@ -1226,6 +1227,10 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
     assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8], [0.5, 0.4], [0.2, 0.2]])
     assert_xy_data(animated.figure.axes, "violation", [[0.0, 0.85], [1.0, 0.15], [2.0, 0.0]])
     assert animated.current_frame == 2
+    # A frame rebuilds the legends outside the style context; they keep the table spacing.
+    legend = animated.figure.axes[0].get_legend()
+    assert legend is not None
+    assert {name: getattr(legend, name) for name in LEGEND_SPACING} == dict(LEGEND_SPACING)
     assert "<script" in animated.animation.to_jshtml()
 
 

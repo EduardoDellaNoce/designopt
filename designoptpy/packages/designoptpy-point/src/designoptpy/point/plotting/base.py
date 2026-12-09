@@ -92,6 +92,7 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
     ITEMS_PER_LINE_STYLE,
+    LEGEND_SPACING,
     NEUTRAL_COLOR,
     FigureColumn,
     darker_color,
@@ -1986,6 +1987,8 @@ def _build_legend(
         frameon=False,
         borderaxespad=0.2,
         alignment="center",
+        # Explicit, because animation frames rebuild legends outside the style context.
+        **LEGEND_SPACING,
         # A tuple of symbols shows them side by side, for example the first and the last color
         # of an order.
         handler_map={tuple: HandlerTuple(ndivide=None, pad=0.2)},
@@ -1995,8 +1998,10 @@ def _build_legend(
             title,
             prop=title_font or FontProperties(size=text_size("panel_title" if heading else "note")),
         )
-        # Lines of a note title get room for subscripts and superscripts.
+        # Lines of a note title get room for subscripts and superscripts, and each line is
+        # centered, not only the block.
         legend.get_title().set_linespacing(1.3)
+        legend.get_title().set_multialignment("center")
         if not heading:
             legend.get_title().set_color(NEUTRAL_COLOR)
     # A column legend (_place_legend_in_column) wider than its centered place allows starts at
