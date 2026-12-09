@@ -1549,6 +1549,10 @@ class SvgPlot:
         """Write the SVG text to `path`; the parent folder must exist, and a failure raises `OSError`."""
         ...
 
+    def with_embedded_font(self) -> SvgPlot:
+        """Return a copy whose SVG embeds the CMU Serif glyphs that its text uses."""
+        ...
+
 @final
 class ContourData:
     """Contour segments of sampled level sets."""

@@ -860,6 +860,32 @@ impl SvgPlot {
             panels::dimension(root, "height")?,
         ])
     }
+
+    /// Return a copy whose SVG embeds the CMU Serif glyphs that its text uses, so that every
+    /// viewer shows the figure in CMU Serif.
+    ///
+    /// A figure names its fonts only ([`style::FONT_FAMILY`]), so a viewer without CMU Serif shows
+    /// a fallback font. The copy adds a `<defs>` element after the root start tag with one
+    /// `@font-face` rule per used face (Roman, Italic): an OpenType font with only the used glyphs,
+    /// as a base64 `data:` URL. The counts and all other text stay the same. A typical figure grows
+    /// by about 20 to 40 kB. A character that CMU Serif lacks keeps its fallback font, and bold
+    /// text shows the Roman glyphs made bold by the viewer.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when the text does not start with an `<svg` element.
+    ///
+    /// # Notes
+    ///
+    /// The SIL Open Font License of CMU Serif allows an embedded subset in a document without the
+    /// license text (OFL FAQ 1.1). The subset leaves out the kerning table, so a viewer places the
+    /// glyphs at their plain advance widths, the widths that the layout of this crate measures.
+    pub fn with_embedded_font(&self) -> Result<Self> {
+        Ok(Self {
+            svg: fonts::embed_font_subset(&self.svg)?,
+            ..self.clone()
+        })
+    }
 }
 
 /// Persist a complete temporary file at `path`, and retry a rename that Windows refuses for a short time.

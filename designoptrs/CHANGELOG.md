@@ -10,6 +10,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   too wide, so legend gaps are even and labels get the room they need.
 - The SVG font stack names `Liberation Serif`, `Nimbus Roman`, and `TeX Gyre Termes` before the
   generic `serif`, so a viewer without CMU Serif takes a narrower Times-like face, not DejaVu Serif.
+- New `SvgPlot::with_embedded_font` (Python `SvgPlot.with_embedded_font()`) and the lesson option
+  `--embed-fonts` (`RunOptions::embed_fonts`, default off) embed the CMU Serif glyphs that a figure
+  uses as `@font-face` subsets, so the SVG shows the same font in every viewer. Default SVGs still
+  name the font only.
 
 - Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
   times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two

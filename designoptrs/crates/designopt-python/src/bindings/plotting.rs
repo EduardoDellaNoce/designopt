@@ -250,6 +250,17 @@ impl PySvgPlot {
     fn write(&self, path: PathBuf) -> PyResult<()> {
         self.inner.write(path).map_err(native_error)
     }
+    /// Return a copy whose SVG embeds the CMU Serif glyphs that its text uses.
+    ///
+    /// A figure names its fonts only, so a viewer without CMU Serif shows a fallback font. The copy holds one
+    /// `@font-face` rule per used face (Roman, Italic) with only the used glyphs, so every viewer shows CMU Serif.
+    /// A typical figure grows by about 20 to 40 kB. The counts stay the same. Raises `ValueError` for a text that
+    /// does not start with an `<svg` element.
+    fn with_embedded_font(&self) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.with_embedded_font().map_err(native_error)?,
+        })
+    }
 }
 
 /// Draw a scatter plot of two-column point rows, with optional Boolean labels.

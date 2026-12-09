@@ -121,7 +121,7 @@ pub fn height_below_title(frame: [u32; 2], title_font_size: f64) -> Result<u32> 
 pub struct Capabilities {
     /// The lesson can retain algorithm history, so it accepts `--diagnostics`.
     pub diagnostics: bool,
-    /// The lesson draws figures, so it accepts `--no-show` and `--figure-formats LIST` and can call
+    /// The lesson draws figures, so it accepts `--no-show`, `--figure-formats LIST`, and `--embed-fonts` and can call
     /// [`RunOutput::write_svg`].
     pub figures: bool,
 }
@@ -138,6 +138,7 @@ pub struct Capabilities {
 /// - `--output DIRECTORY` uses DIRECTORY instead of `RESULTS` as the parent of the run folder.
 /// - `--figure-formats LIST` saves each figure in the comma-separated formats of LIST (see
 ///   [`RunOptions::figure_formats`]).
+/// - `--embed-fonts` embeds the used CMU Serif glyphs in each saved SVG (see [`RunOptions::embed_fonts`]).
 /// - `--help` or `-h` prints the usage text and the accepted options ([`RunOptions::help_text`]) and starts no
 ///   run. [`RunOptions::from_env`] reads it; a lesson with its own parser reads it itself.
 ///
@@ -185,6 +186,10 @@ pub struct RunOptions {
     /// anything is created, for an empty or unknown name, a repeated name, a list without `svg`, `png` in a
     /// build without the feature, and `pdf`.
     pub figure_formats: Vec<FigureFormat>,
+    /// Embed the CMU Serif glyphs that each saved SVG uses (`SvgPlot::with_embedded_font`), `--embed-fonts` for a
+    /// lesson with figures. Default false: an SVG names its fonts only, so a viewer without CMU Serif shows a
+    /// fallback font. An embedded SVG looks the same in every viewer and is about 20 to 40 kB larger.
+    pub embed_fonts: bool,
     /// True after `--no-save` or `--output`, so a second choice of the save location is an input error.
     save_choice_read: bool,
     /// True after `--figure-formats`, so a second list is an input error.
@@ -208,6 +213,7 @@ impl RunOptions {
             archive_files: Vec::new(),
             archive_search_folders: vec![PathBuf::from(".")],
             figure_formats: vec![FigureFormat::Svg],
+            embed_fonts: false,
             save_choice_read: false,
             figure_formats_read: false,
         }
@@ -242,6 +248,8 @@ impl RunOptions {
             self.diagnostics = true;
         } else if argument == "--no-show" && self.capabilities.figures {
             self.show = false;
+        } else if argument == "--embed-fonts" && self.capabilities.figures {
+            self.embed_fonts = true;
         } else if argument == "--no-save" {
             self.results_folder = None;
         } else if argument == "--output" {
@@ -283,14 +291,14 @@ impl RunOptions {
     }
 
     /// Return the common options of this lesson as text for messages,
-    /// for example `--diagnostics, --no-show, --figure-formats LIST, --no-save, or --output DIRECTORY`.
+    /// for example `--diagnostics, --no-show, --figure-formats LIST, --embed-fonts, --no-save, or --output DIRECTORY`.
     pub fn accepted_options(&self) -> String {
         let mut options = Vec::new();
         if self.capabilities.diagnostics {
             options.push("--diagnostics");
         }
         if self.capabilities.figures {
-            options.extend(["--no-show", "--figure-formats LIST"]);
+            options.extend(["--no-show", "--figure-formats LIST", "--embed-fonts"]);
         }
         options.extend(["--no-save", "--output DIRECTORY"]);
         let last = options.pop().unwrap_or_default();
@@ -331,7 +339,7 @@ impl RunOptions {
     ///
     /// The text has no final line break. The option lines are `--diagnostics` (only with the capability
     /// `diagnostics`), `--no-show` (only with figures), `--no-save`, `--output DIRECTORY`,
-    /// `--figure-formats LIST` (only with figures), and `--help, -h`. Each option fills a column of 30
+    /// `--figure-formats LIST` and `--embed-fonts` (only with figures), and `--help, -h`. Each option fills a column of 30
     /// characters before its effect. The text offers exactly the common options that [`RunOptions::accept`]
     /// takes for this lesson.
     pub fn help_text(&self, usage: &str) -> String {
@@ -357,6 +365,10 @@ impl RunOptions {
             options.push((
                 "--figure-formats LIST",
                 "Save each figure in the formats of LIST: svg (default), or svg,png with the figure-export feature",
+            ));
+            options.push((
+                "--embed-fonts",
+                "Embed the used CMU Serif glyphs in each SVG, so every viewer shows the same font",
             ));
         }
         options.push(("--help, -h", "Print this text and start no run"));
@@ -468,6 +480,7 @@ impl RunOptions {
             diagnostics: self.diagnostics,
             figures: self.capabilities.figures,
             show: self.show,
+            embed_fonts: self.embed_fonts,
             folder,
             transcript,
             started,
@@ -700,6 +713,8 @@ pub struct RunOutput {
     figures: bool,
     /// Copy of [`RunOptions::show`].
     show: bool,
+    /// Copy of [`RunOptions::embed_fonts`].
+    embed_fonts: bool,
     /// The new run folder, or `None` with `--no-save`.
     folder: Option<PathBuf>,
     /// Console record, locked for each line. The run logger holds a weak reference to it.
@@ -763,6 +778,7 @@ impl RunOutput {
     ///
     /// `file_name` is a relative path that ends in `.svg`, such as `truss.svg` or `cases/case-1.svg`.
     /// Missing subfolders are created. Without a run folder (`--no-save`), the function writes nothing.
+    /// With [`RunOptions::embed_fonts`], the file holds the used CMU Serif glyphs (`SvgPlot::with_embedded_font`).
     /// The console line is `SVG: PATH (N items; M skipped)` with `SvgPlot::plotted` and `SvgPlot::skipped`.
     /// When the figure culls back faces of closed surfaces, which `N` counts, the line adds
     /// `; K hidden back faces not drawn` (`SvgPlot::hidden_back_faces`) before the parenthesis closes.
@@ -807,7 +823,11 @@ impl RunOutput {
                 DesignOptError::Io(format!("create {}: {error}", parent.display()))
             })?;
         }
-        plot.write(&path)?;
+        if self.embed_fonts {
+            plot.with_embedded_font()?.write(&path)?;
+        } else {
+            plot.write(&path)?;
+        }
         // Culled back faces count as items; the line adds how many of them the file leaves out.
         let hidden = if plot.hidden_back_faces > 0 {
             format!("; {} hidden back faces not drawn", plot.hidden_back_faces)

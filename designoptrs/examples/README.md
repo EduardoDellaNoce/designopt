@@ -36,6 +36,7 @@ Every lesson accepts the common options that it uses:
 | `--no-save` | Write no file. Without files, nothing opens. |
 | `--output DIRECTORY` | Create the run folder below `DIRECTORY` instead of `RESULTS`. |
 | `--figure-formats LIST` | Save each figure in the formats of LIST: `svg` (default), or `svg,png` with the Cargo feature `figure-export`. |
+| `--embed-fonts` | Embed the used CMU Serif glyphs in each SVG, so every viewer shows the same font (about 20 to 40 kB more per figure). |
 | `--help`, `-h` | Print the usage text and the accepted options, and start no run. |
 
 An option that a lesson does not use is an input error, and so is an unknown word. Both stop the run before it

@@ -83,14 +83,16 @@ fn entity_character(body: &str) -> Option<char> {
     }
 }
 
-/// Call `visit(character, italic, factor)` for every visible character of SVG text markup.
+/// Call `visit(character, italic, factor)` for every visible character of SVG text markup whose
+/// base text is italic when `italic` is true.
 ///
 /// `factor` is the product of the relative sizes (`font-size="85%"`) of the open `tspan`
-/// elements, and `italic` tells whether an open `tspan` sets `font-style="italic"`. Entities are
-/// decoded. The text of a `<title>` element, which a viewer shows only on hover, is skipped.
-pub(crate) fn visit_text(markup: &str, mut visit: impl FnMut(char, bool, f64)) {
+/// elements, and `italic` tells whether the base text or an open `tspan` sets
+/// `font-style="italic"`. Entities are decoded. The text of a `<title>` element, which a viewer
+/// shows only on hover, is skipped.
+fn visit_text(markup: &str, italic: bool, mut visit: impl FnMut(char, bool, f64)) {
     // (italic, factor) of the base text and of each open tspan.
-    let mut spans = vec![(false, 1.0)];
+    let mut spans = vec![(italic, 1.0)];
     let mut in_title = false;
     let mut rest = markup;
     while let Some(c) = rest.chars().next() {
@@ -151,7 +153,7 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 /// changes the width of a label by about one percent; most pairs narrow it.
 pub(crate) fn text_width(markup: &str, size: f64) -> f64 {
     let mut em = 0.0;
-    visit_text(markup, |character, italic, factor| {
+    visit_text(markup, false, |character, italic, factor| {
         em += factor * advance(character, italic);
     });
     em * size
@@ -168,6 +170,244 @@ pub(crate) fn register_faces(database: &mut resvg::usvg::fontdb::Database) {
             face,
         )));
     }
+}
+
+/// Return `svg` with the glyphs that its text uses from the bundled faces embedded as two
+/// `@font-face` rules (see [`crate::SvgPlot::with_embedded_font`]).
+///
+/// The characters of each `<text>` element go to the Italic subset inside an italic `<text>` or
+/// `tspan`, and to the Roman subset otherwise. A face without characters is left out, and so is a
+/// character without a glyph, which a viewer draws from a fallback font. The rules go into a
+/// `<defs>` element right after the root start tag.
+///
+/// # Errors
+///
+/// [`crate::DesignOptError::InvalidInput`] when `svg` does not start with an `<svg` element, or
+/// when the subset of a face cannot be built.
+pub(crate) fn embed_font_subset(svg: &str) -> crate::Result<String> {
+    let root_end = svg
+        .find('>')
+        .filter(|_| svg.starts_with("<svg"))
+        .ok_or_else(|| crate::invalid("the plot is not a generated SVG document"))?
+        + 1;
+    let mut used = [
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    ];
+    let mut rest = &svg[root_end..];
+    while let Some(start) = rest.find("<text") {
+        let element = &rest[start..];
+        let open_end = element.find('>').map_or(element.len(), |e| e + 1);
+        let close = element.find("</text>").unwrap_or(element.len());
+        let italic = attribute(&element[..open_end], "font-style") == Some("italic");
+        let content = &element[open_end.min(close)..close];
+        visit_text(content, italic, |character, italic, _| {
+            used[usize::from(italic)].insert(character);
+        });
+        rest = &element[close..];
+    }
+    let mut rules = String::new();
+    for (italic, characters) in [false, true].into_iter().zip(&used) {
+        if characters.is_empty() {
+            continue;
+        }
+        let font = subset_face(italic, characters)?;
+        let style = if italic { "italic" } else { "normal" };
+        rules.push_str(&format!(
+            "@font-face{{font-family:'CMU Serif';font-style:{style};\
+             src:url(data:font/otf;base64,{}) format('opentype');}}",
+            base64(&font)
+        ));
+    }
+    if rules.is_empty() {
+        return Ok(svg.to_string());
+    }
+    Ok(format!(
+        "{}<defs><style>{rules}</style></defs>{}",
+        &svg[..root_end],
+        &svg[root_end..]
+    ))
+}
+
+/// Return an OpenType font with the glyphs of `characters` from the Roman or Italic face.
+///
+/// The `subsetter` crate keeps the outlines (compact font format, CFF) and the head, hhea, hmtx,
+/// maxp, name, and post tables of the used glyphs, with new glyph numbers. It writes no
+/// character map (cmap) and no OS/2 table, because a PDF file does not need them. A browser needs
+/// both, so this function adds a cmap that maps each character to its new glyph and the OS/2
+/// table of the full face, whose values describe the whole face and stay valid for a subset.
+fn subset_face(
+    italic: bool,
+    characters: &std::collections::BTreeSet<char>,
+) -> crate::Result<Vec<u8>> {
+    let data = if italic { SERIF_ITALIC } else { SERIF_ROMAN };
+    let face = face(italic);
+    let mut remapper = subsetter::GlyphRemapper::new();
+    // The first glyph of every font is the .notdef glyph.
+    remapper.remap(0);
+    let mut map: Vec<(u16, u16)> = Vec::new();
+    for &character in characters {
+        if let (Ok(code), Some(glyph)) = (
+            u16::try_from(u32::from(character)),
+            face.glyph_index(character),
+        ) {
+            map.push((code, remapper.remap(glyph.0)));
+        }
+    }
+    let subset = subsetter::subset(data, 0, &remapper)
+        .map_err(|error| crate::invalid(&format!("the font subset cannot be built: {error}")))?;
+    let mut tables = read_tables(&subset)
+        .ok_or_else(|| crate::invalid("the font subset has no valid table directory"))?;
+    let os2 = face
+        .raw_face()
+        .table(ttf_parser::Tag::from_bytes(b"OS/2"))
+        .ok_or_else(|| crate::invalid("the bundled face has no OS/2 table"))?;
+    tables.push((*b"OS/2", os2.to_vec()));
+    tables.push((*b"cmap", character_map(&map)));
+    Ok(write_font(&subset[..4], tables))
+}
+
+/// Return the tables of an OpenType font as (tag, bytes), or `None` for a truncated directory.
+fn read_tables(font: &[u8]) -> Option<Vec<([u8; 4], Vec<u8>)>> {
+    let read_u32 = |at: usize| Some(u32::from_be_bytes(font.get(at..at + 4)?.try_into().ok()?));
+    let count = usize::from(u16::from_be_bytes(font.get(4..6)?.try_into().ok()?));
+    (0..count)
+        .map(|index| {
+            let record = 12 + 16 * index;
+            let tag: [u8; 4] = font.get(record..record + 4)?.try_into().ok()?;
+            let offset = read_u32(record + 8)? as usize;
+            let length = read_u32(record + 12)? as usize;
+            Some((tag, font.get(offset..offset + length)?.to_vec()))
+        })
+        .collect()
+}
+
+/// Return a cmap table with one format 4 subtable (Windows platform, Unicode BMP encoding) that
+/// maps each (character code, glyph) pair of `map`, sorted by code.
+///
+/// Each character gets a segment of its own, with the glyph as an offset (idDelta) from the code;
+/// the closing segment at U+FFFF that the format requires follows.
+fn character_map(map: &[(u16, u16)]) -> Vec<u8> {
+    let mut segments: Vec<(u16, u16)> = map.to_vec();
+    segments.sort_unstable();
+    segments.push((0xFFFF, 0));
+    let count = segments.len() as u16;
+    let entry_selector = 15 - count.leading_zeros() as u16;
+    let search_range = 2 * (1 << entry_selector);
+    let mut subtable: Vec<u8> = Vec::new();
+    let push = |value: u16, bytes: &mut Vec<u8>| bytes.extend_from_slice(&value.to_be_bytes());
+    let length = 16 + 8 * usize::from(count);
+    for value in [
+        4,
+        length as u16,
+        0,
+        2 * count,
+        search_range,
+        entry_selector,
+        2 * count - search_range,
+    ] {
+        push(value, &mut subtable);
+    }
+    for &(code, _) in &segments {
+        push(code, &mut subtable); // endCode
+    }
+    push(0, &mut subtable); // reservedPad
+    for &(code, _) in &segments {
+        push(code, &mut subtable); // startCode
+    }
+    for &(code, glyph) in &segments {
+        // idDelta: glyph = (code + delta) mod 65536; the closing segment maps to glyph 0.
+        let delta = if code == 0xFFFF {
+            1
+        } else {
+            glyph.wrapping_sub(code)
+        };
+        push(delta, &mut subtable);
+    }
+    for _ in &segments {
+        push(0, &mut subtable); // idRangeOffset
+    }
+    let mut table = Vec::new();
+    for value in [0_u16, 1, 3, 1] {
+        push(value, &mut table); // version 0, one subtable, platform 3, encoding 1
+    }
+    table.extend_from_slice(&12_u32.to_be_bytes());
+    table.extend_from_slice(&subtable);
+    table
+}
+
+/// Return the sum of the big-endian 32-bit words of `bytes`, zero-padded, as OpenType checksums do.
+fn checksum(bytes: &[u8]) -> u32 {
+    bytes.chunks(4).fold(0_u32, |sum, chunk| {
+        let mut word = [0_u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        sum.wrapping_add(u32::from_be_bytes(word))
+    })
+}
+
+/// Return an OpenType font of `tables` with the scaler type `flavor` (the first four bytes of the
+/// font): a sorted table directory, 4-byte aligned tables, and the checksums of the format.
+fn write_font(flavor: &[u8], mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+    tables.sort_by_key(|(tag, _)| *tag);
+    let count = tables.len() as u16;
+    let entry_selector = 15 - count.leading_zeros() as u16;
+    let search_range = 16 * (1_u16 << entry_selector);
+    let mut font = flavor.to_vec();
+    for value in [
+        count,
+        search_range,
+        entry_selector,
+        16 * count - search_range,
+    ] {
+        font.extend_from_slice(&value.to_be_bytes());
+    }
+    let mut offset = 12 + 16 * tables.len();
+    let mut head_offset = None;
+    for (tag, data) in &mut tables {
+        if tag == b"head" {
+            // The checksum adjustment is written after the whole font is summed.
+            data[8..12].fill(0);
+            head_offset = Some(offset);
+        }
+        font.extend_from_slice(tag);
+        font.extend_from_slice(&checksum(data).to_be_bytes());
+        font.extend_from_slice(&(offset as u32).to_be_bytes());
+        font.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        offset += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        font.extend_from_slice(data);
+        font.resize(font.len().next_multiple_of(4), 0);
+    }
+    if let Some(head) = head_offset {
+        let adjustment = 0xB1B0_AFBA_u32.wrapping_sub(checksum(&font));
+        font[head + 8..head + 12].copy_from_slice(&adjustment.to_be_bytes());
+    }
+    font
+}
+
+/// Return the standard base64 text (RFC 4648, with padding) of `bytes`.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let value = chunk
+            .iter()
+            .enumerate()
+            .fold(0_u32, |value, (index, byte)| {
+                value | u32::from(*byte) << (16 - 8 * index)
+            });
+        for index in 0..4 {
+            if index <= chunk.len() {
+                text.push(char::from(
+                    DIGITS[(value >> (18 - 6 * index) & 63) as usize],
+                ));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
 }
 
 #[cfg(all(test, feature = "figure-export"))]

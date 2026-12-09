@@ -26,6 +26,9 @@ ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 resvg = { version = "0.50", optional = true, default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 serde.workspace = true
 serde_json.workspace = true
+# Cuts the bundled CMU Serif faces down to the glyphs of one SVG (SvgPlot::with_embedded_font).
+# Without its default variable-fonts feature it depends only on rustc-hash.
+subsetter = { version = "0.2", default-features = false }
 tempfile = "3"
 
 [dev-dependencies]
