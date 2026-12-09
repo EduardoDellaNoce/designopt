@@ -127,6 +127,7 @@ from designoptpy.core.plotting.figures import use_exact_decimal_ticks
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    MARKER_SIZE,
     NEUTRAL_COLOR,
     PHASE_COLOR,
     SHAPE_RATIOS,
@@ -135,6 +136,7 @@ from designoptpy.core.plotting.style import (
     is_light_color,
     item_color,
     nearest_shape_size,
+    text_size,
 )
 from designoptpy.core.validation import validate_integer
 from designoptpy.surrogate.boundary_plotting import (
@@ -332,14 +334,17 @@ def _fit_text(r_squared: float, rmse: float) -> str:
 def _point_style(count: int) -> tuple[float, float]:
     """Return the marker area (square points) and opacity of a scatter with ``count`` points.
 
-    Above :data:`_DENSE_POINTS` points, the markers are smaller and partly transparent, so that
-    overlapping markers add up to a darker color and dense regions show their density.
+    Up to :data:`_DENSE_POINTS` points, a marker has the diameter of the shared marker size
+    (:data:`designoptpy.core.plotting.style.MARKER_SIZE`). Above, the markers have half and
+    then a quarter of that area and are partly transparent, so that overlapping markers add up
+    to a darker color and dense regions show their density.
     """
+    area = MARKER_SIZE**2
     if count <= _DENSE_POINTS:
-        return 22.0, 0.9
+        return area, 0.9
     if count <= 200:
-        return 10.0, 0.6
-    return 5.0, 0.5
+        return 0.5 * area, 0.6
+    return 0.25 * area, 0.5
 
 
 class _OverlayKey(tuple[Artist, ...]):
@@ -595,8 +600,9 @@ def _figure_legend(
         subscripts are slightly taller than plain rows, so a legend sized by its content would
         move the axes by a few pixels between figures.
     title : str, default=""
-        Figure title, drawn at 12 points as the title of the legend, centered above its
-        entries. The figure then reads from the top: title, legend, plot, as in DesignOptRs.
+        Figure title, drawn in the figure-title size as the title of the legend, centered
+        above its entries. The figure then reads from the top: title, legend, plot, as in
+        DesignOptRs.
         A Matplotlib figure title (``suptitle``) and a legend outside the layout would both
         sit at the top edge. Empty draws no title.
     """
@@ -631,9 +637,8 @@ def _figure_legend(
             ncols=columns,
             frameon=False,
             borderpad=0.1,
-            columnspacing=1.4,
             title=title or None,
-            title_fontproperties={"size": 12.0},
+            title_fontproperties={"size": text_size("figure_title")},
         )
         # Without a renderer argument, the legend measures itself with the figure's own
         # renderer, which every backend provides (also vector backends such as PDF).
@@ -657,9 +662,8 @@ def _figure_legend(
             ncols=columns,
             frameon=False,
             borderpad=0.1,
-            columnspacing=1.4,
             title=title or None,
-            title_fontproperties={"size": 12.0},
+            title_fontproperties={"size": text_size("figure_title")},
         )
         legend.set_in_layout(False)
         drawn = legend.get_window_extent().height / figure.dpi
@@ -811,7 +815,7 @@ def plot_data_scatter_full(
                     )
                 # At most three round ticks per axis keep the labels of narrow panels apart.
                 axis.xaxis.set_major_locator(MaxNLocator(nbins=2, steps=_TICK_STEPS, min_n_ticks=3))
-                axis.tick_params(labelsize=10.5 if size > 4 else 12.0)
+                axis.tick_params(labelsize=text_size("tick"))
                 bottom = row == size - 1
                 left = column == 0 and not diagonal
                 axis.tick_params(labelbottom=bottom, labelleft=left)
@@ -842,11 +846,17 @@ def plot_data_scatter_full(
                 "tinted: measure against design variable"
             )
             if full_grid or size < 3:
-                figure.supxlabel(note, fontsize=11.0, color=NEUTRAL_COLOR)
+                figure.supxlabel(note, fontsize=text_size("note"), color=NEUTRAL_COLOR)
             else:
                 # The empty upper triangle holds the note, next to the matrix.
                 figure.text(
-                    0.97, 0.97, note, ha="right", va="top", color=NEUTRAL_COLOR, fontsize=11.0
+                    0.97,
+                    0.97,
+                    note,
+                    ha="right",
+                    va="top",
+                    color=NEUTRAL_COLOR,
+                    fontsize=text_size("note"),
                 )
             figure.align_ylabels()
             _keep_off_edges(figure)
@@ -910,7 +920,7 @@ def _measure_variable_matrix(
             figure.supxlabel(
                 f"{_count(designs.shape[0], 'sample')}, "
                 f"{_count(columns, 'design variable')}, {_count(rows, 'measure')}",
-                fontsize=11.0,
+                fontsize=text_size("note"),
                 color=NEUTRAL_COLOR,
             )
             figure.align_ylabels()
@@ -1070,7 +1080,7 @@ def plot_cross_validation_predictions(
     sample_note = f"{_count(truth.shape[0], 'sample')}, {_count(folds.size, 'fold')}"
     point_options = _with_defaults(
         {
-            "s": area * 1.2,
+            "s": area,
             "alpha": alpha,
             "color": _PREDICTION_COLOR,
             "label": f"held-out prediction ({sample_note})",
@@ -1155,7 +1165,7 @@ def plot_cross_validation_predictions(
                     # its top.
                     title = f"{name}: {fit}" if fold is None else f"{title}: {fit}"
                 if title:
-                    axis.set_title(title, fontsize=11.0, color=NEUTRAL_COLOR)
+                    axis.set_title(title, fontsize=text_size("panel_title"), color=NEUTRAL_COLOR)
                 if left:
                     axis.set_ylabel(f"predicted {name}")
                 if residual_axis is None:
@@ -1213,7 +1223,7 @@ def plot_cross_validation_predictions(
                 # The residual panels share one definition, stated once under the panels.
                 footer.append("error = held-out prediction $-$ observation")
             if footer:
-                figure.supxlabel("\n".join(footer), fontsize=11.0, color=NEUTRAL_COLOR)
+                figure.supxlabel("\n".join(footer), fontsize=text_size("note"), color=NEUTRAL_COLOR)
             figure.align_ylabels()
             _keep_off_edges(figure)
             if show_residuals:
@@ -1450,7 +1460,7 @@ def plot_surrogate_sections(
                 axes[0, 0].set_title(
                     f"maximum band half-width: {_number(widest[chosen_measures[0]])} "
                     f"({y_names[chosen_measures[0]]})" + (f"; band {kind}" if kind else "") + thin,
-                    fontsize=11.0,
+                    fontsize=text_size("note"),
                     color=NEUTRAL_COLOR,
                 )
             elif band_handle is not None:
@@ -1463,7 +1473,7 @@ def plot_surrogate_sections(
                     )
                     + (f"; band {kind}" if kind else "")
                     + thin,
-                    fontsize=11.0,
+                    fontsize=text_size("note"),
                     color=NEUTRAL_COLOR,
                 )
             _figure_legend(figure, handles)
@@ -2861,7 +2871,9 @@ def _observation_figure(
     else:
         axis = _volume_axes(figure, box_lower, box_upper, x_names)
         figure.supxlabel(
-            "no model snapshot: no predicted boundary", fontsize=10.0, color=NEUTRAL_COLOR
+            "no model snapshot: no predicted boundary",
+            fontsize=text_size("note"),
+            color=NEUTRAL_COLOR,
         )
     points, _, chosen = _draw_designs(
         axis, observed, np.zeros(observed.shape[0], dtype=bool), selected, *design_styles
@@ -3004,7 +3016,7 @@ def _slice_figure(
     )
     grid = figure.add_gridspec(rows, columns)
     # The projection caveat lies under the panels, in its own layout row.
-    figure.supxlabel(footer, fontsize=10.0, color=NEUTRAL_COLOR)
+    figure.supxlabel(footer, fontsize=text_size("note"), color=NEUTRAL_COLOR)
     # Wider gaps keep the end tick labels of neighbouring panels apart.
     engine = figure.get_layout_engine()
     if isinstance(engine, ConstrainedLayoutEngine):
@@ -3052,7 +3064,7 @@ def _slice_figure(
             f"({int(np.count_nonzero(in_train))} designs)\n"
             f"slab {_tick_label(float(f'{edges[index]:.3g}'), None)} to "
             f"{_tick_label(float(f'{edges[index + 1]:.3g}'), None)}",
-            fontsize=10.0,
+            fontsize=text_size("panel_title"),
         )
         for coordinate_axis in (axis.xaxis, axis.yaxis):
             coordinate_axis.set_major_locator(MaxNLocator(nbins=3, steps=_TICK_STEPS))
@@ -3295,7 +3307,7 @@ def _draw_volume_view(
         artist.set_clip_on(False)
         artist.set_in_layout(False)
     # The legend shows the dimmed marks (a key, see _depth_key); the note explains the cuts.
-    figure.supxlabel(note, fontsize=10.0, color=NEUTRAL_COLOR)
+    figure.supxlabel(note, fontsize=text_size("note"), color=NEUTRAL_COLOR)
     return legend_artists, unreached
 
 
@@ -3588,7 +3600,7 @@ def plot_top_down_learning_history(
                     ),
                     linestyle=line_styles[position % 4],
                     marker=None if dense else markers[position % 4],
-                    markersize=4.5,
+                    markersize=MARKER_SIZE,
                     markeredgecolor=darker_color(item_color(position)),
                     linewidth=1.4 if dense else 1.6,
                     label=y_names[index],
@@ -3706,7 +3718,7 @@ def plot_top_down_learning_history(
                     ", ".join(moving[start : start + 3]) for start in range(0, len(moving), 3)
                 )
             # The result is the title; the grey line under it says how to read the axis.
-            share_axis.set_title(settled, fontsize=12.0, pad=20.0)
+            share_axis.set_title(settled, fontsize=text_size("panel_title"), pad=20.0)
             share_axis.annotate(
                 f"share of {sample_count} random designs (stability, not accuracy); "
                 "linear up to the resolution, logarithmic above",
@@ -3716,7 +3728,7 @@ def plot_top_down_learning_history(
                 textcoords="offset points",
                 ha="center",
                 va="bottom",
-                fontsize=10.0,
+                fontsize=text_size("note"),
                 color=NEUTRAL_COLOR,
             )
             if not columns:
@@ -3787,7 +3799,7 @@ def plot_top_down_learning_history(
                 f"{_count(initial, 'initial design')}, then "
                 f"{_count(int(np.sum(evaluated)), 'evaluated design')} in "
                 f"{_count(numbers.size, 'round')}",
-                fontsize=11.0,
+                fontsize=text_size("panel_title"),
                 color=NEUTRAL_COLOR,
             )
             figure.align_ylabels()
