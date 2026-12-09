@@ -711,13 +711,16 @@ def test_gradient_arrows_start_at_actual_sparse_step_origin() -> None:
     assert_allclose(directions[0].get_offsets(), [[0.5, 0.25]], atol=1e-12)
 
 
-def test_gradient_arrow_head_stays_within_a_short_vector() -> None:
+@pytest.mark.parametrize("mutation_aspect", [1.0, 2.0])
+def test_gradient_arrow_head_stays_within_a_short_vector(mutation_aspect: float) -> None:
     """The head of a short gradient arrow shrinks and does not extend behind the arrow origin."""
     plotted = plot_point_gradient_progress(
         sparse_gradient_result(),
         arrow_scale=3e-3,
         show_contour=False,
-        style_options=ProgressStyleOptions(gradient_arrow={"gid": "gradient"}),
+        style_options=ProgressStyleOptions(
+            gradient_arrow={"gid": "gradient", "mutation_aspect": mutation_aspect}
+        ),
     )
     plotted.figure.canvas.draw()
     axis = plotted.axes[0]

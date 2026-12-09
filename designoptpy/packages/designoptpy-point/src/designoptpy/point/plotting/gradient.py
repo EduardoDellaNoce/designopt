@@ -508,8 +508,10 @@ class _ArrowHead(FancyArrowPatch):
 
     A head of fixed size on a very short vector extends behind the vector origin. Each draw
     measures the vector on the screen, after the three-dimensional projection, and shrinks the
-    head with its outline to at most that length. A vector shorter than the outline of the
-    smallest head, which includes a vector of zero drawn length, gets no head.
+    head with its outline to at most that length. The cap uses the head geometry of the curve
+    arrow styles, such as ``"-|>"``, after the ``mutation_aspect`` distortion. A vector shorter
+    than the outline of the smallest head, which includes a vector of zero drawn length, gets no
+    head.
 
     Parameters
     ----------
@@ -540,17 +542,27 @@ class _ArrowHead(FancyArrowPatch):
         start, tip = self._plane_ends
         screen = self.get_transform().transform(np.vstack((start, tip)))
         length = float(np.hypot(*(screen[1] - screen[0])))
+        if not length > 0.0:
+            return
         # Matplotlib draws the outline of the head (line width w) from the tip back: the head
         # triangle starts w / (2 sin t) behind the tip (t is the half angle of the head), and
-        # the outline ends w / 2 behind the base. The rest of the length holds the triangle,
-        # head_length mutation scales long; the mutation scale and w are in points.
+        # the outline ends w / 2 behind the base. The triangle is head_length mutation scales
+        # long and 2 head_width wide; the mutation scale and w are in points.
         style = self.get_arrowstyle()
         head_length = float(getattr(style, "head_length", 0.4))
         head_width = float(getattr(style, "head_width", 0.2))
         points = cast(float, renderer.points_to_pixels(1.0))
         half_width = 0.5 * float(self.get_linewidth()) * points
-        outline = half_width * np.hypot(head_length, head_width) / head_width + half_width
-        scale = min(self._largest_scale, (length - outline) / (head_length * points))
+        pad = half_width * np.hypot(head_length, head_width) / head_width
+        # With a mutation aspect a, Matplotlib divides the screen y coordinates by a, builds the
+        # head, and multiplies them by a again. The head then reaches (pad + scale (head_length
+        # + head_width skew)) / squeeze behind the tip, for the unit screen direction (dx, dy).
+        aspect = float(self.get_mutation_aspect())
+        dx, dy = (screen[1] - screen[0]) / length
+        squeeze = float(np.hypot(dx, dy / aspect))
+        skew = abs(dx * dy * (aspect - 1.0 / aspect))
+        room = squeeze * (length - half_width) - pad
+        scale = min(self._largest_scale, room / ((head_length + head_width * skew) * points))
         if not scale > 0.0:
             return
         # The patch spans the last thousandth of the vector: the span sets only the direction.
