@@ -321,8 +321,9 @@ pub enum SceneSymbol {
 /// One legend entry of a scene: a label, its color, and the symbol of its primitives.
 #[derive(Clone, Debug)]
 pub struct SceneLegendEntry {
-    /// Plain text, escaped when drawn. An empty label draws no legend entry, but the primitives of
-    /// its color stay drawn. A scene whose entries all have empty labels draws no legend.
+    /// Entry text, escaped and drawn with the markup of `FigureOptions::interpreter`. An empty
+    /// label draws no legend entry, but the primitives of its color stay drawn. A scene whose
+    /// entries all have empty labels draws no legend.
     pub label: String,
     /// Red, green, and blue components.
     pub color: [u8; 3],

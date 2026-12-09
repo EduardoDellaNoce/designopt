@@ -37,9 +37,9 @@ use crate::{
 use std::fmt::Write;
 
 // Text sizes come from `FigureOptions` through `FigureText`: tick labels and the root group take
-// the axes size, axis labels and color-key titles the label size, the title the title size,
-// method and count notes the general text size, and legend entries the legend size. A legend
-// row is 1.5 legend sizes high. Layout bands grow with the text that they hold.
+// the axes size, axis labels and color-key titles the label size, the title the title size, and
+// legend entries and the method and count notes the legend size. A legend row is 1.3 legend
+// sizes high. Layout bands grow with the text that they hold.
 
 /// Marker shape. All shapes of one radius enclose the same area, so peers have equal weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
