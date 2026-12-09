@@ -62,7 +62,9 @@ use std::time::Instant;
 
 use crate::applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
-use designopt_plotting::style::{BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
+use designopt_plotting::style::{
+    BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PERIWINKLE, PURPLE, YELLOW,
+};
 use designopt_plotting::{
     AxesOptions, BoxSceneStyle, Camera3d, CoordinateOrder, FigureOptions, HistogramBins,
     HistogramMarker, Line3d, LinePattern, NamedPlot, OverlayGeometry, OverlayLayer, OverlayOptions,
@@ -84,9 +86,9 @@ use crate::uav_results::{
 };
 use crate::uav_seed_search::UavProblem;
 
-/// One color per product (zero-based) and per group of an assignment: the four item colors and dark grey.
-/// Green and red stay reserved for good and bad designs.
-pub const PRODUCT_COLORS: [[u8; 3]; 5] = [BLUE, CYAN, YELLOW, PURPLE, NEUTRAL_COLOR];
+/// One color per product (zero-based) and per group of an assignment: the first five item colors.
+/// Green and red stay reserved for good and bad designs, and dark grey for reference lines.
+pub const PRODUCT_COLORS: [[u8; 3]; 5] = [BLUE, CYAN, YELLOW, PURPLE, PERIWINKLE];
 
 /// Color of the catalogue hull: black.
 pub const HULL_COLOR: [u8; 3] = [0, 0, 0];

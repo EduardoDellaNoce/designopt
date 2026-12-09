@@ -64,7 +64,7 @@
 
 use designopt_core::{DesignOptError, Result, format_general};
 use designopt_plotting::style::{
-    FIELD_LINE_COLOR, FigureColumn, FigureShape, NEUTRAL_COLOR, item_color,
+    FIELD_LINE_COLOR, FigureColumn, FigureShape, ITEMS_PER_LINE_STYLE, NEUTRAL_COLOR, item_color,
 };
 use designopt_plotting::{
     AxesOptions, AxisScale, ContourLayer, CoordinateOrder, FieldLimits, FigureOptions, LinePattern,
@@ -637,7 +637,7 @@ pub fn lesson_table_lines(lesson: &PointLesson, summaries: &[PointRunSummary]) -
 ///   `"objective contours"`); the zero level of every inequality column (`NEUTRAL_COLOR`, solid,
 ///   `"inequality boundary k"`) and of every equality column (`item_color(3)`, dashed,
 ///   `"equality boundary k"`), `k` from 1; then the path of each run with lines and markers
-///   (`item_color(i)`, marker shape `i mod 4`, dashed from the fifth run, legend the method name);
+///   (`item_color(i)`, marker shape `i mod 4`, dashed from the seventh run, legend the method name);
 ///   and last the analytical minima as `NEUTRAL_COLOR` markers (`"analytical minimum"`), on top of
 ///   the paths, which often end on a minimum. Title `"Search paths on objective contours"`, axis
 ///   labels `x1` and `x2`.
@@ -783,7 +783,7 @@ pub fn lesson_figures(
                 .collect(),
             color: item_color(index),
             style: SeriesStyle::LineAndMarkers(CoordinateOrder::AsProvided),
-            dashed: index >= 4,
+            dashed: index >= ITEMS_PER_LINE_STYLE,
         })
         .collect();
     // Above the paths, which often end on a minimum.
@@ -837,7 +837,7 @@ pub fn lesson_figures(
                 color: item_color(index),
                 // Only ordered curves mark a missing value on the axis.
                 style: SeriesStyle::LineAndMarkers(CoordinateOrder::StrictlyIncreasing),
-                dashed: index >= 4,
+                dashed: index >= ITEMS_PER_LINE_STYLE,
             }
         })
         .collect();

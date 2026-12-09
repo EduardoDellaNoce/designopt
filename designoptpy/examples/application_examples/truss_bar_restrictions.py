@@ -573,8 +573,7 @@ def plot_bar_restrictions(axes: Axes, result: BarRestrictionResult) -> tuple[Lin
     The horizontal axis is the outer radius in centimetres and the vertical axis the wall
     thickness in millimetres. The sections with ``satisfies_all`` appear as dots with the gid
     ``valid-sections``; no dots are drawn when no section qualifies. Each boundary line has the
-    gid ``boundary-<name>``, with hyphens for spaces. The fifth line repeats the first color,
-    because only four item colors exist; its own dash pattern tells it apart.
+    gid ``boundary-<name>``, with hyphens for spaces, and its own item color and line style.
 
     Parameters
     ----------
@@ -596,7 +595,6 @@ def plot_bar_restrictions(axes: Axes, result: BarRestrictionResult) -> tuple[Lin
     """
     from designoptpy.core.plotting.style import GOOD_COLOR, ITEM_LINESTYLES, item_color
 
-    styles = (*ITEM_LINESTYLES, (0, (5, 1, 1, 1, 1, 1)))
     accepted = result.samples[result.satisfies_all]
     if accepted.shape[0]:
         axes.scatter(
@@ -619,7 +617,7 @@ def plot_bar_restrictions(axes: Axes, result: BarRestrictionResult) -> tuple[Lin
             boundary * 1000.0,
             linewidth=1.5,
             color=item_color(index),
-            linestyle=styles[index],
+            linestyle=ITEM_LINESTYLES[index],
             label=name.capitalize(),
             gid=f"boundary-{name.replace(' ', '-')}",
             zorder=2,

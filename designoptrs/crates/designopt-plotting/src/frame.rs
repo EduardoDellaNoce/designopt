@@ -115,9 +115,12 @@ pub(crate) enum Handle {
     /// An open marker of an [`OpenShape`] (white inside, colored outline), for start and final
     /// designs, as [`open_shape_svg`] draws it.
     OpenShapeMarker { edge: [u8; 3], shape: OpenShape },
-    /// A short arrow pointing right, for vector arrows such as gradients: a 20-pixel shaft and a
-    /// 9-pixel head.
-    VectorArrow { color: [u8; 3] },
+    /// A short arrow pointing right, for vector arrows such as gradients: a 20-pixel shaft with the
+    /// SVG dash array `dash` (`None` is solid) and a filled 9-pixel head.
+    VectorArrow {
+        color: [u8; 3],
+        dash: Option<&'static str>,
+    },
     /// A support triangle with its apex up, as [`support_svg`] draws it at a supported node:
     /// filled for a pinned support, white inside for a roller support.
     Support { filled: bool },
@@ -2117,11 +2120,12 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
         Handle::OpenShapeMarker { edge, shape } => {
             open_shape_svg(svg, *shape, x + 7.0, middle, 4.5, *edge, 1.4);
         }
-        Handle::VectorArrow { color } => {
+        Handle::VectorArrow { color, dash } => {
             let stroke = hex(*color);
+            let dash = dash.map_or(String::new(), |d| format!(" stroke-dasharray=\"{d}\""));
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h20\" stroke=\"{stroke}\" stroke-width=\"1.5\" fill=\"none\"/><path d=\"M{:.2},{middle:.2}l-9,-3.5v7Z\" fill=\"{stroke}\"/>",
+                "<path d=\"M{x:.2},{middle:.2}h20\" stroke=\"{stroke}\" stroke-width=\"1.5\"{dash} fill=\"none\"/><path d=\"M{:.2},{middle:.2}l-9,-3.5v7Z\" fill=\"{stroke}\"/>",
                 x + 29.0
             )
             .unwrap();
@@ -2444,10 +2448,10 @@ fn draw_colorbar(
 /// Every band has the same height. Band `b` of `B` takes `map.color(b / max(B - 1, 1))`. Each
 /// inner edge gets a thin line across the bar; a field key draws it in the contour-line color,
 /// so the key shows the drawn contour lines. Edges are labeled from the lowest one: every edge
-/// when at most nine edges exist and they are one text line apart, otherwise every second edge
-/// (or a larger stride that keeps one text line between labels). A text line is the tick-label
-/// size `size` plus 4 pixels. The highest edge is always labeled; a strided label closer to it
-/// than one text line is left out. Tick marks go to `path`.
+/// when the edges are one text line apart, otherwise every second edge or the smallest larger
+/// stride that keeps one text line between labels. A text line is the tick-label size `size`
+/// plus 4 pixels. The highest edge is always labeled; a strided label closer to it than one text
+/// line is left out. Tick marks go to `path`.
 #[allow(
     clippy::too_many_arguments,
     reason = "The output buffers, the map, the edges, the key rectangle, and the text size are distinct inputs of one key."
@@ -2509,7 +2513,7 @@ fn draw_bands(
     )
     .unwrap();
     let spacing = size + 4.0;
-    let stride = (if edges.len() <= 9 { 1 } else { 2 }).max((spacing / block).ceil() as usize);
+    let stride = ((spacing / block).ceil() as usize).max(1);
     let last = edges.len().saturating_sub(1);
     for (index, &edge) in edges.iter().enumerate() {
         let labeled =

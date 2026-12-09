@@ -19,6 +19,27 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Numbers round to three significant digits before they choose their form, as in DesignOptPy:
   3609.5 reads "3610", not "3609", and 99960 reads "1×10^5".
 - The end marker of a point-result design path is labeled "final design", not "final".
+- `style::ITEM_COLORS` has eight colors: blue, cyan, yellow, purple, and the new constants
+  `PERIWINKLE` (`#8888EE`), `DARK_BROWN` (`#664400`), `ULTRAMARINE` (`#1100EE`), and `MAUVE`
+  (`#BB88AA`). Simulated protanopia, deuteranopia, and tritanopia keep every role pair at least
+  CIEDE2000 11.5 apart, except blue and the good green (8.6 under tritanopia).
+- New `style::ITEMS_PER_LINE_STYLE` (6): item lines change dash pattern after every six items, so
+  items 7 and 8 are dashed and the first 24 items differ in color or dash pattern.
+- The batch views and the SSO comparison views give up to eight runs their own item color, not a
+  darker shade of a repeated color.
+- New `style::INFEASIBLE_RING_COLOR` (`#77333C`, the bad red at half brightness) colors the rings
+  of physically infeasible designs in the projections.
+- The contour background runs from white to `#97A8BA` (`FIELD_HIGH`), with contour lines in
+  `#6F7E8E` (`FIELD_LINE_COLOR`), so the bands stay visible on a light screen.
+- The level key labels every level when the labels fit, else every n-th level with the smallest n
+  that fits.
+- The infeasible-region hatch of the point views is finer (6 px instead of 9 px).
+- The gradient arrow of the gradient progress view has a short-dashed shaft (`3 2`) and a solid
+  head, in the view and in its legend. The search direction stays solid. In the three-variable
+  view, the dash applies after projection, so it also shows on arrows near the view direction.
+  `Handle::VectorArrow` has a new `dash` field.
+- Examples: the fifth UAV product takes the fifth item color (`PERIWINKLE`), not the dark grey of
+  reference lines.
 - `FigureShape` has seven shapes, named by side ratio and orientation: `DoubleLandscape` (2:1),
   `GoldenLandscape` (the default), `IsoLandscape` (the ISO 216 ratio, sqrt 2), `Square`,
   `IsoPortrait`, `GoldenPortrait`, and `DoublePortrait` (1:2). `Landscape` and `Portrait` are
@@ -43,7 +64,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   cumulative-evaluation axis.
 - sso_metric_views: off-scale values get thin arrows or one bracket, a dashed connector, and one
   caption note that names the series.
-- sso_metric_views: item views of 5 to 16 items split into stacked panels of at most four items;
+- sso_metric_views: item views of 7 to 24 items split into stacked panels of at most six items;
   IntervalBounds shows one swatch key and the trimmed-away band.
 - sso_metric_views: NormalizedMeasureSample uses the 8-decade log range, fits the purity axis, draws
   open direction heads, and places callouts with leader lines clear of the path and markers.

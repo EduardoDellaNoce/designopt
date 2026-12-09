@@ -25,6 +25,28 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - SSO time axes write a whole number without decimals ("0, 0.25, 0.50").
 - The 3-D classifier views write their tick labels with one decimal count per axis.
 - The end marker of a point design path is labeled "final design", not "final".
+- `ITEM_COLORS` has eight colors: blue, cyan, yellow, purple, periwinkle `#8888EE`, dark brown
+  `#664400`, ultramarine `#1100EE`, and mauve `#BB88AA`. Simulated protanopia, deuteranopia, and
+  tritanopia keep every role pair at least CIEDE2000 11.5 apart, except blue and the good green
+  (8.6 under tritanopia). `ITEM_LINESTYLES` has eight entries.
+- New `ITEMS_PER_LINE_STYLE` (6): item lines change line style after every six items, so items 7
+  and 8 are dashed and the first 24 items differ in color or line style.
+- The batch views give up to eight runs their own item color, not a darker shade of a repeated
+  color.
+- `SIGNED_COLORMAP` runs from blue through grey to ochre instead of purple.
+- New `INFEASIBLE_RING_COLOR` (`#77333C`, the bad red at half brightness) colors the rings of
+  physically infeasible designs in the projections and in the Box X-Ray.
+- The contour background of the point views runs from white to `#97A8BA`, with contour lines in
+  `#6F7E8E`, so the bands stay visible on a light screen.
+- The level key of a contour background labels every level when the labels fit, else every n-th
+  level with the smallest n that fits. The top level is always labeled.
+- The infeasible-region hatch of the point views is finer (`"////"`).
+- The gradient arrow of the gradient progress view has a short-dashed shaft and a solid head, in
+  the view and in its legend. The search direction stays solid. `gradient_arrow` options are now
+  `FancyArrowPatch` properties. The head shrinks to the drawn length of a short arrow and is left
+  out when its outline alone does not fit.
+- Examples: the fifth UAV product takes the fifth item color (periwinkle), not the dark grey of
+  reference lines.
 - `figure_size` has seven shapes, named by side ratio and orientation: `"double_landscape"` (2:1),
   `"golden_landscape"` (the default), `"iso_landscape"` (the ISO 216 ratio, sqrt 2), `"square"`,
   `"iso_portrait"`, `"golden_portrait"`, and `"double_portrait"` (1:2). The names `"landscape"`
@@ -55,7 +77,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - plot_box_metrics: off-scale values get thin arrows or one bracket, a dashed connector, and one
   caption note that names the series.
 - plot_box_metrics: a caption note names the iterations where a recorded value is not finite.
-- plot_box_metrics: item views of 5 to 16 items split into stacked panels of at most four items,
+- plot_box_metrics: item views of 7 to 24 items split into stacked panels of at most six items,
   each with its own key; interval-width axes fit the data; interval bounds show the trimmed-away
   band.
 - plot_box_metrics: NormalizedMeasureSample uses the 8-decade log range, marks smaller measures at

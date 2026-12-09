@@ -92,6 +92,7 @@ from matplotlib.lines import Line2D
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.io import RunResultsValue
 from designoptpy.core.plotting import (
+    ITEMS_PER_LINE_STYLE,
     NEUTRAL_COLOR,
     darker_color,
     figure_style,
@@ -116,8 +117,8 @@ The logarithmic spacing keeps the low valleys of the Rosenbrock and Himmelblau f
 next to their steep walls."""
 
 _MARKERS: Final[tuple[str, ...]] = ("o", "s", "D", "^", "v")
-"""Marker shape of run ``i``: ``_MARKERS[i % 5]``. The fifth and later runs repeat the four item
-colors, so their marker shape and dashed line keep them apart."""
+"""Marker shape of run ``i``: ``_MARKERS[i % 5]``. The seventh and later runs also take a dashed
+line (see :data:`~designoptpy.core.plotting.style.ITEMS_PER_LINE_STYLE`)."""
 
 _GRID_POINTS: Final = 201
 """Grid points per axis of the constraint-boundary evaluation of the path figure."""
@@ -582,10 +583,11 @@ def _plot_run(axes: Axes, x: FloatArray, y: FloatArray, index: int, label: str, 
 
     Notes
     -----
-    The fifth and later runs repeat the four item colors, so their dashed line and their marker
-    shape keep them apart. Cyan and yellow are light, so a thin line in these colors would fade
-    on white; the line and marker edge of a light color are therefore drawn darker, as in the
-    history lines of the point views.
+    The seventh and later runs take a dashed line, because the seventh and eighth item colors
+    need a second cue and later runs repeat the colors
+    (:data:`~designoptpy.core.plotting.style.ITEMS_PER_LINE_STYLE`). Cyan and yellow are
+    light, so a thin line in these colors would fade on white. The line and marker edge of a
+    light color are therefore drawn darker, as in the history lines of the point views.
     """
     color = item_color(index)
     light = is_light_color(color)
@@ -598,7 +600,7 @@ def _plot_run(axes: Axes, x: FloatArray, y: FloatArray, index: int, label: str, 
         markerfacecolor=color,
         markeredgecolor=darker_color(color, 0.6) if light else color,
         linewidth=1.5,
-        linestyle="--" if index >= 4 else "-",
+        linestyle="--" if index >= ITEMS_PER_LINE_STYLE else "-",
         label=label,
         gid=gid,
     )

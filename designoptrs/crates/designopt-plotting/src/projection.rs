@@ -9,7 +9,8 @@ use crate::sso_frame::{
     tick_markup, wrap,
 };
 use crate::style::{
-    BAD_COLOR, BLUE, GOOD_COLOR, GUIDE_COLOR, MarkerShape, NEUTRAL_COLOR, darker_color,
+    BAD_COLOR, BLUE, GOOD_COLOR, GUIDE_COLOR, INFEASIBLE_RING_COLOR, MarkerShape, NEUTRAL_COLOR,
+    darker_color,
 };
 use crate::{AxesOptions, FigureOptions, Result, SvgPlot, invalid};
 use ndarray::ArrayView2;
@@ -1024,7 +1025,7 @@ fn projection_panel(
             &style.infeasible_options,
             (
                 MarkerShape::Circle,
-                darker_color(BAD_COLOR, 0.75),
+                INFEASIBLE_RING_COLOR,
                 true,
                 // About 1.5 times the diameter of a requirement mark, so a ring leaves a gap
                 // around the mark inside it.

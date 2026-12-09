@@ -33,13 +33,20 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.backend_bases import RendererBase
+from matplotlib.backends.backend_agg import RendererAgg
+from matplotlib.backends.backend_mixed import MixedModeRenderer
 from matplotlib.collections import PathCollection
 from matplotlib.font_manager import FontProperties
+from matplotlib.legend import Legend
+from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch, Rectangle
+from matplotlib.path import Path
 from matplotlib.patheffects import withStroke
 from matplotlib.text import Annotation
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
+from matplotlib.transforms import Transform
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
@@ -440,6 +447,236 @@ def _spatial_quiver(
     return arrow
 
 
+GRADIENT_SHAFT_DASHES: tuple[float, tuple[float, float]] = (0.0, (1.5, 1.0))
+"""Dash pattern of the gradient-arrow shaft, in units of the 1.5-point line width.
+
+Matplotlib scales a dash pattern by the line width, so the dashes are 2.25 points long with
+1.5-point gaps: clearly shorter than the 3.7-point dashes of the grey step line.
+"""
+
+
+def _dashed_spatial_arrow(
+    axis: Axes,
+    start: np.ndarray,
+    delta: np.ndarray,
+    options: Mapping[str, object],
+) -> list[Artist]:
+    """Draw one arrow with a patterned shaft and a solid filled head, in data units.
+
+    A quiver arrow is one filled polygon, so its shaft cannot be dashed. This arrow is two
+    patches instead: a shaft along the whole vector with the ``linestyle`` of ``options``, and
+    an :class:`_ArrowHead` at the tip. Three-dimensional shafts use :class:`_Arrow3D`.
+
+    Parameters
+    ----------
+    axis : Axes
+        Target axes; three-coordinate vectors require ``Axes3D``.
+    start : np.ndarray
+        Arrow origin, shape (2,) or (3,).
+    delta : np.ndarray
+        Arrow displacement, the shape of ``start``.
+    options : Mapping[str, object]
+        ``FancyArrowPatch`` properties of both parts, such as ``color``, ``linestyle``, and
+        ``gid``. The head is always solid.
+
+    Returns
+    -------
+    list[Artist]
+        The shaft and the head, or no artist for a zero ``delta``.
+    """
+    if not np.any(delta):
+        return []
+    tip = start + delta
+    shaft_options = _artist_options({"arrowstyle": "-"}, options)
+    head_options = _artist_options(
+        {"arrowstyle": "-|>", "mutation_scale": 14.0},
+        {**options, "linestyle": "-", "label": "_nolegend_"},
+    )
+    shaft: Artist
+    if start.size == 2:
+        shaft = axis.add_patch(
+            FancyArrowPatch(
+                (float(start[0]), float(start[1])),
+                (float(tip[0]), float(tip[1])),
+                **{"shrinkA": 0.0, "shrinkB": 0.0, **shaft_options},
+            )
+        )
+    else:
+        shaft = axis.add_artist(_Arrow3D(start, tip, **shaft_options))
+    # The head lies on the shaft, so it does not change the data limits.
+    return [shaft, axis.add_artist(_ArrowHead(start, tip, **head_options))]
+
+
+class _ArrowHead(FancyArrowPatch):
+    """Filled head at the tip of one vector that never reaches behind the vector origin.
+
+    A head of fixed size on a very short vector extends behind the vector origin. Each draw
+    measures the vector on the screen, after the three-dimensional projection, and the head path
+    that the arrow style builds for it. The draw then shrinks the head until the path and its
+    outline end at or ahead of the origin. This cap holds for every arrow style, mutation aspect,
+    join style, and cap style. A vector too short for the outline of the smallest head, which
+    includes a vector of zero drawn length, gets no head.
+
+    Parameters
+    ----------
+    start, tip : np.ndarray
+        Data coordinates of the vector origin and tip, shape (2,) or (3,); three coordinates
+        require ``Axes3D``.
+    **options : object
+        Settable ``FancyArrowPatch`` properties. ``mutation_scale`` is the largest head size,
+        in points.
+    """
+
+    def __init__(self, start: np.ndarray, tip: np.ndarray, **options: object) -> None:
+        super().__init__((0.0, 0.0), (0.0, 0.0), arrowstyle="-|>", shrinkA=0.0, shrinkB=0.0)
+        self.update(options)
+        self._ends = (np.asarray(start, dtype=np.float64), np.asarray(tip, dtype=np.float64))
+        self._largest_scale = float(self.get_mutation_scale())
+        self._plane_ends = (self._ends[0][:2], self._ends[1][:2])
+
+    def do_3d_projection(self, renderer: object = None) -> float:
+        """Project both ends into the axes plane; return the nearest depth for the draw order."""
+        (x0, y0, z0), (x1, y1, z1) = self._ends
+        xs, ys, zs = proj3d.proj_transform((x0, x1), (y0, y1), (z0, z1), self.axes.M)  # type: ignore[union-attr]
+        self._plane_ends = (np.array([xs[0], ys[0]]), np.array([xs[1], ys[1]]))
+        return float(np.min(zs))
+
+    def draw(self, renderer: RendererBase) -> None:
+        """Draw the head, capped to the screen length of the vector."""
+        start, tip = self._plane_ends
+        screen = self.get_transform().transform(np.vstack((start, tip)))
+        length = float(np.hypot(*(screen[1] - screen[0])))
+        if not length > 0.0:
+            return
+        # The patch spans the last thousandth of the vector: the span sets only the direction.
+        base = tip - 1e-3 * (tip - start)
+        self.set_positions((float(base[0]), float(base[1])), (float(tip[0]), float(tip[1])))
+        # FancyArrowPatch.draw sets this pixels-per-point factor; get_path needs it before that.
+        self._dpi_cor = float(cast(float, renderer.points_to_pixels(1.0)))
+        direction = (screen[1] - screen[0]) / length
+        room = length - self._outline_reach(renderer)
+        largest = self._largest_scale
+        full = self._reach_behind(largest, screen[1], direction)
+        if full.size == 0:
+            return
+        if np.max(full) > room:
+            # Each head vertex of the built-in styles moves linearly with the mutation scale.
+            # Two scales give that line for each vertex, and the smallest scale at which a
+            # vertex reaches the room is the cap.
+            half = self._reach_behind(0.5 * largest, screen[1], direction)
+            if half.shape != full.shape:
+                return
+            growth = (full - half) / (0.5 * largest)
+            offset = full - growth * largest
+            if np.any((growth <= 0.0) & (offset > room)):
+                return
+            growing = growth > 0.0
+            scale = float(np.min((room - offset[growing]) / growth[growing]))
+            if not scale > 0.0:
+                return
+            # A custom style can move its vertices in another way, so check the capped head.
+            capped = self._reach_behind(scale, screen[1], direction)
+            if capped.size == 0 or np.max(capped) > room + 1e-6:
+                return
+        super().draw(renderer)
+
+    def _reach_behind(self, scale: float, tip: np.ndarray, direction: np.ndarray) -> np.ndarray:
+        """Set the mutation scale; return how far each head vertex lies behind the tip.
+
+        Parameters
+        ----------
+        scale : float
+            Mutation scale of the head, in points; positive.
+        tip, direction : np.ndarray
+            Screen position of the tip and unit screen direction of the vector, shape (2,).
+
+        Returns
+        -------
+        np.ndarray
+            Distance of each drawn path vertex behind the tip along ``direction``, in pixels.
+        """
+        self.set_mutation_scale(scale)
+        path = self.get_path()
+        drawn = np.asarray(path.vertices)
+        if path.codes is not None:
+            drawn = drawn[np.asarray(path.codes) != Path.CLOSEPOLY]
+        return np.asarray((tip - self.get_transform().transform(drawn)) @ direction)
+
+    def _outline_reach(self, renderer: RendererBase) -> float:
+        """Return how far the outline of the head can reach beyond its path, in pixels.
+
+        Notes
+        -----
+        Round and bevel joins and butt and round caps stay within half the line width of the
+        path. A projecting cap reaches sqrt(2) half line widths. A miter tip ends at most the
+        miter limit times half the line width from its vertex. Matplotlib does not set the miter
+        limit: Agg, the raster renderer, uses the line width in pixels; PDF, PostScript, and
+        Cairo use 10; SVG uses 4. A vector file can hold rasterized parts: Matplotlib's mixed-mode
+        renderer then draws through Agg, and the limit of that active renderer applies.
+        """
+        width = float(self.get_linewidth()) * float(cast(float, renderer.points_to_pixels(1.0)))
+        factor = float(np.sqrt(2.0)) if self.get_capstyle() == "projecting" else 1.0
+        if self.get_joinstyle() == "miter":
+            # MixedModeRenderer keeps its active (vector or raster) renderer in ``_renderer``.
+            active = renderer._renderer if isinstance(renderer, MixedModeRenderer) else renderer
+            factor = max(factor, width if isinstance(active, RendererAgg) else 10.0)
+        return 0.5 * width * factor
+
+
+class _ArrowKey(Line2D):
+    """Legend proxy of a vector arrow, drawn by :class:`_ArrowKeyHandler`.
+
+    Parameters
+    ----------
+    color : object
+        Matplotlib color of the arrow.
+    shaft_style : object
+        Matplotlib line style of the shaft, such as ``"-"`` or :data:`GRADIENT_SHAFT_DASHES`.
+    """
+
+    def __init__(self, color: object, shaft_style: object) -> None:
+        super().__init__([], [], color=cast(Any, color), linewidth=1.5)
+        self.shaft_style = shaft_style
+
+
+class _ArrowKeyHandler(HandlerBase):
+    """Legend handler that draws an :class:`_ArrowKey` as a shaft with a filled head."""
+
+    def create_artists(
+        self,
+        legend: Legend,
+        orig_handle: Artist,
+        xdescent: float,
+        ydescent: float,
+        width: float,
+        height: float,
+        fontsize: float,
+        trans: Transform,
+    ) -> list[Artist]:
+        """Return the shaft and the head of the key of ``orig_handle``."""
+        key = cast(_ArrowKey, orig_handle)
+        middle = height / 2.0 - ydescent
+        left, right = -xdescent, width - xdescent
+        common: dict[str, Any] = {
+            "color": key.get_color(),
+            "linewidth": key.get_linewidth(),
+            "shrinkA": 0.0,
+            "shrinkB": 0.0,
+            "transform": trans,
+        }
+        shaft = FancyArrowPatch(
+            (left, middle), (right, middle), arrowstyle="-", linestyle=key.shaft_style, **common
+        )
+        head = FancyArrowPatch(
+            (right - 1.0, middle), (right, middle), arrowstyle="-|>", mutation_scale=14.0, **common
+        )
+        return [shaft, head]
+
+
+# The handler serves only the arrow keys of this module, so other legends are unchanged.
+Legend.update_default_handler_map({_ArrowKey: _ArrowKeyHandler()})
+
+
 class _Arrow3D(FancyArrowPatch):
     """Arrow between two points of three-dimensional axes, drawn in the screen plane.
 
@@ -817,24 +1054,26 @@ def plot_point_gradient_progress(
             math_fontfamily=plt.rcParams["mathtext.fontset"],
         )
         # The arrows lie above the step-end and final-design markers, so their heads stay visible.
+        # The gradient arrow has a short-dashed shaft (GRADIENT_SHAFT_DASHES), so it differs from
+        # the solid search-direction arrow also when color is lost.
         gradient_options = _artist_options(
-            {"color": item_color(3), "linewidth": 1.5, "label": "gradient (ascent)", "zorder": 4.3},
+            {
+                "color": item_color(3),
+                "linewidth": 1.5,
+                "linestyle": GRADIENT_SHAFT_DASHES,
+                "label": "gradient (ascent)",
+                "zorder": 4.3,
+            },
             styles.gradient_arrow,
         )
         search_options = _artist_options(
             {"color": item_color(0), "linewidth": 1.5, "label": "search direction", "zorder": 4.3},
             styles.search_direction_arrow,
         )
-        # Proxy symbols list the arrows, which each frame creates again.
+        # Proxy symbols list the arrows, which each frame creates again. Each key draws the
+        # shaft (solid or dashed) and the filled head of its arrow.
         arrow_symbols = [
-            Line2D(
-                [],
-                [],
-                linestyle="None",
-                marker=r"$\rightarrow$",
-                markersize=14.0,
-                color=options.get("color"),
-            )
+            _ArrowKey(options.get("color", NEUTRAL_COLOR), options.get("linestyle", "-"))
             for options in (gradient_options, search_options)
         ]
         full_limits = [
@@ -941,8 +1180,8 @@ def plot_point_gradient_progress(
                 (step.gradient, step.search_direction),
                 bounds_high[:dimension] - bounds_low[:dimension],
             )
-            vector_artists.append(
-                _spatial_quiver(
+            vector_artists.extend(
+                _dashed_spatial_arrow(
                     iteration_axis,
                     previous,
                     gradient_scale * np.asarray(step.gradient, dtype=np.float64),

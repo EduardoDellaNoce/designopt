@@ -751,6 +751,11 @@ pub(crate) struct SceneRenderExtras {
     /// of two labels uses the mean of their font sizes as the box height, which is the shared
     /// size when both sizes are equal. Default: empty, so every label uses the shared style.
     pub(crate) label_styles: Vec<SceneLabelStyle>,
+    /// SVG dash array that replaces the pattern of each scene line, in the order of
+    /// `Scene3d::lines`, such as the short dashes of a gradient-arrow shaft. The dash applies
+    /// after projection, with butt caps, so its dashes and gaps keep their screen length. A line
+    /// without an entry, or with `None`, keeps its pattern. Default: empty.
+    pub(crate) line_dashes: Vec<Option<&'static str>>,
 }
 
 /// Text style of one scene label, for [`SceneRenderExtras::label_styles`].
@@ -789,6 +794,7 @@ impl Default for SceneRenderExtras {
             supports: Vec::new(),
             box_axes: true,
             label_styles: Vec::new(),
+            line_dashes: Vec::new(),
         }
     }
 }
@@ -818,6 +824,7 @@ pub(crate) fn render_scene(
         supports,
         box_axes,
         label_styles,
+        line_dashes,
     } = extras;
     // The scene title is the plot title. A figure has one title line, so only one of the two
     // titles may be set.
@@ -1390,12 +1397,13 @@ pub(crate) fn render_scene(
             ));
         }
     }
-    for l in &scene.lines {
+    for (index, l) in scene.lines.iter().enumerate() {
         if l.points.iter().all(finite) {
             let q = l.points.map(project);
+            let dash = line_dashes.get(index).copied().flatten();
             // A segment sorts by its midpoint, so a marker at its near end is drawn after it and a
             // marker behind it is drawn before it.
-            draw.push(((q[0][2] + q[1][2]) / 2.0, Primitive::Line(q, l)));
+            draw.push(((q[0][2] + q[1][2]) / 2.0, Primitive::Line(q, l, dash)));
         }
     }
     // Opaque triangles sort one by one. Translucent triangles of one color and opacity form one
@@ -1487,7 +1495,7 @@ pub(crate) fn render_scene(
     // Dashed reference segments come first, below all data; labels come last, above every
     // line and face, so no member crosses its number.
     draw.sort_by_key(|(_, primitive)| match primitive {
-        Primitive::Line(_, line) if line.pattern == LinePattern::Dashed => 0,
+        Primitive::Line(_, line, _) if line.pattern == LinePattern::Dashed => 0,
         Primitive::Label(..) => 2,
         _ => 1,
     });
@@ -1521,24 +1529,26 @@ pub(crate) fn render_scene(
                     1.0,
                 );
             }
-            Primitive::Line(p, style) => {
+            Primitive::Line(p, style, replaced_dash) => {
                 let (a, b) = (
                     canvas.point(p[0][0], p[0][1]),
                     canvas.point(p[1][0], p[1][1]),
                 );
+                // Round caps would fill the short gaps of a replaced dash.
+                let (cap, dash) = match replaced_dash {
+                    Some(dash) => ("butt", Some(*dash)),
+                    None => ("round", style.pattern.dash_array()),
+                };
                 write!(
                     canvas.svg,
-                    "<path d=\"M{:.3},{:.3}L{:.3},{:.3}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\"{}{}/>",
+                    "<path d=\"M{:.3},{:.3}L{:.3},{:.3}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"{cap}\"{}{}/>",
                     a.0,
                     a.1,
                     b.0,
                     b.1,
                     rgb(crate::frame::line_color(style.color)),
                     style.width,
-                    style
-                        .pattern
-                        .dash_array()
-                        .map(|dash| format!(" stroke-dasharray=\"{dash}\""))
+                    dash.map(|dash| format!(" stroke-dasharray=\"{dash}\""))
                         .unwrap_or_default(),
                     if style.pattern == LinePattern::Dashed && *depth < center_depth {
                         " stroke-opacity=\"0.4\""
@@ -2495,7 +2505,8 @@ fn surface_color(index: usize, count: usize) -> [u8; 3] {
 /// Borrow drawing styles while retaining projected finite coordinates for painter sorting.
 enum Primitive<'a> {
     Point([f64; 3], &'a Point3d),
-    Line([[f64; 3]; 2], &'a Line3d),
+    /// A segment: projected ends, style, and the dash of `SceneRenderExtras::line_dashes`.
+    Line([[f64; 3]; 2], &'a Line3d, Option<&'static str>),
     /// An opaque face: projected vertices, color, and facing (see [`smooth_facing`]).
     Triangle([[f64; 3]; 3], [u8; 3], f64),
     /// The written translucent faces of one color and opacity, sorted far to near, drawn as one

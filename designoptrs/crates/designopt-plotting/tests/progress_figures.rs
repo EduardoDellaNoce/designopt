@@ -49,6 +49,16 @@ impl Node {
         }
     }
 
+    /// Return the descendant elements of one name.
+    fn elements<'n>(&'n self, name: &str, found: &mut Vec<&'n Node>) {
+        for child in &self.children {
+            if child.name == name {
+                found.push(child);
+            }
+            child.elements(name, found);
+        }
+    }
+
     /// Return the number of descendant groups of one role class.
     fn group_count(&self, class: &str) -> usize {
         let mut found = Vec::new();
@@ -259,6 +269,40 @@ fn gradient_progress_frames_keep_one_size_in_three_dimensions() {
         assert_eq!(root_size(&frame), size, "frame {k}");
         assert_eq!(frame.plotted, k + 6, "frame {k}");
     }
+}
+
+/// The projected three-dimensional gradient shaft is short-dashed ("3 2") with butt caps.
+#[test]
+fn gradient_progress_dashes_the_projected_shaft_in_three_dimensions() {
+    let fixture = GradientFixture::new(Some([0.0, 0.5, 1.0, 1.5]));
+    let steps = fixture.steps();
+    let data = GradientProgressData {
+        initial_point: fixture.initial.view(),
+        steps: &steps,
+        lower: fixture.lower.view(),
+        upper: fixture.upper.view(),
+        contour: None,
+    };
+    let plot = gradient_progress_svg(
+        &data,
+        None,
+        &GradientProgressOptions::default(),
+        &FigureOptions::default(),
+    )
+    .unwrap();
+    let root = parse(&plot);
+    let mut paths = Vec::new();
+    root.elements("path", &mut paths);
+    // The legend key is a horizontal "h20" path; a projected scene line uses a line-to command.
+    let shafts: Vec<&&Node> = paths
+        .iter()
+        .filter(|path| {
+            path.attribute("stroke-dasharray") == Some("3 2")
+                && path.attribute("d").is_some_and(|d| d.contains(['L', 'l']))
+        })
+        .collect();
+    assert_eq!(shafts.len(), 1, "one gradient shaft in the local view");
+    assert_eq!(shafts[0].attribute("stroke-linecap"), Some("butt"));
 }
 
 /// One-variable and four-variable gradient data are input errors.

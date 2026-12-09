@@ -1072,6 +1072,7 @@ fn pair_panel(
             darker_color(item_color(0), 0.6),
             1.0,
             (1.5 * width, width),
+            None,
         ) {
             plotted += 1;
         }

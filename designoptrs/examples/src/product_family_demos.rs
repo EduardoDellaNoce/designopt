@@ -573,10 +573,11 @@ pub const MARKER_SHAPES: [MarkerShape; 4] = [
     MarkerShape::TriangleUp,
 ];
 
-/// Return the line pattern of item `index`: solid for items 0 to 3 and dashed from item 4 on. Item colors repeat
-/// after four items, so the dash is the second cue of a fifth or later item.
+/// Return the line pattern of item `index`: solid for items 0 to 5 and dashed from item 6 on. The seventh and
+/// eighth item colors need a second cue, and later items repeat the colors
+/// ([`designopt_plotting::style::ITEMS_PER_LINE_STYLE`]).
 pub fn item_pattern(index: usize) -> LinePattern {
-    if index < 4 {
+    if index < designopt_plotting::style::ITEMS_PER_LINE_STYLE {
         LinePattern::Solid
     } else {
         LinePattern::Dashed

@@ -17,7 +17,7 @@ from matplotlib.figure import Figure
 
 from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, MappingResult
 from designoptpy.core.geometry import Box
-from designoptpy.core.plotting.style import BAD_COLOR, NEUTRAL_COLOR, darker_color
+from designoptpy.core.plotting.style import INFEASIBLE_RING_COLOR, NEUTRAL_COLOR
 from designoptpy.sso.models import ProjectionEvaluation
 from designoptpy.sso.plotting import (
     SelectiveProjectionPlotResult,
@@ -669,7 +669,7 @@ def test_projection_draws_model_rejection_as_its_own_category(
         # The rejected row satisfies its physical requirement, so it gets the rejection color,
         # not the red rings of physical infeasibility.
         expected_groups = {
-            "infeasible": ([False, False, True, False], (*darker_color(BAD_COLOR, 0.75), 1.0)),
+            "infeasible": ([False, False, True, False], to_rgba(INFEASIBLE_RING_COLOR)),
             "rejected": ([False, False, False, True], to_rgba(NEUTRAL_COLOR)),
         }
         for membership_expected, color in expected_groups.values():
