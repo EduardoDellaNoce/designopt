@@ -301,6 +301,17 @@ def test_figure_size_in_pixels_is_the_saved_image_size(figure: Figure, tmp_path:
         assert image.size == (320, 240)
 
 
+def test_save_figure_caps_the_long_side_of_a_large_raster_image(
+    figure: Figure, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A raster image above the 1920-pixel cap gets a lower DPI, and a console line says so."""
+    figure.set_size_inches(12.0, 6.0)
+    save_figure(figure, tmp_path / "wide", formats=("png", "pdf"), pickle_file=False)
+    with Image.open(tmp_path / "wide.png") as image:
+        assert image.size == (1920, 960)
+    assert "(1920x960 pixels, 160 DPI: the 1920-pixel cap)" in capsys.readouterr().out
+
+
 def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:
     """A size in centimeters converts at 2.54 centimeters per inch."""
     assert set_figure_size(figure, [10, 5], units="centimeters") is figure

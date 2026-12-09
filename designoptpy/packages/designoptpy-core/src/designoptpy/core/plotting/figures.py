@@ -38,7 +38,7 @@ import locale
 import pickle
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from math import atan2, degrees, hypot
+from math import atan2, degrees, floor, hypot
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -58,7 +58,7 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.choices import choice_key, parse_choice
 from designoptpy.core.io.outputs import staged_output_files
-from designoptpy.core.plotting.style import FONT_SIZE, RASTER_DPI, figure_style
+from designoptpy.core.plotting.style import FONT_SIZE, RASTER_DPI, RASTER_MAX_SIDE, figure_style
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -692,6 +692,7 @@ def save_figure(
     *,
     formats: Iterable[str] = ("png",),
     dpi: int = RASTER_DPI,
+    max_raster_side: int | None = RASTER_MAX_SIDE,
     transparent: bool = False,
     savefig_options: Mapping[str, object] | None = None,
     pickle_file: bool = True,
@@ -701,8 +702,8 @@ def save_figure(
 
     The function writes one file per format: ``path`` with the format suffix. Each image
     shows the whole figure canvas, so a raster image has the figure size times ``dpi`` in
-    pixels and the shape of the figure. The output is staged, and the figure is neither
-    closed nor changed (see the module docstring).
+    pixels and the shape of the figure, unless ``max_raster_side`` lowers the resolution. The
+    output is staged, and the figure is neither closed nor changed (see the module docstring).
 
     Parameters
     ----------
@@ -721,6 +722,11 @@ def save_figure(
     dpi : int, default=RASTER_DPI
         Resolution of raster images in dots per inch (DPI), positive. Vector elements do
         not depend on it; rasterized elements inside vector files use it.
+    max_raster_side : int or None, default=RASTER_MAX_SIDE
+        Largest long side of a raster image (PNG, JPEG, TIFF, WebP) in pixels, positive. A
+        figure whose canvas at ``dpi`` is larger gets the largest whole DPI that fits, and the
+        function prints one line, for example ``PNG: plot.png (1918x1280 pixels, 150 DPI: the
+        1920-pixel cap)``. None keeps ``dpi`` for every size.
     transparent : bool, default=False
         Whether to save transparent backgrounds.
     savefig_options : mapping or None, default=None
@@ -750,7 +756,8 @@ def save_figure(
     TypeError
         If a format name is not a string.
     ValueError
-        If a format is unsupported or a destination is invalid.
+        If a format is unsupported, a destination is invalid, or ``max_raster_side`` is not
+        positive.
     OSError
         If filesystem staging or replacement fails.
     BaseExceptionGroup
@@ -773,6 +780,10 @@ def save_figure(
     canvas. A legend wider than the figure, or an artist placed outside it, is cut at the
     canvas edge; ``crop=True`` keeps such artists and removes empty margins instead.
     """
+    if max_raster_side is not None and (
+        isinstance(max_raster_side, bool) or not isinstance(max_raster_side, int) or max_raster_side < 1
+    ):
+        raise ValueError("max_raster_side must be a positive integer or None")
     destination = Path(path)
     format_values = (formats,) if isinstance(formats, str) else tuple(formats)
     # Every format that the canvas can write, and the editable figure file.
@@ -793,14 +804,27 @@ def save_figure(
         for name in normalized
     )
     options = dict(savefig_options or {})
+    # The cap uses the whole canvas, which also bounds a cropped image.
+    raster_dpi = dpi
+    longest_inches = float(max(figure.get_size_inches()))
+    if max_raster_side is not None and longest_inches * dpi > max_raster_side:
+        raster_dpi = max(1, floor(max_raster_side / longest_inches))
     with staged_output_files(created) as staged:
-        for format_name, temporary in zip(normalized, staged, strict=True):
+        for format_name, temporary, output in zip(normalized, staged, created, strict=True):
             if format_name == "pickle" and figure_file is not None:
                 temporary.write_bytes(figure_file)
                 continue
+            raster = format_name in _RASTER_FORMATS
+            if raster and raster_dpi < dpi:
+                width, height = (round(side * raster_dpi) for side in figure.get_size_inches())
+                print(
+                    f"{format_name.upper()}: {output} ({width}x{height} pixels, {raster_dpi} DPI: "
+                    f"the {max_raster_side}-pixel cap)",
+                    flush=True,
+                )
             merged = {
                 "format": format_name,
-                "dpi": dpi,
+                "dpi": raster_dpi if raster else dpi,
                 "transparent": transparent,
                 "bbox_inches": "tight" if crop else None,
             }
@@ -811,6 +835,12 @@ def save_figure(
             with rc_context({"savefig.bbox": "standard"}):
                 figure.savefig(temporary, **cast(dict[str, Any], merged))
     return created
+
+
+_RASTER_FORMATS: Final[frozenset[str]] = frozenset(
+    {"png", "jpg", "jpeg", "tif", "tiff", "webp", "raw", "rgba"}
+)
+"""Format names of :meth:`Figure.savefig` that write pixels, which ``max_raster_side`` caps."""
 
 
 def _figure_file_path(destination: Path) -> Path:

@@ -7,8 +7,19 @@
 use designopt_plotting::style::BLUE;
 use designopt_plotting::{
     AxesOptions, CoordinateOrder, DesignOptError, FigureExporter, FigureFormat, FigureOptions,
-    Series2d, SeriesStyle, diagnostic_svg, svg_grid,
+    Series2d, SeriesStyle, diagnostic_svg, png_fitting_scale, png_raster_size, svg_grid,
 };
+
+/// A side cap lowers the PNG scale of a large figure only.
+#[test]
+fn png_side_cap_lowers_only_the_scale_of_a_large_figure() {
+    assert_eq!(png_fitting_scale([640, 453], 2.0, Some(1920)).unwrap(), 2.0);
+    let scale = png_fitting_scale([1124, 796], 2.0, Some(1920)).unwrap();
+    assert_eq!(scale, 1.7);
+    assert_eq!(png_raster_size([1124, 796], scale).unwrap(), [1911, 1354]);
+    assert_eq!(png_fitting_scale([1124, 796], 2.0, None).unwrap(), 2.0);
+    assert!(png_fitting_scale([640, 453], 2.0, Some(0)).is_err());
+}
 
 /// The exporter writes a PNG of the figure size times the scale, and format names follow the build.
 #[test]

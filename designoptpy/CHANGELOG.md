@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `save_figure` caps the long side of a raster image at 1920 pixels (new
+  `RASTER_MAX_SIDE`, option `max_raster_side`). A larger figure gets the largest whole DPI
+  that fits, and one console line states the size and the DPI. Smaller figures keep 200 DPI.
 - One size table for every DesignOptPy figure (#36): 10-point tick labels, general text,
   legends, and notes; 11-point axis labels and panel titles; 12-point figure titles;
   1.5-point data lines; 4.5-point markers; 0.8-point spines and 0.5-point grid lines. The

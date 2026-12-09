@@ -78,8 +78,10 @@ shape. Size limits keep a figure and its caption on one page and on one screen.
 
 The save functions of :mod:`designoptpy.core.plotting.figures` save the whole canvas by
 default, so the saved image has the figure shape too. They write raster images (PNG, JPEG, or
-TIFF) at :data:`RASTER_DPI`. Vector files (PDF, SVG, and EPS) have no resolution. Animation
-frames and GIF rotations keep their own resolution settings.
+TIFF) at :data:`RASTER_DPI`; :func:`~designoptpy.core.plotting.figures.save_figure` lowers the
+resolution of an image whose long side would exceed :data:`RASTER_MAX_SIDE`. Vector files (PDF,
+SVG, and EPS) have no resolution. Animation frames and GIF rotations keep their own resolution
+settings.
 """
 
 from __future__ import annotations
@@ -145,6 +147,14 @@ At 200 DPI a full-width figure (6.4 inches) is 1280 pixels wide and a single-col
 resolution changes only the sharpness of a saved image, not its layout. Tradeoff: in one
 measurement, a 200-DPI PNG file had about 2.3 times the bytes of a 100-DPI file and took about
 80 ms more to write.
+"""
+
+RASTER_MAX_SIDE: Final[int] = 1920
+"""Largest long side of a saved raster image in pixels, so an image fits a common screen.
+
+:func:`~designoptpy.core.plotting.figures.save_figure` lowers the resolution of a figure whose
+image at :data:`RASTER_DPI` would be larger. Tradeoff: such an image has fewer pixels per inch
+than a smaller figure, so thin lines and small text are coarser when zoomed.
 """
 
 PORTRAIT_HEIGHT_LIMIT: Final[float] = 8.5

@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `png_fitting_scale` takes a `max_side` cap. The example runs cap the long side of a PNG copy
+  at 1920 pixels; a larger figure gets the largest scale that fits, and the `PNG:` line names
+  the cap. Smaller figures keep scale 2 (200 pixels per inch).
 - The `scatter_matrix_svg` footer counts samples: all, shown, with a nonfinite value, and in no
   panel. It no longer reports marks over all panels, which counted one sample once per panel.
 - `scatter_matrix_svg` takes a `MatrixLayout` instead of `lower_triangle_only`. `MatrixPairs`

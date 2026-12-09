@@ -105,19 +105,25 @@ pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
     Ok(raster.map(|side| side as u32))
 }
 
-/// Return the largest PNG scale, up to `scale`, at which a copy of an SVG figure of `size` holds the raster limits.
+/// Return the largest PNG scale, up to `scale`, at which a copy of an SVG figure of `size` holds the raster limits
+/// and an optional cap on its long side.
 ///
 /// `size` is the SVG `[width, height]` in pixels (for example [`crate::SvgPlot::size`]); `scale` is the requested
-/// raster pixels per SVG pixel, finite in `(0, 8]`. The result is `scale` itself when [`png_raster_size`] accepts
-/// it, so a figure that fits keeps the requested resolution. Otherwise it is the largest multiple of 0.01 below
-/// `scale` that [`png_raster_size`] accepts. For example, a 2560 x 1795 figure at scale 2 needs 5120 x 3590 =
+/// raster pixels per SVG pixel, finite in `(0, 8]`. `max_side` caps the longer raster side in pixels, for example
+/// 1920 for a copy that fits a common screen; `None` applies only the raster limits. The result is `scale` itself
+/// when [`png_raster_size`] accepts it and the long side is within `max_side`, so a figure that fits keeps the
+/// requested resolution. Otherwise it is the largest multiple of 0.01 below `scale` that fits both.
+///
+/// Tradeoff: a capped copy has fewer raster pixels per SVG pixel than a small figure, so its thin lines and small
+/// text are coarser when zoomed. The cap keeps large figures from growing without bound. For example, a 2560 x 1795 figure at scale 2 needs 5120 x 3590 =
 /// 18,380,800 pixels; the result 1.91 gives a 4890 x 3429 copy of 16,767,810 pixels. The result can be below 1 for a
 /// very large figure; the copy then has fewer raster pixels than the SVG has pixels.
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for a `scale` outside `(0, 8]`, or when no multiple of 0.01 fits: for a
-/// zero side, a side above 1,638,400 pixels, or an area above about 1.7 * 10^11 pixels. No figure of this crate is
+/// [`crate::DesignOptError::InvalidInput`] for a `scale` outside `(0, 8]`, a `max_side` of 0, or when no multiple
+/// of 0.01 fits: for a zero side, a side above 1,638,400 pixels (or `100 * max_side`), or an area above about
+/// 1.7 * 10^11 pixels. No figure of this crate is
 /// that large: a figure grid holds at most 64 panels of at most 8192 x 8192 pixels.
 ///
 /// # Notes
@@ -128,9 +134,17 @@ pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
 /// `sqrt(16777216 / (width * height))` and `16384 / max(width, height)` ignore the round-up of each side, so the
 /// check of [`png_raster_size`] decides each candidate exactly. A multiple of 0.01 prints exactly with two decimals,
 /// so a message can state the scale of the copy.
-pub fn png_fitting_scale(size: [u32; 2], scale: f64) -> crate::Result<f64> {
+pub fn png_fitting_scale(size: [u32; 2], scale: f64, max_side: Option<u32>) -> crate::Result<f64> {
     check_png_scale(scale)?;
-    if png_raster_size(size, scale).is_ok() {
+    if max_side == Some(0) {
+        return Err(crate::invalid("the PNG side cap must be positive"));
+    }
+    let fits = |candidate: f64| {
+        png_raster_size(size, candidate).is_ok_and(|raster| {
+            max_side.is_none_or(|cap| raster.into_iter().max().is_some_and(|side| side <= cap))
+        })
+    };
+    if fits(scale) {
         return Ok(scale);
     }
     // The hundredths from the requested scale down; `scale` is at most 8, so at most 800 candidates.
@@ -138,7 +152,7 @@ pub fn png_fitting_scale(size: [u32; 2], scale: f64) -> crate::Result<f64> {
     (1..=hundredths)
         .rev()
         .map(|hundredth| f64::from(hundredth) / 100.0)
-        .find(|&candidate| png_raster_size(size, candidate).is_ok())
+        .find(|&candidate| fits(candidate))
         .ok_or_else(|| {
             crate::invalid(&format!(
                 "a {}x{} figure has no PNG copy within the raster limits at a scale of at least 0.01",
