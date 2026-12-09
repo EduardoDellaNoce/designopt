@@ -110,14 +110,6 @@ fn matrix_panels(svg: &str) -> Vec<(f64, &str)> {
         .collect()
 }
 
-/// Return the `<text ...>` element of `svg` whose content is `text`, from its opening tag on.
-fn text_element<'s>(svg: &'s str, text: &str) -> &'s str {
-    let end = svg
-        .find(&format!(">{text}</text>"))
-        .unwrap_or_else(|| panic!("no text {text:?}"));
-    &svg[svg[..end].rfind("<text").expect("a text tag")..]
-}
-
 /// Read one reference-vector file of this crate as JSON.
 fn reference_vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -618,65 +610,17 @@ fn invalid_text_sizes_are_rejected() {
     }
 }
 
-/// Histogram captions of a scatter matrix fit above their data areas and keep one top per row.
+/// One histogram of a matrix marks the shared count range at the tick-label size.
 #[test]
-fn histogram_captions_fit_above_the_data_area() {
-    let samples = array![[0.0, 1.0], [1.0, 0.5], [2.0, 2.0], [0.5, 1.5]];
-    let names = ["a".to_string(), "b".to_string()];
-    for label in [16.0, 48.0] {
-        let options = FigureOptions {
-            width: 1200,
-            height: 900,
-            label_font_size: label,
-            ..FigureOptions::default()
-        };
-        let options_axes = AxesOptions::default();
-        let svg = scatter_matrix_svg(
-            samples.view(),
-            &names,
-            None,
-            None,
-            &MatrixLayout::default(),
-            &options,
-            &options_axes,
-        )
-        .unwrap()
-        .svg;
-        // Scatter panels first, one per matrix row (a against b in the first row, b against a in
-        // the second), then the histograms of a and b on the diagonal.
-        let panels = matrix_panels(&svg);
-        assert_eq!(panels.len(), 4);
-        for (row, name) in ["a", "b"].into_iter().enumerate() {
-            let (data_top, content) = panels[2 + row];
-            let caption = text_element(content, &format!("histogram of {name}"));
-            let baseline = number_after(caption, "<text", "y");
-            let size = number_after(caption, "<text", "font-size");
-            assert_eq!(size, label * 13.0 / 16.0, "{name}");
-            // A caption's descenders reach a quarter of its size below the baseline.
-            assert!(baseline >= size, "{name}: baseline {baseline}, size {size}");
-            assert!(
-                baseline + 0.25 * size <= data_top,
-                "{name}: data top {data_top}"
-            );
-            assert_eq!(data_top, panels[row].0, "{name}: data top of the row");
-        }
-    }
-}
-
-/// The count axis of a matrix histogram follows the axis text sizes.
-#[test]
-fn histogram_count_axis_follows_the_axis_text_sizes() {
+fn histogram_count_scale_takes_the_tick_label_size() {
     // Each value 0 to 9 occurs four times per variable, so the largest bin count is above 5.
     let samples = Array2::from_shape_fn((40, 2), |(r, c)| ((r * 7 + c * 3) % 10) as f64);
     let names = ["a".to_string(), "b".to_string()];
-    // Count numbers are 12/14 of the tick-label size, and the name "count" 12/16 of the label size.
-    for (axes, label, expected) in [(14.0, 16.0, 12.0), (28.0, 32.0, 24.0)] {
+    for axes in [14.0, 28.0] {
         let options = FigureOptions {
             axes_font_size: axes,
-            label_font_size: label,
             ..FigureOptions::default()
         };
-        let options_axes = AxesOptions::default();
         let svg = scatter_matrix_svg(
             samples.view(),
             &names,
@@ -684,36 +628,35 @@ fn histogram_count_axis_follows_the_axis_text_sizes() {
             None,
             &MatrixLayout::default(),
             &options,
-            &options_axes,
+            &AxesOptions::default(),
         )
         .unwrap()
         .svg;
-        for (_, histogram) in &matrix_panels(&svg)[2..] {
-            let muted: Vec<(f64, &str)> = histogram
-                .split("<text ")
+        // Return the count labels of a panel: texts without attributes other than the position.
+        let count_labels = |panel: &str| -> Vec<u32> {
+            panel
+                .split("<text x=\"")
                 .skip(1)
-                .filter(|text| text.contains("fill=\"#444444\""))
-                .map(|text| {
-                    let tag = &text[..text.find('>').expect("a closed tag")];
-                    let content = &text[tag.len() + 1..text.find("</text>").expect("an end tag")];
-                    (
-                        number_after(&format!("<text {tag}>"), "<text", "font-size"),
-                        content,
-                    )
+                .filter_map(|text| {
+                    let (tag, rest) = text.split_once('>')?;
+                    let bare = tag.split(' ').count() == 2;
+                    bare.then(|| rest[..rest.find('<')?].parse().ok()).flatten()
                 })
-                // The emptied count note of the panel is not a count text.
-                .filter(|(_, content)| !content.is_empty())
-                .collect();
-            let numbers = muted
+                .collect()
+        };
+        let panels = matrix_panels(&svg);
+        // In the full matrix the last histogram, the last panel, holds the count scale.
+        let (scale, others) = panels[2..].split_last().unwrap();
+        assert!(
+            others
                 .iter()
-                .filter(|(_, content)| content.parse::<u32>().is_ok())
-                .count();
-            assert!(numbers >= 2, "count numbers: {muted:?}");
-            assert!(muted.iter().any(|(_, content)| *content == "count"));
-            for (size, content) in muted {
-                assert_eq!(size, expected, "{axes}, {label}: {content}");
-            }
-        }
+                .all(|(_, panel)| count_labels(panel).is_empty())
+        );
+        let labels = count_labels(scale.1);
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        assert!(labels[0] == 0 && labels[1] > 5, "{labels:?}");
+        // The labels inherit the text size of the panel group, which is the tick-label size.
+        assert_eq!(number_after(scale.1, "<g font-family", "font-size"), axes);
     }
 }
 

@@ -906,6 +906,16 @@ def test_scatter_matrix_holds_one_axes_per_plotted_pair_and_column(
     assert all(axis.has_data() for axis in figure.axes)
 
 
+def test_scatter_matrix_keeps_at_most_three_ticks_on_a_narrow_range() -> None:
+    """A measure from 250 to 290 gets at most three tick labels, so they do not run together."""
+    x = np.linspace(0.0, 1.0, 20)[:, None]
+    figure = plot_data_scatter_full(x, 250.0 + 40.0 * x[:, 0] ** 2)
+    for axis in figure.axes:
+        low, high = axis.get_xlim()
+        shown = [tick for tick in axis.get_xticks() if low <= tick <= high]
+        assert len(shown) <= 3, shown
+
+
 def test_data_cross_validation_and_section_plots_show_the_affine_data() -> None:
     """Scatter, held-out prediction, and section plots all reproduce y = 2x + 3."""
     x = np.linspace(-1.0, 1.0, 9)[:, None]

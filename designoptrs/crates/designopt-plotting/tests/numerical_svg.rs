@@ -699,8 +699,9 @@ fn scatter_matrix_footer_counts_samples() {
     ));
 }
 
-/// The lower triangle keeps the diagonal histograms, the measure tint marks only measure-variable
-/// panels, and the measure-variable layout draws one panel per measure and design variable.
+/// The lower triangle keeps the diagonal histograms on one count scale, the measure tint marks only
+/// measure-variable panels, and the measure-variable layout draws one panel per measure and design
+/// variable.
 #[test]
 fn scatter_matrix_layouts_choose_their_panels() {
     use designopt_plotting::{MatrixLayout, MatrixPairs, scatter_matrix_svg};
@@ -721,13 +722,20 @@ fn scatter_matrix_layouts_choose_their_panels() {
         )
     };
     let lower = draw(MatrixPairs::LowerTriangle, 1).unwrap().svg;
-    assert_eq!(lower.matches(">histogram of ").count(), 3);
+    assert!(lower.contains("diagonal: histogram of each column on one count scale"));
+    // One histogram labels the count scale with 0; tick labels carry an anchor, count labels not.
+    let count_zeros = lower
+        .split("<text ")
+        .filter_map(|text| text.split_once('>'))
+        .filter(|(tag, rest)| !tag.contains("text-anchor") && rest.starts_with("0</text>"))
+        .count();
+    assert_eq!(count_zeros, 1);
     // Two of the three pairs, (x1, f1) and (x2, f1), pair a measure with a design variable.
     assert_eq!(lower.matches("fill=\"#7193BC\"").count(), 2);
     assert!(lower.contains("3 samples, 3 scatter panels and 3 histograms"));
     let split = draw(MatrixPairs::MeasureVariable, 1).unwrap().svg;
     assert!(split.contains("3 samples, 2 scatter panels;"));
-    assert!(!split.contains("histogram of"));
+    assert!(!split.contains("count scale"));
     assert!(draw(MatrixPairs::MeasureVariable, 0).is_err());
     assert!(draw(MatrixPairs::Full, 3).is_err());
 }

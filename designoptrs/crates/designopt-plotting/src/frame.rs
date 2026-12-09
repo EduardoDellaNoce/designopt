@@ -404,6 +404,10 @@ pub(crate) struct Decor {
     pub(crate) legend: Vec<LegendEntry>,
     /// Optional color key right of the data area.
     pub(crate) colorbar: Option<Colorbar>,
+    /// Color key whose band the frame reserves right of the data area without drawing it, when
+    /// `colorbar` is `None`. The panels of a grid that share one key, drawn beside one of them,
+    /// reserve it, so every panel keeps the same data width.
+    pub(crate) colorbar_room: Option<Colorbar>,
     /// Equal screen scale on both axes, for geometry in one physical unit.
     pub(crate) equal_aspect: bool,
     /// Add 4 % of the span on each side of automatic axes, so edge markers stay whole.
@@ -486,6 +490,7 @@ impl Default for Decor {
         Self {
             legend: Vec::new(),
             colorbar: None,
+            colorbar_room: None,
             equal_aspect: false,
             pad: true,
             axes: true,
@@ -540,6 +545,8 @@ pub(crate) struct Canvas {
     /// Text sizes and interpreter of the figure, from its [`FigureOptions`].
     pub(crate) text: FigureText,
     items: &'static str,
+    /// Path data of the grid lines that [`Canvas::new`] drew; empty without a grid.
+    grid: String,
 }
 
 /// Return whether both axis labels end with the same unit in parentheses, such as "(mm)".
@@ -819,12 +826,12 @@ impl Canvas {
         let legend_top = top + 6.0;
         let legend_bottom = legend_top + legend_height(&decor.legend, &rows, text.legend);
         top = legend_bottom + if decor.axes { 12.0 } else { 6.0 };
+        // The key that sets the layout: the drawn key, or the reserved one.
+        let key_layout = decor.colorbar.as_ref().or(decor.colorbar_room.as_ref());
         // A continuous key with a factor writes the factor above its top end label, so the band
         // above the data area holds the factor text, one tick-label size high, and 4 pixels.
         // The drawn key chooses its bin count later, from 1 to 9; any of them can be drawn.
-        let key_factor = decor
-            .colorbar
-            .as_ref()
+        let key_factor = key_layout
             .filter(|c| c.bands.is_none())
             .and_then(|c| (1..=9).find_map(|count| Ticks::new(c.axis, count, c.integer).factor));
         if key_factor.is_some() {
@@ -853,7 +860,7 @@ impl Canvas {
         // Horizontal layout: the color key on the right of the data area. Left of the bar, a mark
         // column holds the labels of the data extremes inside the key ("min −1.75"); right of
         // the bar, the label column holds the tick labels and the end labels.
-        let colorbar_columns = decor.colorbar.as_ref().map(|c| {
+        let colorbar_columns = key_layout.map(|c| {
             if let Some(edges) = &c.bands {
                 // A banded key labels its edges and has no data marks on its left.
                 let width = edges
@@ -885,9 +892,7 @@ impl Canvas {
         });
         let right = match &colorbar_columns {
             Some((width, marks)) => {
-                let lines = decor
-                    .colorbar
-                    .as_ref()
+                let lines = key_layout
                     .map_or(1, |c| key_title_lines(&c.label, 120.0, text.label).len())
                     as f64;
                 18.0 + marks + 14.0 + 7.0 + width + 10.0 + lines * (text.label + 2.0) + 10.0
@@ -953,11 +958,7 @@ impl Canvas {
                     let units_per_pixel = (base_x.high / width - base_x.low / width).abs();
                     let content = (base_y.high - base_y.low) / units_per_pixel;
                     // A color key needs some height to stay readable.
-                    let key = if decor.colorbar.is_some() {
-                        110.0
-                    } else {
-                        60.0
-                    };
+                    let key = if key_layout.is_some() { 110.0 } else { 60.0 };
                     let lowest = (MIN_FIGURE_HEIGHT - top - bottom).max(key);
                     // With both ranges given, no floor applies: a floor would break the scale.
                     if both && content.is_finite() && content < 1.0 {
@@ -1133,6 +1134,7 @@ impl Canvas {
         .unwrap();
         let canvas_x = |value: f64| left + width * x.fraction(value);
         let canvas_y = |value: f64| top + height * (1.0 - y.fraction(value));
+        let mut grid_lines = String::new();
         if decor.axes {
             // Grid lines behind the data, then the two axis lines with outward ticks.
             let mut grid = String::new();
@@ -1150,6 +1152,7 @@ impl Canvas {
                     "<path d=\"{grid}\" stroke=\"{GRID}\" stroke-width=\"{GRID_PIXELS:.2}\" fill=\"none\"/>"
                 )
                 .unwrap();
+                grid_lines = grid;
             }
             let mut ticks = format!("M{left:.2},{:.2}h{width:.2}", top + height);
             for &value in &x_ticks.values {
@@ -1273,7 +1276,23 @@ impl Canvas {
             figure_height,
             text,
             items: decor.items,
+            grid: grid_lines,
         })
+    }
+
+    /// Write the grid lines of the frame again into `svg`, above an opaque background that a view
+    /// painted over the data area, such as filled contour bands. A Matplotlib axes also draws its
+    /// grid above filled contours, so the grid stays a reading aid in both implementations.
+    /// Writes nothing for a frame without a grid.
+    pub(crate) fn draw_grid_into(&self, svg: &mut String) {
+        if !self.grid.is_empty() {
+            write!(
+                svg,
+                "<path class=\"grid\" d=\"{}\" stroke=\"{GRID}\" stroke-width=\"{GRID_PIXELS:.2}\" fill=\"none\"/>",
+                self.grid
+            )
+            .unwrap();
+        }
     }
 
     /// Map one finite Cartesian pair of data values into SVG screen coordinates.

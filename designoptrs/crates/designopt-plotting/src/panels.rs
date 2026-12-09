@@ -4,6 +4,7 @@
 //! Figure grids, scatter matrices, box histories, and per-component figures.
 
 use crate::diagnostic::label_check;
+use crate::fonts::text_width;
 use crate::style::{BACKGROUND, FONT_FAMILY, MUTED_TEXT, TEXT};
 use crate::{
     AxesOptions, Camera3d, FigureOptions, FigureText, Result, Series2d, SvgPlot, escape, invalid,
@@ -214,6 +215,23 @@ fn title_band(title_font_size: Option<f64>) -> u64 {
     title_font_size.map_or(0, |size| (size + 16.0).min(65536.0).ceil() as u64)
 }
 
+/// Left margin in pixels of the inner matrix columns, which hold tick marks but no tick labels.
+const INNER_MARGIN: f64 = 12.0;
+
+/// Right margin in pixels of a matrix panel: the right margin of a frame without a color key.
+const RIGHT_MARGIN: f64 = 24.0;
+
+/// Smallest data-area width of a matrix panel in pixels: an inner panel is then 240 pixels wide,
+/// the smallest figure width.
+const MIN_DATA_WIDTH: f64 = 240.0 - INNER_MARGIN - RIGHT_MARGIN;
+
+/// Width of the empty track between the design-variable block and the measure block of a square
+/// matrix, as a share of a data-area width (the share of the DesignOptPy matrix).
+const BLOCK_GAP: f64 = 0.12;
+
+/// Distance in pixels from the right edge of a histogram to its count labels.
+const COUNT_SCALE_OFFSET: f64 = 7.0;
+
 /// Which pairs of sample columns a scatter matrix draws (see [`scatter_matrix_svg`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MatrixPairs {
@@ -251,11 +269,13 @@ pub struct MatrixLayout {
 /// column. All panels of one matrix column share their horizontal variable and range; all panels
 /// of one matrix row share their vertical variable. Axis labels appear on the outer panels only.
 /// In the square layouts, the diagonal shows a histogram of each variable on the horizontal range
-/// of its matrix column; all histograms share one count range, because every column has the same
-/// samples. Variables whose names end with the same unit in parentheses, such as "(mm)", share
-/// one range, and the data areas are square, so pairs in one unit have one screen scale.
+/// of its matrix column. All histograms share one count range, because every column has the same
+/// samples, so one count scale marks that range on one histogram and a note above the matrix
+/// names it. Variables whose names end with the same unit in parentheses, such as "(mm)", share
+/// one range, and the data areas are square, so pairs in one unit have one screen scale. With
+/// measures, an empty track splits the design-variable block from the measure block.
 ///
-/// A full matrix of many variables is a screen figure: at five variables it is about 1400 pixels
+/// A full matrix of many variables is a screen figure: at five variables it is about 1300 pixels
 /// wide, so its text is too small at the width of a report page. For a report, draw two pictures:
 /// a [`MatrixPairs::LowerTriangle`] matrix of the design variables only, and a
 /// [`MatrixPairs::MeasureVariable`] matrix of all columns.
@@ -272,8 +292,8 @@ pub struct MatrixLayout {
 ///   a note says so.
 /// - `layout`: the drawn pairs and the number of trailing measure columns ([`MatrixLayout`]).
 /// - `figure`: `width` and `height` set the minimum size of the whole matrix, and `title` its
-///   title. Each panel is at least 280 by 240 pixels. The text bands follow the text sizes of
-///   `figure`.
+///   title. Only the first column holds tick labels; the inner columns keep a narrow margin.
+///   Each data area is at least 204 pixels wide. The text bands follow the text sizes of `figure`.
 /// - `axes`: `x_limits` and `y_limits` replace the automatic range of every horizontal and every
 ///   vertical variable. `equal_aspect == Some(false)` keeps separate ranges for one unit. The
 ///   names label the axes, so `x_label` and `y_label` are not drawn.
@@ -408,9 +428,10 @@ pub fn scatter_matrix_svg(
     let horizontal = |variable: usize| axes.x_limits.unwrap_or(ranges[variable]);
     let vertical = |variable: usize| axes.y_limits.unwrap_or(ranges[variable]);
     let text = figure.text();
-    // One left margin for every panel aligns the vertical axes of each matrix column. It holds
-    // the widest vertical tick labels and the axis label.
-    let gutter = (first_row..n)
+    // The first matrix column holds the vertical tick labels and the axis label of every row (the
+    // gutter); the inner columns share these labels, so they keep only a narrow margin for their
+    // tick marks. Whole pixels keep the data areas of all columns equally wide.
+    let gutter = ((first_row..n)
         // The first row of the lower triangle holds only a histogram, without vertical ticks.
         .filter(|&variable| layout.pairs != MatrixPairs::LowerTriangle || variable > 0)
         .map(|variable| {
@@ -420,40 +441,49 @@ pub fn scatter_matrix_svg(
         .fold(0.0, f64::max)
         + 14.0
         + (text.label + 10.0)
-        + 10.0;
+        + 10.0)
+        .ceil();
+    let margin = |column: usize| if column == 0 { gutter } else { INNER_MARGIN };
     // Bands of a panel frame that hold text, in whole pixels (26, 20, 20, and 25 at the default
     // sizes): the band above the data area, the count note line (legend size), the horizontal
-    // tick labels, and the horizontal axis label. With histograms, the band above the data area
-    // holds the histogram captions (see `histogram_band`); every panel takes it, so the data
-    // areas of a row align. A matrix is at most 32768 pixels tall, so bands that cannot fit one panel are an
-    // input error before they become whole pixels.
-    let top_band = if histograms {
-        histogram_band(text)
-    } else {
-        26.0
-    };
-    let bands = [
-        top_band,
-        text.legend + 6.0,
-        text.axes + 6.0,
-        text.label + 10.0,
-    ]
-    .map(f64::round);
+    // tick labels, and the horizontal axis label. A matrix is at most 32768 pixels tall, so bands
+    // that cannot fit one panel are an input error before they become whole pixels.
+    let bands = [26.0, text.legend + 6.0, text.axes + 6.0, text.label + 10.0].map(f64::round);
     if 8.0 + bands.iter().sum::<f64>() > 32768.0 {
         return Err(invalid("scatter matrix exceeds 32768 pixels per side"));
     }
     let [top_band, note_band, tick_band, label_band] = bands.map(|band| band as u32);
     let bottom_band = 8 + note_band + tick_band + label_band;
-    let panel_width = (figure.width / matrix_columns as u32).max(280);
-    // A panel has a top band of 26 pixels and a bottom band of 73 pixels at the default text
-    // sizes (tick labels, axis label, and count note), and the data area spans the width without
-    // the gutter and a 24-pixel right margin. With same-unit variables, the panel height makes
-    // the data area square.
+    // A square layout with design variables and measures leaves an empty track between the two
+    // blocks, a share of a data area wide, so the blocks read apart (the DesignOptPy matrix does
+    // the same).
+    let split = histograms && measures > 0;
+    let block_share = if split { BLOCK_GAP } else { 0.0 };
+    // The data areas share the figure width that the margins leave, and keep a minimum width.
+    let margins: f64 = (0..matrix_columns)
+        .map(|c| margin(c) + RIGHT_MARGIN)
+        .sum::<f64>();
+    let data_width = ((f64::from(figure.width) - margins) / (matrix_columns as f64 + block_share))
+        .floor()
+        .max(MIN_DATA_WIDTH);
+    let block_gap = (block_share * data_width).round();
+    let panel_width = |column: usize| (margin(column) + data_width + RIGHT_MARGIN) as u32;
+    let gap_before = |index: usize, first_block: usize| {
+        if split && index >= first_block {
+            block_gap
+        } else {
+            0.0
+        }
+    };
+    let column_x = |column: usize| {
+        (0..column).map(|c| f64::from(panel_width(c))).sum::<f64>()
+            + gap_before(column, first_measure)
+    };
     // Data-area height: square data areas for a shared unit, else a share of the figure height.
     // A drawn panel is at least 200 pixels tall (the smallest figure), so an upper-row panel
     // keeps a data area of at least 148 pixels.
     let data_height = if shared {
-        (panel_width as f64 - gutter - 24.0).ceil() as u32
+        data_width as u32
     } else {
         (figure.height / matrix_rows as u32)
             .max(240)
@@ -475,7 +505,39 @@ pub fn scatter_matrix_svg(
             }
     };
     let shown_height = |row: usize| render_height(row) - note_band;
-    let row_top = |row: usize| (0..row).map(|r| shown_height(r) as f64).sum::<f64>();
+    let row_top = |row: usize| {
+        (0..row).map(|r| shown_height(r) as f64).sum::<f64>()
+            + gap_before(row + first_row, first_measure)
+    };
+    // Every column has the same samples, so all histograms share one count range: 0 to the
+    // largest bin of any column. One histogram marks it at its right, where no panel stands: the
+    // first one in the lower triangle, the last one in the full matrix.
+    let column_values: Vec<Vec<f64>> = (0..n)
+        .map(|i| {
+            samples
+                .column(i)
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .collect()
+        })
+        .collect();
+    let peak = column_values
+        .iter()
+        .map(|values| histogram_bins(values).3.into_iter().max().unwrap_or(0))
+        .max()
+        .unwrap_or(0);
+    let scale_histogram = if layout.pairs == MatrixPairs::Full {
+        n - 1
+    } else {
+        0
+    };
+    // The count labels lie in the right margin of their histogram; a wide peak count widens that
+    // margin, and with it the figure when the histogram is in the last column.
+    let scale_room = (COUNT_SCALE_OFFSET + text_width(&peak.to_string(), text.axes) + 4.0
+        - RIGHT_MARGIN)
+        .max(0.0)
+        .ceil();
     // A legend above the matrix names the sample classes and the box.
     // The legend and the footer count samples, not marks: one sample is a mark in every panel
     // that draws it. A sample is shown when some scatter panel draws it: both coordinates of the
@@ -533,7 +595,17 @@ pub fn scatter_matrix_svg(
             },
         });
     }
-    let mut note = String::new();
+    let mut notes: Vec<String> = Vec::new();
+    if histograms {
+        notes.push(format!(
+            "diagonal: histogram of each column on one count scale, 0 to {peak} samples, marked on the {} histogram",
+            if layout.pairs == MatrixPairs::Full {
+                "last"
+            } else {
+                "first"
+            }
+        ));
+    }
     if box_bounds.is_some() {
         legend.push(crate::frame::LegendEntry {
             text: "box (projection on each pair)".into(),
@@ -549,23 +621,30 @@ pub fn scatter_matrix_svg(
             text: format!("inside the box in all variables ({count})"),
             handle: crate::frame::Handle::Ring,
         });
-        note =
+        notes.push(
             "a box projection also contains samples that lie outside the box in another variable"
-                .into();
+                .into(),
+        );
     }
     let title_band = if figure.title.is_empty() {
         0.0
     } else {
         text.title + 16.0
     };
-    let width = panel_width as usize * matrix_columns;
+    let last = matrix_columns - 1;
+    let width = (column_x(last)
+        + f64::from(panel_width(last))
+        + if scale_histogram == last && histograms {
+            scale_room
+        } else {
+            0.0
+        }) as usize;
     let rows = crate::frame::legend_rows(&legend, width as f64 - 40.0, text.legend);
-    // The box note wraps to the figure width at the legend size, one line step per line.
-    let note_lines = if note.is_empty() {
-        Vec::new()
-    } else {
-        crate::surrogate_views::wrap_note(&note, width as f64 - 24.0, text.legend)
-    };
+    // The notes wrap to the figure width at the legend size, one line step per line.
+    let note_lines: Vec<String> = notes
+        .iter()
+        .flat_map(|note| crate::surrogate_views::wrap_note(note, width as f64 - 24.0, text.legend))
+        .collect();
     let note_step = text.legend + 4.0;
     let header = title_band
         + crate::frame::legend_height(&legend, &rows, text.legend)
@@ -624,15 +703,14 @@ pub fn scatter_matrix_svg(
         .unwrap();
     }
     write!(svg, "<g font-size=\"{}\">", text.axes).unwrap();
-    // Legend markers copy the plotted matrix markers (a fifth smaller than in a full scatter).
-    let (radius, opacity) = crate::frame::scatter_marker(samples.nrows(), figure.text());
+    // Legend markers copy the plotted matrix markers.
     crate::frame::draw_legend(
         &mut svg,
         &legend,
         &rows,
         width as f64,
         title_band,
-        Some((radius * 0.8, opacity)),
+        Some(crate::chart::matrix_marker(samples.nrows(), text)),
         text.legend,
     );
     svg.push_str("</g>");
@@ -661,7 +739,7 @@ pub fn scatter_matrix_svg(
         let tinted = histograms && measures > 0 && ((x < first_measure) != (y < first_measure));
         let panel = FigureOptions {
             title: String::new(),
-            width: panel_width,
+            width: panel_width(x),
             height: render_height(row),
             ..figure.clone()
         };
@@ -688,11 +766,11 @@ pub fn scatter_matrix_svg(
             rect,
             &panel,
             &panel_axes,
-            [gutter, f64::from(top_band)],
-            // The bottom panel of a column labels its horizontal values; the leftmost scatter
-            // panel of a row (the second one in the first row of the full matrix, whose first
-            // cell is a histogram) labels its vertical values.
-            [bottom, left || (x == 1 && y == 0)],
+            [margin(x), f64::from(top_band)],
+            // The bottom panel of a column labels its horizontal values, and the first column its
+            // vertical values. The first row of the full matrix starts with a histogram, so no
+            // panel labels its vertical values; the bottom row labels the same variable.
+            [bottom, left],
             tinted,
         )?;
         plotted += plot.plotted;
@@ -709,35 +787,19 @@ pub fn scatter_matrix_svg(
             &mut svg,
             &body[end + 1..body.len() - 6],
             index,
-            (x * panel_width as usize) as f64,
+            column_x(x),
             header + row_top(row),
-            (panel_width, shown_height(row)),
-            (panel_width, shown_height(row)),
+            (panel_width(x), shown_height(row)),
+            (panel_width(x), shown_height(row)),
         );
     }
     // The diagonal shows the distribution of each variable as a histogram, on the horizontal
-    // range of its matrix column, with the variable name in the panel. Every column has the same
-    // samples, so all histograms share one count range: 0 to the largest bin of any column.
+    // range of its matrix column and the shared count range.
     if histograms {
-        let column_values: Vec<Vec<f64>> = (0..n)
-            .map(|i| {
-                samples
-                    .column(i)
-                    .iter()
-                    .copied()
-                    .filter(|v| v.is_finite())
-                    .collect()
-            })
-            .collect();
-        let peak = column_values
-            .iter()
-            .map(|values| histogram_bins(values).3.into_iter().max().unwrap_or(0))
-            .max()
-            .unwrap_or(0);
         for (i, (name, values)) in names.iter().zip(&column_values).enumerate() {
             let panel = FigureOptions {
                 title: String::new(),
-                width: panel_width,
+                width: panel_width(i),
                 height: render_height(i),
                 ..figure.clone()
             };
@@ -760,23 +822,32 @@ pub fn scatter_matrix_svg(
             };
             let body = histogram_panel(
                 values,
-                name,
                 peak,
+                i == scale_histogram,
                 &panel,
                 &panel_axes,
-                [gutter, f64::from(top_band)],
+                [margin(i), f64::from(top_band)],
             )?;
             let end = body
                 .find('>')
                 .ok_or_else(|| invalid("panel has no SVG root"))?;
+            let cell = (
+                panel_width(i)
+                    + if i == scale_histogram {
+                        scale_room as u32
+                    } else {
+                        0
+                    },
+                shown_height(i),
+            );
             nest(
                 &mut svg,
                 &body[end + 1..body.len() - 6],
                 pairs.len() + i,
-                (i * panel_width as usize) as f64,
+                column_x(i),
                 header + row_top(i),
-                (panel_width, shown_height(i)),
-                (panel_width, shown_height(i)),
+                cell,
+                cell,
             );
         }
     }
@@ -1212,21 +1283,15 @@ pub(crate) fn write_count_lines(
 /// widths, at least 5 and at most 30, for `n` values. The histogram is a filled step outline,
 /// so bins of zero count leave no bar. `axes.x_limits` must hold the range of the matrix
 /// column; bar heights run from zero to `peak`, the largest bin of any matrix column (at least
-/// 5), without a left axis, so all histograms of a matrix share one count range.
-/// The title above the data area reads "histogram of x1 (mm)", and a count axis on the right
-/// edge, outside the bars, names its counts. A nonempty `axes.y_label` is drawn at the left,
-/// where the first row names its variable. `margins` holds the fixed left margin and the band
-/// above the data area in pixels; [`histogram_band`] gives a band that holds the caption.
-///
-/// Text sizes follow the categories of `figure`: the caption is a panel caption (13/16 of the
-/// axis-label size), the count numbers are tick labels (12/14 of the tick-label size), and the
-/// name "count" is the axis label of the count axis (12/16 of the axis-label size), so 13, 12,
-/// and 12 pixels at the default sizes. The baselines above the data area keep their ratio to the
-/// text size (7 pixels below the 13-pixel caption and 6 pixels below the 12-pixel name).
+/// 5), without a left axis, so all histograms of a matrix share one count range. With `scale`,
+/// the panel marks that range at its right edge: a line with outward ticks at 0 and `peak`,
+/// labeled at the tick-label size. A nonempty `axes.y_label` is drawn at the left, where the
+/// first row names its variable. `margins` holds the fixed left margin and the band above the
+/// data area in pixels.
 fn histogram_panel(
     values: &[f64],
-    name: &str,
     peak: usize,
+    scale: bool,
     figure: &FigureOptions,
     axes: &AxesOptions,
     margins: [f64; 2],
@@ -1282,53 +1347,34 @@ fn histogram_panel(
         )
         .unwrap();
     }
-    // The name sits centered in the band above the data area, outside the clipped data group.
-    // It is a panel caption: 13 pixels beside 16-pixel axis labels.
-    let caption = histogram_caption(text);
-    write!(
-        canvas.svg,
-        "</g><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{}\">histogram of {}</text><g>",
-        canvas.left + canvas.width / 2.0,
-        canvas.top - caption * 7.0 / 13.0,
-        caption,
-        escape(name)
-    )
-    .unwrap();
-    // A count axis on the right edge, outside the bars: a line, two or three nice counts with
-    // outward ticks, and the name "count" above it, in a muted color (6/7 of the tick-label size and
-    // 3/4 of the axis-label size). It does not compete with the row variable, which the left side names.
-    let (number_size, name_size) = (text.axes * 12.0 / 14.0, text.label * 12.0 / 16.0);
-    let counts = crate::frame::Ticks::new(y, 3, true);
-    let right = canvas.left + canvas.width;
-    let mut marks = format!(
-        "M{right:.2},{:.2}V{:.2}",
-        canvas.top,
-        canvas.top + canvas.height
-    );
-    let mut labels = String::new();
-    for (value, label) in counts.values.iter().zip(&counts.labels) {
-        if *value < 0.0 || *value > largest * 1.05 {
-            continue;
+    if scale {
+        // The count range at the right edge, outside the bars and the clipped data group.
+        let right = canvas.left + canvas.width;
+        let mut marks = format!(
+            "M{right:.2},{:.2}V{:.2}",
+            canvas.top,
+            canvas.top + canvas.height
+        );
+        let mut labels = String::new();
+        for value in [0, peak] {
+            let (_, py) = canvas.point(0.0, value as f64);
+            write!(marks, "M{right:.2},{py:.2}h4").unwrap();
+            write!(
+                labels,
+                "<text x=\"{:.2}\" y=\"{:.2}\">{value}</text>",
+                right + COUNT_SCALE_OFFSET,
+                py + 0.35 * text.axes,
+            )
+            .unwrap();
         }
-        let (_, py) = canvas.point(0.0, *value);
-        write!(marks, "M{right:.2},{py:.2}h4").unwrap();
         write!(
-            labels,
-            "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{label}</text>",
-            right + 6.0,
-            py + 3.8 * (number_size / 12.0),
-            number_size
+            canvas.svg,
+            "</g><path d=\"{marks}\" stroke=\"{}\" stroke-width=\"{:.2}\" fill=\"none\"/>{labels}<g>",
+            crate::style::AXIS,
+            crate::style::SPINE_PIXELS
         )
         .unwrap();
     }
-    write!(
-        canvas.svg,
-        "</g><path d=\"{marks}\" stroke=\"{MUTED_TEXT}\" stroke-width=\"0.8\" fill=\"none\"/>{labels}<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">count</text><g>",
-        right + 14.0,
-        canvas.top - name_size / 2.0,
-        name_size
-    )
-    .unwrap();
     if !axes.y_label.is_empty() {
         write!(
             canvas.svg,
@@ -1367,21 +1413,6 @@ fn histogram_bins(values: &[f64]) -> (f64, f64, f64, Vec<usize>) {
         counts[index] += 1;
     }
     (low, high, width, counts)
-}
-
-/// Return the size of the histogram caption of a matrix diagonal panel in pixels. It is a panel
-/// caption: 13/16 of the axis-label size of `text` (13 pixels at the default 16).
-fn histogram_caption(text: FigureText) -> f64 {
-    text.label * 13.0 / 16.0
-}
-
-/// Return the band above the data areas of a full scatter matrix in whole pixels: twice the
-/// histogram caption size of `text`, and at least the 26 pixels of a panel without a title (26
-/// pixels at the default sizes). The caption baseline lies 7/13 of the caption size above the data
-/// area, so the band holds the caption with its descenders. The name "count" (12/16 of the
-/// axis-label size) is smaller than the caption and fits as well.
-fn histogram_band(text: FigureText) -> f64 {
-    (2.0 * histogram_caption(text)).ceil().max(26.0)
 }
 
 /// Nest the content of one panel document at `(x, y)` with unique identifiers.

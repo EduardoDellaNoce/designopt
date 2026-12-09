@@ -810,11 +810,11 @@ def plot_data_scatter_full(
                         # A light tint marks the panels of a measure against a design variable.
                         axis.set_facecolor(_RESPONSE_PANEL_COLOR)
                     axis.scatter(data[:, column], data[:, row], **options)
-                    axis.yaxis.set_major_locator(
-                        MaxNLocator(nbins=2, steps=_TICK_STEPS, min_n_ticks=3)
-                    )
-                # At most three round ticks per axis keep the labels of narrow panels apart.
-                axis.xaxis.set_major_locator(MaxNLocator(nbins=2, steps=_TICK_STEPS, min_n_ticks=3))
+                    axis.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=_TICK_STEPS))
+                # Few round ticks per axis keep the labels of narrow panels apart. No minimum
+                # tick count applies: on a range such as 250 to 290, a third tick would need a
+                # step of 10 and five labels, which run together under a narrow panel.
+                axis.xaxis.set_major_locator(MaxNLocator(nbins=3, steps=_TICK_STEPS))
                 axis.tick_params(labelsize=text_size("tick"))
                 bottom = row == size - 1
                 left = column == 0 and not diagonal

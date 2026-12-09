@@ -2409,7 +2409,8 @@ struct ProjectionPanel<'a> {
     shown: Vec<bool>,
     /// Shared color key of the scalars, or `None` when no scalar is finite (no markers, no key).
     key: Option<ScalarKey>,
-    /// Draw the color key beside this panel. One panel of a grid carries the shared key.
+    /// Draw the color key beside this panel. One panel of a grid carries the shared key; the
+    /// other panels reserve its band, so all panels keep the same data width.
     show_key: bool,
     /// Label of the color key, plain text, before the note of the key scale.
     key_label: String,
@@ -2600,21 +2601,24 @@ fn draw_projection_panel(
         }
         legend.extend(path_end_entries(panel.ends));
     }
-    let colorbar = panel
-        .key
-        .filter(|_| markers && panel.show_key)
-        .map(|key| Colorbar {
-            axis: key.axis,
-            label: figure.text().markup(&key.label(&panel.key_label)),
-            map: ColorMap::Order,
-            integer: false,
-            data: None,
-            bands: None,
-        });
+    let key = panel.key.filter(|_| markers).map(|key| Colorbar {
+        axis: key.axis,
+        label: figure.text().markup(&key.label(&panel.key_label)),
+        map: ColorMap::Order,
+        integer: false,
+        data: None,
+        bands: None,
+    });
+    let (colorbar, colorbar_room) = if panel.show_key {
+        (key, None)
+    } else {
+        (None, key)
+    };
     // The panel pads an automatic range itself (below), so the canvas adds no second margin.
     let decor = Decor {
         legend,
         colorbar,
+        colorbar_room,
         equal_aspect: panel.axes.equal,
         pad: false,
         top_band: panel.top_band,

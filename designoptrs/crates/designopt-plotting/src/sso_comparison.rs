@@ -7,8 +7,8 @@ use crate::batch::{EndName, VALUE_TEXT, count_axis, end_labels, row_widths};
 use crate::fonts::text_width;
 use crate::frame::GlyphPaint;
 use crate::sso_frame::{
-    Anchor, AxisSpec, FigureSpec, Fill, FrameText, Key, Mark, Panel, PanelRow, Pos, Stroke,
-    TickSpec, left_margin, render, right_margin, shape_frame,
+    Anchor, AxisSpec, FigureSpec, Fill, FrameText, Key, LabelCenter, Mark, Panel, PanelRow, Pos,
+    Stroke, TickSpec, left_margin, render, right_margin, shape_frame,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan};
@@ -1388,6 +1388,9 @@ impl<'a> Ctx<'a> {
             });
             if strip.is_some() {
                 main.break_top = true;
+                // The label of a broken axis names both parts: it stands at the middle of the
+                // strip and the main panel.
+                main.label_center = LabelCenter::WithRowAbove;
             }
             // Marked points per panel: runs with equal values alternate their markers.
             let (mut taken_main, mut taken_strip) =
