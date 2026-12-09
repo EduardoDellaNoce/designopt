@@ -349,9 +349,11 @@ pub fn scatter_svg(
 /// blue outline above the samples. `tick_labels` switches the horizontal and the vertical tick
 /// labels: the matrix labels each shared axis once, at the bottom panel of a column and at the
 /// leftmost scatter panel of a row. A panel without horizontal tick labels reserves no label band.
+/// `tinted` lays a light blue-grey tint over the data area and its grid: the matrix marks the
+/// panels of a measure against a design variable with it.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Samples, classes, box membership, box, options, margins, and tick labels are distinct panel inputs."
+    reason = "Samples, classes, box membership, box, options, margins, tick labels, and tint are distinct panel inputs."
 )]
 pub(crate) fn scatter_panel(
     points: ArrayView2<'_, f64>,
@@ -362,6 +364,7 @@ pub(crate) fn scatter_panel(
     axes: &AxesOptions,
     margins: [f64; 2],
     tick_labels: [bool; 2],
+    tinted: bool,
 ) -> Result<SvgPlot> {
     figure.validate()?;
     axes.validate()?;
@@ -385,6 +388,16 @@ pub(crate) fn scatter_panel(
         ..Decor::default()
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
+    if tinted {
+        // #7193BC at 12 % opacity gives #EEF2F7 on white, the tint of the DesignOptPy matrix,
+        // and keeps the grid lines visible under it.
+        write!(
+            canvas.svg,
+            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"#7193BC\" fill-opacity=\"0.12\"/>",
+            canvas.left, canvas.top, canvas.width, canvas.height
+        )
+        .unwrap();
+    }
     // Matrix panels are small: markers are a fifth smaller than in a full scatter.
     let (radius, opacity) = scatter_marker(finite.len(), figure.text());
     let radius = radius * 0.8;

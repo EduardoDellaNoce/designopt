@@ -5,13 +5,13 @@
 
 use super::{
     ARROW_HEAD, DENSE_POINTS, GRADIENT_SHAFT_DASH, LANDMARK_COUNT, Placed, arrow_svg, at_end,
-    bottom_aligned, box_edges_3d, check_contour, check_records, compose, coordinate_limits,
-    draw_bounds_outline, draw_neutral_contour_background, entry, fitted_canvas, group,
-    pair_panel_limits, panel_options, push_arrow_3d, shaped_cell, shown_frame, variable_names,
+    bottom_aligned, box_edges_3d, check_background, check_records, compose, coordinate_limits,
+    draw_bounds_outline, entry, fitted_canvas, group, pair_panel_limits, panel_options,
+    push_arrow_3d, shaped_cell, shown_frame, variable_names,
 };
 use crate::diagnostic::{halo_text, label_check};
-use crate::field::ContourData;
 use crate::frame::{Handle, OpenShape, Shape, count_note, marker_svg, number, open_shape_svg};
+use crate::landscape::ObjectiveBackground;
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
 use crate::{
     Axis, Camera3d, Decor, FigureOptions, Label3d, Line3d, LineLayer, LinePattern, Point3d,
@@ -49,8 +49,9 @@ pub struct GradientProgressData<'a> {
     pub lower: ArrayView1<'a, f64>,
     /// Upper bounds, one per variable; `+inf` allowed.
     pub upper: ArrayView1<'a, f64>,
-    /// Background contours of the objective. Two variables only.
-    pub contour: Option<&'a ContourData>,
+    /// Objective background: bands and level lines of a grid of coordinates (0, 1). Two variables
+    /// only.
+    pub contour: Option<&'a ObjectiveBackground>,
 }
 
 impl GradientProgressData<'_> {
@@ -297,9 +298,8 @@ const WINDOW_MIN_DRAWN: f64 = 0.02;
 ///
 /// [`DesignOptError::InvalidInput`](crate::DesignOptError::InvalidInput) when:
 /// - there is no step, or a step vector does not have one entry per variable;
-/// - the variable count is not two or three, or a contour is given with three variables;
-/// - the contour has a nonfinite segment or level, more than 64 levels, or an omitted cell that is
-///   not a finite ordered rectangle;
+/// - the variable count is not two or three, or a background is given with three variables;
+/// - the background grid has other coordinates than (0, 1);
 /// - the bounds do not match the variables or break `lower <= upper`;
 /// - a design coordinate is not finite;
 /// - `options` fail [`GradientProgressOptions::validate`], or the names list has the wrong length;
@@ -360,7 +360,7 @@ pub fn gradient_progress_svg(
         return Err(invalid("a contour background needs two variables"));
     }
     if let Some(contour) = data.contour {
-        check_contour(contour)?;
+        check_background(contour)?;
     }
     let names = variable_names(
         n,
@@ -613,7 +613,7 @@ fn local_panel(
             (b.1 - a.1).max(0.0)
         )
         .unwrap();
-        draw_neutral_contour_background(&mut canvas, contour);
+        contour.draw(&mut canvas, 1.0);
     }
     let start = canvas.point(step.starting_point[0], step.starting_point[1]);
     let end = canvas.point(step.point[0], step.point[1]);
@@ -820,14 +820,17 @@ fn whole_panel(
     ];
     // The background of this panel defines the hatch of its unavailable values.
     let mut legend = legend;
-    if data.contour.is_some_and(|c| !c.omitted_cells.is_empty()) {
+    if data
+        .contour
+        .is_some_and(|c| !c.lines().omitted_cells.is_empty())
+    {
         legend.push(super::unavailable_entry());
     }
     let decor = Decor {
         legend,
         equal_aspect: equal,
         note: if data.contour.is_some() {
-            "whole design space".into()
+            "whole design space; background: objective (lighter = lower)".into()
         } else {
             String::new()
         },
@@ -837,7 +840,7 @@ fn whole_panel(
     let axis = |(low, high): (f64, f64)| Axis { low, high };
     let mut canvas = fitted_canvas(&panel, &panel_axes, axis(x_limits), axis(y_limits), decor)?;
     if let Some(contour) = data.contour {
-        draw_neutral_contour_background(&mut canvas, contour);
+        contour.draw(&mut canvas, 1.0);
     }
     if let Some(outline) = outline {
         draw_bounds_outline(&mut canvas, outline);

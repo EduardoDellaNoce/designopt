@@ -4,14 +4,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, Placed, arrow_svg, at_end, bottom_aligned, check_contour, check_records, compose,
-    coordinate_limits, draw_bounds_outline, draw_neutral_contour_background, end_result, entry,
-    fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame,
-    snapped_cell, unavailable_entry, variable_names,
+    ARROW_HEAD, Placed, arrow_svg, at_end, bottom_aligned, check_background, check_records,
+    compose, coordinate_limits, draw_bounds_outline, end_result, entry, fitted_canvas, group,
+    pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
+    unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
-use crate::field::{ContourData, FieldLimits, contours_2d};
+use crate::field::{FieldLimits, contours_2d};
 use crate::frame::{Handle, LegendEntry, OpenShape, Shape, marker_svg, number, open_shape_svg};
+use crate::landscape::ObjectiveBackground;
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, NEUTRAL_COLOR, hex, item_color};
 use crate::{AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, Result, SvgPlot, invalid};
 use ndarray::{ArrayView1, ArrayView2};
@@ -64,8 +65,9 @@ pub struct ConstraintProgressData<'a> {
     /// Shared feasibility tolerance (finite, nonnegative), or `None` when each constraint has its
     /// own tolerance.
     pub tolerance: Option<f64>,
-    /// Background contours of the objective. Two variables only.
-    pub contour: Option<&'a ContourData>,
+    /// Objective background: bands and level lines of a grid of coordinates (0, 1). Two variables
+    /// only.
+    pub contour: Option<&'a ObjectiveBackground>,
     /// Constraint residuals on a grid, for the boundaries and the infeasible region. Two variables
     /// only.
     pub constraints: Option<&'a ConstraintSlice<'a>>,
@@ -548,9 +550,8 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// - record rows are not strictly increasing or not below the path length;
 /// - a violation is negative, a design coordinate is not finite, or the tolerance is not finite
 ///   and nonnegative;
-/// - a contour, a slice, or names are given without two variables, or there are not two names;
-/// - the contour has a nonfinite segment or level, more than 64 levels, or an omitted cell that is
-///   not a finite ordered rectangle;
+/// - a background, a slice, or names are given without two variables, or there are not two names;
+/// - the background grid has other coordinates than (0, 1);
 /// - slice nodes are not finite and strictly increasing (at least two per axis), or a residual
 ///   grid has another shape or a nonfinite value;
 /// - `options` fail [`ConstraintProgressOptions::validate`];
@@ -736,7 +737,7 @@ fn validate(data: &ConstraintProgressData<'_>, options: &ConstraintProgressOptio
         }
     }
     if let Some(contour) = data.contour {
-        check_contour(contour)?;
+        check_background(contour)?;
     }
     if let Some(slice) = data.constraints {
         let increasing = |nodes: &[f64]| {
@@ -932,7 +933,10 @@ fn design_panel(
                 legend.push(entry(&format!("{kind} boundaries ({count})"), line(0)));
             }
         }
-        if data.contour.is_some_and(|c| !c.omitted_cells.is_empty()) {
+        if data
+            .contour
+            .is_some_and(|c| !c.lines().omitted_cells.is_empty())
+        {
             legend.push(unavailable_entry());
         }
         if arrow.visible {
@@ -946,7 +950,7 @@ fn design_panel(
         }
         if data.contour.is_some() {
             note.push(format!(
-                "background: {}",
+                "background: {} (lighter = lower)",
                 crate::escape(&options.background_label)
             ));
         }
@@ -962,7 +966,7 @@ fn design_panel(
     // The legend sits directly above the square plot; the caller aligns the panel at the bottom.
     let mut canvas = fitted_canvas(&panel, &panel_axes, x, y, decor)?;
     if let Some(contour) = data.contour {
-        draw_neutral_contour_background(&mut canvas, contour);
+        contour.draw(&mut canvas, 1.0);
     }
     if !region.is_empty() {
         crate::chart::infeasible_pattern(&mut canvas.svg);

@@ -4,16 +4,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    DENSE_POINTS, Placed, arrow_svg, at_end, bottom_aligned, check_contour, check_records, compose,
-    draw_bounds_outline, draw_neutral_contour_background, draw_unavailable_pattern, end_result,
-    entry, fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell,
-    shown_frame, snapped_cell, unavailable_entry, variable_names,
+    DENSE_POINTS, Placed, arrow_svg, at_end, bottom_aligned, check_records, compose,
+    draw_bounds_outline, draw_unavailable_pattern, end_result, entry, fitted_canvas, group,
+    pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
+    unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
-use crate::field::ContourData;
 use crate::frame::{
     ColorMap, Handle, LegendEntry, OpenShape, Shape, marker_with_edge, number, open_shape_svg,
 };
+use crate::landscape::ObjectiveBackground;
 use crate::style::{BLUE, FigureShape, NEUTRAL_COLOR, darker_color, hex, item_color};
 use crate::{
     Axis, AxisScale, Canvas, Decor, FigureOptions, HistoryLine, HistoryRenderer, Result, SvgPlot,
@@ -24,15 +24,6 @@ use std::fmt::Write;
 
 /// Largest number of variables whose coordinate pairs form a triangular panel matrix.
 const MAX_TRIANGLE_VARIABLES: usize = 6;
-
-/// Contour slice of one coordinate pair, with the other coordinates at the initial design.
-#[derive(Clone, Copy, Debug)]
-pub struct PairContour<'a> {
-    /// Zero-based `[across, up]` coordinates of the shown pair panel.
-    pub pair: [usize; 2],
-    /// Contours of the slice in the coordinates of `pair`.
-    pub contour: &'a ContourData,
-}
 
 /// Recorded path, objective history, and optional populations of one run.
 #[derive(Clone, Debug)]
@@ -52,8 +43,10 @@ pub struct ObjectiveProgressData<'a> {
     /// row `j` the population of record `j - 1`. Nonfinite members are omitted and counted as
     /// skipped.
     pub populations: Option<&'a [ArrayView2<'a, f64>]>,
-    /// Backgrounds of shown pairs, at most one per pair; may be empty.
-    pub contours: &'a [PairContour<'a>],
+    /// Objective backgrounds of shown pairs, at most one per pair; may be empty. Each one names
+    /// its pair ([`ObjectiveBackground::pair`]); with more than two variables it is a slice
+    /// through the initial design.
+    pub contours: &'a [ObjectiveBackground],
 }
 
 impl ObjectiveProgressData<'_> {
@@ -404,9 +397,7 @@ pub(crate) fn objective_scales(
 ///   [`objective_progress_pairs`];
 /// - more than 63 pairs would be shown (set `panel_budget` or `selected_pairs`);
 /// - a design coordinate is not finite, or the bounds break `lower <= upper`;
-/// - a contour names a pair that is not shown, or two contours name one pair;
-/// - a contour has a nonfinite segment or level, more than 64 levels, or an omitted cell that is
-///   not a finite ordered rectangle;
+/// - a background names a pair that is not shown, or two backgrounds name one pair;
 /// - the names list has the wrong length;
 /// - `frame` is not below the path rows;
 /// - the drawn records exceed `figure.max_points`;
@@ -470,18 +461,17 @@ pub fn objective_progress_svg(
     let (pairs, _) =
         objective_progress_pairs(n, options.selected_pairs.as_deref(), options.panel_budget)?;
     for (index, contour) in data.contours.iter().enumerate() {
-        if !pairs.contains(&contour.pair) {
+        if !pairs.contains(&contour.pair()) {
             return Err(invalid(
                 "a contour background names a pair that the view does not show",
             ));
         }
         if data.contours[..index]
             .iter()
-            .any(|c| c.pair == contour.pair)
+            .any(|c| c.pair() == contour.pair())
         {
             return Err(invalid("two contour backgrounds name the same pair"));
         }
-        check_contour(contour.contour)?;
     }
     let names = variable_names(n, options.variable_names.as_deref(), "variable_names")?;
     let population_size = data
@@ -540,7 +530,7 @@ pub fn objective_progress_svg(
     };
     let background = if !data.contours.is_empty() {
         Some(format!(
-            "background: {}{}\npoint color: iteration (light early, dark late)",
+            "background: {}{} (lighter = lower)\npoint color: iteration (light early, dark late)",
             crate::escape(&options.background_label),
             if n > 2 {
                 ", slice through the initial design"
@@ -567,7 +557,7 @@ pub fn objective_progress_svg(
         unavailable: data
             .contours
             .iter()
-            .any(|c| !c.contour.omitted_cells.is_empty()),
+            .any(|c| !c.lines().omitted_cells.is_empty()),
         triangle,
     };
     let mut panels = Vec::with_capacity(pairs.len() + 1);
@@ -950,16 +940,12 @@ fn pair_panel(
     let names_unavailable = legend.is_some() && context.unavailable;
     let (entries, note) = legend.unwrap_or_default();
     let (mut canvas, x, y, outline) = pair_canvas(context, pair, entries, note, outer)?;
-    let own = data
-        .contours
-        .iter()
-        .find(|c| c.pair == pair)
-        .map(|c| c.contour);
+    let own = data.contours.iter().find(|c| c.pair() == pair);
     if names_unavailable {
         draw_unavailable_pattern(&mut canvas, own);
     }
     if let Some(contour) = own {
-        draw_neutral_contour_background(&mut canvas, contour);
+        contour.draw(&mut canvas, 1.0);
     }
     if let Some(outline) = outline {
         draw_bounds_outline(&mut canvas, outline);
@@ -979,7 +965,7 @@ fn pair_panel(
         )
         .unwrap();
     }
-    // A white casing under the path keeps it apart from the grey contour lines, also where the
+    // A white casing under the path keeps it apart from the contour bands and lines, also where the
     // small pair panels of the triangle draw it over dense levels.
     let width = if dense {
         canvas.text.dense_line_width()

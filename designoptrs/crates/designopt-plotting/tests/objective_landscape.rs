@@ -362,7 +362,7 @@ fn unavailable_points_become_omitted_contour_cells() {
     assert_eq!(contours.omitted_cells, vec![[[0.0, 0.0], [1.0, 1.0]]]);
 }
 
-/// Repeated landscape nodes merge before the contours, and a fixed coordinate gives no data.
+/// Repeated landscape nodes merge; a fixed coordinate gives no data and no band edge, and checks the levels.
 #[test]
 fn repeated_landscape_nodes_are_merged() {
     let y = vec![0.0, 1.0, 2.0];
@@ -384,11 +384,15 @@ fn repeated_landscape_nodes_are_merged() {
     assert!(!without.segments.is_empty());
     assert_eq!(points(&with), points(&without));
     let fixed = vec![0.5, 0.5];
-    let flat = LandscapeGrid::from_values(0, 1, fixed.clone(), y.clone(), values(&fixed))
-        .unwrap()
-        .contours(&levels, &FieldLimits::default())
-        .unwrap();
-    assert!(flat.segments.is_empty() && flat.omitted_cells.is_empty());
+    let flat = LandscapeGrid::from_values(0, 1, fixed.clone(), y.clone(), values(&fixed)).unwrap();
+    let lines = flat.contours(&levels, &FieldLimits::default()).unwrap();
+    assert!(lines.segments.is_empty() && lines.omitted_cells.is_empty());
+    let background = flat.background(&levels, &FieldLimits::default()).unwrap();
+    assert!(background.band_edges().is_empty());
+    assert!(
+        flat.background(&[1.0, 1.0], &FieldLimits::default())
+            .is_err()
+    );
 }
 
 /// A prepared grid feeds the dashboard, which hatches and names the unavailable cells once.
@@ -485,15 +489,15 @@ fn large_finite_landscape_values_stay_available_in_the_dashboard() {
     );
 }
 
-/// A population view hatches and names the unavailable objective cells of a prepared grid.
+/// A population view shades objective bands and hatches and names the unavailable cells of a grid.
 #[test]
 fn population_progress_names_unavailable_objective_values() {
-    let nodes = vec![0.0, 1.0, 2.0];
-    let mut values = Array2::from_shape_fn((3, 3), |(j, i)| (i + j) as f64);
+    let nodes = vec![0.0, 1.0, 2.0, 3.0];
+    let mut values = Array2::from_shape_fn((4, 4), |(j, i)| (i + j) as f64);
     values[[1, 1]] = f64::INFINITY;
     let grid = LandscapeGrid::from_values(0, 1, nodes.clone(), nodes, values).unwrap();
     let levels = grid.quantile_levels(6).unwrap_or_else(|| vec![1.5, 2.5]);
-    let contour = grid.contours(&levels, &FieldLimits::default()).unwrap();
+    let contour = grid.background(&levels, &FieldLimits::default()).unwrap();
     let current = array![[0.2, 0.3], [1.7, 0.4], [1.2, 1.8]];
     let next = current.mapv(|v| 0.5 * v + 0.5);
     let frames = [PopulationFrame {
@@ -501,7 +505,7 @@ fn population_progress_names_unavailable_objective_values() {
         current: current.view(),
         next: next.view(),
     }];
-    let (lower, upper) = (array![0.0, 0.0], array![2.0, 2.0]);
+    let (lower, upper) = (array![0.0, 0.0], array![3.0, 3.0]);
     let data = PopulationProgressData {
         frames: &frames,
         initial_population: current.view(),
@@ -519,4 +523,7 @@ fn population_progress_names_unavailable_objective_values() {
     .unwrap();
     assert_eq!(class_groups(&plot.svg, "objective-unavailable"), 1);
     assert_eq!(plot.svg.matches(">objective unavailable<").count(), 1);
+    // Filled bands lie under the lines, and the note says which way is lower.
+    assert!(plot.svg.contains("class=\"objective-band\""));
+    assert!(plot.svg.contains("lighter = lower objective"));
 }

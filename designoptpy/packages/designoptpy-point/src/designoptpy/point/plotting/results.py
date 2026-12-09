@@ -2078,8 +2078,10 @@ def plot_point_optimization_contour_2d(
     with _figure_context(ax is None):
         figure, axis = _target_axes(ax)
         if ax is None and equal_aspect:
-            # A square map with its key fills a square figure.
-            figure.set_size_inches(*figure_size("square"))
+            # The key beside the map takes width, so a square figure would leave white bands
+            # above and below the square map. The ISO landscape shape fits a square map with
+            # its key.
+            figure.set_size_inches(*figure_size("iso_landscape"))
         filled, lines = _plot_objective_contour(
             axis,
             x_grid,

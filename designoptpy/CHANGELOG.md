@@ -4,6 +4,16 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `plot_point_optimization_contour_2d` draws an equal-scale map in the ISO landscape shape,
+  not a square: the key beside the map took width, so the square figure left white bands above
+  and below the map. The map now takes about 85 % of the figure height instead of 68 %.
+- The seven figure shapes are documented as defaults that the views choose, not as the only
+  allowed sizes; 2:1 is the widest advised shape for a row of panels. The movable-node truss
+  example draws a planar truss wider than 3:1 (36-coordinate-planar) in a 4:1 band under its
+  legend, instead of a strip of an ISO picture.
+- `save_figure` caps the long side of a raster image at 1920 pixels (new
+  `RASTER_MAX_SIDE`, option `max_raster_side`). A larger figure gets the largest whole DPI
+  that fits, and one console line states the size and the DPI. Smaller figures keep 200 DPI.
 - One size table for every DesignOptPy figure (#36): 10-point tick labels, general text,
   legends, and notes; 11-point axis labels and panel titles; 12-point figure titles;
   1.5-point data lines; 4.5-point markers; 0.8-point spines and 0.5-point grid lines. The

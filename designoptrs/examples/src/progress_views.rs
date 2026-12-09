@@ -18,8 +18,8 @@
 use designopt_core::{DesignOptError, Result};
 use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
 use designopt_plotting::{
-    ConstraintProgressData, ConstraintRecord, ConstraintSlice, ContourData, GradientStep,
-    LineSearchTrace, LineSearchTrial, ObjectiveProgressData, PairContour, PopulationFrame, SvgPlot,
+    ConstraintProgressData, ConstraintRecord, ConstraintSlice, GradientStep, LineSearchTrace,
+    LineSearchTrial, ObjectiveBackground, ObjectiveProgressData, PopulationFrame, SvgPlot,
 };
 use designopt_point::constrained::{
     ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances,
@@ -150,12 +150,12 @@ impl ConstraintReplay {
     /// Lend the replay as the data record of `designopt_plotting::constraint_progress_svg`.
     ///
     /// `lower` and `upper` are the bounds of the run, one per path column. `contour` and `constraints` are the
-    /// optional objective contours and constraint grid of a two-variable run. The view checks the shapes.
+    /// optional objective background and constraint grid of a two-variable run. The view checks the shapes.
     pub fn data<'a>(
         &'a self,
         lower: ArrayView1<'a, f64>,
         upper: ArrayView1<'a, f64>,
-        contour: Option<&'a ContourData>,
+        contour: Option<&'a ObjectiveBackground>,
         constraints: Option<&'a ConstraintSlice<'a>>,
     ) -> ConstraintProgressData<'a> {
         ConstraintProgressData {
@@ -256,13 +256,13 @@ pub struct ObjectiveReplay<'a> {
 impl<'a> ObjectiveReplay<'a> {
     /// Lend the replay as the data record of `designopt_plotting::objective_progress_svg`.
     ///
-    /// `lower` and `upper` are the bounds of the run, one per design column. `contours` holds the contours of the
-    /// shown pairs (empty for none). The record holds the populations of every path row.
+    /// `lower` and `upper` are the bounds of the run, one per design column. `contours` holds the objective backgrounds
+    /// of the shown pairs (empty for none). The record holds the populations of every path row.
     pub fn data<'b>(
         &'b self,
         lower: ArrayView1<'b, f64>,
         upper: ArrayView1<'b, f64>,
-        contours: &'b [PairContour<'b>],
+        contours: &'b [ObjectiveBackground],
     ) -> ObjectiveProgressData<'b>
     where
         'a: 'b,

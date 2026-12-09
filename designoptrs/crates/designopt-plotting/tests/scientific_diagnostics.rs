@@ -349,7 +349,10 @@ fn scatter_matrix_panels_have_independent_clip_paths() {
         &names,
         None,
         None,
-        true,
+        &MatrixLayout {
+            pairs: MatrixPairs::LowerTriangle,
+            ..MatrixLayout::default()
+        },
         &FigureOptions::default(),
         &AxesOptions::default(),
     )
@@ -385,7 +388,10 @@ fn scatter_matrix_panels_have_independent_clip_paths() {
             &names,
             None,
             None,
-            true,
+            &MatrixLayout {
+                pairs: MatrixPairs::LowerTriangle,
+                ..MatrixLayout::default()
+            },
             &FigureOptions {
                 max_points: 5,
                 ..FigureOptions::default()

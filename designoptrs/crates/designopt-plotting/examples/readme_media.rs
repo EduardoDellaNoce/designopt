@@ -56,7 +56,7 @@ fn main() -> Result<()> {
     let levels = landscape
         .quantile_levels(10)
         .unwrap_or_else(|| vec![0.5, 2.0, 5.0, 10.0, 20.0, 40.0]);
-    let contour = landscape.contours(&levels, &FieldLimits::default())?;
+    let contour = landscape.background(&levels, &FieldLimits::default())?;
 
     // Conjugate gradients with retained steps and derivatives (the defaults).
     let mut objective = |point: ArrayView1<'_, f64>| Ok(rosenbrock(point));

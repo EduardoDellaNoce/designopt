@@ -54,7 +54,29 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   center its axes further right and push the legend past the figure edge.
 - An SSO panel reserves room above its top edge for the value written over an off-axis arrow, so
   the value no longer overlaps the legend or the panel title.
-
+- The `FigureShape` docs state that the seven shapes are defaults that the views choose; any
+  other size is fine when the caller asks for it or the content needs it, and 2:1 is the widest
+  advised shape for a row of panels.
+- `png_fitting_scale` takes a `max_side` cap. The example runs cap the long side of a PNG copy
+  at 1920 pixels; a larger figure gets the largest scale that fits, and the `PNG:` line names
+  the cap. Smaller figures keep scale 2 (200 pixels per inch).
+- The progress views take an `ObjectiveBackground` from `LandscapeGrid::background` instead of
+  `ContourData`: `PairContour` is removed, and each background names its pair. Python:
+  `LandscapeGrid.background(levels)` returns an `ObjectiveBackground`, and
+  `objective_progress_svg(contours=...)` takes a list of them instead of `{"pair", "contour"}`
+  dicts.
+- The `scatter_matrix_svg` footer counts samples: all, shown, with a nonfinite value, and in no
+  panel. It no longer reports marks over all panels, which counted one sample once per panel.
+- `scatter_matrix_svg` takes a `MatrixLayout` instead of `lower_triangle_only`. `MatrixPairs`
+  selects every pair (`Full`), each pair once (`LowerTriangle`, now with the diagonal
+  histograms), or each measure against each design variable (`MeasureVariable`, as DesignOptPy
+  `pairs="measure_variable"`). `measure_count` names the trailing measure columns; the square
+  layouts tint the panels of a measure against a design variable. The Python function takes
+  `pairs` ("full", "lower-triangle", "measure-variable") and `measure_count`.
+- The diagonal histograms of a scatter matrix share one count range: 0 to the largest bin of any
+  column.
+- The surrogate examples write the data as two report-sized pictures, `data_scatter_designs.svg`
+  and `data_scatter_measures.svg`, instead of one 1120-pixel matrix.
 - Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
   times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two
   on a vertical one, and at most 9 bins. Continuous color keys follow the vertical rule. Every
@@ -165,8 +187,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Gradient progress uses golden 2-D and ISO 3-D figures, azimuth -60 and elevation 30, and filled
   3-D arrow heads. It draws a true-size local-view window and marks the step end in the whole-space
   panel.
-- Progress views draw neutral grey contour lines. The legend sits directly above square design
-  plots, and lower panels align at the bottom of their cells.
+- Progress views draw the objective background as filled contour bands with thin slate level
+  lines, and the note says "lighter = lower". The population and stage views draw the bands at
+  half opacity under their markers. The legend sits directly above square design plots, and lower
+  panels align at the bottom of their cells.
 - Objective progress uses a square triangle layout with equal panel heights and outer tick labels
   only. It draws a wider cased path, an open final population above the casing, and the start below
   the recorded designs.

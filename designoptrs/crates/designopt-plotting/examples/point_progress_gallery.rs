@@ -28,10 +28,9 @@ use designopt_plotting::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
     DesignOptError, FieldLimits, FigureOptions, GradientProgressData, GradientProgressOptions,
     GradientStep, LandscapeOptions, LineSearchTrace, LineSearchTrial, ObjectiveProgressData,
-    ObjectiveProgressOptions, PairContour, PopulationFrame, PopulationProgressData,
-    PopulationProgressOptions, Result, check_landscape_budget, constraint_progress_svg,
-    design_limits, gradient_progress_svg, line_search_progress_svg, objective_landscape,
-    objective_progress_svg, population_progress_svg,
+    ObjectiveProgressOptions, PopulationFrame, PopulationProgressData, PopulationProgressOptions,
+    Result, check_landscape_budget, constraint_progress_svg, design_limits, gradient_progress_svg,
+    line_search_progress_svg, objective_landscape, objective_progress_svg, population_progress_svg,
 };
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
@@ -134,7 +133,7 @@ fn main() -> Result<()> {
     let levels = quadratic_grid
         .quantile_levels(10)
         .unwrap_or_else(|| vec![0.5, 2.0, 5.0, 10.0, 20.0, 40.0]);
-    let contour = quadratic_grid.contours(&levels, &FieldLimits::default())?;
+    let contour = quadratic_grid.background(&levels, &FieldLimits::default())?;
     let (x, y) = (&quadratic_grid.x, &quadratic_grid.y);
 
     // Conjugate gradients with retained steps, derivatives, and line searches.
@@ -280,10 +279,6 @@ fn main() -> Result<()> {
                     .map(|record| record.objective_value),
             )
             .collect();
-    let pair_contours = [PairContour {
-        pair: [0, 1],
-        contour: &contour,
-    }];
     let objective_data = ObjectiveProgressData {
         path: path.view(),
         iterations: &iterations,
@@ -291,7 +286,7 @@ fn main() -> Result<()> {
         lower: bounds.lower().view(),
         upper: bounds.upper().view(),
         populations: None,
-        contours: &pair_contours,
+        contours: std::slice::from_ref(&contour),
     };
     let objective_options = ObjectiveProgressOptions {
         algorithm: Some("Conjugate gradient".into()),
@@ -476,7 +471,7 @@ fn main() -> Result<()> {
     let levels = himmelblau_grid
         .quantile_levels(6)
         .unwrap_or_else(|| vec![10.0, 50.0, 100.0, 200.0]);
-    let population_contour = himmelblau_grid.contours(&levels, &FieldLimits::default())?;
+    let population_contour = himmelblau_grid.background(&levels, &FieldLimits::default())?;
     let population_data = PopulationProgressData {
         frames: &frames,
         initial_population: initial.points.view(),

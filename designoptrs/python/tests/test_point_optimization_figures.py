@@ -80,11 +80,12 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
     def test_progress_views_draw_frames_and_reject_frames_outside_the_record(self) -> None:
         """The five progress views draw frames and reject a frame outside the record."""
         grid = objective_landscape(PATH[0], 0, 1, (-2.0, 2.0), (-2.0, 2.0), LOWER, UPPER, sphere, resolution=8)
-        contour = grid.contours(grid.quantile_levels(4) or [1.0, 2.0])
+        contour = grid.background(grid.quantile_levels(4) or [1.0, 2.0])
+        self.assertEqual(contour.pair, [0, 1])
         objective = sphere(PATH)
         for frame in [None, 1]:
             assert_svg(self, objective_progress_svg(PATH, [0, 1, 2], objective, LOWER, UPPER, frame=frame,
-                contours=[{"pair": [0, 1], "contour": contour}], line_type="stem"))
+                contours=[contour], line_type="stem"))
         with self.assertRaises(ValueError):
             objective_progress_svg(PATH, [0, 1, 2], objective, LOWER, UPPER, frame=3)
         steps = [{"iteration": 1, "starting_point": PATH[0], "point": PATH[1], "gradient": [np.nan, 3.0],

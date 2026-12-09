@@ -53,8 +53,10 @@ at the size of one column of a two-column paper, so its text keeps its size in p
 Functions that create figures take a ``column`` option with these two values and read the
 sizes from :func:`column_layout`.
 
-A figure also has one of seven shapes (:func:`figure_size`). Each shape has one of four side
-ratios, in landscape or in portrait:
+The views choose one of seven default shapes (:func:`figure_size`). These shapes are defaults,
+not the only allowed sizes: any other size is fine when the caller asks for it, or when the
+content needs it, such as a drawing to scale of a long, flat truss (4:1). Each shape has one of
+four side ratios, in landscape or in portrait:
 
 - The golden ratio (:data:`GOLDEN_RATIO`, 1.618) is the side ratio whose rectangle, less a
   square, leaves a rectangle of the same shape. Many readers find it a balanced frame. A golden
@@ -65,8 +67,8 @@ ratios, in landscape or in portrait:
   so a grid of 2 by 2 ISO panels is an ISO figure again. It suits a 4 by 3 grid of panels and a
   square view with a key beside it.
 - The double ratio (2:1) suits two square panels side by side, or low and wide content such
-  as one row of value strips. No figure is wider than 2:1: a wider figure prints its panels
-  too small, so a longer row of panels wraps into a grid.
+  as one row of value strips. For a row of panels, 2:1 is the widest advised shape: a wider
+  figure prints its panels too small, so a longer row of panels wraps into a grid.
 - A square figure suits a three-dimensional (3-D) view and a two-dimensional view whose two
   axes have the same scale. A 3-D axes keeps a fixed box aspect, and an axes with equal scales
   keeps the aspect of its data ranges. In a wide frame, both leave empty space at the sides.
@@ -78,8 +80,10 @@ shape. Size limits keep a figure and its caption on one page and on one screen.
 
 The save functions of :mod:`designoptpy.core.plotting.figures` save the whole canvas by
 default, so the saved image has the figure shape too. They write raster images (PNG, JPEG, or
-TIFF) at :data:`RASTER_DPI`. Vector files (PDF, SVG, and EPS) have no resolution. Animation
-frames and GIF rotations keep their own resolution settings.
+TIFF) at :data:`RASTER_DPI`; :func:`~designoptpy.core.plotting.figures.save_figure` lowers the
+resolution of an image whose long side would exceed :data:`RASTER_MAX_SIDE`. Vector files (PDF,
+SVG, and EPS) have no resolution. Animation frames and GIF rotations keep their own resolution
+settings.
 """
 
 from __future__ import annotations
@@ -145,6 +149,14 @@ At 200 DPI a full-width figure (6.4 inches) is 1280 pixels wide and a single-col
 resolution changes only the sharpness of a saved image, not its layout. Tradeoff: in one
 measurement, a 200-DPI PNG file had about 2.3 times the bytes of a 100-DPI file and took about
 80 ms more to write.
+"""
+
+RASTER_MAX_SIDE: Final[int] = 1920
+"""Largest long side of a saved raster image in pixels, so an image fits a common screen.
+
+:func:`~designoptpy.core.plotting.figures.save_figure` lowers the resolution of a figure whose
+image at :data:`RASTER_DPI` would be larger. Tradeoff: such an image has fewer pixels per inch
+than a smaller figure, so thin lines and small text are coarser when zoomed.
 """
 
 PORTRAIT_HEIGHT_LIMIT: Final[float] = 8.5

@@ -6,12 +6,12 @@
 
 use designopt_plotting::{
     AxesOptions, Camera3d, ColorCategory, CoordinateOrder, DesignOptError, FigureOptions,
-    LengthUnit, Line3d, LineLayer, LinePattern, MarkerOptions, ObjectiveProgressData,
-    ObjectiveProgressOptions, PopulationStageHistory, PopulationStageOptions,
-    PopulationStageRecord, ProjectionData, ProjectionStyle, Scene3d, SceneLegendEntry, SceneSymbol,
-    Series2d, SeriesStyle, TextInterpreter, box_history_svg, diagnostic_svg, history_svg,
-    objective_progress_svg, population_stage_svg, projection_svg, scatter_matrix_svg,
-    scatter_svg_colored, scene3d_svg,
+    LengthUnit, Line3d, LineLayer, LinePattern, MarkerOptions, MatrixLayout, MatrixPairs,
+    ObjectiveProgressData, ObjectiveProgressOptions, PopulationStageHistory,
+    PopulationStageOptions, PopulationStageRecord, ProjectionData, ProjectionStyle, Scene3d,
+    SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, TextInterpreter, box_history_svg,
+    diagnostic_svg, history_svg, objective_progress_svg, population_stage_svg, projection_svg,
+    scatter_matrix_svg, scatter_svg_colored, scene3d_svg,
 };
 use ndarray::{Array1, Array2, array};
 use quick_xml::events::{BytesStart, Event};
@@ -208,7 +208,10 @@ fn text_size_options_reach_each_text_category() {
         &names,
         None,
         None,
-        true,
+        &MatrixLayout {
+            pairs: MatrixPairs::LowerTriangle,
+            ..MatrixLayout::default()
+        },
         &sized("Matrix"),
         &AxesOptions::default(),
     );
@@ -633,7 +636,7 @@ fn histogram_captions_fit_above_the_data_area() {
             &names,
             None,
             None,
-            false,
+            &MatrixLayout::default(),
             &options,
             &options_axes,
         )
@@ -679,7 +682,7 @@ fn histogram_count_axis_follows_the_axis_text_sizes() {
             &names,
             None,
             None,
-            false,
+            &MatrixLayout::default(),
             &options,
             &options_axes,
         )
@@ -728,7 +731,7 @@ fn matrix_notes_wrap_at_a_large_legend_size() {
         &names,
         None,
         Some((&[0.5, 0.5], &[1.5, 1.5])),
-        false,
+        &MatrixLayout::default(),
         &figure,
         &AxesOptions::default(),
     )
@@ -741,9 +744,13 @@ fn matrix_notes_wrap_at_a_large_legend_size() {
             .position(|item| item.text.starts_with(start))
             .expect(start)
     };
-    let first = line("4 samples in 2 scatter panels and 2 histograms;");
-    assert!(!drawn[first].text.contains("omitted"), "{:?}", drawn[first]);
-    assert!(line("omitted as nonfinite: 0") > first);
+    let first = line("4 samples, 2 scatter panels and 2 histograms;");
+    assert!(
+        !drawn[first].text.contains("nonfinite"),
+        "{:?}",
+        drawn[first]
+    );
+    assert!(line("with a nonfinite value: 0") > first);
     let box_note = line("a box projection also contains");
     assert!(
         !drawn[box_note].text.ends_with("variable"),
@@ -764,7 +771,7 @@ fn text_sizes_that_cannot_fit_are_input_errors() {
         &names,
         None,
         None,
-        false,
+        &MatrixLayout::default(),
         &FigureOptions {
             legend_font_size: 1e10,
             ..FigureOptions::default()

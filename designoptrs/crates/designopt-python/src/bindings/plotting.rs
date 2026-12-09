@@ -735,8 +735,12 @@ fn py_grid(
 }
 /// Draw a scatter matrix: one panel per pair of variables, under one shared item limit.
 ///
-/// Optional `good` labels the samples; optional `box_lower` and `box_upper` draw a projected box.
-#[pyfunction(name="scatter_matrix_svg",signature=(samples,labels,*,lower_triangle_only=false,good=None,box_lower=None,box_upper=None,figure=None,axes=None))]
+/// `pairs` is "full" (every pair, both orders, with diagonal histograms), "lower-triangle" (each
+/// pair once, with diagonal histograms), or "measure-variable" (each measure against each design
+/// variable). `measure_count` trailing columns are measures, at least 1 for "measure-variable";
+/// the square layouts tint the panels of a measure against a design variable. Optional `good`
+/// labels the samples; optional `box_lower` and `box_upper` draw a projected box.
+#[pyfunction(name="scatter_matrix_svg",signature=(samples,labels,*,pairs="full",measure_count=0,good=None,box_lower=None,box_upper=None,figure=None,axes=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Samples, names, classes, box bounds, layout, and options are distinct Python inputs."
@@ -744,13 +748,25 @@ fn py_grid(
 fn py_scatter_matrix(
     samples: RealArray2,
     labels: Vec<String>,
-    #[pyo3(from_py_with=checked_extract)] lower_triangle_only: bool,
+    pairs: &str,
+    #[pyo3(from_py_with=checked_extract)] measure_count: usize,
     good: Option<BooleanArray1>,
     box_lower: Option<RealArray1>,
     box_upper: Option<RealArray1>,
     figure: Option<&Bound<'_, PyDict>>,
     axes: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
+    let pairs = match designopt_core::choice!(pairs, ["full", "lower-triangle", "measure-variable"])
+    {
+        Some("full") => MatrixPairs::Full,
+        Some("lower-triangle") => MatrixPairs::LowerTriangle,
+        Some("measure-variable") => MatrixPairs::MeasureVariable,
+        _ => {
+            return Err(PyValueError::new_err(
+                "pairs must be full, lower-triangle, or measure-variable",
+            ));
+        }
+    };
     let good = good.map(|values| values.0.to_vec());
     let bounds = match (box_lower, box_upper) {
         (Some(low), Some(high)) => Some((low.0.to_vec(), high.0.to_vec())),
@@ -769,7 +785,10 @@ fn py_scatter_matrix(
             bounds
                 .as_ref()
                 .map(|(low, high)| (low.as_slice(), high.as_slice())),
-            lower_triangle_only,
+            &MatrixLayout {
+                pairs,
+                measure_count,
+            },
             &figure_options(figure)?,
             &axes_options(axes)?,
         )

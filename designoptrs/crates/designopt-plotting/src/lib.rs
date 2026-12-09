@@ -129,15 +129,18 @@ pub use geometry::{
 pub use histogram::{
     HistogramBins, HistogramCounts, HistogramMarker, histogram_counts, histogram_svg,
 };
-pub use landscape::{LandscapeGrid, LandscapeOptions, check_landscape_budget, objective_landscape};
+pub use landscape::{
+    LandscapeGrid, LandscapeOptions, ObjectiveBackground, check_landscape_budget,
+    objective_landscape,
+};
 pub use learning_progress::{
     PlotDomain, ProgressFigure, ProgressHistory, ProgressPlotOptions, ProgressRound,
     ProgressSnapshot, top_down_iteration_progress_svg,
 };
 pub use overlay::{OverlayGeometry, OverlayLayer, OverlayOptions, overlay_svg};
 pub use panels::{
-    ComponentPlotOptions, box_history_svg, component_boxes_svg, component_regions_svg,
-    scatter_matrix_svg, svg_grid, svg_grid_size, svg_grid_with_title,
+    ComponentPlotOptions, MatrixLayout, MatrixPairs, box_history_svg, component_boxes_svg,
+    component_regions_svg, scatter_matrix_svg, svg_grid, svg_grid_size, svg_grid_with_title,
 };
 pub use point_results::{
     ContourLevels, DesignHistoryData, DesignVariableSummaryPlotOptions, GradientArrow,
@@ -157,7 +160,7 @@ pub use progress::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
     GradientProgressData, GradientProgressOptions, GradientStep, LineSearchSelection,
     LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions,
-    POPULATION_MATRIX_VARIABLES, PairContour, PopulationFrame, PopulationProgressData,
+    POPULATION_MATRIX_VARIABLES, PopulationFrame, PopulationProgressData,
     PopulationProgressOptions, constraint_progress_svg, design_limits, gradient_progress_svg,
     line_search_progress_svg, objective_progress_pairs, objective_progress_svg,
     population_matrix_pairs, population_progress_svg,

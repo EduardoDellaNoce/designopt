@@ -225,3 +225,16 @@ def test_landscape_field_and_lines_leave_out_every_hatched_cell() -> None:
                     assert path.vertices.size == 0
         hatches = [item for item in axis.collections if item.get_gid() == "objective-unavailable"]
         assert len(hatches) == 1 and len(hatches[0].get_paths()) == 1
+
+
+def test_contour_map_with_its_key_fills_the_figure_height() -> None:
+    """The equal-scale contour map and its side key leave no wide white bands above and below."""
+
+    def bowl(points: FloatArray) -> FloatArray:
+        return np.sum(np.asarray(points) ** 2, axis=1)
+
+    plotted = plot_point_optimization_contour_2d(
+        bowl, Bounds([-1.0, -1.0], [1.0, 1.0]), grid_relative_step_size=0.25
+    )
+    plotted.figure.draw_without_rendering()
+    assert plotted.axes[0].get_position().height >= 0.75

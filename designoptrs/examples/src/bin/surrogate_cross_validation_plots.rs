@@ -24,9 +24,11 @@
 //! index. Each figure comes from the library plotter with its defaults; the column names carry subscripts, as in the
 //! Python figures:
 //!
-//! - `data_scatter.svg`: a scatter matrix of every pair of the five data columns `x1, x2, x3, f1, f2`, lower triangle
-//!   only, so no pair appears twice (10 panels). A scatter matrix shows
-//!   associations, not causes.
+//! - `data_scatter_designs.svg` and `data_scatter_measures.svg`: the data as two scatter matrices, each narrow enough
+//!   for a report page. The first draws each pair of the design variables `x1, x2, x3` once, with a histogram of each
+//!   variable on the diagonal. The second draws each measure `f1, f2` against each design variable (6 panels): the
+//!   pairs that the model learns. A full matrix of all five columns (`MatrixPairs::Full`) suits a screen. A scatter
+//!   matrix shows associations, not causes.
 //! - `cross_validation_predictions.svg`: one panel per measure and fold (10 panels, one row per measure and one column
 //!   per fold, in compact 240-pixel panels). A panel plots the observed values of the fold's held-out rows against
 //!   their held-out predictions, with the identity line. Its title holds the fold's R-squared and root-mean-square
@@ -46,8 +48,8 @@ use designopt_core::{DesignBox, DesignOptError, Result, sample_latin_hypercube};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::{
     AxesOptions, CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions,
-    FigureOptions, RegressionMetricsView, SectionPlotOptions, SectionPrediction,
-    cross_validation_svg, scatter_matrix_svg, surrogate_sections_svg,
+    FigureOptions, MatrixLayout, MatrixPairs, RegressionMetricsView, SectionPlotOptions,
+    SectionPrediction, cross_validation_svg, scatter_matrix_svg, surrogate_sections_svg,
 };
 use designopt_surrogate::{
     CrossValidationOptions, LinearOptions, LinearSurrogate, PredictionModel, RegressionMetrics,
@@ -225,7 +227,7 @@ fn main() -> Result<()> {
 
     // The figures are drawn only when the run saves them.
     if out.folder().is_some() {
-        // Every pair of the five data columns, one triangle only.
+        // The five data columns: three design variables, then two measures.
         let samples = ndarray::concatenate(Axis(1), &[designs.view(), measures.view()])
             .map_err(|error| DesignOptError::InvalidInput(format!("data columns: {error}")))?;
         // Unicode subscript digits write x₁ and f₁ as the Python figures do.
@@ -241,23 +243,34 @@ fn main() -> Result<()> {
         .collect();
         let design_names = names[..3].to_vec();
         let measure_names = names[3..].to_vec();
-        let scatter = scatter_matrix_svg(
+        // Two report pictures: the design variables among themselves, then each measure against
+        // each design variable. No title, as in the Python view.
+        let designs_scatter = scatter_matrix_svg(
+            designs.view(),
+            &design_names,
+            None,
+            None,
+            &MatrixLayout {
+                pairs: MatrixPairs::LowerTriangle,
+                measure_count: 0,
+            },
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )?;
+        out.write_svg("data_scatter_designs.svg", &designs_scatter)?;
+        let measures_scatter = scatter_matrix_svg(
             samples.view(),
             &names,
             None,
             None,
-            true,
-            // The minimum size of the matrix: its natural size without a title (1120 by 796 pixels
-            // for the four panel rows and columns) widened to the ISO landscape shape (side ratio
-            // sqrt 2). No title, as in the Python view.
-            &FigureOptions {
-                width: 1126,
-                height: 796,
-                ..FigureOptions::default()
+            &MatrixLayout {
+                pairs: MatrixPairs::MeasureVariable,
+                measure_count: measure_names.len(),
             },
+            &FigureOptions::default(),
             &AxesOptions::default(),
         )?;
-        out.write_svg("data_scatter.svg", &scatter)?;
+        out.write_svg("data_scatter_measures.svg", &measures_scatter)?;
 
         // One panel per measure and fold with the fold's R-squared and RMSE.
         let fold_metrics: Vec<Option<RegressionMetricsView<'_>>> = result

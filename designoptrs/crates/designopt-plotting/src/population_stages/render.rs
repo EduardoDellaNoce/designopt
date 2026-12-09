@@ -8,12 +8,13 @@ use super::{
     PopulationStageOptions, RingRole, StageLegendEntry, StagePanel, StageView, build,
     check_history, join_names, record_notes, record_title, resolve_pairs,
 };
-use crate::field::{FieldLimits, contours_2d};
+use crate::field::FieldLimits;
 use crate::fonts::text_width;
 use crate::frame::{Canvas, Decor, Shape, marker_with_edge, open_marker_svg};
+use crate::landscape::{LandscapeGrid, ObjectiveBackground};
 use crate::style::{
-    BACKGROUND, BACKGROUND_COLOR, FIELD_LINE_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR,
-    MEMBER_EDGE_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
+    BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR, MEMBER_EDGE_COLOR, MUTED_TEXT,
+    NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, TextInterpreter,
@@ -72,8 +73,8 @@ impl StageText {
 const RING_AREA: f64 = 3.2;
 /// Opacity of a legend entry that has no marker in the shown frame.
 const ABSENT_ENTRY_ALPHA: f64 = 0.3;
-/// Footnote of a view with an objective landscape: what the grey lines are.
-const CONTOUR_NOTE: &str = "grey lines: objective contours";
+/// Footnote of a view with an objective landscape: what the bands mean.
+const CONTOUR_NOTE: &str = "shaded bands: objective contours, lighter = lower objective";
 /// Note of an animation frame with faded legend entries.
 const FADED_NOTE: &str = "faded legend entries: not drawn in this frame";
 /// Height in pixels by which a legend band overlaps the empty top margin of the panels below it,
@@ -118,11 +119,13 @@ const LEADER_WIDTH: f64 = 0.55;
 /// Drawing: the title lines on top; the legends (one column above each stage panel of the first
 /// pair, from the left edge of its axes, or one legend above all particle-swarm panels, in up to
 /// two columns filled top to bottom, from the left edge of the first axes); the panel grid; then
-/// the footnotes (`grey lines: objective contours` with a contour, the lines of
+/// the footnotes (`shaded bands: objective contours, lighter = lower objective` with a contour, the lines of
 /// [`PopulationStageData::notes`](super::PopulationStageData::notes), and the stack-count
-/// definition) and the count note. Each panel draws, from back to front: the contour lines of
-/// `contour` (six levels at the quantiles of the grid values, three significant digits; without
-/// two distinct inner levels, six evenly spaced levels; none for a constant field), the thin
+/// definition) and the count note. Each panel draws, from back to front: the objective background
+/// of `contour` (grey bands at half opacity under thin level lines, as
+/// [`ObjectiveBackground`](crate::ObjectiveBackground) describes; six levels at the quantiles of
+/// the grid values, three significant digits; without two distinct inner levels, six evenly
+/// spaced levels; none for a constant field), the thin
 /// outline of the bounds (bound limits only), the connector lines, the velocity arrows, the
 /// marker layers (kept designs and the global best on top), the dark links and the step arrow of
 /// the highlighted decision (its head ends at the edge of the ring at its end), the white ring
@@ -154,8 +157,7 @@ const LEADER_WIDTH: f64 = 0.55;
 /// `|k| population_stage_svg(&history, Some(k), contour, &options, &figure)` to
 /// [`write_frame_sequence`](crate::animation::write_frame_sequence) to write an animation.
 ///
-/// Limits: the contour background has lines only, no filled field. Markers outside the axis
-/// limits are clipped.
+/// Limits: markers outside the axis limits are clipped.
 ///
 /// # Errors
 ///
@@ -350,7 +352,10 @@ fn stage_svg_at(
             "the population stage view exceeds 32768 pixels per side",
         ));
     }
-    let contour_lines = contour.map(contour_polylines).transpose()?;
+    let backgrounds = match contour {
+        Some(grid) => contour_backgrounds(grid)?,
+        None => None,
+    };
 
     // Panels first: their widths decide the column widths and their heights the row heights.
     let mut drawn = Vec::with_capacity(data.panels.len());
@@ -360,7 +365,7 @@ fn stage_svg_at(
         let body = draw_panel(
             &view,
             index,
-            contour_lines.as_deref(),
+            backgrounds.as_ref(),
             options,
             figure,
             sizes,
@@ -850,16 +855,17 @@ fn class_name(role: &str) -> String {
     class.trim_matches('-').to_string()
 }
 
-/// Return the contour polylines of an objective grid in the coordinates of design variables 0
-/// and 1: up to six quantile levels, or six evenly spaced levels, or none.
-fn contour_polylines(grid: &ObjectiveGrid) -> Result<Vec<[[f64; 2]; 2]>> {
+/// Return the objective backgrounds of a grid: design variable 0 across (first) and design
+/// variable 1 across (second, for reversed panels), at up to six quantile levels, or six evenly
+/// spaced levels; `None` for a constant field.
+fn contour_backgrounds(grid: &ObjectiveGrid) -> Result<Option<[ObjectiveBackground; 2]>> {
     let mut values: Vec<f64> = grid.values.iter().copied().collect();
     values.sort_by(f64::total_cmp);
     // The grid values are finite (checked with the history), so a constant field has
     // `high == low` and draws no contour.
     let (low, high) = (values[0], values[values.len() - 1]);
     if high <= low {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     // Six levels at evenly spaced quantiles (k / 7, k = 1..=6), rounded to three significant
     // digits, distinct, and strictly inside the sampled range: each band between two levels
@@ -888,8 +894,19 @@ fn contour_polylines(grid: &ObjectiveGrid) -> Result<Vec<[[f64; 2]; 2]>> {
         max_cell_levels: defaults.max_cell_levels.max(cell_levels),
         max_primitives: defaults.max_primitives.max(2 * cell_levels),
     };
-    let data = contours_2d(&grid.x, &grid.y, grid.values.view(), &levels, &limits)?;
-    Ok(data.segments.into_iter().map(|s| s.points).collect())
+    let across =
+        LandscapeGrid::from_values(0, 1, grid.x.clone(), grid.y.clone(), grid.values.clone())?;
+    let reversed = LandscapeGrid::from_values(
+        1,
+        0,
+        grid.y.clone(),
+        grid.x.clone(),
+        grid.values.t().to_owned(),
+    )?;
+    Ok(Some([
+        across.background(&levels, &limits)?,
+        reversed.background(&levels, &limits)?,
+    ]))
 }
 
 /// Draw the marker of a layer style at `(x, y)` with radius `radius`.
@@ -1364,7 +1381,7 @@ fn emptiest_corner(panel: &StagePanel) -> (bool, bool) {
 fn draw_panel(
     view: &StageView,
     index: usize,
-    contour: Option<&[[[f64; 2]; 2]]>,
+    contour: Option<&[ObjectiveBackground; 2]>,
     options: &PopulationStageOptions,
     figure: &FigureOptions,
     sizes: StageText,
@@ -1426,23 +1443,10 @@ fn draw_panel(
         }
     }
     let mut svg = String::new();
-    if let Some(segments) = contour {
-        let mut path = String::new();
-        for [p, q] in segments {
-            // The grid holds variables 0 (across) and 1 (up); a reversed pair swaps them.
-            let (p, q) = if a == 0 {
-                (*p, *q)
-            } else {
-                ([p[1], p[0]], [q[1], q[0]])
-            };
-            polyline_path(&mut path, &canvas, &[p, q]);
-        }
-        write!(
-            svg,
-            "<path class=\"contour\" d=\"{path}\" stroke=\"{}\" stroke-width=\"0.6\" stroke-opacity=\"0.6\" fill=\"none\"/>",
-            hex(FIELD_LINE_COLOR)
-        )
-        .unwrap();
+    if let Some(backgrounds) = contour {
+        // The grid holds variables 0 (across) and 1 (up); a reversed pair takes the transposed
+        // background. Panels of many small markers take bands at half opacity.
+        backgrounds[usize::from(a != 0)].draw_into(&mut svg, &canvas, 0.5);
     }
     if view.design_limits {
         let (la, ua) = view.bounds[a];
