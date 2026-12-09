@@ -614,6 +614,11 @@ def test_supports_and_loads_scale_extreme_loads_and_reject_infinite_supports(
         ),
         ([1.5, 1.6, 1.75, 1.8], ["1.50", "1.60", "1.75", "1.80"]),
         ([-1.0, -0.5, 0.0, 0.5, 0.884], ["$-1$", "$-0.5$", "0", "0.5", "0.884"]),
+        # Small round ticks share one factor, shown once; the ends are its padded mantissas.
+        (
+            [1.5e-5, 1.55e-5, 1.6e-5, 1.65e-5, 1.7e-5, 1.75e-5, 1.8e-5],
+            ["1.50", "1.55", "1.60", "1.65", "1.70", "1.75", "1.80"],
+        ),
     ],
 )
 def test_colorbar_ticks_share_one_decimal_count_and_pad_the_ends(
@@ -622,4 +627,6 @@ def test_colorbar_ticks_share_one_decimal_count_and_pad_the_ends(
     """Colorbar round ticks share exact decimals; the end labels have at least those decimals."""
     from designoptpy.truss.plotting import _EndTickFormatter
 
-    assert _EndTickFormatter().format_ticks(ticks) == expected
+    formatter = _EndTickFormatter()
+    assert formatter.format_ticks(ticks) == expected
+    assert formatter.get_offset() == (r"$\times 10^{-5}$" if ticks[-1] < 1e-3 else "")

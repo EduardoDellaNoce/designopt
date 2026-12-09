@@ -141,6 +141,10 @@ class ExactDecimalFormatter(ScalarFormatter):
     beside ``1.75``. The parameters, the offset, the shared power of ten, math text, and the
     locale are those of :class:`~matplotlib.ticker.ScalarFormatter`.
 
+    When more than 20 decimals would be needed, as for ticks 0, 1e-25, and 1, each label
+    instead gets the fewest significant digits that write it exactly (``0, 1e-25, 1``). A
+    nonzero tick therefore never reads as zero.
+
     Notes
     -----
     :class:`~matplotlib.ticker.ScalarFormatter` chooses its decimals with a tolerance of a
@@ -149,8 +153,13 @@ class ExactDecimalFormatter(ScalarFormatter):
     the power of ten. A tick that the decimals miss by more than that is not written exactly.
     """
 
-    _decimals: int = 0
-    _whole_tolerance: float = 0.0
+    _MAX_DECIMALS: Final = 20
+    """Largest shared decimal count; beyond it each label gets its own significant digits."""
+
+    _decimals: int | None = 0
+    """Shared decimal count, or None when each label gets its own significant digits."""
+    _tolerance: float = 0.0
+    """Largest error, in scaled units, of a label that counts as exact."""
 
     def set_locs(self, locs: list[float]) -> None:
         """Set the tick locations; then choose the decimals from their scaled values."""
@@ -168,11 +177,13 @@ class ExactDecimalFormatter(ScalarFormatter):
             resolution = span / scale or max(float(np.max(np.abs(scaled))), 1.0)
         tolerance = 1e-3 * resolution
         decimals = 0
-        # Each extra decimal divides the rounding error by ten, so the loop ends.
-        while decimals < 20 and np.max(np.abs(scaled - np.round(scaled, decimals))) > tolerance:
+        while (
+            decimals <= self._MAX_DECIMALS
+            and np.max(np.abs(scaled - np.round(scaled, decimals))) > tolerance
+        ):
             decimals += 1
-        self._decimals = decimals
-        self._whole_tolerance = tolerance
+        self._decimals = decimals if decimals <= self._MAX_DECIMALS else None
+        self._tolerance = tolerance
 
     def __call__(self, x: float, pos: int | None = None) -> str:
         """Return the label of the tick ``x`` at the tick index ``pos``."""
@@ -180,8 +191,15 @@ class ExactDecimalFormatter(ScalarFormatter):
             return ""
         scaled = (x - self.offset) / 10.0**self._orderOfMagnitude
         whole = round(scaled)
-        if abs(scaled - whole) > self._whole_tolerance:
-            return self._text(f"%1.{self._decimals}f", scaled)
+        tolerance = self._tolerance
+        if abs(scaled - whole) > tolerance:
+            if self._decimals is not None:
+                return self._text(f"%1.{self._decimals}f", scaled)
+            # 17 significant digits write every float64 value exactly, so the loop ends.
+            digits = 1
+            while digits < 17 and abs(float(f"%.{digits}g" % scaled) - scaled) > tolerance:
+                digits += 1
+            return self._text(f"%.{digits}g", scaled)
         # A whole number is exact without decimals; a rounded zero has no minus sign.
         return self._text("%1.0f", float(whole) if whole else 0.0)
 
@@ -202,8 +220,8 @@ def use_exact_decimal_ticks(figure: Figure | SubFigure, *, use_offset: bool | No
     """Give every axis of a figure with a plain scalar tick formatter exact tick decimals.
 
     Each plain :class:`~matplotlib.ticker.ScalarFormatter` becomes an
-    :class:`ExactDecimalFormatter` with the same math-text and locale settings, so the labels
-    of one axis share one decimal count (``0, 0.5, 1``, not ``0.0, 0.5, 1.0``). Other
+    :class:`ExactDecimalFormatter` with the same math-text, ``usetex``, and locale settings, so
+    the labels of one axis share one decimal count (``0, 0.5, 1``, not ``0.0, 0.5, 1.0``). Other
     formatters stay, including an installed :class:`ExactDecimalFormatter`. A repeated call,
     also outside the style context, therefore changes nothing.
 
@@ -213,7 +231,8 @@ def use_exact_decimal_ticks(figure: Figure | SubFigure, *, use_offset: bool | No
         Figure whose axes, including twin and three-dimensional axes, get the formatter.
     use_offset : bool | None, default=None
         Offset setting of the new formatters. None keeps the setting of each replaced
-        formatter; False writes full numbers without a shared offset.
+        formatter, including a forced numeric offset; False writes full numbers without a
+        shared offset.
     """
     for axes in figure.axes:
         for coordinate_axis in (axes.xaxis, axes.yaxis, getattr(axes, "zaxis", None)):
@@ -222,11 +241,16 @@ def use_exact_decimal_ticks(figure: Figure | SubFigure, *, use_offset: bool | No
             formatter = coordinate_axis.get_major_formatter()
             if type(formatter) is not ScalarFormatter:
                 continue
+            offset: bool | float = formatter.get_useOffset() if use_offset is None else use_offset
+            if use_offset is None and not offset and formatter.offset:
+                # ScalarFormatter(useOffset=1000) reports False and keeps 1000 as its offset.
+                offset = formatter.offset
             coordinate_axis.set_major_formatter(
                 ExactDecimalFormatter(
-                    useOffset=formatter.get_useOffset() if use_offset is None else use_offset,
+                    useOffset=offset,
                     useMathText=formatter.get_useMathText(),
                     useLocale=formatter.get_useLocale(),
+                    usetex=formatter.get_usetex(),
                 )
             )
 

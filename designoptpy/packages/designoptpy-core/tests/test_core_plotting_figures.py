@@ -29,7 +29,7 @@ from matplotlib.backend_bases import RendererBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.text import Text
-from matplotlib.ticker import FixedLocator
+from matplotlib.ticker import FixedLocator, ScalarFormatter
 from numpy.testing import assert_allclose
 from PIL import Image, ImageSequence
 
@@ -44,6 +44,7 @@ from designoptpy.core.plotting import (
     save_print_figure,
     set_figure_size,
     style_axes,
+    use_exact_decimal_ticks,
 )
 
 
@@ -114,6 +115,8 @@ def _exact_labels(
         ([1.7, 1.75, 1.8], (1.7, 1.8), ["1.70", "1.75", "1.80"]),
         # ScalarFormatter alone writes "1" for 1.0001 on this range.
         ([1.0, 1.0001, 2.0], (0.0, 2.0), ["1", "1.0001", "2"]),
+        # More than 20 decimals: each label gets its own significant digits, never "0.000...".
+        ([0.0, 1e-25, 1.0], (0.0, 1.0), ["0", "1e\N{MINUS SIGN}25", "1"]),
     ],
 )
 def test_exact_decimal_formatter_writes_every_tick_exactly_with_one_decimal_count(
@@ -121,6 +124,19 @@ def test_exact_decimal_formatter_writes_every_tick_exactly_with_one_decimal_coun
 ) -> None:
     """An axis writes "0" and "1", not "0.0", never "1.8" beside "1.75", and never rounds a tick."""
     assert _exact_labels(figure, ticks, limits) == expected
+
+
+def test_exact_decimal_ticks_keep_a_forced_numeric_offset(figure: Figure) -> None:
+    """Replacing ScalarFormatter(useOffset=1000) keeps the "+1e3" offset of its labels."""
+    axis = figure.add_subplot()
+    axis.set_xlim(1000.0, 1001.0)
+    axis.xaxis.set_major_locator(FixedLocator([1000.0, 1000.25, 1000.5]))
+    axis.xaxis.set_major_formatter(ScalarFormatter(useOffset=1000.0, useMathText=False))
+    use_exact_decimal_ticks(figure)
+    formatter = axis.xaxis.get_major_formatter()
+    assert isinstance(formatter, ExactDecimalFormatter)
+    assert formatter.format_ticks([1000.0, 1000.25, 1000.5]) == ["0", "0.25", "0.50"]
+    assert formatter.get_offset() == "+1e3"
 
 
 def test_exact_decimal_formatter_keeps_the_locale_separators(figure: Figure) -> None:

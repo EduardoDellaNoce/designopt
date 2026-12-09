@@ -110,21 +110,33 @@ fn horizontal_tick_labels_stay_apart_on_a_narrow_figure() {
     }
 }
 
-/// The end labels of a key with factored ticks keep the tick decimals in the mantissa:
-/// "1.50×10^−5" beside the ticks "1.55" and "1.75", also for a negative range.
+/// The end labels of a key with factored ticks are mantissas of the same factor, padded to the
+/// tick decimals: "1.50" beside the ticks "1.55" and "1.75" and one "×10^−5", also when negative.
 #[test]
-fn factored_key_end_labels_pad_their_mantissas_to_the_tick_decimals() {
-    let power = |mantissa: &str| {
-        format!("{mantissa}×10<tspan baseline-shift=\"super\" font-size=\"75%\">−5</tspan>")
-    };
+fn factored_key_end_labels_are_padded_mantissas_of_the_tick_factor() {
     for (low, high, ends) in [
         (1.5e-5, 1.8e-5, ["1.50", "1.80"]),
         (-1.8e-5, -1.5e-5, ["−1.80", "−1.50"]),
     ] {
         let ticks = Ticks::new(Axis { low, high }, 6, false);
         assert_eq!(ticks.decimals, Some(2));
+        assert!(ticks.factor.is_some());
         assert!(ticks.labels.iter().any(|label| label.ends_with("1.55")));
-        assert_eq!(key_end_number(low, &ticks), power(ends[0]));
-        assert_eq!(key_end_number(high, &ticks), power(ends[1]));
+        assert_eq!(key_end_number(low, &ticks), ends[0]);
+        assert_eq!(key_end_number(high, &ticks), ends[1]);
+    }
+}
+
+/// Automatic ticks near both ends of the floating-point range keep a nice step: four bins over
+/// 0 to 1e-307 or 0 to 1e308 give five ticks, not only the two ends.
+#[test]
+fn ticks_at_the_ends_of_the_floating_point_range_keep_their_nice_step() {
+    for high in [1e-307, 1e308] {
+        let ticks = Ticks::new(Axis { low: 0.0, high }, 4, false);
+        assert_eq!(
+            ticks.labels,
+            ["0", "0.25", "0.50", "0.75", "1"],
+            "0 to {high:e}"
+        );
     }
 }

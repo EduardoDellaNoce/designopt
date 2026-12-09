@@ -727,9 +727,19 @@ impl Canvas {
         }
         let rows = legend_rows(&decor.legend, figure_width - 40.0, text.legend);
         let legend_top = top + 6.0;
-        top = legend_top
-            + legend_height(&decor.legend, &rows, text.legend)
-            + if decor.axes { 12.0 } else { 6.0 };
+        let legend_bottom = legend_top + legend_height(&decor.legend, &rows, text.legend);
+        top = legend_bottom + if decor.axes { 12.0 } else { 6.0 };
+        // A continuous key with a factor writes the factor above its top end label, so the band
+        // above the data area holds the factor text, one tick-label size high, and 4 pixels.
+        // The drawn key chooses its bin count later, from 1 to 9; any of them can be drawn.
+        let key_factor = decor
+            .colorbar
+            .as_ref()
+            .filter(|c| c.bands.is_none())
+            .and_then(|c| (1..=9).find_map(|count| Ticks::new(c.axis, count, c.integer).factor));
+        if key_factor.is_some() {
+            top = top.max(legend_bottom + 4.0 + key_factor_baseline(text.axes) + text.axes);
+        }
         if let Some(band) = decor.top_band {
             top = top.max(band);
         }
@@ -769,6 +779,8 @@ impl Canvas {
                         .into_iter()
                         .fold(ticks.max_width(text.axes), f64::max)
                 })
+                // The factor text starts at the bar, 21 pixels left of the label column.
+                .chain(key_factor.iter().map(|f| text_width(f, text.axes) - 21.0))
                 .fold(0.0, f64::max);
             // The mark labels end 7 pixels left of the bar and share the 18-pixel gap between
             // the data area and the key, keeping 7 pixels clear of the data area.
@@ -1293,31 +1305,27 @@ pub(crate) fn auto_bins(length: f64, room: f64) -> usize {
     }
 }
 
-/// Return the nice steps (1, 2, 2.5, or 5 times a power of ten) from `low` to `high`, ascending.
-/// Bounds outside the normal floating-point range give no steps.
+/// Return at most 40 nice steps (1, 2, 2.5, or 5 times a power of ten) from `low` to `high`,
+/// ascending. The bounds are clamped to the normal finite floating-point range, so a search
+/// window that reaches past it still gives the representable steps inside. Bounds that are not
+/// positive and ordered give no steps.
 pub(crate) fn nice_steps(low: f64, high: f64) -> Vec<f64> {
     let mut steps = Vec::new();
-    if !(low.is_normal() && high.is_finite() && low > 0.0 && high >= low) {
+    if !(low > 0.0 && high >= low) {
         return steps;
     }
-    let mut magnitude = 10f64.powf(low.log10().floor());
-    if !magnitude.is_normal() {
-        return steps;
-    }
-    for _ in 0..700 {
-        if steps.len() >= 40 {
-            break;
-        }
+    let (low, high) = (low.max(f64::MIN_POSITIVE), high.min(f64::MAX));
+    // Each step is built from its decade exponent, so no running power leaves the range.
+    for exponent in (low.log10().floor() as i32)..=f64::MAX_10_EXP {
         for m in NICE_MANTISSAS {
-            let step = m * magnitude;
-            if step >= low * (1.0 - 1e-9) && step <= high * (1.0 + 1e-9) {
+            let step = scale_by_power_of_ten(m, exponent);
+            if !step.is_finite() || step > high * (1.0 + 1e-9) || steps.len() >= 40 {
+                return steps;
+            }
+            if step.is_normal() && step >= low * (1.0 - 1e-9) {
                 steps.push(step);
             }
         }
-        if magnitude > high || !(magnitude * 10.0).is_finite() {
-            break;
-        }
-        magnitude *= 10.0;
     }
     steps
 }
@@ -1768,39 +1776,34 @@ pub(crate) fn number_form(value: f64, power: impl Fn(&str, &str) -> String) -> S
     }
 }
 
-/// Return the label of a continuous key end: the [`number`] text, with its mantissa padded with
-/// zeros to the decimals of the tick labels `ticks`. The padding applies when the end has the
-/// form of the tick labels (plain beside plain labels, or the power of ten of the tick factor),
-/// shows fewer decimals, and is not a whole number in that form. An end "1.8" beside the ticks
-/// "1.75" would look rounded; "1.80" does not, nor "1.50×10^−5" beside the factored ticks
-/// "1.55". The end keeps its own value, so an end such as 7.5 beside whole ticks stays "7.5".
+/// Return the label of a continuous key end in the form of the tick labels `ticks`: the
+/// [`number`] text of the end in the units of the labels, padded with zeros to the decimals of
+/// the tick labels. On a key with a factor, the end is a mantissa of that factor, as the ticks
+/// are, so the key shows one factor: "1.80" beside the ticks "1.55" and "×10^−5". An end "1.8"
+/// beside the ticks "1.75" would look rounded; "1.80" does not. The padding applies only to a
+/// plain end that shows fewer decimals and is not a whole number, so an end such as 7.5 beside
+/// whole ticks stays "7.5".
 fn key_end_number(value: f64, ticks: &Ticks) -> String {
-    let text = number(value);
+    let scaled = scale_by_power_of_ten(value, -ticks.exponent);
+    let text = number(scaled);
     let Some(decimals) = ticks.decimals else {
         return text;
     };
-    let power = text.contains('×');
-    let exponent = if power {
-        crate::sso_text::mantissa_exponent(value).1
-    } else {
-        0
-    };
-    let scaled = scale_by_power_of_ten(value, -exponent);
     let shown = text
-        .split('×')
-        .next()
-        .and_then(|mantissa| mantissa.split_once('.'))
+        .split_once('.')
         .map_or(0, |(_, fraction)| fraction.len());
     let whole = (scaled - scaled.round()).abs() <= 1e-9 * scaled.abs().max(1.0);
-    if exponent != ticks.exponent || shown >= decimals || whole {
+    if text.contains('×') || shown >= decimals || whole {
         return text;
     }
-    let mantissa = signed(scaled, decimals);
-    if power {
-        power_markup(&mantissa, &signed(exponent as f64, 0))
-    } else {
-        mantissa
-    }
+    signed(scaled, decimals)
+}
+
+/// Height from the top of a continuous color key up to the baseline of its factor text, for
+/// tick labels of size `size`. The top end label is centered on the key top, so its digits reach
+/// about 0.35 `size` above it; the factor text keeps 4 pixels more above them.
+fn key_factor_baseline(size: f64) -> f64 {
+    0.4 * size + 4.0
 }
 
 /// Multiply `value` by 10^`power` in two steps, so subnormal values and powers beyond the
@@ -2410,7 +2413,7 @@ fn draw_colorbar(
             write!(
                 svg,
                 "<text x=\"{x:.2}\" y=\"{:.2}\">{factor}</text>",
-                top - 4.0
+                top - key_factor_baseline(text.axes)
             )
             .unwrap();
         }

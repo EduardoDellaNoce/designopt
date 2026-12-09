@@ -11,7 +11,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Tick labels of one axis share one decimal count, the fewest that write every tick exactly, and
   a whole number has none: "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75".
 - The end labels of a continuous color key have at least the decimals of its tick labels: "1.80"
-  beside "1.75", not "1.8", also in power form beside factored ticks: "1.50×10^-5" (#34).
+  beside "1.75", not "1.8" (#34). On a key with a ×10^k factor, the ends are mantissas of that
+  factor, like the ticks ("1.50", not "1.50×10^-5"), and the factor stands above the top end
+  label instead of overlapping it.
+- Automatic ticks near the ends of the floating-point range keep their nice steps: limits 0 to
+  1e-307 or 0 to 1e308 get five ticks, not only the two ends.
 - Numbers round to three significant digits before they choose their form, as in DesignOptPy:
   3609.5 reads "3610", not "3609", and 99960 reads "1×10^5".
 - The end marker of a point-result design path is labeled "final design", not "final".

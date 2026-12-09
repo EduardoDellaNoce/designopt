@@ -7,10 +7,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - New `ExactDecimalFormatter` in `designoptpy.core.plotting`: a `ScalarFormatter` whose labels
   use the fewest decimals that write every tick exactly, with no decimals on a whole number, so
   an axis reads "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75", and ticks 1 and
-  1.0001 read "1" and "1.0001". The offset, power of ten, math text, and locale stay those of
-  `ScalarFormatter`.
+  1.0001 read "1" and "1.0001". When more than 20 decimals would be needed, each label gets
+  its own exact significant digits, so a nonzero tick never reads as zero. The offset, power of
+  ten, math text, and locale stay those of `ScalarFormatter`.
 - New `use_exact_decimal_ticks` in `designoptpy.core.plotting` gives every plain scalar axis of a
-  figure an `ExactDecimalFormatter`. The point, surrogate, SSO, and SSO batch figures use it, and
+  figure an `ExactDecimalFormatter` with the same offset (also a forced numeric offset), math
+  text, `usetex`, and locale settings. The point, surrogate, SSO, and SSO batch figures use it, and
   the X-ray projections and class-share profiles use the formatter, so the SSO purity axis reads
   "0, 0.5, 1". A layout call outside the style context keeps the math-text minus sign.
 - Point-result coordinate ticks and colorbar labels write a whole number without decimals
@@ -18,6 +20,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   below 0.001 share one power of ten. The colorbar end labels are padded to the tick decimals,
   also for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34).
 - Truss colorbar ticks share one decimal count, and the end labels have at least that count.
+  When the round ticks are below 0.001 or at least 100000, all labels are mantissas of one
+  common factor, shown once at the colorbar end: "1.50, 1.55, ..., 1.80" with "×10⁻⁵".
 - SSO time axes write a whole number without decimals ("0, 0.25, 0.50").
 - The 3-D classifier views write their tick labels with one decimal count per axis.
 - The end marker of a point design path is labeled "final design", not "final".
