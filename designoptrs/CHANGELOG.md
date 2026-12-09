@@ -4,6 +4,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The `scatter_matrix_svg` footer counts samples: all, shown, with a nonfinite value, and in no
+  panel. It no longer reports marks over all panels, which counted one sample once per panel.
 - Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
   times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two
   on a vertical one, and at most 9 bins. Continuous color keys follow the vertical rule. Every

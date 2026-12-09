@@ -243,7 +243,9 @@ fn title_band(title_font_size: Option<f64>) -> u64 {
 ///   names label the axes, so `x_label` and `y_label` are not drawn.
 ///
 /// Output: one figure with a legend above the matrix that names the classes, the box, and the
-/// ring. One note counts all panels.
+/// ring. A footer counts samples: all, those that some scatter panel shows, those with a
+/// nonfinite value, and those in no panel. `SvgPlot::plotted` and `SvgPlot::skipped` count marks
+/// over all panels, so a sample counts once per panel.
 ///
 /// # Errors
 ///
@@ -423,15 +425,23 @@ pub fn scatter_matrix_svg(
     let shown_height = |row: usize| render_height(row) - note_band;
     let row_top = |row: usize| (0..row).map(|r| shown_height(r) as f64).sum::<f64>();
     // A legend above the matrix names the sample classes and the box.
+    // The legend and the footer count samples, not marks: one sample is a mark in every panel
+    // that draws it. A sample is shown when some scatter panel draws it: both coordinates of the
+    // panel are finite.
+    let shown: Vec<bool> = (0..samples.nrows())
+        .map(|r| {
+            pairs
+                .iter()
+                .any(|&(x, y)| samples[[r, x]].is_finite() && samples[[r, y]].is_finite())
+        })
+        .collect();
     let mut legend = Vec::new();
     if let Some(values) = good {
-        // A sample counts when some scatter panel draws it: two finite coordinates.
-        let finite = |r: usize| samples.row(r).iter().filter(|v| v.is_finite()).count() >= 2;
         let accepted = (0..samples.nrows())
-            .filter(|&r| finite(r) && values[r])
+            .filter(|&r| shown[r] && values[r])
             .count();
         let rejected = (0..samples.nrows())
-            .filter(|&r| finite(r) && !values[r])
+            .filter(|&r| shown[r] && !values[r])
             .count();
         legend.push(crate::frame::LegendEntry {
             text: format!("good design ({accepted})"),
@@ -657,9 +667,17 @@ pub fn scatter_matrix_svg(
             );
         }
     }
+    // A sample with a nonfinite value is incomplete; it is in no panel when it is not shown.
+    let absent = shown.iter().filter(|&&v| !v).count();
+    let shown = samples.nrows() - absent;
+    let incomplete = samples
+        .rows()
+        .into_iter()
+        .filter(|row| row.iter().any(|v| !v.is_finite()))
+        .count();
     write!(
         svg,
-        "<text x=\"8\" y=\"{}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{} samples in {} scatter panels{}; {}</text></g></svg>",
+        "<text x=\"8\" y=\"{}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{} samples, {} scatter panels{}; samples shown: {shown}; with a nonfinite value: {incomplete}{}</text></g></svg>",
         height - 7,
         text.text,
         samples.nrows(),
@@ -669,7 +687,11 @@ pub fn scatter_matrix_svg(
         } else {
             format!(" and {n} histograms")
         },
-        crate::frame::count_note("marks", plotted, skipped)
+        if absent > 0 {
+            format!(" ({absent} in no panel)")
+        } else {
+            String::new()
+        }
     )
     .unwrap();
     Ok(SvgPlot {

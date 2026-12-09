@@ -677,6 +677,28 @@ fn classified_scatter_matrix_names_classes_and_box() {
     );
 }
 
+/// The scatter-matrix footer counts samples once, not once per panel.
+#[test]
+fn scatter_matrix_footer_counts_samples() {
+    use designopt_plotting::scatter_matrix_svg;
+    let nan = f64::NAN;
+    let samples = array![[0.1, 0.2, 0.3], [0.4, nan, 0.6], [nan, nan, 0.9]];
+    let names = ["a".to_string(), "b".to_string(), "c".to_string()];
+    let plot = scatter_matrix_svg(
+        samples.view(),
+        &names,
+        None,
+        None,
+        false,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
+    assert!(plot.svg.contains(
+        "3 samples, 6 scatter panels and 3 histograms; samples shown: 2; with a nonfinite value: 2 (1 in no panel)"
+    ));
+}
+
 /// A calibration curve counts observations, labels its 100 % ends, and rejects invalid deviations.
 #[test]
 fn calibration_curve_counts_observations_and_rejects_bad_deviations() {
