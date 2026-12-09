@@ -1155,3 +1155,94 @@ fn population_progress_rejects_selection_beyond_the_panel_bound() {
         "population matrix of 12 variables needs 66 panels; select at most 11 variables"
     );
 }
+
+/// Return the root width and the `(x, y)` corner of each panel of a composed figure.
+fn panel_corners(plot: &SvgPlot) -> (f64, Vec<(f64, f64)>) {
+    let root = parse(plot);
+    let number = |node: &Node, key: &str| -> f64 { node.attribute(key).unwrap().parse().unwrap() };
+    let corners = root
+        .panels()
+        .iter()
+        .map(|panel| (number(panel, "x"), number(panel, "y")))
+        .collect();
+    (number(&root, "width"), corners)
+}
+
+/// The gradient and objective pairs fill the view width: side by side at full width, stacked in
+/// a single column.
+#[test]
+fn progress_pairs_fit_the_view_width() {
+    use designopt_plotting::style::{FigureColumn, FigureShape};
+    let fixture = GradientFixture::new(None);
+    let steps = fixture.steps();
+    let gradient = GradientProgressData {
+        initial_point: fixture.initial.view(),
+        steps: &steps,
+        lower: fixture.lower.view(),
+        upper: fixture.upper.view(),
+        contour: None,
+    };
+    let path = array![[0.8, 0.8], [0.5, 0.6], [0.2, 0.3], [0.0, 0.1]];
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let objective = ObjectiveProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2, 3],
+        objective: &[1.92, 0.77, 0.14, 0.02],
+        lower: lower.view(),
+        upper: upper.view(),
+        populations: None,
+        contours: &[],
+    };
+    for column in [FigureColumn::Full, FigureColumn::Single] {
+        let figure = FigureOptions::with_shape(FigureShape::GoldenLandscape, column);
+        let plots = [
+            gradient_progress_svg(
+                &gradient,
+                None,
+                &GradientProgressOptions::default(),
+                &figure,
+            ),
+            objective_progress_svg(
+                &objective,
+                None,
+                &ObjectiveProgressOptions::default(),
+                &figure,
+            ),
+        ];
+        for plot in plots {
+            let (width, corners) = panel_corners(&plot.unwrap());
+            assert_eq!(width, f64::from(figure.width));
+            assert_eq!(corners.len(), 2);
+            let ((x0, y0), (x1, y1)) = (corners[0], corners[1]);
+            if column == FigureColumn::Full {
+                assert_eq!((x0, x1, y0), (0.0, 320.0, y1));
+            } else {
+                assert_eq!((x0, x1), (0.0, 0.0));
+                assert!(y1 > y0);
+            }
+        }
+    }
+}
+
+/// The default six-variable objective view renders its static view and every frame at one size.
+#[test]
+fn six_variable_objective_frames_share_one_size() {
+    let path = Array2::from_shape_fn((4, 6), |(row, _)| [0.8, 0.5, 0.2, 0.1][row]);
+    let (lower, upper) = (Array1::from_elem(6, -1.0), Array1::from_elem(6, 1.0));
+    let data = ObjectiveProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2, 3],
+        objective: &[1.92, 0.77, 0.14, 0.02],
+        lower: lower.view(),
+        upper: upper.view(),
+        populations: None,
+        contours: &[],
+    };
+    let options = ObjectiveProgressOptions::default();
+    let figure = FigureOptions::default();
+    let size = root_size(&objective_progress_svg(&data, None, &options, &figure).unwrap());
+    for frame in 0..4 {
+        let plot = objective_progress_svg(&data, Some(frame), &options, &figure).unwrap();
+        assert_eq!(root_size(&plot), size, "frame {frame}");
+    }
+}

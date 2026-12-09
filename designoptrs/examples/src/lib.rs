@@ -85,9 +85,11 @@ const PNG_MAX_SIDE: u32 = 1920;
 /// Panel size in pixels, `[width, height]`, of the multi-panel figures and drawings: 640 x 453, the
 /// full-width ISO landscape shape of `designopt_plotting::style::figure_size`.
 ///
-/// A multi-panel view takes this size per panel and fits its whole figure to the nearest figure
-/// shape. The ISO ratio (√2) keeps its shape when panels double: a 2 by 2 grid of these panels is
-/// again an ISO figure. A truss drawing keeps its scale inside the frame.
+/// Most multi-panel views take this size per panel and fit the whole figure to the nearest figure
+/// shape. The gradient, objective, and population stage progress views take its width as the
+/// width of the whole view and stack their panels in a narrow figure. The ISO ratio (√2) keeps
+/// its shape when panels double: a 2 by 2 grid of these panels is again an ISO figure. A truss
+/// drawing keeps its scale inside the frame.
 pub const PANEL_SIZE: [u32; 2] = [640, 453];
 
 /// Return the height of a view that goes below a grid title inside a frame, so the titled figure keeps the frame size.

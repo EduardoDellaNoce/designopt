@@ -1024,17 +1024,18 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Return the legend: one key per run. Headed runs of both methods form two columns, box runs
-    /// left and component runs right, under their headers, one variant per row.
+    /// Return the legend: one key per run. Headed runs of both methods form two columns (see
+    /// [`Self::legend_columns`]), box runs left and component runs right, under their headers,
+    /// one variant per row. A key glyph has the radius of the curve markers.
     fn legend(&self, line_only: bool) -> Vec<Key> {
         let key = |s: &Series<'_>, text: String| Key::Line {
             text,
             stroke: s.stroke(),
-            glyph: (!line_only).then_some((s.marker, s.paint(false))),
+            glyph: (!line_only).then_some((s.marker, s.paint(false), CURVE_MARKER)),
         };
         let families: [Vec<&Series<'_>>; 2] =
             [0, 1].map(|family| self.series.iter().filter(|s| s.family == family).collect());
-        if !(self.headed && families.iter().all(|members| !members.is_empty())) {
+        if self.legend_columns().is_none() {
             let mut keys = Vec::new();
             for members in families.iter().filter(|members| !members.is_empty()) {
                 if !keys.is_empty() {
@@ -1044,37 +1045,35 @@ impl<'a> Ctx<'a> {
             }
             return keys;
         }
-        // The legend centers each row, so every row gets the same width: each text is padded
-        // to the widest entry of its column (see `padded`).
-        let size = self.text.legend;
-        let headers = ["box runs:", "component runs:"];
-        let widths: Vec<f64> = (0..2)
-            .map(|family| {
-                families[family]
-                    .iter()
-                    .map(|s| 36.0 + text_width(&crate::escape(&s.label), size))
-                    .fold(text_width(headers[family], size), f64::max)
-            })
-            .collect();
+        // Rows of a two-column grid: the headers, then one box run and one component run per
+        // row; an empty header fills a missing place.
         let rows = families[0].len().max(families[1].len());
-        let mut keys = Vec::new();
-        for (family, header) in headers.iter().enumerate() {
-            keys.push(Key::Header {
-                text: padded(header, widths[family], size),
-            });
-        }
+        let mut keys = vec![
+            Key::Header {
+                text: "box runs:".into(),
+            },
+            Key::Header {
+                text: "component runs:".into(),
+            },
+        ];
         for row in 0..rows {
-            keys.push(Key::Break);
-            for family in 0..2 {
-                keys.push(match families[family].get(row) {
-                    Some(s) => key(s, padded(&s.label, widths[family] - 36.0, size)),
+            for members in &families {
+                keys.push(match members.get(row) {
+                    Some(s) => key(s, s.label.clone()),
                     None => Key::Header {
-                        text: padded("", widths[family], size),
+                        text: String::new(),
                     },
                 });
             }
         }
         keys
+    }
+
+    /// Return the legend column count: two for headed runs of both methods, else `None` (the
+    /// most columns that fit).
+    fn legend_columns(&self) -> Option<usize> {
+        let both = [0, 1].map(|family| self.series.iter().any(|s| s.family == family));
+        (self.headed && both[0] && both[1]).then_some(2)
     }
 
     /// Return the line and marker marks of one curve between `low` and `high`, and whether an
@@ -1107,7 +1106,7 @@ impl<'a> Ctx<'a> {
             finite.clone()
         };
         let inside = |i: &usize| y[*i] >= range[0] && y[*i] <= range[1];
-        let radius = 3.0;
+        let radius = CURVE_MARKER;
         let mut chosen: Vec<[f64; 2]> = marked
             .iter()
             .filter(|i| inside(i))
@@ -1575,6 +1574,7 @@ impl<'a> Ctx<'a> {
         }
         self.block_rows(&mut figure, panel_blocks, &heights);
         figure.legend = self.legend(line_only);
+        figure.options.legend_columns = self.legend_columns();
         figure.notes = view.notes.clone();
         figure.notes.extend(block_notes);
         if self.shared_start.is_some() {
@@ -1714,6 +1714,7 @@ impl<'a> Ctx<'a> {
         }
         self.block_rows(&mut figure, panel_blocks, &heights);
         figure.legend = self.legend(false);
+        figure.options.legend_columns = self.legend_columns();
         if self.shared_start.is_some() {
             notes.push("shaded: consolidation phase".into());
         }
@@ -2032,6 +2033,7 @@ impl<'a> Ctx<'a> {
             figure.rows.push(row);
         }
         figure.legend = self.legend(false);
+        figure.options.legend_columns = self.legend_columns();
         figure.notes.push(NORMALIZED_NOTE.into());
         if any_path {
             figure.notes.push(
@@ -2184,7 +2186,7 @@ impl<'a> Ctx<'a> {
             panel.marks.push(Mark::Glyphs {
                 points: vec![points[last]],
                 shape: s.marker,
-                radius: 3.2,
+                radius: CURVE_MARKER,
                 paint: s.paint(open),
             });
         }
@@ -2286,6 +2288,7 @@ impl<'a> Ctx<'a> {
         }
         self.block_rows(&mut figure, panel_blocks, &heights);
         figure.legend = self.legend(false);
+        figure.options.legend_columns = self.legend_columns();
         figure.notes.push(NORMALIZED_NOTE.into());
         figure.notes.extend(block_notes);
         if purity_alternated && !figure.notes.iter().any(|note| note == ALTERNATE_NOTE) {
@@ -2402,7 +2405,7 @@ impl<'a> Ctx<'a> {
                 panel.marks.push(Mark::Glyphs {
                     points: vec![[value, positions[row]]],
                     shape: s.marker,
-                    radius: 3.0 * 1.35,
+                    radius: DOT_MARKER,
                     paint: s.paint(purity[row] < 1.0),
                 });
                 // Each value stands right of its dot, or left of a dot in the right quarter.
@@ -2453,6 +2456,7 @@ impl<'a> Ctx<'a> {
                     edge: Some((NEUTRAL_COLOR, 1.2)),
                     opacity: 1.0,
                 },
+                radius: DOT_MARKER,
             });
         }
         figure.notes.push(NORMALIZED_NOTE.into());
@@ -2460,21 +2464,10 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// Return a text padded with trailing spaces to about `width` pixels at the text size `size`, as
-/// [`text_width`] measures it: spaces (0.67 of a digit) and thin spaces (one digit) together come
-/// within a fraction of a pixel. The padding is invisible; it sets the width of a legend entry.
-fn padded(text: &str, width: f64, size: f64) -> String {
-    let units = ((width - text_width(&crate::escape(text), size)) / (0.5 * size)).max(0.0);
-    let mut best = (f64::INFINITY, 0, 0);
-    for thin in 0..=(units.floor() as usize) {
-        let spaces = ((units - thin as f64) / 0.67).round() as usize;
-        let error = (thin as f64 + 0.67 * spaces as f64 - units).abs();
-        if error < best.0 {
-            best = (error, thin, spaces);
-        }
-    }
-    format!("{text}{}{}", "\u{2009}".repeat(best.1), " ".repeat(best.2))
-}
+/// Radius in pixels of the curve markers of the path, measure, and growth views.
+const CURVE_MARKER: f64 = 3.0;
+/// Radius in pixels of the value dots of the last-value view.
+const DOT_MARKER: f64 = 3.0 * 1.35;
 
 /// Return the top of a growth-rate axis that starts at zero.
 fn growth_top(curves: &[(Vec<f64>, Vec<f64>)]) -> f64 {

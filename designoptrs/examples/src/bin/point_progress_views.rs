@@ -323,7 +323,8 @@ fn main() -> Result<()> {
     }
 
     if out.folder().is_some() {
-        // The progress views keep their panel size: the panel count sets the frame.
+        // The line-search and constraint views take this size per panel; the gradient view takes
+        // its width as the width of the whole view (two panels of 320 pixels).
         let [width, height] = PANEL_SIZE;
         let plot = FigureOptions {
             width,

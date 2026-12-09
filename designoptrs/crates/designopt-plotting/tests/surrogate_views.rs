@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
+use designopt_plotting::style::{BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR};
 use designopt_plotting::{
     AxesOptions, CandidateSliceData, ClassLabels, FigureOptions, classifier_training_scene,
     classifier_training_svg,
@@ -19,6 +19,9 @@ use ndarray::Array1;
 use ndarray::{Array2, ArrayView2, array};
 use serde_json::Value;
 use std::path::Path;
+
+#[path = "support/svg_elements.rs"]
+mod svg_elements;
 
 /// Read one reference-vector file of this crate as JSON.
 fn reference_vector(name: &str) -> Value {
@@ -791,6 +794,37 @@ fn cross_validation_budget_counts_drawn_markers() -> Result<()> {
     assert!(
         matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == "cross-validation markers over all panels exceed max_points"),
         "{result:?}"
+    );
+    Ok(())
+}
+
+/// The class keys of the training view copy the radius of the plotted class markers.
+#[test]
+fn training_keys_copy_the_class_marker_radius() -> Result<()> {
+    let samples = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    let labels = ClassLabels::Boolean {
+        labels: &[false, true, true],
+        positive_class: None,
+    };
+    let figure = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Single);
+    let plot = classifier_training_svg(
+        samples.view(),
+        labels,
+        None,
+        None,
+        &figure,
+        &AxesOptions::default(),
+    )?;
+    // The accepted group is drawn as circles: two plotted markers and one legend key.
+    let radii: Vec<f64> = svg_elements::elements(&plot.svg)
+        .iter()
+        .filter(|e| e.name == "circle")
+        .map(|circle| circle.number("r"))
+        .collect();
+    assert_eq!(radii.len(), 3, "{radii:?}");
+    assert!(
+        radii.iter().all(|r| (r - radii[0]).abs() < 0.01),
+        "{radii:?}"
     );
     Ok(())
 }

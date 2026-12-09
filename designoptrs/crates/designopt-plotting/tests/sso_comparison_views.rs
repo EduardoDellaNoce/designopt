@@ -12,6 +12,9 @@ use designopt_plotting::{
 use serde_json::Value;
 use std::path::Path;
 
+#[path = "support/svg_elements.rs"]
+mod svg_elements;
+
 /// Return a five-iteration history, three exploration and two consolidation, with the given series.
 fn run(
     kind: SsoRunKind,
@@ -450,4 +453,27 @@ fn comparison_views_match_the_reference_vectors() {
             }
         }
     }
+}
+
+/// The legend glyphs of a comparison have the radius of the plotted path endpoints.
+#[test]
+fn comparison_keys_copy_the_endpoint_radius() {
+    let (box_runs, component_runs) = runs(false);
+    let views =
+        sso_comparison_views(&box_runs, &component_runs, &SsoComparisonOptions::default()).unwrap();
+    let view = views
+        .iter()
+        .find(|view| view.name == "PurityNormalizedMeasure")
+        .unwrap();
+    // The component runs draw circles: the legend key and the plotted endpoints.
+    let radii: Vec<f64> = svg_elements::elements(&view.plot.svg)
+        .iter()
+        .filter(|e| e.name == "circle")
+        .map(|circle| circle.number("r"))
+        .collect();
+    assert!(!radii.is_empty());
+    assert!(
+        radii.iter().all(|r| (r - radii[0]).abs() < 0.01),
+        "{radii:?}"
+    );
 }

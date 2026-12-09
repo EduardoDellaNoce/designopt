@@ -41,7 +41,7 @@
 //! // One objective call evaluates the contour grid of this two-variable problem.
 //! let figure_options = PopulationStageFigureOptions::default();
 //! let view = population_stage_view(&result, &bounds, Some(&mut objective), &figure_options)?;
-//! let plot = FigureOptions { width: 330, height: 300, ..FigureOptions::default() };
+//! let plot = FigureOptions { width: 660, height: 600, ..FigureOptions::default() };
 //! let folder = create_run_folder("RESULTS", "population_stages")?;
 //! view.svg(None, &plot)?.write(folder.join("differential_evolution_progress.svg"))?;
 //! let animation = AnimationOptions::default();
@@ -310,7 +310,7 @@ impl PopulationStageView<'_> {
     }
 
     /// Draw the static view (`None`) or animation frame `k` (`Some(k)`) with
-    /// `designopt_plotting::population_stage_svg`; `plot` sets the panel size, title, and marker
+    /// `designopt_plotting::population_stage_svg`; `plot` sets the view size, title, and marker
     /// budget.
     ///
     /// # Errors

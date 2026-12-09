@@ -10,11 +10,13 @@ use super::{
 };
 use crate::field::FieldLimits;
 use crate::fonts::text_width;
-use crate::frame::{Canvas, Decor, Shape, marker_with_edge, open_marker_svg};
+use crate::frame::{
+    Canvas, Decor, Shape, handle_spots, handle_width, marker_with_edge, open_marker_svg,
+};
 use crate::landscape::{LandscapeGrid, ObjectiveBackground};
 use crate::style::{
-    BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR, MEMBER_EDGE_COLOR, MUTED_TEXT,
-    NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
+    BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR, LEGEND_COLUMN_GAP,
+    LEGEND_HANDLE_GAP, MEMBER_EDGE_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, TextInterpreter,
@@ -96,12 +98,21 @@ const LEADER_WIDTH: f64 = 0.55;
 ///
 /// Inputs: `history`, `frame`, `contour`, and `options` as for
 /// [`population_stage_data`](super::population_stage_data), and `figure`:
-/// - `figure.width` and `figure.height` are the largest size of each panel in pixels; about 330 by
-///   300 gives balanced panels. A grid of `m > 2` rows scales both by `2.5 / m` (to at least 200
-///   pixels), so a large grid keeps legible text when the figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
+/// - `figure.width` is the width of the whole view in pixels; the grid columns share it, and the
+///   view is at most this wide when its legends fit their columns. `figure.height` is the start
+///   height of the layout: each grid cell is first `figure.height / columns` high (at least 200
+///   pixels). The final height follows the content: the title lines, legend bands, panel rows,
+///   and footnotes add to the cell heights, so a stacked view is much taller than
+///   `figure.height`. When a column would be narrower than 300 pixels, the panels take fewer
+///   columns in the same order, so a single-column figure stacks the stages. A grid that
+///   `options.number_of_rows` or `options.number_of_columns` sets keeps its columns. A grid of
+///   `m > 2` rows scales the cell height by `2.5 / m`, so a large grid keeps legible text when the
+///   figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
 ///   bands of its data area, so each grid column is as wide as its panels and its stage legend
-///   need, and two panels are apart by the label margin only. The panel height then changes so
-///   that the whole view takes the nearest figure shape ([`crate::style::nearest_shape_height`]).
+///   need, and two panels are apart by the label margin only. A particle-swarm legend wider than
+///   these columns widens the two outer margins equally, not the columns. The panel height then
+///   changes so that the whole view takes the nearest figure shape
+///   ([`crate::style::nearest_shape_height`]).
 /// - `figure.max_points` bounds the total design markers of the figure.
 /// - `figure.title`, when not empty, replaces the first title line (method, pair note, iteration,
 ///   and population size). The highlight line and the footnotes stay, because they explain marks
@@ -172,28 +183,30 @@ pub fn population_stage_svg(
     figure: &FigureOptions,
 ) -> Result<SvgPlot> {
     figure.validate()?;
-    // A grid of more than two rows keeps about the height of 2.5 cells, as a population matrix
-    // does, so its text stays legible when the figure is fit to a screen.
+    // The drawn grid columns share the figure width, and each cell takes the shape of the
+    // figure. A grid of more than two rows keeps about the height of 2.5 cells, as a population
+    // matrix does, so its text stays legible when the figure is fit to a screen.
     let (stage, d) = check_history(history)?;
     let (_, grid, _) = resolve_pairs(stage, d, options)?;
-    let shrunk;
-    let figure = if grid[0] > 2 {
-        let scale = |size: u32| ((f64::from(size) * 2.5 / grid[0] as f64).round() as u32).max(200);
-        shrunk = FigureOptions {
-            width: scale(figure.width),
-            height: scale(figure.height),
-            ..figure.clone()
-        };
-        &shrunk
+    let grid = drawn_grid(grid, figure.width, options);
+    let rows = if grid[0] > 2 {
+        grid[0] as f64 / 2.5
     } else {
-        figure
+        1.0
     };
+    let height = ((f64::from(figure.height) / grid[1] as f64 / rows).round() as u32).max(200);
+    let cell = FigureOptions {
+        width: figure.width / grid[1] as u32,
+        height,
+        ..figure.clone()
+    };
+    let figure = &cell;
     // The view first draws its cells `figure.height` high, each column as wide as its panels and
     // legends need. Then it takes the nearest figure shape (`nearest_shape_height`): the cell
     // height changes by the height difference over the rows, and the view is drawn again with the
     // same column widths. Every frame of one history has the same natural size, so every frame
     // gets the same shape.
-    let first = stage_svg_at(history, frame, contour, options, figure, None)?;
+    let first = stage_svg_at(history, frame, contour, options, figure, grid, None)?;
     let height = first.size[1];
     let d0 = first.data_height;
     let rows = first.rows as f64;
@@ -201,16 +214,18 @@ pub fn population_stage_svg(
     // width grows with `d` in the columns of one screen scale, and the height grows by `d - d0`
     // per row. The largest `d` up to the drawn data height `d0` wins, so the panels stay within
     // `figure` and no cell gets empty side bands.
-    let width_at = |d: f64| first.widths_at(d).iter().sum::<f64>();
+    let width_at = |d: f64| first.width_at(d);
     let height_at = |d: f64| height + rows * (d - d0);
     // The width has a floor (the legend) in some columns, so `d` is scanned down from `d0` in
-    // one-pixel steps; the first sign change of the shape gap gives the largest `d`.
+    // one-pixel steps; the first sign change of the shape gap gives the largest `d`. The cell
+    // height has a floor of 200 pixels, so `d` does not go below the data height of that cell.
+    let d_floor = (d0 - (f64::from(figure.height) - 200.0)).max(0.5 * d0);
     let solve = |ratio: f64| {
         let gap = |d: f64| width_at(d) - ratio * height_at(d);
         let mut upper = d0;
         let mut upper_gap = gap(upper);
-        while upper > 0.5 * d0 {
-            let lower = upper - 1.0;
+        while upper > d_floor {
+            let lower = (upper - 1.0).max(d_floor);
             let lower_gap = gap(lower);
             if upper_gap == 0.0 || upper_gap.signum() != lower_gap.signum() {
                 // Linear interpolation between the two samples.
@@ -243,6 +258,7 @@ pub fn population_stage_svg(
             contour,
             options,
             &snapped,
+            grid,
             Some((columns, margin)),
         )
     };
@@ -252,7 +268,8 @@ pub fn population_stage_svg(
     // each data area (the height added). A lower figure shrinks the data areas: the columns of
     // one screen scale shrink with them, and the width they free goes to two equal outer
     // margins, so no gap opens between the columns (the width removed, once per such column).
-    // The shape with the smaller empty area wins.
+    // The shape with the smaller empty area wins. A lower shape that needs a cell lower than 200
+    // pixels is out of reach; without a shape in reach, the view keeps its natural shape.
     let [width, height] = second.size;
     if crate::style::FigureShape::ALL
         .into_iter()
@@ -261,20 +278,25 @@ pub fn population_stage_svg(
         return Ok(second.plot);
     }
     let scaled = first.scalable.iter().filter(|&&s| s).count().max(1) as f64;
-    let target = crate::style::FigureShape::ALL
+    let cost = |t: f64| {
+        if t >= height {
+            Some(t - height)
+        } else if (height - t) / rows <= cell - 200.0 {
+            Some(scaled * (height - t) / rows)
+        } else {
+            None
+        }
+    };
+    let Some(target) = crate::style::FigureShape::ALL
         .into_iter()
         .map(|shape| width / shape.ratio())
-        .min_by(|a, b| {
-            let cost = |t: f64| {
-                if t >= height {
-                    t - height
-                } else {
-                    scaled * (height - t) / rows
-                }
-            };
-            cost(*a).total_cmp(&cost(*b))
-        })
-        .unwrap_or(height);
+        .filter_map(|t| cost(t).map(|c| (t, c)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(t, _)| t)
+    else {
+        // No shape is in reach: the view keeps its natural shape.
+        return Ok(second.plot);
+    };
     let snapped = (cell + (target - height) / rows).round();
     let (columns, margin) = if target < height {
         let tight = first.widths_at(second.data_height + snapped - cell);
@@ -310,8 +332,7 @@ struct StageLayout {
 impl StageLayout {
     /// Return the column widths when every data area is `d` pixels high (`d0` in this layout).
     fn widths_at(&self, d: f64) -> Vec<f64> {
-        let widths = self
-            .panel_part
+        self.panel_part
             .iter()
             .zip(&self.legend_part)
             .zip(&self.scalable)
@@ -319,35 +340,54 @@ impl StageLayout {
                 let p = if scales { p + d - self.data_height } else { p };
                 p.max(l).ceil()
             })
-            .collect();
-        spread_to(widths, self.legend_floor)
+            .collect()
+    }
+
+    /// Return the view width when every data area is `d` pixels high: the columns, or the
+    /// particle-swarm legend when it is wider.
+    fn width_at(&self, d: f64) -> f64 {
+        let columns: f64 = self.widths_at(d).iter().sum();
+        columns + 2.0 * legend_margin(columns, self.legend_floor)
     }
 }
 
-/// Widen the columns `widths` by equal amounts until they sum to at least `floor` pixels.
-fn spread_to(mut widths: Vec<f64>, floor: f64) -> Vec<f64> {
-    let total: f64 = widths.iter().sum();
-    if total < floor && !widths.is_empty() {
-        let extra = ((floor - total) / widths.len() as f64).ceil();
-        for w in &mut widths {
-            *w += extra;
-        }
-    }
-    widths
+/// Return the width in pixels of each of the two outer margins that widen columns `columns`
+/// pixels wide in total to the figure width `floor` (0 when the columns are wide enough).
+///
+/// The margins, not the columns, take the extra width, so no empty strip opens between columns.
+fn legend_margin(columns: f64, floor: f64) -> f64 {
+    ((floor - columns) / 2.0).max(0.0).ceil()
 }
 
-/// Draw the stage view with cells `figure.height` high.
+/// Return the drawn panel grid `[rows, columns]` of the data grid `grid` in a figure `width`
+/// pixels wide.
+///
+/// The panels keep their row-major order. The grid takes the columns of
+/// [`fitted_columns`](crate::style::fitted_columns), so a narrow figure stacks the stages. A grid
+/// that `options` sets keeps its columns.
+fn drawn_grid(grid: [usize; 2], width: u32, options: &PopulationStageOptions) -> [usize; 2] {
+    if options.number_of_rows.is_some() || options.number_of_columns.is_some() {
+        return grid;
+    }
+    let columns = crate::style::fitted_columns(width, grid[1]);
+    [(grid[0] * grid[1]).div_ceil(columns), columns]
+}
+
+/// Draw the stage view in the drawn grid `grid` with cells `figure.height` high.
 ///
 /// Without `fixed`, each grid column is as wide as its widest panel and legend need: a panel with
 /// one screen scale drops the empty side bands of a cell `figure.width` wide, so the gap between
 /// two panels is the label margin only. With `fixed = (widths, margin)`, the columns take these
-/// widths, and an empty outer margin of `margin` pixels lies left and right of them.
+/// widths, and an empty outer margin of `margin` pixels lies left and right of them. A
+/// particle-swarm legend wider than the columns widens both outer margins equally
+/// ([`legend_margin`]).
 fn stage_svg_at(
     history: &PopulationStageHistory<'_>,
     frame: Option<usize>,
     contour: Option<&ObjectiveGrid>,
     options: &PopulationStageOptions,
     figure: &FigureOptions,
+    grid: [usize; 2],
     fixed: Option<(&[f64], f64)>,
 ) -> Result<StageLayout> {
     let sizes = StageText::of(figure.text());
@@ -364,7 +404,7 @@ fn stage_svg_at(
             "the population stage view has {markers} design markers, more than figure.max_points"
         )));
     }
-    let columns = data.grid[1];
+    let [rows, columns] = grid;
     if figure.width as f64 * columns as f64 > 32768.0 {
         return Err(invalid(
             "the population stage view exceeds 32768 pixels per side",
@@ -403,15 +443,16 @@ fn stage_svg_at(
             .legend
             .iter()
             .map(|e| {
-                36.0 + text_width(
-                    &sizes.markup(&counted_width_text(&e.text, digits)),
-                    sizes.entry,
-                )
+                text_offset(sizes.entry)
+                    + text_width(
+                        &sizes.markup(&counted_width_text(&e.text, digits)),
+                        sizes.entry,
+                    )
             })
             .fold(text_width(&sizes.markup(heading), sizes.heading), f64::max)
     };
-    // Each column needs the width of its widest panel, and the width of its stage legend beside
-    // the axes margin, because the legend starts at the left edge of the axes.
+    // Each column needs the width of its widest panel and of its stage legend. The legend starts
+    // at the left edge of the axes and moves left in a narrow column.
     let mut panel_part = vec![0.0f64; columns];
     let mut legend_part = vec![0.0f64; columns];
     let mut scalable = vec![true; columns];
@@ -422,34 +463,40 @@ fn stage_svg_at(
         scalable[c] &= body.fitted;
         data_height = data_height.max(body.data_height);
         if panel.heading.is_some() {
-            legend_part[c] = legend_part[c].max(body.axes_left + legend_width(panel) + 12.0);
+            legend_part[c] = legend_part[c].max(legend_width(panel) + 24.0);
         }
     }
-    // The particle-swarm legend needs room for two columns.
+    // The particle-swarm legend needs room for two columns when the cells give it, else for one.
     let legend_floor = match data.panels.first() {
         Some(first) if data.stage == PopulationStage::ParticleSwarm && !first.legend.is_empty() => {
-            let n = 2.min(first.legend.len());
-            swarm_legend_columns(&first.legend, n, sizes)
-                .1
-                .iter()
-                .sum::<f64>()
-                - 22.0
-                + 24.0
+            let floor = |n: usize| {
+                swarm_legend_columns(&first.legend, n, sizes)
+                    .1
+                    .iter()
+                    .sum::<f64>()
+                    - LEGEND_COLUMN_GAP * sizes.entry
+                    + 24.0
+            };
+            let two = floor(2.min(first.legend.len()));
+            if two <= f64::from(figure.width) * columns as f64 {
+                two
+            } else {
+                floor(1)
+            }
         }
         _ => 0.0,
     };
-    let margin = fixed.map_or(0.0, |(_, margin)| margin);
     let column_width: Vec<f64> = match fixed {
         Some((widths, _)) => widths.to_vec(),
-        None => spread_to(
-            panel_part
-                .iter()
-                .zip(&legend_part)
-                .map(|(p, l)| p.max(*l).ceil())
-                .collect(),
-            legend_floor,
-        ),
+        None => panel_part
+            .iter()
+            .zip(&legend_part)
+            .map(|(p, l)| p.max(*l).ceil())
+            .collect(),
     };
+    let margin = fixed
+        .map_or(0.0, |(_, margin)| margin)
+        .max(legend_margin(column_width.iter().sum(), legend_floor));
     let column_x: Vec<f64> = column_width
         .iter()
         .scan(margin, |x, w| {
@@ -492,7 +539,6 @@ fn stage_svg_at(
     } else {
         title.len()
     };
-    let rows = data.grid[0];
     let mut row_height = vec![0.0f64; rows];
     for (panel, body) in data.panels.iter().zip(&drawn) {
         let r = panel.cell / columns;
@@ -526,9 +572,11 @@ fn stage_svg_at(
         let (rows, widths) = (1..=2.min(count.max(1)))
             .rev()
             .map(layout)
-            .find(|(_, w)| w.iter().sum::<f64>() - 22.0 <= figure_width - 24.0 + 0.5)
+            .find(|(_, w)| {
+                w.iter().sum::<f64>() - LEGEND_COLUMN_GAP * sizes.entry <= figure_width - 24.0 + 0.5
+            })
             .unwrap_or_else(|| layout(1));
-        let total = widths.iter().sum::<f64>() - 22.0;
+        let total = widths.iter().sum::<f64>() - LEGEND_COLUMN_GAP * sizes.entry;
         let start = column_x[first.cell % columns] + drawn.first().map_or(12.0, |d| d.axes_left);
         let mut x = start.min(figure_width - 12.0 - total).max(12.0);
         for (c, column_width) in widths.iter().enumerate() {
@@ -855,9 +903,15 @@ fn counted_width_text(text: &str, digits: usize) -> String {
 }
 
 /// Return the legend width of one entry with the text markup `text` of `size` pixels: symbol, gap,
-/// text, and the space before the next entry.
+/// text, and the column gap before the next entry.
 fn entry_width(text: &str, size: f64) -> f64 {
-    30.0 + 6.0 + text_width(text, size) + 22.0
+    text_offset(size) + text_width(text, size) + LEGEND_COLUMN_GAP * size
+}
+
+/// Return the offset in pixels from the symbol start of a legend entry to its text, for entry text
+/// of `size` pixels: the legend handle length of the crate ([`handle_width`]) and the handle gap.
+fn text_offset(size: f64) -> f64 {
+    handle_width(size) + LEGEND_HANDLE_GAP * size
 }
 
 /// Return the class attribute of a role text: lowercase, spaces as hyphens, other punctuation
@@ -1097,7 +1151,8 @@ fn draw_arrow(
 
 /// Draw legend entry `entry` of panel `panel` (`(panel, entry)`) with its symbol at `x` and its
 /// text of `size` pixels after it, centered on `middle` (`(x, middle)`); a faded entry takes the
-/// opacity of an absent entry.
+/// opacity of an absent entry. The symbol is [`handle_width`] long; a marker or ring symbol has
+/// the radius of its plotted marks, and a small marker draws three glyphs ([`handle_spots`]).
 fn draw_entry(
     svg: &mut String,
     view: &StageView,
@@ -1107,6 +1162,7 @@ fn draw_entry(
     sizes: StageText,
 ) {
     let size = sizes.entry;
+    let length = handle_width(size);
     if faded {
         write!(svg, "<g opacity=\"{ABSENT_ENTRY_ALPHA:.2}\">").unwrap();
     }
@@ -1114,12 +1170,14 @@ fn draw_entry(
     match view.legend_symbols[panel][entry] {
         LegendSymbol::Layer(i) => {
             let style = &styles[i];
-            let radius = (view.base_radius * style.area.sqrt()).clamp(3.3, 5.6);
-            draw_mark(svg, style, x + 15.0, middle, radius);
+            let radius = view.base_radius * style.area.sqrt();
+            for (spot_x, spot_y) in handle_spots(x, middle, radius, size) {
+                draw_mark(svg, style, spot_x, spot_y, radius);
+            }
         }
         LegendSymbol::Connector { dashed } => write!(
             svg,
-            "<path d=\"M{x:.2},{middle:.2}h30\" stroke=\"{}\" stroke-width=\"1.33\" fill=\"none\"{}/>",
+            "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{}\" stroke-width=\"1.33\" fill=\"none\"{}/>",
             hex(PHASE_COLOR),
             if dashed {
                 " stroke-dasharray=\"4 2\""
@@ -1128,10 +1186,16 @@ fn draw_entry(
             }
         )
         .unwrap(),
-        LegendSymbol::Ring(role) => draw_ring(svg, role, x + 15.0, middle, 6.0),
+        LegendSymbol::Ring(role) => draw_ring(
+            svg,
+            role,
+            x + length / 2.0,
+            middle,
+            view.base_radius * RING_AREA.sqrt(),
+        ),
         LegendSymbol::Links { dashed } => write!(
             svg,
-            "<path d=\"M{x:.2},{middle:.2}h30\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\"{}/>",
+            "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\"{}/>",
             hex(HIGHLIGHT_COLOR),
             if dashed { "1.2" } else { "1.87" },
             if dashed {
@@ -1144,7 +1208,7 @@ fn draw_entry(
         LegendSymbol::Arrow => draw_arrow(
             svg,
             (x + 2.0, middle),
-            (x + 28.0, middle),
+            (x + length - 2.0, middle),
             NEUTRAL_COLOR,
             1.2,
             8.0,
@@ -1153,7 +1217,7 @@ fn draw_entry(
         LegendSymbol::Step => draw_arrow(
             svg,
             (x + 2.0, middle),
-            (x + 28.0, middle),
+            (x + length - 2.0, middle),
             HIGHLIGHT_COLOR,
             2.4,
             9.0,
@@ -1163,7 +1227,7 @@ fn draw_entry(
     write!(
         svg,
         "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{}</text>",
-        x + 36.0,
+        x + text_offset(size),
         middle + size * 0.35,
         sizes.markup(&view.data.panels[panel].legend[entry].text)
     )

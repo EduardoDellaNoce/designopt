@@ -11,6 +11,9 @@ use designopt_plotting::{DesignOptError, SsoPhase, SsoRunHistory, SsoRunKind};
 use serde_json::Value;
 use std::path::Path;
 
+#[path = "support/svg_elements.rs"]
+mod svg_elements;
+
 /// Return a one-iteration box history with the given total evaluations, purity, and measure.
 fn one_iteration(cost: usize, purity: f64, measure: f64) -> SsoRunHistory {
     SsoRunHistory {
@@ -427,4 +430,44 @@ fn cost_view_names_keep_clear_of_the_front_rings() {
             assert!(gap >= 8.6 + 2.5, "{name}: {gap}");
         }
     }
+}
+
+/// The line key of the small other-run markers draws three glyphs along its line.
+#[test]
+fn other_runs_key_draws_three_small_glyphs() {
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let histories: Vec<SsoRunHistory> = (0..8)
+        .map(|i| {
+            history(&[
+                10.0 + i as f64,
+                6.0 + 0.5 * i as f64,
+                4.0,
+                3.0 + 0.2 * i as f64,
+            ])
+        })
+        .collect();
+    let views = batch_comparison_svgs(
+        &batch(&ids, &histories),
+        None,
+        &BatchMeasureScale::default(),
+        &BatchViewOptions::default(),
+    )
+    .unwrap();
+    let view = views
+        .iter()
+        .find(|view| view.name.ends_with("Evaluations"))
+        .unwrap();
+    let elements = svg_elements::elements(&view.plot.svg);
+    let text = elements
+        .iter()
+        .position(|e| e.name == "text" && e.markup.starts_with("other runs ("))
+        .unwrap();
+    // The key is the line and its glyphs just before the entry text.
+    let glyphs = elements[..text]
+        .iter()
+        .rev()
+        .take_while(|e| e.name != "path")
+        .filter(|e| e.name == "circle")
+        .count();
+    assert_eq!(glyphs, 3);
 }

@@ -13,7 +13,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The note "final + n earlier records here" of a projection wraps to the width of the data area
   and stays inside it, in the muted note color. A narrow panel no longer clips it.
 - A population stage view whose square panels are narrower than its columns, such as the 3 by 2
-  grid of a 4-D swarm, fits the columns to the panels and centers the grid. The wide empty strip
+  grid of a 4-D swarm, fits the columns to the panels and centers the grid. A particle-swarm
+  legend wider than the panels widens the two outer margins, not the columns. The wide empty strip
   between the columns is gone.
 - The local view of a gradient step draws its grid, as in DesignOptPy. Every view with filled
   objective bands draws its grid lines above the bands and below the level lines.
@@ -46,6 +47,30 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   class; `FigureOptions::with_shape` sets it. The Python `figure` dict takes a `column` key.
 - Legend gaps and handle lengths are fractions of the legend text size (handle 1.6, handle gap 0.5,
   column gap 1.2, row gap 0.3), so a legend keeps its proportions at every size.
+- Legends with several columns form a regular grid: each column is as wide as its widest entry, so
+  handles and texts of one column align. Entries of unequal width are packed instead when the grid
+  would need more rows. A grid whose columns are groups (the region and mark keys of
+  `classifier_training_svg`, the headed box and component runs of an SSO comparison) lists its
+  groups one after the other when it is wider than the figure. Every legend key is 1.6 legend
+  sizes long.
+- A legend glyph takes the radius of its plotted markers, so a key matches its data. This includes
+  the rings and markers of the population stage views and the class markers of
+  `classifier_training_svg` and `surrogate_sections_svg`, which were enlarged before. A marker
+  under 0.7 of the table marker radius draws three glyphs along the key, also on a line key.
+- A square grid of SSO panels (projection, candidate, evolution) with a fixed height is centered
+  in that height by the frame, together with its legend.
+- `population_stage_svg` takes `figure.width` as the width of the whole view: the grid columns share
+  it. A view narrower than 300 pixels per column stacks its stages, so a single-column figure fits
+  its 340 pixels unless the options set the grid. `figure.height` only starts the layout; the view
+  height follows its content. Pass twice the former panel width to keep a two-column view.
+- `gradient_progress_svg` and `objective_progress_svg` take `figure.width` as the width of the whole
+  view, not of one panel, so the default figure is 640 pixels wide, not 1280. Their panels stack in
+  fewer columns when a column would be narrower than 300 pixels: a single-column pair stacks into a
+  double-portrait figure 340 pixels wide, and an objective triangle that does not fit becomes the
+  grid. Pass the former panel width times the column count to keep a wide view.
+- A grid cell of `objective_progress_svg` grows when its legend needs more room, so the static
+  view and every frame of a many-variable grid render at one size.
+- The "local view" leader label of `gradient_progress_svg` stays inside the whole-space panel.
 - SSO panel titles and row headings take the axis-label size, not a smaller one, and SSO notes take
   the legend size. The SSO run-history, comparison, and batch views follow their width class.
 - Every title, axis label, legend entry, and note goes through one markup rule: a `$...$` span is
