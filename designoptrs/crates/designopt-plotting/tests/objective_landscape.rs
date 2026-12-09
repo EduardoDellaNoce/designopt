@@ -362,7 +362,7 @@ fn unavailable_points_become_omitted_contour_cells() {
     assert_eq!(contours.omitted_cells, vec![[[0.0, 0.0], [1.0, 1.0]]]);
 }
 
-/// Repeated landscape nodes merge before the contours, and a fixed coordinate gives no data.
+/// Repeated landscape nodes merge; a fixed coordinate gives no data and no band edge, and checks the levels.
 #[test]
 fn repeated_landscape_nodes_are_merged() {
     let y = vec![0.0, 1.0, 2.0];
@@ -384,11 +384,15 @@ fn repeated_landscape_nodes_are_merged() {
     assert!(!without.segments.is_empty());
     assert_eq!(points(&with), points(&without));
     let fixed = vec![0.5, 0.5];
-    let flat = LandscapeGrid::from_values(0, 1, fixed.clone(), y.clone(), values(&fixed))
-        .unwrap()
-        .contours(&levels, &FieldLimits::default())
-        .unwrap();
-    assert!(flat.segments.is_empty() && flat.omitted_cells.is_empty());
+    let flat = LandscapeGrid::from_values(0, 1, fixed.clone(), y.clone(), values(&fixed)).unwrap();
+    let lines = flat.contours(&levels, &FieldLimits::default()).unwrap();
+    assert!(lines.segments.is_empty() && lines.omitted_cells.is_empty());
+    let background = flat.background(&levels, &FieldLimits::default()).unwrap();
+    assert!(background.band_edges().is_empty());
+    assert!(
+        flat.background(&[1.0, 1.0], &FieldLimits::default())
+            .is_err()
+    );
 }
 
 /// A prepared grid feeds the dashboard, which hatches and names the unavailable cells once.

@@ -155,8 +155,8 @@ impl LandscapeGrid {
 
     /// Return the contours of the finite part of the landscape at `levels`.
     ///
-    /// This is the background of the progress views. Inputs: finite, distinct levels (at most 64)
-    /// and the work limits of [`contours_2d`]. Output: the segments of [`contours_2d`] in the
+    /// These are the level lines; [`LandscapeGrid::background`] adds the filled bands of the
+    /// progress views. Inputs: finite, distinct levels (at most 64) and the work limits of [`contours_2d`]. Output: the segments of [`contours_2d`] in the
     /// coordinates `x` (across) and `y` (up). Every cell with an unavailable corner is omitted and
     /// recorded in `omitted_cells`. Repeated nodes are merged first: the repeated rows or columns
     /// hold the same designs, so the first of them stays. An axis with fewer than two distinct
@@ -169,7 +169,8 @@ impl LandscapeGrid {
         self.check()?;
         match self.distinct_nodes() {
             Some((x, y, values)) => contours_2d(&x, &y, values.view(), levels, limits),
-            None => Ok(ContourData::default()),
+            // No area: check the levels and limits all the same, on an empty grid.
+            None => contours_2d(&[], &[], Array2::zeros((0, 0)).view(), levels, limits),
         }
     }
 
@@ -188,14 +189,19 @@ impl LandscapeGrid {
         let (x, y, values) = self
             .distinct_nodes()
             .unwrap_or_else(|| (Vec::new(), Vec::new(), Array2::zeros((0, 0))));
-        // The checked grid has a finite value.
-        let (low, high) = crate::frame::data_range(values.iter().copied()).unwrap_or((0.0, 0.0));
-        let mut edges: Vec<f64> = std::iter::once(low)
-            .chain(levels.iter().copied().filter(|&v| low < v && v < high))
-            .chain([high])
-            .collect();
-        edges.sort_by(f64::total_cmp);
-        edges.dedup();
+        // A grid without area, or without a finite value, has no edges.
+        let edges = crate::frame::data_range(values.iter().copied()).map_or_else(
+            Vec::new,
+            |(low, high)| {
+                let mut edges: Vec<f64> = std::iter::once(low)
+                    .chain(levels.iter().copied().filter(|&v| low < v && v < high))
+                    .chain([high])
+                    .collect();
+                edges.sort_by(f64::total_cmp);
+                edges.dedup();
+                edges
+            },
+        );
         Ok(ObjectiveBackground {
             pair: [self.first, self.second],
             x,
@@ -289,7 +295,8 @@ impl ObjectiveBackground {
     }
 
     /// Return the band edges: the finite minimum, the levels inside the finite range, and the
-    /// finite maximum, increasing. A constant field has one edge and no band.
+    /// finite maximum, increasing. A constant field has one edge and no band; a grid with a fixed
+    /// coordinate (no area) has no edge.
     pub fn band_edges(&self) -> &[f64] {
         &self.edges
     }

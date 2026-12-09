@@ -149,7 +149,7 @@ impl PyObjectiveBackground {
     }
     /// Return the band edges, increasing: the finite minimum, the inner levels, and the finite maximum.
     ///
-    /// A constant field has one edge and no band.
+    /// A constant field has one edge and no band; a grid with a fixed coordinate has no edge.
     #[getter]
     fn band_edges(&self) -> Vec<f64> {
         self.inner.band_edges().to_vec()
