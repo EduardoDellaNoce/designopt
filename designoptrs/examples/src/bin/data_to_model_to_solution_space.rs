@@ -44,7 +44,9 @@
 //! seed, box, and reference-check lines, the record paths, and the elapsed time (figures included). It shows the
 //! cross-validation and SSO INFO records live. It saves into a new run folder
 //! `RESULTS/data_to_model_to_solution_space/YYYY-MM-DD_HH-MM-SS` below the current folder: `Console Output.txt`, copies of
-//! both workbooks, `model_record.json`, `problem_record.json`, and the figures `data_scatter.svg`,
+//! both workbooks, `model_record.json`, `problem_record.json`, and the figures `data_scatter_designs.svg`,
+//! `data_scatter_measures.svg` (the data as two report-sized scatter matrices: the design variables among themselves,
+//! then each measure against each design variable),
 //! `cross_validation_predictions.svg`, `model_sections.svg`, and (box branch) `solution_box_projections.svg`. The X-Ray
 //! branch exports the X-Ray bundle into the subfolder `xray_data_to_model` instead of the projection figure. The last
 //! result file is `Results.json`, with the settings after the defaults and the numerical outcomes; it names the two
@@ -85,9 +87,9 @@ use designopt_io::workbook::WorkbookLimits;
 use designopt_plotting::style::nearest_shape_height;
 use designopt_plotting::{
     AxesOptions, CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions,
-    FigureOptions, MarkerOptions, ProjectionData, ProjectionStyle, RegressionMetricsView,
-    SectionPlotOptions, SectionPrediction, cross_validation_svg, scatter_matrix_svg,
-    surrogate_sections_svg,
+    FigureOptions, MarkerOptions, MatrixLayout, MatrixPairs, ProjectionData, ProjectionStyle,
+    RegressionMetricsView, SectionPlotOptions, SectionPrediction, cross_validation_svg,
+    scatter_matrix_svg, surrogate_sections_svg,
 };
 use designopt_point::EvaluationBudget;
 use designopt_point::workflow::{
@@ -786,7 +788,8 @@ fn main() -> LessonResult<()> {
 
     // The figures are built only for a saved run.
     if out.folder().is_some() {
-        // Each pair of the data columns once (the lower triangle of the matrix).
+        // The data as two report-sized scatter matrices: each pair of the design variables once,
+        // then each measure against each design variable.
         let names: Vec<String> = data
             .design_variable_names
             .iter()
@@ -798,15 +801,36 @@ fn main() -> LessonResult<()> {
             &[data.design_samples.view(), data.measure_samples.view()],
         )?;
         out.write_svg(
-            "data_scatter.svg",
+            "data_scatter_designs.svg",
+            &scatter_matrix_svg(
+                data.design_samples.view(),
+                &data.design_variable_names,
+                None,
+                None,
+                &MatrixLayout {
+                    pairs: MatrixPairs::LowerTriangle,
+                    measure_count: 0,
+                },
+                &FigureOptions {
+                    title: "Data scatter: design variables".into(),
+                    ..FigureOptions::default()
+                },
+                &AxesOptions::default(),
+            )?,
+        )?;
+        out.write_svg(
+            "data_scatter_measures.svg",
             &scatter_matrix_svg(
                 columns.view(),
                 &names,
                 None,
                 None,
-                true,
+                &MatrixLayout {
+                    pairs: MatrixPairs::MeasureVariable,
+                    measure_count: data.measure_names.len(),
+                },
                 &FigureOptions {
-                    title: "Data scatter".into(),
+                    title: "Data scatter: measures against design variables".into(),
                     ..FigureOptions::default()
                 },
                 &AxesOptions::default(),

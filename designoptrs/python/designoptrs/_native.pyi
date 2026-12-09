@@ -3192,7 +3192,7 @@ def svg_grid(plots: Sequence[SvgPlot], columns: int) -> SvgPlot:
     """Combine plots into one SVG grid with `columns` columns."""
     ...
 
-def scatter_matrix_svg(samples: ArrayLike, labels: Sequence[str], *, lower_triangle_only: bool=False, good: ArrayLike | None=None, box_lower: ArrayLike | None=None, box_upper: ArrayLike | None=None, figure: FigureOptions | None=None, axes: AxesOptions | None=None) -> SvgPlot:
+def scatter_matrix_svg(samples: ArrayLike, labels: Sequence[str], *, pairs: Literal['full', 'lower-triangle', 'measure-variable']='full', measure_count: int=0, good: ArrayLike | None=None, box_lower: ArrayLike | None=None, box_upper: ArrayLike | None=None, figure: FigureOptions | None=None, axes: AxesOptions | None=None) -> SvgPlot:
     """Draw a scatter matrix: one panel per pair of variables, under one shared item limit."""
     ...
 

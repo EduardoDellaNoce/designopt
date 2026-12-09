@@ -22,10 +22,11 @@ use designopt_plotting::output::{create_run_folder, open_in_default_viewer, writ
 use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, YELLOW};
 use designopt_plotting::{
     AxesOptions, Band2d, Camera3d, ComponentPlotOptions, CoordinateOrder, DesignOptError,
-    FieldLimits, FigureOptions, ReferenceLine, Result, Series2d, SeriesStyle, TrussData,
-    TrussPlotOptions, TrussStructureData, TrussStructureOptions, component_boxes_svg, contour_svg,
-    contours_2d, diagnostic_svg, isosurface_scene, isosurfaces_3d, scatter_matrix_svg, scene3d_svg,
-    svg_grid, truss_diagnostic_svg, truss_structure_svg,
+    FieldLimits, FigureOptions, MatrixLayout, MatrixPairs, ReferenceLine, Result, Series2d,
+    SeriesStyle, TrussData, TrussPlotOptions, TrussStructureData, TrussStructureOptions,
+    component_boxes_svg, contour_svg, contours_2d, diagnostic_svg, isosurface_scene,
+    isosurfaces_3d, scatter_matrix_svg, scene3d_svg, svg_grid, truss_diagnostic_svg,
+    truss_structure_svg,
 };
 use ndarray::{Array2, Array3, array};
 
@@ -275,7 +276,10 @@ fn main() -> Result<()> {
         &["design x".into(), "design y".into(), "response".into()],
         None,
         None,
-        true,
+        &MatrixLayout {
+            pairs: MatrixPairs::LowerTriangle,
+            ..MatrixLayout::default()
+        },
         &FigureOptions::default(),
         &AxesOptions::default(),
     )?

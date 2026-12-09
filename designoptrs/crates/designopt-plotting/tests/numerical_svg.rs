@@ -637,7 +637,7 @@ fn surrogate_residuals_report_error_and_coverage() {
 /// A classified scatter matrix counts classes and in-box samples and rejects a reversed box.
 #[test]
 fn classified_scatter_matrix_names_classes_and_box() {
-    use designopt_plotting::scatter_matrix_svg;
+    use designopt_plotting::{MatrixLayout, scatter_matrix_svg};
     let samples = array![[0.2, 0.3], [0.9, 0.8], [0.5, f64::NAN]];
     let names = ["x1 (mm)".to_string(), "x2 (mm)".to_string()];
     let good = [true, false, true];
@@ -650,7 +650,7 @@ fn classified_scatter_matrix_names_classes_and_box() {
         &names,
         Some(&good),
         Some((&low, &high)),
-        false,
+        &MatrixLayout::default(),
         &options,
         &options_axes,
     )
@@ -669,7 +669,7 @@ fn classified_scatter_matrix_names_classes_and_box() {
             &names,
             Some(&good),
             Some((&reversed, &high)),
-            false,
+            &MatrixLayout::default(),
             &options,
             &options_axes
         )
@@ -680,7 +680,7 @@ fn classified_scatter_matrix_names_classes_and_box() {
 /// The scatter-matrix footer counts samples once, not once per panel.
 #[test]
 fn scatter_matrix_footer_counts_samples() {
-    use designopt_plotting::scatter_matrix_svg;
+    use designopt_plotting::{MatrixLayout, scatter_matrix_svg};
     let nan = f64::NAN;
     let samples = array![[0.1, 0.2, 0.3], [0.4, nan, 0.6], [nan, nan, 0.9]];
     let names = ["a".to_string(), "b".to_string(), "c".to_string()];
@@ -689,7 +689,7 @@ fn scatter_matrix_footer_counts_samples() {
         &names,
         None,
         None,
-        false,
+        &MatrixLayout::default(),
         &FigureOptions::default(),
         &AxesOptions::default(),
     )
@@ -697,6 +697,39 @@ fn scatter_matrix_footer_counts_samples() {
     assert!(plot.svg.contains(
         "3 samples, 6 scatter panels and 3 histograms; samples shown: 2; with a nonfinite value: 2 (1 in no panel)"
     ));
+}
+
+/// The lower triangle keeps the diagonal histograms, the measure tint marks only measure-variable
+/// panels, and the measure-variable layout draws one panel per measure and design variable.
+#[test]
+fn scatter_matrix_layouts_choose_their_panels() {
+    use designopt_plotting::{MatrixLayout, MatrixPairs, scatter_matrix_svg};
+    let samples = array![[0.1, 0.2, 0.3], [0.4, 0.5, 0.7], [0.8, 0.9, 0.2]];
+    let names = ["x1".to_string(), "x2".to_string(), "f1".to_string()];
+    let draw = |pairs, measure_count| {
+        scatter_matrix_svg(
+            samples.view(),
+            &names,
+            None,
+            None,
+            &MatrixLayout {
+                pairs,
+                measure_count,
+            },
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+    };
+    let lower = draw(MatrixPairs::LowerTriangle, 1).unwrap().svg;
+    assert_eq!(lower.matches(">histogram of ").count(), 3);
+    // Two of the three pairs, (x1, f1) and (x2, f1), pair a measure with a design variable.
+    assert_eq!(lower.matches("fill=\"#7193BC\"").count(), 2);
+    assert!(lower.contains("3 samples, 3 scatter panels and 3 histograms"));
+    let split = draw(MatrixPairs::MeasureVariable, 1).unwrap().svg;
+    assert!(split.contains("3 samples, 2 scatter panels;"));
+    assert!(!split.contains("histogram of"));
+    assert!(draw(MatrixPairs::MeasureVariable, 0).is_err());
+    assert!(draw(MatrixPairs::Full, 3).is_err());
 }
 
 /// A calibration curve counts observations, labels its 100 % ends, and rejects invalid deviations.

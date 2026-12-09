@@ -134,8 +134,8 @@ pub use learning_progress::{
 };
 pub use overlay::{OverlayGeometry, OverlayLayer, OverlayOptions, overlay_svg};
 pub use panels::{
-    ComponentPlotOptions, box_history_svg, component_boxes_svg, component_regions_svg,
-    scatter_matrix_svg, svg_grid, svg_grid_size, svg_grid_with_title,
+    ComponentPlotOptions, MatrixLayout, MatrixPairs, box_history_svg, component_boxes_svg,
+    component_regions_svg, scatter_matrix_svg, svg_grid, svg_grid_size, svg_grid_with_title,
 };
 pub use point_results::{
     ContourLevels, DesignHistoryData, DesignVariableSummaryPlotOptions, GradientArrow,

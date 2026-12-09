@@ -6,6 +6,16 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 - The `scatter_matrix_svg` footer counts samples: all, shown, with a nonfinite value, and in no
   panel. It no longer reports marks over all panels, which counted one sample once per panel.
+- `scatter_matrix_svg` takes a `MatrixLayout` instead of `lower_triangle_only`. `MatrixPairs`
+  selects every pair (`Full`), each pair once (`LowerTriangle`, now with the diagonal
+  histograms), or each measure against each design variable (`MeasureVariable`, as DesignOptPy
+  `pairs="measure_variable"`). `measure_count` names the trailing measure columns; the square
+  layouts tint the panels of a measure against a design variable. The Python function takes
+  `pairs` ("full", "lower-triangle", "measure-variable") and `measure_count`.
+- The diagonal histograms of a scatter matrix share one count range: 0 to the largest bin of any
+  column.
+- The surrogate examples write the data as two report-sized pictures, `data_scatter_designs.svg`
+  and `data_scatter_measures.svg`, instead of one 1120-pixel matrix.
 - Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
   times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two
   on a vertical one, and at most 9 bins. Continuous color keys follow the vertical rule. Every
