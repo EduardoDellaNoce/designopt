@@ -328,6 +328,42 @@ fn attribute(element: &str, name: &str) -> Option<f64> {
     element[start..end].parse().ok()
 }
 
+/// A single-column view draws its data lines and markers at 0.8 of their full-width size.
+#[test]
+fn single_column_scales_data_lines_and_markers() {
+    // The widest path stroke and the smallest circle (the data markers) of the measure view.
+    let sizes = |column: FigureColumn| {
+        let options = SsoMetricOptions {
+            column,
+            ..Default::default()
+        };
+        let views = sso_metric_views(&box_fixture(), &options).unwrap();
+        let svg = &views
+            .iter()
+            .find(|v| v.name == "TotalMeasure")
+            .unwrap()
+            .plot
+            .svg;
+        let elements = |tag: &str, name: &str| -> Vec<f64> {
+            svg.split(tag)
+                .skip(1)
+                .filter_map(|element| attribute(&element[..element.find('>').unwrap()], name))
+                .collect()
+        };
+        let widest = elements("<path", "stroke-width")
+            .into_iter()
+            .fold(0.0, f64::max);
+        let smallest = elements("<circle", "r")
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        [widest, smallest]
+    };
+    let [full, single] = [sizes(FigureColumn::Full), sizes(FigureColumn::Single)];
+    for (full, single) in full.into_iter().zip(single) {
+        assert!((single - 0.8 * full).abs() < 0.01, "{single} vs {full}");
+    }
+}
+
 /// A tall line-end name stack names only the highest and lowest lines, inside the 396-pixel frame.
 #[test]
 fn tall_name_stack_names_only_the_extreme_lines() {
