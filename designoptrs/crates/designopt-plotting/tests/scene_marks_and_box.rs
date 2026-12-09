@@ -6,10 +6,10 @@
 
 use designopt_plotting::style::{BAD_COLOR, BLUE, NEUTRAL_COLOR};
 use designopt_plotting::{
-    AxesOptions, Camera3d, FigureOptions, Line3d, LineLayer, LinePattern, Point3d, PointRole,
-    Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol, Triangle3d, TrussData, TrussPlotOptions,
-    TrussStructureData, TrussStructureOptions, TrussTextStyle, scene3d_svg, truss_diagnostic_svg,
-    truss_structure_svg,
+    AxesOptions, Camera3d, FigureOptions, Label3d, Line3d, LineLayer, LinePattern, Point3d,
+    PointRole, Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol, Triangle3d, TrussData,
+    TrussPlotOptions, TrussStructureData, TrussStructureOptions, TrussTextStyle, scene3d_svg,
+    truss_diagnostic_svg, truss_structure_svg,
 };
 use ndarray::array;
 
@@ -39,6 +39,43 @@ fn draw(scene: &Scene3d, normalize_axes: bool) -> String {
     )
     .unwrap()
     .svg
+}
+
+/// The note of labels left out for overlap takes its own line above the count note.
+#[test]
+fn left_out_label_note_does_not_cross_the_count_note() {
+    let mut scene = Scene3d {
+        axis_limits: Some([[0.0, 10.0]; 3]),
+        ..Scene3d::default()
+    };
+    for k in 0..5 {
+        let position = [5.0 + 0.01 * k as f64, 5.0, 5.0];
+        scene
+            .points
+            .push(point(position, BLUE, SceneMarker::Disc, PointRole::Design));
+        scene.labels.push(Label3d {
+            position,
+            text: format!("design {k}"),
+        });
+    }
+    let svg = draw(&scene, false);
+    // The opening tag of the text element that holds `content`.
+    let tag = |content: &str| {
+        let end = svg.find(content).expect(content);
+        let start = svg[..end].rfind("<text").unwrap();
+        svg[start..end].to_string()
+    };
+    let baseline = |tag: &str| -> f64 {
+        let rest = &tag[tag.find(" y=\"").unwrap() + 4..];
+        rest[..rest.find('"').unwrap()].parse().unwrap()
+    };
+    let hidden = tag(">labels left out because they overlap: 4<");
+    let count = tag(">designs shown: 5; omitted as nonfinite: 0<");
+    let size = FigureOptions::default().legend_font_size;
+    assert!(
+        baseline(&count) - baseline(&hidden) >= size,
+        "{hidden} {count}"
+    );
 }
 
 /// The footer counts the 150 designs, not the support-vector rings drawn over 84 of them.

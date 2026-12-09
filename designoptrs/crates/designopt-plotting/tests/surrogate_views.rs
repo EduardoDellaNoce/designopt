@@ -613,7 +613,10 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
         );
     }
     // The pooled footer draws the default measure name as mathematics, not as raw markup.
-    assert!(plot.svg.contains("all folds pooled: <tspan font-style=\"italic\">f</tspan>"));
+    assert!(
+        plot.svg
+            .contains("all folds pooled: <tspan font-style=\"italic\">f</tspan>")
+    );
     assert!(!plot.svg.contains("$f_{1}$"));
     // A fold without a metric record reads unavailable for both metrics.
     let missing = [fold_views[0], None, fold_views[2]];

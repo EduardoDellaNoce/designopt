@@ -454,6 +454,9 @@ pub(crate) struct Decor {
     /// Reserve the band of the horizontal-axis label also when the label is empty, so panels
     /// of one matrix row get the same data height.
     pub(crate) reserve_x_label: bool,
+    /// Reserve one line above the count note, for a note that the view writes only after its
+    /// layout: a scene with labels counts there the labels that it leaves out for overlap.
+    pub(crate) reserve_note_line: bool,
     /// Reserve the band of the title also when the title is empty, so the panels of one stack,
     /// of which only the first carries the title, get the same data height.
     pub(crate) reserve_title: bool,
@@ -498,6 +501,7 @@ impl Default for Decor {
             top_band: None,
             items: "items",
             reserve_x_label: false,
+            reserve_note_line: false,
             reserve_title: false,
             colorbar_max_height: None,
             grid: true,
@@ -632,6 +636,10 @@ pub(crate) fn scaled_count_note(
 /// area keeps at least the height that it has in a figure of this height, unless both ranges are
 /// explicit.
 const MIN_FIGURE_HEIGHT: f64 = 200.0;
+
+/// Gap between the note line that [`Decor::reserve_note_line`] keeps and the count note line, in
+/// pixels.
+const NOTE_LINE_GAP: f64 = 4.0;
 
 /// Return the input error "this plot draws linear axes only: set x_scale and y_scale to linear"
 /// unless `axes.x_scale` and `axes.y_scale` are both [`AxisScale::Linear`].
@@ -801,6 +809,10 @@ impl Canvas {
             tick_band + if label_band { text.label + 10.0 } else { 0.0 } + text.legend + 6.0
         } else {
             text.legend + 12.0
+        } + if decor.reserve_note_line {
+            text.legend + NOTE_LINE_GAP
+        } else {
+            0.0
         };
         // Horizontal layout: the color key on the right of the data area. Left of the bar, a mark
         // column holds the labels of the data extremes inside the key ("min −1.75"); right of
@@ -1289,6 +1301,19 @@ impl Canvas {
     ) -> SvgPlot {
         let note = scaled_count_note(self.items, plotted, nonfinite, nonpositive);
         self.finish_with_note(&note, plotted, nonfinite + nonpositive)
+    }
+
+    /// Write an escaped note centered on the line that [`Decor::reserve_note_line`] keeps above
+    /// the count note. The data group stays open.
+    pub(crate) fn note_above_count(&mut self, note: &str) {
+        write!(
+            self.svg,
+            "</g><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{note}</text><g>",
+            self.figure_width / 2.0,
+            self.figure_height - 7.0 - self.text.legend - NOTE_LINE_GAP,
+            self.text.legend
+        )
+        .unwrap();
     }
 
     /// Close the data group and the document with a given count note (escaped markup).

@@ -492,9 +492,11 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// Triangles are shaded by their angle to the viewing direction (Lambert shading with the light at
 /// the viewer), so curved surfaces read as 3D. Points take the glyph of [`Point3d::marker`].
 /// Labels sit on white chips and are drawn last; a label that would overlap an earlier one is left
-/// out, and a note at the lower right counts these. A surface key of `scene.legend` takes the mean
-/// opacity of the triangles in its color. Labels and notes take `figure.text_font_size`, tick
-/// numbers `axes_font_size`, axis names `label_font_size`, and the title `title_font_size`;
+/// out, and a note on its own line above the count note counts these. A scene with a label keeps
+/// that line free, so its data area is one note line lower. A surface key of `scene.legend` takes
+/// the mean opacity of the triangles in its color. Labels take `figure.text_font_size`, notes
+/// `legend_font_size`, tick numbers `axes_font_size`, axis names `label_font_size`, and the title
+/// `title_font_size`;
 /// `figure.interpreter` sets the markup of the axis names. The plot title is [`Scene3d::title`] or
 /// `figure.title`.
 ///
@@ -1317,6 +1319,9 @@ pub(crate) fn render_scene(
         pad: false,
         colorbar_max_height: Some(320.0),
         left_margin: Some(SCENE_MARGIN),
+        // The overlap of labels is known only after the layout, so a scene with a label keeps
+        // the line of the left-out label note.
+        reserve_note_line: scene.labels.iter().any(|label| finite(&label.position)),
         ..Decor::default()
     };
     let shared_label = SceneLabelStyle {
@@ -1887,18 +1892,10 @@ pub(crate) fn render_scene(
             }
         }
     }
-    // Left-out labels are not shown, so they do not count as plotted. A note on the line of the
-    // count note, at the right edge, counts them.
+    // Left-out labels are not shown, so they do not count as plotted. A note on the line above
+    // the count note counts them.
     if hidden > 0 {
-        write!(
-            canvas.svg,
-            "</g><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{}\" text-anchor=\"end\" fill=\"{}\">labels left out because they overlap: {hidden}</text><g>",
-            figure.width as f64 - 8.0,
-            canvas.figure_height - 7.0,
-            figure.text_font_size,
-            crate::style::MUTED_TEXT
-        )
-        .unwrap();
+        canvas.note_above_count(&format!("labels left out because they overlap: {hidden}"));
     }
     // A surface group holds many triangles, so the count uses the finite primitives, not the
     // entries of the drawing list.
