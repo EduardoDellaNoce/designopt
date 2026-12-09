@@ -6,7 +6,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 - SSO callout leaders (`_label_iterations`) weigh each marker that they cross or graze,
   without the cap of 3, and coincident markers count once. A leader through a dense marker
-  cluster now ranks below a leader past one marker.
+  cluster now ranks below a leader past one marker. Leaders lie below the markers and the
+  callout texts above them, so a leader never cuts a marker.
 
 - `plot_point_optimization_contour_2d` draws an equal-scale map in the ISO landscape shape,
   not a square: the key beside the map took width, so the square figure left white bands above

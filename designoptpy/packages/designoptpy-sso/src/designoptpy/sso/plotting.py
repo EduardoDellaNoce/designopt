@@ -115,7 +115,7 @@ from matplotlib.legend_handler import HandlerBase, HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.offsetbox import HPacker, VPacker
-from matplotlib.patches import Patch
+from matplotlib.patches import ConnectionPatch, Patch
 from matplotlib.path import Path as MplPath
 from matplotlib.ticker import (
     FixedLocator,
@@ -4403,9 +4403,11 @@ def _label_iterations(
                 best = (score, offset_x, offset_y, horizontal, vertical, center_x, center_y)
         assert best is not None
         _, offset_x, offset_y, horizontal, vertical, center_x, center_y = best
-        label = axis.annotate(
+        point = (float(x[index]), float(y[index]))
+        # A white halo keeps the label readable where it meets a line.
+        axis.annotate(
             text,
-            xy=(float(x[index]), float(y[index])),
+            xy=point,
             xytext=(offset_x, offset_y),
             textcoords="offset points",
             ha=horizontal,
@@ -4413,34 +4415,40 @@ def _label_iterations(
             fontsize=size,
             color="#222222",
             zorder=5,
-            # A white halo keeps the label readable where it meets a line.
             path_effects=[patheffects.withStroke(linewidth=3.0, foreground="white")],
-            # The leader starts at the text anchor and ends near the marker edge, about 3
-            # points from its center.
-            arrowprops=(
-                {
-                    "relpos": (
-                        {"left": 0.0, "right": 1.0}.get(horizontal, 0.5),
-                        {"bottom": 0.0, "top": 1.0}.get(vertical, 0.5),
-                    ),
-                    "arrowstyle": "-",
-                    "color": "#555555",
-                    "linewidth": 0.7,
-                    "shrinkA": 1.0,
-                    # The leader ends at the ring.
-                    "shrinkB": ring_radius,
-                }
-                if leader
-                else None
-            ),
         )
-        if label.arrow_patch is not None:
+        if leader:
+            # The leader is a separate patch at zorder 2: above the path (zorder 1) and below
+            # the markers (zorder 3), so a leader never cuts a marker. It starts at the text
+            # anchor, the point offset by the text offset, and ends at the ring around its point.
+            text_anchor = offset_copy(
+                axis.transData,
+                fig=cast(Figure, axis.get_figure(root=True)),
+                x=offset_x,
+                y=offset_y,
+                units="points",
+            )
+            leader_patch = ConnectionPatch(
+                xyA=point,
+                coordsA=text_anchor,
+                xyB=point,
+                coordsB=axis.transData,
+                arrowstyle="-",
+                color="#555555",
+                linewidth=0.7,
+                shrinkA=1.0,
+                shrinkB=ring_radius,
+                zorder=2,
+                clip_on=False,
+            )
             # Where no position is free of crossings (a point in a corner of the path), the
             # leader passes over the path. A white edge then breaks the path at the crossing,
             # so the leader reads as lying on top, not as a junction of two lines.
-            label.arrow_patch.set_path_effects(
+            leader_patch.set_path_effects(
                 [patheffects.withStroke(linewidth=1.8, foreground="white")]
             )
+            leader_patch.set_in_layout(False)
+            axis.add_artist(leader_patch)
         placed.append((center_x, center_y, half_width, half_height))
         if leader:
             placed_leaders.append(
