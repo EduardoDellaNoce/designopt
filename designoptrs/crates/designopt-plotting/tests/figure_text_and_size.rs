@@ -714,6 +714,38 @@ fn histogram_count_axis_follows_the_axis_text_sizes() {
     }
 }
 
+/// A matrix count note wider than the figure at a large legend size wraps onto a second line.
+#[test]
+fn matrix_count_note_wraps_at_a_large_legend_size() {
+    let samples = array![[0.0, 1.0], [1.0, 0.5], [2.0, 2.0], [0.5, 1.5]];
+    let names = ["a".to_string(), "b".to_string()];
+    let figure = FigureOptions {
+        legend_font_size: 18.0,
+        ..FigureOptions::default()
+    };
+    let svg = scatter_matrix_svg(
+        samples.view(),
+        &names,
+        None,
+        None,
+        false,
+        &figure,
+        &AxesOptions::default(),
+    )
+    .unwrap()
+    .svg;
+    let drawn = texts(&svg);
+    let line = |start: &str| {
+        drawn
+            .iter()
+            .position(|item| item.text.starts_with(start))
+            .expect(start)
+    };
+    let first = line("4 samples in 2 scatter panels and 2 histograms;");
+    assert!(!drawn[first].text.contains("omitted"), "{:?}", drawn[first]);
+    assert!(line("omitted as nonfinite: 0") > first);
+}
+
 /// Text sizes that cannot fit give an input error before any SVG is written.
 #[test]
 fn text_sizes_that_cannot_fit_are_input_errors() {

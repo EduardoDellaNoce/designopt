@@ -496,9 +496,29 @@ pub fn scatter_matrix_svg(
         } else {
             text.text + 6.0
         };
-    // The footer holds the count note: its text size and 10 pixels. The height stays a number
-    // until it passes the size check, so a huge title or legend size gives the size error.
-    let height = row_top(cells) + header.trunc() + (text.text + 10.0).round();
+    let count_text = |plotted: usize, skipped: usize| {
+        format!(
+            "{} samples in {} scatter panels{}; {}",
+            samples.nrows(),
+            pairs.len(),
+            if lower_triangle_only {
+                String::new()
+            } else {
+                format!(" and {n} histograms")
+            },
+            crate::frame::count_note("marks", plotted, skipped)
+        )
+    };
+    // The footer holds the count note at the legend size, wrapped to the figure width: one line
+    // step per line and 6 pixels. The counts are known only after the panels are drawn, so the
+    // line count comes from the note with the largest counts, which is at least as wide. The
+    // height stays a number until it passes the size check, so a huge title or legend size gives
+    // the size error.
+    let most = samples.nrows() * (pairs.len() + n);
+    let footer_lines = count_lines(&count_text(most, most), width as f64, text.legend).len();
+    let height = row_top(cells)
+        + header.trunc()
+        + (footer_lines as f64 * (text.legend + COUNT_LINE_GAP) + 6.0).round();
     if width > 32768 || height > 32768.0 {
         return Err(invalid("scatter matrix exceeds 32768 pixels per side"));
     }
@@ -657,22 +677,10 @@ pub fn scatter_matrix_svg(
             );
         }
     }
-    write!(
-        svg,
-        "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{} samples in {} scatter panels{}; {}</text></g></svg>",
-        width as f64 / 2.0,
-        height - 7,
-        text.legend,
-        samples.nrows(),
-        pairs.len(),
-        if lower_triangle_only {
-            String::new()
-        } else {
-            format!(" and {n} histograms")
-        },
-        crate::frame::count_note("marks", plotted, skipped)
-    )
-    .unwrap();
+    let lines = count_lines(&count_text(plotted, skipped), width as f64, text.legend);
+    debug_assert!(lines.len() <= footer_lines);
+    write_count_lines(&mut svg, &lines, width as f64, height as f64, text.legend);
+    svg.push_str("</g></svg>");
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
@@ -966,8 +974,17 @@ pub fn box_history_svg(
     });
     let legend_rows = crate::frame::legend_rows(&legend, width as f64 - 40.0, text.legend);
     let header = title_band + crate::frame::legend_height(&legend, &legend_rows, text.legend) + 8.0;
-    // The footer holds the count note: its text size and 14 pixels.
-    let footer = (text.text + 14.0).round();
+    // The footer holds the count note at the legend size, wrapped to the figure width: one line
+    // step per line and 10 pixels.
+    let count = count_lines(
+        &format!(
+            "{rows} boxes of {variables} variables; {}",
+            crate::frame::count_note("bound pairs", shown, omitted)
+        ),
+        width as f64,
+        text.legend,
+    );
+    let footer = (count.len() as f64 * (text.legend + COUNT_LINE_GAP) + 10.0).round();
     // The panels fill `figure.height`. The axes bands of a panel do not change with its data
     // height, so one trial drawing measures them. The data areas then share the remaining room;
     // the first panels take the few pixels left by the equal division. A data area keeps at
@@ -1038,22 +1055,38 @@ pub fn box_history_svg(
         );
         top += *panel_height as f64;
     }
-    write!(
-        svg,
-        "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{} boxes of {variables} variables; {}</text></g></svg>",
-        width as f64 / 2.0,
-        height - 7,
-        text.legend,
-        rows,
-        crate::frame::count_note("bound pairs", shown, omitted)
-    )
-    .unwrap();
+    write_count_lines(&mut svg, &count, width as f64, height as f64, text.legend);
+    svg.push_str("</g></svg>");
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
         plotted: shown,
         skipped: omitted,
         hidden_back_faces: 0,
     })
+}
+
+/// Gap between two lines of a count note, in pixels; a line step is the legend size and this gap.
+const COUNT_LINE_GAP: f64 = 4.0;
+
+/// Return the lines of the count note `note` (escaped markup) that fit a figure `width` pixels
+/// wide at the legend size `size`. A line breaks only after a "; " or ", " separator (see
+/// [`crate::surrogate_views::wrap_note`]).
+fn count_lines(note: &str, width: f64, size: f64) -> Vec<String> {
+    crate::surrogate_views::wrap_note(note, width - 16.0, size)
+}
+
+/// Write the lines of a count note centered at the bottom of a figure `width` by `height` pixels:
+/// the last line 7 pixels above the bottom edge, each earlier line one line step higher.
+fn write_count_lines(svg: &mut String, lines: &[String], width: f64, height: f64, size: f64) {
+    for (index, line) in lines.iter().enumerate() {
+        let baseline = height - 7.0 - (lines.len() - 1 - index) as f64 * (size + COUNT_LINE_GAP);
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{size}\" fill=\"{MUTED_TEXT}\">{line}</text>",
+            width / 2.0
+        )
+        .unwrap();
+    }
 }
 
 /// Draw the histogram of the finite `values` of one variable as a matrix diagonal panel and
