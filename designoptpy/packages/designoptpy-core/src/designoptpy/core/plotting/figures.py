@@ -53,7 +53,6 @@ from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.legend import Legend
 from matplotlib.text import Text
-from matplotlib.textpath import TextToPath
 from matplotlib.ticker import ScalarFormatter
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
@@ -212,29 +211,39 @@ def omission_note(counts: Sequence[ItemCount]) -> str:
 
 
 def _wrapped_note(note: str, label: Text, width: float) -> list[str]:
-    """Return the lines of ``note`` that fit ``width`` points in the font of ``label``.
+    """Return the lines of ``note`` that fit ``width`` pixels when ``label`` draws them.
 
-    A line breaks only after a ``"; "`` separator; a clause wider than the line keeps its own
-    line. The widths are measured with the font of ``label``, as Matplotlib draws it.
+    A line breaks after a ``"; "`` separator when it can, so each clause stays whole. A clause
+    wider than the line breaks at spaces; only a single word wider than the line can exceed it.
+    The renderer of the figure measures each candidate line as ``label``, so the font, the text
+    engine, and the resolution are the ones that draw the note. The text of ``label`` changes.
     """
     if not note:
         return []
-    font = label.get_fontproperties()
+    label.set_visible(True)
 
     def measured(text: str) -> float:
-        """Return the width of ``text`` in points."""
-        return float(TextToPath().get_text_width_height_descent(text, font, ismath=False)[0])
+        """Return the drawn width of ``text`` in pixels."""
+        label.set_text(text)
+        return float(label.get_window_extent().width)
 
+    clauses = note.split("; ")
+    # Each clause keeps its separator, so a line that ends after it still shows the ";".
+    pieces = [f"{clause};" for clause in clauses[:-1]] + [clauses[-1]]
     lines: list[str] = []
-    line = ""
-    for clause in note.split("; "):
-        joined = f"{line}; {clause}" if line else clause
-        if line and measured(joined + ";") > width:
-            lines.append(line + ";")
-            line = clause
-        else:
-            line = joined
-    lines.append(line)
+    for piece in pieces:
+        if lines and measured(f"{lines[-1]} {piece}") <= width:
+            lines[-1] = f"{lines[-1]} {piece}"
+            continue
+        line = ""
+        for word in piece.split(" "):
+            joined = f"{line} {word}" if line else word
+            if line and measured(joined) > width:
+                lines.append(line)
+                line = word
+            else:
+                line = joined
+        lines.append(line)
     return lines
 
 
@@ -273,7 +282,8 @@ def set_omission_note(
     label = figure.supxlabel(
         footer or " ", fontsize=text_size("legend"), color=NEUTRAL_COLOR, ha="center"
     )
-    width = 72.0 * figure.get_figwidth() - 16.0
+    # A margin of 16 points keeps the widest line off the figure edges.
+    width = figure.bbox.width - 16.0 * figure.dpi / 72.0
     lines = _wrapped_note(omission_note(counts), label, width)
     reserved = len(_wrapped_note(omission_note(bound or ()), label, width))
     lines.extend([" "] * max(0, reserved - len(lines)))

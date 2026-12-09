@@ -887,6 +887,22 @@ def test_omission_note_appears_only_with_an_omitted_item(figure: Figure) -> None
     assert label.get_text() == "records shown: 1; omitted from at least one panel as nonfinite: 1"
 
 
+def test_omission_note_wraps_a_long_clause_inside_a_narrow_figure(figure: Figure) -> None:
+    """A clause wider than the figure breaks between words, so its omitted count stays visible."""
+    figure.set_size_inches(3.4, 3.0)
+    figure.set_dpi(100.0)
+    figure.set_layout_engine("constrained")
+    figure.add_subplot().plot([0.0, 1.0], [0.0, 1.0])
+    label = set_omission_note(
+        figure, [ItemCount.of("records", [False] * 3, [True, False, False], shared=True)]
+    )
+    assert label is not None
+    figure.draw_without_rendering()
+    extent = label.get_window_extent()
+    assert extent.x0 >= 0.0 and extent.x1 <= figure.bbox.width
+    assert label.get_text().split()[-1] == "1"
+
+
 def test_omission_note_of_an_animation_updates_one_label_with_stable_lines(figure: Figure) -> None:
     """Each frame rewrites the same footer label and keeps the line count of the largest note."""
     figure.set_size_inches(3.4, 3.0)

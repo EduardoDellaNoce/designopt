@@ -50,7 +50,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator, ScalarFormatter
 
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import ExactDecimalFormatter
+from designoptpy.core.plotting.figures import ExactDecimalFormatter, ItemCount, set_omission_note
 from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
     FigureColumn,
@@ -162,7 +162,10 @@ def plot_population(
     Returns
     -------
     PlotResult
-        The figure and its two axes: population projection, then best objective.
+        The figure and its two axes: population projection, then best objective. An omission
+        note below the panels counts the best-objective records without a finite value and the
+        population members without finite projected coordinates
+        (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
     """
 
     dimension = result.problem.bounds.dimension
@@ -296,6 +299,17 @@ def plot_population(
         _log_if_wide(axes[1], result.objective_history)
         axes[1].set_ylabel("best objective")
         _iteration_axis(axes[1])
+        # A barrier merit can be +inf and a denied evaluation NaN; such a record has no step.
+        # The logarithmic axis needs positive values only, so it omits no finite record.
+        projected = slice(0, min(dimension, 2))
+        members = np.vstack((result.initial_population, result.final_population))[:, projected]
+        set_omission_note(
+            figure,
+            [
+                ItemCount.of("records", ~np.isfinite(result.objective_history)),
+                ItemCount.of("population members", ~np.isfinite(members).all(axis=1)),
+            ],
+        )
     _finish_owned_figure(figure)
     return PlotResult(figure=figure, axes=axes)
 

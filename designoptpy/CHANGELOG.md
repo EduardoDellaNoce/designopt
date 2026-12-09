@@ -14,8 +14,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - An omission note below the panels names the source items that a figure leaves out, such as
   "records shown: 2; omitted from at least one panel as nonfinite: 1". It appears only when an
   item is omitted, once per figure, and counts each item once also when several panels draw
-  it. Views: the point dashboard, design-variable summaries, Pareto archive, scalarized
-  objectives, objective and constrained progress, and the line-search views (updated per
+  it. Its lines break between clauses, and a clause wider than the figure breaks between words.
+  Views: the point dashboard, design-variable summaries, Pareto archive, scalarized
+  objectives, objective and constrained progress, the population summary (`plot_population`:
+  nonfinite best-objective records, such as barrier merits of `+inf`, and population members
+  with a nonfinite projected coordinate), and the line-search views (updated per
   animation frame); the surrogate scatter matrices and cross-validation plots; and the SSO
   batch comparison, sensitivity, cost, final-value, and box/component comparison figures, where
   the note ends the caption. New in `designoptpy.core.plotting.figures`: `ItemCount`,
