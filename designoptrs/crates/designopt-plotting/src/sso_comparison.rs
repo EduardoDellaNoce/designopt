@@ -2183,7 +2183,7 @@ impl<'a> Ctx<'a> {
             panel.marks.push(Mark::Glyphs {
                 points: vec![points[last]],
                 shape: s.marker,
-                radius: 3.2,
+                radius: CURVE_MARKER,
                 paint: s.paint(open),
             });
         }

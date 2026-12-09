@@ -428,3 +428,35 @@ fn cost_view_names_keep_clear_of_the_front_rings() {
         }
     }
 }
+
+/// The line key of the small other-run markers draws three glyphs along its line.
+#[test]
+fn other_runs_key_draws_three_small_glyphs() {
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let histories: Vec<SsoRunHistory> = (0..8)
+        .map(|i| {
+            history(&[
+                10.0 + i as f64,
+                6.0 + 0.5 * i as f64,
+                4.0,
+                3.0 + 0.2 * i as f64,
+            ])
+        })
+        .collect();
+    let views = batch_comparison_svgs(
+        &batch(&ids, &histories),
+        None,
+        &BatchMeasureScale::default(),
+        &BatchViewOptions::default(),
+    )
+    .unwrap();
+    let view = views
+        .iter()
+        .find(|view| view.name.ends_with("Evaluations"))
+        .unwrap();
+    let svg = parsed(&view.plot.svg);
+    // The key is the line path and its glyphs just before the entry text.
+    let before_text = svg.split(">other runs (").next().unwrap();
+    let key = before_text.rsplit("<path d=\"M").next().unwrap();
+    assert_eq!(key.matches("<circle ").count(), 3, "{key}");
+}

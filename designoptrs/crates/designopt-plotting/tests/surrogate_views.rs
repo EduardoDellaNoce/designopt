@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
+use designopt_plotting::style::{BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR};
 use designopt_plotting::{
     AxesOptions, CandidateSliceData, ClassLabels, FigureOptions, classifier_training_scene,
     classifier_training_svg,
@@ -792,5 +792,34 @@ fn cross_validation_budget_counts_drawn_markers() -> Result<()> {
         matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == "cross-validation markers over all panels exceed max_points"),
         "{result:?}"
     );
+    Ok(())
+}
+
+/// The class keys of the training view copy the radius of the plotted class markers.
+#[test]
+fn training_keys_copy_the_class_marker_radius() -> Result<()> {
+    let samples = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    let labels = ClassLabels::Boolean {
+        labels: &[false, true, true],
+        positive_class: None,
+    };
+    let figure = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Single);
+    let plot = classifier_training_svg(
+        samples.view(),
+        labels,
+        None,
+        None,
+        &figure,
+        &AxesOptions::default(),
+    )?;
+    // The accepted group is drawn as circles: two plotted markers and one legend key.
+    let radii: Vec<&str> = plot
+        .svg
+        .split("<circle ")
+        .skip(1)
+        .filter_map(|rest| rest.split(" r=\"").nth(1)?.split('"').next())
+        .collect();
+    assert_eq!(radii.len(), 3, "{radii:?}");
+    assert!(radii.iter().all(|r| *r == radii[0]), "{radii:?}");
     Ok(())
 }

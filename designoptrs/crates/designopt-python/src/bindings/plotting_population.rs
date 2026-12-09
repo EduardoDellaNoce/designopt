@@ -495,6 +495,9 @@ fn py_population_stage_data<'py>(
 /// panels draw linear axes only). `frame=None` draws the static view of the last
 /// record with the zoom to the designs; `frame=k` draws animation frame `k` with bound limits, so
 /// every frame of one history has the same size for `write_frame_sequence` and `write_gif`.
+/// `figure.width` is the width of the whole view; the stages stack in fewer columns when a column
+/// would be narrower than 300 pixels. `figure.height` sets the start height of the layout; the
+/// final height follows the content, so a stacked view is taller.
 /// Output: `plotted` counts the finite design markers and `skipped` the markers with a nonfinite
 /// coordinate. Errors (`ValueError`): the input and layout errors of `population_stage_data`.
 #[pyfunction(name = "population_stage_svg", signature = (history, *, frame=None, contour=None, style=None, figure=None))]

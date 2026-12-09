@@ -36,3 +36,103 @@ fn key_of_a_small_marker_draws_three_glyphs() {
     assert_eq!(handle_spots(0.0, 5.0, 1.0, 10.0).len(), 3);
     assert_eq!(handle_spots(0.0, 5.0, 3.0, 10.0), [(8.0, 5.0)]);
 }
+
+/// Return the start-anchored texts of an SVG document as `(x, size, markup)`.
+fn start_texts(svg: &str) -> Vec<(f64, f64, String)> {
+    svg.split("<text x=\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let (x, rest) = rest.split_once('"')?;
+            let (_, rest) = rest.strip_prefix(" y=\"")?.split_once('"')?;
+            let (size, rest) = rest.strip_prefix(" font-size=\"")?.split_once('"')?;
+            let markup = rest.strip_prefix('>')?.split("</text>").next()?;
+            Some((x.parse().ok()?, size.parse().ok()?, markup.to_string()))
+        })
+        .collect()
+}
+
+/// Assert that every start-anchored text of `svg` that `checked` accepts lies inside
+/// `[0, width]`, and that one text at least is checked.
+fn assert_texts_inside(svg: &str, width: f64, checked: impl Fn(&str) -> bool) {
+    let texts: Vec<_> = start_texts(svg)
+        .into_iter()
+        .filter(|(_, _, markup)| checked(markup))
+        .collect();
+    assert!(!texts.is_empty());
+    for (x, size, markup) in texts {
+        let end = x + crate::fonts::text_width(&markup, size);
+        assert!(
+            x >= 0.0 && end <= width,
+            "{markup:?} spans [{x:.2}, {end:.2}], outside [0, {width}]"
+        );
+    }
+}
+
+/// A two-group classifier legend stays inside a single-column figure.
+#[test]
+fn grouped_classifier_legend_fits_a_single_column() {
+    use crate::style::{FigureColumn, FigureShape};
+    let samples = ndarray::array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    let region = crate::CandidateSliceData {
+        dimensions: vec![0, 1],
+        envelope: vec![[0.0, 1.0], [0.0, 1.0]],
+        filled_triangles: vec![[[0.5, 0.0], [1.0, 0.0], [1.0, 1.0]]],
+        ..crate::CandidateSliceData::default()
+    };
+    let figure = crate::FigureOptions::with_shape(FigureShape::Square, FigureColumn::Single);
+    let plot = crate::classifier_training_svg(
+        samples.view(),
+        crate::ClassLabels::Boolean {
+            labels: &[false, true, true],
+            positive_class: None,
+        },
+        None,
+        Some(&region),
+        &figure,
+        &crate::AxesOptions::default(),
+    )
+    .unwrap();
+    assert_texts_inside(&plot.svg, 340.0, |_| true);
+}
+
+/// A headed comparison legend of long run labels stays inside a single-column figure.
+#[test]
+fn headed_comparison_legend_fits_a_single_column() {
+    use crate::{SsoComparisonOptions, SsoComparisonRun, SsoPhase, SsoRunHistory, SsoRunKind};
+    let history = |kind| SsoRunHistory {
+        kind,
+        phase: vec![
+            SsoPhase::Exploration,
+            SsoPhase::Exploration,
+            SsoPhase::Consolidation,
+        ],
+        evaluations: vec![20; 3],
+        cumulative_evaluations: vec![20, 40, 60],
+        purity: vec![0.5, 0.75, 1.0],
+        measure_before_trim: vec![2.0, 2.4, 1.5],
+        measure_after_trim: vec![1.5, 1.8, 1.5],
+        growth_rate: vec![0.1, 0.12, f64::NAN],
+        cumulative_time: vec![0.1, 0.2, 0.3],
+        ..SsoRunHistory::default()
+    };
+    let run = |kind| SsoComparisonRun {
+        history: history(kind),
+        label: Some("iteration growth rate = 0.125".into()),
+        ..SsoComparisonRun::default()
+    };
+    let options = SsoComparisonOptions {
+        column: crate::style::FigureColumn::Single,
+        ..SsoComparisonOptions::default()
+    };
+    let views = crate::sso_comparison_views(
+        &[run(SsoRunKind::Box)],
+        &[run(SsoRunKind::Component)],
+        &options,
+    )
+    .unwrap();
+    let view = views.iter().find(|view| view.name == "Measure").unwrap();
+    // The legend texts: the two headers and the run labels (end labels add the method).
+    assert_texts_inside(&view.plot.svg, 340.0, |markup| {
+        markup.ends_with("runs:") || markup == "iteration growth rate = 0.125"
+    });
+}

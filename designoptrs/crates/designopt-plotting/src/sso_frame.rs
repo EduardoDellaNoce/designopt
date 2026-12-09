@@ -5,7 +5,8 @@
 
 use crate::fonts::text_width;
 use crate::frame::{
-    GlyphPaint, LegendGrid, Ticks, glyph_svg, handle_spots, line_color, scale_by_power_of_ten,
+    GlyphPaint, LegendGrid, Ticks, column_groups, glyph_svg, handle_spots, line_color,
+    scale_by_power_of_ten,
 };
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, GRID_PIXELS,
@@ -714,7 +715,8 @@ impl PanelRow {
 /// so the key and the data look alike (see [`handle_spots`] for small radii).
 #[derive(Clone, Debug)]
 pub(crate) enum Key {
-    /// A short line with an optional glyph at its middle: shape, paint, and radius in pixels.
+    /// A short line with an optional glyph: shape, paint, and radius in pixels, drawn as
+    /// [`handle_spots`] places it.
     Line {
         text: String,
         stroke: Stroke,
@@ -816,7 +818,9 @@ pub(crate) struct FrameOptions {
     /// Leave out the count note when no record is omitted as nonfinite, for a view whose title
     /// or notes state the count.
     pub(crate) quiet_count: bool,
-    /// Column count of each legend grid; `None` takes the most columns that fit the width.
+    /// Column count of each legend grid, whose columns are groups; a grid wider than the figure
+    /// lists its groups one after the other (see [`legend_grids`]). `None` takes the most columns
+    /// that fit the width.
     pub(crate) legend_columns: Option<usize>,
 }
 
@@ -1141,12 +1145,18 @@ pub(crate) fn legend_rows_height(keys: &[Key], width: f64, text: FigureText) -> 
 /// Arrange legend entries in regular grids, one grid per part between two [`Key::Break`]
 /// entries: `columns` columns, or the most that fit `available` pixels for `None` (see
 /// [`LegendGrid::new`]). The column gap is [`LEGEND_COLUMN_GAP`] legend sizes.
+///
+/// The columns of a grid of `columns` columns are groups. When that grid is wider than
+/// `available` pixels, each group takes its own grid below the previous one, without the empty
+/// headers that only hold a place (see [`column_groups`]).
 fn legend_grids(
     keys: &[Key],
     available: f64,
     columns: Option<usize>,
     text: FrameText,
 ) -> Vec<LegendGrid> {
+    let gap = LEGEND_COLUMN_GAP * text.legend;
+    let filler = |index: usize| matches!(&keys[index], Key::Header { text } if text.is_empty());
     keys.split(|key| matches!(key, Key::Break))
         .scan(0, |start, part| {
             let items: Vec<(usize, f64)> = part
@@ -1157,11 +1167,20 @@ fn legend_grids(
             *start += part.len() + 1;
             Some(match columns {
                 Some(count) => {
-                    LegendGrid::with_columns(&items, count, LEGEND_COLUMN_GAP * text.legend)
+                    let grid = LegendGrid::with_columns(&items, count, gap);
+                    if grid.width <= available {
+                        vec![grid]
+                    } else {
+                        column_groups(&items, count, filler)
+                            .iter()
+                            .map(|group| LegendGrid::new(group, available, gap))
+                            .collect()
+                    }
                 }
-                None => LegendGrid::new(&items, available, LEGEND_COLUMN_GAP * text.legend),
+                None => vec![LegendGrid::new(&items, available, gap)],
             })
         })
+        .flatten()
         .filter(|grid| !grid.rows.is_empty())
         .collect()
 }
@@ -1178,7 +1197,9 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
             )
             .unwrap();
             if let Some((shape, paint, radius)) = glyph {
-                glyph_svg(svg, *shape, x + length / 2.0, middle, *radius, *paint);
+                for (spot_x, spot_y) in handle_spots(x, middle, *radius, text.legend) {
+                    glyph_svg(svg, *shape, spot_x, spot_y, *radius, *paint);
+                }
             }
         }
         Key::Arrow { stroke, .. } => {

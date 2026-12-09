@@ -416,3 +416,26 @@ fn comparison_views_match_the_reference_vectors() {
         }
     }
 }
+
+/// The legend glyphs of a comparison have the radius of the plotted path endpoints.
+#[test]
+fn comparison_keys_copy_the_endpoint_radius() {
+    let (box_runs, component_runs) = runs(false);
+    let views =
+        sso_comparison_views(&box_runs, &component_runs, &SsoComparisonOptions::default()).unwrap();
+    let view = views
+        .iter()
+        .find(|view| view.name == "PurityNormalizedMeasure")
+        .unwrap();
+    // The component runs draw circles: the legend key and the plotted endpoints.
+    let mut radii: Vec<&str> = view
+        .plot
+        .svg
+        .split("<circle ")
+        .skip(1)
+        .filter_map(|rest| rest.split(" r=\"").nth(1)?.split('"').next())
+        .collect();
+    radii.dedup();
+    assert!(!radii.is_empty());
+    assert!(radii.iter().all(|r| *r == radii[0]), "{radii:?}");
+}

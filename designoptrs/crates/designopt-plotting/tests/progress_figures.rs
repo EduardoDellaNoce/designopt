@@ -1120,3 +1120,75 @@ fn population_progress_rejects_selection_beyond_the_panel_bound() {
         "population matrix of 12 variables needs 66 panels; select at most 11 variables"
     );
 }
+
+/// Return the root width and the `(x, y)` corner of each panel of a composed figure.
+fn panel_corners(plot: &SvgPlot) -> (String, Vec<(String, String)>) {
+    let root = parse(plot);
+    let corners = root
+        .panels()
+        .iter()
+        .map(|panel| {
+            (
+                panel.attribute("x").unwrap().to_string(),
+                panel.attribute("y").unwrap().to_string(),
+            )
+        })
+        .collect();
+    (root.attribute("width").unwrap().to_string(), corners)
+}
+
+/// The gradient and objective pairs fill the view width: side by side at full width, stacked in
+/// a single column.
+#[test]
+fn progress_pairs_fit_the_view_width() {
+    use designopt_plotting::style::{FigureColumn, FigureShape};
+    let fixture = GradientFixture::new(None);
+    let steps = fixture.steps();
+    let gradient = GradientProgressData {
+        initial_point: fixture.initial.view(),
+        steps: &steps,
+        lower: fixture.lower.view(),
+        upper: fixture.upper.view(),
+        contour: None,
+    };
+    let path = array![[0.8, 0.8], [0.5, 0.6], [0.2, 0.3], [0.0, 0.1]];
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let objective = ObjectiveProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2, 3],
+        objective: &[1.92, 0.77, 0.14, 0.02],
+        lower: lower.view(),
+        upper: upper.view(),
+        populations: None,
+        contours: &[],
+    };
+    for column in [FigureColumn::Full, FigureColumn::Single] {
+        let figure = FigureOptions::with_shape(FigureShape::GoldenLandscape, column);
+        let plots = [
+            gradient_progress_svg(
+                &gradient,
+                None,
+                &GradientProgressOptions::default(),
+                &figure,
+            ),
+            objective_progress_svg(
+                &objective,
+                None,
+                &ObjectiveProgressOptions::default(),
+                &figure,
+            ),
+        ];
+        for plot in plots {
+            let (width, corners) = panel_corners(&plot.unwrap());
+            assert_eq!(width, figure.width.to_string());
+            assert_eq!(corners.len(), 2);
+            let ((x0, y0), (x1, y1)) = (&corners[0], &corners[1]);
+            if column == FigureColumn::Full {
+                assert_eq!((x0.as_str(), x1.as_str(), y0), ("0", "320", y1));
+            } else {
+                assert_eq!((x0.as_str(), x1.as_str()), ("0", "0"));
+                assert!(y1.parse::<f64>().unwrap() > y0.parse::<f64>().unwrap());
+            }
+        }
+    }
+}

@@ -26,14 +26,25 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   column gap 1.2, row gap 0.3), so a legend keeps its proportions at every size.
 - Legends with several columns form a regular grid: each column is as wide as its widest entry, so
   handles and texts of one column align. Entries of unequal width are packed instead when the grid
-  would need more rows. Every legend key is 1.6 legend sizes long.
-- A legend glyph takes the radius of its plotted markers, so a key matches its data. A marker under
-  0.7 of the table marker radius draws three glyphs along the key.
+  would need more rows. A grid whose columns are groups (the region and mark keys of
+  `classifier_training_svg`, the headed box and component runs of an SSO comparison) lists its
+  groups one after the other when it is wider than the figure. Every legend key is 1.6 legend
+  sizes long.
+- A legend glyph takes the radius of its plotted markers, so a key matches its data. This includes
+  the rings and markers of the population stage views and the class markers of
+  `classifier_training_svg` and `surrogate_sections_svg`, which were enlarged before. A marker
+  under 0.7 of the table marker radius draws three glyphs along the key, also on a line key.
 - A square grid of SSO panels (projection, candidate, evolution) with a fixed height is centered
   in that height by the frame, together with its legend.
 - `population_stage_svg` takes `figure.width` as the width of the whole view: the grid columns share
-  it. A view narrower than 300 pixels per column stacks its stages, so a single-column figure is at
-  most 340 pixels wide. Pass twice the former panel width to keep a two-column view.
+  it. A view narrower than 300 pixels per column stacks its stages, so a single-column figure fits
+  its 340 pixels unless the options set the grid. `figure.height` only starts the layout; the view
+  height follows its content. Pass twice the former panel width to keep a two-column view.
+- `gradient_progress_svg` and `objective_progress_svg` take `figure.width` as the width of the whole
+  view, not of one panel, so the default figure is 640 pixels wide, not 1280. Their panels stack in
+  fewer columns when a column would be narrower than 300 pixels: a single-column pair stacks into a
+  double-portrait figure 340 pixels wide, and an objective triangle that does not fit becomes the
+  grid. Pass the former panel width times the column count to keep a wide view.
 - SSO panel titles and row headings take the axis-label size, not a smaller one, and SSO notes take
   the legend size. The SSO run-history, comparison, and batch views follow their width class.
 - Every title, axis label, legend entry, and note goes through one markup rule: a `$...$` span is

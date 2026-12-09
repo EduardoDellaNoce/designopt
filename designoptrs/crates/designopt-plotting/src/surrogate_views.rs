@@ -758,8 +758,9 @@ fn section_grid(
         &legend_layout,
         width,
         legend_top,
-        // One legend dot of at least 3.5 pixels, as in the Python view.
-        Some((radius.max(3.5), opacity.max(0.6))),
+        // The key copies the plotted radius; its opacity is at least 0.6, so the key of faint
+        // dense data stays legible.
+        Some((radius, opacity.max(0.6))),
         text.legend,
     );
     svg.push_str("</g>");
@@ -1484,8 +1485,9 @@ pub fn classifier_training_svg(
     let decor = Decor {
         legend,
         legend_columns,
-        // One opaque key marker of at least 3.5 pixels, as in the Python view.
-        legend_marker: Some((radius.max(3.5), 1.0)),
+        // The keys copy the plotted class radius; they stay opaque, so the key of a faint dense
+        // class stays legible.
+        legend_marker: Some((radius, 1.0)),
         equal_aspect: spatial_equal_aspect(axes),
         // A filled plot area has a closed frame and no grid, as in the Python view.
         grid: decision_region.is_none(),

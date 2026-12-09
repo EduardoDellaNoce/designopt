@@ -14,7 +14,9 @@ use crate::frame::{
     ColorMap, Handle, LegendEntry, OpenShape, Shape, marker_with_edge, number, open_shape_svg,
 };
 use crate::landscape::ObjectiveBackground;
-use crate::style::{BLUE, FigureShape, NEUTRAL_COLOR, darker_color, hex, item_color};
+use crate::style::{
+    BLUE, FigureShape, NEUTRAL_COLOR, darker_color, fitted_columns, hex, item_color,
+};
 use crate::{
     Axis, AxisScale, Canvas, Decor, FigureOptions, HistoryLine, HistoryRenderer, Result, SvgPlot,
     invalid,
@@ -235,12 +237,14 @@ struct Cell {
 /// Return the grid size and the cell of every pair panel and of the objective panel.
 ///
 /// Triangle layout: pair `[a, b]` in row `b - 1` and column `a`; the objective history fills rows
-/// `0..c` and columns `c..n - 1` with `c = max(1, (n - 1) / 2)`. Otherwise a grid of up to three
-/// columns, pairs first, the objective history taking the rest of the last row.
+/// `0..c` and columns `c..n - 1` with `c = max(1, (n - 1) / 2)`. Otherwise a grid of up to
+/// `most_columns` columns (at most three), pairs first, the objective history taking the rest of
+/// the last row.
 fn layout(
     dimension: usize,
     pairs: &[[usize; 2]],
     triangle: bool,
+    most_columns: usize,
 ) -> ((usize, usize), Vec<Cell>, Cell) {
     if triangle {
         let cells = dimension - 1;
@@ -266,7 +270,7 @@ fn layout(
         );
     }
     let panels = pairs.len() + 1;
-    let columns = panels.min(3);
+    let columns = panels.min(most_columns.clamp(1, 3));
     let rows = panels.div_ceil(columns);
     let pair_cells = (0..pairs.len())
         .map(|i| Cell {
@@ -342,9 +346,12 @@ pub(crate) fn objective_scales(
 /// that later designs see. A population result records the best design of each generation, not
 /// the movement of one member.
 ///
-/// `frame: None` draws the static view; `frame: Some(k)` draws path row `k`. `figure.width` and
-/// `figure.height` set the size of one panel cell; the cells then take the nearest figure shape.
-/// With two variables, the figure is ISO landscape (sqrt 2), which sets the cell height. The
+/// `frame: None` draws the static view; `frame: Some(k)` draws path row `k`. `figure.width` is the
+/// width of the whole view, and the panel columns share it. When a column would be narrower than
+/// 300 pixels, the panels take fewer columns in the same order, so a narrow figure stacks them;
+/// a triangle that does not fit becomes the grid. A grid cell starts `figure.height / columns`
+/// high, and the cells then take the nearest figure shape. With two variables, the figure is ISO
+/// landscape (sqrt 2), or double portrait when the two panels stack, which sets the cell height. The
 /// triangle has square cells. `figure.max_points` bounds the drawn records,
 /// and a nonempty `figure.title` replaces the generated title. Each panel names, limits, and scales
 /// its own axes. The [crate docs](crate) state the rules that all progress views share.
@@ -483,26 +490,34 @@ pub fn objective_progress_svg(
     )?;
     let k = shown_frame(frame, data.frame_count())?;
     let animated = frame.is_some();
-    let triangle = triangle_layout(n, options.selected_pairs.is_some(), pairs.len(), available);
-    let ((grid_rows, grid_columns), pair_cells, objective_cell) = layout(n, &pairs, triangle);
+    // The columns share the view width (see `fitted_columns`); a triangle whose columns would be
+    // too narrow becomes the grid.
+    let triangle = triangle_layout(n, options.selected_pairs.is_some(), pairs.len(), available)
+        && fitted_columns(figure.width, n - 1) == n - 1;
+    let ((grid_rows, grid_columns), pair_cells, objective_cell) =
+        layout(n, &pairs, triangle, fitted_columns(figure.width, 3));
     // The cells take the nearest figure shape, so a figure of several pair panels is not a free
-    // height. The triangle has square cells of at most 420 pixels for four cells (a square
-    // figure), so its square pair panels fill their cells and the text keeps its size relative
-    // to the figure.
-    let cell = if triangle {
-        let side = figure.width.min((1680 / grid_columns as u32).max(320));
-        FigureOptions {
-            width: side,
-            height: side,
-            ..figure.clone()
-        }
-    } else {
-        figure.clone()
+    // height. The triangle has square cells, so its square pair panels fill their cells.
+    let width = figure.width / grid_columns as u32;
+    let cell = FigureOptions {
+        width,
+        height: if triangle {
+            width
+        } else {
+            figure.height / grid_columns as u32
+        },
+        ..figure.clone()
     };
     // Two variables put one square design plot below its legend beside the history, so the
-    // figure is ISO landscape (sqrt 2), as in DesignOptPy.
+    // figure is ISO landscape (sqrt 2), as in DesignOptPy. Stacked panels keep about the cell
+    // shape of the side-by-side panels; the tallest figure shape, double portrait, is the nearest.
     let height = if n == 2 {
-        shaped_cell(&cell, 0, grid_rows, grid_columns, FigureShape::IsoLandscape).1
+        let shape = if grid_columns == 2 {
+            FigureShape::IsoLandscape
+        } else {
+            FigureShape::DoublePortrait
+        };
+        shaped_cell(&cell, 0, grid_rows, grid_columns, shape).1
     } else {
         snapped_cell(&cell, 0, grid_rows, grid_columns).1
     };

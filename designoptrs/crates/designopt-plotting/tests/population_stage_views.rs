@@ -681,3 +681,43 @@ fn invalid_stage_inputs_are_rejected_before_drawing() {
         &plot
     ));
 }
+
+/// Stage legend keys are 1.6 legend sizes long and copy the radius of their plotted circles.
+#[test]
+fn stage_keys_follow_the_legend_size_and_the_plotted_radius() {
+    let (lower, upper, swarm) = six_member_history(PopulationStage::ParticleSwarm, 2);
+    let history = history_of(&lower, &upper, vec![swarm[0].view()]);
+    let plot = FigureOptions {
+        legend_font_size: 20.0,
+        ..FigureOptions::default()
+    };
+    let svg = population_stage_svg(&history, Some(0), None, &named(2), &plot)
+        .unwrap()
+        .svg;
+    // The links key is a line as long as the key: 1.6 times 20 pixels.
+    assert!(svg.contains("h32.00\""));
+    // Each circle style (fill, outline, and dashes) has one radius, in the panel and in its key.
+    let mut radii: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for circle in svg.split("<circle ").skip(1) {
+        let tag = circle.split("/>").next().unwrap();
+        let radius = tag
+            .split(" r=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        let style = tag
+            .split(" r=\"")
+            .nth(1)
+            .unwrap()
+            .split_once('"')
+            .unwrap()
+            .1;
+        let entry = radii.entry(style.to_string()).or_default();
+        if !entry.iter().any(|r| r == radius) {
+            entry.push(radius.to_string());
+        }
+    }
+    assert!(radii.values().all(|r| r.len() == 1), "{radii:?}");
+}

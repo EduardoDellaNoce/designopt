@@ -10,11 +10,13 @@ use super::{
 };
 use crate::field::FieldLimits;
 use crate::fonts::text_width;
-use crate::frame::{Canvas, Decor, Shape, marker_with_edge, open_marker_svg};
+use crate::frame::{
+    Canvas, Decor, Shape, handle_spots, handle_width, marker_with_edge, open_marker_svg,
+};
 use crate::landscape::{LandscapeGrid, ObjectiveBackground};
 use crate::style::{
-    BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR, MEMBER_EDGE_COLOR, MUTED_TEXT,
-    NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
+    BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR, LEGEND_COLUMN_GAP,
+    LEGEND_HANDLE_GAP, MEMBER_EDGE_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, TextInterpreter,
@@ -96,10 +98,13 @@ const LEADER_WIDTH: f64 = 0.55;
 ///
 /// Inputs: `history`, `frame`, `contour`, and `options` as for
 /// [`population_stage_data`](super::population_stage_data), and `figure`:
-/// - `figure.width` and `figure.height` are the largest size of the view in pixels. The grid
-///   columns share the width, and each grid cell is `figure.height / columns` high (at least 200
-///   pixels). When a column would be narrower than 300 pixels, the panels take fewer columns in
-///   the same order, so a single-column figure stacks the stages. A grid that
+/// - `figure.width` is the width of the whole view in pixels; the grid columns share it, and the
+///   view is at most this wide when its legends fit their columns. `figure.height` is the start
+///   height of the layout: each grid cell is first `figure.height / columns` high (at least 200
+///   pixels). The final height follows the content: the title lines, legend bands, panel rows,
+///   and footnotes add to the cell heights, so a stacked view is much taller than
+///   `figure.height`. When a column would be narrower than 300 pixels, the panels take fewer
+///   columns in the same order, so a single-column figure stacks the stages. A grid that
 ///   `options.number_of_rows` or `options.number_of_columns` sets keeps its columns. A grid of
 ///   `m > 2` rows scales the cell height by `2.5 / m`, so a large grid keeps legible text when the
 ///   figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
@@ -333,20 +338,17 @@ fn spread_to(mut widths: Vec<f64>, floor: f64) -> Vec<f64> {
     widths
 }
 
-/// Narrowest grid cell in pixels that holds a stage panel and its stage legend.
-const MIN_CELL_WIDTH: u32 = 300;
-
 /// Return the drawn panel grid `[rows, columns]` of the data grid `grid` in a figure `width`
 /// pixels wide.
 ///
-/// The panels keep their row-major order. When a column would be narrower than
-/// [`MIN_CELL_WIDTH`], the grid takes as many columns as fit (at least one), so a narrow figure
-/// stacks the stages. A grid that `options` sets keeps its columns.
+/// The panels keep their row-major order. The grid takes the columns of
+/// [`fitted_columns`](crate::style::fitted_columns), so a narrow figure stacks the stages. A grid
+/// that `options` sets keeps its columns.
 fn drawn_grid(grid: [usize; 2], width: u32, options: &PopulationStageOptions) -> [usize; 2] {
     if options.number_of_rows.is_some() || options.number_of_columns.is_some() {
         return grid;
     }
-    let columns = ((width / MIN_CELL_WIDTH) as usize).clamp(1, grid[1].max(1));
+    let columns = crate::style::fitted_columns(width, grid[1]);
     [(grid[0] * grid[1]).div_ceil(columns), columns]
 }
 
@@ -417,10 +419,11 @@ fn stage_svg_at(
             .legend
             .iter()
             .map(|e| {
-                36.0 + text_width(
-                    &sizes.markup(&counted_width_text(&e.text, digits)),
-                    sizes.entry,
-                )
+                text_offset(sizes.entry)
+                    + text_width(
+                        &sizes.markup(&counted_width_text(&e.text, digits)),
+                        sizes.entry,
+                    )
             })
             .fold(text_width(&sizes.markup(heading), sizes.heading), f64::max)
     };
@@ -447,7 +450,7 @@ fn stage_svg_at(
                     .1
                     .iter()
                     .sum::<f64>()
-                    - 22.0
+                    - LEGEND_COLUMN_GAP * sizes.entry
                     + 24.0
             };
             let two = floor(2.min(first.legend.len()));
@@ -545,9 +548,11 @@ fn stage_svg_at(
         let (rows, widths) = (1..=2.min(count.max(1)))
             .rev()
             .map(layout)
-            .find(|(_, w)| w.iter().sum::<f64>() - 22.0 <= figure_width - 24.0 + 0.5)
+            .find(|(_, w)| {
+                w.iter().sum::<f64>() - LEGEND_COLUMN_GAP * sizes.entry <= figure_width - 24.0 + 0.5
+            })
             .unwrap_or_else(|| layout(1));
-        let total = widths.iter().sum::<f64>() - 22.0;
+        let total = widths.iter().sum::<f64>() - LEGEND_COLUMN_GAP * sizes.entry;
         let start = column_x[first.cell % columns] + drawn.first().map_or(12.0, |d| d.axes_left);
         let mut x = start.min(figure_width - 12.0 - total).max(12.0);
         for (c, column_width) in widths.iter().enumerate() {
@@ -874,9 +879,15 @@ fn counted_width_text(text: &str, digits: usize) -> String {
 }
 
 /// Return the legend width of one entry with the text markup `text` of `size` pixels: symbol, gap,
-/// text, and the space before the next entry.
+/// text, and the column gap before the next entry.
 fn entry_width(text: &str, size: f64) -> f64 {
-    30.0 + 6.0 + text_width(text, size) + 22.0
+    text_offset(size) + text_width(text, size) + LEGEND_COLUMN_GAP * size
+}
+
+/// Return the offset in pixels from the symbol start of a legend entry to its text, for entry text
+/// of `size` pixels: the legend handle length of the crate ([`handle_width`]) and the handle gap.
+fn text_offset(size: f64) -> f64 {
+    handle_width(size) + LEGEND_HANDLE_GAP * size
 }
 
 /// Return the class attribute of a role text: lowercase, spaces as hyphens, other punctuation
@@ -1116,7 +1127,8 @@ fn draw_arrow(
 
 /// Draw legend entry `entry` of panel `panel` (`(panel, entry)`) with its symbol at `x` and its
 /// text of `size` pixels after it, centered on `middle` (`(x, middle)`); a faded entry takes the
-/// opacity of an absent entry.
+/// opacity of an absent entry. The symbol is [`handle_width`] long; a marker or ring symbol has
+/// the radius of its plotted marks, and a small marker draws three glyphs ([`handle_spots`]).
 fn draw_entry(
     svg: &mut String,
     view: &StageView,
@@ -1126,6 +1138,7 @@ fn draw_entry(
     sizes: StageText,
 ) {
     let size = sizes.entry;
+    let length = handle_width(size);
     if faded {
         write!(svg, "<g opacity=\"{ABSENT_ENTRY_ALPHA:.2}\">").unwrap();
     }
@@ -1133,12 +1146,14 @@ fn draw_entry(
     match view.legend_symbols[panel][entry] {
         LegendSymbol::Layer(i) => {
             let style = &styles[i];
-            let radius = (view.base_radius * style.area.sqrt()).clamp(3.3, 5.6);
-            draw_mark(svg, style, x + 15.0, middle, radius);
+            let radius = view.base_radius * style.area.sqrt();
+            for (spot_x, spot_y) in handle_spots(x, middle, radius, size) {
+                draw_mark(svg, style, spot_x, spot_y, radius);
+            }
         }
         LegendSymbol::Connector { dashed } => write!(
             svg,
-            "<path d=\"M{x:.2},{middle:.2}h30\" stroke=\"{}\" stroke-width=\"1.33\" fill=\"none\"{}/>",
+            "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{}\" stroke-width=\"1.33\" fill=\"none\"{}/>",
             hex(PHASE_COLOR),
             if dashed {
                 " stroke-dasharray=\"4 2\""
@@ -1147,10 +1162,16 @@ fn draw_entry(
             }
         )
         .unwrap(),
-        LegendSymbol::Ring(role) => draw_ring(svg, role, x + 15.0, middle, 6.0),
+        LegendSymbol::Ring(role) => draw_ring(
+            svg,
+            role,
+            x + length / 2.0,
+            middle,
+            view.base_radius * RING_AREA.sqrt(),
+        ),
         LegendSymbol::Links { dashed } => write!(
             svg,
-            "<path d=\"M{x:.2},{middle:.2}h30\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\"{}/>",
+            "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\"{}/>",
             hex(HIGHLIGHT_COLOR),
             if dashed { "1.2" } else { "1.87" },
             if dashed {
@@ -1163,7 +1184,7 @@ fn draw_entry(
         LegendSymbol::Arrow => draw_arrow(
             svg,
             (x + 2.0, middle),
-            (x + 28.0, middle),
+            (x + length - 2.0, middle),
             NEUTRAL_COLOR,
             1.2,
             8.0,
@@ -1172,7 +1193,7 @@ fn draw_entry(
         LegendSymbol::Step => draw_arrow(
             svg,
             (x + 2.0, middle),
-            (x + 28.0, middle),
+            (x + length - 2.0, middle),
             HIGHLIGHT_COLOR,
             2.4,
             9.0,
@@ -1182,7 +1203,7 @@ fn draw_entry(
     write!(
         svg,
         "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{}</text>",
-        x + 36.0,
+        x + text_offset(size),
         middle + size * 0.35,
         sizes.markup(&view.data.panels[panel].legend[entry].text)
     )

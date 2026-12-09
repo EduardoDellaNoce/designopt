@@ -309,7 +309,8 @@ fn main() -> Result<()> {
     }
 
     if out.folder().is_some() {
-        // The progress views take this size per panel, and the stage views as their whole size.
+        // The population progress view takes this size per panel; the stage views and the
+        // objective progress view take its width as the width of the whole view.
         let [width, height] = PANEL_SIZE;
         let plot = FigureOptions {
             width,
