@@ -136,6 +136,7 @@ from designoptpy.core.plotting.style import (
     FONT_SIZE,
     GOOD_COLOR,
     INFEASIBLE_RING_COLOR,
+    MINIMUM_TEXT_SIZE,
     NEUTRAL_COLOR,
     TEXT_SIZE_FACTORS,
     darker_color,
@@ -204,16 +205,16 @@ _LABEL_SIZE = TEXT_SIZE_FACTORS["axis_label"] * FONT_SIZE
 _TITLE_SIZE = TEXT_SIZE_FACTORS["panel_title"] * FONT_SIZE
 _NOTE_SIZE = TEXT_SIZE_FACTORS["note"] * FONT_SIZE
 _KEY_SIZE = TEXT_SIZE_FACTORS["legend"] * FONT_SIZE
-# The smallest size that a narrow tile may give a title, and the estimated width of one title
-# character in font sizes; see _fit_titles. The smallest size is the 8-point minimum of print.
-_TITLE_SMALLEST = 8.0
-# Title size below which the projection titles drop their prefix, and that prefix.
-_TITLE_COMPACT = 0.9 * _TITLE_SIZE
+# Prefix of the projection titles, which a narrow tile shortens; see _fit_titles.
 _TITLE_PREFIX = "Solid box: "
 # Title prefix of an export that draws one box: the solid box alone, when the dashed current box
 # lies on it. "Solid" then separates nothing, so the title names the solution box.
 _SINGLE_BOX_PREFIX = "Solution box: "
+# Estimated width of one title character and height of one title line, in font sizes, and the
+# padding in points between a title and its plot; see _fit_titles.
 _TITLE_CHARACTER_WIDTH = 0.5
+_TITLE_LINE_HEIGHT = 1.15
+_TITLE_PAD = 6.0
 # Hatches of the requirement classes in the class-share views, in requirement order and repeated.
 # A hatch keeps the classes apart without color; valid shares have none, and physically
 # infeasible shares use _INFEASIBLE_HATCH on white.
@@ -857,10 +858,12 @@ class XRayController:
     # Mean samples per shaded cell of each projection of the last share drawing; the note
     # states their mean.
     _cell_samples: list[float] = field(init=False, default_factory=list, repr=False)
-    # Full title of each projection; a narrow tile shows it without its prefix (_fit_titles).
+    # Full title of each projection; a narrow tile wraps or shortens it (_fit_titles).
     _full_titles: dict[Axes, str] = field(init=False, default_factory=dict, repr=False)
     # Shortest title of each projection and profile, for the narrowest tiles (_fit_titles).
     _short_titles: dict[Axes, str] = field(init=False, default_factory=dict, repr=False)
+    # Height in inches above each plot of the grid that its title may take (_place_axes).
+    _title_room: float = field(init=False, default=_MARGIN_TOP, repr=False)
     # True when a redraw enlarged the few failures inside a nearly clean box; the note says so.
     _lifted_failures: bool = field(init=False, default=False, repr=False)
     # Factor that each projection's markers currently use, so a new tile size can rescale them.
@@ -4293,25 +4296,31 @@ class XRayController:
                 (left / width, bottom / height, plot_width / width, plot_height / height)
             )
             self._show_outer_labels(axes, pairs[id(axes)], wide, export=legend_tile)
+        # A square plot is centered in its tile, so half the spare height lies above it.
+        self._title_room = top + (vertical - plot_height) / 2.0
         self._fit_titles(margin_right)
 
     def _fit_titles(self, margin: float = _MARGIN_RIGHT) -> None:
-        """Shrink the titles of narrow projections and profiles so they stay inside their tiles.
+        """Fit the titles of the projections and profiles inside their tiles.
 
         A title is centered on its plot and may use the plot width and the right margin
-        ``margin`` (in inches) on each side. The method estimates the width of the longest title
-        line from its characters (``_TITLE_CHARACTER_WIDTH`` font sizes per character) and reduces
-        the font size below ``_TITLE_SIZE`` when needed, down to ``_TITLE_SMALLEST``. When the full
-        titles would shrink below ``_TITLE_COMPACT``, every projection title first shortens
-        ``Solid box:`` to
-        ``Solid:``, so a four-digit count stays readable. When that is still too long, as in the
-        matrix view, every title takes its short form: the share alone (``Solid: 19 % good``), the
-        shown-row count of stored rows, or ``Class shares`` on the diagonal.
+        ``margin`` (in inches) on each side. Above the plot it may use the height that
+        :meth:`_place_axes` leaves (``_title_room``). The method tries the title forms in this
+        order, each at ``_TITLE_SIZE``, the axis-label size: the full title on one line, the full
+        title on two lines, the compact title (``Solid:`` in place of ``Solid box:``) on one line
+        and then on two, and the short title (the share alone, such as ``Solid: 19 % good``, the
+        shown-row count of stored rows, or ``Class shares`` on the diagonal) on one line and then
+        on two. The first form that fits is used. Only when no form fits, as in a dense matrix
+        view, does the text shrink: the form that fits the largest size is used, at that size,
+        but at least :data:`~designoptpy.core.plotting.style.MINIMUM_TEXT_SIZE`.
 
         Notes
         -----
-        Every title of the figure takes one size and one form, so no title looks more important. An
-        estimate needs no text layout, so a resize stays fast.
+        Every title of the figure takes one size and one form, so no title looks more important.
+        The method estimates the width of a line from its characters (``_TITLE_CHARACTER_WIDTH``
+        font sizes per character) and the height of a title from its lines
+        (``_TITLE_LINE_HEIGHT`` font sizes per line). An estimate needs no text layout, so a
+        resize stays fast.
         """
         width = float(self.figure.get_size_inches()[0])
         titled = [
@@ -4322,37 +4331,42 @@ class XRayController:
 
         def form(axes: Axes, level: int) -> str:
             """Return the title of one axes in form 0 (full), 1 (compact), or 2 (short)."""
-            full = self._full_titles.get(axes, axes.get_title())
+            full = self._full_titles.get(axes, axes.get_title().replace("\n", " "))
             if level == 2:
                 return self._short_titles.get(axes, _compact_title(full))
             return _compact_title(full) if level == 1 else full
 
-        def fitting(level: int) -> float:
-            """Return the largest common title size for one title form."""
+        def fitting(level: int, wrap: bool) -> float:
+            """Return the largest common title size for one title form, up to _TITLE_SIZE."""
             size = _TITLE_SIZE
             for axes in titled:
+                text = _wrap_title(form(axes, level)) if wrap else form(axes, level)
                 room = (axes.get_position().width * width + 2.0 * margin) * 72.0
                 # The math markup of a variable name draws fewer characters than it holds.
                 longest = max(
-                    len(re.sub(r"\\[A-Za-z]+|[${}_^]", "", line))
-                    for line in form(axes, level).split("\n")
+                    len(re.sub(r"\\[A-Za-z]+|[${}_^]", "", line)) for line in text.split("\n")
                 )
                 size = min(size, room / (_TITLE_CHARACTER_WIDTH * max(longest, 1)))
+                lines = text.count("\n") + 1
+                if lines > 1:
+                    height = (self._title_room * 72.0 - _TITLE_PAD) / (_TITLE_LINE_HEIGHT * lines)
+                    size = min(size, height)
             return size
 
-        # Narrow tiles first drop the "Solid box: " prefix, then use the short form (the share
-        # alone, such as "19 % good"), before the text shrinks below _TITLE_COMPACT; the legend
-        # entry names the solid box, and a wider tile shows the counts again.
-        level = 0
-        size = fitting(level)
-        while size < _TITLE_COMPACT and level < 2:
-            level += 1
-            size = fitting(level)
-        # One size and one form for every title of the figure, so no title looks more important.
+        candidates = [(level, wrap) for level in range(3) for wrap in (False, True)]
+        sizes = [fitting(level, wrap) for level, wrap in candidates]
+        # The first form that keeps the full size, or else the form that shrinks least.
+        best = next(
+            (index for index, size in enumerate(sizes) if size >= _TITLE_SIZE),
+            max(range(len(sizes)), key=lambda index: sizes[index]),
+        )
+        level, wrap = candidates[best]
+        size = max(sizes[best], MINIMUM_TEXT_SIZE)
         for axes in titled:
-            if axes in self._full_titles:
-                axes.set_title(form(axes, level))
-            axes.title.set_fontsize(max(size, _TITLE_SMALLEST))
+            text = form(axes, level)
+            axes.set_title(_wrap_title(text) if wrap else text)
+            axes.title.set_fontsize(size)
+            axes.title.set_linespacing(1.25)
 
     def _show_outer_labels(
         self, axes: Axes, pair: tuple[int, int], wide: bool, export: bool = False
@@ -7383,6 +7397,39 @@ def _cell_edges(
         cells = max(round(length / step), 1)
         edges.extend(np.linspace(float(start), float(stop), cells + 1)[1:].tolist())
     return np.asarray(edges)
+
+
+def _wrap_title(title: str) -> str:
+    """Return a one-line title on two lines.
+
+    Parameters
+    ----------
+    title : str
+        One-line title. Math text between ``$`` signs is never broken.
+
+    Returns
+    -------
+    str
+        The title with a line break after its prefix, such as ``Solid box:``, or else at the
+        space that best balances the two lines. A title without a space outside math text, or
+        with a line break already, is returned unchanged.
+    """
+    if "\n" in title:
+        return title
+    spaces = [
+        index
+        for index, character in enumerate(title)
+        if character == " " and title[:index].count("$") % 2 == 0
+    ]
+    if not spaces:
+        return title
+    after_prefix = [index for index in spaces if title[index - 1] == ":"]
+    split = (
+        after_prefix[0]
+        if after_prefix
+        else min(spaces, key=lambda index: max(index, len(title) - index - 1))
+    )
+    return title[:split] + "\n" + title[split + 1 :]
 
 
 def _compact_title(title: str) -> str:
