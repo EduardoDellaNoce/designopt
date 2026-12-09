@@ -619,3 +619,48 @@ def test_end_labels_keep_case_ids_that_contain_parentheses() -> None:
         }
         # The degree sign marks a last purity below 1; the fixture ends at 0.8.
         assert {reference_id + r"$^{\circ}$", other_id + r"$^{\circ}$"} <= texts
+
+
+def test_cost_view_names_keep_clear_of_the_front_rings() -> None:
+    """A name beside non-dominated runs keeps at least 2 points from each of their rings."""
+    _, box, _ = _metric_fixture()
+
+    def run(last: float, cost: int) -> BoxRunMetrics:
+        return replace(
+            box,
+            measure_before_trim=np.array([1.0, last]),
+            cumulative_evaluations=np.array([4, cost]),
+        )
+
+    cases = tuple(BatchCase(name, "", {}) for name in ("a", "b", "c"))
+    # First, run a alone is non-dominated and ringed. Second, runs a and b are both ringed and
+    # share one label, although their centers differ.
+    scenarios = (
+        ((box, run(1.2, 12), run(1.0, 15)), "a"),
+        ((run(1.5, 9), run(1.505, 10), run(1.0, 100)), "ab"),
+    )
+    for runs, ringed in scenarios:
+        figures = plot_batch_box_metrics(cases, runs, plot_families=("comparison",))
+        rings = [
+            (axis, line)
+            for figure in figures
+            for axis in figure.axes
+            for line in axis.lines
+            if axis.get_ylabel() == "last measure $V$"
+            and line.get_marker() == "o"
+            and line.get_markerfacecolor() == "none"
+            and line.get_linestyle() == "None"
+        ]
+        assert len(rings) == 1
+        axis, ring = rings[0]
+        figure = axis.get_figure(root=True)
+        assert figure is not None
+        scale = figure.dpi / 72.0
+        radius = 0.5 * (ring.get_markersize() + ring.get_markeredgewidth()) * scale
+        centers = axis.transData.transform(np.column_stack(ring.get_data()))
+        (name,) = [text for text in axis.texts if text.get_text()[0] in ringed]
+        extent = Text.get_window_extent(name)
+        for center in centers:
+            # Distance from the ring center to the nearest point of the text box.
+            nearest = np.clip(center, [extent.x0, extent.y0], [extent.x1, extent.y1])
+            assert float(np.hypot(*(nearest - center))) >= radius + 2.0 * scale

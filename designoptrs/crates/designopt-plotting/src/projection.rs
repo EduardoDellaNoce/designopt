@@ -171,6 +171,14 @@ pub struct ProjectionStyle {
     /// Draw a braced subscript `_{...}` in the axis labels, legend texts, title, and notes lowered
     /// at 85 % of the size, such as `d_{1c}`. Another underscore stays. Default: `false`.
     pub subscripts: bool,
+    /// Header of a list, after the legend entries, of the share of each class among the rows
+    /// inside the solution box in the two plotted coordinates. The header takes the row count,
+    /// such as "inside the solution box: 1,589 rows", and each class entry its share, such as
+    /// "valid design: 19 %". A share never rounds a partial share to 0 or 100 %. A row with
+    /// several marks counts in each of its classes, so the shares can add up to more than 100 %.
+    /// The overlapping marks of a dense projection hide these numbers. `None` lists no shares, and
+    /// a box without rows lists none either. Default: `None`.
+    pub box_shares: Option<String>,
 }
 
 impl Default for ProjectionStyle {
@@ -202,6 +210,7 @@ impl Default for ProjectionStyle {
             grid: true,
             count_note: true,
             subscripts: false,
+            box_shares: None,
         }
     }
 }
@@ -378,10 +387,12 @@ pub(crate) fn matplotlib_area_factor(shape: MarkerShape) -> f64 {
 /// `max_points`. `axes` gives the axis labels when `style.axes_labels` is `None` and the axis
 /// limits (default: the design-space bounds). The legend above the axes names each drawn layer
 /// with its row count: the valid layer first, then the other layers in the layer order
-/// infeasible, requirements, rejected, such as "valid design (12)". The solution box, the band
-/// outside the design space, and the box intervals follow when drawn. Without entries, no legend
-/// is drawn. `plotted` counts each row with finite coordinates once, also when it carries several
-/// marks; `skipped` counts the rows with a nonfinite coordinate.
+/// infeasible, requirements, rejected, such as "valid design (12)". The valid layer always has an
+/// entry, "valid design (0)" when no row is valid, so the legend shows that the class is missing.
+/// The solution box, the band outside the design space, and the box intervals follow when drawn,
+/// then the class shares inside the box of [`ProjectionStyle::box_shares`]. Without entries, no
+/// legend is drawn. `plotted` counts each row with finite coordinates once, also when it carries
+/// several marks; `skipped` counts the rows with a nonfinite coordinate.
 ///
 /// # Errors
 ///
@@ -423,6 +434,26 @@ pub fn projection_svg(
     drawn.keys.sort_by_key(|key| key.order);
     let mut legend: Vec<Key> = drawn.keys.iter().map(|key| key.counted()).collect();
     legend.extend(drawn.guides.iter().cloned());
+    if let Some(header) = &style.box_shares
+        && drawn.inside > 0
+    {
+        legend.push(Key::Header {
+            text: format!(
+                "{header}: {} {}",
+                crate::sso_text::thousands(drawn.inside as f64),
+                style.items
+            ),
+        });
+        for key in &drawn.keys {
+            if let Key::Glyph { shape, paint, .. } = &key.key {
+                legend.push(Key::Glyph {
+                    text: format!("{}: {}", key.label, share_text(key.inside, drawn.inside)),
+                    shape: *shape,
+                    paint: *paint,
+                });
+            }
+        }
+    }
     let text = legend_text(style, figure);
     // The frame keeps 14 pixels right of the panel, but the last x tick label is centered on the
     // right end of the axis. Room for half the widest label of any tick count keeps a wide label,
@@ -481,8 +512,9 @@ impl ProjectionData<'_> {
     ///
     /// Each panel is drawn as [`projection_svg`] draws it over the design-space bounds of its
     /// pair, in a square data area, so two variables with equal ranges get one screen scale. The
-    /// legend above the grid names every layer that any panel draws, without row counts (they
-    /// differ between panels), in the order valid, physically infeasible, requirements, rejected,
+    /// legend above the grid names every layer that any panel draws, and always the valid layer,
+    /// without row counts and without the box shares of `style.box_shares` (they differ between
+    /// panels), in the order valid, physically infeasible, requirements, rejected,
     /// then "solution box", the band outside the design space, and "box intervals", the order of
     /// [`projection_svg`]. `header` comes first, one legend line per line of it, such as "1000
     /// samples per panel; other variables sampled inside the solution box"; an empty header draws
@@ -773,12 +805,14 @@ fn padded(svg: &str, drawn: f64, height: f64) -> Option<String> {
     Some(result)
 }
 
-/// One legend key of a drawn layer: its key without a count, its label, its row count, and its
-/// place in the grid legend (0 valid, 1 infeasible, 2 + k requirement k, then rejected).
+/// One legend key of a drawn layer: its key without a count, its label, its row count, its row
+/// count inside the solution box, and its place in the grid legend (0 valid, 1 infeasible, 2 + k
+/// requirement k, then rejected).
 struct LayerKey {
     key: Key,
     label: String,
     count: usize,
+    inside: usize,
     order: usize,
 }
 
@@ -796,13 +830,35 @@ impl LayerKey {
     }
 }
 
-/// A drawn projection panel with its layer keys in layer order, its guide keys, and its counts.
+/// A drawn projection panel with its layer keys in layer order, its guide keys, its counts, and
+/// its count of rows inside the solution box.
 struct DrawnPanel {
     panel: Panel,
     keys: Vec<LayerKey>,
     guides: Vec<Key>,
     plotted: usize,
     skipped: usize,
+    inside: usize,
+}
+
+/// Return a percent share that never rounds a partial share to 0 or 100 %: whole percents from 1
+/// to 99 %; up to 0.5 %, one decimal rounded up; from 99.5 %, one decimal rounded down. Input:
+/// counts with `part <= whole` and `whole > 0`.
+fn share_text(part: usize, whole: usize) -> String {
+    if part == whole {
+        return "100 %".into();
+    }
+    if part == 0 {
+        return "0 %".into();
+    }
+    let share = 100.0 * part as f64 / whole as f64;
+    if share <= 0.5 {
+        format!("{:.1} %", (share * 10.0).ceil() / 10.0)
+    } else if share >= 99.5 {
+        format!("{:.1} %", ((share * 10.0).floor() / 10.0).min(99.9))
+    } else {
+        format!("{share:.0} %")
+    }
 }
 
 /// Return the figure text of a projection: the text of `figure`, with the legend size of the style
@@ -841,6 +897,7 @@ fn validate_style(style: &ProjectionStyle) -> Result<()> {
             &style.outside_label,
         ])
         .chain(&style.notes)
+        .chain(style.box_shares.iter())
     {
         crate::diagnostic::label_check(label)?;
     }
@@ -1188,8 +1245,9 @@ fn projection_panel(
                 opacity: layer.opacity,
             }
         };
-        // The legend rule: a layer without a label names nothing, so it gets no key.
-        if !layer.rows.is_empty() && !layer.label.is_empty() {
+        // The legend rule: a layer without a label names nothing, so it gets no key. The valid
+        // layer has a key also without rows, so the legend shows that the class is missing.
+        if (!layer.rows.is_empty() || layer_index == valid_layer) && !layer.label.is_empty() {
             // The key outline is at least one pixel wide, so a thin outline stays visible. A zero
             // width stays zero: a mark that draws nothing has an empty key, and the text stays.
             keys.push(LayerKey {
@@ -1205,6 +1263,7 @@ fn projection_panel(
                 },
                 label: layer.label.clone(),
                 count: points.len(),
+                inside: points.iter().filter(|&&p| inside_box(p)).count(),
                 order: *order,
             });
         }
@@ -1338,11 +1397,15 @@ fn projection_panel(
     }
     guides.extend(guide_key);
     let plotted = finite.iter().filter(|&&f| f).count();
+    let inside = (0..n)
+        .filter(|&r| finite[r] && inside_box([data.points[[r, 0]], data.points[[r, 1]]]))
+        .count();
     Ok(DrawnPanel {
         panel,
         keys,
         guides,
         plotted,
         skipped: n - plotted,
+        inside,
     })
 }

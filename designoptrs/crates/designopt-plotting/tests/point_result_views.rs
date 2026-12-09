@@ -365,7 +365,7 @@ fn pareto_archive_counts_archive_rows_and_skips_invalid_members() {
     // Two archive markers and one ring in the objective panel, two archive markers in the design
     // panel; the NaN row is skipped.
     assert_eq!((plot.plotted, plot.skipped), (5, 1));
-    assert!(plot.svg.contains("final member, not archived"));
+    assert!(plot.svg.contains("final, not archived"));
     parse(&plot.svg);
     let logarithmic = pareto_archive_svg(
         &data,
@@ -378,7 +378,7 @@ fn pareto_archive_counts_archive_rows_and_skips_invalid_members() {
     .unwrap();
     // The ring at f1 = 0 has no position on the logarithmic first-objective axis.
     assert_eq!((logarithmic.plotted, logarithmic.skipped), (4, 2));
-    assert!(!logarithmic.svg.contains("final member, not archived"));
+    assert!(!logarithmic.svg.contains("final, not archived"));
     assert!(
         logarithmic
             .svg
@@ -514,7 +514,7 @@ fn visibility_switches_hide_supplied_data() {
     )
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (4, 0));
-    assert!(!plot.svg.contains("final member, not archived"));
+    assert!(!plot.svg.contains("final, not archived"));
     parse(&plot.svg);
 }
 
@@ -822,6 +822,23 @@ fn scalarized_projections_mark_only_designs_with_a_recorded_scalar() {
     }
     // Two objectives give one projection, which draws three colored designs.
     assert_eq!(drawn.plotted, unavailable.plotted + 3);
+}
+
+/// A projection counts the earlier records that the final marker covers on the page.
+#[test]
+fn scalarized_projection_counts_the_records_under_the_final_marker() {
+    let spread = scalarized(
+        &array![[0.0, 1.0], [0.25, 0.25], [1.0, 0.0]],
+        &[0.5, 0.25, 0.5],
+    );
+    assert!(!spread.unwrap().svg.contains("earlier record"));
+    let stacked = scalarized(
+        &array![[0.0, 0.0], [1.0, 0.0], [1.0, 0.0]],
+        &[0.5, 0.25, 0.5],
+    );
+    let svg = stacked.unwrap().svg;
+    assert!(svg.contains(">final + 1 earlier record here</text>"));
+    parse(&svg);
 }
 
 /// A large constant recorded scalar still gives every projection key a span of colors.

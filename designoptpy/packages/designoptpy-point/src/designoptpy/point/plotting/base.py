@@ -2850,6 +2850,7 @@ def _finalize_plot(
     default_filename: str,
     *,
     legend_handles: Mapping[Axes, Sequence[Artist]] | None = None,
+    before_saving: Callable[[], None] | None = None,
 ) -> PlotResult:
     """Apply plot options to a finished plot, then save it and close it when the options say so.
 
@@ -2869,6 +2870,9 @@ def _finalize_plot(
     legend_handles : Mapping[Axes, Sequence[Artist]] | None, optional
         Legend symbols of selected axes, for symbols that the automatic discovery cannot find.
         Other axes use the artists of their legend.
+    before_saving : Callable[[], None] | None, optional
+        Step that runs after the styling and before the saving, also without options. A plot
+        uses it for artists that depend on the styled page layout.
 
     Returns
     -------
@@ -2882,6 +2886,8 @@ def _finalize_plot(
     """
 
     if options is None:
+        if before_saving is not None:
+            before_saving()
         return result
     if options.figure_options is not None:
         result.figure.set(**dict(options.figure_options))
@@ -2954,6 +2960,8 @@ def _finalize_plot(
     # colorbars and legends; only a caller figure without a layout engine is tightened.
     if result.figure.get_layout_engine() is None:
         result.figure.tight_layout()
+    if before_saving is not None:
+        before_saving()
     if options.save_path is not None:
         target = Path(options.save_path)
         if target.suffix == "":

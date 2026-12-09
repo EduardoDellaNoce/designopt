@@ -69,7 +69,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   dash-dot line on top.
 - Batch cost view: names avoid lines and each other, overlapping points share a cluster letter, and
   a short cluster key with '(reference)' marks is written in the caption; the many-run view is
-  square.
+  square. A name keeps 2.5 points from the outer edge of the ring of each front run that it names.
 - Batch and comparison views: open markers (last sample purity below 1) have a white face and a ring
   no heavier than the run line.
 - End labels avoid drawn lines, carry leaders when moved, and use darker text for light run colors.
@@ -118,7 +118,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Zoom, sample and count notes are footnotes. Titles hold the method and the decision.
 - One-column stage figures use one shared legend, grouped by stage.
 - Names avoid leader crossings, long leaders, velocity arrows and other names. Overlapping rings
-  share one name. Leaders are thin and light grey, and step arrows end at the ring edge.
+  share one name. Leaders are thin and light grey, and step arrows end at the ring edge. A name or
+  a leader does not cover the highlighted links, such as the link from a GA child to its parent.
 - Particle-swarm stage views default to rows = ceil(sqrt(n)) and a two-column legend.
 - New texts: 'child' in all GA texts, 'member paired with a child', 'step of the highlighted
   particle', 'links to its personal and global best positions', and 'parent 1'.
@@ -126,7 +127,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   single-population progress view uses the square shape.
 - Scalarized objectives view: each objective pair is drawn once, with one shared color key. The key
   handles a start value beyond the scale and uses a log scale for wide positive ranges. The bottom
-  row states its normalization.
+  row states its normalization. When earlier records lie under the final marker, the note
+  'final + n earlier records here' points to it.
 - Optimization dashboard: one shared colorbar for the projections. The landscape legend is outside
   the layout. The 3-D surface is orthographic (azimuth 35 degrees, elevation 25 degrees), with box
   edges, angle shading and horizontal axis names. The dashboard shows one variable legend when the
@@ -135,7 +137,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Normalized panels use the range [-0.05, 1.05], so markers at zero stay whole.
 - Pareto view: centered headings and the legend entry 'archive design'. The archive is joined by a
   line only for at most 40 designs. Final members are marked as archived (open circle) or not
-  archived (open square), with counts. The magnification is measured on the drawn panel.
+  archived (open square), with counts. The magnification is measured on the drawn panel. The
+  objective legend has two columns above the panel and fits in its width, so it does not make the
+  panel narrower. Its entries read 'final, archived (n)', 'final, not archived (n)', and 'archive,
+  in first-objective order'.
 - Bayesian history: the incumbent line reads 'incumbent: best design so far', with open markers
   before the first feasible observation, the x label 'iteration (0: initial designs)', larger
   PF-alone squares, and a lower axis that starts below 0.
@@ -198,6 +203,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - X-Ray: in a box without failures, failures that touch the box outline from outside are drawn above
   it.
 - X-Ray: the enlarged-mark legend entry and the Class shares note use the defined terms.
+- X-Ray: the key of a single-projection export always lists the good (or valid) design class,
+  with its configured label and count 0 when the projection has no such sample.
+- plot_selective_projection: the legend always names the valid (or good) designs, with their
+  configured label, also when none is drawn.
 - `simplex` keeps pivoting until its dual certificate passes. When no column is material but the
   certificate fails, it enters the column with the largest attainable gain, within the pivot budget.
   SLP and the simplex no longer report NUMERICAL_ERROR when several small LP gains add up past the
