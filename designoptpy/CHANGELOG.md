@@ -12,9 +12,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   "records shown: 2; omitted from at least one panel as nonfinite: 1". It appears only when an
   item is omitted, once per figure, and counts each item once also when several panels draw
   it. Views: the point dashboard, design-variable summaries, Pareto archive, scalarized
-  objectives, objective and constrained progress (updated per animation frame), and the
-  surrogate scatter matrices and cross-validation plots. New in
-  `designoptpy.core.plotting.figures`: `ItemCount`, `omission_note`, and `set_omission_note`.
+  objectives, objective and constrained progress, and the line-search views (updated per
+  animation frame); the surrogate scatter matrices and cross-validation plots; and the SSO
+  batch comparison, sensitivity, cost, final-value, and box/component comparison figures, where
+  the note ends the caption. New in `designoptpy.core.plotting.figures`: `ItemCount`,
+  `omission_note`, and `set_omission_note`.
 
 - `plot_point_optimization_contour_2d` draws an equal-scale map in the ISO landscape shape,
   not a square: the key beside the map took width, so the square figure left white bands above

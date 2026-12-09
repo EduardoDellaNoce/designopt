@@ -117,9 +117,10 @@ from matplotlib.transforms import (
     ScaledTranslation,
 )
 from matplotlib.typing import LineStyleType
+from numpy.typing import ArrayLike
 
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import use_exact_decimal_ticks
+from designoptpy.core.plotting.figures import ItemCount, omission_note, use_exact_decimal_ticks
 from designoptpy.core.plotting.style import (
     COLUMN_LAYOUTS,
     ITEM_COLORS,
@@ -409,6 +410,54 @@ def _omitted_note(data: BatchMetricSeriesResult) -> tuple[str, ...]:
         ),
     ]
     return (f"omitted (no retained history): {', '.join(names)}",) if names else ()
+
+
+def _item_count(
+    items: str,
+    needed: Sequence[ArrayLike],
+    on_log: Sequence[ArrayLike] = (),
+    *,
+    shared: bool = False,
+) -> ItemCount:
+    """Return the counts of the source items that a view draws and omits.
+
+    Parameters
+    ----------
+    items : str
+        Plural noun of the items, such as ``"records"``.
+    needed : Sequence[ArrayLike]
+        Each value that a panel needs to draw an item: one array per quantity, with one entry
+        per item. An item with a nonfinite value is omitted.
+    on_log : Sequence[ArrayLike], default=()
+        Values on a logarithmic axis, one array per quantity, with one entry per item. An item
+        with a value at or below zero is omitted.
+    shared : bool, default=False
+        Whether several panels draw the items.
+
+    Returns
+    -------
+    ItemCount
+        The counts.
+    """
+    finite = [np.isfinite(np.asarray(values, dtype=float).reshape(-1)) for values in needed]
+    nonpositive = None
+    if on_log:
+        with np.errstate(invalid="ignore"):
+            nonpositive = np.logical_or.reduce(
+                [np.asarray(values, dtype=float).reshape(-1) <= 0.0 for values in on_log]
+            )
+    return ItemCount.of(items, ~np.logical_and.reduce(finite), nonpositive, shared=shared)
+
+
+def _omission_lines(counts: Sequence[ItemCount]) -> tuple[str, ...]:
+    """Return the omission note of a view as one caption line, or nothing without an omission.
+
+    The note (:func:`~designoptpy.core.plotting.figures.omission_note`) is the last line of
+    the caption (:func:`_caption`). So it has the size, color, and wrapping of the caption,
+    and a one-column figure grows by its lines.
+    """
+    note = omission_note(counts)
+    return (note,) if note else ()
 
 
 def _last(values: np.ndarray, name: str) -> float:
@@ -3362,6 +3411,8 @@ def _sensitivity_figures(
         context = [index for index in related if index not in individual]
         if _count_hidden(axes, reference_values, values(context, option_value)):
             figure_notes.append("+n: n other runs hidden under the reference marker")
+        # Each panel needs the option value of a run and one of its last values.
+        figure_notes.extend(_omission_lines([_item_count("runs", all_values, shared=True)]))
         _legend_above(
             figure,
             [
@@ -3634,6 +3685,21 @@ def _comparison_figures(
         if len(cases) > _MANY_RUNS and highlighted
         else ()
     )
+    # One record per run and iteration. The measure panel needs its total and its measure,
+    # and the purity panel its total and its purity.
+    measures = np.concatenate([np.asarray(measure(item), dtype=float) for item, _ in runs])
+    records = _item_count(
+        "records",
+        [
+            np.concatenate(
+                [np.asarray(item.cumulative_evaluations, dtype=float) for item, _ in runs]
+            ),
+            measures,
+            np.concatenate([np.asarray(item.purity, dtype=float) for item, _ in runs]),
+        ],
+        [measures] if top.get_yscale() == "log" else (),
+        shared=True,
+    )
     _legend_above(
         figure,
         [*handles, *((_open_key(),) if any_open else ())],
@@ -3642,6 +3708,7 @@ def _comparison_figures(
             *many_notes,
             *peak_notes,
             *((_DEGREE_NOTE,) if marked_names else ()),
+            *_omission_lines([records]),
         ),
     )
     use_exact_decimal_ticks(figure)
@@ -4081,7 +4148,19 @@ def _cost_figure(
         *notes,
         "non-dominated: no other run has at least its measure at no more cost, one strictly better",
     )
-    _legend_above(figure, handles, caption)
+    # The box run is one more point of the plane.
+    omitted = _omission_lines(
+        [
+            _item_count(
+                "runs",
+                [
+                    np.append(measure, () if box_final is None else box_final[0][:1]),
+                    np.append(evaluations, () if box_final is None else box_final[2][:1]),
+                ],
+            )
+        ]
+    )
+    _legend_above(figure, handles, (*caption, *omitted))
     # The labels need the final axes position, which the layout sets when it draws.
     figure.draw_without_rendering()
     references = _reference_indices(cases)
@@ -4113,7 +4192,7 @@ def _cost_figure(
     # figure grows by the caption and the key instead, and the plot keeps its size.
     fixed_key = many and not _one_column()
     key_height = 0.0
-    shown_caption = tuple(caption)
+    shown_caption = (*caption, *omitted)
     symbol = _value_heading(measure_label)
     for attempt in range(4):
         earlier_texts = list(axis.texts)
@@ -4240,7 +4319,7 @@ def _cost_figure(
                 + ", ".join(_identifier(cases[priority[position]].id) for position in unlabeled)
                 + "; see the final-value view"
             )
-        full_caption = (*key_notes, *caption, *extra)
+        full_caption = (*key_notes, *caption, *extra, *omitted)
         drop_key = has_key and not table
         changed = (
             full_caption != shown_caption
@@ -4664,7 +4743,15 @@ def _final_values_figure(
                 label=label,
             )
         )
-    _legend_above(figure, handles, notes)
+    # A nonfinite value has no dot and no text, so its run leaves that panel.
+    _legend_above(
+        figure,
+        handles,
+        (
+            *notes,
+            *_omission_lines([_item_count("runs", [measures, purities, totals], shared=True)]),
+        ),
+    )
     return figure
 
 
@@ -4942,7 +5029,9 @@ def plot_batch_box_metrics(
     -------
     tuple[Figure, ...]
         Figures in creation order, family by family. Empty when ``plot_families`` is empty
-        or no selected run retained a history.
+        or no selected run retained a history. The caption of a comparison or sensitivity
+        view ends with an omission note when the view leaves out a run or a record
+        (:func:`~designoptpy.core.plotting.figures.omission_note`).
 
         - ``individual``: the single-run views of
           :func:`~designoptpy.sso.plotting.plot_box_metrics` for each case, saved in the
@@ -5631,7 +5720,9 @@ def plot_sso_comparison_box_component_metrics(
     -------
     tuple[Figure, ...]
         Unmanaged figures of the following views, in this order; empty when no run has a
-        retained iteration. A value that a run did not record draws nothing.
+        retained iteration. A value that a run did not record draws nothing. The caption ends
+        with an omission note when a view leaves out a record
+        (:func:`~designoptpy.core.plotting.figures.omission_note`).
 
         - ``Measure``: the measure before trimming over the iterations.
         - ``NormalizedMeasure``: the measure after trimming divided by the design-space
@@ -5770,6 +5861,20 @@ def plot_sso_comparison_box_component_metrics(
                 return np.full(item.purity.size, np.nan)
             return np.asarray(item.normalized_measure, dtype=float)
 
+        def defined(name: str, item: BoxRunMetrics, values: np.ndarray) -> np.ndarray:
+            """Return the values of a run that the view ``name`` defines.
+
+            A run without a normalization has no normalized measure, and a consolidation
+            iteration records no growth rate. These values do not exist, so they are no
+            omissions.
+            """
+            if name == "NormalizedMeasure" and item.normalized_measure is None:
+                return values[:0]
+            start = _consolidation_start(item)
+            if name == "GrowthRate" and start is not None:
+                return values[: start - 1]
+            return values
+
         def iterations(item: BoxRunMetrics) -> np.ndarray:
             """Return the iteration numbers ``1, 2, ..., n`` of a run with n recorded iterations."""
             return np.arange(1, item.purity.size + 1)
@@ -5822,6 +5927,7 @@ def plot_sso_comparison_box_component_metrics(
             extra: Sequence[Artist] = (),
             opened: bool = False,
             line_only: bool = False,
+            omitted: Sequence[ItemCount] = (),
         ) -> None:
             """Add the legend above the axes and the caption below, then save and retain.
 
@@ -5840,6 +5946,9 @@ def plot_sso_comparison_box_component_metrics(
             line_only : bool, default=False
                 Whether the view draws its runs without markers; the legend keys then copy the
                 lines only.
+            omitted : Sequence[ItemCount], default=()
+                Counts of the source items of the view, for the omission note at the end of the
+                caption (see :func:`_omission_lines`).
 
             Notes
             -----
@@ -5877,6 +5986,7 @@ def plot_sso_comparison_box_component_metrics(
                         if named
                         else ()
                     ),
+                    *_omission_lines(omitted),
                 ),
             )
             use_exact_decimal_ticks(figure)
@@ -6125,6 +6235,10 @@ def plot_sso_comparison_box_component_metrics(
             labeled_open = name in ("Measure", "NormalizedMeasure", "TotalTime") and any(
                 item.purity.size and float(item.purity[-1]) < 1.0 for item, _ in series
             )
+            # One record per run and iteration with a defined value.
+            recorded = np.concatenate(
+                [defined(name, item, np.asarray(values(item), dtype=float)) for item, _ in series]
+            )
             finish(
                 figure,
                 name,
@@ -6136,6 +6250,13 @@ def plot_sso_comparison_box_component_metrics(
                 phase,
                 opened,
                 line_only,
+                [
+                    _item_count(
+                        "records",
+                        [recorded],
+                        [recorded] if layout[0][0][-1].get_yscale() == "log" else (),
+                    )
+                ],
             )
 
         # Measure ratio over purity: the ratio approaches 1 as a run settles.
@@ -6232,12 +6353,24 @@ def plot_sso_comparison_box_component_metrics(
             item.purity.size and float(item.purity[-1]) < 1.0 for item, _ in series
         ):
             ratio_notes.append(_DEGREE_NOTE)
+        # A record with a nonfinite measure has no measure ratio; a ratio after a zero measure
+        # is not defined, so it is no omission.
         finish(
             figure,
             "MeasureRatioPurity",
             ratio_notes,
             phase,
             opened,
+            omitted=[
+                _item_count(
+                    "records",
+                    [
+                        np.concatenate([item.measure_before_trim for item, _ in series]),
+                        np.concatenate([item.purity for item, _ in series]),
+                    ],
+                    shared=True,
+                )
+            ],
         )
 
         # Consolidation trades measure for purity. Each run shows its recorded path from
@@ -6599,6 +6732,14 @@ def plot_sso_comparison_box_component_metrics(
                 draw_arrowhead(axis, position, overview_frame)
         for axis, position in zip(details, detailed, strict=True):
             draw_arrowhead(axis, position)
+        # One record per path point; a run without a normalization has no path.
+        defined_paths = [
+            path
+            for path, (item, _) in zip(paths, series, strict=True)
+            if path is not None and item.normalized_measure is not None
+        ]
+        path_purity = np.concatenate([np.empty(0), *(path[0] for path in defined_paths)])
+        path_measure = np.concatenate([np.empty(0), *(path[1] for path in defined_paths)])
         finish(
             figure,
             "PurityNormalizedMeasure",
@@ -6626,6 +6767,14 @@ def plot_sso_comparison_box_component_metrics(
             ),
             (),
             any(item.purity.size and float(item.purity[-1]) < 1.0 for item, _ in series),
+            omitted=[
+                _item_count(
+                    "records",
+                    [path_purity, path_measure],
+                    [path_measure] if overviews[0].get_yscale() == "log" else (),
+                    shared=True,
+                )
+            ],
         )
 
         # With one sample count for every run and iteration, the evaluations are the
@@ -6714,6 +6863,26 @@ def plot_sso_comparison_box_component_metrics(
                         ],
                     )
             title_blocks(layout)
+            # One record per run and iteration. A run without a normalization draws only its
+            # purity: its normalized measure does not exist, so it stands in as 1.
+            normalized = np.concatenate(
+                [
+                    np.ones(item.purity.size)
+                    if item.normalized_measure is None
+                    else normalized_series(item)
+                    for item, _ in series
+                ]
+            )
+            records = _item_count(
+                "records",
+                [
+                    np.concatenate([item.cumulative_evaluations for item, _ in series]),
+                    np.concatenate([item.purity for item, _ in series]),
+                    normalized,
+                ],
+                [normalized] if layout[0][0][-1].get_yscale() == "log" else (),
+                shared=True,
+            )
             finish(
                 figure,
                 "EvaluationsPurityNormalizedMeasure",
@@ -6724,6 +6893,7 @@ def plot_sso_comparison_box_component_metrics(
                 ),
                 (),
                 opened,
+                omitted=[records],
             )
 
         # The end values by name: the history views end in one crowded point per run.

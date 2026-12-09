@@ -1365,3 +1365,23 @@ def test_animated_constraint_history_keeps_mixed_record_alignment() -> None:
     controller.set_frame(2)
     np.testing.assert_allclose(violation.get_xdata(), [5], atol=1e-12)
     np.testing.assert_allclose(violation.get_ydata(), [0.2], atol=1e-12)
+
+
+def test_line_search_views_count_a_trial_without_an_objective_value() -> None:
+    """A trial without an objective value is counted in the note; an animation updates it."""
+    result = gradient_trace_result(unavailable_objective=True)
+    expected = "trials shown: 1; omitted as nonfinite: 1"
+    basic = plot_line_search(result, 0)
+    controller = plot_point_line_search_progress(
+        result, 0, plot_objective_value_along_line=False, animate=True
+    )
+    assert isinstance(controller, AnimationController)
+    try:
+        assert basic.figure.get_supxlabel() == expected
+        controller.set_frame(0)
+        assert controller.figure.get_supxlabel().strip() == ""
+        controller.set_frame(1)
+        assert controller.figure.get_supxlabel() == expected
+    finally:
+        plt.close(basic.figure)
+        plt.close(controller.figure)
