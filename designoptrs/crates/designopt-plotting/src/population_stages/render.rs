@@ -96,9 +96,13 @@ const LEADER_WIDTH: f64 = 0.55;
 ///
 /// Inputs: `history`, `frame`, `contour`, and `options` as for
 /// [`population_stage_data`](super::population_stage_data), and `figure`:
-/// - `figure.width` and `figure.height` are the largest size of each panel in pixels; about 330 by
-///   300 gives balanced panels. A grid of `m > 2` rows scales both by `2.5 / m` (to at least 200
-///   pixels), so a large grid keeps legible text when the figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
+/// - `figure.width` and `figure.height` are the largest size of the view in pixels. The grid
+///   columns share the width, and each grid cell is `figure.height / columns` high (at least 200
+///   pixels). When a column would be narrower than 300 pixels, the panels take fewer columns in
+///   the same order, so a single-column figure stacks the stages. A grid that
+///   `options.number_of_rows` or `options.number_of_columns` sets keeps its columns. A grid of
+///   `m > 2` rows scales the cell height by `2.5 / m`, so a large grid keeps legible text when the
+///   figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
 ///   bands of its data area, so each grid column is as wide as its panels and its stage legend
 ///   need, and two panels are apart by the label margin only. The panel height then changes so
 ///   that the whole view takes the nearest figure shape ([`crate::style::nearest_shape_height`]).
@@ -172,28 +176,30 @@ pub fn population_stage_svg(
     figure: &FigureOptions,
 ) -> Result<SvgPlot> {
     figure.validate()?;
-    // A grid of more than two rows keeps about the height of 2.5 cells, as a population matrix
-    // does, so its text stays legible when the figure is fit to a screen.
+    // The drawn grid columns share the figure width, and each cell takes the shape of the
+    // figure. A grid of more than two rows keeps about the height of 2.5 cells, as a population
+    // matrix does, so its text stays legible when the figure is fit to a screen.
     let (stage, d) = check_history(history)?;
     let (_, grid, _) = resolve_pairs(stage, d, options)?;
-    let shrunk;
-    let figure = if grid[0] > 2 {
-        let scale = |size: u32| ((f64::from(size) * 2.5 / grid[0] as f64).round() as u32).max(200);
-        shrunk = FigureOptions {
-            width: scale(figure.width),
-            height: scale(figure.height),
-            ..figure.clone()
-        };
-        &shrunk
+    let grid = drawn_grid(grid, figure.width, options);
+    let rows = if grid[0] > 2 {
+        grid[0] as f64 / 2.5
     } else {
-        figure
+        1.0
     };
+    let height = ((f64::from(figure.height) / grid[1] as f64 / rows).round() as u32).max(200);
+    let cell = FigureOptions {
+        width: figure.width / grid[1] as u32,
+        height,
+        ..figure.clone()
+    };
+    let figure = &cell;
     // The view first draws its cells `figure.height` high, each column as wide as its panels and
     // legends need. Then it takes the nearest figure shape (`nearest_shape_height`): the cell
     // height changes by the height difference over the rows, and the view is drawn again with the
     // same column widths. Every frame of one history has the same natural size, so every frame
     // gets the same shape.
-    let first = stage_svg_at(history, frame, contour, options, figure, None)?;
+    let first = stage_svg_at(history, frame, contour, options, figure, grid, None)?;
     let height = first.size[1];
     let d0 = first.data_height;
     let rows = first.rows as f64;
@@ -237,7 +243,15 @@ pub fn population_stage_svg(
             height: cell.max(200.0) as u32,
             ..figure.clone()
         };
-        stage_svg_at(history, frame, contour, options, &snapped, Some(&columns))
+        stage_svg_at(
+            history,
+            frame,
+            contour,
+            options,
+            &snapped,
+            grid,
+            Some(&columns),
+        )
     };
     let second = draw(cell)?;
     // Without a solution, or when a legend wraps into another number of rows, the cell height
@@ -319,7 +333,24 @@ fn spread_to(mut widths: Vec<f64>, floor: f64) -> Vec<f64> {
     widths
 }
 
-/// Draw the stage view with cells `figure.height` high.
+/// Narrowest grid cell in pixels that holds a stage panel and its stage legend.
+const MIN_CELL_WIDTH: u32 = 300;
+
+/// Return the drawn panel grid `[rows, columns]` of the data grid `grid` in a figure `width`
+/// pixels wide.
+///
+/// The panels keep their row-major order. When a column would be narrower than
+/// [`MIN_CELL_WIDTH`], the grid takes as many columns as fit (at least one), so a narrow figure
+/// stacks the stages. A grid that `options` sets keeps its columns.
+fn drawn_grid(grid: [usize; 2], width: u32, options: &PopulationStageOptions) -> [usize; 2] {
+    if options.number_of_rows.is_some() || options.number_of_columns.is_some() {
+        return grid;
+    }
+    let columns = ((width / MIN_CELL_WIDTH) as usize).clamp(1, grid[1].max(1));
+    [(grid[0] * grid[1]).div_ceil(columns), columns]
+}
+
+/// Draw the stage view in the drawn grid `grid` with cells `figure.height` high.
 ///
 /// Without `fixed`, each grid column is as wide as its widest panel and legend need: a panel with
 /// one screen scale drops the empty side bands of a cell `figure.width` wide, so the gap between
@@ -330,6 +361,7 @@ fn stage_svg_at(
     contour: Option<&ObjectiveGrid>,
     options: &PopulationStageOptions,
     figure: &FigureOptions,
+    grid: [usize; 2],
     fixed: Option<&[f64]>,
 ) -> Result<StageLayout> {
     let sizes = StageText::of(figure.text());
@@ -346,7 +378,7 @@ fn stage_svg_at(
             "the population stage view has {markers} design markers, more than figure.max_points"
         )));
     }
-    let columns = data.grid[1];
+    let [rows, columns] = grid;
     if figure.width as f64 * columns as f64 > 32768.0 {
         return Err(invalid(
             "the population stage view exceeds 32768 pixels per side",
@@ -392,8 +424,8 @@ fn stage_svg_at(
             })
             .fold(text_width(&sizes.markup(heading), sizes.heading), f64::max)
     };
-    // Each column needs the width of its widest panel, and the width of its stage legend beside
-    // the axes margin, because the legend starts at the left edge of the axes.
+    // Each column needs the width of its widest panel and of its stage legend. The legend starts
+    // at the left edge of the axes and moves left in a narrow column.
     let mut panel_part = vec![0.0f64; columns];
     let mut legend_part = vec![0.0f64; columns];
     let mut scalable = vec![true; columns];
@@ -404,19 +436,26 @@ fn stage_svg_at(
         scalable[c] &= body.fitted;
         data_height = data_height.max(body.data_height);
         if panel.heading.is_some() {
-            legend_part[c] = legend_part[c].max(body.axes_left + legend_width(panel) + 12.0);
+            legend_part[c] = legend_part[c].max(legend_width(panel) + 24.0);
         }
     }
-    // The particle-swarm legend needs room for two columns.
+    // The particle-swarm legend needs room for two columns when the cells give it, else for one.
     let legend_floor = match data.panels.first() {
         Some(first) if data.stage == PopulationStage::ParticleSwarm && !first.legend.is_empty() => {
-            let n = 2.min(first.legend.len());
-            swarm_legend_columns(&first.legend, n, sizes)
-                .1
-                .iter()
-                .sum::<f64>()
-                - 22.0
-                + 24.0
+            let floor = |n: usize| {
+                swarm_legend_columns(&first.legend, n, sizes)
+                    .1
+                    .iter()
+                    .sum::<f64>()
+                    - 22.0
+                    + 24.0
+            };
+            let two = floor(2.min(first.legend.len()));
+            if two <= f64::from(figure.width) * columns as f64 {
+                two
+            } else {
+                floor(1)
+            }
         }
         _ => 0.0,
     };
@@ -473,7 +512,6 @@ fn stage_svg_at(
     } else {
         title.len()
     };
-    let rows = data.grid[0];
     let mut row_height = vec![0.0f64; rows];
     for (panel, body) in data.panels.iter().zip(&drawn) {
         let r = panel.cell / columns;

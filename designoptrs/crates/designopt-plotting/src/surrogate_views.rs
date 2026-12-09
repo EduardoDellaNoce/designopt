@@ -570,7 +570,7 @@ fn section_grid(
     let single = measures.len() * sections.len() == 1;
     let legend_top = 8.0;
     let header = legend_top
-        + legend_layout.len() as f64 * text.legend_row()
+        + legend_layout.rows.len() as f64 * text.legend_row()
         + 6.0
         + if single { note_height } else { 0.0 };
     // A small bottom margin: the figure has no count note.
@@ -1260,29 +1260,10 @@ const MIN_HATCH_DISTANCE: f64 = 9.6;
 /// view relative to the figure.
 const BOUNDARY_WIDTH: f64 = 2.5;
 
-/// Width in pixels of a legend entry with this handle and text, as the legend layout measures it:
-/// the handle, a 6-pixel gap, the text, and a 22-pixel gap to the next entry.
-fn legend_entry_width(entry: &LegendEntry, size: f64) -> f64 {
-    let handle = match entry.handle {
-        Handle::Line { .. } | Handle::Patch { .. } => 30.0,
-        _ => 14.0,
-    };
-    handle + 6.0 + text_width(&entry.text, size) + 22.0
-}
-
-/// Arrange legend entries in two aligned columns, row by row: `left` in the first column and
-/// `right` in the second.
-///
-/// The legend centers each row, so the function pads each text with trailing spaces until all
-/// entries of a column have the same measured width, and fills a missing entry with an invisible
-/// one. Every row then has the same width, and the columns start at the same place in each row.
-/// SVG does not draw trailing spaces. The caller keeps a figure wide enough for two entries per
-/// row.
-fn two_column_legend(
-    left: Vec<LegendEntry>,
-    right: Vec<LegendEntry>,
-    size: f64,
-) -> Vec<LegendEntry> {
+/// Return legend entries in the row order of a two-column grid: `left` in the first column and
+/// `right` in the second. An invisible entry fills a missing place, so each entry keeps its
+/// column.
+fn two_column_legend(left: Vec<LegendEntry>, right: Vec<LegendEntry>) -> Vec<LegendEntry> {
     let pad = || LegendEntry {
         text: String::new(),
         handle: Handle::Patch {
@@ -1295,17 +1276,6 @@ fn two_column_legend(
     let mut columns = [left, right];
     for column in &mut columns {
         column.resize_with(rows, pad);
-        let widest = column
-            .iter()
-            .map(|entry| legend_entry_width(entry, size))
-            .fold(0.0, f64::max);
-        // One space measures 0.67 em halves: 0.335 times the text size.
-        let space = 0.335 * size;
-        for entry in column.iter_mut() {
-            let missing = widest - legend_entry_width(entry, size);
-            let spaces = (missing / space).round() as usize;
-            entry.text.push_str(&" ".repeat(spaces));
-        }
     }
     let [left, right] = columns;
     left.into_iter()
@@ -1506,13 +1476,14 @@ pub fn classifier_training_svg(
     }
     // With a region, the region keys take the first legend column and the design marks the
     // second, as in the Python view.
-    let legend = if regions.is_empty() {
-        legend
+    let (legend, legend_columns) = if regions.is_empty() {
+        (legend, None)
     } else {
-        two_column_legend(regions, legend, figure.text().legend)
+        (two_column_legend(regions, legend), Some(2))
     };
     let decor = Decor {
         legend,
+        legend_columns,
         // One opaque key marker of at least 3.5 pixels, as in the Python view.
         legend_marker: Some((radius.max(3.5), 1.0)),
         equal_aspect: spatial_equal_aspect(axes),
@@ -2593,7 +2564,8 @@ pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
         text.legend,
     );
     body.push_str("</g>");
-    let grid_top = legend_top + legend_height(&figure.legend, &legend_layout, text.legend) + 6.0;
+    let grid_top =
+        legend_top + legend_height(&figure.legend, &legend_layout.rows, text.legend) + 6.0;
     for (index, cell) in figure.cells.iter().enumerate() {
         let size = (cell.width, cell.height);
         nest(

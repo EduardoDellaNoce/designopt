@@ -40,7 +40,8 @@ use std::fmt::Write;
 // Text sizes come from `FigureOptions` through `FigureText`: tick labels and the root group take
 // the axes size, axis labels and color-key titles the label size, the title the title size, and
 // legend entries and the method and count notes the legend size. A legend row is 1.3 legend
-// sizes high. Layout bands grow with the text that they hold.
+// sizes high, and the legend metrics of `style` (handle length, gaps) are in legend sizes too.
+// Layout bands grow with the text that they hold.
 
 /// Marker shape. All shapes of one radius enclose the same area, so peers have equal weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,7 +151,8 @@ pub(crate) enum Handle {
         width: f64,
         dash: Option<String>,
     },
-    /// A [`MarkerShape`] glyph, as [`glyph_svg`] draws it, at a radius of 4.5 pixels.
+    /// A [`MarkerShape`] glyph, as [`glyph_svg`] draws it, at the table marker radius
+    /// ([`TABLE_KEY_RADIUS`] legend sizes).
     Glyph {
         shape: MarkerShape,
         paint: GlyphPaint,
@@ -422,9 +424,12 @@ pub(crate) struct Decor {
     /// Draw the vertical tick labels. False for inner columns of a matrix that share the vertical
     /// axis of the first column; the tick marks stay.
     pub(crate) y_tick_labels: bool,
-    /// Radius and opacity of the plotted scatter markers. Legend markers copy them exactly; below
-    /// 3.5 pixels the key shows a row of three such markers, so it stays legible. `None`
-    /// draws legend markers at 4.5 pixels, opaque.
+    /// Legend columns of a regular grid ([`LegendGrid`]); `None` takes the most columns that fit
+    /// the figure width.
+    pub(crate) legend_columns: Option<usize>,
+    /// Radius and opacity of the plotted scatter markers. Legend markers copy them exactly; a
+    /// small radius draws three markers (see [`handle_spots`]). `None` draws opaque legend markers
+    /// of the table radius of the legend size.
     pub(crate) legend_marker: Option<(f64, f64)>,
     /// Bin count of both axes (see [`Ticks::new`]), instead of the automatic count of
     /// [`auto_bins`]. Matrix panels use it, so one variable has the same ticks as a row and as a
@@ -494,6 +499,7 @@ impl Default for Decor {
             integer_x: false,
             x_tick_labels: true,
             y_tick_labels: true,
+            legend_columns: None,
             legend_marker: None,
             tick_count: None,
             note: String::new(),
@@ -815,9 +821,12 @@ impl Canvas {
                 note_lines.push((top, line));
             }
         }
-        let rows = legend_rows(&decor.legend, figure_width - 40.0, text.legend);
+        let rows = match decor.legend_columns {
+            Some(count) => legend_columns(&decor.legend, count, text.legend),
+            None => legend_rows(&decor.legend, figure_width - 40.0, text.legend),
+        };
         let legend_top = top + 6.0;
-        let legend_bottom = legend_top + legend_height(&decor.legend, &rows, text.legend);
+        let legend_bottom = legend_top + legend_height(&decor.legend, &rows.rows, text.legend);
         top = legend_bottom + if decor.axes { 12.0 } else { 6.0 };
         // A continuous key with a factor writes the factor above its top end label, so the band
         // above the data area holds the factor text, one tick-label size high, and 4 pixels.
@@ -1926,66 +1935,166 @@ pub(crate) fn scale_by_power_of_ten(value: f64, power: i32) -> f64 {
     value * 10f64.powi(half) * 10f64.powi(power - half)
 }
 
-/// Split legend entries into rows that fit `available` pixels, for entry text of `size` pixels.
-/// Each row lists entry indices. The entries keep their order. When they need several rows, the
-/// rows are balanced: the row width is the smallest that still needs no more rows than
-/// `available` does, so no entry stands alone on a last row while a full row sits above it.
-pub(crate) fn legend_rows(entries: &[LegendEntry], available: f64, size: f64) -> Vec<Vec<usize>> {
-    let width = |entry: &LegendEntry| entry_width(entry, size);
-    let fill = |limit: f64| {
-        let mut rows: Vec<Vec<usize>> = Vec::new();
-        let mut used = f64::INFINITY;
-        for (index, entry) in entries.iter().enumerate() {
-            let entry_width = width(entry);
-            if used + entry_width > limit {
-                rows.push(Vec::new());
-                used = 0.0;
-            }
-            rows.last_mut().expect("a row exists").push(index);
-            used += entry_width;
-        }
-        rows
-    };
-    let rows = fill(available);
-    if rows.len() < 2 {
-        return rows;
-    }
-    // Narrow the limit in steps of 10 pixels while the row count stays the same.
-    let total: f64 = entries.iter().map(width).sum();
-    let mut limit = (total / rows.len() as f64).max(entries.iter().map(width).fold(0.0, f64::max));
-    while limit < available {
-        let balanced = fill(limit);
-        if balanced.len() <= rows.len() {
-            return balanced;
-        }
-        limit += 10.0;
-    }
-    rows
+/// Legend layout: entry indices in rows, with the left edge of each entry.
+///
+/// The rows fill from left to right, so the entries keep their reading order. In a regular grid,
+/// each column is as wide as its widest entry, so the handles and texts of one column align, as in
+/// a Matplotlib legend with several columns. A grid of unequal entries can need more rows than
+/// packing the entries at their own widths; [`LegendGrid::new`] then packs them, because every
+/// legend row takes height from the data area.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LegendGrid {
+    /// Entry indices of each row, from left to right.
+    pub(crate) rows: Vec<Vec<usize>>,
+    /// Left edge of each entry of `rows` in pixels, from the left edge of the legend.
+    pub(crate) lefts: Vec<Vec<f64>>,
+    /// Width of the legend in pixels: its widest row.
+    pub(crate) width: f64,
 }
 
-/// Width of a legend handle for entry text of `size` pixels: 14 pixels for a marker, and the
-/// legend handle length ([`LEGEND_HANDLE_LENGTH`] legend sizes) for a line or patch.
-fn handle_width(handle: &Handle, size: f64) -> f64 {
-    match handle {
-        Handle::Marker { .. }
-        | Handle::OutlinedMarker { .. }
-        | Handle::OpenMarker { .. }
-        | Handle::OpenShapeMarker { .. }
-        | Handle::ErrorBar { .. }
-        | Handle::Support { .. }
-        | Handle::Glyph { .. }
-        | Handle::Ring => 14.0,
-        Handle::Line { .. }
-        | Handle::Ramp { .. }
-        | Handle::Patch { .. }
-        | Handle::Outline { .. }
-        | Handle::Arrow { .. }
-        | Handle::VectorArrow { .. }
-        | Handle::Area { .. }
-        | Handle::PatternLine { .. }
-        | Handle::ExactLine { .. } => LEGEND_HANDLE_LENGTH * size,
+impl LegendGrid {
+    /// Arrange `items` (entry index and entry width in pixels: handle, gap, and text) in the
+    /// regular grid with the most columns whose width fits `available` pixels, with `gap` pixels
+    /// between columns. The rows are balanced: the column count is the smallest that keeps the
+    /// row count, so the last row is not nearly empty. When packed rows of the same width need
+    /// fewer rows, the entries are packed instead (see [`LegendGrid`]); the packed rows are also
+    /// balanced. One entry per row is the narrowest layout; it can be wider than `available`.
+    pub(crate) fn new(items: &[(usize, f64)], available: f64, gap: f64) -> Self {
+        let mut grid = Self::default();
+        for most in (1..=items.len()).rev() {
+            let count = items.len().div_ceil(items.len().div_ceil(most));
+            grid = Self::with_columns(items, count, gap);
+            if count == 1 || grid.width <= available {
+                break;
+            }
+        }
+        let packed = Self::packed(items, available, gap);
+        if packed.rows.len() < grid.rows.len() {
+            packed
+        } else {
+            grid
+        }
+    }
+
+    /// Arrange `items` (entry index and width in pixels) in a regular grid of `count` columns,
+    /// filled row by row, with `gap` pixels between columns.
+    pub(crate) fn with_columns(items: &[(usize, f64)], count: usize, gap: f64) -> Self {
+        let count = count.max(1);
+        let mut columns = vec![0.0f64; count.min(items.len())];
+        for (position, &(_, width)) in items.iter().enumerate() {
+            let column = &mut columns[position % count];
+            *column = column.max(width);
+        }
+        let starts: Vec<f64> = columns
+            .iter()
+            .scan(0.0, |left, width| {
+                let start = *left;
+                *left += width + gap;
+                Some(start)
+            })
+            .collect();
+        let width = columns.iter().sum::<f64>() + gap * columns.len().saturating_sub(1) as f64;
+        let rows: Vec<Vec<usize>> = items
+            .chunks(count)
+            .map(|row| row.iter().map(|&(index, _)| index).collect())
+            .collect();
+        let lefts = rows
+            .iter()
+            .map(|row| starts[..row.len()].to_vec())
+            .collect();
+        Self { rows, lefts, width }
+    }
+
+    /// Pack `items` in rows of at most `available` pixels at their own widths, with `gap` pixels
+    /// between entries. When they need several rows, the limit narrows in steps of 10 pixels
+    /// while the row count stays, so no entry stands alone below a full row.
+    fn packed(items: &[(usize, f64)], available: f64, gap: f64) -> Self {
+        let fill = |limit: f64| {
+            let mut grid = Self::default();
+            let mut used = f64::INFINITY;
+            for &(index, width) in items {
+                if used + gap + width > limit && used > 0.0 {
+                    grid.rows.push(Vec::new());
+                    grid.lefts.push(Vec::new());
+                    used = -gap;
+                }
+                grid.rows.last_mut().expect("a row exists").push(index);
+                grid.lefts
+                    .last_mut()
+                    .expect("a row exists")
+                    .push(used + gap);
+                used += gap + width;
+                grid.width = grid.width.max(used);
+            }
+            grid
+        };
+        let first = fill(available);
+        if first.rows.len() < 2 {
+            return first;
+        }
+        let total: f64 = items.iter().map(|item| item.1 + gap).sum();
+        let widest = items.iter().map(|item| item.1).fold(0.0, f64::max);
+        let mut limit = (total / first.rows.len() as f64).max(widest);
+        while limit < available {
+            let balanced = fill(limit);
+            if balanced.rows.len() <= first.rows.len() {
+                return balanced;
+            }
+            limit += 10.0;
+        }
+        first
     }
 }
+
+/// Arrange legend entries in a [`LegendGrid`] that fits `available` pixels, for entry text of
+/// `size` pixels, with the column gap [`LEGEND_COLUMN_GAP`].
+pub(crate) fn legend_rows(entries: &[LegendEntry], available: f64, size: f64) -> LegendGrid {
+    let items: Vec<(usize, f64)> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (index, entry_width(entry, size)))
+        .collect();
+    LegendGrid::new(&items, available, LEGEND_COLUMN_GAP * size)
+}
+
+/// Arrange legend entries in a [`LegendGrid`] of `count` columns, for entry text of `size`
+/// pixels.
+pub(crate) fn legend_columns(entries: &[LegendEntry], count: usize, size: f64) -> LegendGrid {
+    let items: Vec<(usize, f64)> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (index, entry_width(entry, size)))
+        .collect();
+    LegendGrid::with_columns(&items, count, LEGEND_COLUMN_GAP * size)
+}
+
+/// Width of a legend handle for entry text of `size` pixels: the legend handle length
+/// ([`LEGEND_HANDLE_LENGTH`] legend sizes) for every handle, as in Matplotlib, so the texts of a
+/// legend column align whatever their handles.
+pub(crate) fn handle_width(size: f64) -> f64 {
+    LEGEND_HANDLE_LENGTH * size
+}
+
+/// Return the centers of the marker glyphs of a legend handle at `x`, centered on `middle`, for
+/// markers of `radius` pixels and entry text of `size` pixels.
+///
+/// A key copies the radius of its plotted markers. A radius under 0.7 of the table marker radius
+/// of the legend size (0.225 legend sizes, the ratio of the full-width table) draws three glyphs
+/// along the handle, as the dense data show them, so the key of a small marker stays legible.
+pub(crate) fn handle_spots(x: f64, middle: f64, radius: f64, size: f64) -> Vec<(f64, f64)> {
+    let length = handle_width(size);
+    if radius < 0.7 * TABLE_KEY_RADIUS * size {
+        [1.0, 3.0, 5.0]
+            .map(|sixths| (x + length * sixths / 6.0, middle))
+            .to_vec()
+    } else {
+        vec![(x + length / 2.0, middle)]
+    }
+}
+
+/// Radius of a legend marker without plotted markers to copy, in legend sizes: the marker of the
+/// full-width size table (4.5 points across) at its legend size (10 points).
+pub(crate) const TABLE_KEY_RADIUS: f64 = 0.225;
 
 /// Return the text lines of a legend entry: its markup split at line breaks. An abbreviated label
 /// (its complete text in a `<title>` element) stays one line, so the element stays whole.
@@ -1998,14 +2107,13 @@ fn entry_lines(entry: &LegendEntry) -> Vec<&str> {
 }
 
 /// Width of one legend entry with text of `size` pixels: handle, the gap
-/// [`LEGEND_HANDLE_GAP`], the widest text line, and the gap [`LEGEND_COLUMN_GAP`] before the
-/// next entry, both in multiples of `size`.
+/// [`LEGEND_HANDLE_GAP`] (in multiples of `size`), and the widest text line.
 fn entry_width(entry: &LegendEntry, size: f64) -> f64 {
     let text = entry_lines(entry)
         .iter()
         .map(|line| text_width(line, size))
         .fold(0.0, f64::max);
-    handle_width(&entry.handle, size) + (LEGEND_HANDLE_GAP + LEGEND_COLUMN_GAP) * size + text
+    handle_width(size) + LEGEND_HANDLE_GAP * size + text
 }
 
 /// Return the height of legend rows for entry text of `size` pixels: each row takes one row
@@ -2024,29 +2132,25 @@ pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>], size: 
         .sum()
 }
 
-/// Draw the legend rows centered above the data area, with entry text of `size` pixels (the
-/// legend size of [`FigureOptions`]), written as an explicit `font-size`. An entry with a line
-/// break in its text writes one line per row height (`1 + LEGEND_ROW_GAP` times `size`), with
-/// its handle at the middle of its lines.
+/// Draw a legend grid centered in `figure_width` pixels from `top`, with entry text of `size`
+/// pixels (the legend size of [`FigureOptions`]), written as an explicit `font-size`. An entry
+/// with a line break in its text writes one line per row height (`1 + LEGEND_ROW_GAP` times
+/// `size`), with its handle at the middle of its lines.
 pub(crate) fn draw_legend(
     svg: &mut String,
     entries: &[LegendEntry],
-    rows: &[Vec<usize>],
+    grid: &LegendGrid,
     figure_width: f64,
     top: f64,
     marker: Option<(f64, f64)>,
     size: f64,
 ) {
     let row_height = (1.0 + LEGEND_ROW_GAP) * size;
+    let left = (figure_width - grid.width) / 2.0;
     let mut row_top = top;
-    for row in rows {
-        let total: f64 = row
-            .iter()
-            .map(|&i| entry_width(&entries[i], size))
-            .sum::<f64>()
-            - LEGEND_COLUMN_GAP * size;
-        let mut x = (figure_width - total) / 2.0;
-        for &index in row {
+    for (row, lefts) in grid.rows.iter().zip(&grid.lefts) {
+        for (&index, entry_left) in row.iter().zip(lefts) {
+            let x = left + entry_left;
             let entry = &entries[index];
             let lines = entry_lines(entry);
             let middle = row_top + lines.len() as f64 * row_height / 2.0;
@@ -2055,12 +2159,11 @@ pub(crate) fn draw_legend(
                 write!(
                     svg,
                     "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{line}</text>",
-                    x + handle_width(&entry.handle, size) + LEGEND_HANDLE_GAP * size,
+                    x + handle_width(size) + LEGEND_HANDLE_GAP * size,
                     row_top + (line_index as f64 + 0.5) * row_height + size * 0.35,
                 )
                 .unwrap();
             }
-            x += entry_width(entry, size);
         }
         row_top += legend_height(entries, std::slice::from_ref(row), size);
     }
@@ -2077,19 +2180,14 @@ fn draw_handle(
     marker: Option<(f64, f64)>,
     size: f64,
 ) {
-    // Line, patch, and arrow handles span the legend handle length.
-    let length = LEGEND_HANDLE_LENGTH * size;
-    // Keys copy the plotted markers exactly. Without plotted markers, a key takes the table marker
-    // of its legend size (0.225 legend sizes, the ratio of the full-width table). Markers under
-    // 0.7 of that radius are drawn as a row of three, 6 pixels apart, as the dense data show
-    // them, so the key stays legible.
-    let table_radius = 0.225 * size;
+    // Every handle spans the legend handle length; a single marker sits at its middle. Keys copy
+    // the plotted markers exactly; without plotted markers, a key takes the table marker of its
+    // legend size (see `handle_spots`).
+    let length = handle_width(size);
+    let center = x + length / 2.0;
+    let table_radius = TABLE_KEY_RADIUS * size;
     let (radius, alpha) = marker.unwrap_or((table_radius, 1.0));
-    let spots: Vec<(f64, f64)> = if radius < 0.7 * table_radius {
-        vec![(x + 1.0, middle), (x + 7.0, middle), (x + 13.0, middle)]
-    } else {
-        vec![(x + 7.0, middle)]
-    };
+    let spots = handle_spots(x, middle, radius, size);
     match handle {
         Handle::Line {
             color,
@@ -2149,7 +2247,7 @@ fn draw_handle(
             write!(
                 svg,
                 "<circle cx=\"{:.2}\" cy=\"{middle:.2}\" r=\"5\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.1\"/>",
-                x + 7.0,
+                center,
                 hex(crate::style::darker_color(crate::style::NEUTRAL_COLOR, 0.5))
             )
             .unwrap();
@@ -2168,7 +2266,7 @@ fn draw_handle(
             open_marker_svg(
                 svg,
                 *shape,
-                x + 7.0,
+                center,
                 middle,
                 table_radius,
                 *color,
@@ -2190,7 +2288,7 @@ fn draw_handle(
             write!(
                 svg,
                 "<path d=\"M{:.2},{:.2}v18\" stroke=\"{}\" stroke-width=\"1.1\"/>",
-                x + 7.0,
+                center,
                 middle - 9.0,
                 hex(*color)
             )
@@ -2198,7 +2296,7 @@ fn draw_handle(
             marker_svg(
                 svg,
                 Shape::Circle,
-                x + 7.0,
+                center,
                 middle,
                 radius.min(4.0),
                 *color,
@@ -2221,7 +2319,7 @@ fn draw_handle(
             .unwrap();
         }
         Handle::OpenShapeMarker { edge, shape } => {
-            open_shape_svg(svg, *shape, x + 7.0, middle, table_radius, *edge, 1.4);
+            open_shape_svg(svg, *shape, center, middle, table_radius, *edge, 1.4);
         }
         Handle::VectorArrow { color, dash } => {
             let stroke = hex(*color);
@@ -2236,7 +2334,7 @@ fn draw_handle(
         }
         Handle::Support { filled } => {
             // The apex sits half the triangle height above the row middle, so the key is centered.
-            support_svg(svg, x + 7.0, middle - SUPPORT_HEIGHT / 2.0, *filled);
+            support_svg(svg, center, middle - SUPPORT_HEIGHT / 2.0, *filled);
         }
         Handle::Area {
             color,
@@ -2286,7 +2384,7 @@ fn draw_handle(
             .unwrap();
         }
         Handle::Glyph { shape, paint } => {
-            glyph_svg(svg, *shape, x + 7.0, middle, table_radius, *paint)
+            glyph_svg(svg, *shape, center, middle, table_radius, *paint)
         }
     }
 }
@@ -3192,3 +3290,7 @@ pub(crate) fn scatter_marker(count: usize, text: FigureText) -> (f64, f64) {
 #[cfg(test)]
 #[path = "../tests/private/frame_numbers.rs"]
 mod frame_numbers;
+
+#[cfg(test)]
+#[path = "../tests/private/legend_layout.rs"]
+mod legend_layout;

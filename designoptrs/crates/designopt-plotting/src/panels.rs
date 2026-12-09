@@ -568,8 +568,8 @@ pub fn scatter_matrix_svg(
     };
     let note_step = text.legend + 4.0;
     let header = title_band
-        + crate::frame::legend_height(&legend, &rows, text.legend)
-        + if rows.is_empty() { 0.0 } else { 8.0 }
+        + crate::frame::legend_height(&legend, &rows.rows, text.legend)
+        + if rows.rows.is_empty() { 0.0 } else { 8.0 }
         + if note_lines.is_empty() {
             0.0
         } else {
@@ -1083,7 +1083,8 @@ pub fn box_history_svg(
         },
     });
     let legend_rows = crate::frame::legend_rows(&legend, width as f64 - 40.0, text.legend);
-    let header = title_band + crate::frame::legend_height(&legend, &legend_rows, text.legend) + 8.0;
+    let header =
+        title_band + crate::frame::legend_height(&legend, &legend_rows.rows, text.legend) + 8.0;
     // The footer holds the count note at the legend size, wrapped to the figure width: one line
     // step per line and 10 pixels.
     let count = count_lines(

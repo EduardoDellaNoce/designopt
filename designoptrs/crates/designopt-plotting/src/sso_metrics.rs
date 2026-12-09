@@ -1185,12 +1185,16 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
     figure.legend.push(Key::Line {
         text: "before trimming".into(),
         stroke: before_stroke,
-        glyph: (!run.dense).then_some((MarkerShape::Circle, open(BLUE))),
+        glyph: (!run.dense).then_some((MarkerShape::Circle, open(BLUE), run.marker_radius(MARKER))),
     });
     figure.legend.push(Key::Line {
         text: "after trimming".into(),
         stroke: Stroke::solid(BLUE, run.line_width(1.8)),
-        glyph: (!run.dense).then_some((MarkerShape::Circle, filled(BLUE))),
+        glyph: (!run.dense).then_some((
+            MarkerShape::Circle,
+            filled(BLUE),
+            run.marker_radius(MARKER),
+        )),
     });
     figure.legend.push(Key::Patch {
         text: "trimmed away".into(),
@@ -1422,6 +1426,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     } else {
                         open(color)
                     },
+                    run.marker_radius(if run.dense { MARKER * 0.8 } else { MARKER }),
                 )),
             });
         }
@@ -2091,7 +2096,7 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
                 keys.push(Key::Line {
                     text: label.into(),
                     stroke: Stroke::solid(color, run.line_width(1.8)),
-                    glyph: (!run.dense).then_some((shape, paint)),
+                    glyph: (!run.dense).then_some((shape, paint, radius)),
                 });
                 count_into(&mut figure, &values);
             }
@@ -2244,7 +2249,7 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
         figure.legend.push(Key::Line {
             text: label.into(),
             stroke,
-            glyph: (!run.dense).then_some((shape, filled(color))),
+            glyph: (!run.dense).then_some((shape, filled(color), radius)),
         });
     }
     let ks: Vec<f64> = off_scale.iter().map(|&k| run.steps[k]).collect();
@@ -2523,12 +2528,14 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         text: "exploration".into(),
         shape: MarkerShape::Circle,
         paint: filled(key_color(BLUE)),
+        radius,
     });
     if run.history.phase.contains(&SsoPhase::Consolidation) {
         figure.legend.push(Key::Glyph {
             text: "consolidation".into(),
             shape: MarkerShape::Square,
             paint: filled(key_color(consolidation_color)),
+            radius,
         });
     }
     if run.dense {
@@ -3012,7 +3019,11 @@ fn time_elapsed(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
                 figure.legend.push(Key::Line {
                     text: (*label).into(),
                     stroke,
-                    glyph: (!run.dense).then_some((shape, filled(color))),
+                    glyph: (!run.dense).then_some((
+                        shape,
+                        filled(color),
+                        run.marker_radius(MARKER),
+                    )),
                 });
                 count_into(&mut figure, &values);
             }
@@ -3200,7 +3211,11 @@ fn cumulative_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
     figure.legend.push(Key::Line {
         text: format!("total run time{total_text}"),
         stroke: Stroke::solid(NEUTRAL_COLOR, run.line_width(1.8)),
-        glyph: Some((MarkerShape::Circle, filled(NEUTRAL_COLOR))),
+        glyph: Some((
+            MarkerShape::Circle,
+            filled(NEUTRAL_COLOR),
+            run.marker_radius(2.5),
+        )),
     });
     figure.legend.extend(layer_keys);
     if let Some(key) = run.phase_key("consolidation phase") {

@@ -309,7 +309,7 @@ fn main() -> Result<()> {
     }
 
     if out.folder().is_some() {
-        // The progress views keep their panel size: the panel count sets the frame.
+        // The progress views take this size per panel, and the stage views as their whole size.
         let [width, height] = PANEL_SIZE;
         let plot = FigureOptions {
             width,

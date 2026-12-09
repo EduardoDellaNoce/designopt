@@ -6,8 +6,8 @@
 
 use crate::diagnostic::{centered_label, label_check, label_chip};
 use crate::frame::{
-    Handle, LegendEntry, Shape, draw_legend, legend_rows, line_color, marker_svg, number,
-    require_linear_scales, support_svg,
+    Handle, LegendEntry, Shape, draw_legend, legend_columns, legend_height, legend_rows,
+    line_color, marker_svg, number, require_linear_scales, support_svg,
 };
 use crate::scene::{SceneLabelStyle, SceneRenderExtras, SceneSupport, render_scene};
 use crate::style::{
@@ -1472,36 +1472,21 @@ fn legend_entries(
 
 /// Draw the legend of a structure figure alone, centered in a figure of `figure.width` by
 /// `figure.height` pixels: the key cell of a figure grid (see
-/// [`TrussStructureOptions::legend_only`]). The rows hold two entries each, in order, so the
-/// pairs of a case key share a row: undeformed and deformed, support and load, tension and
-/// compression. When a pair does not fit the width less 40 pixels, the rows hold as many entries
-/// as fit, as above a full figure.
+/// [`TrussStructureOptions::legend_only`]). The legend is a grid of two columns, so the pairs
+/// of a case key share a row: undeformed and deformed, support and load, tension and compression.
+/// When two columns do not fit the width less 40 pixels, the grid takes as many columns as fit, as
+/// above a full figure.
 fn legend_panel(legend: &[LegendEntry], figure: &FigureOptions) -> SvgPlot {
     let text = figure.text();
     let (width, height) = (f64::from(figure.width), f64::from(figure.height));
     let available = width - 40.0;
-    let pairs_fit = legend
-        .chunks(2)
-        .all(|pair| legend_rows(pair, available, text.legend).len() <= 1);
-    let rows = if pairs_fit {
-        (0..legend.len())
-            .step_by(2)
-            .map(|start| (start..(start + 2).min(legend.len())).collect())
-            .collect()
+    let paired = legend_columns(legend, 2, text.legend);
+    let grid = if paired.width <= available {
+        paired
     } else {
         legend_rows(legend, available, text.legend)
     };
-    let total: f64 = rows
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|&i| legend[i].text.split('\n').count())
-                .max()
-                .unwrap_or(1) as f64
-        })
-        .sum::<f64>()
-        * 1.5
-        * text.legend;
+    let total = legend_height(legend, &grid.rows, text.legend);
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
         figure.width,
@@ -1514,7 +1499,7 @@ fn legend_panel(legend: &[LegendEntry], figure: &FigureOptions) -> SvgPlot {
     draw_legend(
         &mut svg,
         legend,
-        &rows,
+        &grid,
         width,
         ((height - total) / 2.0).max(0.0),
         None,

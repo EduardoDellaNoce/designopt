@@ -204,7 +204,11 @@ fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
         "r=\"8.33\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"3.00\" opacity=\"0.35\"",
         hex(INFEASIBLE_RING_COLOR)
     );
-    assert_eq!(plot.svg.matches(&ring).count(), 2, "two infeasible rows");
+    assert_eq!(
+        plot.svg.matches(&ring).count(),
+        3,
+        "two infeasible rows and their legend key"
+    );
     let dot = format!(
         "fill=\"{0}\" stroke=\"{0}\" stroke-width=\"2.50\"/>",
         hex(GOOD_COLOR)

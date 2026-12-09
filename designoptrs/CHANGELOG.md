@@ -24,6 +24,16 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   class; `FigureOptions::with_shape` sets it. The Python `figure` dict takes a `column` key.
 - Legend gaps and handle lengths are fractions of the legend text size (handle 1.6, handle gap 0.5,
   column gap 1.2, row gap 0.3), so a legend keeps its proportions at every size.
+- Legends with several columns form a regular grid: each column is as wide as its widest entry, so
+  handles and texts of one column align. Entries of unequal width are packed instead when the grid
+  would need more rows. Every legend key is 1.6 legend sizes long.
+- A legend glyph takes the radius of its plotted markers, so a key matches its data. A marker under
+  0.7 of the table marker radius draws three glyphs along the key.
+- A square grid of SSO panels (projection, candidate, evolution) with a fixed height is centered
+  in that height by the frame, together with its legend.
+- `population_stage_svg` takes `figure.width` as the width of the whole view: the grid columns share
+  it. A view narrower than 300 pixels per column stacks its stages, so a single-column figure is at
+  most 340 pixels wide. Pass twice the former panel width to keep a two-column view.
 - SSO panel titles and row headings take the axis-label size, not a smaller one, and SSO notes take
   the legend size. The SSO run-history, comparison, and batch views follow their width class.
 - Every title, axis label, legend entry, and note goes through one markup rule: a `$...$` span is
