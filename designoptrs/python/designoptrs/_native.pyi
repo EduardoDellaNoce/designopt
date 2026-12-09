@@ -3410,7 +3410,7 @@ def is_in_convex_hull_linear_programming(hull_points: ArrayLike, query_points: A
 __all__ += ['describe_geometry', 'compute_convex_hull', 'find_facet_reference_point_normal', 'find_convex_hull_facet_normal_inside', 'is_in_convex_hull_with_facet_normal', 'is_in_convex_hull_linear_programming']
 
 # Point-optimization figures: result views, progress views, objective landscapes, and animation writers.
-from .contracts import ConstraintRecord, ConstraintSlice, DesignVariableSummaryPlotOptions, FrameSequence, GifSummary, GradientArrow, GradientStep, HistoryRendererName, LandscapeObjective, LineSearchTrial, PairContour, ParetoArchivePlotOptions, PointResultFigure, PointResultLandscape, PointResultPlotOptions, PopulationFrame, ScalarizedObjectivePlotOptions
+from .contracts import ConstraintRecord, ConstraintSlice, DesignVariableSummaryPlotOptions, FrameSequence, GifSummary, GradientArrow, GradientStep, HistoryRendererName, LandscapeObjective, LineSearchTrial, ParetoArchivePlotOptions, PointResultFigure, PointResultLandscape, PointResultPlotOptions, PopulationFrame, ScalarizedObjectivePlotOptions
 
 POPULATION_MATRIX_VARIABLES: int
 FRAME_MANIFEST_FILE: str
@@ -3462,6 +3462,29 @@ class LandscapeGrid:
         """Return the contours of the finite part of the landscape at finite, distinct `levels` (at most 64)."""
         ...
 
+    def background(self, levels: ArrayLike, *, limits: FieldLimits | None=None) -> ObjectiveBackground:
+        """Return the objective background of the progress views: filled bands and level lines at `levels`."""
+        ...
+
+@final
+class ObjectiveBackground:
+    """Objective background of a progress view: filled contour bands and level lines of one pair."""
+
+    @property
+    def pair(self) -> list[int]:
+        """Return the zero-based `[across, up]` design coordinates of the background."""
+        ...
+
+    @property
+    def lines(self) -> ContourData:
+        """Return the level lines and the omitted cells as `ContourData`."""
+        ...
+
+    @property
+    def band_edges(self) -> list[float]:
+        """Return the band edges, increasing: the finite minimum, the inner levels, and the finite maximum."""
+        ...
+
 def point_optimization_results_svg(iterations: ArrayLike, designs: ArrayLike, objective_values: ArrayLike, lower_bounds: ArrayLike, upper_bounds: ArrayLike, *, feasible: Sequence[bool | None] | None=None, landscape: PointResultLandscape | None=None, gradient: GradientArrow | None=None, style: PointResultPlotOptions | None=None, figure: FigureOptions | None=None) -> PointResultFigure:
     """Draw the result dashboard of one point-optimization run from its retained history."""
     ...
@@ -3490,11 +3513,11 @@ def population_matrix_pairs(dimension: int, selected_variables: Sequence[int] | 
     """Return the zero-based `[across, up]` pairs of the lower-triangle population matrix, in panel order."""
     ...
 
-def objective_progress_svg(path: ArrayLike, iterations: Sequence[int], objective: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, populations: Sequence[ArrayLike] | None=None, contours: Sequence[PairContour] | None=None, frame: int | None=None, algorithm: str | None=None, selected_pairs: Sequence[Sequence[int]] | None=None, panel_budget: int | None=None, include_legend: bool=True, include_arrow: bool=True, arrow_scale: float=0.01, line_type: HistoryRendererName='line', variable_names: Sequence[str] | None=None, use_design_space_as_axis_limits: bool=True, background_label: str='objective', figure: FigureOptions | None=None) -> SvgPlot:
+def objective_progress_svg(path: ArrayLike, iterations: Sequence[int], objective: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, populations: Sequence[ArrayLike] | None=None, contours: Sequence[ObjectiveBackground] | None=None, frame: int | None=None, algorithm: str | None=None, selected_pairs: Sequence[Sequence[int]] | None=None, panel_budget: int | None=None, include_legend: bool=True, include_arrow: bool=True, arrow_scale: float=0.01, line_type: HistoryRendererName='line', variable_names: Sequence[str] | None=None, use_design_space_as_axis_limits: bool=True, background_label: str='objective', figure: FigureOptions | None=None) -> SvgPlot:
     """Draw the objective progress of a point-optimization run."""
     ...
 
-def gradient_progress_svg(initial_point: ArrayLike, steps: Sequence[GradientStep], lower: ArrayLike, upper: ArrayLike, *, contour: ContourData | None=None, frame: int | None=None, optimization_method: str='Conjugate gradient', design_variable_names: Sequence[str] | None=None, arrow_scale: float | None=None, use_design_space_as_axis_limits: bool=True, figure: FigureOptions | None=None) -> SvgPlot:
+def gradient_progress_svg(initial_point: ArrayLike, steps: Sequence[GradientStep], lower: ArrayLike, upper: ArrayLike, *, contour: ObjectiveBackground | None=None, frame: int | None=None, optimization_method: str='Conjugate gradient', design_variable_names: Sequence[str] | None=None, arrow_scale: float | None=None, use_design_space_as_axis_limits: bool=True, figure: FigureOptions | None=None) -> SvgPlot:
     """Draw the gradient and search-direction progress of a two- or three-variable gradient run."""
     ...
 
@@ -3506,11 +3529,11 @@ def line_search_curve_step_sizes(trials: Sequence[LineSearchTrial], *, search_st
     """Return the step sizes of the reference curve of `line_search_progress_svg`."""
     ...
 
-def constraint_progress_svg(path: ArrayLike, iterations: Sequence[int], objective: ArrayLike, records: Sequence[ConstraintRecord], lower: ArrayLike, upper: ArrayLike, *, tolerance: float | None=None, contour: ContourData | None=None, constraints: ConstraintSlice | None=None, frame: int | None=None, optimization_method: str | None=None, design_variable_names: Sequence[str] | None=None, arrow_scale: float=0.01, include_legend: bool=True, use_design_space_as_axis_limits: bool=True, background_label: str='objective', figure: FigureOptions | None=None) -> SvgPlot:
+def constraint_progress_svg(path: ArrayLike, iterations: Sequence[int], objective: ArrayLike, records: Sequence[ConstraintRecord], lower: ArrayLike, upper: ArrayLike, *, tolerance: float | None=None, contour: ObjectiveBackground | None=None, constraints: ConstraintSlice | None=None, frame: int | None=None, optimization_method: str | None=None, design_variable_names: Sequence[str] | None=None, arrow_scale: float=0.01, include_legend: bool=True, use_design_space_as_axis_limits: bool=True, background_label: str='objective', figure: FigureOptions | None=None) -> SvgPlot:
     """Draw the constrained progress of a run."""
     ...
 
-def population_progress_svg(frames: Sequence[PopulationFrame], initial_population: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, method: str='Population', contour: ContourData | None=None, frame: int | None=None, selected_variables: Sequence[int] | None=None, variable_names: Sequence[str] | None=None, include_legend: bool=True, use_design_space_as_axis_limits: bool=True, figure: FigureOptions | None=None) -> SvgPlot:
+def population_progress_svg(frames: Sequence[PopulationFrame], initial_population: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, method: str='Population', contour: ObjectiveBackground | None=None, frame: int | None=None, selected_variables: Sequence[int] | None=None, variable_names: Sequence[str] | None=None, include_legend: bool=True, use_design_space_as_axis_limits: bool=True, figure: FigureOptions | None=None) -> SvgPlot:
     """Draw the generations of a population method as a lower-triangle matrix of pair panels."""
     ...
 
@@ -3530,7 +3553,7 @@ def write_gif(path: str | PathLike[str], plots: Sequence[SvgPlot], *, frames_per
     """Write a list of SVG frames as one GIF file."""
     ...
 
-__all__ += ['POPULATION_MATRIX_VARIABLES', 'FRAME_MANIFEST_FILE', 'FRAME_SEQUENCE_SCHEMA', 'LandscapeGrid', 'point_optimization_results_svg', 'pareto_archive_svg', 'scalarized_objectives_svg', 'design_variable_summaries_svg', 'design_limits', 'objective_progress_pairs', 'population_matrix_pairs', 'objective_progress_svg', 'gradient_progress_svg', 'line_search_progress_svg', 'line_search_curve_step_sizes', 'constraint_progress_svg', 'population_progress_svg', 'check_landscape_budget', 'objective_landscape', 'write_frame_sequence', 'write_gif']
+__all__ += ['POPULATION_MATRIX_VARIABLES', 'FRAME_MANIFEST_FILE', 'FRAME_SEQUENCE_SCHEMA', 'LandscapeGrid', 'ObjectiveBackground', 'point_optimization_results_svg', 'pareto_archive_svg', 'scalarized_objectives_svg', 'design_variable_summaries_svg', 'design_limits', 'objective_progress_pairs', 'population_matrix_pairs', 'objective_progress_svg', 'gradient_progress_svg', 'line_search_progress_svg', 'line_search_curve_step_sizes', 'constraint_progress_svg', 'population_progress_svg', 'check_landscape_budget', 'objective_landscape', 'write_frame_sequence', 'write_gif']
 
 # Convex hull figures, palettes, azimuth turns, truss structure figures, and component figures.
 from .contracts import AzimuthRotationFrame, AzimuthRotationOptions, ComponentPlotOptions, PaletteRequest, RotationGifOptions, TolPaletteName, TrussStructureOptions

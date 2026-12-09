@@ -10,6 +10,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `png_fitting_scale` takes a `max_side` cap. The example runs cap the long side of a PNG copy
   at 1920 pixels; a larger figure gets the largest scale that fits, and the `PNG:` line names
   the cap. Smaller figures keep scale 2 (200 pixels per inch).
+- The progress views take an `ObjectiveBackground` from `LandscapeGrid::background` instead of
+  `ContourData`: `PairContour` is removed, and each background names its pair. Python:
+  `LandscapeGrid.background(levels)` returns an `ObjectiveBackground`, and
+  `objective_progress_svg(contours=...)` takes a list of them instead of `{"pair", "contour"}`
+  dicts.
 - The `scatter_matrix_svg` footer counts samples: all, shown, with a nonfinite value, and in no
   panel. It no longer reports marks over all panels, which counted one sample once per panel.
 - `scatter_matrix_svg` takes a `MatrixLayout` instead of `lower_triangle_only`. `MatrixPairs`
@@ -132,8 +137,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Gradient progress uses golden 2-D and ISO 3-D figures, azimuth -60 and elevation 30, and filled
   3-D arrow heads. It draws a true-size local-view window and marks the step end in the whole-space
   panel.
-- Progress views draw neutral grey contour lines. The legend sits directly above square design
-  plots, and lower panels align at the bottom of their cells.
+- Progress views draw the objective background as filled contour bands with thin slate level
+  lines, and the note says "lighter = lower". The population and stage views draw the bands at
+  half opacity under their markers. The legend sits directly above square design plots, and lower
+  panels align at the bottom of their cells.
 - Objective progress uses a square triangle layout with equal panel heights and outer tick labels
   only. It draws a wider cased path, an open final population above the casing, and the start below
   the recorded designs.

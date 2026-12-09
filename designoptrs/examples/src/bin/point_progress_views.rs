@@ -49,8 +49,8 @@ use designopt_examples::progress_views::{
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::animation::AnimationOptions;
 use designopt_plotting::{
-    ConstraintProgressOptions, ConstraintSlice, ContourData, FieldLimits, FigureOptions,
-    GradientProgressData, GradientProgressOptions, LandscapeGrid, LandscapeOptions,
+    ConstraintProgressOptions, ConstraintSlice, FieldLimits, FigureOptions, GradientProgressData,
+    GradientProgressOptions, LandscapeGrid, LandscapeOptions, ObjectiveBackground,
     ScalarizedObjectiveData, ScalarizedObjectivePlotOptions, check_landscape_budget,
     constraint_progress_svg, design_limits, gradient_progress_svg, line_search_progress_svg,
     objective_landscape, scalarized_objectives_svg,
@@ -121,15 +121,15 @@ fn landscape(
     )
 }
 
-/// Return the background contours of a landscape at ten value quantiles.
+/// Return the objective background of a landscape: contour bands and lines at ten value quantiles.
 ///
 /// Errors: `InvalidInput` when the landscape gives no levels (no finite value); the errors of
-/// `LandscapeGrid::contours`.
-fn background(grid: &LandscapeGrid) -> Result<ContourData> {
+/// `LandscapeGrid::background`.
+fn background(grid: &LandscapeGrid) -> Result<ObjectiveBackground> {
     let levels = grid.quantile_levels(10).ok_or_else(|| {
         DesignOptError::InvalidInput("the objective landscape gives no contour levels".into())
     })?;
-    grid.contours(&levels, &FieldLimits::default())
+    grid.background(&levels, &FieldLimits::default())
 }
 
 /// Print the status, iteration count, final design (six significant digits), and reference of one

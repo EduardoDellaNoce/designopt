@@ -22,7 +22,7 @@ pub use line_search::{
     LineSearchSelection, LineSearchTrace, LineSearchTrial, line_search_progress_svg,
 };
 pub use objective::{
-    ObjectiveProgressData, ObjectiveProgressOptions, PairContour, objective_progress_pairs,
+    ObjectiveProgressData, ObjectiveProgressOptions, objective_progress_pairs,
     objective_progress_svg,
 };
 pub use population::{
@@ -33,6 +33,7 @@ pub use population::{
 use crate::diagnostic::label_check;
 use crate::field::ContourData;
 use crate::frame::{Handle, LegendEntry};
+use crate::landscape::ObjectiveBackground;
 use crate::style::{BACKGROUND, FONT_FAMILY, PHASE_COLOR, TEXT, hex};
 use crate::{
     AxesOptions, AxisScale, Canvas, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
@@ -427,35 +428,21 @@ pub(crate) fn ring_svg(svg: &mut String, x: f64, y: f64) {
     .unwrap();
 }
 
-/// Check that a contour background is drawable: finite segments and levels, at most 64 levels,
-/// and finite ordered omitted cells, as `contour_svg` requires.
-pub(crate) fn check_contour(data: &ContourData) -> Result<()> {
-    let mut levels: Vec<f64> = Vec::new();
-    for segment in &data.segments {
-        if !segment.level.is_finite() || segment.points.iter().flatten().any(|v| !v.is_finite()) {
-            return Err(invalid("contour geometry must be finite"));
-        }
-        if !levels.contains(&segment.level) {
-            levels.push(segment.level);
-            if levels.len() > 64 {
-                return Err(invalid("contour display exceeds 64 levels"));
-            }
-        }
+/// Check that the background of a two-variable view lies in the design coordinates `[0, 1]`.
+pub(crate) fn check_background(background: &ObjectiveBackground) -> Result<()> {
+    if background.pair() == [0, 1] {
+        Ok(())
+    } else {
+        Err(invalid(
+            "the objective background of a two-variable view needs grid coordinates (0, 1)",
+        ))
     }
-    if data.omitted_cells.iter().any(|[low, high]| {
-        low.iter().chain(high).any(|v| !v.is_finite()) || low[0] > high[0] || low[1] > high[1]
-    }) {
-        return Err(invalid(
-            "omitted contour cells must be finite ordered rectangles",
-        ));
-    }
-    Ok(())
 }
 
 /// Return the legend entry of the grey hatch over unavailable objective values: "objective
 /// unavailable". A view adds it once, to the legend that names its
 /// background, when a drawn background has an omitted cell. The panel that draws that legend
-/// defines the hatch pattern ([`draw_neutral_contour_background`] or [`draw_unavailable_pattern`]).
+/// defines the hatch pattern ([`ObjectiveBackground`] drawing or [`draw_unavailable_pattern`]).
 pub(crate) fn unavailable_entry() -> LegendEntry {
     entry(
         "objective unavailable",
@@ -468,43 +455,21 @@ pub(crate) fn unavailable_entry() -> LegendEntry {
 }
 
 /// Define the grey hatch pattern of [`unavailable_entry`] in a panel that draws that entry, unless
-/// its own background `own` has omitted cells, for which [`draw_neutral_contour_background`]
-/// defines it.
-pub(crate) fn draw_unavailable_pattern(canvas: &mut Canvas, own: Option<&ContourData>) {
-    if own.is_none_or(|data| data.omitted_cells.is_empty()) {
+/// its own background `own` has omitted cells, whose drawing defines it.
+pub(crate) fn draw_unavailable_pattern(canvas: &mut Canvas, own: Option<&ObjectiveBackground>) {
+    if own.is_none_or(|background| background.lines().omitted_cells.is_empty()) {
         crate::chart::missing_pattern(&mut canvas.svg);
     }
 }
 
-/// Draw a contour background into the data group of `canvas`: the omitted source cells (cells with
-/// an unavailable or nonfinite corner) as a grey hatch in a group of class `objective-unavailable`,
-/// then thin neutral grey lines of each level, light for low levels and darker for high levels, as
-/// the light-to-slate field of the Python views. The design path, the arrows, and the feasibility
-/// markers keep their colors to themselves. Contours are references, not records, so they add no
-/// count.
-pub(crate) fn draw_neutral_contour_background(canvas: &mut Canvas, data: &ContourData) {
-    // Low and high ends of the grey ramp: #C8CFD7 and #7F8995.
-    const LOW: [f64; 3] = [200.0, 207.0, 215.0];
-    const HIGH: [f64; 3] = [127.0, 137.0, 149.0];
-    draw_contour_lines(canvas, data, |index, levels| {
-        let t = if levels.len() > 1 {
-            index as f64 / (levels.len() - 1) as f64
-        } else {
-            0.5
-        };
-        std::array::from_fn(|c| (LOW[c] + t * (HIGH[c] - LOW[c])).round() as u8)
-    });
-}
-
-/// Draw the hatch of omitted cells and the contour lines of `data`, each level in the color that
-/// `color(index, sorted_levels)` gives.
-fn draw_contour_lines(
-    canvas: &mut Canvas,
-    data: &ContourData,
-    color: impl Fn(usize, &[f64]) -> [u8; 3],
-) {
+/// Draw the hatch of omitted cells and the level lines of `data`: the omitted source cells (cells
+/// with an unavailable or nonfinite corner) as a grey hatch in a group of class
+/// `objective-unavailable`, then thin lines in the field line color over the bands of
+/// [`ObjectiveBackground`]. The design path, the arrows, and the feasibility markers keep their
+/// colors to themselves.
+pub(crate) fn draw_contour_lines(svg: &mut String, canvas: &Canvas, data: &ContourData) {
     if !data.omitted_cells.is_empty() {
-        crate::chart::missing_pattern(&mut canvas.svg);
+        crate::chart::missing_pattern(svg);
         let mut cells = String::new();
         for [low, high] in &data.omitted_cells {
             let (x0, y0) = canvas.point(low[0], high[1]);
@@ -517,28 +482,21 @@ fn draw_contour_lines(
             )
             .unwrap();
         }
-        group(&mut canvas.svg, "objective-unavailable", &cells);
+        group(svg, "objective-unavailable", &cells);
     }
-    let mut levels: Vec<f64> = Vec::new();
+    let mut path = String::new();
     for segment in &data.segments {
-        if !levels.contains(&segment.level) {
-            levels.push(segment.level);
-        }
+        let (a, b) = (
+            canvas.point(segment.points[0][0], segment.points[0][1]),
+            canvas.point(segment.points[1][0], segment.points[1][1]),
+        );
+        write!(path, "M{:.2},{:.2}L{:.2},{:.2}", a.0, a.1, b.0, b.1).unwrap();
     }
-    levels.sort_by(f64::total_cmp);
-    for (index, &level) in levels.iter().enumerate() {
-        let mut path = String::new();
-        for segment in data.segments.iter().filter(|s| s.level == level) {
-            let (a, b) = (
-                canvas.point(segment.points[0][0], segment.points[0][1]),
-                canvas.point(segment.points[1][0], segment.points[1][1]),
-            );
-            write!(path, "M{:.2},{:.2}L{:.2},{:.2}", a.0, a.1, b.0, b.1).unwrap();
-        }
+    if !path.is_empty() {
         write!(
-            canvas.svg,
-            "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"1\" stroke-opacity=\"0.75\" fill=\"none\"/>",
-            hex(color(index, &levels))
+            svg,
+            "<path class=\"contour\" d=\"{path}\" stroke=\"{}\" stroke-width=\"0.5\" fill=\"none\"/>",
+            hex(crate::style::FIELD_LINE_COLOR)
         )
         .unwrap();
     }

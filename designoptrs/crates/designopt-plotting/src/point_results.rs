@@ -1803,7 +1803,7 @@ fn line_path(points: &[Option<(f64, f64)>], step: bool) -> (String, Vec<(f64, f6
 /// cells in a grid row. `cells[j][i]` marks cell `i` of row `j` (between nodes `j` and `j + 1`).
 /// Each rectangle reaches `overlap` pixels into its right and upper neighbors, which closes the
 /// hairline seams that anti-aliasing leaves between abutting cells.
-fn cell_runs(
+pub(crate) fn cell_runs(
     canvas: &Canvas,
     x: &[f64],
     y: &[f64],
@@ -1884,7 +1884,7 @@ fn band_index(edges: &[f64], value: f64) -> usize {
 /// Return the band of each cell `[j, i]` of a `[y, x]` landscape: the band of [`band_index`] that
 /// holds the mean of its four corner values, or `None` for a cell with an unavailable corner
 /// (`+inf`), so the field leaves it unshaded (masking).
-fn cell_bands(values: ArrayView2<'_, f64>, edges: &[f64]) -> Array2<Option<usize>> {
+pub(crate) fn cell_bands(values: ArrayView2<'_, f64>, edges: &[f64]) -> Array2<Option<usize>> {
     let (rows, columns) = values.dim();
     Array2::from_shape_fn((rows - 1, columns - 1), |(j, i)| {
         (!cell_unavailable(values, i, j)).then(|| band_index(edges, cell_mean(values, i, j)))

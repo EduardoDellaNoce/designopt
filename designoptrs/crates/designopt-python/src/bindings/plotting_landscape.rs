@@ -13,7 +13,7 @@ use std::cell::RefCell;
 
 /// Prepared scalar landscape on a grid of two design coordinates.
 ///
-/// One grid serves several figures without a second evaluation: its `contours` give the
+/// One grid serves several figures without a second evaluation: its `background` gives the
 /// backgrounds of the progress views, and its `x`, `y`, and `values` give the landscape objective
 /// of `point_optimization_results_svg`.
 ///
@@ -104,6 +104,55 @@ impl PyLandscapeGrid {
                 .contours(&levels.0.to_vec(), &field_limits(limits)?)
                 .map_err(native_error)?,
         })
+    }
+    /// Return the objective background of the progress views: filled bands and level lines at `levels`.
+    ///
+    /// The level lines are those of `contours`. Inputs: finite, distinct `levels` (at most 64; for example `quantile_levels(10)`) and the
+    /// `contours_2d` field limits. Errors (`ValueError`): the errors of `contours`.
+    #[pyo3(signature = (levels, *, limits=None))]
+    fn background(
+        &self,
+        levels: RealArray1,
+        limits: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<PyObjectiveBackground> {
+        Ok(PyObjectiveBackground {
+            inner: self
+                .inner
+                .background(&levels.0.to_vec(), &field_limits(limits)?)
+                .map_err(native_error)?,
+        })
+    }
+}
+
+/// Objective background of a progress view: filled contour bands and level lines of one pair.
+///
+/// Each grid cell takes the band that holds the mean of its four corner values. Lighter bands are
+/// lower values. A cell with an unavailable corner (`+inf`) is hatched and not filled.
+#[pyclass(name = "ObjectiveBackground", frozen, module = "designoptrs")]
+pub(super) struct PyObjectiveBackground {
+    pub(super) inner: ObjectiveBackground,
+}
+
+#[pymethods]
+impl PyObjectiveBackground {
+    /// Return the zero-based `[across, up]` design coordinates of the background.
+    #[getter]
+    fn pair(&self) -> [usize; 2] {
+        self.inner.pair()
+    }
+    /// Return the level lines and the omitted cells as `ContourData`.
+    #[getter]
+    fn lines(&self) -> PyContourData {
+        PyContourData {
+            inner: self.inner.lines().clone(),
+        }
+    }
+    /// Return the band edges, increasing: the finite minimum, the inner levels, and the finite maximum.
+    ///
+    /// A constant field has one edge and no band.
+    #[getter]
+    fn band_edges(&self) -> Vec<f64> {
+        self.inner.band_edges().to_vec()
     }
 }
 
@@ -205,6 +254,7 @@ fn py_objective_landscape(
 /// Register the landscape grid class, the budget check, and the landscape evaluation.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyLandscapeGrid>()?;
+    module.add_class::<PyObjectiveBackground>()?;
     module.add_function(wrap_pyfunction!(py_check_landscape_budget, module)?)?;
     module.add_function(wrap_pyfunction!(py_objective_landscape, module)?)?;
     Ok(())

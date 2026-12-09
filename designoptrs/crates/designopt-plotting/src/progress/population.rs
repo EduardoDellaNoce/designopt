@@ -4,18 +4,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    PairLimits, Placed, check_contour, check_records, compose_with_notes, draw_bounds_outline,
+    PairLimits, Placed, check_records, compose_with_notes, draw_bounds_outline,
     draw_unavailable_pattern, entry, group, pair_panel_limits, panel_options, shown_frame,
     title_note_size, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
-use crate::field::ContourData;
 use crate::frame::{
     Handle, LegendEntry, Shape, count_note, draw_legend, marker_with_edge, open_marker_svg,
     text_width,
 };
+use crate::landscape::ObjectiveBackground;
 use crate::population_stages::{ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
-use crate::style::{BACKGROUND, BLUE, FIELD_LINE_COLOR, FONT_FAMILY, MEMBER_EDGE_COLOR, TEXT, hex};
+use crate::style::{BACKGROUND, BLUE, FONT_FAMILY, MEMBER_EDGE_COLOR, TEXT};
 use crate::{Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use ndarray::{ArrayView1, ArrayView2};
 use std::fmt::Write;
@@ -135,9 +135,9 @@ pub struct PopulationProgressData<'a> {
     /// Method name in the title, for example "Differential evolution", "Genetic algorithm",
     /// "Particle swarm", or "Population".
     pub method: &'a str,
-    /// Background contours of the objective of a two-variable problem, in the orientation of the
-    /// shown panel: coordinate 0 across, or coordinate 1 across for `selected_variables = [1, 0]`.
-    pub contour: Option<&'a ContourData>,
+    /// Objective background of a two-variable problem, in the orientation of the shown panel:
+    /// a grid of coordinates (0, 1), or (1, 0) for `selected_variables = [1, 0]`.
+    pub contour: Option<&'a ObjectiveBackground>,
 }
 
 impl PopulationProgressData<'_> {
@@ -214,7 +214,7 @@ struct PanelPlan {
 /// panels show where the method placed its new designs relative to the old ones. A pair panel is a
 /// projection: members that coincide in one pair can differ in other variables. The contour of a
 /// two-variable problem is the whole landscape; build it with [`crate::objective_landscape`],
-/// [`crate::LandscapeGrid::quantile_levels`], and [`crate::LandscapeGrid::contours`], in the
+/// [`crate::LandscapeGrid::quantile_levels`], and [`crate::LandscapeGrid::background`], in the
 /// orientation of the shown panel.
 ///
 /// `frame: None` draws the static view of the last generation; `frame: Some(k)` draws generation
@@ -233,8 +233,9 @@ struct PanelPlan {
 /// The pairs come from [`population_matrix_pairs`]. Two shown variables give one panel; `k > 2`
 /// give the lower triangle of a `(k - 1)` by `(k - 1)` matrix, with axis labels and tick labels on
 /// the bottom row and the left column only. All data areas of a matrix have one size, so its rows
-/// and columns share one grid. Each panel draws the contour (thin grey lines, explained by the note
-/// "grey lines: objective contours" below the title), the "current population" (open grey circles
+/// and columns share one grid. Each panel draws the objective background (grey bands at half
+/// opacity under thin lines, explained by the note "shaded bands: objective contours, lighter =
+/// lower objective" below the title), the "current population" (open grey circles
 /// of area `a`), and the "next population" (filled blue circles of area `0.8 a`). The area `a` is
 /// 30 square points for up to 40 initial members, else `max(8, 30 sqrt(40 / count))`. One legend
 /// lists both populations, and "objective unavailable" when the contour hatches omitted cells: above
@@ -272,7 +273,8 @@ struct PanelPlan {
 /// - there is no generation, or the bounds have another length, a NaN, or `lower > upper`;
 /// - the initial population has no row, another width, or a nonfinite value, or another
 ///   population has another width;
-/// - a contour is given without two variables, or it cannot be drawn;
+/// - a background is given without two variables, or its grid coordinates are not those of the
+///   shown panel;
 /// - the names list has the wrong length;
 /// - the drawn members exceed `figure.max_points`;
 /// - `frame` is not below the generation count.
@@ -296,7 +298,11 @@ pub fn population_progress_svg(
     }
     let dimension = data.lower.len();
     let variables = matrix_variables(dimension, options.selected_variables.as_deref())?;
-    validate(data, dimension)?;
+    validate(
+        data,
+        dimension,
+        (variables.len() == 2).then(|| [variables[0], variables[1]]),
+    )?;
     // Default names carry subscript digits (`x₁`), as in the stage views.
     let names = match options.variable_names.as_deref() {
         None => (1..=dimension)
@@ -362,10 +368,10 @@ pub fn population_progress_svg(
     );
     let contour = data.contour.filter(|_| dimension == 2);
     if contour.is_some() {
-        // The reader learns what the grey lines are without a legend entry for each level.
+        // The reader learns what the bands are without a legend entry for each level.
         caption.push(CONTOUR_NOTE.to_string());
     }
-    let unavailable = contour.is_some_and(|c| !c.omitted_cells.is_empty());
+    let unavailable = contour.is_some_and(|c| !c.lines().omitted_cells.is_empty());
     let text = figure.text();
     let mut legend = Vec::new();
     if options.include_legend {
@@ -505,8 +511,8 @@ pub fn population_progress_svg(
     compose_with_notes(&title, &caption, text, cell, matrix, matrix, panels)
 }
 
-/// Note below the title of a view with an objective landscape: what the grey lines are.
-const CONTOUR_NOTE: &str = "grey lines: objective contours";
+/// Note below the title of a view with an objective landscape: what the bands mean.
+const CONTOUR_NOTE: &str = "shaded bands: objective contours, lighter = lower objective";
 
 /// Left margin in pixels of a matrix panel right of the left column, which has no tick labels and
 /// no axis label: room for the tick marks and a gap to the panel on its left.
@@ -716,7 +722,11 @@ fn legend_cell(
 }
 
 /// Check the data of the population view against `dimension`, the number of bounds.
-fn validate(data: &PopulationProgressData<'_>, dimension: usize) -> Result<()> {
+fn validate(
+    data: &PopulationProgressData<'_>,
+    dimension: usize,
+    options_pair: Option<[usize; 2]>,
+) -> Result<()> {
     if data.frames.is_empty() {
         return Err(invalid("population progress needs at least one frame"));
     }
@@ -754,7 +764,13 @@ fn validate(data: &PopulationProgressData<'_>, dimension: usize) -> Result<()> {
         if dimension != 2 {
             return Err(invalid("a contour background needs a two-variable problem"));
         }
-        check_contour(contour)?;
+        // The background follows the orientation of the shown panel.
+        let shown = options_pair.unwrap_or([0, 1]);
+        if contour.pair() != shown {
+            return Err(invalid(
+                "the objective background needs the grid coordinates of the shown panel: (0, 1), or (1, 0) for selected_variables [1, 0]",
+            ));
+        }
     }
     Ok(())
 }
@@ -912,7 +928,7 @@ struct PanelDraw<'p, 'a> {
     /// Generation of the frame.
     shown: &'p PopulationFrame<'a>,
     /// Drawn objective contour (two-variable problems).
-    contour: Option<&'p ContourData>,
+    contour: Option<&'p ObjectiveBackground>,
     /// Marker radii in pixels of the current and the next population.
     radii: (f64, f64),
     /// In a matrix: whether the panel is in the bottom row and in the left column, and the common
@@ -949,7 +965,8 @@ impl PanelDraw<'_, '_> {
             draw_unavailable_pattern(&mut canvas, self.contour);
         }
         if let Some(contour) = self.contour {
-            draw_grey_contour(&mut canvas, contour);
+            // Population panels hold many small markers, so the bands are lighter.
+            contour.draw(&mut canvas, 0.5);
         }
         if let Some(outline) = plan.outline {
             draw_bounds_outline(&mut canvas, outline);
@@ -1018,43 +1035,6 @@ impl PanelDraw<'_, '_> {
             data_area.1,
         ))
     }
-}
-
-/// Draw a contour background as the stage views do: the omitted source cells (cells with an
-/// unavailable or nonfinite corner) as a grey hatch in a group of class `objective-unavailable`,
-/// then thin muted grey lines of class `contour`, so the landscape stays behind the population.
-/// Contours are references, not records, so they add no count.
-fn draw_grey_contour(canvas: &mut Canvas, data: &ContourData) {
-    if !data.omitted_cells.is_empty() {
-        crate::chart::missing_pattern(&mut canvas.svg);
-        let mut cells = String::new();
-        for [low, high] in &data.omitted_cells {
-            let (x0, y0) = canvas.point(low[0], high[1]);
-            let (x1, y1) = canvas.point(high[0], low[1]);
-            write!(
-                cells,
-                "<rect x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"url(#missing)\"/>",
-                (x1 - x0).max(0.0),
-                (y1 - y0).max(0.0)
-            )
-            .unwrap();
-        }
-        group(&mut canvas.svg, "objective-unavailable", &cells);
-    }
-    let mut path = String::new();
-    for segment in &data.segments {
-        let (a, b) = (
-            canvas.point(segment.points[0][0], segment.points[0][1]),
-            canvas.point(segment.points[1][0], segment.points[1][1]),
-        );
-        write!(path, "M{:.2},{:.2}L{:.2},{:.2}", a.0, a.1, b.0, b.1).unwrap();
-    }
-    write!(
-        canvas.svg,
-        "<path class=\"contour\" d=\"{path}\" stroke=\"{}\" stroke-width=\"0.6\" stroke-opacity=\"0.6\" fill=\"none\"/>",
-        hex(FIELD_LINE_COLOR)
-    )
-    .unwrap();
 }
 
 #[cfg(test)]

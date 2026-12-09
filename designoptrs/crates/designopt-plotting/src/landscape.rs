@@ -7,6 +7,7 @@ use crate::field::{ContourData, FieldLimits, contours_2d};
 use crate::point_results::LandscapeData;
 use crate::{Result, invalid};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+use std::fmt::Write;
 
 /// Grid resolution, cap, and batch size of a computed landscape.
 #[derive(Clone, Debug)]
@@ -166,6 +167,48 @@ impl LandscapeGrid {
     /// The errors of [`LandscapeGrid::from_values`] (the fields are public) and of [`contours_2d`].
     pub fn contours(&self, levels: &[f64], limits: &FieldLimits) -> Result<ContourData> {
         self.check()?;
+        match self.distinct_nodes() {
+            Some((x, y, values)) => contours_2d(&x, &y, values.view(), levels, limits),
+            None => Ok(ContourData::default()),
+        }
+    }
+
+    /// Return the objective background of the progress views at `levels`: filled bands and the
+    /// level lines of [`LandscapeGrid::contours`].
+    ///
+    /// Inputs: finite, distinct levels (at most 64; for example [`LandscapeGrid::quantile_levels`])
+    /// and the work limits of [`contours_2d`]. The bands lie between the finite minimum, the
+    /// levels inside the finite range, and the finite maximum; see [`ObjectiveBackground`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`LandscapeGrid::contours`].
+    pub fn background(&self, levels: &[f64], limits: &FieldLimits) -> Result<ObjectiveBackground> {
+        let lines = self.contours(levels, limits)?;
+        let (x, y, values) = self
+            .distinct_nodes()
+            .unwrap_or_else(|| (Vec::new(), Vec::new(), Array2::zeros((0, 0))));
+        // The checked grid has a finite value.
+        let (low, high) = crate::frame::data_range(values.iter().copied()).unwrap_or((0.0, 0.0));
+        let mut edges: Vec<f64> = std::iter::once(low)
+            .chain(levels.iter().copied().filter(|&v| low < v && v < high))
+            .chain([high])
+            .collect();
+        edges.sort_by(f64::total_cmp);
+        edges.dedup();
+        Ok(ObjectiveBackground {
+            pair: [self.first, self.second],
+            x,
+            y,
+            values,
+            edges,
+            lines,
+        })
+    }
+
+    /// Return the nodes and values with repeated nodes merged (the first of each run stays), or
+    /// `None` when an axis has fewer than two distinct nodes and so no area.
+    fn distinct_nodes(&self) -> Option<(Vec<f64>, Vec<f64>, Array2<f64>)> {
         let distinct = |nodes: &[f64]| -> Vec<usize> {
             let mut kept = vec![0];
             for index in 1..nodes.len() {
@@ -177,12 +220,12 @@ impl LandscapeGrid {
         };
         let (columns, rows) = (distinct(&self.x), distinct(&self.y));
         if columns.len() < 2 || rows.len() < 2 {
-            return Ok(ContourData::default());
+            return None;
         }
         let x: Vec<f64> = columns.iter().map(|&i| self.x[i]).collect();
         let y: Vec<f64> = rows.iter().map(|&j| self.y[j]).collect();
         let values = self.values.select(Axis(0), &rows).select(Axis(1), &columns);
-        contours_2d(&x, &y, values.view(), levels, limits)
+        Some((x, y, values))
     }
 
     /// Lend the grid to the point-result dashboard [`crate::point_optimization_results_svg`]
@@ -204,6 +247,92 @@ impl LandscapeGrid {
             inequality: Vec::new(),
             equality: Vec::new(),
         }
+    }
+}
+
+/// Objective background of a progress panel: grey filled bands of a sampled objective, under its
+/// level lines. Build it with [`LandscapeGrid::background`].
+///
+/// Each grid cell takes the band that holds the mean of its four corner values. The band edges
+/// are the finite minimum, the levels inside the finite range, and the finite maximum, so every
+/// cell with finite corners is filled. Band `b` of `B` takes the light-to-slate field color
+/// `b / max(B - 1, 1)`: lighter is lower. A cell with an unavailable corner (`+inf`) is left
+/// unfilled and hatched, as the lines leave it out. Each band takes the next shade, whatever its
+/// value step, so quantile levels give an even shading. The cell fill is exact at the cell
+/// resolution: a band boundary follows the cell edges, and the level lines show the exact
+/// piecewise-linear contour on top.
+#[derive(Clone, Debug)]
+pub struct ObjectiveBackground {
+    /// Zero-based `[across, up]` design coordinates: `first` and `second` of the grid.
+    pair: [usize; 2],
+    /// Distinct nodes across.
+    x: Vec<f64>,
+    /// Distinct nodes up.
+    y: Vec<f64>,
+    /// Values at the distinct nodes, shape `(y.len(), x.len())`.
+    values: Array2<f64>,
+    /// Band edges, increasing: the finite minimum, the inner levels, and the finite maximum.
+    edges: Vec<f64>,
+    /// Level lines and omitted cells.
+    lines: ContourData,
+}
+
+impl ObjectiveBackground {
+    /// Return the zero-based `[across, up]` design coordinates of the background.
+    pub fn pair(&self) -> [usize; 2] {
+        self.pair
+    }
+
+    /// Return the level lines and the omitted cells (cells with an unavailable corner).
+    pub fn lines(&self) -> &ContourData {
+        &self.lines
+    }
+
+    /// Return the band edges: the finite minimum, the levels inside the finite range, and the
+    /// finite maximum, increasing. A constant field has one edge and no band.
+    pub fn band_edges(&self) -> &[f64] {
+        &self.edges
+    }
+
+    /// Draw the bands, the hatch of the omitted cells, and the level lines into `canvas`.
+    /// `opacity` scales the band fill: 1 for a panel of one path, 0.5 for a panel of many small
+    /// markers. Backgrounds are references, not records, so they add no count.
+    pub(crate) fn draw(&self, canvas: &mut crate::frame::Canvas, opacity: f64) {
+        let mut svg = std::mem::take(&mut canvas.svg);
+        self.draw_into(&mut svg, canvas, opacity);
+        canvas.svg = svg;
+    }
+
+    /// Draw as [`ObjectiveBackground::draw`] does, into `svg`, with the coordinates of `canvas`.
+    pub(crate) fn draw_into(&self, svg: &mut String, canvas: &crate::frame::Canvas, opacity: f64) {
+        let bands = self.edges.len().saturating_sub(1);
+        if bands > 0 && self.x.len() > 1 {
+            let band_of = crate::point_results::cell_bands(self.values.view(), &self.edges);
+            for band in 0..bands {
+                let cells = crate::point_results::cell_runs(
+                    canvas,
+                    &self.x,
+                    &self.y,
+                    |i, j| band_of[[j, i]] == Some(band),
+                    0.6,
+                );
+                if cells.is_empty() {
+                    continue;
+                }
+                let fraction = if bands > 1 {
+                    band as f64 / (bands - 1) as f64
+                } else {
+                    0.0
+                };
+                write!(
+                    svg,
+                    "<path class=\"objective-band\" d=\"{cells}\" fill=\"{}\" fill-opacity=\"{opacity}\" stroke=\"none\"/>",
+                    crate::style::hex(crate::frame::ColorMap::Field.color(fraction))
+                )
+                .unwrap();
+            }
+        }
+        crate::progress::draw_contour_lines(svg, canvas, &self.lines);
     }
 }
 

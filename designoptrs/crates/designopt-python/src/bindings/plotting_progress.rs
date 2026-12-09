@@ -1,6 +1,7 @@
 //! Optimization progress views: objective, gradient, line-search, constraint, and population progress.
 
-use super::plotting::{PyContourData, PySvgPlot, check_keys, figure_options, required};
+use super::plotting::{PySvgPlot, check_keys, figure_options, required};
+use super::plotting_landscape::PyObjectiveBackground;
 use super::plotting_point_results::renderer_name;
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, native_error};
@@ -64,14 +65,14 @@ fn py_population_matrix_pairs(
 ///
 /// The progress views draw supplied run records; they run no solver and evaluate no model.
 /// `frame=None` draws the static view, and `frame=k` draws animation frame `k`;
-/// `write_frame_sequence` and `write_gif` write a list of frames. Background contours are
-/// `ContourData` objects, for example from `LandscapeGrid.contours`.
+/// `write_frame_sequence` and `write_gif` write a list of frames. Backgrounds are
+/// `ObjectiveBackground` objects from `LandscapeGrid.background`.
 ///
 /// Inputs: `path` (start then recorded designs, at least two finite columns), `iterations` (one
 /// nonnegative solver iteration per row, 0 for the start), `objective` (one value per row;
 /// nonfinite values are skipped and counted), and the bounds. Optional `populations` gives the
-/// population of each path row. Optional `contours` holds `{"pair": [i, j], "contour":
-/// ContourData}` backgrounds of shown pairs. `line_type` ("line", "stairs", "stem", "semilogx", "semilogy",
+/// population of each path row. Optional `contours` holds the `ObjectiveBackground`
+/// of shown pairs; each background names its pair. `line_type` ("line", "stairs", "stem", "semilogx", "semilogy",
 /// or "loglog") sets the objective panel; each panel chooses its own scales.
 #[pyfunction(name="objective_progress_svg",signature=(path,iterations,objective,lower,upper,*,populations=None,contours=None,frame=None,algorithm=None,selected_pairs=None,panel_budget=None,include_legend=true,include_arrow=true,arrow_scale=0.01,line_type="line",variable_names=None,use_design_space_as_axis_limits=true,background_label="objective",figure=None))]
 #[allow(
@@ -85,7 +86,7 @@ fn py_objective_progress(
     lower: RealArray1,
     upper: RealArray1,
     populations: Option<Vec<RealArray2>>,
-    contours: Option<Vec<Bound<'_, PyDict>>>,
+    contours: Option<Vec<PyRef<'_, PyObjectiveBackground>>>,
     #[pyo3(from_py_with = checked_extract)] frame: Option<usize>,
     algorithm: Option<String>,
     #[pyo3(from_py_with = checked_extract)] selected_pairs: Option<Vec<[usize; 2]>>,
@@ -111,21 +112,10 @@ fn py_objective_progress(
         use_design_space_as_axis_limits,
         background_label: background_label.to_string(),
     };
-    let mut pairs = Vec::new();
-    for record in contours.unwrap_or_default() {
-        check_keys(&record, &["pair", "contour"])?;
-        let pair: [usize; 2] = checked_extract(&required(&record, "pair")?)?;
-        pairs.push((
-            pair,
-            required(&record, "contour")?.extract::<PyRef<'_, PyContourData>>()?,
-        ));
-    }
-    let pair_contours: Vec<PairContour<'_>> = pairs
+    let backgrounds: Vec<ObjectiveBackground> = contours
+        .unwrap_or_default()
         .iter()
-        .map(|(pair, contour)| PairContour {
-            pair: *pair,
-            contour: &contour.inner,
-        })
+        .map(|background| background.inner.clone())
         .collect();
     let populations: Option<Vec<_>> = populations
         .as_ref()
@@ -137,7 +127,7 @@ fn py_objective_progress(
         lower: lower.as_array(),
         upper: upper.as_array(),
         populations: populations.as_deref(),
-        contours: &pair_contours,
+        contours: &backgrounds,
     };
     Ok(PySvgPlot {
         inner: objective_progress_svg(&data, frame, &view_options, &figure_options(figure)?)
@@ -159,7 +149,7 @@ struct StepArrays {
 /// Inputs: `initial_point` (path row 0), `steps` (at least one mapping with the keys
 /// `iteration` (one-based), `starting_point`, `point`, `gradient`, and `search_direction`; a
 /// nonfinite gradient or direction entry omits that arrow and counts it in `skipped`), the
-/// bounds, and an optional `contour` background (two variables only). `arrow_scale=None` draws
+/// bounds, and an optional `contour` (`ObjectiveBackground` of pair `[0, 1]`; two variables only). `arrow_scale=None` draws
 /// each vector as long as the step; a finite value multiplies both stored vectors.
 #[pyfunction(name="gradient_progress_svg",signature=(initial_point,steps,lower,upper,*,contour=None,frame=None,optimization_method="Conjugate gradient",design_variable_names=None,arrow_scale=None,use_design_space_as_axis_limits=true,figure=None))]
 #[allow(
@@ -171,7 +161,7 @@ fn py_gradient_progress(
     steps: Vec<Bound<'_, PyDict>>,
     lower: RealArray1,
     upper: RealArray1,
-    contour: Option<PyRef<'_, PyContourData>>,
+    contour: Option<PyRef<'_, PyObjectiveBackground>>,
     #[pyo3(from_py_with = checked_extract)] frame: Option<usize>,
     optimization_method: &str,
     design_variable_names: Option<Vec<String>>,
@@ -340,7 +330,7 @@ struct SliceArrays {
 /// Inputs: `path`, `iterations` (one per path row, 0 for the start), `objective`, and `records`
 /// (at least one mapping with `path_row`, `violation` (nonnegative; NaN or `+inf` is skipped and
 /// counted), and `feasible`, with strictly increasing path rows), and the bounds. Optional
-/// `tolerance` (shared feasibility tolerance), `contour`, and `constraints` (a mapping with grid
+/// `tolerance` (shared feasibility tolerance), `contour` (`ObjectiveBackground` of pair `[0, 1]`), and `constraints` (a mapping with grid
 /// nodes `x`, `y` and lists of residual grids `inequality` (`c(x) <= 0`) and `equality`
 /// (`h(x) = 0`)) draw the background of a two-variable run.
 #[pyfunction(name="constraint_progress_svg",signature=(path,iterations,objective,records,lower,upper,*,tolerance=None,contour=None,constraints=None,frame=None,optimization_method=None,design_variable_names=None,arrow_scale=0.01,include_legend=true,use_design_space_as_axis_limits=true,background_label="objective",figure=None))]
@@ -356,7 +346,7 @@ fn py_constraint_progress(
     lower: RealArray1,
     upper: RealArray1,
     #[pyo3(from_py_with = checked_extract)] tolerance: Option<f64>,
-    contour: Option<PyRef<'_, PyContourData>>,
+    contour: Option<PyRef<'_, PyObjectiveBackground>>,
     constraints: Option<&Bound<'_, PyDict>>,
     #[pyo3(from_py_with = checked_extract)] frame: Option<usize>,
     optimization_method: Option<String>,
@@ -447,8 +437,8 @@ fn py_constraint_progress(
 /// Inputs: `frames` (at least one mapping with `iteration` (one-based), `current` (the
 /// population the generation started from), and `next` (the population it produced)),
 /// `initial_population` (at least one finite design row), and the bounds (at least two
-/// variables). `method` names the title. Optional `contour` is the landscape of a two-variable
-/// problem. `selected_variables` chooses at most 11 matrix variables in display order.
+/// variables). `method` names the title. Optional `contour` is the `ObjectiveBackground` of a
+/// two-variable problem, in the shown orientation. `selected_variables` chooses at most 11 matrix variables in display order.
 #[pyfunction(name="population_progress_svg",signature=(frames,initial_population,lower,upper,*,method="Population",contour=None,frame=None,selected_variables=None,variable_names=None,include_legend=true,use_design_space_as_axis_limits=true,figure=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -460,7 +450,7 @@ fn py_population_progress(
     lower: RealArray1,
     upper: RealArray1,
     method: &str,
-    contour: Option<PyRef<'_, PyContourData>>,
+    contour: Option<PyRef<'_, PyObjectiveBackground>>,
     #[pyo3(from_py_with = checked_extract)] frame: Option<usize>,
     #[pyo3(from_py_with = checked_extract)] selected_variables: Option<Vec<usize>>,
     variable_names: Option<Vec<String>>,

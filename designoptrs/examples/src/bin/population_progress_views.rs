@@ -47,8 +47,8 @@ use designopt_examples::progress_views::{objective_replay, population_frames, sa
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, RunOutput, say};
 use designopt_plotting::animation::AnimationOptions;
 use designopt_plotting::{
-    FieldLimits, FigureOptions, LandscapeOptions, ObjectiveProgressOptions, PairContour,
-    PopulationProgressData, PopulationProgressOptions, objective_landscape, objective_progress_svg,
+    FieldLimits, FigureOptions, LandscapeOptions, ObjectiveProgressOptions, PopulationProgressData,
+    PopulationProgressOptions, objective_landscape, objective_progress_svg,
     population_progress_svg,
 };
 use designopt_point::population::{
@@ -353,7 +353,7 @@ fn main() -> Result<()> {
         let levels = grid.quantile_levels(10).ok_or_else(|| {
             DesignOptError::InvalidInput("the objective landscape gives no contour levels".into())
         })?;
-        let contour = grid.contours(&levels, &FieldLimits::default())?;
+        let contour = grid.background(&levels, &FieldLimits::default())?;
         // View 4: the algorithm-independent current and next population of the swarm.
         let frames = population_frames(&swarm)?;
         let initial = swarm.initial_population.as_ref().ok_or_else(|| {
@@ -384,16 +384,12 @@ fn main() -> Result<()> {
             algorithm: Some("Differential evolution".into()),
             ..ObjectiveProgressOptions::default()
         };
-        let pairs = [PairContour {
-            pair: [0, 1],
-            contour: &contour,
-        }];
         for (name, result, bounds, contours) in [
             (
                 "objective_progress_2d",
                 &evolution,
                 &plane,
-                pairs.as_slice(),
+                std::slice::from_ref(&contour),
             ),
             ("objective_progress_3d", &evolution_3d, &cube, &[][..]),
         ] {
