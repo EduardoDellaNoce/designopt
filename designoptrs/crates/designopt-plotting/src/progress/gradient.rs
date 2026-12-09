@@ -455,7 +455,7 @@ pub fn gradient_progress_svg(
         .expect("checked: at least one step")];
     // The whole-space panel stands right of the local panel, or below it in one column.
     compose(
-        &title,
+        std::slice::from_ref(&title),
         Captions {
             counts: &counts,
             bound: &bound,

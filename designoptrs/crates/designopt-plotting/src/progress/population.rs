@@ -6,7 +6,7 @@
 use super::{
     Captions, PairLimits, Placed, check_records, compose, draw_bounds_outline,
     draw_unavailable_pattern, entry, footer_band, group, pair_panel_limits, panel_options,
-    shown_frame, title_note_size, unavailable_entry, variable_names,
+    shown_frame, title_band, title_note_size, unavailable_entry, variable_names, write_title_band,
 };
 use crate::diagnostic::label_check;
 use crate::fonts::text_width;
@@ -242,7 +242,9 @@ struct PanelPlan {
 /// lists both populations, and "objective unavailable" when the contour hatches omitted cells: above
 /// the panel of two variables, or in the cell right of the top panel of a matrix. The title reads "{method},
 /// iteration {i}, population size {m}", followed by ", first {k} of {n} variables" for the default
-/// selection of a larger problem or ", {k} of {n} variables" for a partial selection.
+/// selection of a larger problem or ", {k} of {n} variables" for a partial selection. It wraps at
+/// spaces to the figure width. Every frame of an animation reserves the most title lines of any
+/// frame, so the frames keep one size.
 ///
 /// # Axes
 ///
@@ -327,15 +329,17 @@ pub fn population_progress_svg(
         variables.len(),
         options.selected_variables.is_some(),
     );
-    let title = if figure.title.is_empty() {
-        format!(
-            "{}, iteration {}, population size {}{note}",
-            data.method,
-            shown.iteration,
-            shown.next.nrows()
-        )
-    } else {
-        figure.title.clone()
+    let frame_title = |frame: &PopulationFrame<'_>| {
+        if figure.title.is_empty() {
+            format!(
+                "{}, iteration {}, population size {}{note}",
+                data.method,
+                frame.iteration,
+                frame.next.nrows()
+            )
+        } else {
+            figure.title.clone()
+        }
     };
     let matrix = variables.len() - 1;
     // A large matrix keeps about the height of 2.5 cells, so its tick labels stay legible when the
@@ -360,7 +364,12 @@ pub fn population_progress_svg(
     // The zoom caption breaks into lines that fit `width` pixels, less 24 pixels of margin.
     let caption_lines = |width: f64| {
         zoom_caption.as_deref().map_or_else(Vec::new, |line| {
-            wrap_caption(line, width - 24.0, figure.text())
+            wrap_line(
+                line,
+                width - 24.0,
+                title_note_size(figure.text()),
+                figure.text(),
+            )
         })
     };
     let area = marker_area(data.initial_population.nrows());
@@ -383,6 +392,20 @@ pub fn population_progress_svg(
         .expect("validated: at least one generation")];
     let unavailable = contour.is_some_and(|c| !c.lines().omitted_cells.is_empty());
     let text = figure.text();
+    // The title breaks into lines that fit `width` pixels, less 24 pixels of margin, at the title
+    // size. An animation frame holds room for the most title lines of any frame, so every frame
+    // keeps one size.
+    let title_lines = |width: f64| {
+        let wrap = |frame: &PopulationFrame<'_>| {
+            wrap_line(&frame_title(frame), width - 24.0, text.title, text)
+        };
+        let mut lines = wrap(shown);
+        if frame.is_some() {
+            let reserved = data.frames.iter().map(|f| wrap(f).len()).max().unwrap_or(0);
+            lines.resize(lines.len().max(reserved), String::new());
+        }
+        lines
+    };
     let mut legend = Vec::new();
     if options.include_legend {
         legend.push(entry(
@@ -459,13 +482,10 @@ pub fn population_progress_svg(
         }
         .draw(figure, (cell.0, height))
     };
-    let band = |caption: &[String]| {
-        (text.title + 16.0 + (title_note_size(text) + 5.0) * caption.len() as f64).round()
-    };
     if matrix > 1 {
         let caption = caption_lines(figure.width as f64 * matrix as f64);
         return compose_matrix(
-            &title,
+            &title_lines,
             Captions {
                 notes: &caption,
                 footnotes: &footnotes,
@@ -473,7 +493,6 @@ pub fn population_progress_svg(
                 bound: &bound,
             },
             text,
-            band(&caption),
             (figure.height, lower_by),
             gutter.unwrap_or(0.0),
             &plans,
@@ -497,9 +516,10 @@ pub fn population_progress_svg(
         }
         _ => f64::from(figure.width),
     };
-    // The nearest shape below gives the cell at least the needed width, so a caption that fits
-    // the smaller of the requested and the needed width fits the figure.
+    // The nearest shape below gives the cell at least the needed width, so a caption and a title
+    // that fit the smaller of the requested and the needed width fit the figure.
     let caption = caption_lines(needed.min(f64::from(figure.width)));
+    let title = title_lines(needed.min(f64::from(figure.width)));
     // The nearest shape whose cells hold the needed width wins, so the data areas keep their
     // size; the free width is split on both sides of each data area.
     // The footnotes wrap at the figure width, which is known only from the shape: the band is
@@ -510,7 +530,7 @@ pub fn population_progress_svg(
             crate::panels::count_lines(f, f64::from(figure.width), title_note_size(text)).len()
         })
         .sum();
-    let figure_height = band(&caption)
+    let figure_height = title_band(text, title.len(), caption.len())
         + footer_band(footnote_lines, 1, text)
         + f64::from(figure.height) * matrix as f64;
     let natural = (needed * matrix as f64 / figure_height).ln();
@@ -576,7 +596,11 @@ const MATRIX_INNER_MARGIN: f64 = 22.0;
 /// Draws one matrix panel in a cell; returns it with the left edge and width of its data area.
 type CellDraw<'a> = dyn Fn(&PanelPlan, usize, (u32, u32)) -> Result<(SvgPlot, f64, f64)> + 'a;
 
-/// Compose a population matrix of `plans` (`matrix > 1` rows) below its `title` and `notes`.
+/// Compose a population matrix of `plans` (`matrix > 1` rows) below its title and notes.
+///
+/// `title` returns the title lines that fit a given figure width (an empty line reserves room, as
+/// in [`compose`]); the matrix asks for the lines at its grid width, which the figure never
+/// undercuts.
 ///
 /// Each column is as wide as its panels need: the left column holds the tick labels and the
 /// vertical axis labels, the other columns only [`MATRIX_INNER_MARGIN`], the data area, and the
@@ -590,10 +614,9 @@ type CellDraw<'a> = dyn Fn(&PanelPlan, usize, (u32, u32)) -> Result<(SvgPlot, f6
 /// centered in the added width or height.
 #[allow(clippy::too_many_arguments)]
 fn compose_matrix(
-    title: &str,
+    title: &dyn Fn(f64) -> Vec<String>,
     captions: Captions<'_>,
     text: crate::FigureText,
-    band: f64,
     (cell_height, lower_by): (u32, f64),
     gutter: f64,
     plans: &[PanelPlan],
@@ -628,6 +651,8 @@ fn compose_matrix(
     // The count note wraps at the grid width; the figure is at least as wide.
     let (count_text, count_lines) = captions.count_note(grid_width, title_note_size(text));
     let footer = footer_band(footnote_lines.len(), count_lines, text);
+    let title = title(grid_width);
+    let band = title_band(text, title.len(), notes.len());
     let grid_height = f64::from(upper) * (matrix - 1) as f64 + f64::from(cell_height) + footer;
     let natural = grid_width / (band + grid_height);
     let ratio = crate::style::FigureShape::ALL
@@ -657,37 +682,11 @@ fn compose_matrix(
         })
         .collect();
     let row_y = |row: usize| band + dy + f64::from(upper) * row as f64;
-    let full: String = std::iter::once(title)
-        .chain(notes.iter().map(String::as_str))
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
-        escape(&full)
+        escape(&super::accessible_title(&title, notes))
     );
-    if !title.is_empty() {
-        write!(
-            svg,
-            "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">{}</text>",
-            width / 2.0,
-            text.title + 6.0,
-            text.title,
-            text.markup(title)
-        )
-        .unwrap();
-    }
-    let note_size = title_note_size(text);
-    for (index, note) in notes.iter().enumerate() {
-        write!(
-            svg,
-            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{note_size}\" fill=\"{TEXT}\">{}</text>",
-            width / 2.0,
-            text.title + 6.0 + (note_size + 5.0) * (index + 1) as f64,
-            text.markup(note)
-        )
-        .unwrap();
-    }
+    write_title_band(&mut svg, &title, notes, width, text);
     let (mut plotted, mut skipped) = (0usize, 0usize);
     let mut nest = |svg: &mut String, plot: &SvgPlot, index: usize, x: f64, y: f64| -> Result<()> {
         let document = &plot.svg;
@@ -962,16 +961,15 @@ fn zoom(
     Some(line)
 }
 
-/// Break a zoom caption into lines of at most `width` pixels at the note size of `text`.
+/// Break a title or a zoom caption into lines of at most `width` pixels at the font size `size`.
 ///
 /// A line breaks at a space outside the math of a TeX name (between `$` signs), so each name stays
-/// whole. The width is measured on the markup of the text interpreter, as the line is drawn. A
-/// word wider than `width` keeps its own line.
-fn wrap_caption(caption: &str, width: f64, text: crate::FigureText) -> Vec<String> {
-    let size = title_note_size(text);
+/// whole. The width is measured on the markup of the interpreter of `text`, as the line is drawn.
+/// A word wider than `width` keeps its own line.
+fn wrap_line(line: &str, width: f64, size: f64, text: crate::FigureText) -> Vec<String> {
     let mut words: Vec<String> = vec![String::new()];
     let mut math = false;
-    for character in caption.chars() {
+    for character in line.chars() {
         if character == ' ' && !math {
             words.push(String::new());
         } else {
@@ -1120,3 +1118,7 @@ mod population_marker_area_tests;
 #[cfg(test)]
 #[path = "../../tests/private/population_zoom_caption.rs"]
 mod population_zoom_caption_tests;
+
+#[cfg(test)]
+#[path = "../../tests/private/population_title.rs"]
+mod population_title_tests;

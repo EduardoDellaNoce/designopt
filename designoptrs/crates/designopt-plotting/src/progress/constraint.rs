@@ -612,7 +612,7 @@ pub fn constraint_progress_svg(
             .collect();
         let counts = [record_count(data, &rows)];
         return compose(
-            &title,
+            std::slice::from_ref(&title),
             Captions {
                 counts: &counts,
                 bound: &counts,
@@ -677,7 +677,7 @@ pub fn constraint_progress_svg(
     let counts = [record_count(data, &(0..=k).collect::<Vec<_>>())];
     let bound = [record_count(data, &(0..rows).collect::<Vec<_>>())];
     compose(
-        &title,
+        std::slice::from_ref(&title),
         Captions {
             counts: &counts,
             bound: &bound,

@@ -669,7 +669,7 @@ pub fn objective_progress_svg(
         );
     }
     compose(
-        &title,
+        std::slice::from_ref(&title),
         Captions {
             counts: &counts,
             bound: &bound,

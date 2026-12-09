@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The title of the population progress view (`population_progress_svg`) wraps to the figure
+  width. A narrow figure no longer clips it at both edges. Animation frames reserve the most
+  title lines of any frame, so they keep one size.
 - The vertical label of an axis with an axis-break strip, in the SSO batch and comparison views,
   is centered on the strip and the main panel together, as in DesignOptPy, not on the main panel.
 - A panel grid with one shared color key reserves the key band in every panel, so all panels keep

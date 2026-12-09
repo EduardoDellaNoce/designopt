@@ -563,6 +563,72 @@ pub(crate) fn title_note_size(text: FigureText) -> f64 {
     text.legend
 }
 
+/// Return the height in pixels of the title band of a composed figure with `title_lines` title
+/// lines and `notes` note lines below them: the title size of `text` plus 16 pixels, one title
+/// line step (the title size plus 5 pixels) per title line after the first, and one note line
+/// (the note size plus 5 pixels) per note, rounded to whole pixels.
+pub(crate) fn title_band(text: FigureText, title_lines: usize, notes: usize) -> f64 {
+    (text.title
+        + 16.0
+        + (text.title + 5.0) * title_lines.saturating_sub(1) as f64
+        + (title_note_size(text) + 5.0) * notes as f64)
+        .round()
+}
+
+/// Write the title lines of a composed figure `width` pixels wide, centered at the title size of
+/// `text`, and the note lines below them at the note size. Empty title lines are reserved room
+/// (see [`title_band`]); they draw nothing.
+pub(crate) fn write_title_band(
+    svg: &mut String,
+    title: &[String],
+    notes: &[String],
+    width: f64,
+    text: FigureText,
+) {
+    let step = text.title + 5.0;
+    for (index, line) in title.iter().enumerate() {
+        if !line.is_empty() {
+            write!(
+                svg,
+                "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">{}</text>",
+                width / 2.0,
+                text.title + 6.0 + step * index as f64,
+                text.title,
+                text.markup(line)
+            )
+            .unwrap();
+        }
+    }
+    let note_size = title_note_size(text);
+    let last_title = text.title + 6.0 + step * title.len().saturating_sub(1) as f64;
+    for (index, note) in notes.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{note_size}\" fill=\"{TEXT}\">{}</text>",
+            width / 2.0,
+            last_title + (note_size + 5.0) * (index + 1) as f64,
+            text.markup(note)
+        )
+        .unwrap();
+    }
+}
+
+/// Return the text of the `<title>` element of a composed figure: the title lines joined by
+/// spaces, then each note on its own line.
+pub(crate) fn accessible_title(title: &[String], notes: &[String]) -> String {
+    let heading = title
+        .iter()
+        .filter(|line| !line.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    std::iter::once(heading.as_str())
+        .chain(notes.iter().map(String::as_str))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Return the cell size `(width, height)` in pixels of a composed figure of `rows` by `columns`
 /// cells whose whole size has the shape nearest to its natural size.
 ///
@@ -579,8 +645,7 @@ pub(crate) fn snapped_cell(
     columns: usize,
 ) -> (u32, u32) {
     let text = figure.text();
-    let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * notes as f64).round()
-        + footer_band(0, 1, text);
+    let band = title_band(text, 1, notes) + footer_band(0, 1, text);
     let width = figure.width.saturating_mul(columns as u32);
     let natural = band + f64::from(figure.height) * rows as f64;
     let target = f64::from(crate::style::nearest_shape_height(width, natural));
@@ -604,8 +669,7 @@ pub(crate) fn shaped_cell(
     shape: crate::style::FigureShape,
 ) -> (u32, u32) {
     let text = figure.text();
-    let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * notes as f64).round()
-        + footer_band(0, 1, text);
+    let band = title_band(text, 1, notes) + footer_band(0, 1, text);
     let width = f64::from(figure.width.saturating_mul(columns as u32));
     let height = ((width / shape.ratio()).round() - band) / rows as f64;
     (figure.width, height.round().max(200.0) as u32)
@@ -717,8 +781,10 @@ pub(crate) fn footer_band(footnote_lines: usize, count_lines: usize, text: Figur
 /// band and a footer band that every figure reserves, so the static view and every frame of a
 /// view have one root size whatever their title and counts.
 ///
-/// The title band is the title size of `text` plus 16 pixels, and one note line (the note size
-/// plus 5 pixels) per caption note; only a figure with notes is taller than its frames. The footer
+/// The title band ([`title_band`]) holds the `title` lines and one note line per caption note; only
+/// a figure with notes is taller than its frames. The caller wraps the title to the figure width;
+/// an empty title line reserves its room, so animation frames with shorter titles keep one size.
+/// The footer
 /// band holds the footnote lines and one count-note line ([`footer_band`]). Both bands are rounded
 /// to whole pixels. A panel is aligned to the top left of its first cell; a panel spanning several
 /// cells is as large as those cells. Panel identifiers stay unique.
@@ -731,7 +797,7 @@ pub(crate) fn footer_band(footnote_lines: usize, count_lines: usize, text: Figur
 /// Output: the figure with the summed panel counts. Errors: an input error when the figure exceeds
 /// 32768 pixels per side or a panel is not a generated SVG document.
 pub(crate) fn compose(
-    title: &str,
+    title: &[String],
     captions: Captions<'_>,
     text: FigureText,
     cell: (u32, u32),
@@ -741,8 +807,7 @@ pub(crate) fn compose(
 ) -> Result<SvgPlot> {
     let notes = captions.notes;
     let note_size = title_note_size(text);
-    let note_line = note_size + 5.0;
-    let band = (text.title + 16.0 + note_line * notes.len() as f64).round();
+    let band = title_band(text, title.len(), notes.len());
     let width = cell.0 as usize * columns;
     let footnote_lines: Vec<String> = captions
         .footnotes
@@ -758,36 +823,11 @@ pub(crate) fn compose(
         return Err(invalid("progress figure exceeds 32768 pixels per side"));
     }
     let height = height as usize;
-    let full: String = std::iter::once(title)
-        .chain(notes.iter().map(String::as_str))
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
-        escape(&full)
+        escape(&accessible_title(title, notes))
     );
-    if !title.is_empty() {
-        write!(
-            svg,
-            "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">{}</text>",
-            width as f64 / 2.0,
-            text.title + 6.0,
-            text.title,
-            text.markup(title)
-        )
-        .unwrap();
-    }
-    for (index, note) in notes.iter().enumerate() {
-        write!(
-            svg,
-            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{note_size}\" fill=\"{TEXT}\">{}</text>",
-            width as f64 / 2.0,
-            text.title + 6.0 + note_line * (index + 1) as f64,
-            text.markup(note)
-        )
-        .unwrap();
-    }
+    write_title_band(&mut svg, title, notes, width as f64, text);
     let (mut plotted, mut skipped) = (0usize, 0usize);
     for (index, placed) in panels.iter().enumerate() {
         let text = &placed.plot.svg;
