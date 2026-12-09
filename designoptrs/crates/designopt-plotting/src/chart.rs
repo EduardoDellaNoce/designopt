@@ -358,6 +358,10 @@ pub(crate) fn matrix_marker(count: usize, text: crate::FigureText) -> (f64, f64)
     }
 }
 
+/// Bin count of both axes of every scatter-matrix panel and histogram (see `Decor::tick_count`):
+/// one variable keeps its ticks as a matrix row and as a matrix column.
+pub(crate) const MATRIX_TICKS: usize = 4;
+
 /// Draw one scatter panel of a matrix with a fixed left margin and band above the data area, so
 /// panels align. `margins` holds the left margin and the band above the data area in pixels.
 /// `good` labels the rows as in `scatter_svg` (green circles, red crosses); without it, all
@@ -400,8 +404,7 @@ pub(crate) fn scatter_panel(
         items: "samples",
         x_tick_labels: tick_labels[0],
         y_tick_labels: tick_labels[1],
-        // One tick count on both axes: a variable keeps its ticks as a row and as a column.
-        tick_count: Some(4),
+        tick_count: Some(MATRIX_TICKS),
         ..Decor::default()
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;

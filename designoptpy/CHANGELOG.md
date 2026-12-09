@@ -4,8 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
-- `plot_data_scatter_full` puts at most three round ticks on each matrix axis. A narrow range
-  such as 250 to 290 no longer gets five tick labels that run together.
+- `plot_data_scatter_full` targets three tick intervals on each matrix axis and keeps the
+  Matplotlib minimum of two ticks. A narrow range such as 250 to 290 gets the labels 260 and
+  280, not five labels that run together.
 - `plot_point_optimization_contour_2d` draws an equal-scale map in the ISO landscape shape,
   not a square: the key beside the map took width, so the square figure left white bands above
   and below the map. The map now takes about 85 % of the figure height instead of 68 %.

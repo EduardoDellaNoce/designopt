@@ -25,6 +25,8 @@ struct DrawnText {
     size: Option<f64>,
     /// The text of the element and its `<tspan>` children, still escaped.
     text: String,
+    /// The `class` of the nearest enclosing element that sets one, such as `count-scale`.
+    group: Option<String>,
 }
 
 /// Return the absolute `font-size` of an opening tag; a relative size ("75%") gives `None`.
@@ -35,24 +37,36 @@ fn own_size(tag: &BytesStart<'_>) -> Option<f64> {
         .and_then(|attribute| String::from_utf8_lossy(&attribute.value).parse().ok())
 }
 
-/// Parse an SVG document and return its text elements with their effective sizes.
+/// Return the `class` of an opening tag.
+fn own_class(tag: &BytesStart<'_>) -> Option<String> {
+    tag.attributes()
+        .map(|attribute| attribute.unwrap())
+        .find(|attribute| attribute.key.as_ref() == b"class")
+        .map(|attribute| String::from_utf8_lossy(&attribute.value).into_owned())
+}
+
+/// Parse an SVG document and return its text elements with their effective sizes and groups.
 fn texts(svg: &str) -> Vec<DrawnText> {
     let mut reader = quick_xml::Reader::from_str(svg);
-    // Inherited size of each open element, and the open text element, if any.
+    // Inherited size and group of each open element, and the open text element, if any.
     let mut sizes: Vec<Option<f64>> = Vec::new();
+    let mut groups: Vec<Option<String>> = Vec::new();
     let mut open: Option<(usize, DrawnText)> = None;
     let mut found = Vec::new();
     loop {
         match reader.read_event().unwrap() {
             Event::Start(tag) => {
                 let size = own_size(&tag).or(sizes.last().copied().flatten());
+                let group = own_class(&tag).or(groups.last().cloned().flatten());
                 sizes.push(size);
+                groups.push(group.clone());
                 if tag.name().as_ref() == b"text" && open.is_none() {
                     open = Some((
                         sizes.len(),
                         DrawnText {
                             size,
                             text: String::new(),
+                            group,
                         },
                     ));
                 }
@@ -70,6 +84,7 @@ fn texts(svg: &str) -> Vec<DrawnText> {
                     found.push(open.take().unwrap().1);
                 }
                 sizes.pop();
+                groups.pop();
             }
             Event::Eof => break,
             _ => {}
@@ -632,31 +647,26 @@ fn histogram_count_scale_takes_the_tick_label_size() {
         )
         .unwrap()
         .svg;
-        // Return the count labels of a panel: texts without attributes other than the position.
-        let count_labels = |panel: &str| -> Vec<u32> {
-            panel
-                .split("<text x=\"")
-                .skip(1)
-                .filter_map(|text| {
-                    let (tag, rest) = text.split_once('>')?;
-                    let bare = tag.split(' ').count() == 2;
-                    bare.then(|| rest[..rest.find('<')?].parse().ok()).flatten()
-                })
-                .collect()
-        };
+        // In the full matrix the last histogram, the last panel, holds the one count scale.
         let panels = matrix_panels(&svg);
-        // In the full matrix the last histogram, the last panel, holds the count scale.
-        let (scale, others) = panels[2..].split_last().unwrap();
+        assert_eq!(svg.matches("class=\"count-scale\"").count(), 1);
+        assert!(panels.last().unwrap().1.contains("class=\"count-scale\""));
+        let labels: Vec<DrawnText> = texts(&svg)
+            .into_iter()
+            .filter(|item| item.group.as_deref() == Some("count-scale"))
+            .collect();
+        let values: Vec<u32> = labels
+            .iter()
+            .map(|item| item.text.parse().unwrap())
+            .collect();
         assert!(
-            others
-                .iter()
-                .all(|(_, panel)| count_labels(panel).is_empty())
+            values.len() == 2 && values[0] == 0 && values[1] > 5,
+            "{values:?}"
         );
-        let labels = count_labels(scale.1);
-        assert_eq!(labels.len(), 2, "{labels:?}");
-        assert!(labels[0] == 0 && labels[1] > 5, "{labels:?}");
-        // The labels inherit the text size of the panel group, which is the tick-label size.
-        assert_eq!(number_after(scale.1, "<g font-family", "font-size"), axes);
+        assert!(
+            labels.iter().all(|item| item.size == Some(axes)),
+            "{labels:?}"
+        );
     }
 }
 

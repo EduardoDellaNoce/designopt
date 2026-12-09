@@ -805,10 +805,11 @@ fn scalarized_views_count_unavailable_values_and_reject_one_column() {
     assert!(scalarized(&limit, &scalars).is_ok());
 }
 
-/// Projection panels without the shared key reserve its band, so all have one data width.
+/// Projection panels share one left margin and the key band, so all have one data width.
 #[test]
 fn projection_panels_keep_one_data_width_beside_the_shared_key() {
-    let base = array![[0.0, 1.0, 0.5], [0.25, 0.25, 0.75], [1.0, 0.0, 0.25]];
+    // The ranges of f3 need tick labels of another width than those of f2.
+    let base = array![[0.0, 0.0, 0.0], [0.25, 0.5, 0.125], [1.0, 1.0, 0.25]];
     let svg = scalarized(&base, &[0.5, 0.25, 0.5]).unwrap().svg;
     // Return `(width, height, has key)` of the data area of each nested panel.
     let areas: Vec<(String, String, bool)> = svg

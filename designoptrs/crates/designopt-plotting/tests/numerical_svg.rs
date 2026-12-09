@@ -723,13 +723,18 @@ fn scatter_matrix_layouts_choose_their_panels() {
     };
     let lower = draw(MatrixPairs::LowerTriangle, 1).unwrap().svg;
     assert!(lower.contains("diagonal: histogram of each column on one count scale"));
-    // One histogram labels the count scale with 0; tick labels carry an anchor, count labels not.
-    let count_zeros = lower
+    // One histogram labels its count scale with 0 and the peak.
+    assert_eq!(lower.matches("class=\"count-scale\"").count(), 1);
+    let scale = &lower[lower.find("class=\"count-scale\"").unwrap()..];
+    let labels: Vec<&str> = scale[..scale.find("</g>").unwrap()]
         .split("<text ")
-        .filter_map(|text| text.split_once('>'))
-        .filter(|(tag, rest)| !tag.contains("text-anchor") && rest.starts_with("0</text>"))
-        .count();
-    assert_eq!(count_zeros, 1);
+        .skip(1)
+        .map(|text| {
+            let rest = text.split_once('>').unwrap().1;
+            &rest[..rest.find('<').unwrap()]
+        })
+        .collect();
+    assert_eq!(labels, ["0", "2"]);
     // Two of the three pairs, (x1, f1) and (x2, f1), pair a measure with a design variable.
     assert_eq!(lower.matches("fill=\"#7193BC\"").count(), 2);
     assert!(lower.contains("3 samples, 3 scatter panels and 3 histograms"));
@@ -738,6 +743,24 @@ fn scatter_matrix_layouts_choose_their_panels() {
     assert!(!split.contains("count scale"));
     assert!(draw(MatrixPairs::MeasureVariable, 0).is_err());
     assert!(draw(MatrixPairs::Full, 3).is_err());
+}
+
+/// A histogram peak of one sample takes the singular noun in the matrix note.
+#[test]
+fn matrix_note_names_a_peak_of_one_sample() {
+    use designopt_plotting::{MatrixLayout, scatter_matrix_svg};
+    let svg = scatter_matrix_svg(
+        array![[0.0, 1.0], [1.0, 0.0]].view(),
+        &["a".to_string(), "b".to_string()],
+        None,
+        None,
+        &MatrixLayout::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap()
+    .svg;
+    assert!(svg.contains("0 to 1 sample, marked"));
 }
 
 /// A calibration curve counts observations, labels its 100 % ends, and rejects invalid deviations.

@@ -811,9 +811,10 @@ def plot_data_scatter_full(
                         axis.set_facecolor(_RESPONSE_PANEL_COLOR)
                     axis.scatter(data[:, column], data[:, row], **options)
                     axis.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=_TICK_STEPS))
-                # Few round ticks per axis keep the labels of narrow panels apart. No minimum
-                # tick count applies: on a range such as 250 to 290, a third tick would need a
-                # step of 10 and five labels, which run together under a narrow panel.
+                # Three target intervals keep the labels of narrow panels apart: the locator takes
+                # the smallest round step of at least a third of the range, and a smaller step
+                # only when fewer than two ticks fit (the Matplotlib minimum). A minimum of three
+                # would need a step of 10 on 250 to 290, and five labels run together there.
                 axis.xaxis.set_major_locator(MaxNLocator(nbins=3, steps=_TICK_STEPS))
                 axis.tick_params(labelsize=text_size("tick"))
                 bottom = row == size - 1
