@@ -1500,7 +1500,7 @@ def _secondary_heading(text: Text) -> Text:
 
 
 def _step_decimals(step: float, ticks: Sequence[float]) -> int:
-    """Return the fewest decimals, up to 6, that write every tick of a step exactly.
+    """Return the fewest decimals, up to 20, that write every tick of a step exactly.
 
     The decimals of the step magnitude alone round a step of 0.25 to one decimal. The
     tolerance is a thousandth of the step. For ticks on multiples of a step of 1, 2, 2.5, or 5
@@ -1508,22 +1508,64 @@ def _step_decimals(step: float, ticks: Sequence[float]) -> int:
     floating-point error of a tick that the step can resolve is far below the tolerance.
     """
     decimals = max(0, -int(np.floor(np.log10(step) + 1e-9)))
-    while decimals < 6 and any(abs(round(tick, decimals) - tick) > 1e-3 * step for tick in ticks):
+    while decimals < 20 and any(abs(round(tick, decimals) - tick) > 1e-3 * step for tick in ticks):
         decimals += 1
     return decimals
 
 
-class _FixedDecimalTicks:
-    """Tick formatter with the decimals of the tick step of one axis.
+def _tick_format(ticks: Sequence[float]) -> tuple[int, int] | None:
+    """Return the shared power of ten and the decimals of the tick labels of one axis.
 
-    Every label of the axis then has one decimal count, for example ``0.010`` beside ``0.015``.
-    A step below 0.001 keeps the number form of :func:`_tick_number`. A class instance, unlike a
-    closure, can be pickled into an editable figure file.
+    Ticks whose largest magnitude is below 0.001 share the power of ten of that magnitude, as
+    :func:`_number` writes such small values (``1.55 x 10^-5``). Other ticks have the power 0,
+    so their labels are plain decimals. The decimals are those of :func:`_step_decimals` for
+    the ticks divided by the power of ten. Fewer than two distinct finite ticks give ``None``.
+    """
+    values = np.asarray(ticks, dtype=np.float64)
+    if values.size < 2 or not np.all(np.isfinite(values)):
+        return None
+    largest = float(np.max(np.abs(values)))
+    exponent = int(np.floor(np.log10(largest))) if 0.0 < largest < 1e-3 else 0
+    scaled = values / 10.0**exponent
+    step = float(np.min(np.diff(scaled)))
+    if not step > 0.0:
+        return None
+    return exponent, _step_decimals(step, [float(tick) for tick in scaled])
+
+
+def _decimal_tick(value: float, decimals: int, exponent: int = 0) -> str:
+    """Return a tick label with the decimals of its axis, or none for a whole number.
+
+    The label writes ``value`` divided by ``10**exponent``; a nonzero ``exponent`` adds the
+    factor ``x 10^exponent`` in math text. A whole number is exact as written (``0``, ``1``);
+    every other label keeps all decimals of the axis (``0.50`` beside ``0.25``), so no label
+    looks rounded. A negative label is math text, which has the minus sign that the Computer
+    Modern text font lacks.
+    """
+    text = f"{value / 10.0**exponent:.{decimals}f}"
+    if not text.partition(".")[2].strip("0"):
+        text = text.partition(".")[0]
+    if float(text) == 0.0:
+        # A minus sign before zero names no negative value.
+        return text.lstrip("-")
+    if exponent:
+        return f"${text} \\times 10^{{{exponent}}}$"
+    return f"${text}$" if value < 0.0 else text
+
+
+class _FixedDecimalTicks:
+    """Tick formatter with one decimal count per axis and full numbers, without an offset.
+
+    The labels follow :func:`_tick_format` and :func:`_decimal_tick`, for example ``0.010``
+    beside ``0.015``, ``0`` beside ``0.5``, and ``1.00025`` beside ``1.001``. Ticks below 0.001
+    share one power of ten. An axis with fewer than two ticks keeps the number form of
+    :func:`_tick_number`. A class instance, unlike a closure, can be pickled into an editable
+    figure file.
 
     Parameters
     ----------
     axis : XAxis | YAxis
-        Axis whose major locator sets the step.
+        Axis whose major locator sets the ticks.
     """
 
     def __init__(self, axis: XAxis | YAxis) -> None:
@@ -1531,17 +1573,11 @@ class _FixedDecimalTicks:
 
     def __call__(self, value: float, position: int | None) -> str:
         """Return the label of the tick ``value``; Matplotlib passes the unused ``position``."""
-        ticks = np.asarray(self.axis.get_major_locator()(), dtype=np.float64)
-        step = float(np.min(np.diff(ticks))) if ticks.size > 1 else 0.0
-        if not np.isfinite(step) or step < 1e-3:
+        form = _tick_format([float(tick) for tick in self.axis.get_major_locator()()])
+        if form is None:
             return _tick_number(value, position)
-        decimals = _step_decimals(step, [float(tick) for tick in ticks])
-        text = f"{value:.{decimals}f}"
-        if float(text) == 0.0:
-            # A minus sign before zero names no negative value.
-            return text.lstrip("-")
-        # Math text has the minus sign that the Computer Modern text font lacks.
-        return f"${text}$" if value < 0.0 else text
+        exponent, decimals = form
+        return _decimal_tick(value, decimals, exponent)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1610,10 +1646,11 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
     """Put ticks on the two end values of a linear colorbar and keep the inner ticks between.
 
     An inner tick within 8 % of the range of an end value is left out, so no two labels overlap.
-    The inner labels share the decimals of their step, for example ``1.60`` beside ``1.65``, as
-    in DesignOptRs. The end labels have the number form of :func:`_tick_number`, with at least
-    the decimals of the inner labels (``1.80``, not ``1.8``), so an end value does not look
-    rounded.
+    The inner labels follow :func:`_tick_format`, for example ``1.60`` beside ``1.65``, as in
+    DesignOptRs. The end labels have the number form of :func:`_tick_number`, padded with zeros
+    to the decimals of the inner labels when they share their power of ten (``1.80``, not
+    ``1.8``; ``1.50 x 10^-5`` beside ``1.55 x 10^-5``), so an end value does not look rounded.
+    An end at a whole number keeps no decimals, as a whole tick does.
 
     Parameters
     ----------
@@ -1628,28 +1665,30 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
     gap = 0.08 * (high - low)
     automatic = [float(tick) for tick in colorbar.get_ticks()]
     inner = [tick for tick in automatic if low + gap < tick < high - gap]
-    step = float(np.min(np.diff(automatic))) if len(automatic) > 1 else 0.0
-    if np.isfinite(step) and step >= 1e-3:
-        decimals = _step_decimals(step, automatic)
-        inner_labels = [
-            f"{tick:.{decimals}f}".lstrip("-")
-            if abs(tick) < 0.5 * step
-            else f"${tick:.{decimals}f}$"
-            if tick < 0.0
-            else f"{tick:.{decimals}f}"
-            for tick in inner
-        ]
-    else:
-        decimals = 0
-        inner_labels = [_tick_number(tick, None) for tick in inner]
+    form = _tick_format(automatic)
+    exponent, decimals = form or (0, 0)
+    inner_labels = [
+        _tick_number(tick, None) if form is None else _decimal_tick(tick, decimals, exponent)
+        for tick in inner
+    ]
 
     def end_label(value: float) -> str:
         """Return the end label with at least the decimals of the inner labels."""
         text = _tick_number(value, None)
-        # Only a plain nonnegative decimal can take more decimals; the value is rounded again.
-        if not text.replace(".", "", 1).isdigit() or len(text.partition(".")[2]) >= decimals:
+        # The end label has the form of the inner labels when it has their power of ten, as
+        # :func:`_number` chooses it from the three-digit rounding.
+        rounded = f"{value:.2e}"
+        small_or_large = value != 0.0 and not 1e-3 <= abs(float(rounded)) < 1e5
+        own_exponent = int(rounded.partition("e")[2]) if small_or_large else 0
+        scaled = value / 10.0**exponent
+        shown = text.strip("$").split(" ")[0].partition(".")[2]
+        if (
+            own_exponent != exponent
+            or len(shown) >= decimals
+            or abs(scaled - round(scaled)) <= 1e-9 * max(1.0, abs(scaled))
+        ):
             return text
-        return f"{value:.{decimals}f}"
+        return _decimal_tick(value, decimals, exponent)
 
     colorbar.set_ticks(
         [low, *inner, high],

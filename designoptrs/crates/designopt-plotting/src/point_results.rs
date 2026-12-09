@@ -2355,7 +2355,7 @@ fn path_end_entries(drawn: [bool; 2]) -> Vec<LegendEntry> {
         },
     };
     let end = LegendEntry {
-        text: "final".into(),
+        text: "final design".into(),
         handle: Handle::OpenMarker {
             color: NEUTRAL_COLOR,
             shape: Shape::Diamond,

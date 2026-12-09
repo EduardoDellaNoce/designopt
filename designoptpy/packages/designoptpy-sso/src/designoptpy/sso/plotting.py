@@ -144,6 +144,7 @@ from designoptpy.core.arrays import (
 )
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
+from designoptpy.core.plotting.figures import use_exact_decimal_ticks
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -2938,6 +2939,8 @@ def plot_selective_projection(
                 )
                 if owns_figure:
                     _center_legend_and_panels(target_figure, legend)
+        if owns_figure:
+            use_exact_decimal_ticks(target_figure)
         _emit_metric_views(
             (("SelectiveDesignSpaceProjection", target_figure),),
             save_folder=save_folder,
@@ -3266,7 +3269,7 @@ def _scaled_tick_formatter(axis: Axis, factor: float) -> FuncFormatter:
     -------
     FuncFormatter
         Formatter that writes ``value * factor`` with as many decimals as the tick step
-        needs: steps of 0.25 give 0.00, 0.25, 0.50, and steps of 5 give 0, 5, 10.
+        needs: steps of 0.25 give 0, 0.25, 0.50, and steps of 5 give 0, 5, 10.
 
     Notes
     -----
@@ -3295,7 +3298,8 @@ def _scaled_tick_text(value: float, _position: int | None, *, axis: Axis, factor
     Returns
     -------
     str
-        ``value * factor`` with the decimals of the smallest positive scaled tick step.
+        ``value * factor`` with the decimals of the smallest positive scaled tick step, or
+        without decimals for a whole number.
     """
     steps = np.abs(np.diff(np.asarray(axis.get_majorticklocs(), dtype=float))) * factor
     steps = steps[steps > 0.0]
@@ -3305,7 +3309,9 @@ def _scaled_tick_text(value: float, _position: int | None, *, axis: Axis, factor
         if step > 0.0
         else 0
     )
-    return f"{value * factor:.{decimals}f}"
+    text = f"{value * factor:.{decimals}f}"
+    # A whole number is exact without decimals: "0", "0.25", "0.50", "1".
+    return text.partition(".")[0] if not text.partition(".")[2].strip("0") else text
 
 
 def _identity(value: ArrayLike) -> ArrayLike:
@@ -5059,7 +5065,7 @@ def _metric_views(
         phase_label: str | None = "consolidation phase",
         fixed_height: bool = True,
     ) -> None:
-        """Add the figure legend above the axes, then retain the figure.
+        """Give the scalar axes exact tick decimals, add the figure legend, then retain the figure.
 
         Parameters
         ----------
@@ -5092,6 +5098,8 @@ def _metric_views(
                 and str(handle.get_marker()).lower() in ("none", "")
             )
 
+        # "0, 0.5, 1", not "0.0, 0.5, 1.0" (see use_exact_decimal_ticks).
+        use_exact_decimal_ticks(figure)
         notes = [handle for group in groups for handle in group if is_note(handle)]
         entries = [handle for group in groups for handle in group if not is_note(handle)]
         if notes:
@@ -8854,6 +8862,7 @@ def plot_component_evolution(
                             handle.set_sizes([30.0])
                 if series:
                     continue
+                use_exact_decimal_ticks(figure)
                 if figure_formatter is not None:
                     figure_formatter(figure)
                 _retain_figure(
@@ -8979,6 +8988,7 @@ def plot_component_evolution(
                             fontsize=10.0,
                             labelcolor=NEUTRAL_COLOR,
                         )
+                use_exact_decimal_ticks(figure)
                 if figure_formatter is not None:
                     figure_formatter(figure)
                 _retain_figure(

@@ -796,6 +796,20 @@ fn scalarized_views_count_unavailable_values_and_reject_one_column() {
     assert!(scalarized(&limit, &scalars).is_ok());
 }
 
+/// The end labels of a continuous key have at least the decimals of its tick labels, so an end
+/// does not look rounded (#34); an end beside whole ticks keeps its own decimals.
+#[test]
+fn scalarized_key_end_labels_keep_the_tick_decimals() {
+    let base = array![[0.0, 1.0], [0.25, 0.25], [1.0, 0.0]];
+    let padded = scalarized(&base, &[1.8, 1.62, 1.5]).unwrap().svg;
+    for text in [">1.80</text>", ">1.50</text>", ">1.55</text>"] {
+        assert!(padded.contains(text), "{text}");
+    }
+    assert!(!padded.contains(">1.8</text>"));
+    let unpadded = scalarized(&base, &[7.5, 3.0, 1.0]).unwrap().svg;
+    assert!(unpadded.contains(">7.5</text>") && unpadded.contains(">7</text>"));
+}
+
 /// A projection marks only designs with a finite recorded scalar and two available objectives.
 #[test]
 fn scalarized_projections_mark_only_designs_with_a_recorded_scalar() {
@@ -805,7 +819,7 @@ fn scalarized_projections_mark_only_designs_with_a_recorded_scalar() {
     for text in [
         start_marker,
         ">start</text>",
-        ">final</text>",
+        ">final design</text>",
         "recorded scalar objective",
     ] {
         assert!(!unavailable.svg.contains(text), "{text}");
@@ -815,7 +829,7 @@ fn scalarized_projections_mark_only_designs_with_a_recorded_scalar() {
     for text in [
         start_marker,
         ">start</text>",
-        ">final</text>",
+        ">final design</text>",
         "recorded scalar objective",
     ] {
         assert!(drawn.svg.contains(text), "{text}");

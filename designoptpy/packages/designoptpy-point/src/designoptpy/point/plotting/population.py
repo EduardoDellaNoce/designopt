@@ -50,6 +50,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator, ScalarFormatter
 
 from designoptpy.core.choices import parse_choice
+from designoptpy.core.plotting.figures import ExactDecimalFormatter
 from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
     FigureColumn,
@@ -869,10 +870,10 @@ def _apply_zoom(
                 coordinate_axis.set_major_locator(
                     MaxNLocator(2) if figure in _UNTITLED_HEIGHTS else MaxNLocator(3, min_n_ticks=3)
                 )
-                formatter = coordinate_axis.get_major_formatter()
-                if isinstance(formatter, ScalarFormatter):
-                    formatter.set_useOffset(False)
+                if isinstance(coordinate_axis.get_major_formatter(), ScalarFormatter):
+                    formatter = ExactDecimalFormatter(useOffset=False)
                     formatter.set_scientific(False)
+                    coordinate_axis.set_major_formatter(formatter)
     return outside, any(axis.axison and axis.get_aspect() != 1.0 for axis in equal)
 
 

@@ -7,7 +7,7 @@ use designopt_core::format_general;
 
 /// Return the rounding of `value` to three significant digits, or `None` for a nonfinite value.
 /// The rounding uses the exact binary value, ties to even (`1245` gives `1240`).
-fn rounded(value: f64) -> Option<f64> {
+pub(crate) fn rounded(value: f64) -> Option<f64> {
     value
         .is_finite()
         .then(|| format!("{value:.2e}").parse::<f64>().ok())
@@ -28,7 +28,7 @@ fn four_digits(value: f64) -> Option<String> {
 
 /// Return the two-decimal mantissa text and the decimal exponent of the three-digit rounding of a
 /// finite nonzero `value`, as Rust writes `{:.2e}`: for example `("1.23", -5)`.
-fn mantissa_exponent(value: f64) -> (String, i32) {
+pub(crate) fn mantissa_exponent(value: f64) -> (String, i32) {
     let text = format!("{value:.2e}");
     let (mantissa, exponent) = text
         .split_once('e')

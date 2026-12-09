@@ -85,7 +85,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import save_figure
+from designoptpy.core.plotting.figures import save_figure, use_exact_decimal_ticks
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
@@ -1379,13 +1379,16 @@ def _figure_context(
 
 
 def _finish_owned_figure(figure: Figure) -> None:
-    """Set the tick font of an owned figure and keep every legend inside the figure.
+    """Set the tick font and format of an owned figure and keep every legend inside the figure.
 
     Every tick label gets the Computer Modern font (``cmr10``), so tick labels that Matplotlib
-    creates later, outside the style context, keep it. Then :func:`_fit_legends` runs.
+    creates later, outside the style context, keep it. The scalar axes get exact tick decimals
+    (:func:`~designoptpy.core.plotting.figures.use_exact_decimal_ticks`). Then
+    :func:`_fit_legends` runs.
     """
     for axis in figure.axes:
         axis.tick_params(labelfontfamily="cmr10")
+    use_exact_decimal_ticks(figure)
     _fit_legends(figure)
 
 
@@ -2432,7 +2435,7 @@ def _draw_design_path(
         zorder=3.6,
         clip_on=False,
         in_layout=False,
-        label="final",
+        label="final design",
     )
     return line, start, end
 

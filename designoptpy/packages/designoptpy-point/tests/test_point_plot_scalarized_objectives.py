@@ -186,7 +186,7 @@ def test_scalarized_projections_mark_only_designs_with_a_recorded_scalar() -> No
     # design; finite ones draw and mark the final design but not the start.
     for scalars, expected in (
         ((np.inf, np.inf), ["recorded order"]),
-        ((0.25, 0.5), ["recorded order", "recorded design", "final"]),
+        ((0.25, 0.5), ["recorded order", "recorded design", "final design"]),
     ):
         result = replace(
             base,
@@ -205,7 +205,8 @@ def test_scalarized_projections_mark_only_designs_with_a_recorded_scalar() -> No
         assert len(projections) == 1
         for axis in projections:
             labels = [line.get_label() for line in axis.get_lines()]
-            assert ("start" in labels, "final" in labels) == (False, "final" in expected)
+            final = "final design"
+            assert ("start" in labels, final in labels) == (False, final in expected)
         legend = projections[0].get_legend()
         assert legend is not None
         assert [text.get_text() for text in legend.get_texts()] == expected

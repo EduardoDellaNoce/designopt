@@ -798,19 +798,10 @@ pub(crate) fn level_color(index: usize, count: usize) -> [u8; 3] {
     crate::style::sequential_color(0.35 + 0.65 * index as f64 / (count - 1) as f64)
 }
 
-/// Format a value with three significant digits as plain text, for labels escaped later.
-/// Values from 0.001 to below 100000 use decimals; others use "a.bc×10^k".
+/// Format a value as [`crate::frame::number`] does, as plain text for labels escaped later: the
+/// power form is "a.bc×10^k".
 pub(crate) fn number_text(value: f64) -> String {
-    if value == 0.0 || !value.is_finite() {
-        return crate::frame::number(value);
-    }
-    let exponent = value.abs().log10().floor() as i32;
-    if (-3..5).contains(&exponent) {
-        crate::frame::number(value)
-    } else {
-        let mantissa =
-            crate::frame::signed(crate::frame::scale_by_power_of_ten(value, -exponent), 2);
-        let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-        format!("{mantissa}×10^{}", crate::frame::signed(exponent as f64, 0))
-    }
+    crate::frame::number_form(value, |mantissa, exponent| {
+        format!("{mantissa}×10^{exponent}")
+    })
 }

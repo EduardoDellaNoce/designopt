@@ -1190,6 +1190,31 @@ def test_two_dimensional_progress_contour_uses_the_explicit_plot_domain(
     assert_allclose([vertices[:, 1].min(), vertices[:, 1].max()], expected, atol=1e-10)
 
 
+def test_progress_tick_labels_keep_math_text_after_the_final_layout() -> None:
+    """Negative tick labels stay math text after layout calls outside the style context."""
+    result = train_top_down(
+        LinearSurrogate,
+        lambda x: x[:, :1],
+        np.array([[-0.8, -0.8], [0.8, -0.8], [-0.8, 0.8], [0.8, 0.8]]),
+        Box([-1.0, -1.0], [1.0, 1.0]),
+        lower_limits=np.array([-0.5]),
+        upper_limits=np.array([0.5]),
+        iterations=1,
+        snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS),
+        limit_strategy=lambda request: CandidateSelection(np.array([[0.1, 0.1]]), np.array([0.0])),
+    )
+    figure = plot_top_down_iteration_progress(result, interpolation_points=5)[0]
+    with warnings.catch_warnings():
+        # The text font cmr10 has no minus glyph; a plain-text negative label warns.
+        warnings.filterwarnings("error", message=".*[Gg]lyph.*")
+        figure.draw_without_rendering()
+    axis = figure.axes[0]
+    labels = [label.get_text() for label in axis.get_xticklabels() + axis.get_yticklabels()]
+    negative = [label for label in labels if "\N{MINUS SIGN}" in label or "-" in label]
+    assert negative
+    assert all(label.startswith("$") for label in negative)
+
+
 def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets() -> None:
     """A retained first-coordinate model shows vertical limits and distinct sample sets."""
 
