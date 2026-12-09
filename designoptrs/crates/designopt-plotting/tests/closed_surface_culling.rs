@@ -109,9 +109,6 @@ fn closed_region_scene_skips_and_counts_back_faces() {
         1,
         "one group with the wide seam"
     );
-    assert!(plot.svg.contains(&format!(
-        "shown: 12 segments, {faces} surface triangles ({hidden} hidden back faces not drawn); omitted as nonfinite: 0"
-    )));
 
     let mut open = scene.clone();
     for triangle in &mut open.triangles {
@@ -127,9 +124,6 @@ fn closed_region_scene_skips_and_counts_back_faces() {
     assert_eq!(plot.hidden_back_faces, 0);
     assert_eq!((plot.plotted, plot.skipped), (faces + 12, 0));
     assert_eq!(plot.svg.matches("<path color=\"").count(), faces);
-    assert!(plot.svg.contains(&format!(
-        "shown: 12 segments, {faces} surface triangles; omitted as nonfinite: 0"
-    )));
 }
 
 /// A region that the physical map collapses into a plane is not marked closed and draws all faces.

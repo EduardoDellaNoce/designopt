@@ -7,7 +7,9 @@
 use designopt_plotting::style::{
     FigureColumn, FigureShape, figure_size, item_color, nearest_shape_height,
 };
-use designopt_plotting::{AxesOptions, Camera3d, FigureOptions, Point3d, Scene3d, scene3d_svg};
+use designopt_plotting::{
+    AxesOptions, Camera3d, FigureOptions, Point3d, PointRole, Scene3d, SceneMarker, scene3d_svg,
+};
 
 /// Return the number written after ` name="` in `tag`.
 fn attribute(tag: &str, name: &str) -> f64 {
@@ -44,6 +46,9 @@ fn side_view(depth: f64, width: u32, height: u32) -> String {
             ],
             color: item_color(corner),
             radius: 4.0,
+            opacity: 1.0,
+            marker: SceneMarker::Disc,
+            role: PointRole::Design,
         })
         .collect();
     let scene = Scene3d {

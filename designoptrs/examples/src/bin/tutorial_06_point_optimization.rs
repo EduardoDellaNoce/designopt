@@ -67,8 +67,8 @@ use designopt_examples::run_results::{
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    AxesOptions, Camera3d, FieldLimits, FigureOptions, Point3d, Scene3d, SceneLegendEntry,
-    SceneSymbol, SvgPlot, ellipsoid_scene, scene3d_svg,
+    AxesOptions, Camera3d, FieldLimits, FigureOptions, Point3d, PointRole, Scene3d,
+    SceneLegendEntry, SceneMarker, SceneSymbol, SvgPlot, ellipsoid_scene, scene3d_svg,
 };
 use designopt_point::EvaluationBudget;
 use designopt_point::workflow::{
@@ -413,6 +413,7 @@ fn candidates_figure(
             label: label.into(),
             color: NEUTRAL_COLOR,
             symbol: SceneSymbol::Surface,
+            count: false,
         });
     }
     // The score candidate lies on the ray from the origin through the initial design, a little farther out, so it
@@ -441,11 +442,15 @@ fn candidates_figure(
             position: [design[0], design[1], design[2]],
             color,
             radius,
+            opacity: 1.0,
+            marker: SceneMarker::Disc,
+            role: PointRole::Design,
         });
         scene.legend.push(SceneLegendEntry {
             label: label.into(),
             color,
             symbol: SceneSymbol::Point,
+            count: false,
         });
     }
     scene3d_svg(

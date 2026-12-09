@@ -10,8 +10,8 @@ use crate::sso_frame::{
 };
 use crate::style::{BLUE, MarkerShape, PHASE_EDGE_COLOR, darker_color};
 use crate::{
-    FigureOptions, Point3d, Result, Scene3d, SceneLegendEntry, SceneSymbol, SsoPhase, SvgPlot,
-    Triangle3d, invalid,
+    FigureOptions, Point3d, PointRole, Result, Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol,
+    SsoPhase, SvgPlot, Triangle3d, invalid,
 };
 use ndarray::Array2;
 
@@ -1271,11 +1271,18 @@ pub fn component_evolution_scene(
     }
     for row in 0..panel.sample_points.nrows() {
         let point = panel.sample_points.row(row);
-        let (_, factor) = panel.sample_classes[row].marker();
+        let (shape, factor) = panel.sample_classes[row].marker();
         scene.points.push(Point3d {
             position: [point[0], point[1], point[2]],
             color: panel.sample_colors[row],
             radius: radius_of(panel.point_size * factor).clamp(1.0, 32.0),
+            opacity: 1.0,
+            marker: if shape == MarkerShape::Cross {
+                SceneMarker::Cross
+            } else {
+                SceneMarker::Disc
+            },
+            role: PointRole::Design,
         });
     }
     if legend.show {
@@ -1283,6 +1290,7 @@ pub fn component_evolution_scene(
             label: text.into(),
             color: crate::style::NEUTRAL_COLOR,
             symbol: SceneSymbol::DottedLine,
+            count: false,
         };
         // Each line of the title is a note entry of its own.
         for line in legend.title.lines().filter(|line| !line.is_empty()) {
@@ -1293,6 +1301,7 @@ pub fn component_evolution_scene(
                 label: text,
                 color: style.fill,
                 symbol: SceneSymbol::Surface,
+                count: false,
             });
         }
         for class in class_keys(std::slice::from_ref(panel), legend) {
@@ -1300,6 +1309,7 @@ pub fn component_evolution_scene(
                 label: class.label().into(),
                 color: class_color(std::slice::from_ref(panel), class),
                 symbol: SceneSymbol::Point,
+                count: true,
             });
         }
         scene.legend.push(note(if panel.first_iteration {

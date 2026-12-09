@@ -10,7 +10,7 @@ use designopt_core::parallel::WorkerCount;
 use designopt_plotting::animation::GifOptions;
 use designopt_plotting::{
     AxesOptions, AzimuthRotationOptions, Camera3d, DesignOptError, FigureOptions, Line3d,
-    LinePattern, Point3d, Scene3d, azimuth_rotation_gif,
+    LineLayer, LinePattern, Point3d, PointRole, Scene3d, SceneMarker, azimuth_rotation_gif,
 };
 use serde_json::Value;
 use std::fs;
@@ -43,6 +43,8 @@ fn box_scene() -> Scene3d {
                     color: designopt_plotting::style::BLUE,
                     width: 1.8,
                     pattern: LinePattern::Solid,
+                    opacity: 1.0,
+                    layer: LineLayer::Data,
                 });
             }
         }
@@ -51,6 +53,9 @@ fn box_scene() -> Scene3d {
         position: corner(7),
         color: designopt_plotting::style::BLUE,
         radius: 4.0,
+        opacity: 1.0,
+        marker: SceneMarker::Disc,
+        role: PointRole::Design,
     });
     scene
 }

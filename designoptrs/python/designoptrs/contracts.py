@@ -5702,10 +5702,13 @@ class Camera3d(TypedDict, total=False):
     axis_labels: Sequence[str]
 
 class Point3d(TypedDict, total=False):
-    """One three-dimensional colored marker."""
+    """One three-dimensional colored marker; the count note counts the "design" points only."""
     position: Required[Sequence[float]]
     color: Color
     radius: float
+    opacity: float
+    marker: Literal['disc', 'ring', 'cross']
+    role: Literal['design', 'mark']
 
 class Line3d(TypedDict, total=False):
     """One three-dimensional polyline, such as a structural member or a trajectory step."""
@@ -5713,6 +5716,8 @@ class Line3d(TypedDict, total=False):
     color: Color
     width: float
     pattern: Literal['solid', 'dashed', 'dotted']
+    opacity: float
+    layer: Literal['data', 'reference']
 
 class Triangle3d(TypedDict, total=False):
     """One triangle with a constant face color."""
@@ -5730,6 +5735,7 @@ class SceneLegendEntry(TypedDict, total=False):
     label: Required[str]
     color: Color
     symbol: Literal['surface', 'point', 'line', 'dashed-line', 'dotted-line']
+    count: bool
 
 class SceneDefinition(TypedDict):
     """Primitives, legend, axis limits, and title of a `Scene3d`."""

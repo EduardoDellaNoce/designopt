@@ -431,6 +431,7 @@ fn component_figure<'a>(study: &'a BeadSlideStudy, index: usize) -> Result<SvgPl
                     label: (*label).into(),
                     color,
                     symbol,
+                    count: false,
                 })
                 .collect();
             let view = scene3d_svg(

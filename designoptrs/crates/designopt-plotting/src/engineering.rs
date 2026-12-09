@@ -667,11 +667,10 @@ pub fn truss_svg(
         decor.legend = vec![
             LegendEntry {
                 text: "undeformed".into(),
-                handle: Handle::Line {
+                handle: Handle::PatternLine {
                     color: PHASE_COLOR,
                     width: 1.6,
-                    dash: LinePattern::Dotted.dash_array(),
-                    marker: None,
+                    dash: LinePattern::Dotted.dash_array(1.6),
                 },
             },
             LegendEntry {
@@ -715,15 +714,14 @@ pub fn truss_svg(
     if values.iter().any(|&v| dashed(v)) {
         for (text, fraction, dash) in [
             ("positive", 1.0, None),
-            ("negative", 0.0, LinePattern::Dashed.dash_array()),
+            ("negative", 0.0, LinePattern::Dashed.dash_array(3.0)),
         ] {
             decor.legend.push(LegendEntry {
                 text: text.into(),
-                handle: Handle::Line {
+                handle: Handle::PatternLine {
                     color: map.color(fraction),
                     width: 3.0,
                     dash,
-                    marker: None,
                 },
             });
         }
@@ -751,7 +749,7 @@ pub fn truss_svg(
             canvas.svg,
             "<path d=\"{reference}\" stroke=\"{}\" stroke-width=\"1.6\"{} fill=\"none\"/>",
             hex(crate::frame::line_color(PHASE_COLOR)),
-            crate::truss_diagnostic::dash_attribute(LinePattern::Dotted)
+            LinePattern::Dotted.stroke(1.6)
         )
         .unwrap();
     }
@@ -791,7 +789,7 @@ pub fn truss_svg(
             canvas.svg,
             "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"3\"{}><title>member {index}: {value}</title></path>",
             hex(color),
-            crate::truss_diagnostic::member_stroke(pattern, 3.0)
+            pattern.stroke(3.0)
         )
         .unwrap();
         plotted += 1;

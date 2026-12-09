@@ -106,7 +106,7 @@ fn layer_styles_override_shared_and_default_styles() {
                 path,
                 &[
                     ("stroke", "#223344"),
-                    ("stroke-dasharray", "1.5 3"),
+                    ("stroke-dasharray", "1.60 3.20"),
                     ("stroke-width", "1.6"),
                 ]
             )),

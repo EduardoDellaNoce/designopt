@@ -59,9 +59,9 @@ use designopt_plotting::style::{
     BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, item_color,
 };
 use designopt_plotting::{
-    AxesOptions, Camera3d, CoordinateOrder, FieldLimits, FigureOptions, Point3d, Scene3d,
-    SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SvgPlot, diagnostic_svg, ellipsoid_scene,
-    scene3d_svg, svg_grid, svg_grid_with_title,
+    AxesOptions, Camera3d, CoordinateOrder, FieldLimits, FigureOptions, Point3d, PointRole,
+    Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol, Series2d, SeriesStyle, SvgPlot,
+    diagnostic_svg, ellipsoid_scene, scene3d_svg, svg_grid, svg_grid_with_title,
 };
 use designopt_surrogate::{
     BoundaryBandOptions, BoundaryBandSelection, IndividualLimitCadence, LearningSnapshotMode,
@@ -720,6 +720,7 @@ fn limit_spheres() -> Result<Scene3d> {
             label: format!("boundary r = {}", format_general(radius, 6)),
             color: NEUTRAL_COLOR,
             symbol: SceneSymbol::Surface,
+            count: false,
         });
     }
     Ok(scene)
@@ -753,6 +754,13 @@ fn training_figure(
         position: [row[0], row[1], row[2]],
         color,
         radius,
+        opacity: 1.0,
+        marker: if color == BAD_COLOR {
+            SceneMarker::Cross
+        } else {
+            SceneMarker::Disc
+        },
+        role: PointRole::Design,
     };
     for (row, distance) in designs.rows().into_iter().zip(measures.column(0)) {
         let good = (LOWER_LIMIT..=UPPER_LIMIT).contains(distance);
@@ -777,6 +785,7 @@ fn training_figure(
             label: label.into(),
             color,
             symbol: SceneSymbol::Point,
+            count: true,
         })
         .chain(spheres)
         .collect();
@@ -865,6 +874,9 @@ fn error_figure(
                     position: [row[0], row[1], row[2]],
                     color,
                     radius,
+                    opacity: 1.0,
+                    marker: SceneMarker::Disc,
+                    role: PointRole::Design,
                 });
             }
         };
@@ -880,6 +892,7 @@ fn error_figure(
             label: label.into(),
             color,
             symbol: SceneSymbol::Point,
+            count: true,
         })
         .chain(spheres)
         .collect();

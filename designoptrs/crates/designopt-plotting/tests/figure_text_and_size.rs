@@ -6,7 +6,7 @@
 
 use designopt_plotting::{
     AxesOptions, Camera3d, ColorCategory, CoordinateOrder, DesignOptError, FigureOptions,
-    LengthUnit, Line3d, LinePattern, MarkerOptions, ObjectiveProgressData,
+    LengthUnit, Line3d, LineLayer, LinePattern, MarkerOptions, ObjectiveProgressData,
     ObjectiveProgressOptions, PopulationStageHistory, PopulationStageOptions,
     PopulationStageRecord, ProjectionData, ProjectionStyle, Scene3d, SceneLegendEntry, SceneSymbol,
     Series2d, SeriesStyle, TextInterpreter, box_history_svg, diagnostic_svg, history_svg,
@@ -217,6 +217,8 @@ fn text_size_options_reach_each_text_category() {
             color: designopt_plotting::style::BLUE,
             width: 1.5,
             pattern: LinePattern::Solid,
+            opacity: 1.0,
+            layer: LineLayer::Data,
         }],
         ..Scene3d::default()
     };
@@ -448,11 +450,14 @@ fn empty_legend_labels_add_no_legend_entry() {
             color: other,
             width: 1.5,
             pattern: LinePattern::Solid,
+            opacity: 1.0,
+            layer: LineLayer::Data,
         }],
         legend: vec![SceneLegendEntry {
             label: String::new(),
             color: other,
             symbol: SceneSymbol::Line,
+            count: false,
         }],
         ..Scene3d::default()
     };

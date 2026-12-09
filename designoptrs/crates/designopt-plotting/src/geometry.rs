@@ -6,8 +6,8 @@
 use crate::diagnostic::{DiagnosticExtras, diagnostic_layout};
 use crate::style::BLUE;
 use crate::{
-    AxesOptions, CoordinateOrder, FieldLimits, FigureOptions, Line3d, LinePattern, Result, Scene3d,
-    Series2d, SeriesStyle, SvgPlot, Triangle3d, invalid,
+    AxesOptions, CoordinateOrder, FieldLimits, FigureOptions, Line3d, LineLayer, LinePattern,
+    Result, Scene3d, Series2d, SeriesStyle, SvgPlot, Triangle3d, invalid,
 };
 use ndarray::{Array2, ArrayView1, ArrayView2};
 
@@ -122,6 +122,8 @@ pub fn box_scene(
                     color: style.color,
                     width: style.line_width,
                     pattern: LinePattern::Solid,
+                    opacity: 1.0,
+                    layer: LineLayer::Data,
                 });
             }
         }

@@ -52,9 +52,10 @@ use designopt_plotting::style::{
     nearest_shape_height,
 };
 use designopt_plotting::{
-    AxesOptions, BoxSceneStyle, Camera3d, FieldLimits, FigureOptions, Line3d, LinePattern, Point3d,
-    ProjectionData, ProjectionStyle, SceneLegendEntry, SceneSymbol, SsoMetricOptions, box_scene,
-    ellipsoid_scene, scatter_svg, scene3d_svg, sso_metric_views,
+    AxesOptions, BoxSceneStyle, Camera3d, FieldLimits, FigureOptions, Line3d, LineLayer,
+    LinePattern, Point3d, PointRole, ProjectionData, ProjectionStyle, SceneLegendEntry,
+    SceneMarker, SceneSymbol, SsoMetricOptions, box_scene, ellipsoid_scene, scatter_svg,
+    scene3d_svg, sso_metric_views,
 };
 use designopt_sso::{
     BoxSsoOptions, PurityRegion, RequirementSpace, estimate_solution_space_purity,
@@ -382,8 +383,10 @@ fn sphere_scene(
             line_width: 1.2,
         },
     )?;
+    // A guide, not data: the cube is drawn below the data and lighter behind the box center.
     for line in &mut cube.lines {
         line.pattern = LinePattern::Dashed;
+        line.layer = LineLayer::Reference;
     }
     scene.lines.extend(returned.lines);
     scene.triangles.extend(returned.triangles);
@@ -412,33 +415,42 @@ fn sphere_scene(
         color: darker_color(GOOD_COLOR, 0.6),
         width: 1.0,
         pattern: LinePattern::Solid,
+        opacity: 1.0,
+        layer: LineLayer::Data,
     }));
-    // `scene3d_svg` draws crosses only for bad designs, so the initial design is a neutral dot.
+    // The initial design is a neutral dot; the legend shows no count for this one point.
     scene.points.push(Point3d {
         position: [3.0, 0.0, 0.0],
         color: NEUTRAL_COLOR,
         radius: 4.0,
+        opacity: 1.0,
+        marker: SceneMarker::Disc,
+        role: PointRole::Design,
     });
     scene.legend = vec![
         SceneLegendEntry {
             label: "sphere of radius 5 (good inside)".into(),
             color: GOOD_COLOR,
             symbol: SceneSymbol::Surface,
+            count: false,
         },
         SceneLegendEntry {
             label: "returned box".into(),
             color: item_color(0),
             symbol: SceneSymbol::Surface,
+            count: false,
         },
         SceneLegendEntry {
             label: "largest cube in the sphere".into(),
             color: NEUTRAL_COLOR,
             symbol: SceneSymbol::DashedLine,
+            count: false,
         },
         SceneLegendEntry {
             label: "initial design".into(),
             color: NEUTRAL_COLOR,
             symbol: SceneSymbol::Point,
+            count: false,
         },
     ];
     scene.axis_limits = Some([[-6.0, 6.0]; 3]);

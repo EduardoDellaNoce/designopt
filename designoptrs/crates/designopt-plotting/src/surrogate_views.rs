@@ -926,7 +926,10 @@ use crate::frame::{
 use crate::style::{
     BAD_COLOR, DENSE_SUPPORT_RING_COLOR, GOOD_COLOR, PHASE_COLOR, PHASE_EDGE_COLOR, item_color,
 };
-use crate::{CandidateSliceData, Point3d, Scene3d, SceneLegendEntry, SceneSymbol, escape};
+use crate::{
+    CandidateSliceData, Point3d, PointRole, Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol,
+    escape,
+};
 use ndarray::ArrayView1;
 
 /// Training labels of a classifier and the class that the training figures draw as the accepted
@@ -1557,14 +1560,14 @@ pub fn classifier_training_svg(
 /// finite training designs with three columns; `support_vectors` holds optional finite support
 /// vectors with three columns, and a matrix without rows counts as none.
 ///
-/// The result has no title, axis limits, lines, or triangles. Its points are, in this order: one
-/// larger light grey ([`PHASE_COLOR`]) point per support vector (1.8 times the class-marker
-/// radius), the accepted rows as green ([`GOOD_COLOR`]) points, and the rejected rows as red
-/// ([`BAD_COLOR`]) points, which [`crate::scene3d_svg`] draws as crosses. A support point at a
-/// training row sorts at the same depth and comes first, so it shows as a light grey halo around
-/// the class marker; the light grey keeps the green marker on it readable and does not dominate
-/// a dense figure. `Scene3d::legend` holds one [`SceneSymbol::Point`] entry per group, with
-/// `support vector` only when one is supplied; the renderer appends the point count of each color.
+/// The result has no title, axis limits, lines, or triangles. Its points are, in this order: the
+/// accepted rows as green ([`GOOD_COLOR`]) discs, the rejected rows as red ([`BAD_COLOR`])
+/// crosses, both with [`PointRole::Design`], and one open ring per support vector (1.8 times the
+/// class-marker radius) with [`PointRole::Mark`], so the count note counts each design once. The
+/// ring is dark grey, and a lighter grey above 40 samples, as in [`classifier_training_svg`]; it
+/// hides nothing behind it, and a ring at a training row sorts at the same depth after the class
+/// marker, so it circles it. `Scene3d::legend` holds one counted [`SceneSymbol::Point`] entry per
+/// group, with `support vector` only when one is supplied.
 ///
 /// To compose a figure, extend the vectors of one scene, for example the triangles of
 /// [`crate::candidate_slice_scene`] or [`crate::isosurface_scene`], with these points and legend
@@ -1587,17 +1590,10 @@ pub fn classifier_training_scene(
     let (radius, _) = scatter_marker(samples.nrows());
     let position = |row: ArrayView1<'_, f64>| [row[0], row[1], row[2]];
     let mut scene = Scene3d::default();
-    // Support points come first, so a class point of equal depth is drawn above them.
-    if let Some(vectors) = support {
-        scene
-            .points
-            .extend(vectors.rows().into_iter().map(|row| Point3d {
-                position: position(row),
-                color: PHASE_COLOR,
-                radius: 1.8 * radius,
-            }));
-    }
-    for (group, color) in [(true, GOOD_COLOR), (false, BAD_COLOR)] {
+    for (group, color, marker) in [
+        (true, GOOD_COLOR, SceneMarker::Disc),
+        (false, BAD_COLOR, SceneMarker::Cross),
+    ] {
         scene.points.extend(
             samples
                 .rows()
@@ -1608,30 +1604,54 @@ pub fn classifier_training_scene(
                     position: position(row),
                     color,
                     radius,
+                    opacity: 1.0,
+                    marker,
+                    role: PointRole::Design,
                 }),
         );
+    }
+    // Support rings come after the class points, so a ring of equal depth circles its marker.
+    let ring_color = if samples.nrows() > 40 {
+        DENSE_SUPPORT_RING_COLOR
+    } else {
+        NEUTRAL_COLOR
+    };
+    if let Some(vectors) = support {
+        scene
+            .points
+            .extend(vectors.rows().into_iter().map(|row| Point3d {
+                position: position(row),
+                color: ring_color,
+                radius: 1.8 * radius,
+                opacity: 1.0,
+                marker: SceneMarker::Ring,
+                role: PointRole::Mark,
+            }));
     }
     scene.legend.push(SceneLegendEntry {
         label: groups.accepted_text,
         color: GOOD_COLOR,
         symbol: SceneSymbol::Point,
+        count: true,
     });
     scene.legend.push(SceneLegendEntry {
         label: groups.rejected_text,
         color: BAD_COLOR,
         symbol: SceneSymbol::Point,
+        count: true,
     });
     if support.is_some() {
         scene.legend.push(SceneLegendEntry {
             label: "support vector".into(),
-            color: PHASE_COLOR,
+            color: ring_color,
             symbol: SceneSymbol::Point,
+            count: true,
         });
     }
     Ok(scene)
 }
 
-/// One value per measure of the two regression metrics that a cross-validation figure displays.
+// One value per measure of the two regression metrics that a cross-validation figure displays.
 #[derive(Clone, Copy, Debug)]
 pub struct RegressionMetricsView<'a> {
     /// Coefficient of determination of each measure; any value. A nonfinite value reads

@@ -485,7 +485,7 @@ const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [480, 380];
 /// truss as the dotted grey reference and the magnified deformed truss as the solid blue result, with the support
 /// triangles (filled: pinned, white: roller) and the load arrows. The reference is dotted, not dashed, because
 /// dashes mean compression in the response panels. Panels (b) and (c), `truss_diagnostic_svg`, draw the undeformed
-/// truss colored by the geometric strain and by the stress; a signed response uses the diverging map, and on 2D axes
+/// truss colored by the geometric strain and by the stress; a signed response uses the diverging map, and
 /// compression bars are dashed. Open circles mark the zero-force bars in the stress panel. The geometric strain is
 /// shown in units of 10^-6 (microstrain), so its key needs no separate power of ten. The three panels share explicit
 /// limits (planar axes limits, or spatial scene limits), so the three drawings have one scale. The fourth cell is
@@ -634,28 +634,17 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         &panel_axes,
     )?;
     // The key cell: the entries of the deformation panel, then the line styles of the response panels. The sign
-    // colors are the two ends of the diverging map. A 3D scene draws dashed segments as references below the data,
-    // so its compression bars stay solid.
-    let compression = if spatial {
-        LinePattern::Solid
-    } else {
-        LinePattern::Dashed
-    };
-    let (tension_text, compression_text) = if spatial {
-        ("tension", "compression")
-    } else {
-        ("tension (solid)", "compression (dashed)")
-    };
+    // colors are the two ends of the diverging map.
     let mut extra_legend = vec![
         (
-            tension_text.to_string(),
+            "tension (solid)".to_string(),
             diverging_color(1.0),
             Some(LinePattern::Solid),
         ),
         (
-            compression_text.to_string(),
+            "compression (dashed)".to_string(),
             diverging_color(0.0),
-            Some(compression),
+            Some(LinePattern::Dashed),
         ),
     ];
     // The zero-force entry appears only when a bar carries no force, with the open circle of the stress panel

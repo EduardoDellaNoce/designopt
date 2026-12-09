@@ -24,8 +24,8 @@ use designopt_examples::truss_movable_nodes::{
 };
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions};
 use designopt_plotting::{
-    AxesOptions, AzimuthRotationOptions, Camera3d, FigureOptions, Line3d, LinePattern, Scene3d,
-    azimuth_rotation_frame,
+    AxesOptions, AzimuthRotationOptions, Camera3d, FigureOptions, Line3d, LineLayer, LinePattern,
+    Scene3d, azimuth_rotation_frame,
 };
 use designopt_truss::{
     MovableNodeProperties, MovableNodeTrussStudyName, evaluate_movable_node_truss,
@@ -494,6 +494,8 @@ fn view_angles_match_the_reference_vector() {
             color: designopt_plotting::style::BLUE,
             width: 1.0,
             pattern: LinePattern::Solid,
+            opacity: 1.0,
+            layer: LineLayer::Data,
         }],
         ..Scene3d::default()
     };

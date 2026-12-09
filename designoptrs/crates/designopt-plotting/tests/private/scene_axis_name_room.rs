@@ -5,11 +5,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    Camera3d, Point3d, Scene3d, SceneLegendEntry, SceneRenderExtras, SceneSymbol, boxes_cross,
-    render_scene, scene3d_svg, text_box,
+    Camera3d, PANE_FILLS, Point3d, PointRole, Scene3d, SceneLegendEntry, SceneMarker,
+    SceneRenderExtras, SceneSymbol, boxes_cross, render_scene, scene3d_svg, text_box,
 };
 use crate::frame::{ColorMap, Colorbar, text_width};
-use crate::style::{FigureColumn, FigureShape, GRID_DARK, item_color};
+use crate::style::{AXIS, FigureColumn, FigureShape, item_color};
 use crate::{AxesOptions, Axis, FigureOptions, TrussData, TrussPlotOptions, truss_diagnostic_svg};
 use ndarray::Array2;
 
@@ -48,6 +48,9 @@ fn corner_scene() -> Scene3d {
             position,
             color: item_color(corner),
             radius: 4.0,
+            opacity: 1.0,
+            marker: SceneMarker::Disc,
+            role: PointRole::Design,
         })
         .collect();
     Scene3d {
@@ -135,7 +138,8 @@ struct BoxTextBoxes {
 
 /// Return the screen boxes of the box text, turned with the text when it is rotated.
 fn box_text_boxes(svg: &str) -> BoxTextBoxes {
-    let edges = format!("\" stroke=\"{GRID_DARK}\" stroke-width=\"0.8\" fill=\"none\"/>");
+    // The box text follows the path of the axis edges and tick marks.
+    let edges = format!("\" stroke=\"{AXIS}\" stroke-width=\"1\" fill=\"none\"/>");
     let start = svg.find(&edges).expect("box edges") + edges.len();
     let end = start
         + svg[start..]
@@ -185,16 +189,21 @@ fn data_area(svg: &str, name: &str) -> f64 {
     number(clip, name).expect("attribute")
 }
 
-/// Return the screen width of the box: the x extent of the grey path of its edges.
+/// Return the screen width of the box: the x extent of its back panes, which cover its outline.
 fn box_width(svg: &str) -> f64 {
-    let tail = format!("\" stroke=\"{GRID_DARK}\" stroke-width=\"0.8\"");
-    let end = svg.find(&tail).expect("box edges");
-    let start = svg[..end].rfind("d=\"").expect("path data") + 3;
-    let xs: Vec<f64> = svg[start..end]
-        .split(['M', 'L'])
-        .filter(|point| !point.is_empty())
-        .map(|point| point.split(',').next().unwrap().parse().unwrap())
+    let xs: Vec<f64> = PANE_FILLS
+        .iter()
+        .filter_map(|fill| svg.find(&format!("Z\" fill=\"{fill}\" stroke=")))
+        .flat_map(|end| {
+            let start = svg[..end].rfind("d=\"").expect("path data") + 3;
+            svg[start..end]
+                .split(['M', 'L'])
+                .filter(|point| !point.is_empty())
+                .map(|point| point.split(',').next().unwrap().parse::<f64>().unwrap())
+                .collect::<Vec<_>>()
+        })
         .collect();
+    assert!(!xs.is_empty(), "box panes");
     xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min)
 }
 
@@ -259,6 +268,7 @@ fn assignment_view(names: [&str; 3]) -> String {
             label: format!("Group {}: products", index + 1),
             color: item_color(index),
             symbol: SceneSymbol::Line,
+            count: false,
         })
         .collect();
     let scene = Scene3d {

@@ -42,9 +42,9 @@ use designopt_examples::sso_figures::box_run_history;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{GOOD_COLOR, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
-    AxesOptions, BoxSceneStyle, Camera3d, FieldLimits, FigureOptions, Point3d, Scene3d,
-    SceneLegendEntry, SceneSymbol, SsoMetricOptions, SvgPlot, box_scene, ellipsoid_scene,
-    scene3d_svg, sso_metric_views, svg_grid,
+    AxesOptions, BoxSceneStyle, Camera3d, FieldLimits, FigureOptions, Point3d, PointRole, Scene3d,
+    SceneLegendEntry, SceneMarker, SceneSymbol, SsoMetricOptions, SvgPlot, box_scene,
+    ellipsoid_scene, scene3d_svg, sso_metric_views, svg_grid,
 };
 use designopt_sso::{
     BoxOptimizationResult, BoxSsoOptions, LeannessPolicy, RequirementSpace, label_evaluation,
@@ -368,6 +368,9 @@ fn requirement_space_boxes(
             position: [0.0; 3],
             color: NEUTRAL_COLOR,
             radius: 4.0,
+            opacity: 1.0,
+            marker: SceneMarker::Disc,
+            role: PointRole::Design,
         });
         scene.axis_limits = Some([[-4.0, 4.0]; 3]);
         scene.title = format!(
@@ -382,21 +385,25 @@ fn requirement_space_boxes(
                     label: "limit of good designs".into(),
                     color: GOOD_COLOR,
                     symbol: SceneSymbol::Surface,
+                    count: false,
                 },
                 SceneLegendEntry {
                     label: "limit of physically feasible designs".into(),
                     color: item_color(3),
                     symbol: SceneSymbol::Surface,
+                    count: false,
                 },
                 SceneLegendEntry {
                     label: "returned box".into(),
                     color: item_color(0),
                     symbol: SceneSymbol::Surface,
+                    count: false,
                 },
                 SceneLegendEntry {
                     label: "initial design".into(),
                     color: NEUTRAL_COLOR,
                     symbol: SceneSymbol::Point,
+                    count: false,
                 },
             ];
         }

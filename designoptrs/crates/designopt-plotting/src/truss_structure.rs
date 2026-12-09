@@ -14,11 +14,10 @@ use crate::style::{
     BACKGROUND, BAD_COLOR, BLUE, FONT_FAMILY, GOOD_COLOR, ITEM_COLORS, NEUTRAL_COLOR, PHASE_COLOR,
     TEXT, hex,
 };
-use crate::truss_diagnostic::dash_attribute;
 use crate::{
     AxesOptions, Axis, Camera3d, CandidateSliceData, Canvas, Decor, FigureOptions, Label3d, Line3d,
-    LinePattern, Point3d, Result, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d,
-    TrussLineStyle, TrussTextStyle, escape, invalid,
+    LineLayer, LinePattern, Point3d, PointRole, Result, Scene3d, SceneLegendEntry, SceneMarker,
+    SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle, TrussTextStyle, escape, invalid,
 };
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, Axis as ArrayAxis};
 use std::fmt::Write;
@@ -784,16 +783,17 @@ fn wall_patch(camera: Option<&Camera3d>) -> Handle {
 /// outline become a line. A support key has no scene symbol and gives `None` (the scene holds no supports).
 fn scene_legend_entry(entry: &LegendEntry) -> Option<SceneLegendEntry> {
     let (color, symbol) = match &entry.handle {
-        Handle::Line { color, dash, .. } => (
+        Handle::PatternLine { color, width, dash } => (
             *color,
-            if *dash == LinePattern::Dashed.dash_array() && dash.is_some() {
+            if dash.is_some() && *dash == LinePattern::Dashed.dash_array(*width) {
                 SceneSymbol::DashedLine
-            } else if *dash == LinePattern::Dotted.dash_array() && dash.is_some() {
+            } else if dash.is_some() && *dash == LinePattern::Dotted.dash_array(*width) {
                 SceneSymbol::DottedLine
             } else {
                 SceneSymbol::Line
             },
         ),
+        Handle::Line { color, .. } => (*color, SceneSymbol::Line),
         Handle::Patch { .. } => (PHASE_COLOR, SceneSymbol::Surface),
         Handle::Arrow { color } | Handle::Outline { color, .. } => (*color, SceneSymbol::Line),
         _ => return None,
@@ -802,6 +802,7 @@ fn scene_legend_entry(entry: &LegendEntry) -> Option<SceneLegendEntry> {
         label: entry.text.clone(),
         color,
         symbol,
+        count: false,
     })
 }
 
@@ -1399,11 +1400,10 @@ fn legend_entries(
             TrussKind::Sample if samples == 1 => ("sampled truss".to_string(), "sampled truss, "),
             TrussKind::Sample => (format!("sampled trusses ({samples})"), "sampled trusses, "),
         };
-        let key = |layer: &Layer<'_>| Handle::Line {
+        let key = |layer: &Layer<'_>| Handle::PatternLine {
             color: layer.color,
             width: layer.widths[0],
-            dash: layer.pattern.dash_array(),
-            marker: None,
+            dash: layer.pattern.dash_array(layer.widths[0]),
         };
         match reference {
             None => legend.push(LegendEntry {
@@ -1454,11 +1454,10 @@ fn legend_entries(
             .map(|(text, color, pattern)| LegendEntry {
                 text: escape(text),
                 handle: match pattern {
-                    Some(pattern) => Handle::Line {
+                    Some(pattern) => Handle::PatternLine {
                         color: *color,
                         width: 3.0,
-                        dash: pattern.dash_array(),
-                        marker: None,
+                        dash: pattern.dash_array(3.0),
                     },
                     None => Handle::OpenMarker {
                         color: *color,
@@ -1814,19 +1813,20 @@ fn draw_plane_layer(
     result: bool,
 ) {
     let stroke = hex(line_color(layer.color));
-    let dash = dash_attribute(layer.pattern);
-    let cap = if result {
-        " stroke-linecap=\"round\""
-    } else {
-        ""
+    // A patterned line has flat ends, so its gaps stay open; a solid result line has round ends.
+    let pattern = |width: f64| match layer.pattern.dash_array(width) {
+        Some(dash) => format!(" stroke-dasharray=\"{dash}\""),
+        None if result => " stroke-linecap=\"round\"".to_string(),
+        None => String::new(),
     };
     let c = layer.coordinates;
-    for (&[a, b], width) in connectivity.iter().zip(&layer.widths) {
+    for (&[a, b], &width) in connectivity.iter().zip(&layer.widths) {
         let (x1, y1) = canvas.point(c[[a, 0]], c[[a, 1]]);
         let (x2, y2) = canvas.point(c[[b, 0]], c[[b, 1]]);
         write!(
             canvas.svg,
-            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{stroke}\" stroke-width=\"{width:.2}\"{dash}{cap} fill=\"none\"/>"
+            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{stroke}\" stroke-width=\"{width:.2}\"{} fill=\"none\"/>",
+            pattern(width)
         )
         .unwrap();
     }
@@ -1912,13 +1912,20 @@ fn spatial_scene(
     let mut label_styles = Vec::new();
     for truss in &plan.trusses {
         let (back, front) = truss_layers(truss, data.cross_section_areas, members);
-        for layer in back.iter().chain([&front]) {
+        // The undeformed truss under a deformed one is reference geometry.
+        let layers = back
+            .iter()
+            .map(|layer| (layer, LineLayer::Reference))
+            .chain([(&front, LineLayer::Data)]);
+        for (layer, line_layer) in layers {
             for (&[a, b], &width) in data.connectivity.iter().zip(&layer.widths) {
                 scene.lines.push(Line3d {
                     points: [point(layer.coordinates, a), point(layer.coordinates, b)],
                     color: layer.color,
                     width,
                     pattern: layer.pattern,
+                    opacity: 1.0,
+                    layer: line_layer,
                 });
             }
             if let Some(radius) = layer.marker_radius {
@@ -1928,6 +1935,9 @@ fn spatial_scene(
                         position: point(layer.coordinates, node),
                         color: layer.color,
                         radius,
+                        opacity: 1.0,
+                        marker: SceneMarker::Disc,
+                        role: PointRole::Mark,
                     }));
             }
         }
@@ -1971,6 +1981,8 @@ fn spatial_scene(
                 color: NEUTRAL_COLOR,
                 width: WALL_EDGE_WIDTH,
                 pattern: LinePattern::Solid,
+                opacity: 1.0,
+                layer: LineLayer::Data,
             });
         }
     }
@@ -1984,6 +1996,8 @@ fn spatial_scene(
                 color: NEUTRAL_COLOR,
                 width: LOAD_WIDTH,
                 pattern: LinePattern::Solid,
+                opacity: 1.0,
+                layer: LineLayer::Data,
             });
         }
     }
@@ -2008,6 +2022,8 @@ fn spatial_scene(
                     color: region.color,
                     width: REGION_BOX_WIDTH,
                     pattern: LinePattern::Solid,
+                    opacity: 1.0,
+                    layer: LineLayer::Data,
                 }));
         }
         if !region.label.is_empty() {
@@ -2019,6 +2035,7 @@ fn spatial_scene(
                 } else {
                     SceneSymbol::Surface
                 },
+                count: false,
             });
         }
     }

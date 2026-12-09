@@ -41,8 +41,9 @@ use designopt_core::{
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, item_color};
 use designopt_plotting::{
-    AxesOptions, Camera3d, CoordinateOrder, FieldLimits, FigureOptions, Point3d, SceneLegendEntry,
-    SceneSymbol, Series2d, SeriesStyle, diagnostic_svg, ellipsoid_scene, scene3d_svg,
+    AxesOptions, Camera3d, CoordinateOrder, FieldLimits, FigureOptions, Point3d, PointRole,
+    SceneLegendEntry, SceneMarker, SceneSymbol, Series2d, SeriesStyle, diagnostic_svg,
+    ellipsoid_scene, scene3d_svg,
 };
 use ndarray::{Array1, ArrayView2, array};
 use rand::SeedableRng;
@@ -305,7 +306,7 @@ fn ellipse_svg(
 /// Inputs: the ellipsoid, the samples (three columns), and their labels.
 /// Output: the SVG scene. The surface is `ellipsoid_scene` with 24 latitude and 48 longitude subdivisions, where
 /// the axis vector `i` is semi-axis `i` times column `i` of the rotation; every triangle has opacity 0.08. Each
-/// sample is one point of radius 2 (green inside, red outside; the renderer draws red points as crosses). The
+/// sample is one point of radius 2 (a green disc inside, a red cross outside). The
 /// legend names the two sample classes with their counts; the surface has no legend entry.
 /// Errors: the input errors of `ellipsoid_scene` and `scene3d_svg`.
 fn ellipsoid_svg(
@@ -336,19 +337,28 @@ fn ellipsoid_svg(
             position: *position,
             color,
             radius: 2.0,
+            opacity: 1.0,
+            marker: if color == BAD_COLOR {
+                SceneMarker::Cross
+            } else {
+                SceneMarker::Disc
+            },
+            role: PointRole::Design,
         }));
     }
-    // The renderer adds the count of finite points of each color, so the labels read "inside (n)".
+    // `count` makes the renderer add the count of finite points of each color: "inside (n)".
     scene.legend = vec![
         SceneLegendEntry {
             label: "inside".into(),
             color: GOOD_COLOR,
             symbol: SceneSymbol::Point,
+            count: true,
         },
         SceneLegendEntry {
             label: "outside".into(),
             color: BAD_COLOR,
             symbol: SceneSymbol::Point,
+            count: true,
         },
     ];
     scene.title = "Rotated ellipsoid".into();
