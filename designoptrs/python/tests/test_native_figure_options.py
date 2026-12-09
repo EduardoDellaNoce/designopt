@@ -106,15 +106,16 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         """Point glyphs and roles, line layers, and legend counts reach the definition and the count note."""
         scene = Scene3d(
             points=[{"position": [0.0, 0.0, 0.0]},
+                    {"position": [float("nan"), 0.0, 0.0]},
                     {"position": [0.0, 0.0, 0.0], "marker": "ring", "role": "mark", "opacity": 0.5}],
             lines=[{"points": [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], "pattern": "dashed", "layer": "reference"}],
             legend=[{"label": "design", "symbol": "point", "count": True}],
         )
         definition = scene.definition
-        self.assertEqual((definition["points"][1]["marker"], definition["points"][1]["role"]), ("ring", "mark"))
+        self.assertEqual((definition["points"][2]["marker"], definition["points"][2]["role"]), ("ring", "mark"))
         self.assertEqual(definition["lines"][0]["layer"], "reference")
         self.assertTrue(definition["legend"][0]["count"])
-        self.assertIn("designs shown: 1; omitted as nonfinite: 0", scene.svg().svg)
+        self.assertIn("designs shown: 1; omitted as nonfinite: 1", scene.svg().svg)
         with self.assertRaisesRegex(ValueError, "marker must be disc, ring, or cross"):
             Scene3d(points=[{"position": [0.0, 0.0, 0.0], "marker": "square"}])  # type: ignore[typeddict-item]
 

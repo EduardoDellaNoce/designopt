@@ -817,7 +817,6 @@ fn export_style(config: &XRayConfig) -> Result<ProjectionStyle> {
         // beside it, no grid, and the counts in the title and the notes.
         legend_beside: true,
         grid: false,
-        count_note: false,
         ..ProjectionStyle::default()
     };
     if config.marker_criterion.is_none() {

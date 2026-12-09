@@ -275,6 +275,8 @@ pub fn convex_hull_svg(
     let mut extras = DiagnosticExtras {
         line_width: Some(1.8),
         items: "records",
+        // The figure counts facets, not records, and omits none, so it has no count note.
+        count_note: crate::frame::CountNote::Known(String::new()),
         gap_marks: false,
         ..DiagnosticExtras::default()
     };
@@ -319,10 +321,6 @@ pub fn convex_hull_svg(
     };
     let mut plot = diagnostic_layout(&[series], &[], &[], &expanded, &expanded_axes, &extras)?;
     // The layout counts endpoint records and separators. The figure reports facets instead.
-    plot.svg = plot.svg.replace(
-        &crate::frame::count_note("records", plot.plotted, plot.skipped),
-        &crate::frame::count_note("facets", facets, 0),
-    );
     plot.plotted = facets;
     plot.skipped = 0;
     Ok(plot)

@@ -4173,13 +4173,15 @@ def _label_iterations(
     points. Positions rank first by their weighted hard violations. Text on a path segment, on
     another label or leader, or on a marker weighs 3, because it hides words. A leader that
     crosses a segment not ending at its point, or another leader, weighs 2, because it can point
-    to the wrong place. A leader that touches markers weighs 1 per marker, at most 3, and text
-    that only touches a marker weighs 1. Among positions of equal weight, the label takes the
-    one whose box lies farthest from the path and from the placed labels. A callout also prefers
-    a short leader that is not on a major gridline. A position whose box leaves the axes is
-    chosen only when no position fits inside. Distances are estimated in points from the axes
-    size, so the choice does not need a drawn canvas. Each label has a white halo, and a leader
-    has a white edge, so a crossing that no position avoids reads as one line over the other.
+    to the wrong place. A leader through a marker weighs 3 per marker and a leader that only
+    touches a marker weighs 1 per marker, without a cap, so a leader through a dense cluster
+    weighs more than a leader past one marker. Coincident markers count once. Text that only
+    touches a marker weighs 1. Among positions of equal weight, the label takes the one whose
+    box lies farthest from the path and from the placed labels. A callout also prefers a short
+    leader that is not on a major gridline. A position whose box leaves the axes is chosen only
+    when no position fits inside. Distances are estimated in points from the axes size, so the
+    choice does not need a drawn canvas. Each label has a white halo, and a leader has a white
+    edge, so a crossing that no position avoids reads as one line over the other.
     """
     width, height = _axes_points(axis) if axes_size is None else axes_size
     size = text_size("text")
@@ -4248,6 +4250,14 @@ def _label_iterations(
         outside_ring = others & (
             np.hypot(points_x - float(anchor_x), points_y - float(anchor_y)) > ring_radius + 3.5
         )
+        # Coincident markers draw as one, so they count once.
+        for later in np.flatnonzero(outside_ring):
+            earlier = np.flatnonzero(outside_ring[:later])
+            gaps = np.hypot(
+                points_x[earlier] - points_x[later], points_y[earlier] - points_y[later]
+            )
+            if np.any(gaps < 0.5):
+                outside_ring[later] = False
         # Score of the best position: (outside the axes, weighted hard violations, minus the
         # clearance). Tuples compare in order, so a position with a smaller violation weight
         # always wins, and the clearance only decides between equal weights. The weights
@@ -4372,9 +4382,9 @@ def _label_iterations(
                 elif leader_clearance < 2.0 and touched == 0:
                     # Close to a segment without crossing it.
                     violations += 1
-                # A near miss weighs 1 per marker. A leader through a marker, or past a
-                # cluster of markers, weighs as much as a line through text.
-                violations += min(touched, 3)
+                # A near miss weighs 1 per marker and a leader through a marker weighs 3 per
+                # marker, so a leader through a cluster weighs more than one past a marker.
+                violations += touched
                 # Beyond 10 points, more room does not help a callout; a longer leader then
                 # loses a little, so the shortest clear one wins.
                 clearance = min(clearance, leader_clearance, 10.0) - 0.05 * (length - 26.0)

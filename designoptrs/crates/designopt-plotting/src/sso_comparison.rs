@@ -150,7 +150,8 @@ impl Series<'_> {
         Stroke::solid(self.color, self.width).dashed(&self.dash)
     }
 
-    /// Return the marker paint of the run, open (white inside) or filled.
+    /// Return the marker paint of the run, open (white face, so a line under it does not tint
+    /// it) or filled.
     fn paint(&self, open: bool) -> GlyphPaint {
         let edge = if is_light_color(self.color) {
             darker_color(self.color, 0.6)
@@ -158,7 +159,11 @@ impl Series<'_> {
             self.color
         };
         GlyphPaint {
-            fill: (!open).then_some(self.color),
+            fill: Some(if open {
+                crate::style::BACKGROUND_COLOR
+            } else {
+                self.color
+            }),
             edge: Some((edge, 1.0)),
             opacity: 1.0,
         }

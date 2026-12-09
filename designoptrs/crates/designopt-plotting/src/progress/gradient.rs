@@ -4,13 +4,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, DENSE_POINTS, GRADIENT_SHAFT_DASH, LANDMARK_COUNT, Placed, arrow_svg, at_end,
-    bottom_aligned, box_edges_3d, check_background, check_records, compose, coordinate_limits,
-    draw_bounds_outline, entry, fitted_canvas, group, pair_panel_limits, panel_options,
-    push_arrow_3d, shaped_cell, shown_frame, variable_names,
+    ARROW_HEAD, Captions, DENSE_POINTS, GRADIENT_SHAFT_DASH, LANDMARK_COUNT, Placed, arrow_svg,
+    at_end, bottom_aligned, box_edges_3d, check_background, check_records, compose,
+    coordinate_limits, draw_bounds_outline, entry, fitted_canvas, group, pair_panel_limits,
+    panel_options, push_arrow_3d, shaped_cell, shown_frame, variable_names,
 };
 use crate::diagnostic::{halo_text, label_check};
-use crate::frame::{Handle, OpenShape, Shape, count_note, marker_svg, number, open_shape_svg};
+use crate::frame::{Handle, OpenShape, Shape, marker_svg, number, open_shape_svg};
 use crate::landscape::ObjectiveBackground;
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
 use crate::{
@@ -425,6 +425,11 @@ pub fn gradient_progress_svg(
     };
     compose(
         &title,
+        Captions {
+            items: "records",
+            scaled: false,
+            ..Captions::default()
+        },
         figure.text(),
         size,
         1,
@@ -577,6 +582,8 @@ fn local_panel(
         equal_aspect: true,
         note: note.into(),
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         ..Decor::default()
     };
     let x = Axis {
@@ -835,6 +842,8 @@ fn whole_panel(
             String::new()
         },
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         ..Decor::default()
     };
     let axis = |(low, high): (f64, f64)| Axis { low, high };
@@ -1401,7 +1410,8 @@ fn render(
         crate::scene::SceneRenderExtras {
             legend,
             extra_note: note.to_string(),
-            count_note: Some(count_note("records", plotted, skipped)),
+            // The figure writes one count note for all panels.
+            count_note: Some(String::new()),
             label_styles,
             line_dashes,
             ..crate::scene::SceneRenderExtras::default()

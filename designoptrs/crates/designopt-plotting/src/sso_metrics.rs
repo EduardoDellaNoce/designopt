@@ -613,10 +613,11 @@ pub(crate) fn filled(color: [u8; 3]) -> GlyphPaint {
     }
 }
 
-/// Return an open glyph paint (white inside) with an outline in `color`.
+/// Return an open glyph paint with an outline in `color` and a white face, so a line under the
+/// marker does not tint it, as DesignOptPy draws open markers on lines (face color white).
 pub(crate) fn open(color: [u8; 3]) -> GlyphPaint {
     GlyphPaint {
-        fill: None,
+        fill: Some(crate::style::BACKGROUND_COLOR),
         edge: Some((
             if is_light_color(color) {
                 darker_color(color, 0.6)

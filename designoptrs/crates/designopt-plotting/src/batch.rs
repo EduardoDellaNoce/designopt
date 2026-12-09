@@ -1242,7 +1242,7 @@ fn solid(color: [u8; 3]) -> GlyphPaint {
     }
 }
 
-/// Return the paint of a marker: open (white inside) when `is_open`, else filled.
+/// Return the paint of a marker: open (white face) when `is_open`, else filled.
 fn marker_paint(color: [u8; 3], is_open: bool) -> GlyphPaint {
     if is_open { open(color) } else { solid(color) }
 }
@@ -1494,7 +1494,7 @@ fn curve_marks(
             // color that the legend does not show.
             paint: if style.color == CONTEXT_COLOR {
                 GlyphPaint {
-                    fill: None,
+                    fill: Some(crate::style::BACKGROUND_COLOR),
                     edge: Some((CONTEXT_COLOR, 1.2)),
                     opacity: 1.0,
                 }
@@ -2922,8 +2922,13 @@ fn sensitivity_figure(
         });
     }
     // Points of every panel.
+    // An open context point has a white face, as the open markers of the runs.
     let context_paint = |is_open: bool| GlyphPaint {
-        fill: (!is_open).then_some(CONTEXT_COLOR),
+        fill: Some(if is_open {
+            crate::style::BACKGROUND_COLOR
+        } else {
+            CONTEXT_COLOR
+        }),
         edge: Some((GUIDE_COLOR, 0.6)),
         opacity: 1.0,
     };

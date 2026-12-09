@@ -796,16 +796,13 @@ pub(crate) struct FigureSpec {
 }
 
 /// Layout choices of a [`FigureSpec`]. The default draws the legend in centered rows above the
-/// panels, the count note, and caller texts with the markup of the interpreter only.
+/// panels and caller texts with the markup of the interpreter only.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FrameOptions {
     /// Draw the legend as one left-aligned column at the right of the panels, centered on them,
     /// instead of rows above them. The caller breaks long entry texts into lines, because the
     /// column is as wide as its widest entry.
     pub(crate) legend_beside: bool,
-    /// Leave out the count note when no record is omitted as nonfinite, for a view whose title
-    /// or notes state the count.
-    pub(crate) quiet_count: bool,
 }
 
 impl FigureSpec {
@@ -824,9 +821,10 @@ impl FigureSpec {
         widest + 16.0
     }
 
-    /// Return whether the count note is drawn; see [`FrameOptions::quiet_count`].
+    /// Return whether the count note is drawn: only when a record is omitted as nonfinite (see
+    /// [`crate::frame::CountNote`]), and never for a figure without counted items.
     fn count_note_shown(&self) -> bool {
-        !self.items.is_empty() && (!self.options.quiet_count || self.skipped > 0)
+        !self.items.is_empty() && self.skipped > 0
     }
 
     /// Return the legend rows: one entry per row for a legend beside the panels, else the rows
@@ -1512,8 +1510,8 @@ fn note_line_height(line: &str, text: FrameText) -> f64 {
 ///
 /// Input: a figure description; every axis has finite ordered limits (logarithmic ones positive).
 /// Its `text` gives the text sizes (see [`FrameText`]) and the markup rule of the caller's texts.
-/// Output: the SVG document with the counts of the description and the count note
-/// `"{items} shown: N; omitted as nonfinite: M"`.
+/// Output: the SVG document with the counts of the description. The count note
+/// `"{items} shown: N; omitted as nonfinite: M"` appears only when M is not zero.
 ///
 /// Errors (`InvalidInput`, before any SVG is written): "figure is too small for its text sizes:
 /// increase the width or reduce the text sizes" when the text bands and margins leave a data area
@@ -1927,10 +1925,12 @@ fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) ->
 /// text box stays inside the axes, then by their weighted violations, then by their clearance.
 /// Text on a path segment, on another callout or leader, or on a marker weighs 3, because it
 /// hides words. A leader that crosses a segment not ending at its point, or another leader,
-/// weighs 2, because it can point to the wrong place. A leader that touches markers weighs 1 per
-/// marker, at most 3. Among positions of equal weight, the callout takes the one whose box lies
-/// farthest from the path and the placed callouts, with a small preference for short leaders off
-/// the major grid lines.
+/// weighs 2, because it can point to the wrong place. A leader that passes through a marker
+/// weighs 3 per marker, and one that only grazes a marker weighs 1 per marker, without a cap, so
+/// a leader through a dense cluster costs more than a leader past one marker. Markers under the
+/// ring of the callout point do not count, and coincident markers count once. Among positions of
+/// equal weight, the callout takes the one whose box lies farthest from the path and the placed
+/// callouts, with a small preference for short leaders off the major grid lines.
 fn place_callouts(
     items: &[(usize, String)],
     path: &[Option<(f64, f64)>],
@@ -1999,11 +1999,20 @@ fn place_callouts(
             .filter_map(|(_, p)| *p)
             .collect();
         // A leader starts at the ring edge; markers under the ring do not count against it.
-        let outside_ring: Vec<(f64, f64)> = others
+        // Coincident markers draw as one, so they count once.
+        let mut outside_ring: Vec<(f64, f64)> = Vec::new();
+        for p in others
             .iter()
             .copied()
             .filter(|p| (p.0 - anchor.0).hypot(p.1 - anchor.1) > style.ring + marker)
-            .collect();
+        {
+            if !outside_ring
+                .iter()
+                .any(|q| (p.0 - q.0).hypot(p.1 - q.1) < 0.5)
+            {
+                outside_ring.push(p);
+            }
+        }
         let mut best: Option<((bool, i32, f64), PlacedCallout)> = None;
         for reach in [36.0, 58.0, 80.0, 102.0, 125.0, 152.0] {
             for (step_x, step_y, sides, vertical) in directions {
@@ -2116,7 +2125,7 @@ fn place_callouts(
                     } else if leader_clearance < 2.8 && touched == 0 {
                         violations += 1;
                     }
-                    violations += touched.min(3);
+                    violations += touched;
                     clearance = clearance.min(leader_clearance).min(14.0) - 0.05 * (length - 36.0);
                     // A leader on a major grid line looks like a highlighted grid line.
                     let on_grid = (offset_x == 0.0
@@ -2849,3 +2858,7 @@ fn draw_panel(
         .unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/private/sso_callout_density.rs"]
+mod callout_density_tests;

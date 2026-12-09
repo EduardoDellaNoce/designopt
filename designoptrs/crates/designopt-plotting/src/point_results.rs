@@ -638,7 +638,7 @@ pub fn point_optimization_results_svg(
         SubplotStructure::Vertical => 1,
     };
     Ok(PointResultFigure {
-        figure: svg_grid(&plots, columns)?,
+        figure: with_count_note(svg_grid(&plots, columns)?, "items", true, figure)?,
         panels: plan.panels,
     })
 }
@@ -1595,6 +1595,8 @@ fn draw_history_panel_with_top(
         } else {
             "records"
         },
+        // The composed figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         note: notes.join("; "),
         axis_scales: true,
         x_ticks: panel.ticks.map(<[f64]>::to_vec),
@@ -2125,6 +2127,8 @@ fn draw_contour_panel(
         colorbar,
         equal_aspect: equal,
         items: "designs",
+        // The composed figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         note: notes.join("; "),
         ..Decor::default()
     };
@@ -2620,6 +2624,8 @@ fn draw_projection_panel(
         top_band: panel.top_band,
         tick_count: panel.tick_count,
         items: "designs",
+        // The composed figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         ..Decor::default()
     };
     let panel_axes = AxesOptions {
@@ -2954,19 +2960,24 @@ fn draw_surface_panel(
         ],
         ..Camera3d::default()
     };
-    // The note counts grid values, the unit of the landscape, not the drawn triangles.
+    // The note counts grid values, the unit of the landscape, not the drawn triangles, so the
+    // panel keeps its own note when a grid value is not finite. The counts of the panel stay the
+    // drawn primitives.
     let shown = values.iter().filter(|v| v.is_finite()).count();
-    let mut count_note = format!(
-        "grid values shown: {shown}; omitted as nonfinite: {}",
-        values.len() - shown
-    );
-    if style.show_surface_scatter {
-        write!(
-            count_note,
-            "; recorded designs shown: {}",
-            scene.points.len()
-        )
-        .unwrap();
+    let mut count_note = String::new();
+    if shown < values.len() {
+        count_note = format!(
+            "grid values shown: {shown}; omitted as nonfinite: {}",
+            values.len() - shown
+        );
+        if style.show_surface_scatter {
+            write!(
+                count_note,
+                "; recorded designs shown: {}",
+                scene.points.len()
+            )
+            .unwrap();
+        }
     }
     render_scene(
         &scene,
@@ -3324,6 +3335,8 @@ pub fn pareto_archive_svg(
     let decor = Decor {
         legend,
         items: "designs",
+        // The composed figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         note: "objective space; archive: non-dominated set found,\nnot a certified Pareto front"
             .into(),
         axis_scales: true,
@@ -3505,6 +3518,8 @@ pub fn pareto_archive_svg(
         colorbar,
         equal_aspect: equal,
         items: if n == 1 { "markers" } else { "designs" },
+        // The composed figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         note: notes.join("\n"),
         ..Decor::default()
     };
@@ -3566,7 +3581,12 @@ pub fn pareto_archive_svg(
         }
     }
     let design_panel = canvas.finish(plotted, 0);
-    svg_grid(&[objective_panel, design_panel], 2)
+    with_count_note(
+        svg_grid(&[objective_panel, design_panel], 2)?,
+        "items",
+        true,
+        figure,
+    )
 }
 
 /// Radius in pixels of the open circle or square of a final member.
@@ -4068,7 +4088,20 @@ pub fn scalarized_objectives_svg(
         "iteration",
     )?);
     end_row(&mut plots);
-    svg_grid(&plots, grid_columns)
+    with_count_note(svg_grid(&plots, grid_columns)?, "items", true, figure)
+}
+
+/// Return a composed figure with its one count note below it, written only when a panel omits an
+/// item (see [`crate::panels::with_footer_note`]). The panels write no note of their own.
+/// `scaled` names the omission of a value that a logarithmic axis cannot show as a second reason.
+fn with_count_note(
+    grid: SvgPlot,
+    items: &str,
+    scaled: bool,
+    figure: &FigureOptions,
+) -> Result<SvgPlot> {
+    let note = crate::frame::panels_count_note(items, grid.plotted, grid.skipped, scaled);
+    crate::panels::with_footer_note(grid, &note, figure.text().legend)
 }
 
 /// Return the panel height that gives a grid of `rows` by `columns` panels the figure shape nearest
@@ -4331,7 +4364,13 @@ pub fn design_variable_summaries_svg(
             let x_label = if index == 2 { "iteration" } else { "" };
             plots.push(draw_history_panel(panel, &panel_figure, x_label)?);
         }
-        figures.push(svg_grid(&plots, 1)?);
+        let scaled = scales.x != AxisScale::Linear || scales.y != AxisScale::Linear;
+        figures.push(with_count_note(
+            svg_grid(&plots, 1)?,
+            "records",
+            scaled,
+            figure,
+        )?);
     }
     Ok(figures)
 }

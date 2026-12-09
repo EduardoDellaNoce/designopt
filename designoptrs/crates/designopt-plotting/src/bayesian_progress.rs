@@ -844,8 +844,12 @@ pub fn bayesian_frame_svg(
 
 /// Return the count note of a frame: the drawn designs and the designs omitted as nonfinite,
 /// followed by "; curve points omitted as nonfinite: M" when the objective curve lost points.
+/// The note is empty when the frame omits nothing (see [`crate::frame::CountNote`]).
 /// Inputs: the earlier and the new designs, and the total omitted count of the frame.
 fn design_count_note(earlier: &[[f64; 2]], new: &[[f64; 2]], skipped: usize) -> String {
+    if skipped == 0 {
+        return String::new();
+    }
     let designs = earlier.len() + new.len();
     let shown = earlier
         .iter()
@@ -1583,13 +1587,17 @@ const HISTORY_VALUE_TICKS: usize = 4;
 
 /// Return the count note of the history: the drawn and the omitted incumbents of the upper panel,
 /// which come from the initial designs and the `records` retained iterations, followed by
-/// "; scores omitted as nonfinite: M" when the score panel omits values.
+/// "; scores omitted as nonfinite: M" when the score panel omits values. The note is empty when
+/// nothing is omitted.
 fn history_count_note(
     shown: usize,
     omitted: usize,
     omitted_scores: usize,
     records: usize,
 ) -> String {
+    if omitted + omitted_scores == 0 {
+        return String::new();
+    }
     let mut note = format!(
         "incumbents shown: {shown} (of the initial designs and {records} iterations); omitted as nonfinite: {omitted}"
     );

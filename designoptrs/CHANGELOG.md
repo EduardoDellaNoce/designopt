@@ -4,6 +4,24 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- A count note ("records shown: N; omitted as nonfinite: M") appears only when a figure omits an
+  item, and a figure of several panels writes at most one: the sum over its panels, centered at
+  the legend size below them. The panels no longer repeat a note with M = 0. Truss structure
+  figures omit nothing and have no count note.
+- Removed `ProjectionStyle::count_note` and the Python `count_note` style key: the note follows
+  the rule above in every view.
+- An open marker (`GlyphPaint` without a fill) has no face, so two close rings both stay
+  visible. A marker that needs a white face sets it explicitly.
+- The population-progress figure writes its contour note as a footnote below the panels, in the
+  note color and wrapped to the figure width, not as a second title line.
+- A 3-D scene wraps its count note to the figure width and reserves its lines, so the note no
+  longer clips in a single-column figure with large legend text.
+- A tile grid of 3-D component panels with a normalized camera writes "each axis normalized
+  separately" once below the panels, not under each panel title.
+- SSO callout leaders (`place_callouts`) weigh each marker that they cross or graze, without the
+  cap of 3, and coincident markers count once. A leader through a dense marker cluster now ranks
+  below a leader past one marker.
+
 - `designopt-plotting` bundles CMU Serif Roman and Italic (Computer Modern Unicode, SIL Open Font
   License 1.1). PNG and GIF copies draw their text in it on every machine. Layout measures text
   with the glyph widths of these faces instead of a per-character estimate that was about 10 %

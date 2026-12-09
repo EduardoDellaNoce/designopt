@@ -725,12 +725,9 @@ fn section_grid(
                 "<path d=\"{path}\" fill=\"none\" stroke=\"{blue}\" stroke-width=\"{SECTION_LINE_WIDTH}\" stroke-linejoin=\"round\"/>"
             )
             .unwrap();
-            // The grid crops the count-note line of each panel; one note counts all panels.
+            // The grid crops the empty count-note line of each panel: the panels omit nothing.
             let shown = canvas.figure_height - NOTE_LINE;
-            let plot = canvas.finish(rows, 0);
-            let body = plot
-                .svg
-                .replace(&count_note("training points", rows, 0), "");
+            let body = canvas.finish(rows, 0).svg;
             let start = body.find('>').expect("a canvas document has a root") + 1;
             placed.push(PlacedPanel {
                 content: body[start..body.len() - 6].to_string(),
@@ -2471,9 +2468,13 @@ pub(crate) fn counted(number: usize, noun: &str) -> String {
 }
 
 /// Return the content of a finished panel document without its root element and without its
-/// count note `note`, for a [`GridCell`].
+/// count note `note` (empty for a panel without one), for a [`GridCell`].
 pub(crate) fn panel_content(plot: &SvgPlot, note: &str) -> String {
-    let body = plot.svg.replace(note, "");
+    let body = if note.is_empty() {
+        plot.svg.clone()
+    } else {
+        plot.svg.replace(note, "")
+    };
     let start = body.find('>').expect("a canvas document has a root") + 1;
     body[start..body.len() - 6].to_string()
 }

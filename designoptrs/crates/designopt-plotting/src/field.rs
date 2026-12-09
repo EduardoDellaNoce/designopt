@@ -343,6 +343,16 @@ pub fn contour_svg(
         line_width: Some(1.5),
         labels,
         items: "records",
+        // The note counts segments and source cells, the data of this view, instead of records.
+        count_note: crate::frame::CountNote::Known(if data.skipped_cells > 0 {
+            format!(
+                "segments shown: {}; source cells omitted as nonfinite: {}",
+                data.segments.len(),
+                data.skipped_cells
+            )
+        } else {
+            String::new()
+        }),
         gap_marks: false,
         gap_legend: false,
         missing_cells: data.omitted_cells.clone(),
@@ -354,14 +364,6 @@ pub fn contour_svg(
         axis_scales: false,
     };
     let mut plot = diagnostic_layout(&series, &[], &[], &expanded, axes, &extras)?;
-    plot.svg = plot.svg.replace(
-        &crate::frame::count_note("records", plot.plotted, plot.skipped),
-        &format!(
-            "segments shown: {}; source cells omitted as nonfinite: {}",
-            data.segments.len(),
-            data.skipped_cells
-        ),
-    );
     plot.plotted = data.segments.len();
     plot.skipped = data.skipped_cells;
     Ok(plot)

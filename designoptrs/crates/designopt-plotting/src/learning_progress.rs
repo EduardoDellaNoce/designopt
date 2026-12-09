@@ -8,9 +8,7 @@ use crate::diagnostic::{label_check, rgb};
 use crate::field::{
     ContourSegment, FieldLimits, contours_2d, isosurfaces_3d, number_text, polylines,
 };
-use crate::frame::{
-    Handle, LegendEntry, Shape, Ticks, count_note, marker_svg, number, open_marker_svg,
-};
+use crate::frame::{Handle, LegendEntry, Shape, Ticks, marker_svg, number, open_marker_svg};
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
     AXIS, BACKGROUND, BAD_COLOR, FigureColumn, FigureShape, GUIDE_COLOR, NEUTRAL_COLOR,
@@ -457,8 +455,7 @@ struct FigureSpec<'v> {
 ///
 /// Result signals: `plot.plotted` counts the drawn designs (training or observed designs plus
 /// selected designs; in a slice figure, those in the panels); `plot.skipped` is zero, because
-/// nonfinite designs are input errors. Every figure ends with the note
-/// `designs shown: N; omitted as nonfinite: 0`. `model_available` is false exactly for the
+/// nonfinite designs are input errors, and the figures have no count note. `model_available` is false exactly for the
 /// observation-only figures; the function prints no warning.
 ///
 /// Text: the figures draw the default text sizes of [`FigureOptions`] with the
@@ -1749,7 +1746,8 @@ fn slice_figure(
             row,
             column,
             GridCell {
-                content: panel_content(&plot, &count_note("designs", shown, 0)),
+                // The panel omits nothing, so it has no count note to remove.
+                content: panel_content(&plot, ""),
                 left: if first {
                     0.0
                 } else {
@@ -1804,7 +1802,8 @@ fn slice_figure(
         definitions: violation_pattern(),
         cells,
         footer_notes: footer,
-        count_note: count_note("designs", plotted, 0),
+        // The view omits no design, so it writes no count note.
+        count_note: String::new(),
     });
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
@@ -2017,7 +2016,8 @@ fn volume_figure(
         &AxesOptions::default(),
         SceneRenderExtras {
             extra_note,
-            count_note: Some(count_note("designs", shown, 0)),
+            // The view omits no design, so it writes no count note.
+            count_note: Some(String::new()),
             ..SceneRenderExtras::default()
         },
     )?;

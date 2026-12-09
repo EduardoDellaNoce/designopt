@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    DENSE_POINTS, Placed, arrow_svg, at_end, bottom_aligned, check_records, compose,
+    Captions, DENSE_POINTS, Placed, arrow_svg, at_end, bottom_aligned, check_records, compose,
     draw_bounds_outline, draw_unavailable_pattern, end_result, entry, fitted_canvas, group,
     pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
     unavailable_entry, variable_names,
@@ -660,6 +660,11 @@ pub fn objective_progress_svg(
     });
     compose(
         &title,
+        Captions {
+            items: "records",
+            scaled: scales.0 != AxisScale::Linear || scales.1 != AxisScale::Linear,
+            ..Captions::default()
+        },
         figure.text(),
         (figure.width, figure.height),
         grid_rows,
@@ -906,6 +911,8 @@ fn pair_canvas(
         equal_aspect: equal,
         note: note.unwrap_or_default(),
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         // Inner panels of the triangle share the tick labels of the bottom row and the left
         // column, as they share the axis labels.
         x_tick_labels: bottom,
@@ -1137,6 +1144,8 @@ fn objective_panel(
         integer_x: true,
         note: note.join("\n"),
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
         ..Decor::default()
     };

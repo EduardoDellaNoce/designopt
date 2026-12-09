@@ -397,6 +397,52 @@ pub(crate) fn scalar_key(
     }
 }
 
+/// The count note of a canvas: where it goes and how many lines its band at the bottom holds.
+///
+/// A count note names how many items a figure shows and how many it omits because a required
+/// value is not finite. It is a result signal: a figure writes it exactly when it omits an item,
+/// so a nonzero omitted count is always visible, and a figure without omissions has no note.
+/// A figure of several panels writes at most one count note.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum CountNote {
+    /// Reserve one line at the bottom, for a view that counts its omitted items only while it
+    /// draws. [`Canvas::finish`] writes the note there when an item is omitted. The line stays
+    /// empty otherwise, so every frame of an animation keeps one size.
+    #[default]
+    Line,
+    /// The escaped count note, known before the layout, or empty when nothing is omitted. The
+    /// band holds its lines wrapped to the figure width ([`count_lines`]), so an empty note
+    /// reserves no line. The view passes the same note to [`Canvas::finish_with_note`].
+    Known(String),
+    /// Reserve no line and write no note. The figure that composes this panel writes one count
+    /// note for all its panels.
+    InFigure,
+}
+
+impl CountNote {
+    /// Return the number of note lines that the band of a figure `width` pixels wide holds at the
+    /// legend size `size`.
+    fn lines(&self, width: f64, size: f64) -> usize {
+        match self {
+            Self::Line => 1,
+            Self::Known(note) if note.is_empty() => 0,
+            Self::Known(note) => count_lines(note, width, size).len(),
+            Self::InFigure => 0,
+        }
+    }
+}
+
+/// Return the height in pixels of a band at the bottom of a figure that holds `lines` count-note
+/// lines of the legend size `size`, as [`write_count_lines`] writes them: one line step per line
+/// and 2 pixels, or nothing without a line.
+pub(crate) fn count_band(lines: usize, size: f64) -> f64 {
+    if lines == 0 {
+        0.0
+    } else {
+        lines as f64 * (size + COUNT_LINE_GAP) + 2.0
+    }
+}
+
 /// Decorations and layout rules of one figure. Defaults suit a Cartesian data plot.
 #[derive(Clone, Debug)]
 pub(crate) struct Decor {
@@ -452,6 +498,9 @@ pub(crate) struct Decor {
     pub(crate) top_band: Option<f64>,
     /// Plural noun of the counted items in the count note, such as "samples" or "members".
     pub(crate) items: &'static str,
+    /// Where the count note goes and how many lines its band holds. Default: one line
+    /// ([`CountNote::Line`]).
+    pub(crate) count_note: CountNote,
     /// Reserve the band of the horizontal-axis label also when the label is empty, so panels
     /// of one matrix row get the same data height.
     pub(crate) reserve_x_label: bool,
@@ -503,6 +552,7 @@ impl Default for Decor {
             left_margin: None,
             top_band: None,
             items: "items",
+            count_note: CountNote::Line,
             reserve_x_label: false,
             reserved_note: None,
             reserve_title: false,
@@ -540,6 +590,8 @@ pub(crate) struct Canvas {
     /// Text sizes and interpreter of the figure, from its [`FigureOptions`].
     pub(crate) text: FigureText,
     items: &'static str,
+    /// The count note rule of [`Decor::count_note`].
+    count_note: CountNote,
 }
 
 /// Return whether both axis labels end with the same unit in parentheses, such as "(mm)".
@@ -640,9 +692,33 @@ pub(crate) fn markup_clauses<'a>(markup: &'a str, separators: &[char]) -> Vec<&'
 }
 
 /// Return the count note of a figure: how many items are shown and how many were omitted
-/// because a required value was not finite. Every figure ends with this note.
+/// because a required value was not finite. A figure writes it only when it omits an item (see
+/// [`CountNote`]).
 pub(crate) fn count_note(items: &str, shown: usize, omitted: usize) -> String {
     format!("{items} shown: {shown}; omitted as nonfinite: {omitted}")
+}
+
+/// Return the one count note of a figure of several panels, or an empty note when no panel omits
+/// an item (see [`CountNote`]).
+///
+/// `plotted` and `skipped` sum the panel counts, so an item in several panels counts once per
+/// panel; the note says so. With `scaled`, a panel can also omit an item whose zero or negative
+/// value a logarithmic axis cannot show, and the note names both reasons.
+pub(crate) fn panels_count_note(
+    items: &str,
+    plotted: usize,
+    skipped: usize,
+    scaled: bool,
+) -> String {
+    if skipped == 0 {
+        return String::new();
+    }
+    let reason = if scaled {
+        "nonfinite or nonpositive on a log axis"
+    } else {
+        "nonfinite"
+    };
+    format!("{items} shown, summed over the panels: {plotted}; omitted as {reason}: {skipped}")
 }
 
 /// Return the count note of [`count_note`], followed by the count of items omitted because a
@@ -835,6 +911,11 @@ impl Canvas {
         }
         let has_x_label = decor.axes && !axes.x_label.is_empty();
         let has_y_label = decor.axes && decor.vertical_axis && !axes.y_label.is_empty();
+        // The count-note band: one line is the legend size and 6 pixels.
+        let count_band = count_band(
+            decor.count_note.lines(figure_width, text.legend),
+            text.legend,
+        );
         let bottom = if decor.axes {
             let label_band = has_x_label || decor.reserve_x_label;
             let tick_band = if decor.x_tick_labels {
@@ -842,10 +923,9 @@ impl Canvas {
             } else {
                 8.0
             };
-            // The count note line: the legend size and 6 pixels.
-            tick_band + if label_band { text.label + 10.0 } else { 0.0 } + text.legend + 6.0
+            tick_band + if label_band { text.label + 10.0 } else { 0.0 } + count_band
         } else {
-            text.legend + 12.0
+            count_band + 6.0
         } + decor.reserved_note.as_ref().map_or(0.0, |note| {
             count_lines(note, figure_width, text.legend).len() as f64
                 * (text.legend + COUNT_LINE_GAP)
@@ -1273,6 +1353,7 @@ impl Canvas {
             figure_height,
             text,
             items: decor.items,
+            count_note: decor.count_note.clone(),
         })
     }
 
@@ -1319,9 +1400,14 @@ impl Canvas {
         )
     }
 
-    /// Close the data group and the document, and report item counts in a visible note.
+    /// Close the data group and the document. Write the count note of [`count_note`] when an
+    /// item is omitted (`skipped > 0`), as the [`CountNote`] rule of the canvas allows.
     pub(crate) fn finish(self, plotted: usize, skipped: usize) -> SvgPlot {
-        let note = count_note(self.items, plotted, skipped);
+        let note = if skipped > 0 {
+            count_note(self.items, plotted, skipped)
+        } else {
+            String::new()
+        };
         self.finish_with_note(&note, plotted, skipped)
     }
 
@@ -1335,43 +1421,67 @@ impl Canvas {
         nonfinite: usize,
         nonpositive: usize,
     ) -> SvgPlot {
-        let note = scaled_count_note(self.items, plotted, nonfinite, nonpositive);
+        let note = if nonfinite + nonpositive > 0 {
+            scaled_count_note(self.items, plotted, nonfinite, nonpositive)
+        } else {
+            String::new()
+        };
         self.finish_with_note(&note, plotted, nonfinite + nonpositive)
     }
 
-    /// Write an escaped note on the lines that [`Decor::reserved_note`] keeps above the count
-    /// note: centered, at the legend size, and wrapped to the figure width. The note must not be
+    /// Write an escaped note on the lines that [`Decor::reserved_note`] keeps above the count-note
+    /// band: centered, at the legend size, and wrapped to the figure width. The note must not be
     /// wider than the reserved text, or its first lines leave the reserved band. The data group
     /// stays open.
     pub(crate) fn note_above_count(&mut self, note: &str) {
         let lines = count_lines(note, self.figure_width, self.text.legend);
+        let below = self.count_note.lines(self.figure_width, self.text.legend);
         self.svg.push_str("</g>");
-        // The last note line sits one line step above the count note line.
+        // The last note line sits one line step above the count-note band.
         write_count_lines(
             &mut self.svg,
             &lines,
             self.figure_width,
-            self.figure_height - self.text.legend - COUNT_LINE_GAP,
+            self.figure_height - below as f64 * (self.text.legend + COUNT_LINE_GAP),
             self.text.legend,
         );
         self.svg.push_str("<g>");
     }
 
-    /// Close the data group and the document with a given count note (escaped markup).
+    /// Close the data group and the document with a given count note (escaped markup). An empty
+    /// note writes nothing. A [`CountNote::InFigure`] panel never writes the note: its figure
+    /// writes one note for all panels. A [`CountNote::Known`] note wraps to the figure width; a
+    /// [`CountNote::Line`] note stays on its one line.
     pub(crate) fn finish_with_note(
         mut self,
         note: &str,
         plotted: usize,
         skipped: usize,
     ) -> SvgPlot {
-        write!(
-            self.svg,
-            "</g><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{note}</text></g></svg>",
-            self.figure_width / 2.0,
-            self.figure_height - 7.0,
-            self.text.legend
-        )
-        .unwrap();
+        self.svg.push_str("</g>");
+        match &self.count_note {
+            _ if note.is_empty() => {}
+            CountNote::InFigure => {}
+            CountNote::Line => write!(
+                self.svg,
+                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{note}</text>",
+                self.figure_width / 2.0,
+                self.figure_height - 7.0,
+                self.text.legend
+            )
+            .unwrap(),
+            CountNote::Known(_) => {
+                let lines = count_lines(note, self.figure_width, self.text.legend);
+                write_count_lines(
+                    &mut self.svg,
+                    &lines,
+                    self.figure_width,
+                    self.figure_height,
+                    self.text.legend,
+                );
+            }
+        }
+        self.svg.push_str("</g></svg>");
         SvgPlot {
             svg: crate::coordinate_band::bound_coordinates(self.svg),
             plotted,
@@ -2802,8 +2912,9 @@ pub(crate) fn marker_with_edge(
 /// Paint of one [`MarkerShape`] glyph: an optional fill, an optional outline, and an opacity.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GlyphPaint {
-    /// Fill color; `None` draws an open glyph (white inside), or nothing without a positive
-    /// outline width. Stroke glyphs ignore it.
+    /// Fill color; `None` draws an open glyph with no face, so the marks below it stay visible
+    /// through it, or nothing without a positive outline width. An open marker that must hide a
+    /// line below it passes `Some(BACKGROUND_COLOR)`, a white face. Stroke glyphs ignore it.
     pub(crate) fill: Option<[u8; 3]>,
     /// Outline color and width in pixels; stroke glyphs (plus, cross) use it as their stroke, and
     /// a zero width draws no stroke glyph.
@@ -2820,12 +2931,12 @@ pub(crate) struct GlyphPaint {
 /// `2.694 r` centered on their centroid; pentagon circumradius `1.150 r`; hexagon circumradius
 /// `1.100 r`; filled plus and cross arms of half length `1.189 r` and half width `0.396 r`. The dot
 /// is half the circle radius. The plus and cross strokes reach `0.95 r` from the center.
-/// An open glyph (no fill) is white inside with a colored outline.
+/// An open glyph (no fill) has a colored outline and no face, as Matplotlib draws a marker with
+/// face color `none`: two close open glyphs both show their outlines.
 ///
 /// A glyph without visible paint draws nothing: an open glyph whose outline is absent or has zero
 /// width, and a stroke glyph (plus, cross) of zero width. Matplotlib draws such a mark (no face
-/// color, zero line width) as nothing, also in its legend. The white inside of an open glyph
-/// would otherwise cover the marks below it without a visible shape.
+/// color, zero line width) as nothing, also in its legend.
 pub(crate) fn glyph_svg(
     svg: &mut String,
     shape: MarkerShape,
@@ -2881,7 +2992,7 @@ pub(crate) fn glyph_svg(
     if paint.fill.is_none() && paint.edge.is_none_or(|(_, width)| width <= 0.0) {
         return;
     }
-    let fill = paint.fill.map_or_else(|| BACKGROUND.to_string(), hex);
+    let fill = paint.fill.map_or_else(|| "none".to_string(), hex);
     let edge = paint
         .edge
         .map(|(color, width)| format!(" stroke=\"{}\" stroke-width=\"{width:.2}\"", hex(color)))

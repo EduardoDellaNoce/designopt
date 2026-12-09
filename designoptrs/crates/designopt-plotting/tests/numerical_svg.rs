@@ -704,7 +704,13 @@ fn scatter_matrix_footer_counts_samples() {
 #[test]
 fn scatter_matrix_layouts_choose_their_panels() {
     use designopt_plotting::{MatrixLayout, MatrixPairs, scatter_matrix_svg};
-    let samples = array![[0.1, 0.2, 0.3], [0.4, 0.5, 0.7], [0.8, 0.9, 0.2]];
+    // The nonfinite sample makes the footer note, which names the panels, appear.
+    let samples = array![
+        [0.1, 0.2, 0.3],
+        [0.4, 0.5, 0.7],
+        [0.8, 0.9, 0.2],
+        [f64::NAN, 0.5, 0.5]
+    ];
     let names = ["x1".to_string(), "x2".to_string(), "f1".to_string()];
     let draw = |pairs, measure_count| {
         scatter_matrix_svg(
@@ -724,9 +730,9 @@ fn scatter_matrix_layouts_choose_their_panels() {
     assert_eq!(lower.matches(">histogram of ").count(), 3);
     // Two of the three pairs, (x1, f1) and (x2, f1), pair a measure with a design variable.
     assert_eq!(lower.matches("fill=\"#7193BC\"").count(), 2);
-    assert!(lower.contains("3 samples, 3 scatter panels and 3 histograms"));
+    assert!(lower.contains("4 samples, 3 scatter panels and 3 histograms"));
     let split = draw(MatrixPairs::MeasureVariable, 1).unwrap().svg;
-    assert!(split.contains("3 samples, 2 scatter panels;"));
+    assert!(split.contains("4 samples, 2 scatter panels;"));
     assert!(!split.contains("histogram of"));
     assert!(draw(MatrixPairs::MeasureVariable, 0).is_err());
     assert!(draw(MatrixPairs::Full, 3).is_err());

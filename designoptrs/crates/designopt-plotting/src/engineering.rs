@@ -1045,15 +1045,16 @@ pub fn surrogate_calibration_svg(
         note: escape(&format!(
             "Gaussian central intervals of {n} predictions; band approximate and pointwise; below the band: undercoverage, above: overcoverage; causes include bias, interval width, and non-Gaussian errors"
         )),
+        // The footer counts observations, the data of this view, instead of drawn coverage levels.
+        count_note: crate::frame::CountNote::Known(if observed.len() > n {
+            crate::frame::count_note("observations", n, observed.len() - n)
+        } else {
+            String::new()
+        }),
         ..crate::diagnostic::DiagnosticExtras::default()
     };
     let mut plot =
         crate::diagnostic::diagnostic_layout(&series, &bands, &[], &panel, &axes, &extras)?;
-    // The footer counts observations, the data of this view, instead of drawn coverage levels.
-    plot.svg = plot.svg.replace(
-        &crate::frame::count_note("coverage levels", plot.plotted, plot.skipped),
-        &crate::frame::count_note("observations", n, observed.len() - n),
-    );
     plot.plotted = n;
     plot.skipped = observed.len() - n;
     Ok(plot)

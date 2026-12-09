@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, Placed, arrow_svg, at_end, bottom_aligned, check_background, check_records,
-    compose, coordinate_limits, draw_bounds_outline, end_result, entry, fitted_canvas, group,
-    pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
-    unavailable_entry, variable_names,
+    ARROW_HEAD, Captions, Placed, arrow_svg, at_end, bottom_aligned, check_background,
+    check_records, compose, coordinate_limits, draw_bounds_outline, end_result, entry,
+    fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame,
+    snapped_cell, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::{FieldLimits, contours_2d};
@@ -601,6 +601,11 @@ pub fn constraint_progress_svg(
         let violation = violation_panel(data, options, &axis, figure, size, None, None, true)?;
         return compose(
             &title,
+            Captions {
+                items: "records",
+                scaled: false,
+                ..Captions::default()
+            },
             figure.text(),
             size,
             1,
@@ -658,6 +663,11 @@ pub fn constraint_progress_svg(
     )?;
     compose(
         &title,
+        Captions {
+            items: "records",
+            scaled: false,
+            ..Captions::default()
+        },
         figure.text(),
         size,
         2,
@@ -961,6 +971,8 @@ fn design_panel(
         equal_aspect: equal,
         note: note.join("\n"),
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         ..Decor::default()
     };
     // The legend sits directly above the square plot; the caller aligns the panel at the bottom.
@@ -1232,6 +1244,8 @@ fn objective_panel(
         legend,
         integer_x: true,
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
         ..Decor::default()
     };
@@ -1352,6 +1366,8 @@ fn violation_panel(
         integer_x: true,
         note: note.join("\n"),
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
         ..Decor::default()
     };
@@ -1503,6 +1519,8 @@ fn history_objective_panel(
         legend,
         integer_x: true,
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
         ..Decor::default()
     };

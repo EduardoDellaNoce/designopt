@@ -163,19 +163,11 @@ fn structure_figure_names_drawn_layers_in_the_legend() {
     let legend: Vec<&str> = texts
         .iter()
         .map(String::as_str)
-        .filter(|text| {
-            text.contains("truss") && !text.starts_with("trusses shown")
-                || ["support wall", "applied load"].contains(text)
-        })
+        .filter(|text| text.contains("truss") || ["support wall", "applied load"].contains(text))
         .collect();
     assert_eq!(legend, expected);
     // 4 members times 3 displayed trusses.
     assert_eq!((plot.plotted, plot.skipped), (12, 0));
-    assert!(
-        texts
-            .iter()
-            .any(|text| text == "trusses shown: 3; bars per truss: 4")
-    );
     // The light initial grey and the sample cyan are darkened by the light-color rule.
     assert!(plot.svg.contains("stroke=\"#969696\""));
     assert!(plot.svg.contains("stroke=\"#52a3be\""));
@@ -268,11 +260,6 @@ fn three_dimensional_structure_draws_wall_and_arrow_heads() {
     assert_eq!(plot.svg.matches("<path color=\"").count(), 2);
     assert_eq!(plot.svg.matches("stroke-width=\"1.7\"").count(), 3);
     assert_eq!((plot.plotted, plot.skipped), (12, 0));
-    assert!(
-        texts(&plot)
-            .iter()
-            .any(|text| text == "trusses shown: 1; bars per truss: 12")
-    );
 }
 
 /// Each truss of a 3D scene writes its member numbers in its own text style.

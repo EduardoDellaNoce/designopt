@@ -567,7 +567,7 @@ pub(crate) fn title_note_size(text: FigureText) -> f64 {
 /// cells whose whole size has the shape nearest to its natural size.
 ///
 /// The natural size is `columns` cells of `figure.width` by the title band (with `notes` note
-/// lines, as in [`compose_with_notes`]) plus `rows` cells of `figure.height`. The cell width stays;
+/// lines) and the footer band of [`compose`] plus `rows` cells of `figure.height`. The cell width stays;
 /// the cell height changes so that the band plus the rows have the height of
 /// [`crate::style::nearest_shape_height`]. The cell height is at least 200 pixels, so a panel keeps
 /// room for its axes when the nearest shape is low: the 200-pixel minimum height of
@@ -579,7 +579,8 @@ pub(crate) fn snapped_cell(
     columns: usize,
 ) -> (u32, u32) {
     let text = figure.text();
-    let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * notes as f64).round();
+    let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * notes as f64).round()
+        + footer_band(0, text);
     let width = figure.width.saturating_mul(columns as u32);
     let natural = band + f64::from(figure.height) * rows as f64;
     let target = f64::from(crate::style::nearest_shape_height(width, natural));
@@ -590,7 +591,8 @@ pub(crate) fn snapped_cell(
 /// Return the cell size `(width, height)` in pixels of a composed figure of `rows` by `columns`
 /// cells whose whole size has the given `shape`, with `notes` note lines below the title.
 ///
-/// The cell width is `figure.width`; the cells fill the height of the shape below the title band.
+/// The cell width is `figure.width`; the cells fill the height of the shape between the title band
+/// and the footer band of [`compose`].
 /// A view whose design panels hold an equal-scaled plot below a legend uses it: the height of such
 /// a panel follows from its width, not from `figure.height`, and the view keeps the shape of the
 /// same view in DesignOptPy.
@@ -602,7 +604,8 @@ pub(crate) fn shaped_cell(
     shape: crate::style::FigureShape,
 ) -> (u32, u32) {
     let text = figure.text();
-    let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * notes as f64).round();
+    let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * notes as f64).round()
+        + footer_band(0, text);
     let width = f64::from(figure.width.saturating_mul(columns as u32));
     let height = ((width / shape.ratio()).round() - band) / rows as f64;
     (figure.width, height.round().max(200.0) as u32)
@@ -666,47 +669,68 @@ pub(crate) fn bottom_aligned(plot: SvgPlot, height: u32) -> Result<SvgPlot> {
     Ok(SvgPlot { svg, ..plot })
 }
 
-/// Compose panels into one figure of `rows` by `columns` cells of `cell` pixels, below a title band
-/// that every figure reserves, so the static view and every frame of a view have one root size
-/// whatever their title. The band is the title size of `text` plus 16 pixels, rounded to whole
-/// pixels. A panel is aligned to the top left of its
-/// first cell; a panel spanning several cells is as large as those cells. Panel identifiers stay
-/// unique.
+/// The texts of a composed figure around its cells, for [`compose`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Captions<'a> {
+    /// Escaped lines below the title, at the note size (see [`title_note_size`]), such as the
+    /// zoom caption of a static population view.
+    pub(crate) notes: &'a [String],
+    /// Plain footnotes below the cells, centered at the note size and wrapped to the figure width,
+    /// such as what the contour bands mean. Every frame of a view passes the same footnotes, so
+    /// the frames keep one size.
+    pub(crate) footnotes: &'a [String],
+    /// Plural noun of the items that the panels count, such as "records", for the count note.
+    pub(crate) items: &'a str,
+    /// True when a panel can omit an item because a logarithmic axis cannot show its zero or
+    /// negative value. The count note then names both reasons.
+    pub(crate) scaled: bool,
+}
+
+/// Return the height in pixels of the footer band of a composed figure: the footnote lines and
+/// the line of the count note, which every figure reserves (see [`compose`]).
+pub(crate) fn footer_band(footnote_lines: usize, text: FigureText) -> f64 {
+    crate::frame::count_band(footnote_lines + 1, title_note_size(text)).round()
+}
+
+/// Compose panels into one figure of `rows` by `columns` cells of `cell` pixels, between a title
+/// band and a footer band that every figure reserves, so the static view and every frame of a
+/// view have one root size whatever their title and counts.
+///
+/// The title band is the title size of `text` plus 16 pixels, and one note line (the note size
+/// plus 5 pixels) per caption note; only a figure with notes is taller than its frames. The footer
+/// band holds the footnote lines and one count-note line ([`footer_band`]). Both bands are rounded
+/// to whole pixels. A panel is aligned to the top left of its first cell; a panel spanning several
+/// cells is as large as those cells. Panel identifiers stay unique.
+///
+/// The panels write no count note of their own ([`crate::frame::CountNote::InFigure`]). The figure
+/// writes one count note in its reserved line, only when a panel omits an item: the panel counts
+/// summed, so an item in several panels counts once per panel.
 ///
 /// Output: the figure with the summed panel counts. Errors: an input error when the figure exceeds
 /// 32768 pixels per side or a panel is not a generated SVG document.
 pub(crate) fn compose(
     title: &str,
+    captions: Captions<'_>,
     text: FigureText,
     cell: (u32, u32),
     rows: usize,
     columns: usize,
     panels: Vec<Placed>,
 ) -> Result<SvgPlot> {
-    compose_with_notes(title, &[], text, cell, rows, columns, panels)
-}
-
-/// Compose panels as [`compose`] does, with `notes` as extra lines below the title, at the legend
-/// size of `text` (see [`title_note_size`]). The title band grows by one note line per note, the note
-/// size plus 5 pixels, so only a figure with notes (for
-/// example the zoom caption of a static population view) is taller than its frames. The band is
-/// rounded to whole pixels.
-pub(crate) fn compose_with_notes(
-    title: &str,
-    notes: &[String],
-    text: FigureText,
-    cell: (u32, u32),
-    rows: usize,
-    columns: usize,
-    panels: Vec<Placed>,
-) -> Result<SvgPlot> {
+    let notes = captions.notes;
     let note_size = title_note_size(text);
     let note_line = note_size + 5.0;
     let band = (text.title + 16.0 + note_line * notes.len() as f64).round();
     let width = cell.0 as usize * columns;
+    let footnote_lines: Vec<String> = captions
+        .footnotes
+        .iter()
+        .flat_map(|footnote| crate::panels::count_lines(&escape(footnote), width as f64, note_size))
+        .collect();
+    let footer = footer_band(footnote_lines.len(), text);
     // The height stays a number until it passes the size check, so a huge title size gives the
     // size error instead of an integer overflow.
-    let height = band + (cell.1 as usize * rows) as f64;
+    let height = band + (cell.1 as usize * rows) as f64 + footer;
     if width > 32768 || height > 32768.0 {
         return Err(invalid("progress figure exceeds 32768 pixels per side"));
     }
@@ -766,6 +790,29 @@ pub(crate) fn compose_with_notes(
         );
         plotted += placed.plot.plotted;
         skipped += placed.plot.skipped;
+    }
+    // The footnotes stand above the count-note line, which stays empty unless an item is omitted.
+    let mut footer_text = String::new();
+    crate::panels::write_count_lines(
+        &mut footer_text,
+        &footnote_lines,
+        width as f64,
+        height as f64 - (note_size + crate::panels::COUNT_LINE_GAP),
+        note_size,
+    );
+    let count = crate::frame::panels_count_note(captions.items, plotted, skipped, captions.scaled);
+    crate::panels::write_count_lines(
+        &mut footer_text,
+        &[count]
+            .into_iter()
+            .filter(|note| !note.is_empty())
+            .collect::<Vec<_>>(),
+        width as f64,
+        height as f64,
+        note_size,
+    );
+    if !footer_text.is_empty() {
+        write!(svg, "<g font-family=\"{FONT_FAMILY}\">{footer_text}</g>").unwrap();
     }
     svg.push_str("</svg>");
     Ok(SvgPlot {

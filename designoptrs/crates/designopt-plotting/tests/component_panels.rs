@@ -87,6 +87,36 @@ fn component_boxes_draw_one_panel_per_component() {
     assert_eq!((plot.plotted, plot.skipped), (2, 0));
 }
 
+/// A tile grid of 3-D panels writes the note of a normalized camera once.
+#[test]
+fn normalized_camera_note_appears_once_per_grid() {
+    let lower = [0.0; 6];
+    let upper = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let style = ComponentPlotOptions {
+        columns: Some(2),
+        camera: Some(Camera3d {
+            normalize_axes: true,
+            ..Camera3d::default()
+        }),
+        ..ComponentPlotOptions::default()
+    };
+    let plot = component_boxes_svg(
+        &lower,
+        &upper,
+        &[vec![0, 1, 2], vec![3, 4, 5]],
+        &[],
+        &style,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
+    check_xml(&plot);
+    assert_eq!(
+        plot.svg.matches("each axis normalized separately").count(),
+        1
+    );
+}
+
 /// An overlay draws every component box on one pair of axes and needs one coordinate count.
 #[test]
 fn component_overlay_draws_every_component_on_one_axes() {
@@ -112,11 +142,6 @@ fn component_overlay_draws_every_component_on_one_axes() {
     assert_eq!(plot.svg.matches(OUTLINE).count(), 2);
     let texts = texts(&plot);
     assert!(texts.iter().any(|text| text == "thickness 1 (mm)"));
-    assert!(
-        texts
-            .iter()
-            .any(|text| text == "boxes shown: 2; omitted as nonfinite: 0")
-    );
     assert_eq!((plot.plotted, plot.skipped), (2, 0));
     assert!(matches!(
         component_boxes_svg(

@@ -4,15 +4,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    PairLimits, Placed, check_records, compose_with_notes, draw_bounds_outline,
-    draw_unavailable_pattern, entry, group, pair_panel_limits, panel_options, shown_frame,
-    title_note_size, unavailable_entry, variable_names,
+    Captions, PairLimits, Placed, check_records, compose, draw_bounds_outline,
+    draw_unavailable_pattern, entry, footer_band, group, pair_panel_limits, panel_options,
+    shown_frame, title_note_size, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::fonts::text_width;
-use crate::frame::{
-    Handle, LegendEntry, Shape, count_note, draw_legend, marker_with_edge, open_marker_svg,
-};
+use crate::frame::{Handle, LegendEntry, Shape, draw_legend, marker_with_edge, open_marker_svg};
 use crate::landscape::ObjectiveBackground;
 use crate::population_stages::{ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
 use crate::style::{BACKGROUND, BLUE, FONT_FAMILY, MEMBER_EDGE_COLOR, TEXT};
@@ -260,8 +258,9 @@ struct PanelPlan {
 /// # Counts
 ///
 /// Each panel counts its drawn members; a member with a nonfinite coordinate of the pair is counted
-/// as skipped. Contours and edge triangles add no count. A panel with a skipped member writes the
-/// note "current and next positions shown: {n}; omitted as nonfinite: {m}" below its axes.
+/// as skipped. Contours and edge triangles add no count. When a panel skips a member, the figure
+/// writes one note below the panels: "current and next positions shown, summed over the panels:
+/// {n}; omitted as nonfinite: {m}".
 ///
 /// # Errors
 ///
@@ -367,10 +366,17 @@ pub fn population_progress_svg(
         0.5 * (0.8 * area).sqrt() * 4.0 / 3.0,
     );
     let contour = data.contour.filter(|_| dimension == 2);
-    if contour.is_some() {
-        // The reader learns what the bands are without a legend entry for each level.
-        caption.push(CONTOUR_NOTE.to_string());
-    }
+    // The reader learns what the bands are from a footnote, without a legend entry for each level.
+    let footnotes: Vec<String> = contour
+        .map(|_| CONTOUR_NOTE.to_string())
+        .into_iter()
+        .collect();
+    let captions = Captions {
+        notes: &caption,
+        footnotes: &footnotes,
+        items: "current and next positions",
+        scaled: false,
+    };
     let unavailable = contour.is_some_and(|c| !c.lines().omitted_cells.is_empty());
     let text = figure.text();
     let mut legend = Vec::new();
@@ -453,7 +459,7 @@ pub fn population_progress_svg(
     if matrix > 1 {
         return compose_matrix(
             &title,
-            &caption,
+            captions,
             text,
             band,
             (figure.height, lower_by),
@@ -481,7 +487,16 @@ pub fn population_progress_svg(
     };
     // The nearest shape whose cells hold the needed width wins, so the data areas keep their
     // size; the free width is split on both sides of each data area.
-    let figure_height = band + f64::from(figure.height) * matrix as f64;
+    // The footnotes wrap at the figure width, which is known only from the shape: the band is
+    // estimated at the cell width of the request.
+    let footnote_lines: usize = footnotes
+        .iter()
+        .map(|f| {
+            crate::panels::count_lines(f, f64::from(figure.width), title_note_size(text)).len()
+        })
+        .sum();
+    let figure_height =
+        band + footer_band(footnote_lines, text) + f64::from(figure.height) * matrix as f64;
     let natural = (needed * matrix as f64 / figure_height).ln();
     let nearest = |wide_enough: bool| {
         crate::style::FigureShape::ALL
@@ -508,7 +523,7 @@ pub fn population_progress_svg(
             column: plan.cell[1],
         });
     }
-    compose_with_notes(&title, &caption, text, cell, matrix, matrix, panels)
+    compose(&title, captions, text, cell, matrix, matrix, panels)
 }
 
 /// Note below the title of a view with an objective landscape: what the bands mean.
@@ -536,7 +551,7 @@ type CellDraw<'a> = dyn Fn(&PanelPlan, usize, (u32, u32)) -> Result<(SvgPlot, f6
 #[allow(clippy::too_many_arguments)]
 fn compose_matrix(
     title: &str,
-    notes: &[String],
+    captions: Captions<'_>,
     text: crate::FigureText,
     band: f64,
     (cell_height, lower_by): (u32, f64),
@@ -545,6 +560,7 @@ fn compose_matrix(
     draw: &CellDraw<'_>,
     legend: Option<(&[LegendEntry], f64)>,
 ) -> Result<SvgPlot> {
+    let notes = captions.notes;
     let matrix = plans.iter().map(|plan| plan.cell[0]).max().unwrap_or(0) + 1;
     let probe_width = 32768u32.min(cell_height.saturating_mul(4).max(400));
     let mut widths = vec![0u32; matrix];
@@ -564,7 +580,13 @@ fn compose_matrix(
     }
     let upper = (f64::from(cell_height) - lower_by).round().max(1.0) as u32;
     let grid_width: f64 = widths.iter().map(|&w| f64::from(w)).sum();
-    let grid_height = f64::from(upper) * (matrix - 1) as f64 + f64::from(cell_height);
+    let footnote_lines: Vec<String> = captions
+        .footnotes
+        .iter()
+        .flat_map(|f| crate::panels::count_lines(&escape(f), grid_width, title_note_size(text)))
+        .collect();
+    let footer = footer_band(footnote_lines.len(), text);
+    let grid_height = f64::from(upper) * (matrix - 1) as f64 + f64::from(cell_height) + footer;
     let natural = grid_width / (band + grid_height);
     let ratio = crate::style::FigureShape::ALL
         .into_iter()
@@ -669,6 +691,23 @@ fn compose_matrix(
             nest(&mut svg, &plot, count, column_x[1], row_y(0))?;
             count += 1;
         }
+    }
+    // The footnotes and the one count note of the figure, as `compose` writes them.
+    let note_size = title_note_size(text);
+    let count = crate::frame::panels_count_note(captions.items, plotted, skipped, captions.scaled);
+    let mut footer_text = String::new();
+    crate::panels::write_count_lines(
+        &mut footer_text,
+        &footnote_lines,
+        width,
+        height - (note_size + crate::panels::COUNT_LINE_GAP),
+        note_size,
+    );
+    if !count.is_empty() {
+        crate::panels::write_count_lines(&mut footer_text, &[count], width, height, note_size);
+    }
+    if !footer_text.is_empty() {
+        write!(svg, "<g font-family=\"{FONT_FAMILY}\">{footer_text}</g>").unwrap();
     }
     svg.push_str("</svg>");
     Ok(SvgPlot {
@@ -952,6 +991,8 @@ impl PanelDraw<'_, '_> {
             legend: self.legend,
             equal_aspect: plan.equal,
             items: "members",
+            // The figure writes one count note for all panels.
+            count_note: crate::frame::CountNote::InFigure,
             x_tick_labels: bottom,
             y_tick_labels: left,
             left_margin: self
@@ -1023,17 +1064,8 @@ impl PanelDraw<'_, '_> {
             canvas.svg.push_str("<g>");
         }
         let data_area = (canvas.left, canvas.width);
-        // The count note appears only when a member has a nonfinite coordinate of the pair.
-        let note = if skipped > 0 {
-            count_note("current and next positions", plotted, skipped)
-        } else {
-            String::new()
-        };
-        Ok((
-            canvas.finish_with_note(&note, plotted, skipped),
-            data_area.0,
-            data_area.1,
-        ))
+        // The figure writes one count note for all panels.
+        Ok((canvas.finish(plotted, skipped), data_area.0, data_area.1))
     }
 }
 

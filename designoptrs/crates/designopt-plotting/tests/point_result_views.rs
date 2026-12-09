@@ -331,7 +331,7 @@ fn logarithmic_iteration_axis_omits_and_counts_the_initial_row() {
         logarithmic
             .figure
             .svg
-            .contains("omitted as nonpositive on a log axis: 3")
+            .contains("omitted as nonfinite or nonpositive on a log axis: 4")
     );
     parse(&logarithmic.figure.svg);
 }
@@ -382,7 +382,7 @@ fn pareto_archive_counts_archive_rows_and_skips_invalid_members() {
     assert!(
         logarithmic
             .svg
-            .contains("omitted as nonpositive on a log axis: 1")
+            .contains("omitted as nonfinite or nonpositive on a log axis: 2")
     );
     parse(&logarithmic.svg);
 }

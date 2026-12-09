@@ -164,10 +164,6 @@ fn region_layers_draw_slices_and_boxes_below_the_truss() {
     assert_eq!(plot.plotted, 4 + triangles + 1);
     assert!(
         plot.svg
-            .contains("trusses shown: 1; bars per truss: 4; solution space layers: 1")
-    );
-    assert!(
-        plot.svg
             .contains("planar-trimming component solution spaces")
     );
 }

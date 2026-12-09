@@ -57,10 +57,6 @@ fn contour_overlay_draws_layers_beneath_series_and_counts_only_series() {
     .unwrap();
     parse(&plot.svg);
     assert_eq!((plot.plotted, plot.skipped), (4, 0));
-    assert!(
-        plot.svg
-            .contains("data points shown: 4; omitted as nonfinite: 0")
-    );
     for label in ["level one", "path"] {
         assert_eq!(
             plot.svg.matches(&format!(">{label}</text>")).count(),

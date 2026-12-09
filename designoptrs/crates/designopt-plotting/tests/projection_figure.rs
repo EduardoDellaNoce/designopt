@@ -201,7 +201,7 @@ fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
     let plot = draw(&fixture(), &style).unwrap();
     // An area of 144 square points is a radius of 8.33 pixels; 2.16 points are 3 pixels.
     let ring = format!(
-        "r=\"8.33\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"3.00\" opacity=\"0.35\"",
+        "r=\"8.33\" fill=\"none\" stroke=\"{}\" stroke-width=\"3.00\" opacity=\"0.35\"",
         hex(INFEASIBLE_RING_COLOR)
     );
     assert_eq!(plot.svg.matches(&ring).count(), 2, "two infeasible rows");
@@ -276,7 +276,7 @@ fn stroke_marks_take_the_face_paint() {
     );
     // The open triangle of requirement 2 and the open square of requirement 3, each in the plot
     // and in its legend key.
-    let open = format!("fill=\"#ffffff\" stroke=\"{}\"", hex(color));
+    let open = format!("fill=\"none\" stroke=\"{}\"", hex(color));
     assert_eq!(plot.svg.matches(&open).count(), 4, "open shapes");
 }
 
