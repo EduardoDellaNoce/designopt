@@ -1963,7 +1963,7 @@ fn evaluations_view(
             .count();
         figure.legend.push(Key::Line {
             text: format!("other runs ({others})"),
-            stroke: Stroke::exact(CONTEXT_COLOR, 0.8),
+            stroke: Stroke::exact(CONTEXT_COLOR, curve_line(sizes, 0.8)),
             glyph: Some((MarkerShape::Circle, CONTEXT_PAINT)),
         });
     }
