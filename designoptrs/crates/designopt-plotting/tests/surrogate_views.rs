@@ -20,6 +20,9 @@ use ndarray::{Array2, ArrayView2, array};
 use serde_json::Value;
 use std::path::Path;
 
+#[path = "support/svg_elements.rs"]
+mod svg_elements;
+
 /// Read one reference-vector file of this crate as JSON.
 fn reference_vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -813,13 +816,15 @@ fn training_keys_copy_the_class_marker_radius() -> Result<()> {
         &AxesOptions::default(),
     )?;
     // The accepted group is drawn as circles: two plotted markers and one legend key.
-    let radii: Vec<&str> = plot
-        .svg
-        .split("<circle ")
-        .skip(1)
-        .filter_map(|rest| rest.split(" r=\"").nth(1)?.split('"').next())
+    let radii: Vec<f64> = svg_elements::elements(&plot.svg)
+        .iter()
+        .filter(|e| e.name == "circle")
+        .map(|circle| circle.number("r"))
         .collect();
     assert_eq!(radii.len(), 3, "{radii:?}");
-    assert!(radii.iter().all(|r| *r == radii[0]), "{radii:?}");
+    assert!(
+        radii.iter().all(|r| (r - radii[0]).abs() < 0.01),
+        "{radii:?}"
+    );
     Ok(())
 }

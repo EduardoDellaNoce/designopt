@@ -12,6 +12,9 @@ use ndarray::{Array1, Array2};
 use serde_json::Value;
 use std::path::Path;
 
+#[path = "support/svg_elements.rs"]
+mod svg_elements;
+
 /// Read one reference vector of this crate.
 fn vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -694,30 +697,83 @@ fn stage_keys_follow_the_legend_size_and_the_plotted_radius() {
     let svg = population_stage_svg(&history, Some(0), None, &named(2), &plot)
         .unwrap()
         .svg;
-    // The links key is a line as long as the key: 1.6 times 20 pixels.
-    assert!(svg.contains("h32.00\""));
+    let elements = svg_elements::elements(&svg);
+    // The links key is the path just before its entry text: 1.6 times 20 pixels long.
+    let text = elements
+        .iter()
+        .position(|e| e.name == "text" && e.markup.starts_with("links to its"))
+        .unwrap();
+    let key = &elements[text - 1];
+    assert_eq!(key.name, "path");
+    let length = horizontal_extent(&key.attributes["d"]);
+    assert!((length - 32.0).abs() < 0.01, "{length}");
     // Each circle style (fill, outline, and dashes) has one radius, in the panel and in its key.
-    let mut radii: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for circle in svg.split("<circle ").skip(1) {
-        let tag = circle.split("/>").next().unwrap();
-        let radius = tag
-            .split(" r=\"")
-            .nth(1)
-            .unwrap()
-            .split('"')
-            .next()
-            .unwrap();
-        let style = tag
-            .split(" r=\"")
-            .nth(1)
-            .unwrap()
-            .split_once('"')
-            .unwrap()
-            .1;
-        let entry = radii.entry(style.to_string()).or_default();
-        if !entry.iter().any(|r| r == radius) {
-            entry.push(radius.to_string());
+    let mut radii: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
+    for circle in elements.iter().filter(|e| e.name == "circle") {
+        let mut style = circle.attributes.clone();
+        for place in ["cx", "cy", "r"] {
+            style.remove(place);
+        }
+        let radius = circle.number("r");
+        let entry = radii.entry(format!("{style:?}")).or_default();
+        if !entry.iter().any(|&r| (r - radius).abs() < 0.01) {
+            entry.push(radius);
         }
     }
     assert!(radii.values().all(|r| r.len() == 1), "{radii:?}");
+}
+
+/// Return the horizontal extent of an SVG path of straight segments (`M`, `L`, `H`, `V`, and
+/// their relative forms).
+fn horizontal_extent(d: &str) -> f64 {
+    let mut commands: Vec<(char, Vec<f64>)> = Vec::new();
+    let mut number = String::new();
+    let flush = |number: &mut String, commands: &mut Vec<(char, Vec<f64>)>| {
+        if !number.is_empty() {
+            let value = number.parse().expect("path number");
+            commands.last_mut().expect("path command").1.push(value);
+            number.clear();
+        }
+    };
+    for c in d.chars() {
+        if c.is_ascii_alphabetic() && c != 'e' && c != 'E' {
+            flush(&mut number, &mut commands);
+            commands.push((c, Vec::new()));
+        } else if c == ',' || c.is_whitespace() {
+            flush(&mut number, &mut commands);
+        } else if c == '-' && !number.is_empty() && !number.ends_with(['e', 'E']) {
+            flush(&mut number, &mut commands);
+            number.push(c);
+        } else {
+            number.push(c);
+        }
+    }
+    flush(&mut number, &mut commands);
+    let mut x = 0.0;
+    let mut xs = Vec::new();
+    for (command, values) in commands {
+        match command {
+            'M' | 'L' => values.chunks(2).for_each(|p| {
+                x = p[0];
+                xs.push(x);
+            }),
+            'm' | 'l' => values.chunks(2).for_each(|p| {
+                x += p[0];
+                xs.push(x);
+            }),
+            'H' => values.iter().for_each(|&v| {
+                x = v;
+                xs.push(x);
+            }),
+            'h' => values.iter().for_each(|&v| {
+                x += v;
+                xs.push(x);
+            }),
+            'V' | 'v' => {}
+            other => panic!("unsupported path command {other}"),
+        }
+    }
+    let low = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    high - low
 }

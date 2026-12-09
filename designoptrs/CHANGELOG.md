@@ -45,6 +45,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   fewer columns when a column would be narrower than 300 pixels: a single-column pair stacks into a
   double-portrait figure 340 pixels wide, and an objective triangle that does not fit becomes the
   grid. Pass the former panel width times the column count to keep a wide view.
+- A grid cell of `objective_progress_svg` grows when its legend needs more room, so the static
+  view and every frame of a many-variable grid render at one size.
+- The "local view" leader label of `gradient_progress_svg` stays inside the whole-space panel.
 - SSO panel titles and row headings take the axis-label size, not a smaller one, and SSO notes take
   the legend size. The SSO run-history, comparison, and batch views follow their width class.
 - Every title, axis label, legend entry, and note goes through one markup rule: a `$...$` span is

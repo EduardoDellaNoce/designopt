@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{LegendGrid, handle_spots};
+use crate::svg_elements;
 
 /// A legend grid aligns the entries of each column, as a Matplotlib legend does.
 #[test]
@@ -37,33 +38,39 @@ fn key_of_a_small_marker_draws_three_glyphs() {
     assert_eq!(handle_spots(0.0, 5.0, 3.0, 10.0), [(8.0, 5.0)]);
 }
 
-/// Return the start-anchored texts of an SVG document as `(x, size, markup)`.
-fn start_texts(svg: &str) -> Vec<(f64, f64, String)> {
-    svg.split("<text x=\"")
-        .skip(1)
-        .filter_map(|rest| {
-            let (x, rest) = rest.split_once('"')?;
-            let (_, rest) = rest.strip_prefix(" y=\"")?.split_once('"')?;
-            let (size, rest) = rest.strip_prefix(" font-size=\"")?.split_once('"')?;
-            let markup = rest.strip_prefix('>')?.split("</text>").next()?;
-            Some((x.parse().ok()?, size.parse().ok()?, markup.to_string()))
-        })
-        .collect()
-}
-
-/// Assert that every start-anchored text of `svg` that `checked` accepts lies inside
-/// `[0, width]`, and that one text at least is checked.
+/// Assert that every horizontal text of `svg` that `checked` accepts lies inside `[0, width]`,
+/// and that one text at least is checked.
 fn assert_texts_inside(svg: &str, width: f64, checked: impl Fn(&str) -> bool) {
-    let texts: Vec<_> = start_texts(svg)
-        .into_iter()
-        .filter(|(_, _, markup)| checked(markup))
+    let elements = svg_elements::elements(svg);
+    let texts: Vec<usize> = (0..elements.len())
+        .filter(|&i| {
+            elements[i].name == "text" && !elements[i].attributes.contains_key("transform")
+        })
+        .filter(|&i| checked(&elements[i].markup))
         .collect();
     assert!(!texts.is_empty());
-    for (x, size, markup) in texts {
-        let end = x + crate::fonts::text_width(&markup, size);
+    for i in texts {
+        let text = &elements[i];
+        let size: f64 = svg_elements::inherited(&elements, i, "font-size")
+            .expect("font size")
+            .parse()
+            .expect("numeric font size");
+        let length = crate::fonts::text_width(&text.markup, size);
+        let anchor = text
+            .attributes
+            .get("text-anchor")
+            .map_or("start", String::as_str);
+        let start = text.number("x")
+            - match anchor {
+                "middle" => length / 2.0,
+                "end" => length,
+                _ => 0.0,
+            };
+        let end = start + length;
         assert!(
-            x >= 0.0 && end <= width,
-            "{markup:?} spans [{x:.2}, {end:.2}], outside [0, {width}]"
+            start >= 0.0 && end <= width,
+            "{:?} spans [{start:.2}, {end:.2}], outside [0, {width}]",
+            text.markup
         );
     }
 }

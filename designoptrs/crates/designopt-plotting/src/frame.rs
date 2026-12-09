@@ -522,6 +522,9 @@ impl Default for Decor {
     }
 }
 
+/// Smallest room in pixels for the data area of a [`Canvas`]: a lower room is an input error.
+pub(crate) const MIN_DATA_ROOM: f64 = 60.0;
+
 /// An SVG document under construction with a clipped data group.
 ///
 /// `x` and `y` hold the axis ranges in scaled values (see [`AxisScale`]); with linear scales,
@@ -907,8 +910,8 @@ impl Canvas {
         };
         let mut height = figure_height - top - bottom;
         if let Some(cap) = decor.max_data_height {
-            let capped = height.min(cap.max(60.0));
-            // A lower figure takes the nearest figure shape whose data area keeps 60 pixels and
+            let capped = height.min(cap.max(MIN_DATA_ROOM));
+            // A lower figure takes the nearest figure shape that keeps the smallest data room and
             // the figure keeps at most the requested height. Without one, the cap stays exact.
             height = capped;
             if decor.snap_capped_height && capped < figure_height - top - bottom {
@@ -917,7 +920,7 @@ impl Canvas {
                 let nearest = crate::style::FigureShape::ALL
                     .into_iter()
                     .map(|shape| (figure_width / shape.ratio()).round())
-                    .filter(|&shaped| shaped - bands >= 60.0 && shaped <= figure_height)
+                    .filter(|&shaped| shaped - bands >= MIN_DATA_ROOM && shaped <= figure_height)
                     .min_by(|a, b| {
                         ((figure_width / a).ln() - natural)
                             .abs()
@@ -931,7 +934,7 @@ impl Canvas {
         // The room for the data area. One screen scale can make the data area lower; the figure
         // keeps the room, and the data area is centered in it below.
         let room_height = height;
-        if height < 60.0 {
+        if height < MIN_DATA_ROOM {
             return Err(invalid(
                 "figure is too small for its title, legend, and axes: increase the height or use a figure grid",
             ));

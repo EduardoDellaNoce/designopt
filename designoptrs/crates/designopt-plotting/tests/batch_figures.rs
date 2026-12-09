@@ -11,6 +11,9 @@ use designopt_plotting::{DesignOptError, SsoPhase, SsoRunHistory, SsoRunKind};
 use serde_json::Value;
 use std::path::Path;
 
+#[path = "support/svg_elements.rs"]
+mod svg_elements;
+
 /// Return a one-iteration box history with the given total evaluations, purity, and measure.
 fn one_iteration(cost: usize, purity: f64, measure: f64) -> SsoRunHistory {
     SsoRunHistory {
@@ -454,9 +457,17 @@ fn other_runs_key_draws_three_small_glyphs() {
         .iter()
         .find(|view| view.name.ends_with("Evaluations"))
         .unwrap();
-    let svg = parsed(&view.plot.svg);
-    // The key is the line path and its glyphs just before the entry text.
-    let before_text = svg.split(">other runs (").next().unwrap();
-    let key = before_text.rsplit("<path d=\"M").next().unwrap();
-    assert_eq!(key.matches("<circle ").count(), 3, "{key}");
+    let elements = svg_elements::elements(&view.plot.svg);
+    let text = elements
+        .iter()
+        .position(|e| e.name == "text" && e.markup.starts_with("other runs ("))
+        .unwrap();
+    // The key is the line and its glyphs just before the entry text.
+    let glyphs = elements[..text]
+        .iter()
+        .rev()
+        .take_while(|e| e.name != "path")
+        .filter(|e| e.name == "circle")
+        .count();
+    assert_eq!(glyphs, 3);
 }

@@ -1004,27 +1004,41 @@ fn whole_panel(
     )
     .unwrap();
     let size = canvas.text.text * 11.0 / 12.0;
+    // The local panel stands left of this panel, or above it in one column.
+    let label = if fitted_columns(figure.width, 2) == 2 {
+        "local view (left panel)"
+    } else {
+        "local view (upper panel)"
+    };
+    // The label starts beside the leader tip, on the side that the leader points to. The data
+    // area clips it, so it then moves inside that area, with room for its halo; the tip stays.
+    let label_width = crate::fonts::text_width(label, size);
+    let preferred = if toward[0] > 0.0 {
+        tip.0 + 2.0
+    } else if toward[0] < 0.0 {
+        tip.0 - 2.0 - label_width
+    } else {
+        tip.0 - label_width / 2.0
+    };
+    let baseline = if toward[1] > 0.0 {
+        tip.1
+    } else {
+        tip.1 + size * 0.8
+    };
+    // The ascent of the text is about 0.8 and its descent about 0.25 of the font size.
+    let pad = 4.0;
+    let left = preferred
+        .min(canvas.left + canvas.width - pad - label_width)
+        .max(canvas.left + pad);
+    let baseline = baseline
+        .min(canvas.top + canvas.height - pad - 0.25 * size)
+        .max(canvas.top + pad + 0.8 * size);
     halo_text(
         &mut window,
-        tip.0 + 2.0 * toward[0],
-        if toward[1] > 0.0 {
-            tip.1
-        } else {
-            tip.1 + size * 0.8
-        },
-        if toward[0] > 0.0 {
-            "start"
-        } else if toward[0] < 0.0 {
-            "end"
-        } else {
-            "middle"
-        },
-        // The local panel stands left of this panel, or above it in one column.
-        if fitted_columns(figure.width, 2) == 2 {
-            "local view (left panel)"
-        } else {
-            "local view (upper panel)"
-        },
+        left,
+        baseline,
+        "start",
+        label,
         NEUTRAL_COLOR,
         size,
     );

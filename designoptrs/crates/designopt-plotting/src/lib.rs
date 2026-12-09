@@ -1294,3 +1294,8 @@ impl Axis {
         }
     }
 }
+
+// The SVG element reader of the behavior tests, shared with the private tests.
+#[cfg(test)]
+#[path = "../tests/support/svg_elements.rs"]
+mod svg_elements;
