@@ -745,7 +745,11 @@ fn matrix_notes_wrap_at_a_large_legend_size() {
             .expect(start)
     };
     let first = line("4 samples, 2 scatter panels and 2 histograms;");
-    assert!(!drawn[first].text.contains("nonfinite"), "{:?}", drawn[first]);
+    assert!(
+        !drawn[first].text.contains("nonfinite"),
+        "{:?}",
+        drawn[first]
+    );
     assert!(line("with a nonfinite value: 0") > first);
     let box_note = line("a box projection also contains");
     assert!(
