@@ -35,6 +35,7 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import RendererBase
 from matplotlib.backends.backend_agg import RendererAgg
+from matplotlib.backends.backend_mixed import MixedModeRenderer
 from matplotlib.collections import PathCollection
 from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
@@ -555,6 +556,8 @@ class _ArrowHead(FancyArrowPatch):
         room = length - self._outline_reach(renderer)
         largest = self._largest_scale
         full = self._reach_behind(largest, screen[1], direction)
+        if full.size == 0:
+            return
         if np.max(full) > room:
             # Each head vertex of the built-in styles moves linearly with the mutation scale.
             # Two scales give that line for each vertex, and the smallest scale at which a
@@ -571,7 +574,8 @@ class _ArrowHead(FancyArrowPatch):
             if not scale > 0.0:
                 return
             # A custom style can move its vertices in another way, so check the capped head.
-            if np.max(self._reach_behind(scale, screen[1], direction)) > room + 1e-6:
+            capped = self._reach_behind(scale, screen[1], direction)
+            if capped.size == 0 or np.max(capped) > room + 1e-6:
                 return
         super().draw(renderer)
 
@@ -606,12 +610,15 @@ class _ArrowHead(FancyArrowPatch):
         path. A projecting cap reaches sqrt(2) half line widths. A miter tip ends at most the
         miter limit times half the line width from its vertex. Matplotlib does not set the miter
         limit: Agg, the raster renderer, uses the line width in pixels; PDF, PostScript, and
-        Cairo use 10; SVG uses 4.
+        Cairo use 10; SVG uses 4. A vector file can hold rasterized parts: Matplotlib's mixed-mode
+        renderer then draws through Agg, and the limit of that active renderer applies.
         """
         width = float(self.get_linewidth()) * float(cast(float, renderer.points_to_pixels(1.0)))
         factor = float(np.sqrt(2.0)) if self.get_capstyle() == "projecting" else 1.0
         if self.get_joinstyle() == "miter":
-            factor = max(factor, width if isinstance(renderer, RendererAgg) else 10.0)
+            # MixedModeRenderer keeps its active (vector or raster) renderer in ``_renderer``.
+            active = renderer._renderer if isinstance(renderer, MixedModeRenderer) else renderer
+            factor = max(factor, width if isinstance(active, RendererAgg) else 10.0)
         return 0.5 * width * factor
 
 
