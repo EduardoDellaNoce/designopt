@@ -781,7 +781,9 @@ def save_figure(
     canvas edge; ``crop=True`` keeps such artists and removes empty margins instead.
     """
     if max_raster_side is not None and (
-        isinstance(max_raster_side, bool) or not isinstance(max_raster_side, int) or max_raster_side < 1
+        isinstance(max_raster_side, bool)
+        or not isinstance(max_raster_side, int)
+        or max_raster_side < 1
     ):
         raise ValueError("max_raster_side must be a positive integer or None")
     destination = Path(path)
