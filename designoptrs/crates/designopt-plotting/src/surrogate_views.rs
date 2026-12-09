@@ -7,9 +7,9 @@ use crate::diagnostic::{label_check, rgb};
 use crate::fonts::text_width;
 use crate::frame::{
     Handle, LegendEntry, Shape, Ticks, count_note, draw_legend, legend_rows, marker_svg,
-    marker_with_edge, number, scatter_marker,
+    marker_with_edge, markup_words, number, scatter_marker,
 };
-use crate::panels::nest;
+use crate::panels::{COUNT_LINE_GAP, count_lines, nest, write_count_lines};
 use crate::style::{
     AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, SPINE_PIXELS,
     TEXT, nearest_shape_height,
@@ -550,7 +550,7 @@ fn section_grid(
             None => "",
         };
         let note = format!("maximum band half-width: {}{clause}", widths.join(", "));
-        note_lines.extend(wrap_note(&note, width - 24.0, text.text));
+        note_lines.extend(wrap_note(&note, width - 24.0, text.legend));
         let thin: Vec<String> = measures
             .iter()
             .zip(&narrow)
@@ -562,11 +562,11 @@ fn section_grid(
                 "band narrower than 2 % of the axis range, hardly visible: {}",
                 thin.join(", ")
             );
-            note_lines.extend(wrap_note(&note, width - 24.0, text.text));
+            note_lines.extend(wrap_note(&note, width - 24.0, text.legend));
         }
     }
     // One panel shows the note above the panel, as its title; more panels under the grid.
-    let note_height = note_lines.len() as f64 * (text.text + 4.0);
+    let note_height = note_lines.len() as f64 * (text.legend + 4.0);
     let single = measures.len() * sections.len() == 1;
     let legend_top = 8.0;
     let header = legend_top
@@ -773,8 +773,8 @@ fn section_grid(
             svg,
             "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
             width / 2.0,
-            note_top + (index + 1) as f64 * (text.text + 4.0) - 4.0,
-            text.text
+            note_top + (index + 1) as f64 * (text.legend + 4.0) - 4.0,
+            text.legend
         )
         .unwrap();
     }
@@ -896,20 +896,33 @@ fn check_section_prediction(
     Ok(())
 }
 
-/// Split a note into lines that fit `available` pixels at the note text size `size`. A line breaks
-/// only after a ", " or "; " separator, so a part wider than the line stays whole. `note` is
-/// escaped markup; the separators stay at the line ends without their trailing space.
+/// Split a note into lines that fit `available` pixels at the note size `size` (the legend size).
+/// A line breaks after a ", " or "; " separator; a part wider than the line also breaks at its
+/// spaces, so only a single word wider than the line can pass the edge. `note` is escaped markup;
+/// the separators stay at the line ends without their trailing space.
 pub(crate) fn wrap_note(note: &str, available: f64, size: f64) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
+    let mut parts: Vec<String> = Vec::new();
     for part in note
         .split_inclusive("; ")
         .flat_map(|part| part.split_inclusive(", "))
     {
+        if text_width(part.trim_end(), size) > available {
+            parts.extend(
+                markup_words(part)
+                    .into_iter()
+                    .map(|word| format!("{word} ")),
+            );
+        } else {
+            parts.push(part.to_string());
+        }
+    }
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for part in parts {
         let joined = format!("{line}{part}");
         if !line.is_empty() && text_width(joined.trim_end(), size) > available {
             lines.push(line.trim_end().to_string());
-            line = part.to_string();
+            line = part;
         } else {
             line = joined;
         }
@@ -2485,14 +2498,14 @@ pub(crate) struct GridCell {
 pub(crate) struct ComposedFigure {
     /// Plain name of the document, written into its `<title>` element.
     pub(crate) name: &'static str,
-    /// Text sizes of the figure: the title at the title size, the notes and the count note at the
-    /// general size, and the legend entries at the legend size. The views without text-size
-    /// options pass [`FigureText::STANDARD`].
+    /// Text sizes of the figure: the title at the title size, and the legend entries, the notes,
+    /// and the count note at the legend size. The views without text-size options pass
+    /// [`FigureText::STANDARD`].
     pub(crate) text: FigureText,
     /// Escaped title markup at the title size; empty draws none.
     pub(crate) title: String,
-    /// Escaped note lines between the title and the legend; each wraps at its "; " and ", "
-    /// separators to the figure width.
+    /// Escaped note lines between the title and the legend; each wraps to the figure width (see
+    /// [`wrap_note`]).
     pub(crate) header_notes: Vec<String>,
     /// Legend entries above the panels.
     pub(crate) legend: Vec<LegendEntry>,
@@ -2504,7 +2517,7 @@ pub(crate) struct ComposedFigure {
     pub(crate) cells: Vec<GridCell>,
     /// Escaped note lines under the panels, wrapped as the header notes.
     pub(crate) footer_notes: Vec<String>,
-    /// Escaped count note of all panels, on the last line.
+    /// Escaped count note of all panels, on the last lines, wrapped as the matrix count note.
     pub(crate) count_note: String,
 }
 
@@ -2512,8 +2525,8 @@ pub(crate) struct ComposedFigure {
 /// the footer notes and the count note under it.
 ///
 /// Input: the parts of the figure. Output: the SVG document. The figure is as wide as the grid, or
-/// wider when the longest legend entry, the title, or the count note needs more room; the grid is
-/// then centered. Text sizes come from `figure.text`.
+/// wider when the longest legend entry or the title needs more room; the grid is then centered.
+/// The notes and the count note wrap to this width. Text sizes come from `figure.text`.
 pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
     let text = figure.text;
     let grid_width = figure
@@ -2530,7 +2543,7 @@ pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
         .legend
         .iter()
         .map(|entry| text_width(&entry.text, text.legend) + 76.0)
-        .fold(text_width(&figure.count_note, text.text) + 16.0, f64::max)
+        .fold(0.0, f64::max)
         .max(text_width(&figure.title, text.title) + 24.0)
         .max(grid_width)
         .ceil();
@@ -2539,10 +2552,10 @@ pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
     let wrap = |notes: &[String]| -> Vec<String> {
         notes
             .iter()
-            .flat_map(|note| wrap_note(note, width - 24.0, text.text))
+            .flat_map(|note| wrap_note(note, width - 24.0, text.legend))
             .collect()
     };
-    let line_step = text.text + 4.0;
+    let line_step = text.legend + 4.0;
     let mut body = String::new();
     let mut top = 8.0;
     if !figure.title.is_empty() {
@@ -2562,7 +2575,7 @@ pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
             body,
             "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
             width / 2.0,
-            text.text
+            text.legend
         )
         .unwrap();
     };
@@ -2600,20 +2613,24 @@ pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
         top += line_step;
         note_line(&mut body, top, &line);
     }
-    // The count note takes the last line; without one, a small margin stays.
+    // The count note takes the last lines, as in the scatter matrix; without one, a small margin
+    // stays.
+    let count = if figure.count_note.is_empty() {
+        Vec::new()
+    } else {
+        count_lines(&figure.count_note, width, text.legend)
+    };
     let height = (top
-        + if figure.count_note.is_empty() {
+        + if count.is_empty() {
             10.0
         } else {
-            22.0
+            count.len() as f64 * (text.legend + COUNT_LINE_GAP) + 6.0
         })
     .ceil();
+    write_count_lines(&mut body, &count, width, height, text.legend);
     format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>{}<g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">{body}<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>{}<g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">{body}</g></svg>",
         escape(figure.name),
         figure.definitions,
-        height - 7.0,
-        text.text,
-        figure.count_note
     )
 }

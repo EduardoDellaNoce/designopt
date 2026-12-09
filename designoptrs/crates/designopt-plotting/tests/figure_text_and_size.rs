@@ -714,9 +714,9 @@ fn histogram_count_axis_follows_the_axis_text_sizes() {
     }
 }
 
-/// A matrix count note wider than the figure at a large legend size wraps onto a second line.
+/// Matrix box and count notes wider than the figure wrap at a large legend size.
 #[test]
-fn matrix_count_note_wraps_at_a_large_legend_size() {
+fn matrix_notes_wrap_at_a_large_legend_size() {
     let samples = array![[0.0, 1.0], [1.0, 0.5], [2.0, 2.0], [0.5, 1.5]];
     let names = ["a".to_string(), "b".to_string()];
     let figure = FigureOptions {
@@ -727,7 +727,7 @@ fn matrix_count_note_wraps_at_a_large_legend_size() {
         samples.view(),
         &names,
         None,
-        None,
+        Some((&[0.5, 0.5], &[1.5, 1.5])),
         false,
         &figure,
         &AxesOptions::default(),
@@ -744,6 +744,14 @@ fn matrix_count_note_wraps_at_a_large_legend_size() {
     let first = line("4 samples in 2 scatter panels and 2 histograms;");
     assert!(!drawn[first].text.contains("omitted"), "{:?}", drawn[first]);
     assert!(line("omitted as nonfinite: 0") > first);
+    let box_note = line("a box projection also contains");
+    assert!(
+        !drawn[box_note].text.ends_with("variable"),
+        "{:?}",
+        drawn[box_note]
+    );
+    assert_eq!(drawn[box_note].size, Some(18.0));
+    assert!(drawn[box_note + 1].text.ends_with("variable"));
 }
 
 /// Text sizes that cannot fit give an input error before any SVG is written.
@@ -758,7 +766,7 @@ fn text_sizes_that_cannot_fit_are_input_errors() {
         None,
         false,
         &FigureOptions {
-            text_font_size: 1e10,
+            legend_font_size: 1e10,
             ..FigureOptions::default()
         },
         &AxesOptions::default(),

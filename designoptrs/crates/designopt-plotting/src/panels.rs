@@ -367,8 +367,8 @@ pub fn scatter_matrix_svg(
         + 14.0
         + (text.label + 10.0)
         + 10.0;
-    // Bands of a panel frame that hold text, in whole pixels (26, 18, 20, and 26 at the default
-    // sizes): the band above the data area, the count note line, the horizontal tick labels, and
+    // Bands of a panel frame that hold text, in whole pixels (26, 20, 20, and 25 at the default
+    // sizes): the band above the data area, the count note line (legend size), the horizontal tick labels, and
     // the horizontal axis label. In the full matrix, the band above the data area holds the
     // histogram captions (see `histogram_band`); every panel takes it, so the data areas of a row
     // align. A matrix is at most 32768 pixels tall, so bands that cannot fit one panel are an
@@ -380,7 +380,7 @@ pub fn scatter_matrix_svg(
     };
     let bands = [
         top_band,
-        text.text + 6.0,
+        text.legend + 6.0,
         text.axes + 6.0,
         text.label + 10.0,
     ]
@@ -391,7 +391,7 @@ pub fn scatter_matrix_svg(
     let [top_band, note_band, tick_band, label_band] = bands.map(|band| band as u32);
     let bottom_band = 8 + note_band + tick_band + label_band;
     let panel_width = (figure.width / cells as u32).max(280);
-    // A panel has a top band of 26 pixels and a bottom band of 72 pixels at the default text
+    // A panel has a top band of 26 pixels and a bottom band of 73 pixels at the default text
     // sizes (tick labels, axis label, and count note), and the data area spans the width without
     // the gutter and a 24-pixel right margin. With same-unit variables, the panel height makes
     // the data area square.
@@ -407,8 +407,8 @@ pub fn scatter_matrix_svg(
     }
     .max(148);
     // A panel has 26 pixels above its data area and, below it, an 8-pixel tick band and a note
-    // line (18 pixels). Only the bottom row adds tick labels (20 pixels) and the band of the
-    // horizontal axis label (26 pixels): every column shares one horizontal range. The matrix
+    // line (20 pixels). Only the bottom row adds tick labels (20 pixels) and the band of the
+    // horizontal axis label (25 pixels): every column shares one horizontal range. The matrix
     // crops the note line of every panel: one footer replaces the notes. The text bands follow
     // the text sizes; the pixel counts hold for the default sizes.
     let render_height = |row: usize| {
@@ -488,13 +488,20 @@ pub fn scatter_matrix_svg(
     };
     let width = panel_width as usize * cells;
     let rows = crate::frame::legend_rows(&legend, width as f64 - 40.0, text.legend);
+    // The box note wraps to the figure width at the legend size, one line step per line.
+    let note_lines = if note.is_empty() {
+        Vec::new()
+    } else {
+        crate::surrogate_views::wrap_note(&note, width as f64 - 24.0, text.legend)
+    };
+    let note_step = text.legend + 4.0;
     let header = title_band
         + crate::frame::legend_height(&legend, &rows, text.legend)
         + if rows.is_empty() { 0.0 } else { 8.0 }
-        + if note.is_empty() {
+        + if note_lines.is_empty() {
             0.0
         } else {
-            text.text + 6.0
+            note_lines.len() as f64 * note_step + 2.0
         };
     let count_text = |plotted: usize, skipped: usize| {
         format!(
@@ -551,13 +558,13 @@ pub fn scatter_matrix_svg(
         text.legend,
     );
     svg.push_str("</g>");
-    if !note.is_empty() {
+    for (index, line) in note_lines.iter().enumerate() {
         write!(
             svg,
-            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{note}</text>",
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
             width as f64 / 2.0,
-            header - 8.0,
-            text.text
+            header - 8.0 - (note_lines.len() - 1 - index) as f64 * note_step,
+            text.legend
         )
         .unwrap();
     }
@@ -923,10 +930,10 @@ pub fn box_history_svg(
         let end = body
             .find('>')
             .ok_or_else(|| invalid("panel has no SVG root"))?;
-        // The panel keeps the note line of a figure (its text size and 6 pixels); the stacked
-        // panels drop it.
+        // The panel keeps the count-note line of a figure (the legend size and 6 pixels); the
+        // stacked panels drop it.
         let panel_height =
-            dimension(&body[..end], "height")?.saturating_sub((text.text + 6.0).round() as u32);
+            dimension(&body[..end], "height")?.saturating_sub((text.legend + 6.0).round() as u32);
         Ok((body[end + 1..body.len() - 6].to_string(), panel_height))
     };
     // One legend above the panels names the interval, the bound markers, and the mark of an
@@ -1066,18 +1073,24 @@ pub fn box_history_svg(
 }
 
 /// Gap between two lines of a count note, in pixels; a line step is the legend size and this gap.
-const COUNT_LINE_GAP: f64 = 4.0;
+pub(crate) const COUNT_LINE_GAP: f64 = 4.0;
 
 /// Return the lines of the count note `note` (escaped markup) that fit a figure `width` pixels
 /// wide at the legend size `size`. A line breaks only after a "; " or ", " separator (see
 /// [`crate::surrogate_views::wrap_note`]).
-fn count_lines(note: &str, width: f64, size: f64) -> Vec<String> {
+pub(crate) fn count_lines(note: &str, width: f64, size: f64) -> Vec<String> {
     crate::surrogate_views::wrap_note(note, width - 16.0, size)
 }
 
 /// Write the lines of a count note centered at the bottom of a figure `width` by `height` pixels:
 /// the last line 7 pixels above the bottom edge, each earlier line one line step higher.
-fn write_count_lines(svg: &mut String, lines: &[String], width: f64, height: f64, size: f64) {
+pub(crate) fn write_count_lines(
+    svg: &mut String,
+    lines: &[String],
+    width: f64,
+    height: f64,
+    size: f64,
+) {
     for (index, line) in lines.iter().enumerate() {
         let baseline = height - 7.0 - (lines.len() - 1 - index) as f64 * (size + COUNT_LINE_GAP);
         write!(

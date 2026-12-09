@@ -222,9 +222,7 @@ pub struct FigureOptions {
     pub max_points: usize,
     /// Size of general text, in pixels; finite and positive. It covers direct line labels,
     /// annotation chips (such as truss member numbers and scene label chips), "interval
-    /// unavailable" marks, axis-scale notes, the notes of the panel grids of
-    /// [`cross_validation_svg`], [`surrogate_sections_svg`], and
-    /// [`top_down_iteration_progress_svg`], and every other text without a category. Default:
+    /// unavailable" marks, axis-scale notes, and every other text without a category. Default:
     /// 13.89 (10 points).
     pub text_font_size: f64,
     /// Size of tick labels, in pixels; finite and positive. It covers the tick labels of axes and
@@ -236,10 +234,9 @@ pub struct FigureOptions {
     pub label_font_size: f64,
     /// Size of figure and grid titles, in pixels; finite and positive. Default: 16.67 (12 points).
     pub title_font_size: f64,
-    /// Size of legend entries and of the method notes under the title and the count notes under
-    /// the figure, in pixels; finite and positive. A legend row is 1.3 times this size high. The
-    /// panel grids named under `text_font_size` keep their notes at the general size. Default:
-    /// 13.89 (10 points).
+    /// Size of legend entries and of every figure note: the method notes under the title, the
+    /// notes under the panels, and the count notes under the figure, in pixels; finite and
+    /// positive. A legend row is 1.3 times this size high. Default: 13.89 (10 points).
     pub legend_font_size: f64,
     /// Markup rule of every title, axis label, color-key label, panel title, legend entry, and note
     /// of the figure, whether the caller or the figure writes it (see [`TextInterpreter`]). Scene
