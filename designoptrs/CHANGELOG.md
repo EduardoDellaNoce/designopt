@@ -7,7 +7,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `designopt-plotting` bundles CMU Serif Roman and Italic (Computer Modern Unicode, SIL Open Font
   License 1.1). PNG and GIF copies draw their text in it on every machine. Layout measures text
   with the glyph widths of these faces instead of a per-character estimate that was about 10 %
-  too wide, so legend gaps are even and labels get the room they need.
+  too wide, so legend gaps are even and labels get the room they need. The `designoptrs` wheel
+  carries the font license `OFL.txt` beside its other license files.
 - The SVG font stack names `Liberation Serif`, `Nimbus Roman`, and `TeX Gyre Termes` before the
   generic `serif`, so a viewer without CMU Serif takes a narrower Times-like face, not DejaVu Serif.
 - New `SvgPlot::with_embedded_font` (Python `SvgPlot.with_embedded_font()`) and the lesson option

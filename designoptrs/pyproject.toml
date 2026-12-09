@@ -9,6 +9,14 @@ description = "DesignOptRs native numerical workflows with checked NumPy interfa
 readme = "python/README.md"
 requires-python = ">=3.11"
 license = "MIT OR Apache-2.0"
+# The extension embeds the CMU Serif fonts, so the wheel carries their SIL Open Font License.
+# Each file keeps its source path under the licenses folder, where the NOTICE path stays valid.
+license-files = [
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "NOTICE",
+    "crates/designopt-plotting/fonts/OFL.txt",
+]
 authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = ["numpy>=2.0"]
 
