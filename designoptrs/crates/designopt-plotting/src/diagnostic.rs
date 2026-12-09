@@ -7,8 +7,8 @@ use crate::frame::{Handle, LegendEntry, Shape, marker_svg, scatter_marker};
 use crate::overlay::scaled_dash;
 use crate::style::{NEUTRAL_COLOR, is_light_color};
 use crate::{
-    AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, LinePattern, Result, SvgPlot,
-    escape, invalid, invalid_xml_character,
+    AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, FigureText, LinePattern, Result,
+    SvgPlot, escape, invalid, invalid_xml_character,
 };
 use std::fmt::Write;
 
@@ -373,7 +373,11 @@ pub(crate) fn diagnostic_layout(
     // Light colors (cyan, yellow) keep at least 1.5 px, so they stay visible on white.
     let fixed_width = extras.line_width;
     let line_width = |s: &Series2d| -> f64 {
-        let width = fixed_width.unwrap_or(if dense(s) { 1.3 } else { 1.8 });
+        let width = fixed_width.unwrap_or(if dense(s) {
+            figure.text().dense_line_width()
+        } else {
+            figure.text().line_width()
+        });
         if is_light_color(s.color) {
             width.max(1.5)
         } else {
@@ -392,6 +396,7 @@ pub(crate) fn diagnostic_layout(
                 width,
                 dash: scaled_dash(layer.pattern, width),
             },
+            figure.text(),
         ));
     }
     for (index, s) in series.iter().enumerate() {
@@ -411,7 +416,7 @@ pub(crate) fn diagnostic_layout(
                 marker: marker_of(index, s),
             }
         };
-        legend.push(legend_entry(&s.label, handle));
+        legend.push(legend_entry(&s.label, handle, figure.text()));
     }
     for b in bands.iter().filter(|b| !b.label.is_empty()) {
         legend.push(legend_entry(
@@ -421,6 +426,7 @@ pub(crate) fn diagnostic_layout(
                 opacity: 0.2,
                 stroke: None,
             },
+            figure.text(),
         ));
     }
     // Reference lines carry direct labels at the line, not legend entries.
@@ -473,6 +479,7 @@ pub(crate) fn diagnostic_layout(
                         color,
                         shape: Shape::Gap,
                     },
+                    figure.text(),
                 ));
             }
             gap_texts.push(text);
@@ -591,7 +598,7 @@ pub(crate) fn diagnostic_layout(
             p2.0,
             p2.1,
             rgb(color),
-            escape(label)
+            figure.text().markup(label)
         )
         .unwrap();
     }
@@ -630,7 +637,7 @@ pub(crate) fn diagnostic_layout(
         let stroke = rgb(crate::frame::line_color(s.color));
         let marker = marker_of(index, s);
         let (radius, opacity) = if matches!(s.style, SeriesStyle::Scatter) {
-            scatter_marker(s.points.len())
+            scatter_marker(s.points.len(), figure.text())
         } else {
             (3.6, 1.0)
         };
@@ -719,7 +726,7 @@ pub(crate) fn diagnostic_layout(
     // Direct labels take the general text size.
     let size = canvas.text.text;
     let crowding = |x0: f64, y0: f64, anchor: &str, text: &str| {
-        let width = crate::frame::text_width(text, size);
+        let width = crate::fonts::text_width(text, size);
         let left = match anchor {
             "end" => x0 - width,
             "middle" => x0 - width / 2.0,
@@ -779,7 +786,7 @@ pub(crate) fn diagnostic_layout(
         if label.is_empty() {
             continue;
         }
-        let text = escape(label);
+        let text = figure.text().markup(label);
         let best = candidates
             .iter()
             .min_by_key(|(px, py, anchor)| crowding(*px, *py, anchor, &text))
@@ -788,7 +795,14 @@ pub(crate) fn diagnostic_layout(
     }
     for (point, text, color) in &extras.labels {
         let (px, py) = canvas.point(point[0], point[1]);
-        label_chip(&mut canvas.svg, px, py, &escape(text), *color, size);
+        label_chip(
+            &mut canvas.svg,
+            px,
+            py,
+            &figure.text().markup(text),
+            *color,
+            size,
+        );
     }
     // Unavailable values are marked on the horizontal axis, outside the data area, so the
     // marker cannot be read as a value.
@@ -842,7 +856,7 @@ pub(crate) fn halo_text(
 /// does not show between the characters, as it would with a halo around the glyphs only.
 /// `text` is escaped markup; `size` is the font size in pixels.
 pub(crate) fn label_chip(svg: &mut String, x: f64, y: f64, text: &str, color: [u8; 3], size: f64) {
-    let width = crate::frame::text_width(text, size) + 6.0;
+    let width = crate::fonts::text_width(text, size) + 6.0;
     let height = size + 3.0;
     write!(
         svg,
@@ -883,9 +897,10 @@ const DASH: &str = "7 4";
 /// Dot pattern of reference lines.
 const DOT: &str = "1.5 3.5";
 
-/// Build one legend entry. Labels longer than 60 characters are abbreviated with an ellipsis;
+/// Build one legend entry with the markup of `text`. Labels longer than 60 characters are
+/// abbreviated with an ellipsis and drawn literally, so a cut never splits a mathematics span;
 /// the SVG title keeps the complete text.
-fn legend_entry(label: &str, handle: Handle) -> LegendEntry {
+fn legend_entry(label: &str, handle: Handle, text: FigureText) -> LegendEntry {
     let text = if label.chars().count() > 60 {
         format!(
             "<title>{}</title>{}…",
@@ -893,7 +908,7 @@ fn legend_entry(label: &str, handle: Handle) -> LegendEntry {
             escape(&label.chars().take(59).collect::<String>())
         )
     } else {
-        escape(label)
+        text.markup(label)
     };
     LegendEntry { text, handle }
 }

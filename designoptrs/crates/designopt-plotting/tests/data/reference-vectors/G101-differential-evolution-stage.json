@@ -432,7 +432,7 @@
     ]
    },
    {
-    "heading": "2. donor vectors: x_r1 + F (x_r2 \u2212 x_r3)",
+    "heading": "2. donor vectors: $x_{r1} + F\\,(x_{r2} - x_{r3})$",
     "layers": [
      {
       "role": "population member",
@@ -524,7 +524,7 @@
     ],
     "connectors": [
      {
-      "role": "base member x_r1 to its donor vector",
+      "role": "base member $x_{r1}$ to its donor vector",
       "dashed": false,
       "polylines": [
        [
@@ -664,7 +664,7 @@
       "present": true
      },
      {
-      "text": "base member x_r1 to its donor vector",
+      "text": "base member $x_{r1}$ to its donor vector",
       "present": true
      },
      {
@@ -673,11 +673,11 @@
      },
      {
       "present": true,
-      "text": "step of the target: x_r1 to its donor vector"
+      "text": "step of the target: $x_{r1}$ to its donor vector"
      },
      {
       "present": true,
-      "text": "difference x_r3 to x_r2"
+      "text": "difference $x_{r3}$ to $x_{r2}$"
      }
     ]
    },

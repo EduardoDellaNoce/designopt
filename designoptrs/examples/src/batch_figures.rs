@@ -368,9 +368,9 @@ pub fn batch_box_metric_svgs(
 /// divides every measure ([`BoxMeasureNormalization`]).
 ///
 /// The figures are those of [`batch_box_metric_svgs`], with the measures divided by the box measure when one
-/// applies: the labels `relative measure V / V_box`, the caption `V_box: <source>, <value>` with the source
-/// `given box measure`, `last sampled box measure before trimming`, or `returned box measure`, and a dashed
-/// guide `V = V_box` at 1. A box run without retained history (possible with `comparison`) is left out and
+/// applies: the labels `relative measure $V/V_{box}$`, the caption `$V_{box}$: <source>, <value>` with the
+/// source `given box measure`, `last sampled box measure before trimming`, or `returned box measure`, and a
+/// dashed guide `$V = V_{box}$` at 1. A box run without retained history (possible with `comparison`) is left out and
 /// named `box run` in the comparison captions.
 ///
 /// # Errors

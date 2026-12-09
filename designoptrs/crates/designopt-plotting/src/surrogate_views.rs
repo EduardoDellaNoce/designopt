@@ -4,14 +4,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::diagnostic::{label_check, rgb};
+use crate::fonts::text_width;
 use crate::frame::{
-    Handle, LegendEntry, Shape, Ticks, count_note, draw_legend, legend_rows, marker_svg, number,
-    scatter_marker, text_width,
+    Handle, LegendEntry, Shape, Ticks, count_note, draw_legend, legend_rows, marker_svg,
+    marker_with_edge, markup_clauses, markup_words, number, scatter_marker,
 };
-use crate::panels::nest;
+use crate::panels::{COUNT_LINE_GAP, count_lines, nest, write_count_lines};
 use crate::style::{
-    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, TEXT,
-    nearest_shape_height,
+    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, SPINE_PIXELS,
+    TEXT, nearest_shape_height,
 };
 use crate::{
     AxesOptions, Axis, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Result, SvgPlot,
@@ -44,10 +45,10 @@ pub struct SectionPlotOptions {
     /// each prediction call, not the model. Default: `100`.
     pub interpolation_points: usize,
     /// Display names of the design variables, one per column of the training designs, also for
-    /// unselected columns. Default: `None`, which writes "x1", "x2", and so on.
+    /// unselected columns. Default: `None`, which writes "$x_{1}$", "$x_{2}$", and so on.
     pub design_variable_names: Option<Vec<String>>,
     /// Display names of the measures, one per column of the training measures, also for unselected
-    /// columns. Default: `None`, which writes "f1", "f2", and so on.
+    /// columns. Default: `None`, which writes "$f_{1}$", "$f_{2}$", and so on.
     pub measure_names: Option<Vec<String>>,
     /// Draw the band of two predicted standard deviations around a section whose prediction has
     /// deviations. `false` draws the means only and ignores returned deviations, so the closure can
@@ -549,7 +550,7 @@ fn section_grid(
             None => "",
         };
         let note = format!("maximum band half-width: {}{clause}", widths.join(", "));
-        note_lines.extend(wrap_note(&note, width - 24.0, text.text));
+        note_lines.extend(wrap_note(&note, width - 24.0, text.legend));
         let thin: Vec<String> = measures
             .iter()
             .zip(&narrow)
@@ -561,11 +562,11 @@ fn section_grid(
                 "band narrower than 2 % of the axis range, hardly visible: {}",
                 thin.join(", ")
             );
-            note_lines.extend(wrap_note(&note, width - 24.0, text.text));
+            note_lines.extend(wrap_note(&note, width - 24.0, text.legend));
         }
     }
     // One panel shows the note above the panel, as its title; more panels under the grid.
-    let note_height = note_lines.len() as f64 * (text.text + 4.0);
+    let note_height = note_lines.len() as f64 * (text.legend + 4.0);
     let single = measures.len() * sections.len() == 1;
     let legend_top = 8.0;
     let header = legend_top
@@ -602,7 +603,7 @@ fn section_grid(
 
     // Training points: smaller than in a full scatter (a fifth, as in the scatter matrix).
     // Projected points are context, not data on the section, so they stay quieter than the line.
-    let (radius, opacity) = scatter_marker(rows);
+    let (radius, opacity) = scatter_marker(rows, text);
     let radius = radius * 0.65;
     let opacity = if projected {
         opacity * 0.5
@@ -772,8 +773,8 @@ fn section_grid(
             svg,
             "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
             width / 2.0,
-            note_top + (index + 1) as f64 * (text.text + 4.0) - 4.0,
-            text.text
+            note_top + (index + 1) as f64 * (text.legend + 4.0) - 4.0,
+            text.legend
         )
         .unwrap();
     }
@@ -799,7 +800,7 @@ fn section_grid(
 }
 
 /// Return the display names of `count` columns: the supplied names, or `symbol` followed by the
-/// one-based column number ("x1", "x2", ...).
+/// one-based column number ("$x_{1}$", "$x_{2}$", ...).
 ///
 /// Errors: an input error when the supplied names do not number `count`.
 pub(crate) fn column_names(
@@ -810,7 +811,7 @@ pub(crate) fn column_names(
 ) -> Result<Vec<String>> {
     match names {
         None => Ok((1..=count)
-            .map(|number| format!("{symbol}{number}"))
+            .map(|number| crate::default_name(symbol, number))
             .collect()),
         Some(names) if names.len() == count => Ok(names.to_vec()),
         Some(_) => Err(DesignOptError::InvalidInput(format!(
@@ -895,20 +896,31 @@ fn check_section_prediction(
     Ok(())
 }
 
-/// Split a note into lines that fit `available` pixels at the note text size `size`. A line breaks
-/// only after a ", " or "; " separator, so a part wider than the line stays whole. `note` is
-/// escaped markup; the separators stay at the line ends without their trailing space.
+/// Split a note into lines that fit `available` pixels at the note size `size` (the legend size).
+/// A line breaks after a ", " or "; " separator; a part wider than the line also breaks at its
+/// spaces, so only a single word wider than the line can pass the edge. `note` is escaped markup;
+/// a break never falls inside a markup element or an entity, and the separators stay at the line
+/// ends without their trailing space.
 pub(crate) fn wrap_note(note: &str, available: f64, size: f64) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for part in markup_clauses(note, &[',', ';']) {
+        if text_width(part.trim_end(), size) > available {
+            parts.extend(
+                markup_words(part)
+                    .into_iter()
+                    .map(|word| format!("{word} ")),
+            );
+        } else {
+            parts.push(part.to_string());
+        }
+    }
     let mut lines = Vec::new();
     let mut line = String::new();
-    for part in note
-        .split_inclusive("; ")
-        .flat_map(|part| part.split_inclusive(", "))
-    {
+    for part in parts {
         let joined = format!("{line}{part}");
         if !line.is_empty() && text_width(joined.trim_end(), size) > available {
             lines.push(line.trim_end().to_string());
-            line = part.to_string();
+            line = part;
         } else {
             line = joined;
         }
@@ -924,7 +936,8 @@ use crate::frame::{
     data_range, legend_height, open_marker_svg, require_linear_scales, spatial_equal_aspect,
 };
 use crate::style::{
-    BAD_COLOR, DENSE_SUPPORT_RING_COLOR, GOOD_COLOR, PHASE_COLOR, PHASE_EDGE_COLOR, item_color,
+    BAD_COLOR, DENSE_SUPPORT_RING_COLOR, GOOD_COLOR, PHASE_COLOR, PHASE_EDGE_COLOR, darker_color,
+    item_color,
 };
 use crate::{
     CandidateSliceData, Point3d, PointRole, Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol,
@@ -1202,7 +1215,7 @@ fn draw_decision_region(canvas: &mut Canvas, region: &CandidateSliceData, dense:
     let tint = rgb(accepted_tint());
     write!(
         canvas.svg,
-        "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"/><path d=\"{path}\" fill=\"{tint}\" stroke=\"{tint}\" stroke-width=\"0.3\"/><rect {envelope} fill=\"none\" stroke=\"{}\" stroke-width=\"1\"/><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"none\" stroke=\"{AXIS}\" stroke-width=\"1\"/>",
+        "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"/><path d=\"{path}\" fill=\"{tint}\" stroke=\"{tint}\" stroke-width=\"0.3\"/><rect {envelope} fill=\"none\" stroke=\"{}\" stroke-width=\"1\"/><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"none\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\"/>",
         rgb(BLUE),
         2.0 * BOUNDARY_WIDTH,
         rgb(PHASE_EDGE_COLOR),
@@ -1237,8 +1250,8 @@ fn cross_outline_svg(svg: &mut String, x: f64, y: f64, radius: f64) {
 /// width, as in the Python views.
 const HATCH_SPACING: f64 = 0.025;
 
-/// Smallest horizontal distance between the lines of the rejected-side hatch, in pixels: 0.1 inch
-/// at 96 pixels per inch, as in the Python views. In a narrow plot, closer lines would cover the
+/// Smallest horizontal distance between the lines of the rejected-side hatch, in pixels: about
+/// 0.1 inch at 100 pixels per inch, as in the Python views. In a narrow plot, closer lines would cover the
 /// red crosses on the hatch.
 const MIN_HATCH_DISTANCE: f64 = 9.6;
 
@@ -1411,7 +1424,7 @@ pub fn classifier_training_svg(
     };
     let x = Axis::from_values(values(0).into_iter(), axes.x_limits);
     let y = Axis::from_values(values(1).into_iter(), axes.y_limits);
-    let (radius, opacity) = scatter_marker(rows);
+    let (radius, opacity) = scatter_marker(rows, figure.text());
     // Dense data get lighter, thinner rings, which scale with the smaller class markers.
     let (ring_color, ring_width) = if rows > 40 {
         (DENSE_SUPPORT_RING_COLOR, 1.0)
@@ -1587,7 +1600,7 @@ pub fn classifier_training_scene(
     let support = support_rows(support_vectors, 3)?;
     label_check(&groups.accepted_text)?;
     label_check(&groups.rejected_text)?;
-    let (radius, _) = scatter_marker(samples.nrows());
+    let (radius, _) = scatter_marker(samples.nrows(), FigureText::STANDARD);
     let position = |row: ArrayView1<'_, f64>| [row[0], row[1], row[2]];
     let mut scene = Scene3d::default();
     for (group, color, marker) in [
@@ -1714,7 +1727,7 @@ impl CrossValidationPanels {
 pub struct CrossValidationPlotOptions {
     /// Panel layout. Default: [`CrossValidationPanels::Pooled`].
     pub panels: CrossValidationPanels,
-    /// Display names of the measures, one per column. Default: `None`, which writes "f1", "f2",
+    /// Display names of the measures, one per column. Default: `None`, which writes "$f_{1}$", "$f_{2}$",
     /// and so on.
     pub measure_names: Option<Vec<String>>,
     /// Draw the dotted identity line (exact prediction) across each panel and the zero line of
@@ -1799,6 +1812,23 @@ struct FoldCell {
     left: bool,
     /// The panel labels the horizontal axis (no panel of its measure below it).
     bottom: bool,
+}
+
+/// Return the marker radius in pixels and the opacity of the held-out predictions of a
+/// cross-validation figure with `count` rows.
+///
+/// Up to 40 rows, a marker has the table radius of `text` at opacity 0.9. Up to 200 rows, it has
+/// half that area at 0.6; above, a quarter at 0.5. Each marker has a darker outline of its own
+/// color, so overlapping predictions stay countable.
+fn held_out_marker(count: usize, text: FigureText) -> (f64, f64) {
+    let radius = text.marker_radius();
+    if count <= 40 {
+        (radius, 0.9)
+    } else if count <= 200 {
+        (radius * 0.5_f64.sqrt(), 0.6)
+    } else {
+        (0.5 * radius, 0.5)
+    }
 }
 
 /// Compare held-out predictions with observations: one panel per measure, or one panel per
@@ -2044,8 +2074,9 @@ pub fn cross_validation_svg(
         .floor();
     let residual_height = (side / 2.0).max(60.0).floor();
     let cell_width = (gutter + side + RIGHT_MARGIN).max(0.0) as u32;
-    let (radius, opacity) = scatter_marker(rows);
+    let (radius, opacity) = held_out_marker(rows, text);
     let blue = item_color(0);
+    let edge = Some(darker_color(blue, 0.6));
     let neutral = rgb(NEUTRAL_COLOR);
     let reference = |canvas: &mut Canvas, from: (f64, f64), to: (f64, f64)| {
         let (x0, y0) = canvas.point(from.0, from.1);
@@ -2128,10 +2159,11 @@ pub fn cross_validation_svg(
         for (line, text_line) in title_lines.enumerate() {
             write!(
                 title,
-                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{text_line}</text>",
+                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
                 canvas.left + canvas.width / 2.0,
                 8.0 + (line as f64 + 1.0) * (canvas.text.text + 4.0),
-                canvas.text.text
+                canvas.text.text,
+                text.markup(text_line)
             )
             .unwrap();
         }
@@ -2147,7 +2179,7 @@ pub fn cross_validation_svg(
             let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
             if drawn_markers(observed, prediction).0 {
                 let (px, py) = canvas.point(observed, prediction);
-                marker_svg(
+                marker_with_edge(
                     &mut canvas.svg,
                     Shape::Circle,
                     px,
@@ -2155,6 +2187,7 @@ pub fn cross_validation_svg(
                     radius,
                     blue,
                     opacity,
+                    edge,
                 );
                 drawn += 1;
             } else {
@@ -2211,7 +2244,7 @@ pub fn cross_validation_svg(
                 let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
                 if drawn_markers(observed, prediction).1 {
                     let (px, py) = canvas.point(observed, prediction - observed);
-                    marker_svg(
+                    marker_with_edge(
                         &mut canvas.svg,
                         Shape::Circle,
                         px,
@@ -2219,6 +2252,7 @@ pub fn cross_validation_svg(
                         radius,
                         blue,
                         opacity,
+                        edge,
                     );
                     drawn += 1;
                 } else {
@@ -2269,7 +2303,7 @@ pub fn cross_validation_svg(
             counted(rows, "sample"),
             counted(folds.len(), "fold")
         ),
-        handle: Handle::Marker {
+        handle: Handle::OutlinedMarker {
             color: blue,
             shape: Shape::Circle,
         },
@@ -2287,10 +2321,10 @@ pub fn cross_validation_svg(
     }
     // Per-fold panels show the metrics of one fold; the footer line under the panels gives the
     // pooled metrics of every measure, as in the Python view, so the reader can compare each
-    // fold with the whole.
+    // fold with the whole. The measure names carry markup, such as the default `$f_{1}$`.
     let mut footer = Vec::new();
     if per_fold && options.show_metrics {
-        footer.push(format!(
+        footer.push(text.markup(&format!(
             "all folds pooled: {}",
             (0..measures)
                 .map(|measure| format!(
@@ -2303,7 +2337,7 @@ pub fn cross_validation_svg(
                 ))
                 .collect::<Vec<_>>()
                 .join("; ")
-        ));
+        )));
     }
     if residuals {
         footer.push("error = held-out prediction − observation".into());
@@ -2462,14 +2496,14 @@ pub(crate) struct GridCell {
 pub(crate) struct ComposedFigure {
     /// Plain name of the document, written into its `<title>` element.
     pub(crate) name: &'static str,
-    /// Text sizes of the figure: the title at the title size, the notes and the count note at the
-    /// general size, and the legend entries at the legend size. The views without text-size
-    /// options pass [`FigureText::STANDARD`].
+    /// Text sizes of the figure: the title at the title size, and the legend entries, the notes,
+    /// and the count note at the legend size. The views without text-size options pass
+    /// [`FigureText::STANDARD`].
     pub(crate) text: FigureText,
     /// Escaped title markup at the title size; empty draws none.
     pub(crate) title: String,
-    /// Escaped note lines between the title and the legend; each wraps at its "; " and ", "
-    /// separators to the figure width.
+    /// Escaped note lines between the title and the legend; each wraps to the figure width (see
+    /// [`wrap_note`]).
     pub(crate) header_notes: Vec<String>,
     /// Legend entries above the panels.
     pub(crate) legend: Vec<LegendEntry>,
@@ -2481,7 +2515,7 @@ pub(crate) struct ComposedFigure {
     pub(crate) cells: Vec<GridCell>,
     /// Escaped note lines under the panels, wrapped as the header notes.
     pub(crate) footer_notes: Vec<String>,
-    /// Escaped count note of all panels, on the last line.
+    /// Escaped count note of all panels, on the last lines, wrapped as the matrix count note.
     pub(crate) count_note: String,
 }
 
@@ -2489,8 +2523,8 @@ pub(crate) struct ComposedFigure {
 /// the footer notes and the count note under it.
 ///
 /// Input: the parts of the figure. Output: the SVG document. The figure is as wide as the grid, or
-/// wider when the longest legend entry, the title, or the count note needs more room; the grid is
-/// then centered. Text sizes come from `figure.text`.
+/// wider when the longest legend entry or the title needs more room; the grid is then centered.
+/// The notes and the count note wrap to this width. Text sizes come from `figure.text`.
 pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
     let text = figure.text;
     let grid_width = figure
@@ -2507,7 +2541,7 @@ pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
         .legend
         .iter()
         .map(|entry| text_width(&entry.text, text.legend) + 76.0)
-        .fold(text_width(&figure.count_note, text.text) + 16.0, f64::max)
+        .fold(0.0, f64::max)
         .max(text_width(&figure.title, text.title) + 24.0)
         .max(grid_width)
         .ceil();
@@ -2516,10 +2550,10 @@ pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
     let wrap = |notes: &[String]| -> Vec<String> {
         notes
             .iter()
-            .flat_map(|note| wrap_note(note, width - 24.0, text.text))
+            .flat_map(|note| wrap_note(note, width - 24.0, text.legend))
             .collect()
     };
-    let line_step = text.text + 4.0;
+    let line_step = text.legend + 4.0;
     let mut body = String::new();
     let mut top = 8.0;
     if !figure.title.is_empty() {
@@ -2539,7 +2573,7 @@ pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
             body,
             "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
             width / 2.0,
-            text.text
+            text.legend
         )
         .unwrap();
     };
@@ -2577,20 +2611,24 @@ pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
         top += line_step;
         note_line(&mut body, top, &line);
     }
-    // The count note takes the last line; without one, a small margin stays.
+    // The count note takes the last lines, as in the scatter matrix; without one, a small margin
+    // stays.
+    let count = if figure.count_note.is_empty() {
+        Vec::new()
+    } else {
+        count_lines(&figure.count_note, width, text.legend)
+    };
     let height = (top
-        + if figure.count_note.is_empty() {
+        + if count.is_empty() {
             10.0
         } else {
-            22.0
+            count.len() as f64 * (text.legend + COUNT_LINE_GAP) + 6.0
         })
     .ceil();
+    write_count_lines(&mut body, &count, width, height, text.legend);
     format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>{}<g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">{body}<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>{}<g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">{body}</g></svg>",
         escape(figure.name),
         figure.definitions,
-        height - 7.0,
-        text.text,
-        figure.count_note
     )
 }

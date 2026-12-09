@@ -421,11 +421,11 @@ pub fn scatter_matrix_svg(
         + 14.0
         + (text.label + 10.0)
         + 10.0;
-    // Bands of a panel frame that hold text, in whole pixels (26, 18, 20, and 26 at the default
-    // sizes): the band above the data area, the count note line, the horizontal tick labels, and
-    // the horizontal axis label. With histograms, the band above the data area holds the
-    // histogram captions (see `histogram_band`); every panel takes it, so the data areas of a row
-    // align. A matrix is at most 32768 pixels tall, so bands that cannot fit one panel are an
+    // Bands of a panel frame that hold text, in whole pixels (26, 20, 20, and 25 at the default
+    // sizes): the band above the data area, the count note line (legend size), the horizontal
+    // tick labels, and the horizontal axis label. With histograms, the band above the data area
+    // holds the histogram captions (see `histogram_band`); every panel takes it, so the data
+    // areas of a row align. A matrix is at most 32768 pixels tall, so bands that cannot fit one panel are an
     // input error before they become whole pixels.
     let top_band = if histograms {
         histogram_band(text)
@@ -434,7 +434,7 @@ pub fn scatter_matrix_svg(
     };
     let bands = [
         top_band,
-        text.text + 6.0,
+        text.legend + 6.0,
         text.axes + 6.0,
         text.label + 10.0,
     ]
@@ -445,7 +445,7 @@ pub fn scatter_matrix_svg(
     let [top_band, note_band, tick_band, label_band] = bands.map(|band| band as u32);
     let bottom_band = 8 + note_band + tick_band + label_band;
     let panel_width = (figure.width / matrix_columns as u32).max(280);
-    // A panel has a top band of 26 pixels and a bottom band of 72 pixels at the default text
+    // A panel has a top band of 26 pixels and a bottom band of 73 pixels at the default text
     // sizes (tick labels, axis label, and count note), and the data area spans the width without
     // the gutter and a 24-pixel right margin. With same-unit variables, the panel height makes
     // the data area square.
@@ -461,8 +461,8 @@ pub fn scatter_matrix_svg(
     }
     .max(148);
     // A panel has 26 pixels above its data area and, below it, an 8-pixel tick band and a note
-    // line (18 pixels). Only the bottom row adds tick labels (20 pixels) and the band of the
-    // horizontal axis label (26 pixels): every column shares one horizontal range. The matrix
+    // line (20 pixels). Only the bottom row adds tick labels (20 pixels) and the band of the
+    // horizontal axis label (25 pixels): every column shares one horizontal range. The matrix
     // crops the note line of every panel: one footer replaces the notes. The text bands follow
     // the text sizes; the pixel counts hold for the default sizes.
     let render_height = |row: usize| {
@@ -560,17 +560,50 @@ pub fn scatter_matrix_svg(
     };
     let width = panel_width as usize * matrix_columns;
     let rows = crate::frame::legend_rows(&legend, width as f64 - 40.0, text.legend);
+    // The box note wraps to the figure width at the legend size, one line step per line.
+    let note_lines = if note.is_empty() {
+        Vec::new()
+    } else {
+        crate::surrogate_views::wrap_note(&note, width as f64 - 24.0, text.legend)
+    };
+    let note_step = text.legend + 4.0;
     let header = title_band
         + crate::frame::legend_height(&legend, &rows, text.legend)
         + if rows.is_empty() { 0.0 } else { 8.0 }
-        + if note.is_empty() {
+        + if note_lines.is_empty() {
             0.0
         } else {
-            text.text + 6.0
+            note_lines.len() as f64 * note_step + 2.0
         };
-    // The footer holds the count note: 22 pixels for 12-pixel text. The height stays a number
-    // until it passes the size check, so a huge title or legend size gives the size error.
-    let height = row_top(matrix_rows) + header.trunc() + (text.text + 10.0).round();
+    // A sample with a nonfinite value is incomplete; it is in no panel when it is not shown.
+    let count_text = |shown: usize, incomplete: usize, absent: usize| {
+        format!(
+            "{} samples, {} scatter panels{}; samples shown: {shown}; with a nonfinite value: \
+             {incomplete}{}",
+            samples.nrows(),
+            pairs.len(),
+            if histograms {
+                format!(" and {n} histograms")
+            } else {
+                String::new()
+            },
+            if absent > 0 {
+                format!(" ({absent} in no panel)")
+            } else {
+                String::new()
+            }
+        )
+    };
+    // The footer holds the count note at the legend size, wrapped to the figure width: one line
+    // step per line and 6 pixels. The counts are known only after the panels are drawn, so the
+    // line count comes from the note with the largest counts, which is at least as wide. The
+    // height stays a number until it passes the size check, so a huge title or legend size gives
+    // the size error.
+    let most = samples.nrows();
+    let footer_lines = count_lines(&count_text(most, most, most), width as f64, text.legend).len();
+    let height = row_top(matrix_rows)
+        + header.trunc()
+        + (footer_lines as f64 * (text.legend + COUNT_LINE_GAP) + 6.0).round();
     if width > 32768 || height > 32768.0 {
         return Err(invalid("scatter matrix exceeds 32768 pixels per side"));
     }
@@ -592,7 +625,7 @@ pub fn scatter_matrix_svg(
     }
     write!(svg, "<g font-size=\"{}\">", text.axes).unwrap();
     // Legend markers copy the plotted matrix markers (a fifth smaller than in a full scatter).
-    let (radius, opacity) = crate::frame::scatter_marker(samples.nrows());
+    let (radius, opacity) = crate::frame::scatter_marker(samples.nrows(), figure.text());
     crate::frame::draw_legend(
         &mut svg,
         &legend,
@@ -603,13 +636,13 @@ pub fn scatter_matrix_svg(
         text.legend,
     );
     svg.push_str("</g>");
-    if !note.is_empty() {
+    for (index, line) in note_lines.iter().enumerate() {
         write!(
             svg,
-            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{note}</text>",
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
             width as f64 / 2.0,
-            header - 8.0,
-            text.text
+            header - 8.0 - (note_lines.len() - 1 - index) as f64 * note_step,
+            text.legend
         )
         .unwrap();
     }
@@ -747,33 +780,17 @@ pub fn scatter_matrix_svg(
             );
         }
     }
-    // A sample with a nonfinite value is incomplete; it is in no panel when it is not shown.
     let absent = shown.iter().filter(|&&v| !v).count();
-    let shown = samples.nrows() - absent;
     let incomplete = samples
         .rows()
         .into_iter()
         .filter(|row| row.iter().any(|v| !v.is_finite()))
         .count();
-    write!(
-        svg,
-        "<text x=\"8\" y=\"{}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{} samples, {} scatter panels{}; samples shown: {shown}; with a nonfinite value: {incomplete}{}</text></g></svg>",
-        height - 7,
-        text.text,
-        samples.nrows(),
-        pairs.len(),
-        if histograms {
-            format!(" and {n} histograms")
-        } else {
-            String::new()
-        },
-        if absent > 0 {
-            format!(" ({absent} in no panel)")
-        } else {
-            String::new()
-        }
-    )
-    .unwrap();
+    let note = count_text(samples.nrows() - absent, incomplete, absent);
+    let lines = count_lines(&note, width as f64, text.legend);
+    debug_assert!(lines.len() <= footer_lines);
+    write_count_lines(&mut svg, &lines, width as f64, height as f64, text.legend);
+    svg.push_str("</g></svg>");
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
@@ -1016,10 +1033,10 @@ pub fn box_history_svg(
         let end = body
             .find('>')
             .ok_or_else(|| invalid("panel has no SVG root"))?;
-        // The panel keeps the note line of a figure (18 pixels for 12-pixel text); the stacked
-        // panels drop it.
+        // The panel keeps the count-note line of a figure (the legend size and 6 pixels); the
+        // stacked panels drop it.
         let panel_height =
-            dimension(&body[..end], "height")?.saturating_sub((text.text + 6.0).round() as u32);
+            dimension(&body[..end], "height")?.saturating_sub((text.legend + 6.0).round() as u32);
         Ok((body[end + 1..body.len() - 6].to_string(), panel_height))
     };
     // One legend above the panels names the interval, the bound markers, and the mark of an
@@ -1067,8 +1084,17 @@ pub fn box_history_svg(
     });
     let legend_rows = crate::frame::legend_rows(&legend, width as f64 - 40.0, text.legend);
     let header = title_band + crate::frame::legend_height(&legend, &legend_rows, text.legend) + 8.0;
-    // The footer holds the count note: 26 pixels for 12-pixel text.
-    let footer = (text.text + 14.0).round();
+    // The footer holds the count note at the legend size, wrapped to the figure width: one line
+    // step per line and 10 pixels.
+    let count = count_lines(
+        &format!(
+            "{rows} boxes of {variables} variables; {}",
+            crate::frame::count_note("bound pairs", shown, omitted)
+        ),
+        width as f64,
+        text.legend,
+    );
+    let footer = (count.len() as f64 * (text.legend + COUNT_LINE_GAP) + 10.0).round();
     // The panels fill `figure.height`. The axes bands of a panel do not change with its data
     // height, so one trial drawing measures them. The data areas then share the remaining room;
     // the first panels take the few pixels left by the equal division. A data area keeps at
@@ -1139,21 +1165,44 @@ pub fn box_history_svg(
         );
         top += *panel_height as f64;
     }
-    write!(
-        svg,
-        "<text x=\"8\" y=\"{}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{} boxes of {variables} variables; {}</text></g></svg>",
-        height - 7,
-        text.text,
-        rows,
-        crate::frame::count_note("bound pairs", shown, omitted)
-    )
-    .unwrap();
+    write_count_lines(&mut svg, &count, width as f64, height as f64, text.legend);
+    svg.push_str("</g></svg>");
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
         plotted: shown,
         skipped: omitted,
         hidden_back_faces: 0,
     })
+}
+
+/// Gap between two lines of a count note, in pixels; a line step is the legend size and this gap.
+pub(crate) const COUNT_LINE_GAP: f64 = 4.0;
+
+/// Return the lines of the count note `note` (escaped markup) that fit a figure `width` pixels
+/// wide at the legend size `size`. A line breaks only after a "; " or ", " separator (see
+/// [`crate::surrogate_views::wrap_note`]).
+pub(crate) fn count_lines(note: &str, width: f64, size: f64) -> Vec<String> {
+    crate::surrogate_views::wrap_note(note, width - 16.0, size)
+}
+
+/// Write the lines of a count note centered at the bottom of a figure `width` by `height` pixels:
+/// the last line 7 pixels above the bottom edge, each earlier line one line step higher.
+pub(crate) fn write_count_lines(
+    svg: &mut String,
+    lines: &[String],
+    width: f64,
+    height: f64,
+    size: f64,
+) {
+    for (index, line) in lines.iter().enumerate() {
+        let baseline = height - 7.0 - (lines.len() - 1 - index) as f64 * (size + COUNT_LINE_GAP);
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{size}\" fill=\"{MUTED_TEXT}\">{line}</text>",
+            width / 2.0
+        )
+        .unwrap();
+    }
 }
 
 /// Draw the histogram of the finite `values` of one variable as a matrix diagonal panel and
@@ -1246,8 +1295,8 @@ fn histogram_panel(
     )
     .unwrap();
     // A count axis on the right edge, outside the bars: a line, two or three nice counts with
-    // outward ticks, and the name "count" above it, in a muted color (12-pixel texts at the
-    // default sizes). It does not compete with the row variable, which the left side names.
+    // outward ticks, and the name "count" above it, in a muted color (6/7 of the tick-label size and
+    // 3/4 of the axis-label size). It does not compete with the row variable, which the left side names.
     let (number_size, name_size) = (text.axes * 12.0 / 14.0, text.label * 12.0 / 16.0);
     let counts = crate::frame::Ticks::new(y, 3, true);
     let right = canvas.left + canvas.width;
@@ -1507,7 +1556,7 @@ fn named_camera(style: &ComponentPlotOptions, names: &[String]) -> Camera3d {
 /// one blue outline box ([`crate::style::BLUE`], 2 pixels, no fill), with one screen scale when
 /// both labels end with the same unit or as `axes.equal_aspect` sets it. Three coordinates: a
 /// scene of the twelve box edges ([`crate::box_scene`] with the [`crate::BoxSceneStyle`]
-/// defaults). Axis labels: the names of the variables of the component, or "x{j+1}" for the
+/// defaults). Axis labels: the names of the variables of the component, or `$x_{j+1}$` for the
 /// zero-based variable j. Overlay: every component box on one pair of axes (two coordinates) or in
 /// one scene (three); the axis labels are the names of the first component when names are given,
 /// else `axes.x_label` and `axes.y_label` (the camera labels in 3D).
@@ -1576,7 +1625,7 @@ pub fn component_boxes_svg(
                 variable_names
                     .get(j)
                     .cloned()
-                    .unwrap_or_else(|| format!("x{}", j + 1))
+                    .unwrap_or_else(|| crate::default_name("x", j + 1))
             })
             .collect()
     };
@@ -1730,7 +1779,7 @@ fn box_outlines_svg(
 /// Tiles (default): one panel per component, titled by `style.titles` or "component i", composed
 /// with [`svg_grid`]: [`crate::candidate_slice_svg`] for one or two displayed coordinates, and
 /// [`crate::scene3d_svg`] of [`crate::candidate_slice_scene`] at opacity 0.25 for three. Axis
-/// labels: the names of the displayed coordinates of the slice, or "x{j+1}" for the zero-based slice
+/// labels: the names of the displayed coordinates of the slice, or `$x_{j+1}$` for the zero-based slice
 /// coordinate j. Overlay: the filled regions and the dashed envelope frames of every slice on one
 /// pair of axes (two coordinates), with the rendering rules of `candidate_slice_svg`, or the
 /// merged scenes of `candidate_slice_scene` (three); the axis labels are the names of the first
@@ -1783,7 +1832,7 @@ pub fn component_regions_svg(
                     .get(index)
                     .and_then(|names| names.get(j))
                     .cloned()
-                    .unwrap_or_else(|| format!("x{}", j + 1))
+                    .unwrap_or_else(|| crate::default_name("x", j + 1))
             })
             .collect()
     };

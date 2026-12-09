@@ -44,6 +44,8 @@ mod evolution;
 // Saved figure formats and, with the `figure-export` feature, PNG copies of SVG figures.
 mod export;
 mod field;
+// Bundled CMU Serif faces, text measurement, and the font subset of an SVG.
+mod fonts;
 mod frame;
 mod geometry;
 // Histograms of observed values with the NumPy bin rules.
@@ -200,11 +202,13 @@ pub use truss_structure::{
 /// Every view takes it. A view with Cartesian axes of its own choice also takes [`AxesOptions`];
 /// a view that lays out its own panels takes only this record.
 ///
-/// Text sizes are in pixels, the SVG user unit: 1 pixel is 1/96 inch, or 0.75 point. Each text of
-/// a figure belongs to one of five size categories (`text_font_size`, `axes_font_size`,
-/// `label_font_size`, `title_font_size`, `legend_font_size`). A text that the figures draw smaller
-/// or larger than its category, such as a 13-pixel histogram caption among 16-pixel labels, keeps
-/// its ratio to the category size. Layout bands (title, notes, legend rows, tick labels, axis
+/// Text sizes are in pixels, the SVG user unit. A figure has 100 pixels per printed inch
+/// ([`style::PIXELS_PER_INCH`]), so 1 point is 100/72 = 1.389 pixels. Each text of a figure belongs
+/// to one of five size categories (`text_font_size`, `axes_font_size`, `label_font_size`,
+/// `title_font_size`, `legend_font_size`). The defaults are the size table of [`style`] at the
+/// full width: 10 points for general text, tick labels, and legends, 11 points for axis labels and
+/// panel titles, and 12 points for figure titles. A text that the figures draw smaller or larger
+/// than its category keeps its ratio to the category size. Layout bands (title, notes, legend rows, tick labels, axis
 /// labels) grow with their text, so a larger size leaves a smaller data area. A text that no
 /// longer fits gives an input error before any SVG is written, such as "figure is too small",
 /// "figure is too narrow", or the 32768-pixel limit of a composed figure.
@@ -219,37 +223,42 @@ pub struct FigureOptions {
     /// Maximum number of input points, intervals, cells, or members, at least 1. More input is an
     /// error; no silent subsampling occurs. Default: 100000.
     pub max_points: usize,
-    /// Size of general text, in pixels; finite and positive. It covers method notes, count notes,
-    /// direct line labels, annotation chips (such as truss member numbers and scene label chips),
-    /// "interval unavailable" marks, scene notes, and every other text without a category.
-    /// Default: 12.
+    /// Size of general text, in pixels; finite and positive. It covers direct line labels,
+    /// annotation chips (such as truss member numbers and scene label chips), "interval
+    /// unavailable" marks, axis-scale notes, and every other text without a category. Default:
+    /// 13.89 (10 points).
     pub text_font_size: f64,
     /// Size of tick labels, in pixels; finite and positive. It covers the tick labels of axes and
     /// color keys and the numbers on scene box edges; the root `<g font-size>` of a figure carries
-    /// it. Default: 14.
+    /// it. Default: 13.89 (10 points).
     pub axes_font_size: f64,
     /// Size of axis labels, in pixels; finite and positive. It covers axis labels, color-key
-    /// titles, scene axis names, and panel captions. Default: 16.
+    /// titles, scene axis names, and panel titles. Default: 15.28 (11 points).
     pub label_font_size: f64,
-    /// Size of figure and grid titles, in pixels; finite and positive. Default: 18.
+    /// Size of figure and grid titles, in pixels; finite and positive. Default: 16.67 (12 points).
     pub title_font_size: f64,
-    /// Size of legend entries, in pixels; finite and positive. A legend row is 1.5 times this size
-    /// high. Default: 14.
+    /// Size of legend entries and of every figure note: the method notes under the title, the
+    /// notes under the panels, and the count notes under the figure, in pixels; finite and
+    /// positive. A legend row is 1.3 times this size high. Default: 13.89 (10 points).
     pub legend_font_size: f64,
-    /// Whether markup in titles, axis labels, color-key labels, scene axis names, truss key labels,
-    /// and candidate-slice unit labels is processed. [`projection_svg`] and
-    /// [`component_evolution_svg`] also apply it to their panel titles, legend entries, and notes;
-    /// other legend entries and notes are always literal. Tick labels are numbers that the figure
-    /// writes, so their powers of ten stay superscripts. Default: [`TextInterpreter::Tex`].
+    /// Markup rule of every title, axis label, color-key label, panel title, legend entry, and note
+    /// of the figure, whether the caller or the figure writes it (see [`TextInterpreter`]). Scene
+    /// labels ([`Label3d::text`]) stay plain text. Tick labels are numbers that the figure writes,
+    /// so their powers of ten stay superscripts with both variants. Default:
+    /// [`TextInterpreter::Tex`].
     pub interpreter: TextInterpreter,
+    /// Width class of the size table. It scales the data line widths and marker sizes by
+    /// [`style::FigureColumn::scale`]: 1 for `Full`, 0.8 for `Single`. Set it with
+    /// [`FigureOptions::with_shape`], which also takes the width and the text sizes of the class.
+    /// Default: [`style::FigureColumn::Full`].
+    pub column: style::FigureColumn,
 }
 
 /// The default size is the full-width landscape figure of [`style::figure_size`] (width / height
-/// is the golden ratio). Its 14-pixel text on a 640-pixel width has the ratio of the Matplotlib
-/// defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal column, the text is about 5.4 pt and a
-/// 1.8-pixel line about 0.7 pt; set larger text sizes, or a smaller `width` and `height`, for
-/// larger text at that size. A 3D view or an equal-scale view takes the square size of
-/// [`style::figure_size`] instead ([`FigureOptions::with_shape`]).
+/// is the golden ratio), 6.4 inches wide at 100 pixels per inch, with the full-width size table.
+/// For a figure in one column of a two-column paper, use [`FigureOptions::with_shape`] with
+/// [`style::FigureColumn::Single`]: it prints 3.4 inches wide with 8-point text. A 3D view or an
+/// equal-scale view takes the square size of [`style::figure_size`] instead.
 impl Default for FigureOptions {
     /// Return the defaults that the field docs state.
     fn default() -> Self {
@@ -268,15 +277,18 @@ impl Default for FigureOptions {
             title_font_size: FigureText::STANDARD.title,
             legend_font_size: FigureText::STANDARD.legend,
             interpreter: FigureText::STANDARD.interpreter,
+            column: style::FigureColumn::Full,
         }
     }
 }
 
 impl FigureOptions {
-    /// Return [`FigureOptions::default`] with `width` and `height` from [`style::figure_size`].
+    /// Return [`FigureOptions::default`] with `width` and `height` from [`style::figure_size`] and
+    /// the text sizes and `column` of the width class.
     ///
-    /// For example, `(FigureShape::Square, FigureColumn::Full)` gives 480 by 480 pixels. Use it in
-    /// a struct update for a 3D view:
+    /// For example, `(FigureShape::Square, FigureColumn::Full)` gives 480 by 480 pixels, and
+    /// `(FigureShape::GoldenLandscape, FigureColumn::Single)` gives 340 by 210 pixels with text,
+    /// lines, and markers at 0.8 of their full size. Use it in a struct update for a 3D view:
     ///
     /// ```text
     /// FigureOptions {
@@ -286,9 +298,16 @@ impl FigureOptions {
     /// ```
     pub fn with_shape(shape: style::FigureShape, column: style::FigureColumn) -> Self {
         let [width, height] = style::figure_size(shape, column);
+        let text = FigureText::for_column(column);
         Self {
             width,
             height,
+            text_font_size: text.text,
+            axes_font_size: text.axes,
+            label_font_size: text.label,
+            title_font_size: text.title,
+            legend_font_size: text.legend,
+            column,
             ..Self::default()
         }
     }
@@ -319,15 +338,15 @@ impl FigureOptions {
         Ok(())
     }
 
-    /// Set `width` and `height` from a physical figure size, at 96 pixels per inch, rounded to
-    /// whole pixels.
+    /// Set `width` and `height` from a physical figure size, at 100 pixels per inch
+    /// ([`style::PIXELS_PER_INCH`]), rounded to whole pixels.
     ///
     /// `size` is `[width, height]` in `units`, two finite positive values. Each side becomes
-    /// `(value * pixels_per_unit).round()`, with px 1, pt 96/72, in 96, cm 96/2.54, and mm
-    /// 96/25.4. Other fields do not change, so the text sizes keep their pixel values and a smaller
-    /// figure shows relatively larger text. SVG and CSS define the pixel as 1/96 inch, so an SVG
-    /// with `width="302"` is 8 cm wide when it is printed or embedded at its natural size.
-    /// Rounding changes a side by at most half a pixel (0.13 mm).
+    /// `(value * pixels_per_unit).round()`, with px 1, pt 100/72, in 100, cm 100/2.54, and mm
+    /// 100/25.4. Other fields do not change, so the text sizes keep their pixel values and a
+    /// smaller figure shows relatively larger text. The figure prints at the requested size when
+    /// it is placed at 100 pixels per inch, the scale of all size tables of this crate. Rounding
+    /// changes a side by at most half a pixel (0.13 mm).
     ///
     /// # Errors
     ///
@@ -366,6 +385,7 @@ impl FigureOptions {
             title: self.title_font_size,
             legend: self.legend_font_size,
             interpreter: self.interpreter,
+            scale: self.column.scale(),
         }
     }
 }
@@ -510,8 +530,16 @@ pub(crate) fn validate_label(text: &str) -> Result<()> {
 /// writer does not have, so no LaTeX variant exists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextInterpreter {
-    /// Process the TeX power notation: "^3" or "^-2" becomes a superscript ("m^3" reads m³).
-    /// A "^" without digits and other TeX commands stay literal text. Default.
+    /// Process the TeX mathematics spans and power notation of every caller text. Default.
+    ///
+    /// A span between two dollar signs is mathematics, as in a Matplotlib label: `$V_{box}$`
+    /// draws V in italics with an upright subscript "box". Inside a span, `_x` or `_{...}` is a
+    /// subscript and `^x` or `^{...}` a superscript; a single letter is an italic variable, a run
+    /// of two or more letters is an upright word (`after`, `ds`), and a hyphen is a minus sign.
+    /// `\mathrm{...}` keeps its letters upright, and `\ ` and `\,` are a space. Outside the
+    /// spans, a power such as "^3" or "^-2" is a superscript, so "m^3" or "m s^-2" read as typeset
+    /// units (m³, m s⁻²); a "^" without digits stays. `\$` is a literal dollar sign that does not
+    /// open or close a span. An unpaired dollar sign and other TeX commands stay literal text.
     #[default]
     Tex,
     /// Show every character literally: "m^3" stays "m^3".
@@ -540,12 +568,12 @@ impl TextInterpreter {
 
 /// Physical length units of a figure size for [`FigureOptions::set_figure_size`].
 ///
-/// The SVG user unit is the CSS reference pixel, 1/96 inch. Screen-relative units (a fraction of
-/// the screen, or a multiple of the system font size) do not exist: an SVG file has no screen and
-/// no system font.
+/// The SVG user unit is the pixel, 1/100 printed inch ([`style::PIXELS_PER_INCH`]).
+/// Screen-relative units (a fraction of the screen, or a multiple of the system font size) do not
+/// exist: an SVG file has no screen and no system font.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LengthUnit {
-    /// The CSS reference pixel, 1/96 inch: the SVG user unit. Default.
+    /// The pixel, 1/100 printed inch: the SVG user unit. Default.
     #[default]
     Pixels,
     /// The typographic point, 1/72 inch.
@@ -583,24 +611,26 @@ impl LengthUnit {
         }
     }
 
-    /// Return the SVG pixels in one unit: 1, 96/72, 96, 96/2.54, or 96/25.4.
+    /// Return the SVG pixels in one unit: 1, 100/72, 100, 100/2.54, or 100/25.4.
     fn pixels_per_unit(self) -> f64 {
+        let inch = style::PIXELS_PER_INCH;
         match self {
             Self::Pixels => 1.0,
-            Self::Points => 96.0 / 72.0,
-            Self::Inches => 96.0,
-            Self::Centimeters => 96.0 / 2.54,
-            Self::Millimeters => 96.0 / 25.4,
+            Self::Points => inch / 72.0,
+            Self::Inches => inch,
+            Self::Centimeters => inch / 2.54,
+            Self::Millimeters => inch / 25.4,
         }
     }
 }
 
-/// Resolved text sizes and markup rule of one figure: the five size categories of
-/// [`FigureOptions`] in pixels and its [`TextInterpreter`].
+/// Resolved text sizes, line scale, and markup rule of one figure: the five size categories of
+/// [`FigureOptions`] in pixels, the [`style::FigureColumn::scale`] of its data lines and markers,
+/// and its [`TextInterpreter`].
 ///
-/// Every renderer takes its font sizes and its text-width estimates from this record, so no
-/// literal font size remains in a renderer. [`FigureOptions::text`] fills it; views without
-/// [`FigureOptions`] use [`FigureText::STANDARD`], the defaults of [`FigureOptions::default`].
+/// Every renderer takes its font sizes, line widths, and marker sizes from this record, so no
+/// literal size remains in a renderer. [`FigureOptions::text`] fills it; views without
+/// [`FigureOptions`] use [`FigureText::for_column`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FigureText {
     /// General text: notes, annotation chips, and every text without a category.
@@ -611,34 +641,63 @@ pub(crate) struct FigureText {
     pub(crate) label: f64,
     /// Figure and grid titles.
     pub(crate) title: f64,
-    /// Legend entries.
+    /// Legend entries and notes.
     pub(crate) legend: f64,
     /// Markup rule of titles and labels.
     pub(crate) interpreter: TextInterpreter,
+    /// Factor on the data line widths and marker sizes of the full-width table.
+    pub(crate) scale: f64,
 }
 
 impl FigureText {
-    /// The default text sizes and interpreter, the single source of the [`FigureOptions::default`]
-    /// values: 12 (general text), 14 (tick labels), 16 (axis labels), 18 (titles), and 14 (legend
-    /// entries) pixels with [`TextInterpreter::Tex`]. Views that take no [`FigureOptions`] draw
-    /// these.
-    pub(crate) const STANDARD: Self = Self {
-        text: 12.0,
-        axes: 14.0,
-        label: 16.0,
-        title: 18.0,
-        legend: 14.0,
-        interpreter: TextInterpreter::Tex,
-    };
+    /// The full-width size table with [`TextInterpreter::Tex`], the single source of the
+    /// [`FigureOptions::default`] values.
+    pub(crate) const STANDARD: Self = Self::for_column(style::FigureColumn::Full);
+
+    /// Return the size table of a width class in pixels, with [`TextInterpreter::Tex`]: general
+    /// text, tick labels, and legend entries [`style::FONT_SIZE`] points, axis labels
+    /// [`style::LABEL_SIZE_FACTOR`] times that, and titles [`style::TITLE_SIZE_FACTOR`] times
+    /// that, all scaled by [`style::FigureColumn::scale`].
+    pub(crate) const fn for_column(column: style::FigureColumn) -> Self {
+        let base = style::FONT_SIZE * style::PIXELS_PER_POINT * column.scale();
+        Self {
+            text: base,
+            axes: base,
+            label: base * style::LABEL_SIZE_FACTOR,
+            title: base * style::TITLE_SIZE_FACTOR,
+            legend: base,
+            interpreter: TextInterpreter::Tex,
+            scale: column.scale(),
+        }
+    }
+
+    /// Return the width of a data line in pixels: [`style::LINE_WIDTH`] points times the scale
+    /// (2.08 pixels at the full width).
+    pub(crate) fn line_width(self) -> f64 {
+        style::LINE_WIDTH * style::PIXELS_PER_POINT * self.scale
+    }
+
+    /// Return the width of a line among many (a dense history or many overlapping paths) in
+    /// pixels: 0.7 data line widths, so neighboring lines stay apart.
+    pub(crate) fn dense_line_width(self) -> f64 {
+        0.7 * self.line_width()
+    }
+
+    /// Return the radius of a data marker in pixels: half of [`style::MARKER_SIZE`] points times
+    /// the scale (3.13 pixels at the full width).
+    pub(crate) fn marker_radius(self) -> f64 {
+        0.5 * style::MARKER_SIZE * style::PIXELS_PER_POINT * self.scale
+    }
 
     /// Escape label text and apply the markup of the interpreter (see [`label_markup`]).
     pub(crate) fn markup(self, text: &str) -> String {
         label_markup(text, self.interpreter)
     }
 
-    /// Return the height of one legend row in pixels: 1.5 times the legend size (21 at 14).
+    /// Return the height of one legend row in pixels: the legend size and the row gap
+    /// [`style::LEGEND_ROW_GAP`], 1.3 legend sizes (18.06 at the full width).
     pub(crate) fn legend_row(self) -> f64 {
-        1.5 * self.legend
+        (1.0 + style::LEGEND_ROW_GAP) * self.legend
     }
 }
 
@@ -861,6 +920,32 @@ impl SvgPlot {
             panels::dimension(root, "height")?,
         ])
     }
+
+    /// Return a copy whose SVG embeds the CMU Serif glyphs that its text uses, so that every
+    /// viewer shows the figure in CMU Serif.
+    ///
+    /// A figure names its fonts only ([`style::FONT_FAMILY`]), so a viewer without CMU Serif shows
+    /// a fallback font. The copy adds a `<defs>` element after the root start tag with one
+    /// `@font-face` rule per used face (Roman, Italic): an OpenType font with only the used glyphs,
+    /// as a base64 `data:` URL. The counts and all other text stay the same. A typical figure grows
+    /// by about 20 to 40 kB. A character that CMU Serif lacks keeps its fallback font, and bold
+    /// text shows the Roman glyphs made bold by the viewer.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when the text does not start with an `<svg` element.
+    ///
+    /// # Notes
+    ///
+    /// The SIL Open Font License of CMU Serif allows an embedded subset in a document without the
+    /// license text (OFL FAQ 1.1). The subset leaves out the kerning table, so a viewer places the
+    /// glyphs at their plain advance widths, the widths that the layout of this crate measures.
+    pub fn with_embedded_font(&self) -> Result<Self> {
+        Ok(Self {
+            svg: fonts::embed_font_subset(&self.svg)?,
+            ..self.clone()
+        })
+    }
 }
 
 /// Persist a complete temporary file at `path`, and retry a rename that Windows refuses for a short time.
@@ -913,14 +998,73 @@ fn escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// Escape label text and, with [`TextInterpreter::Tex`], write a power such as "^3" or "^-2" as a
-/// superscript, so units such as "m^3" or "m s^-2" read as typeset units (m³, m s⁻²). A "^"
-/// without digits stays as it is. With [`TextInterpreter::None`], the text is only escaped.
+/// Return the default name of one-based item `k` with letter `prefix`, such as `$x_{1}$` or
+/// `$f_{2}$`: the letter in italics with `k` as subscript, as DesignOptPy writes it.
+pub(crate) fn default_name(prefix: &str, k: usize) -> String {
+    format!("${prefix}_{{{k}}}$")
+}
+
+/// Escape a caller text and apply the markup of `interpreter` (see [`TextInterpreter::Tex`]).
+/// Every title, axis label, legend entry, note, and annotation of a figure goes through this one
+/// function.
 fn label_markup(text: &str, interpreter: TextInterpreter) -> String {
-    let escaped = escape(text);
     if interpreter == TextInterpreter::None {
-        return escaped;
+        return escape(text);
     }
+    let parts = math_parts(text);
+    // An odd number of delimiters leaves the last one unpaired: it stays literal.
+    let paired = if parts.len() % 2 == 1 {
+        parts.len()
+    } else {
+        parts.len() - 1
+    };
+    let mut out = String::new();
+    for (index, part) in parts[..paired].iter().enumerate() {
+        if index % 2 == 1 {
+            out.push_str(&math_markup(part));
+        } else {
+            out.push_str(&power_markup(part));
+        }
+    }
+    if paired < parts.len() {
+        out.push_str(&power_markup(&format!("${}", parts[paired])));
+    }
+    out
+}
+
+/// Split `text` at the dollar signs that delimit mathematics spans (see [`label_markup`]).
+///
+/// `\$` is a literal dollar sign: it does not delimit a span, and each part holds it as `$`.
+/// The parts alternate between text outside and inside a span, starting outside.
+pub(crate) fn math_parts(text: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '$' {
+            parts.push(String::new());
+            continue;
+        }
+        let part = parts.last_mut().expect("parts starts with one part");
+        if c == '\\' && chars.peek() == Some(&'$') {
+            part.push('$');
+            chars.next();
+        } else {
+            part.push(c);
+        }
+    }
+    parts
+}
+
+/// Return the number of dollar signs of `text` that delimit mathematics spans (see
+/// [`math_parts`]). An odd count means that a span opens in `text` and does not close.
+pub(crate) fn math_delimiters(text: &str) -> usize {
+    math_parts(text).len() - 1
+}
+
+/// Escape a text outside mathematics spans and write each power ("^3", "^-2") as a superscript
+/// (see [`label_markup`]).
+fn power_markup(text: &str) -> String {
+    let escaped = escape(text);
     let chars: Vec<char> = escaped.chars().collect();
     let mut out = String::with_capacity(escaped.len());
     let mut i = 0;
@@ -943,6 +1087,105 @@ fn label_markup(text: &str, interpreter: TextInterpreter) -> String {
             }
         }
         out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Return the SVG markup of the inside of one mathematics span (see [`label_markup`]).
+///
+/// `\mathrm{...}` sets its letters upright, as Matplotlib does, and `\ ` and the thin space `\,`
+/// are a space.
+fn math_markup(math: &str) -> String {
+    math_span(math, false)
+}
+
+/// Return the markup of a mathematics text; `upright` keeps single letters upright.
+fn math_span(math: &str, upright: bool) -> String {
+    use std::fmt::Write as _;
+    let chars: Vec<char> = math.chars().collect();
+    // The group opened at `open`: its inside text and the index after its closing brace. A group
+    // without a closing brace runs to the end of the text.
+    let group = |open: usize| -> (String, usize) {
+        let mut depth = 0;
+        let close = (open..chars.len())
+            .find(|&k| {
+                depth += match chars[k] {
+                    '{' => 1,
+                    '}' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            })
+            .unwrap_or(chars.len());
+        (
+            chars[open + 1..close].iter().collect(),
+            (close + 1).min(chars.len()),
+        )
+    };
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let rest: String = chars[i..].iter().take(8).collect();
+        if rest == "\\mathrm{" {
+            let (inside, next) = group(i + 7);
+            out.push_str(&math_span(&inside, true));
+            i = next;
+            continue;
+        }
+        if c == '\\' && matches!(chars.get(i + 1), Some(' ' | ',')) {
+            out.push(' ');
+            i += 2;
+            continue;
+        }
+        if (c == '_' || c == '^') && i + 1 < chars.len() {
+            // The argument: a braced group, or a signed digit run, or one character.
+            let (argument, next) = if chars[i + 1] == '{' {
+                group(i + 1)
+            } else if c == '^' && matches!(chars[i + 1], '-' | '\u{2212}' | '0'..='9') {
+                let digits = chars[i + 2..]
+                    .iter()
+                    .take_while(|d| d.is_ascii_digit())
+                    .count();
+                (
+                    chars[i + 1..i + 2 + digits].iter().collect(),
+                    i + 2 + digits,
+                )
+            } else {
+                (chars[i + 1].to_string(), i + 2)
+            };
+            write!(
+                out,
+                "<tspan baseline-shift=\"{}\" font-size=\"85%\">{}</tspan>",
+                if c == '_' { "sub" } else { "super" },
+                math_span(&argument, upright)
+            )
+            .unwrap();
+            i = next;
+            continue;
+        }
+        if c.is_alphabetic() {
+            let run = chars[i..].iter().take_while(|d| d.is_alphabetic()).count();
+            let word: String = chars[i..i + run].iter().collect();
+            if run == 1 && !upright {
+                write!(
+                    out,
+                    "<tspan font-style=\"italic\">{}</tspan>",
+                    escape(&word)
+                )
+                .unwrap();
+            } else {
+                out.push_str(&escape(&word));
+            }
+            i += run;
+            continue;
+        }
+        match c {
+            '-' => out.push('\u{2212}'),
+            '{' | '}' => {}
+            _ => out.push_str(&escape(&c.to_string())),
+        }
         i += 1;
     }
     out

@@ -1098,8 +1098,8 @@ fn main() -> LessonResult<()> {
     Ok(())
 }
 
-/// Return a name with the digits after its leading letters as subscripts, such as "x₁ (mm)" for "x1 (mm)", as the other
-/// figures write variable names. A name of another form stays unchanged.
+/// Return a name with the digits after its leading letters as a subscript, such as "$x_{1}$ (mm)" for "x1 (mm)",
+/// as the other figures write variable names. A name of another form stays unchanged.
 fn subscripted(name: &str) -> String {
     let (word, rest) = name.split_at(name.find(' ').unwrap_or(name.len()));
     let letters = word.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -1109,9 +1109,6 @@ fn subscripted(name: &str) -> String {
     {
         return name.to_string();
     }
-    let digits: String = word[letters.len()..]
-        .chars()
-        .filter_map(|c| c.to_digit(10).and_then(|d| char::from_u32(0x2080 + d)))
-        .collect();
-    format!("{letters}{digits}{rest}")
+    let digits = &word[letters.len()..];
+    format!("${letters}_{{{digits}}}${rest}")
 }

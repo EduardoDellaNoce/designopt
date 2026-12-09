@@ -9,7 +9,7 @@ use super::{
     RegionStyle, component_evolution_scene, component_evolution_svg,
 };
 use crate::candidate::CandidateSliceData;
-use crate::frame::text_width;
+use crate::fonts::text_width;
 use crate::style::{BAD_COLOR, GOOD_COLOR};
 use crate::{AxesOptions, Camera3d, FigureOptions, SsoPhase, scene3d_svg};
 use ndarray::Array2;

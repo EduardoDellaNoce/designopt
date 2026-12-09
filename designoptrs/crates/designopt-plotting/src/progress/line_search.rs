@@ -558,8 +558,9 @@ pub fn line_search_progress_svg(
         let mut line = String::new();
         write!(
             line,
-            "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"1.6\" fill=\"none\" stroke-linejoin=\"round\"/>",
-            hex(BLUE)
+            "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{:.2}\" fill=\"none\" stroke-linejoin=\"round\"/>",
+            hex(BLUE),
+            canvas.text.line_width()
         )
         .unwrap();
         group(&mut canvas.svg, "line-curve", &line);

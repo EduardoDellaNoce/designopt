@@ -1,3 +1,10 @@
 DesignOptRs, the Rust implementation of DesignOpt
 Copyright 2026 Eduardo Rodrigues Della Noce
 Source code is available at: https://github.com/EduardoDellaNoce/designopt
+
+This product bundles CMU Serif Roman and CMU Serif Italic (the files cmunrm.otf and cmunti.otf
+of the Computer Modern Unicode fonts, cm-unicode 0.7.0, from CTAN fonts/cm-unicode), in
+crates/designopt-plotting/fonts. Copyright (C) 2003-2009 Andrey V. Panov, with Reserved Font Family
+Name "Computer Modern Unicode fonts", and the authors of the original METAFONT fonts. The fonts are
+licensed under the SIL Open Font License, Version 1.1; the license text is in
+crates/designopt-plotting/fonts/OFL.txt.

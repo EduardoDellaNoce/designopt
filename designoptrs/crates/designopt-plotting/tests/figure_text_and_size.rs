@@ -169,34 +169,37 @@ fn curves(options: FigureOptions) -> designopt_plotting::SvgPlot {
     diagnostic_svg(&series, &[], &[], &options, &axes).unwrap()
 }
 
-/// Assert the sizes of the title, axis labels, tick labels, legend entries, and count note.
-fn assert_categories(drawn: &[DrawnText], [text, axes, label, title, legend]: [f64; 5]) {
-    assert_eq!(size_of(drawn, "Sizes"), Some(title), "title");
-    assert_eq!(size_of(drawn, "step"), Some(label), "horizontal label");
-    assert_eq!(size_of(drawn, "value"), Some(label), "vertical label");
+/// Assert the sizes of the title, axis labels, tick labels, legend entries, and count note (a note
+/// at the legend size).
+fn assert_categories(drawn: &[DrawnText], [axes, label, title, legend]: [f64; 4]) {
+    let close =
+        |size: Option<f64>, expected: f64| size.is_some_and(|s| (s - expected).abs() < 1e-9);
+    assert!(close(size_of(drawn, "Sizes"), title), "title");
+    assert!(close(size_of(drawn, "step"), label), "horizontal label");
+    assert!(close(size_of(drawn, "value"), label), "vertical label");
     let ticks: Vec<&DrawnText> = drawn
         .iter()
         .filter(|item| item.text.replace('\u{2212}', "-").parse::<f64>().is_ok())
         .collect();
     assert!(ticks.len() >= 4, "tick labels");
     assert!(
-        ticks.iter().all(|item| item.size == Some(axes)),
+        ticks.iter().all(|item| close(item.size, axes)),
         "tick labels"
     );
-    assert_eq!(size_of(drawn, "alpha"), Some(legend), "legend entry");
-    assert_eq!(size_of(drawn, "beta"), Some(legend), "legend entry");
+    assert!(close(size_of(drawn, "alpha"), legend), "legend entry");
+    assert!(close(size_of(drawn, "beta"), legend), "legend entry");
     let note = drawn
         .iter()
         .find(|item| item.text.starts_with("data points shown: "))
         .expect("count note");
-    assert_eq!(note.size, Some(text), "count note");
+    assert!(close(note.size, legend), "count note at the legend size");
 }
 
 /// The size options reach each text category and the titles of the other figure frames.
 #[test]
 fn text_size_options_reach_each_text_category() {
     let drawn = texts(&curves(sized("Sizes")).svg);
-    assert_categories(&drawn, [9.0, 10.0, 11.0, 13.0, 12.0]);
+    assert_categories(&drawn, [10.0, 11.0, 13.0, 12.0]);
 
     let samples = array![[0.0, 1.0, 2.0], [1.0, 0.5, 1.5], [2.0, 2.0, 0.5]];
     let names = ["a".to_string(), "b".to_string(), "c".to_string()];
@@ -311,18 +314,22 @@ fn text_size_options_reach_each_text_category() {
         &sized("Stages"),
     );
     let title = size_of(&texts(&stages.unwrap().svg), "Stages").expect("a title size");
-    assert!((title - 13.0 * 15.0 / 18.0).abs() <= 1e-12, "{title}");
+    assert_eq!(title, 13.0, "the stage title takes the title size");
 }
 
-/// The default options keep the former figure text sizes.
+/// The default options draw the full-width size table: 10, 10, 11, 12, and 10 points.
 #[test]
-fn default_text_sizes_keep_the_current_figure_text() {
+fn default_text_sizes_follow_the_size_table() {
     let options = FigureOptions {
         title: "Sizes".into(),
         ..FigureOptions::default()
     };
     let drawn = texts(&curves(options).svg);
-    assert_categories(&drawn, [12.0, 14.0, 16.0, 18.0, 14.0]);
+    let points = |size: f64| size * 100.0 / 72.0;
+    assert_categories(
+        &drawn,
+        [points(10.0), points(11.0), points(12.0), points(10.0)],
+    );
 }
 
 /// The interpreter decides the markup: `Tex` writes "m^3" as a power, and `None` keeps it literal.
@@ -361,15 +368,101 @@ fn literal_interpreter_keeps_carets_as_text() {
     assert_eq!(TextInterpreter::from_name("latex"), None);
 }
 
-/// Physical sizes convert at 96 pixels per inch, and invalid sizes leave the figure size unchanged.
+/// An escaped dollar sign is literal and leaves the next mathematics span intact.
 #[test]
-fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
+fn escaped_dollar_sign_keeps_the_next_mathematics_span() {
+    let options = FigureOptions {
+        title: "Cost (\\$) and $x_{1}$".into(),
+        ..FigureOptions::default()
+    };
+    let svg = history_svg(&[1.0, 2.0, 3.0], &options, &AxesOptions::default())
+        .unwrap()
+        .svg;
+    assert!(svg.contains(
+        "Cost ($) and <tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">1</tspan>"
+    ));
+}
+
+/// A subscript group without its closing brace keeps its last character.
+#[test]
+fn unclosed_subscript_group_keeps_its_last_character() {
+    let axes = AxesOptions {
+        y_label: "$x_{abc$".into(),
+        ..AxesOptions::default()
+    };
+    let svg = history_svg(&[1.0, 2.0, 3.0], &FigureOptions::default(), &axes)
+        .unwrap()
+        .svg;
+    assert!(svg.contains("<tspan baseline-shift=\"sub\" font-size=\"85%\">abc</tspan>"));
+}
+
+/// Mathematics spans draw subscripts in every figure, and default names are italic with a subscript.
+#[test]
+fn mathematics_spans_draw_subscripts_in_axis_labels_legends_and_default_names() {
+    let sub =
+        |text: &str| format!("<tspan baseline-shift=\"sub\" font-size=\"85%\">{text}</tspan>");
+    let italic = |text: &str| format!("<tspan font-style=\"italic\">{text}</tspan>");
+    let series = Series2d {
+        label: "$x_{r1}$".into(),
+        points: vec![[0.0, 1.0], [1.0, 2.0]],
+        color: designopt_plotting::style::BLUE,
+        style: SeriesStyle::Line(CoordinateOrder::StrictlyIncreasing),
+        dashed: false,
+    };
+    let axes = AxesOptions {
+        y_label: "$V_{after}/V_{ds}$".into(),
+        ..AxesOptions::default()
+    };
+    let other = Series2d {
+        label: "other".into(),
+        ..series.clone()
+    };
+    let svg = diagnostic_svg(&[series, other], &[], &[], &FigureOptions::default(), &axes)
+        .unwrap()
+        .svg;
+    assert!(svg.contains(&format!(
+        "{}{}/{}{}",
+        italic("V"),
+        sub("after"),
+        italic("V"),
+        sub("ds")
+    )));
+    // Inside a span, a single letter is italic, also in a subscript.
+    assert!(svg.contains(&format!(
+        "{}{}",
+        italic("x"),
+        sub(&format!("{}1", italic("r")))
+    )));
+    // The objective progress view names unnamed design variables $x_{1}$ and $x_{2}$.
+    let path = array![[0.0, 0.0], [0.5, 0.2], [0.8, 0.6]];
+    let (lower, upper) = (Array1::from_elem(2, -1.0), Array1::from_elem(2, 1.0));
+    let progress = ObjectiveProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2],
+        objective: &[4.0, 2.0, 1.0],
+        lower: lower.view(),
+        upper: upper.view(),
+        populations: None,
+        contours: &[],
+    };
+    let defaults = objective_progress_svg(
+        &progress,
+        None,
+        &ObjectiveProgressOptions::default(),
+        &FigureOptions::default(),
+    )
+    .unwrap()
+    .svg;
+    assert!(defaults.contains(&format!("{}{}", italic("x"), sub("1"))));
+    assert!(!defaults.contains("$"));
+}
+
+/// Physical sizes convert at 100 pixels per inch, and invalid sizes leave the figure size unchanged.
+#[test]
+fn physical_figure_sizes_convert_at_100_pixels_per_inch() {
     let vector = reference_vector("G197-figure-size-units.json");
     let mut checked = 0;
     for case in vector["cases"].as_array().expect("cases") {
-        if case["python_only"].as_bool() == Some(true) {
-            continue;
-        }
         let name = case["units"].as_str().expect("units");
         let units = LengthUnit::from_name(name).expect("a shared unit name");
         assert_eq!(units.as_str(), name);
@@ -378,7 +471,7 @@ fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
         options
             .set_figure_size([value("size", 0), value("size", 1)], units)
             .unwrap();
-        let expected = |i: usize| (value("size_inches", i) * 96.0).round() as u32;
+        let expected = |i: usize| (value("size_inches", i) * 100.0).round() as u32;
         assert_eq!(
             (options.width, options.height),
             (expected(0), expected(1)),
@@ -386,7 +479,7 @@ fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 4);
+    assert_eq!(checked, 5);
     for (size, units) in [
         ([2.0, 2.0], LengthUnit::Centimeters),
         ([0.0, 4.0], LengthUnit::Inches),
@@ -410,7 +503,8 @@ fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
 /// An empty legend label gives no legend entry.
 #[test]
 fn empty_legend_labels_add_no_legend_entry() {
-    // The distinct 13-pixel legend size identifies the legend entries.
+    // The distinct 13-pixel legend size identifies the legend entries; the notes, which also take
+    // the legend size and hold a colon, and an empty count note are left out.
     let options = FigureOptions {
         legend_font_size: 13.0,
         ..FigureOptions::default()
@@ -419,7 +513,8 @@ fn empty_legend_labels_add_no_legend_entry() {
     let legend = |svg: &str| -> Vec<String> {
         texts(svg)
             .into_iter()
-            .filter(|item| item.size == Some(13.0))
+            .filter(|item| item.size == Some(13.0) && !item.text.is_empty())
+            .filter(|item| !item.text.contains(": "))
             .map(|item| item.text)
             .collect()
     };
@@ -597,7 +692,7 @@ fn histogram_count_axis_follows_the_axis_text_sizes() {
             let muted: Vec<(f64, &str)> = histogram
                 .split("<text ")
                 .skip(1)
-                .filter(|text| text.contains("fill=\"#555555\""))
+                .filter(|text| text.contains("fill=\"#444444\""))
                 .map(|text| {
                     let tag = &text[..text.find('>').expect("a closed tag")];
                     let content = &text[tag.len() + 1..text.find("</text>").expect("an end tag")];
@@ -622,6 +717,46 @@ fn histogram_count_axis_follows_the_axis_text_sizes() {
     }
 }
 
+/// Matrix box and count notes wider than the figure wrap at a large legend size.
+#[test]
+fn matrix_notes_wrap_at_a_large_legend_size() {
+    let samples = array![[0.0, 1.0], [1.0, 0.5], [2.0, 2.0], [0.5, 1.5]];
+    let names = ["a".to_string(), "b".to_string()];
+    let figure = FigureOptions {
+        legend_font_size: 18.0,
+        ..FigureOptions::default()
+    };
+    let svg = scatter_matrix_svg(
+        samples.view(),
+        &names,
+        None,
+        Some((&[0.5, 0.5], &[1.5, 1.5])),
+        &MatrixLayout::default(),
+        &figure,
+        &AxesOptions::default(),
+    )
+    .unwrap()
+    .svg;
+    let drawn = texts(&svg);
+    let line = |start: &str| {
+        drawn
+            .iter()
+            .position(|item| item.text.starts_with(start))
+            .expect(start)
+    };
+    let first = line("4 samples, 2 scatter panels and 2 histograms;");
+    assert!(!drawn[first].text.contains("nonfinite"), "{:?}", drawn[first]);
+    assert!(line("with a nonfinite value: 0") > first);
+    let box_note = line("a box projection also contains");
+    assert!(
+        !drawn[box_note].text.ends_with("variable"),
+        "{:?}",
+        drawn[box_note]
+    );
+    assert_eq!(drawn[box_note].size, Some(18.0));
+    assert!(drawn[box_note + 1].text.ends_with("variable"));
+}
+
 /// Text sizes that cannot fit give an input error before any SVG is written.
 #[test]
 fn text_sizes_that_cannot_fit_are_input_errors() {
@@ -634,7 +769,7 @@ fn text_sizes_that_cannot_fit_are_input_errors() {
         None,
         &MatrixLayout::default(),
         &FigureOptions {
-            text_font_size: 1e10,
+            legend_font_size: 1e10,
             ..FigureOptions::default()
         },
         &AxesOptions::default(),
@@ -754,14 +889,14 @@ fn projection_text_options_replace_the_plot_option_sizes() {
         ..FigureOptions::default()
     };
     let options_axes = AxesOptions::default();
-    // Axis labels are 15/16 of the label size; style sizes are points at 100/72 pixels per point.
+    // Axis labels take the label size; style sizes are points at 100/72 pixels per point.
     let plain = texts(
         &projection_svg(&data, &labeled, &options, &options_axes)
             .unwrap()
             .svg,
     );
-    assert_eq!(size_of(&plain, "first"), Some(30.0));
-    assert_eq!(size_of(&plain, "second"), Some(30.0));
+    assert_eq!(size_of(&plain, "first"), Some(32.0));
+    assert_eq!(size_of(&plain, "second"), Some(32.0));
     assert_eq!(size_of(&plain, "valid design (2)"), Some(20.0));
     let styled = ProjectionStyle {
         axis_label_options: TextOptions {
@@ -802,17 +937,25 @@ fn bayesian_history_text_follows_the_size_options() {
     let options = BayesianFigureOptions {
         include_legend: false,
     };
-    // The panel title is 13/12 of the general text size.
+    // The panel title takes the label size, as the axis labels do.
     let title = "largest acquisition value of the candidates of each iteration, before evaluation";
+    let default = FigureOptions::default();
     for (plot, [title_size, label_size, note_size]) in [
-        (FigureOptions::default(), [13.0, 16.0, 12.0]),
+        (
+            default.clone(),
+            [
+                default.label_font_size,
+                default.label_font_size,
+                default.legend_font_size,
+            ],
+        ),
         (
             FigureOptions {
-                text_font_size: 24.0,
+                legend_font_size: 22.0,
                 label_font_size: 20.0,
                 ..FigureOptions::default()
             },
-            [26.0, 20.0, 24.0],
+            [20.0, 20.0, 22.0],
         ),
     ] {
         let drawn = texts(&bayesian_history_svg(&history, &options, &plot).unwrap().svg);
@@ -826,9 +969,10 @@ fn bayesian_history_text_follows_the_size_options() {
     }
 }
 
-/// The notes of the progress views follow the general text size.
+/// The scale note of the progress views follows the general text size and the zoom caption the
+/// legend size.
 #[test]
-fn progress_notes_follow_the_general_text_size() {
+fn progress_notes_follow_their_text_sizes() {
     use designopt_plotting::{
         ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, PopulationFrame,
         PopulationProgressData, PopulationProgressOptions, constraint_progress_svg,
@@ -872,11 +1016,14 @@ fn progress_notes_follow_the_general_text_size() {
         method: "Population",
         contour: None,
     };
-    // The scale note is 11/12 and the zoom caption 13/12 of the general text size.
-    for (text_font_size, [scale_size, caption_size]) in [(12.0, [11.0, 13.0]), (24.0, [22.0, 26.0])]
+    // The scale note is 11/12 of the general text size; the zoom caption is a note at the legend
+    // size.
+    for ([text_font_size, legend_font_size], [scale_size, caption_size]) in
+        [([12.0, 14.0], [11.0, 14.0]), ([24.0, 20.0], [22.0, 20.0])]
     {
         let plot = FigureOptions {
             text_font_size,
+            legend_font_size,
             ..FigureOptions::default()
         };
         let figure = constraint_progress_svg(

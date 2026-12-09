@@ -1560,7 +1560,11 @@ fn slice_svg(
                         .unwrap_or_default()
                 )
             }
-            None => format!("x{} = {}", axis + 1, number(value)),
+            None => format!(
+                "{} = {}",
+                figure.text().markup(&crate::default_name("x", axis + 1)),
+                number(value)
+            ),
         })
         .collect();
     legend.extend(layer_legend(layers, figure));

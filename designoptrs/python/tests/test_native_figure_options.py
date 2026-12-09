@@ -43,8 +43,8 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         self.assertNotIn("baseline-shift", literal.svg)
         physical = ElementTree.fromstring(
             history_svg(values, figure={"figure_size": [4.0, 3.0], "figure_size_units": "in"}).svg)
-        # A physical size converts at 96 pixels per inch.
-        self.assertEqual((float(physical.attrib["width"]), float(physical.attrib["height"])), (384.0, 288.0))
+        # A physical size converts at 100 pixels per inch.
+        self.assertEqual((float(physical.attrib["width"]), float(physical.attrib["height"])), (400.0, 300.0))
         with self.assertRaisesRegex(ValueError, "interpreter must be tex or none"):
             history_svg(values, figure={"interpreter": "latex"})
         with self.assertRaisesRegex(ValueError, "font sizes must be finite and positive"):

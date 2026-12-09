@@ -93,7 +93,7 @@ impl TrussLineStyle {
 pub struct TrussTextStyle {
     /// Font size in pixels, finite, in (0, 64]. In a 3D scene, the test that leaves out
     /// overlapping labels uses this size. Default: `None`, which uses
-    /// [`FigureOptions::text_font_size`] (12 pixels by default).
+    /// [`FigureOptions::text_font_size`].
     pub fontsize: Option<f64>,
     /// Text color. A light color ([`crate::style::is_light_color`]) is drawn with its channels
     /// scaled by 0.6, with and without the chip. Default: `None`, which uses

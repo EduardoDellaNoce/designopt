@@ -3,26 +3,26 @@
 
 //! Multi-panel figure frame of the SSO run-history, comparison, and region-evolution views.
 
-use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten, text_width};
+use crate::fonts::text_width;
+use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten};
 use crate::style::{
-    AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, MUTED_TEXT,
-    MarkerShape, TEXT, hex, nearest_shape_height,
+    AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, GRID_PIXELS,
+    MUTED_TEXT, MarkerShape, SPINE_PIXELS, TEXT, hex, nearest_shape_height,
 };
 use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, escape, invalid, label_markup};
 use std::fmt::Write;
 
 /// Text sizes of the frame in pixels, from the categories of a [`FigureText`]: tick labels take
-/// the axes size (the size of the root group), legend entries the legend size, panel titles and
-/// row headings 14/16 of the label size (panel captions), axis labels 15/16 of the label size,
-/// the figure title the title size, and caption notes and the count note the general text size.
-/// At the default sizes these are 14, 14, 14, 15, 18, and 12 pixels.
+/// the axes size (the size of the root group), legend entries and notes the legend size, panel
+/// titles, row headings, and axis labels the label size, and the figure title the title size.
+/// A panel title is never smaller than an axis label.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FrameText {
     /// Tick labels of every axis.
     ticks: f64,
     /// Legend entries.
     legend: f64,
-    /// Height of one legend row: 1.5 legend sizes (21 at the default).
+    /// Height of one legend row (see [`FigureText::legend_row`]).
     legend_row: f64,
     /// Panel titles and row headings.
     caption: f64,
@@ -34,9 +34,6 @@ pub(crate) struct FrameText {
     note: f64,
     /// Markup rule of the texts of the caller: titles, labels, legend entries, and notes.
     interpreter: TextInterpreter,
-    /// Draw a braced subscript `_{...}` of a caller text lowered and smaller; see
-    /// [`FrameOptions::subscripts`].
-    subscripts: bool,
 }
 
 impl FrameText {
@@ -46,189 +43,24 @@ impl FrameText {
             ticks: text.axes,
             legend: text.legend,
             legend_row: text.legend_row(),
-            caption: text.label * 14.0 / 16.0,
-            label: text.label * 15.0 / 16.0,
+            caption: text.label,
+            label: text.label,
             title: text.title,
-            note: text.text,
+            note: text.legend,
             interpreter: text.interpreter,
-            subscripts: false,
         }
     }
 
-    /// Return the frame sizes of a figure: those of its `text`, with its subscript option.
-    fn of_figure(figure: &FigureSpec) -> Self {
-        Self {
-            subscripts: figure.options.subscripts,
-            ..Self::of(figure.text)
-        }
-    }
-
-    /// Escape a text of the caller and apply the markup of the interpreter (see [`frame_markup`]),
-    /// then, with `subscripts`, the subscript markup.
+    /// Escape a text of the caller and apply the markup of the interpreter (see [`label_markup`]).
     fn markup(self, text: &str) -> String {
-        let markup = frame_markup(text, self.interpreter);
-        if self.subscripts {
-            subscript_markup(&markup)
-        } else {
-            markup
-        }
+        label_markup(text, self.interpreter)
     }
-}
-
-/// Return escaped markup with each braced subscript `_{...}` as a lowered text at 85 % of the
-/// size, as the powers of [`label_markup`] are raised. The powers take 75 %; 85 % keeps a
-/// subscript of the 12-pixel notes at 10 pixels or more. Another underscore stays.
-fn subscript_markup(markup: &str) -> String {
-    let mut out = String::with_capacity(markup.len());
-    let mut rest = markup;
-    while let Some(start) = rest.find("_{") {
-        let Some(length) = rest[start + 2..].find('}') else {
-            break;
-        };
-        out.push_str(&rest[..start]);
-        out.push_str("<tspan baseline-shift=\"sub\" font-size=\"85%\">");
-        out.push_str(&rest[start + 2..start + 2 + length]);
-        out.push_str("</tspan>");
-        rest = &rest[start + 3 + length..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Escape a text and apply the markup of `interpreter`.
-///
-/// With [`TextInterpreter::Tex`], a span between two dollar signs is mathematics, as in a
-/// Matplotlib label: `$V_{ds}$` draws V in italics with an upright subscript "ds". Inside a span,
-/// `_x` or `_{...}` is a subscript and `^x` or `^{...}` a superscript; a single letter is an
-/// italic variable, and a run of two or more letters is an upright word (`after`, `ds`); a hyphen
-/// is a minus sign. Outside the spans, the power notation of [`label_markup`] applies. An unpaired
-/// dollar sign stays literal text. [`TextInterpreter::None`] shows every character literally.
-pub(crate) fn frame_markup(text: &str, interpreter: TextInterpreter) -> String {
-    if interpreter == TextInterpreter::None || text.matches('$').count() < 2 {
-        return label_markup(text, interpreter);
-    }
-    let parts: Vec<&str> = text.split('$').collect();
-    // An odd number of dollar signs leaves the last one unpaired: it stays literal.
-    let paired = if parts.len() % 2 == 1 {
-        parts.len()
-    } else {
-        parts.len() - 1
-    };
-    let mut out = String::new();
-    for (index, part) in parts[..paired].iter().enumerate() {
-        if index % 2 == 1 {
-            out.push_str(&math_markup(part));
-        } else {
-            out.push_str(&label_markup(part, interpreter));
-        }
-    }
-    if paired < parts.len() {
-        out.push_str(&label_markup(&format!("${}", parts[paired]), interpreter));
-    }
-    out
-}
-
-/// Return the SVG markup of the inside of one mathematics span (see [`frame_markup`]).
-fn math_markup(math: &str) -> String {
-    let chars: Vec<char> = math.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if (c == '_' || c == '^') && i + 1 < chars.len() {
-            // The argument: a braced group, or a signed digit run, or one character.
-            let (argument, next) = if chars[i + 1] == '{' {
-                let close = chars[i + 2..]
-                    .iter()
-                    .position(|&d| d == '}')
-                    .map_or(chars.len(), |p| i + 2 + p);
-                (chars[i + 2..close].iter().collect::<String>(), close + 1)
-            } else if c == '^' && matches!(chars[i + 1], '-' | '\u{2212}' | '0'..='9') {
-                let digits = chars[i + 2..]
-                    .iter()
-                    .take_while(|d| d.is_ascii_digit())
-                    .count();
-                (
-                    chars[i + 1..i + 2 + digits].iter().collect(),
-                    i + 2 + digits,
-                )
-            } else {
-                (chars[i + 1].to_string(), i + 2)
-            };
-            write!(
-                out,
-                "<tspan baseline-shift=\"{}\" font-size=\"85%\">{}</tspan>",
-                if c == '_' { "sub" } else { "super" },
-                math_markup(&argument)
-            )
-            .unwrap();
-            i = next;
-            continue;
-        }
-        if c.is_alphabetic() {
-            let run = chars[i..].iter().take_while(|d| d.is_alphabetic()).count();
-            let word: String = chars[i..i + run].iter().collect();
-            if run == 1 {
-                write!(
-                    out,
-                    "<tspan font-style=\"italic\">{}</tspan>",
-                    escape(&word)
-                )
-                .unwrap();
-            } else {
-                out.push_str(&escape(&word));
-            }
-            i += run;
-            continue;
-        }
-        match c {
-            '-' => out.push('\u{2212}'),
-            '{' | '}' => {}
-            _ => out.push_str(&escape(&c.to_string())),
-        }
-        i += 1;
-    }
-    out
 }
 
 /// Escape a tick label and write its powers ("10^3") as superscripts. Tick labels are numbers
 /// that the frame writes, so their markup does not depend on the interpreter.
 pub(crate) fn tick_markup(text: &str) -> String {
     label_markup(text, TextInterpreter::Tex)
-}
-
-/// Return the drawn width in pixels of SVG text markup at `size` pixels.
-///
-/// The text of a `tspan` with a relative `font-size` (a subscript or superscript of
-/// [`frame_markup`] or [`label_markup`]) counts at that smaller size, so a mathematics span is
-/// measured as drawn, not as a run of full-size characters.
-pub(crate) fn markup_width(markup: &str, size: f64) -> f64 {
-    let mut width = 0.0;
-    // Size factor of each open tspan; the base text has 1.
-    let mut factors = vec![1.0];
-    let mut rest = markup;
-    while let Some(start) = rest.find('<') {
-        let factor = *factors.last().expect("the base factor stays");
-        width += text_width(&rest[..start], size * factor);
-        let end = rest[start..]
-            .find('>')
-            .map_or(rest.len(), |e| start + e + 1);
-        let tag = &rest[start..end];
-        if tag.starts_with("</tspan") {
-            if factors.len() > 1 {
-                factors.pop();
-            }
-        } else if tag.starts_with("<tspan") {
-            let relative = tag
-                .split_once("font-size=\"")
-                .and_then(|(_, value)| value.split_once("%\""))
-                .and_then(|(percent, _)| percent.parse::<f64>().ok())
-                .map_or(1.0, |percent| percent / 100.0);
-            factors.push(factor * relative);
-        }
-        rest = &rest[end..];
-    }
-    width + text_width(rest, size * factors.last().expect("the base factor stays"))
 }
 
 /// Tick rule of one axis.
@@ -974,9 +806,6 @@ pub(crate) struct FrameOptions {
     /// Leave out the count note when no record is omitted as nonfinite, for a view whose title
     /// or notes state the count.
     pub(crate) quiet_count: bool,
-    /// Draw a braced subscript `_{...}` of a caller text (title, legend entry, axis label, or
-    /// note) lowered at 85 % of the size, such as `d_{1c}`. Another underscore stays.
-    pub(crate) subscripts: bool,
 }
 
 impl FigureSpec {
@@ -1039,7 +868,7 @@ fn tick_width(axis: &AxisSpec, count: usize, text: FrameText) -> f64 {
     }
     axis.ticks(count)
         .iter()
-        .map(|(_, label)| markup_width(&tick_markup(label), text.ticks))
+        .map(|(_, label)| text_width(&tick_markup(label), text.ticks))
         .fold(0.0, f64::max)
 }
 
@@ -1068,6 +897,104 @@ pub(crate) fn right_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
     14.0 + axis + panel.right_room
 }
 
+/// Return the figure with each left panel title that is wider than its panel fitted to it, or
+/// `None` when every title fits.
+///
+/// A title that is too wide first wraps onto two lines at a space (a mathematics span stays
+/// whole). When the wrapped title is still too wide, it shrinks until its widest line fits, to at
+/// least [`MINIMUM_TEXT_SIZE`](crate::style::MINIMUM_TEXT_SIZE) points; a smaller title would not
+/// be legible, so it then passes its panel. A title with its own line breaks or size keeps them.
+fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
+    let text = FrameText::of(figure.text);
+    let content = figure.width - figure.beside_width(text);
+    let single = |row: &PanelRow| row.panels.len() == 1;
+    let shared = |margin: fn(&Panel, f64, FrameText) -> f64| {
+        figure
+            .rows
+            .iter()
+            .filter(|row| single(row))
+            .map(|row| margin(&row.panels[0], row.height, text))
+            .fold(0.0, f64::max)
+    };
+    let (shared_left, shared_right) = (shared(left_margin), shared(right_margin));
+    let smallest = crate::style::MINIMUM_TEXT_SIZE * crate::style::PIXELS_PER_POINT;
+    let mut fitted = figure.clone();
+    let mut changed = false;
+    for row in &mut fitted.rows {
+        let total = if row.weights.len() == row.panels.len() {
+            row.weights.iter().sum::<f64>()
+        } else {
+            row.panels.len() as f64
+        }
+        .max(f64::MIN_POSITIVE);
+        let is_single = single(row);
+        for index in 0..row.panels.len() {
+            let weight = row.weights.get(index).copied().unwrap_or(1.0);
+            let panel = &row.panels[index];
+            if panel.title_left.is_empty()
+                || panel.title_left.contains('\n')
+                || panel.title_left_size.is_some()
+            {
+                continue;
+            }
+            let (left, right) = if is_single {
+                (shared_left, shared_right)
+            } else {
+                (
+                    left_margin(panel, row.height, text),
+                    right_margin(panel, row.height, text),
+                )
+            };
+            // The title starts at the data area and leaves room for the right title.
+            let right_title = panel
+                .title_right
+                .iter()
+                .map(|line| text_width(&text.markup(line), text.caption) + 8.0)
+                .fold(0.0, f64::max);
+            let room = content * weight / total - left - right - right_title;
+            let size = text.caption;
+            let widest = |lines: &[String], size: f64| {
+                lines
+                    .iter()
+                    .map(|line| text_width(&text.markup(line), size))
+                    .fold(0.0, f64::max)
+            };
+            let one = [panel.title_left.clone()];
+            if room <= 0.0 || widest(&one, size) <= room {
+                continue;
+            }
+            let lines = wrap(&panel.title_left, room, size);
+            let lines = if lines.len() <= 2 {
+                lines
+            } else {
+                // Two lines at the space nearest the middle of the title.
+                let words: Vec<&str> = panel.title_left.split(' ').collect();
+                let half = text_width(&text.markup(&panel.title_left), size) / 2.0;
+                let split = (1..words.len())
+                    .filter(|&k| crate::math_delimiters(&words[..k].join(" ")).is_multiple_of(2))
+                    .min_by(|&a, &b| {
+                        let gap = |k: usize| {
+                            (text_width(&text.markup(&words[..k].join(" ")), size) - half).abs()
+                        };
+                        gap(a).total_cmp(&gap(b))
+                    });
+                match split {
+                    Some(k) => vec![words[..k].join(" "), words[k..].join(" ")],
+                    None => one.to_vec(),
+                }
+            };
+            let wide = widest(&lines, size);
+            let panel = &mut row.panels[index];
+            panel.title_left = lines.join("\n");
+            if wide > room {
+                panel.title_left_size = Some((size * room / wide).max(smallest.min(size)));
+            }
+            changed = true;
+        }
+    }
+    changed.then_some(fitted)
+}
+
 /// Return the band above a panel: titles and top axis.
 fn top_band(panel: &Panel, text: FrameText) -> f64 {
     let left =
@@ -1078,7 +1005,22 @@ fn top_band(panel: &Panel, text: FrameText) -> f64 {
     let top = panel.top.as_ref().map_or(0.0, |top| {
         8.0 + text.ticks + 4.0 + lines(&top.label) as f64 * (panel.axis_label_size(text) + 4.0)
     });
-    titles + top + if titles + top > 0.0 { 6.0 } else { 4.0 }
+    // A text mark written above the top edge, such as the value of an arrow at that edge.
+    let above = panel
+        .marks
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Text {
+                y: Pos::Frac(y),
+                dy,
+                size,
+                clip: false,
+                ..
+            } if *y >= 1.0 && *dy <= 0.0 => Some(size - dy),
+            _ => None,
+        })
+        .fold(0.0, f64::max);
+    titles + top + above + if titles + top + above > 0.0 { 6.0 } else { 4.0 }
 }
 
 /// Return the band below a panel: tick labels and axis label.
@@ -1092,7 +1034,7 @@ fn bottom_band(panel: &Panel, text: FrameText) -> f64 {
 }
 
 /// Split plain text into lines of at most `limit` pixels at spaces; line breaks stay. A space
-/// inside a mathematics span (see [`frame_markup`]) does not break a line.
+/// inside a mathematics span (see [`label_markup`]) does not break a line.
 pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
     let mut result = Vec::new();
     for paragraph in text.split('\n') {
@@ -1107,7 +1049,7 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
             } else {
                 words.push(word.to_string());
             }
-            if word.matches('$').count() % 2 == 1 {
+            if crate::math_delimiters(word) % 2 == 1 {
                 open = !open;
             }
         }
@@ -1119,7 +1061,7 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
                 format!("{line} {word}")
             };
             if !line.is_empty()
-                && markup_width(&frame_markup(&candidate, TextInterpreter::Tex), size) > limit
+                && text_width(&label_markup(&candidate, TextInterpreter::Tex), size) > limit
             {
                 result.push(std::mem::take(&mut line));
                 line = word.to_string();
@@ -1137,7 +1079,7 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
 fn key_width(key: &Key, text: FrameText) -> f64 {
     let width = key.markup(text).map_or(0.0, |m| {
         m.split('\n')
-            .map(|line| markup_width(line, text.legend))
+            .map(|line| text_width(line, text.legend))
             .fold(0.0, f64::max)
     });
     key.handle_width() + 6.0 + width + 18.0
@@ -1349,7 +1291,7 @@ fn text_lines(
             } else {
                 ""
             },
-            frame_markup(line, interpreter)
+            label_markup(line, interpreter)
         )
         .unwrap();
     }
@@ -1500,7 +1442,7 @@ fn panel_need(row: &PanelRow) -> f64 {
 
 /// Return the height in pixels that [`render`] gives a figure with its row heights.
 fn total_height(figure: &FigureSpec) -> f64 {
-    let text = FrameText::of_figure(figure);
+    let text = FrameText::of(figure.text);
     let mut top = 8.0;
     if !figure.title.is_empty() {
         top += text.title + 8.0;
@@ -1612,7 +1554,10 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         }
         return render(&grown);
     }
-    let text = FrameText::of_figure(figure);
+    if let Some(fitted) = fit_panel_titles(figure) {
+        return render(&fitted);
+    }
+    let text = FrameText::of(figure.text);
     let width = figure.width;
     // A legend beside the panels takes a column at the right; the panels share the rest.
     let beside = figure.beside_width(text);
@@ -1719,7 +1664,7 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         .flat_map(|note| wrap(note, width - 16.0, text.note))
         .collect();
     let notes_top = top + 4.0;
-    // The count note line: 22 pixels for 12-pixel text (see `count_band`).
+    // The count note line: the note size and 10 pixels (see `count_band`).
     let note_heights: Vec<f64> = note_lines
         .iter()
         .map(|line| note_line_height(line, text))
@@ -1866,7 +1811,8 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         baseline += height;
         write!(
             svg,
-            "<text x=\"8\" y=\"{baseline:.2}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+            "<text x=\"{:.2}\" y=\"{baseline:.2}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+            width / 2.0,
             text.note,
             text.markup(line)
         )
@@ -1875,7 +1821,8 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     if figure.count_note_shown() {
         write!(
             svg,
-            "<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+            width / 2.0,
             height - 7.0,
             text.note,
             crate::frame::count_note(figure.items, figure.plotted, figure.skipped)
@@ -2038,7 +1985,7 @@ fn place_callouts(
         };
         // The text box with 3 pixels of halo on each side.
         let half = (
-            0.5 * markup_width(&text.markup(label), style.size) + 3.0,
+            0.5 * text_width(&text.markup(label), style.size) + 3.0,
             0.55 * style.size + 1.0,
         );
         let adjacent: Vec<usize> = [index.checked_sub(1), Some(*index)]
@@ -2382,7 +2329,7 @@ fn draw_panel(
         while count > 2 {
             let widest = x_ticks
                 .iter()
-                .map(|(_, t)| markup_width(&tick_markup(t), text.ticks))
+                .map(|(_, t)| text_width(&tick_markup(t), text.ticks))
                 .fold(0.0, f64::max);
             let spacing = if x_ticks.len() > 1 {
                 rect.width / (x_ticks.len() - 1) as f64
@@ -2414,7 +2361,7 @@ fn draw_panel(
     }
     write!(
         svg,
-        "<path d=\"{grid}\" stroke=\"{GRID}\" stroke-width=\"0.8\" fill=\"none\"/><g clip-path=\"url(#panel-{clip})\">"
+        "<path d=\"{grid}\" stroke=\"{GRID}\" stroke-width=\"{GRID_PIXELS:.2}\" fill=\"none\"/><g clip-path=\"url(#panel-{clip})\">"
     )
     .unwrap();
     let mut outside = String::new();
@@ -2705,7 +2652,7 @@ fn draw_panel(
     }
     write!(
         svg,
-        "<path d=\"{axes}\" stroke=\"{AXIS}\" stroke-width=\"1\" fill=\"none\"/>"
+        "<path d=\"{axes}\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\" fill=\"none\"/>"
     )
     .unwrap();
     // Break marks: two short diagonal strokes at each end of the broken edge.

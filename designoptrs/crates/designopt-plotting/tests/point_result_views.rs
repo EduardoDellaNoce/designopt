@@ -680,14 +680,23 @@ fn design_variable_summaries_return_one_figure_per_variable() {
     for (k, figure) in figures.iter().enumerate() {
         // Three records in each of the three panels.
         assert_eq!((figure.plotted, figure.skipped), (9, 0), "figure {k}");
+        // The default name $x_{k}$: an italic x with the subscript k.
+        let name = |k: usize| {
+            format!(
+                "<tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">{k}</tspan>"
+            )
+        };
         assert!(
             figure
                 .svg
-                .contains(&format!("final minus current x{}", k + 1))
+                .contains(&format!("final minus current {}", name(k + 1)))
         );
         parse(&figure.svg);
     }
-    assert!(figures[2].svg.contains("normalized x3 (history range)"));
+    assert!(figures[2].svg.contains(&format!(
+        "normalized {} (history range)",
+        "<tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">3</tspan>"
+    )));
     assert!(!figures[0].svg.contains("final minus current x2"));
     let logarithmic = design_variable_summaries_svg(
         &history,

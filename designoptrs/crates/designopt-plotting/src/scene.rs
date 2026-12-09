@@ -5,9 +5,8 @@
 
 use crate::diagnostic::{label_check, rgb};
 use crate::field::IsosurfaceData;
-use crate::frame::{
-    Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, open_marker_svg, text_width,
-};
+use crate::fonts::text_width;
+use crate::frame::{Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, open_marker_svg};
 use crate::style::{AXIS, darker_color};
 use crate::{
     AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
@@ -322,8 +321,9 @@ pub enum SceneSymbol {
 /// One legend entry of a scene: a label, its color, and the symbol of its primitives.
 #[derive(Clone, Debug)]
 pub struct SceneLegendEntry {
-    /// Plain text, escaped when drawn. An empty label draws no legend entry, but the primitives of
-    /// its color stay drawn. A scene whose entries all have empty labels draws no legend.
+    /// Entry text, escaped and drawn with the markup of `FigureOptions::interpreter`. An empty
+    /// label draws no legend entry, but the primitives of its color stay drawn. A scene whose
+    /// entries all have empty labels draws no legend.
     pub label: String,
     /// Red, green, and blue components.
     pub color: [u8; 3],
@@ -493,9 +493,11 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// Triangles are shaded by their angle to the viewing direction (Lambert shading with the light at
 /// the viewer), so curved surfaces read as 3D. Points take the glyph of [`Point3d::marker`].
 /// Labels sit on white chips and are drawn last; a label that would overlap an earlier one is left
-/// out, and a note at the lower right counts these. A surface key of `scene.legend` takes the mean
-/// opacity of the triangles in its color. Labels and notes take `figure.text_font_size`, tick
-/// numbers `axes_font_size`, axis names `label_font_size`, and the title `title_font_size`;
+/// out, and a note on its own line above the count note counts these. A scene with a label keeps
+/// that line free, so its data area is one note line lower. A surface key of `scene.legend` takes
+/// the mean opacity of the triangles in its color. Labels take `figure.text_font_size`, notes
+/// `legend_font_size`, tick numbers `axes_font_size`, axis names `label_font_size`, and the title
+/// `title_font_size`;
 /// `figure.interpreter` sets the markup of the axis names. The plot title is [`Scene3d::title`] or
 /// `figure.title`.
 ///
@@ -888,7 +890,7 @@ pub(crate) struct SceneRenderExtras {
     pub(crate) count_note: Option<String>,
     /// Font size of the scene labels in pixels, finite within (0,64]. The label overlap test
     /// uses it. Default: `None`, which is [`FigureOptions::text_font_size`], the size of annotation
-    /// chips (12 pixels by default).
+    /// chips.
     pub(crate) label_font_size: Option<f64>,
     /// Text color of the scene labels. A light color is drawn with its channels scaled by 0.6.
     /// Default: [`crate::style::NEUTRAL_COLOR`].
@@ -1139,9 +1141,9 @@ pub(crate) fn render_scene(
                 .iter()
                 .filter(|p| p.color == entry.color && finite(&p.position))
                 .count();
-            format!("{} ({count})", escape(&entry.label))
+            format!("{} ({count})", figure.text().markup(&entry.label))
         } else {
-            escape(&entry.label)
+            figure.text().markup(&entry.label)
         };
         legend.push(LegendEntry { text, handle });
     }
@@ -1318,6 +1320,12 @@ pub(crate) fn render_scene(
         pad: false,
         colorbar_max_height: Some(320.0),
         left_margin: Some(SCENE_MARGIN),
+        // The overlap of labels is known only after the layout, so a scene with a label keeps
+        // the lines of the left-out label note. At most every finite label is left out.
+        reserved_note: match scene.labels.iter().filter(|l| finite(&l.position)).count() {
+            0 => None,
+            labels => Some(left_out_note(labels)),
+        },
         ..Decor::default()
     };
     let shared_label = SceneLabelStyle {
@@ -1369,7 +1377,7 @@ pub(crate) fn render_scene(
                 .map(|(index, label)| {
                     let q = project(label.position);
                     let size = label_style(index).font_size;
-                    let half = crate::frame::text_width(&escape(&label.text), size) / 2.0 + 4.0;
+                    let half = crate::fonts::text_width(&escape(&label.text), size) / 2.0 + 4.0;
                     let beside = scene.points.iter().any(|p| p.position == label.position);
                     let chip = (size + 3.0) / 2.0;
                     let dx = if beside { 2.0 * half + 5.0 } else { half };
@@ -1832,7 +1840,7 @@ pub(crate) fn render_scene(
             Primitive::Label(p, label, style) => {
                 let (mut px, mut py) = canvas.point(p[0], p[1]);
                 let size = style.font_size;
-                let half = crate::frame::text_width(&escape(&label.text), size) / 2.0 + 4.0;
+                let half = crate::fonts::text_width(&escape(&label.text), size) / 2.0 + 4.0;
                 // A label at a point marker moves beside it, so it does not cover it: to the
                 // diagonal place (upper right, upper left, lower right, lower left) that the
                 // fewest segment samples cross, one label size above or below the marker.
@@ -1888,18 +1896,10 @@ pub(crate) fn render_scene(
             }
         }
     }
-    // Left-out labels are not shown, so they do not count as plotted. A note on the line of the
-    // count note, at the right edge, counts them.
+    // Left-out labels are not shown, so they do not count as plotted. A note on the line above
+    // the count note counts them.
     if hidden > 0 {
-        write!(
-            canvas.svg,
-            "</g><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{}\" text-anchor=\"end\" fill=\"{}\">labels left out because they overlap: {hidden}</text><g>",
-            figure.width as f64 - 8.0,
-            canvas.figure_height - 7.0,
-            figure.text_font_size,
-            crate::style::MUTED_TEXT
-        )
-        .unwrap();
+        canvas.note_above_count(&left_out_note(hidden));
     }
     // A surface group holds many triangles, so the count uses the finite primitives, not the
     // entries of the drawing list.
@@ -2270,8 +2270,9 @@ fn draw_box_axes(
         factors[chosen.axis] = ticks.factor.clone();
     }
     let mut widest = [0.0f64; 3];
-    // Left end of the drawn tick labels of each axis, for a turned name.
+    // Left and right ends of the drawn tick labels of each axis, for a turned name.
     let mut leftmost = [f64::INFINITY; 3];
+    let mut rightmost = [f64::NEG_INFINITY; 3];
     // The screen boxes of the written tick labels and of each line of each axis name (see
     // `text_box`), for the extent of the text and the crossing test.
     let mut tick_boxes: Vec<[f64; 4]> = Vec::new();
@@ -2365,6 +2366,7 @@ fn draw_box_axes(
         let width = text_width(&label.text, sizes.axes);
         widest[label.axis] = widest[label.axis].max(width);
         leftmost[label.axis] = leftmost[label.axis].min(label.center - label.half);
+        rightmost[label.axis] = rightmost[label.axis].max(label.center + label.half);
         tick_boxes.push(text_box(label.x, label.y, width, sizes.axes, anchor));
     }
     if !grid_path.is_empty() {
@@ -2403,17 +2405,34 @@ fn draw_box_axes(
         // The lines of the name, the anchor point of its first line, and its outward direction.
         let (lines, x, y, direction) = if turned {
             // A turned name reads upward along its edge, as the label of a vertical 2D axis: it
-            // is centered on the height of its edge, and its right side (the descenders, a
-            // quarter of the label size below the baseline) keeps 6 pixels left of its edge and
-            // of the tick labels of its axis. It moves to the left.
-            let right = leftmost[i].min(chosen.edge.0.0).min(chosen.edge.1.0) - 6.0;
+            // is centered on the height of its edge and stands on the outward side of the edge,
+            // beyond the tick labels of its axis, as the label of a left or right 2D axis does.
+            // On the left, its right side (the descenders, a quarter of the label size below
+            // the baseline) keeps 6 pixels left of the edge and the tick labels, and it moves to
+            // the left. On the right, its left side (the ascenders, three quarters of the label
+            // size above the baseline) keeps 6 pixels right of them, and it moves to the right.
             let name = format!("{}{factor}", sizes.markup(label));
-            (
-                vec![name],
-                right - 0.25 * sizes.label,
-                chosen.middle.1,
-                (-1.0, 0.0),
-            )
+            let (edge_left, edge_right) = (
+                chosen.edge.0.0.min(chosen.edge.1.0),
+                chosen.edge.0.0.max(chosen.edge.1.0),
+            );
+            if ox > 0.0 {
+                let left = rightmost[i].max(edge_right) + 6.0;
+                (
+                    vec![name],
+                    left + 0.75 * sizes.label,
+                    chosen.middle.1,
+                    (1.0, 0.0),
+                )
+            } else {
+                let right = leftmost[i].min(edge_left) - 6.0;
+                (
+                    vec![name],
+                    right - 0.25 * sizes.label,
+                    chosen.middle.1,
+                    (-1.0, 0.0),
+                )
+            }
         } else {
             let lines = match (names != NameForm::OneLine)
                 .then(|| two_line_name(label, &factor, sizes))
@@ -3609,6 +3628,11 @@ enum Primitive<'a> {
     Label([f64; 3], &'a Label3d, SceneLabelStyle),
     /// A support triangle in screen space: the projected node and whether it is filled (pinned).
     Support([f64; 3], bool),
+}
+
+/// Return the note that counts the `hidden` labels a scene leaves out for overlap.
+fn left_out_note(hidden: usize) -> String {
+    format!("labels left out because they overlap: {hidden}")
 }
 
 /// Test all coordinates of one spatial point.

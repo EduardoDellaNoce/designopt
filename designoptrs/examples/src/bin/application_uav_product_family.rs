@@ -46,8 +46,8 @@
 //! `cargo run --release -p designopt-examples --bin application_uav_product_family -- --redraw
 //! RESULTS/application_uav_product_family/<timestamp>/Results.json`. The file is read and checked before the run
 //! folder exists, so a bad file creates no folder. A `Results.json` of the DesignOptPy example `uav_product_family.py`
-//! redraws too. `--redraw` accepts the run options (`--output`, `--no-show`, `--figure-formats`) and the figure flags
-//! (`--no-case-figures`, `--figure-size`, `--no-metaheuristic-median`, `--no-metaheuristic-runtime`,
+//! redraws too. `--redraw` accepts the run options (`--output`, `--no-show`, `--figure-formats`, `--embed-fonts`) and
+//! the figure flags (`--no-case-figures`, `--figure-size`, `--no-metaheuristic-median`, `--no-metaheuristic-runtime`,
 //! `--no-cost-parameters-in-title`); every other option is a study option and an input error, also `--no-figures`,
 //! and `--no-save` is an input error because the redraw saves SVG files only.
 //! `--no-figures` draws no figure: a saved run still writes the console record, the checkpoints, and `Results.json`
@@ -169,6 +169,7 @@ fn print_usage() {
   --no-cost-parameters-in-title  title the cost figures without the exponent and the complexity cost
   --no-show                      save the run folder, but do not open the figure index
   --figure-formats LIST          formats of each figure: svg, or svg,png with the figure-export feature; no build writes pdf (svg)
+  --embed-fonts                  embed the used CMU Serif glyphs in each SVG
   --no-save                      write no file (no run folder and no figures)
   --output DIRECTORY             create the run folder below DIRECTORY instead of RESULTS"
     );

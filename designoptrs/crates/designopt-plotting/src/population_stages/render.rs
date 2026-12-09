@@ -9,55 +9,64 @@ use super::{
     check_history, join_names, record_notes, record_title, resolve_pairs,
 };
 use crate::field::FieldLimits;
-use crate::frame::{Canvas, Decor, Shape, marker_with_edge, open_marker_svg, text_width};
+use crate::fonts::text_width;
+use crate::frame::{Canvas, Decor, Shape, marker_with_edge, open_marker_svg};
 use crate::landscape::{LandscapeGrid, ObjectiveBackground};
 use crate::style::{
     BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR, MEMBER_EDGE_COLOR, MUTED_TEXT,
     NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
 };
 use crate::{
-    AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
+    AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, TextInterpreter,
+    escape, invalid,
 };
 use std::fmt::Write;
 
 /// Text sizes of a population stage view, in pixels, from the categories of [`FigureOptions`]:
-/// title lines 15/18 of the title size, stage headings 15/16 of the label size (panel captions),
-/// legend entries the legend size, and ring names, stack notes, and footnotes the general text
-/// size. At the default sizes these are 15, 15, 14, and 12 pixels.
+/// title lines the title size, stage headings the label size (panel titles), and legend entries,
+/// ring names, stack notes, footnotes, and the count note the legend size. It also keeps the
+/// markup rule of the figure.
 #[derive(Clone, Copy, Debug)]
 struct StageText {
     /// Title lines.
     title: f64,
-    /// Height of one title line: the title size plus 5 pixels (20 at the default).
+    /// Height of one title line: the title size plus 5 pixels.
     title_line: f64,
     /// Legend entries.
     entry: f64,
-    /// Height of one legend row: 1.5 legend sizes (21 at the default).
+    /// Height of one legend row (see [`FigureText::legend_row`]).
     legend_row: f64,
     /// Stage headings.
     heading: f64,
     /// Ring names, stack notes, footnotes, and the count note.
     note: f64,
-    /// Height of one footnote line: the note size plus 4 pixels (16 at the default).
+    /// Height of one footnote line: the note size plus 4 pixels.
     foot_line: f64,
     /// Size of the root group, the tick-label size.
     axes: f64,
+    /// Markup rule of the texts.
+    interpreter: TextInterpreter,
 }
 
 impl StageText {
     /// Return the sizes of the view for the text categories of `text`.
     fn of(text: FigureText) -> Self {
-        let title = text.title * 15.0 / 18.0;
         Self {
-            title,
-            title_line: title + 5.0,
+            title: text.title,
+            title_line: text.title + 5.0,
             entry: text.legend,
             legend_row: text.legend_row(),
-            heading: text.label * 15.0 / 16.0,
-            note: text.text,
-            foot_line: text.text + 4.0,
+            heading: text.label,
+            note: text.legend,
+            foot_line: text.legend + 4.0,
             axes: text.axes,
+            interpreter: text.interpreter,
         }
+    }
+
+    /// Escape a text and apply the markup of the figure (see [`TextInterpreter::Tex`]).
+    fn markup(self, text: &str) -> String {
+        crate::label_markup(text, self.interpreter)
     }
 }
 /// Ring area as a multiple of the base marker area.
@@ -148,8 +157,7 @@ const LEADER_WIDTH: f64 = 0.55;
 /// `|k| population_stage_svg(&history, Some(k), contour, &options, &figure)` to
 /// [`write_frame_sequence`](crate::animation::write_frame_sequence) to write an animation.
 ///
-/// Limits: texts are plain text, not math text (`x_r1`, `×`); default variable names use
-/// subscript digits (`x₁`). Markers outside the axis limits are clipped.
+/// Limits: markers outside the axis limits are clipped.
 ///
 /// # Errors
 ///
@@ -370,6 +378,20 @@ fn stage_svg_at(
     // A survivor count is measured with as many digits as the population size, so every frame
     // of an animation gets the same column widths.
     let digits = data.population_size.max(1).to_string().len();
+    // Width of the heading and stage legend of a panel.
+    let legend_width = |panel: &StagePanel| {
+        let heading = panel.heading.as_deref().unwrap_or_default();
+        panel
+            .legend
+            .iter()
+            .map(|e| {
+                36.0 + text_width(
+                    &sizes.markup(&counted_width_text(&e.text, digits)),
+                    sizes.entry,
+                )
+            })
+            .fold(text_width(&sizes.markup(heading), sizes.heading), f64::max)
+    };
     // Each column needs the width of its widest panel, and the width of its stage legend beside
     // the axes margin, because the legend starts at the left edge of the axes.
     let mut panel_part = vec![0.0f64; columns];
@@ -381,22 +403,15 @@ fn stage_svg_at(
         panel_part[c] = panel_part[c].max(body.width);
         scalable[c] &= body.fitted;
         data_height = data_height.max(body.data_height);
-        if let Some(heading) = &panel.heading {
-            let legend = panel
-                .legend
-                .iter()
-                .map(|e| {
-                    36.0 + text_width(&escape(&counted_width_text(&e.text, digits)), sizes.entry)
-                })
-                .fold(text_width(&escape(heading), sizes.heading), f64::max);
-            legend_part[c] = legend_part[c].max(body.axes_left + legend + 12.0);
+        if panel.heading.is_some() {
+            legend_part[c] = legend_part[c].max(body.axes_left + legend_width(panel) + 12.0);
         }
     }
     // The particle-swarm legend needs room for two columns.
     let legend_floor = match data.panels.first() {
         Some(first) if data.stage == PopulationStage::ParticleSwarm && !first.legend.is_empty() => {
             let n = 2.min(first.legend.len());
-            swarm_legend_columns(&first.legend, n, sizes.entry)
+            swarm_legend_columns(&first.legend, n, sizes)
                 .1
                 .iter()
                 .sum::<f64>()
@@ -436,7 +451,7 @@ fn stage_svg_at(
     head(&mut lines);
     let title: Vec<String> = lines
         .iter()
-        .flat_map(|line| wrap(line, text_room, sizes.title))
+        .flat_map(|line| wrap(line, text_room, sizes.title, sizes.interpreter))
         .collect();
     let reserved = if view.animated {
         // Every frame reserves the height of the longest title of all records.
@@ -449,7 +464,7 @@ fn stage_svg_at(
                 head(&mut lines);
                 lines
                     .iter()
-                    .map(|line| wrap(line, text_room, sizes.title).len())
+                    .map(|line| wrap(line, text_room, sizes.title, sizes.interpreter).len())
                     .sum::<usize>()
             })
             .max()
@@ -474,7 +489,7 @@ fn stage_svg_at(
             figure_width / 2.0,
             y + sizes.title_line * (i + 1) as f64 - 5.0,
             sizes.title,
-            escape(line)
+            sizes.markup(line)
         )
         .unwrap();
     }
@@ -488,7 +503,7 @@ fn stage_svg_at(
     let swarm = data.stage == PopulationStage::ParticleSwarm;
     if swarm && let Some(first) = data.panels.first() {
         let count = first.legend.len();
-        let layout = |n: usize| swarm_legend_columns(&first.legend, n, sizes.entry);
+        let layout = |n: usize| swarm_legend_columns(&first.legend, n, sizes);
         let (rows, widths) = (1..=2.min(count.max(1)))
             .rev()
             .map(layout)
@@ -506,7 +521,7 @@ fn stage_svg_at(
                     (0, i),
                     (x, middle),
                     !first.legend[i].present,
-                    sizes.entry,
+                    sizes,
                 );
             }
             x += column_width;
@@ -557,8 +572,11 @@ fn stage_svg_at(
             (body.width as u32, body.height as u32),
             (body.width as u32, body.height as u32),
         );
-        // The heading and the legend start at the left edge of the axes.
-        let axes_left = x + body.axes_left;
+        // The heading and the legend start at the left edge of the axes. A column of fixed width
+        // can center a narrower data area and move that edge to the right; the legend then
+        // moves left until it fits its column.
+        let room = column_width[panel.cell % columns] - legend_width(panel) - 12.0;
+        let axes_left = x + body.axes_left.min(room).max(12.0_f64.min(body.axes_left));
         if let Some(heading) = &panel.heading {
             let top = band_top[r];
             write!(
@@ -567,7 +585,7 @@ fn stage_svg_at(
                 axes_left,
                 top + sizes.legend_row / 2.0 + sizes.heading * 0.35,
                 sizes.heading,
-                escape(heading)
+                sizes.markup(heading)
             )
             .unwrap();
             for (i, entry) in panel.legend.iter().enumerate() {
@@ -578,7 +596,7 @@ fn stage_svg_at(
                     (index, i),
                     (axes_left, middle),
                     !entry.present,
-                    sizes.entry,
+                    sizes,
                 );
             }
         }
@@ -596,7 +614,7 @@ fn stage_svg_at(
     let mut lines: Vec<(String, bool)> = Vec::new();
     if contour.is_some() {
         lines.extend(
-            wrap(CONTOUR_NOTE, text_room, sizes.note)
+            wrap(CONTOUR_NOTE, text_room, sizes.note, sizes.interpreter)
                 .into_iter()
                 .map(|l| (l, true)),
         );
@@ -604,7 +622,7 @@ fn stage_svg_at(
     let record_lines = |notes: &[String]| -> Vec<String> {
         notes
             .iter()
-            .flat_map(|note| wrap(note, text_room, sizes.note))
+            .flat_map(|note| wrap(note, text_room, sizes.note, sizes.interpreter))
             .collect()
     };
     let shown_notes = record_lines(&data.notes);
@@ -623,14 +641,14 @@ fn stage_svg_at(
     lines.extend((0..blank).map(|_| (String::new(), false)));
     if let Some(footnote) = &data.footnote {
         lines.extend(
-            wrap(footnote, text_room, sizes.note)
+            wrap(footnote, text_room, sizes.note, sizes.interpreter)
                 .into_iter()
                 .map(|l| (l, true)),
         );
     }
     if view.animated {
         lines.extend(
-            wrap(FADED_NOTE, text_room, sizes.note)
+            wrap(FADED_NOTE, text_room, sizes.note, sizes.interpreter)
                 .into_iter()
                 .map(|l| (l, faded)),
         );
@@ -644,7 +662,7 @@ fn stage_svg_at(
                 "<text x=\"{:.1}\" y=\"{y:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
                 figure_width / 2.0,
                 sizes.note,
-                escape(&line)
+                sizes.markup(&line)
             )
             .unwrap();
         }
@@ -661,7 +679,8 @@ fn stage_svg_at(
     if skipped > 0 {
         write!(
             foot,
-            "<text x=\"8\" y=\"{y:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+            "<text x=\"{:.1}\" y=\"{y:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+            figure_width / 2.0,
             sizes.note,
             crate::frame::count_note("design markers", plotted, skipped)
         )
@@ -714,8 +733,8 @@ struct DrawnPanel {
 /// Break a line into lines of at most `width` pixels in a serif font of `size`. A line breaks
 /// after its semicolons, so each clause stays whole, when that takes at most one line more than
 /// breaks at spaces; otherwise it breaks at spaces. A word wider than `width` keeps its own line.
-fn wrap(text: &str, width: f64, size: f64) -> Vec<String> {
-    let fits = |line: &str| text_width(&escape(line), size) <= width;
+fn wrap(text: &str, width: f64, size: f64, interpreter: TextInterpreter) -> Vec<String> {
+    let fits = |line: &str| text_width(&crate::label_markup(line, interpreter), size) <= width;
     let mut lines: Vec<String> = Vec::new();
     for clause in text.split_inclusive("; ") {
         let clause = clause.trim_end();
@@ -724,10 +743,10 @@ fn wrap(text: &str, width: f64, size: f64) -> Vec<String> {
                 last.push(' ');
                 last.push_str(clause);
             }
-            _ => lines.extend(wrap_words(clause, width, size)),
+            _ => lines.extend(wrap_words(clause, width, size, interpreter)),
         }
     }
-    let plain = wrap_words(text, width, size);
+    let plain = wrap_words(text, width, size, interpreter);
     if lines.is_empty() || lines.len() > plain.len() + 1 {
         plain
     } else {
@@ -735,11 +754,12 @@ fn wrap(text: &str, width: f64, size: f64) -> Vec<String> {
     }
 }
 
-/// Break a line at spaces into lines of at most `width` pixels (see [`wrap`]). A parenthesis of at
-/// most 40 characters stays on one line.
-fn wrap_words(text: &str, width: f64, size: f64) -> Vec<String> {
+/// Break a line at spaces into lines of at most `width` pixels (see [`wrap`]). A mathematics span
+/// and a parenthesis of at most 40 characters stay on one line.
+fn wrap_words(text: &str, width: f64, size: f64, interpreter: TextInterpreter) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     let mut open: Option<usize> = None;
+    let mut in_math = false;
     let mut offset = 0;
     for word in text.split(' ') {
         let rest = &text[offset..];
@@ -752,12 +772,17 @@ fn wrap_words(text: &str, width: f64, size: f64) -> Vec<String> {
             None => words.push(word.to_string()),
         }
         let last = words.len() - 1;
-        if word.contains('(') && !word.contains(')') {
+        if crate::math_delimiters(&words[last]) % 2 == 1 {
+            // A mathematics span opens: the next words join this one until it closes.
+            open = Some(last);
+            in_math = true;
+        } else if word.contains('(') && !word.contains(')') && !in_math {
             // A parenthesis opens: the next words join this one until it closes.
             let short = rest.find(')').is_some_and(|end| end <= 40);
             open = short.then_some(last);
-        } else if word.contains(')') {
+        } else if word.contains(')') || in_math {
             open = None;
+            in_math = false;
         }
     }
     let mut lines = Vec::new();
@@ -768,7 +793,9 @@ fn wrap_words(text: &str, width: f64, size: f64) -> Vec<String> {
         } else {
             format!("{line} {word}")
         };
-        if !line.is_empty() && text_width(&escape(&candidate), size) > width {
+        if !line.is_empty()
+            && text_width(&crate::label_markup(&candidate, interpreter), size) > width
+        {
             lines.push(std::mem::replace(&mut line, word.to_string()));
         } else {
             line = candidate;
@@ -779,14 +806,18 @@ fn wrap_words(text: &str, width: f64, size: f64) -> Vec<String> {
 }
 
 /// Return the rows and the column widths in pixels of a particle-swarm legend of `entries` in
-/// `n` columns, filled top to bottom, with text of `size` pixels.
-fn swarm_legend_columns(entries: &[StageLegendEntry], n: usize, size: f64) -> (usize, Vec<f64>) {
+/// `n` columns, filled top to bottom, with the entry text of `sizes`.
+fn swarm_legend_columns(
+    entries: &[StageLegendEntry],
+    n: usize,
+    sizes: StageText,
+) -> (usize, Vec<f64>) {
     let count = entries.len();
     let rows = count.div_ceil(n.max(1));
     let widths = (0..n)
         .map(|c| {
             (c * rows..((c + 1) * rows).min(count))
-                .map(|i| entry_width(&entries[i].text, size))
+                .map(|i| entry_width(&sizes.markup(&entries[i].text), sizes.entry))
                 .fold(0.0, f64::max)
         })
         .collect();
@@ -804,8 +835,8 @@ fn counted_width_text(text: &str, digits: usize) -> String {
     }
 }
 
-/// Return the legend width of one entry with text of `size` pixels: symbol, gap, text, and the
-/// space before the next entry.
+/// Return the legend width of one entry with the text markup `text` of `size` pixels: symbol, gap,
+/// text, and the space before the next entry.
 fn entry_width(text: &str, size: f64) -> f64 {
     30.0 + 6.0 + text_width(text, size) + 22.0
 }
@@ -1054,8 +1085,9 @@ fn draw_entry(
     (panel, entry): (usize, usize),
     (x, middle): (f64, f64),
     faded: bool,
-    size: f64,
+    sizes: StageText,
 ) {
+    let size = sizes.entry;
     if faded {
         write!(svg, "<g opacity=\"{ABSENT_ENTRY_ALPHA:.2}\">").unwrap();
     }
@@ -1114,7 +1146,7 @@ fn draw_entry(
         "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{}</text>",
         x + 36.0,
         middle + size * 0.35,
-        escape(&view.data.panels[panel].legend[entry].text)
+        sizes.markup(&view.data.panels[panel].legend[entry].text)
     )
     .unwrap();
     if faded {
@@ -1734,7 +1766,7 @@ fn draw_panel(
             ring_point[1] - panel.y_limits.0 <= 0.5 * spans[1],
         );
         let point = canvas.point(ring_point[0], ring_point[1]);
-        let width = text_width(&escape(name), font);
+        let width = text_width(&sizes.markup(name), font);
         let spot = place_note(
             point,
             width,
@@ -1784,7 +1816,7 @@ fn draw_panel(
             spot.baseline,
             spot.anchor,
             font,
-            escape(name),
+            sizes.markup(name),
             h = hex(HIGHLIGHT_COLOR),
         )
         .unwrap();
@@ -1796,7 +1828,7 @@ fn draw_panel(
         // The count first tries the side toward the panel corner with the fewest markers.
         let (right, top) = emptiest_corner(panel);
         let point = canvas.point(note.at[0], note.at[1]);
-        let width = text_width(&escape(&note.text), font);
+        let width = text_width(&sizes.markup(&note.text), font);
         let spot = place_note(
             point,
             width,
@@ -1822,7 +1854,7 @@ fn draw_panel(
             spot.baseline,
             spot.anchor,
             font,
-            escape(&note.text),
+            sizes.markup(&note.text),
             h = hex(HIGHLIGHT_COLOR),
             n = hex(NEUTRAL_COLOR),
             l = hex(PHASE_COLOR),

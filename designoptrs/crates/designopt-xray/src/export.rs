@@ -818,7 +818,6 @@ fn export_style(config: &XRayConfig) -> Result<ProjectionStyle> {
         legend_beside: true,
         grid: false,
         count_note: false,
-        subscripts: true,
         ..ProjectionStyle::default()
     };
     if config.marker_criterion.is_none() {
@@ -1059,11 +1058,7 @@ fn styled_projection_svg_of(
         box_upper: [va.box_upper, vb.box_upper],
         physical_feasibility_required: physical,
     };
-    let subscripts = style.subscripts;
-    let (x_label, y_label) = (
-        label_text(&va.label(), subscripts),
-        label_text(&vb.label(), subscripts),
-    );
+    let (x_label, y_label) = (variable_label(va), variable_label(vb));
     let padded = |lower: f64, upper: f64| {
         let pad = AXIS_PADDING * (upper - lower);
         Some((lower - pad, upper + pad))
@@ -1264,58 +1259,55 @@ fn bound_text(value: f64) -> String {
     format!("{sign}{text}{prefix}")
 }
 
-/// Return a name with its TeX subscripts in the form that a figure draws. A subscript is a braced
-/// group, a run of digits, or one letter at the end of a word; another underscore, as in
-/// `energy_balance`, stays. With `subscripts` (see `ProjectionStyle::subscripts`), each subscript
-/// becomes a braced group, which the figure lowers (`F_1` and `d_{1c}` give `F_{1}` and
-/// `d_{1c}`). Without it, a subscript of digits takes the Unicode subscript digits (`F_1` reads
-/// `F₁`), and another subscript loses its markup (`d_{1c}` reads `d1c`).
-fn label_text(text: &str, subscripts: bool) -> String {
+/// Return a name or unit with TeX script marks as upright mathematics, such as
+/// `$\mathrm{d_{1c}}$` for `d_{1c}`, which the figure draws with a lowered "1c".
+///
+/// A script mark is `_` or `^` before a braced group, or before one letter or digit at the end of
+/// a word. Text without marks, text that already holds `$`, and text with another `_` or `^` (as
+/// in `energy_balance` or `F_12`) stay literal, as in the DesignOptPy x-ray export.
+fn math_text(text: &str) -> String {
+    if !text.contains(['_', '^']) || text.contains('$') || text.starts_with(['_', '^']) {
+        return text.to_string();
+    }
     let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == '_');
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '_' && i + 1 < chars.len() {
-            let digits = chars[i + 1..]
-                .iter()
-                .take_while(|c| c.is_ascii_digit())
-                .count();
-            let (group, next): (Vec<char>, usize) = if chars[i + 1] == '{' {
-                match chars[i + 2..].iter().position(|&c| c == '}') {
-                    Some(close) => (chars[i + 2..i + 2 + close].to_vec(), i + 3 + close),
-                    None => (chars[i + 1..].to_vec(), chars.len()),
+        if matches!(chars[i], '_' | '^') {
+            let next = chars.get(i + 1);
+            if next == Some(&'{') {
+                match chars[i + 2..].iter().position(|&c| c == '{' || c == '}') {
+                    Some(k) if chars[i + 2 + k] == '}' => {
+                        i += 3 + k;
+                        continue;
+                    }
+                    _ => return text.to_string(),
                 }
-            } else if digits > 0 {
-                (chars[i + 1..i + 1 + digits].to_vec(), i + 1 + digits)
-            } else if chars[i + 1].is_alphabetic()
-                && !chars.get(i + 2).is_some_and(|c| c.is_alphanumeric())
-            {
-                (vec![chars[i + 1]], i + 2)
-            } else {
-                out.push('_');
-                i += 1;
-                continue;
-            };
-            if subscripts {
-                out.push_str("_{");
-                out.extend(group);
-                out.push('}');
-            } else if !group.is_empty() && group.iter().all(char::is_ascii_digit) {
-                out.extend(
-                    group
-                        .iter()
-                        .map(|&c| char::from_u32(0x2080 + (c as u32 - '0' as u32)).unwrap_or(c)),
-                );
-            } else {
-                out.extend(group);
             }
-            i = next;
-            continue;
+            if next.is_some_and(|c| c.is_alphanumeric()) && !word(chars.get(i + 2)) {
+                i += 2;
+                continue;
+            }
+            return text.to_string();
         }
-        out.push(chars[i]);
         i += 1;
     }
-    out
+    format!("$\\mathrm{{{}}}$", text.replace(' ', "\\ "))
+}
+
+/// Return the axis label of a variable, `name [unit]`, with its script marks as mathematics
+/// (see [`math_text`]).
+fn variable_label(variable: &crate::DesignVariable) -> String {
+    let name = math_text(if variable.display_name.is_empty() {
+        &variable.name
+    } else {
+        &variable.display_name
+    });
+    if variable.unit.is_empty() {
+        name
+    } else {
+        format!("{name} [{}]", math_text(&variable.unit))
+    }
 }
 
 /// Return the legend text of a violation of `quantity`: its `violation_text`, or, when that is
@@ -1326,18 +1318,15 @@ fn requirement_label(quantity: &crate::QuantityOfInterest) -> String {
     if !text.is_empty() && !text.eq_ignore_ascii_case(DEFAULT_VIOLATION_TEXT) {
         return quantity.violation_text.clone();
     }
-    let name = label_text(
-        if quantity.display_name.is_empty() {
-            &quantity.name
-        } else {
-            &quantity.display_name
-        },
-        true,
-    );
+    let name = math_text(if quantity.display_name.is_empty() {
+        &quantity.name
+    } else {
+        &quantity.display_name
+    });
     let unit = if quantity.unit.is_empty() {
         String::new()
     } else {
-        format!(" {}", quantity.unit)
+        format!(" {}", math_text(&quantity.unit))
     };
     let (lower, upper) = (quantity.lower, quantity.upper);
     match (lower.is_finite(), upper.is_finite()) {

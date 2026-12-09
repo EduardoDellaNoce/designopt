@@ -56,8 +56,8 @@ fn measure_scale_to_python<'py>(
 /// Inputs: `normalization`, the box measure (the views reject a value that is not finite and positive), and
 /// `source`, where it comes from, such as "returned box measure". Output: a measure scale mapping
 /// (`normalization`, `history_label`, `final_label`, `notes`, `measure_reference`) with the labels
-/// `"relative measure\nV / V_box"` and `"last relative measure\nV / V_box"`, the measure note and the note
-/// `"V_box: <source>, <value>"`, and the guide `(1.0, "V = V_box")`.
+/// `"relative measure\n$V/V_{box}$"` and `"last relative measure\n$V/V_{box}$"`, the measure note and the note
+/// `"$V_{box}$: <source>, <value>"`, and the guide `(1.0, "$V = V_{box}$")`.
 #[pyfunction(name = "batch_measure_scale_relative", signature = (normalization, source))]
 fn py_batch_measure_scale_relative<'py>(
     py: Python<'py>,

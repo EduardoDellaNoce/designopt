@@ -85,7 +85,7 @@ impl ConstraintProgressData<'_> {
 pub struct ConstraintProgressOptions {
     /// Method name in the title. Default: `None`, which writes "Constrained optimization".
     pub optimization_method: Option<String>,
-    /// Two names for the design panel. Default: `None`, which writes "x1" and "x2". The
+    /// Two names for the design panel. Default: `None`, which writes "$x_{1}$" and "$x_{2}$". The
     /// history-only view takes no names.
     pub design_variable_names: Option<Vec<String>>,
     /// Length of the schematic reference arrow as a fraction of the display spans, finite and
@@ -1004,8 +1004,9 @@ fn design_panel(
             let mut line = String::new();
             write!(
                 line,
-                "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"1.6\" fill=\"none\"{}/>",
+                "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{:.2}\" fill=\"none\"{}/>",
                 hex(boundary_color(inequality)),
+                canvas.text.line_width(),
                 boundary_dash(inequality, index)
                     .map(|d| format!(" stroke-dasharray=\"{d}\""))
                     .unwrap_or_default()
@@ -1117,7 +1118,15 @@ fn history_line(canvas: &mut Canvas, records: &[(f64, f64)]) -> String {
         write!(path, "{}{px:.2},{py:.2}", if active { "L" } else { "M" }).unwrap();
         active = true;
         if markers {
-            marker_svg(&mut marks, Shape::Circle, px, py, 3.0, BLUE, 1.0);
+            marker_svg(
+                &mut marks,
+                Shape::Circle,
+                px,
+                py,
+                canvas.text.marker_radius(),
+                BLUE,
+                1.0,
+            );
         }
     }
     let mut svg = String::new();
@@ -1125,7 +1134,11 @@ fn history_line(canvas: &mut Canvas, records: &[(f64, f64)]) -> String {
         svg,
         "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\" stroke-linejoin=\"round\"/>{marks}",
         hex(BLUE),
-        if markers { 1.5 } else { 1.1 }
+        if markers {
+            canvas.text.line_width()
+        } else {
+            canvas.text.dense_line_width()
+        }
     )
     .unwrap();
     svg

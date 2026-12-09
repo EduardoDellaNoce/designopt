@@ -348,7 +348,7 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// and the objective label. An empty objective label, `mean_label`, or `earlier_label` gives no
 /// legend entry; the curve or designs stay drawn. The vertical labels are `objective` and the
 /// acquisition name with its last space as a line break (`expected` / `improvement`); the
-/// horizontal label is `x1`. The acquisition panel title is `acquisition` in the initial frame,
+/// horizontal label is `$x_{1}$`. The acquisition panel title is `acquisition` in the initial frame,
 /// otherwise `acquisition: <name> (<abbreviation>) of the previous model` (or `acquisition:
 /// supplied function of the previous model`) and `dotted line: selected design`. The initial frame
 /// notes `<name> is not evaluated during initialization` without vertical tick labels.
@@ -478,7 +478,7 @@ pub fn bayesian_frame_svg(
         // objective. The legend rule: an entry without text names nothing, so it gets no key.
         if !frame.mean_label.is_empty() {
             legend.push(LegendEntry {
-                text: escape(&frame.mean_label),
+                text: figure.text().markup(&frame.mean_label),
                 handle: Handle::Line {
                     color: item_color(0),
                     width: 2.4,
@@ -489,7 +489,7 @@ pub fn bayesian_frame_svg(
         }
         if !frame.earlier_label.is_empty() {
             legend.push(LegendEntry {
-                text: escape(&frame.earlier_label),
+                text: figure.text().markup(&frame.earlier_label),
                 handle: Handle::Marker {
                     color: NEUTRAL_COLOR,
                     shape: Shape::Circle,
@@ -519,7 +519,7 @@ pub fn bayesian_frame_svg(
             .filter(|c| !c.label.is_empty())
         {
             legend.push(LegendEntry {
-                text: escape(&curve.label),
+                text: figure.text().markup(&curve.label),
                 handle: Handle::Line {
                     color: NEUTRAL_COLOR,
                     width: 1.7,
@@ -679,7 +679,7 @@ pub fn bayesian_frame_svg(
         ..figure.clone()
     };
     let lower_axes = AxesOptions {
-        x_label: "x1".into(),
+        x_label: crate::default_name("x", 1),
         y_label: String::new(),
         x_limits: Some((x_axis.low, x_axis.high)),
         y_limits: Some((0.0, acquisition.upper_limit())),
@@ -789,7 +789,7 @@ pub fn bayesian_frame_svg(
             .windows(2)
             .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
             .map(|gap| (gap[0] + gap[1]) / 2.0);
-        centered_note(&mut lower, &note, note_size(figure.text()), center);
+        centered_note(&mut lower, &note, figure.text().legend, center);
     }
     if acquisition.values.is_some() {
         selected_line(&mut lower);
@@ -895,10 +895,10 @@ fn panel_body(document: &str) -> Result<String> {
     Ok(document[start + 1..document.len() - 6].to_string())
 }
 
-/// Return the size in pixels of the title lines between the panels and of the centered notes:
-/// 13 pixels beside the 12-pixel general text, so 13/12 of the general size of `text`.
-fn note_size(text: FigureText) -> f64 {
-    text.text * 13.0 / 12.0
+/// Return the size in pixels of the title lines between the panels: the label size of `text`,
+/// as a panel title takes it.
+fn panel_title_size(text: FigureText) -> f64 {
+    text.label
 }
 
 /// Join two panels of one width into one SVG figure and return its text.
@@ -907,7 +907,7 @@ fn note_size(text: FigureText) -> f64 {
 /// edge of the data areas, the upper panel, the title lines of the lower panel with the number of
 /// lines that their band reserves (at least the line count; a shorter title takes the lines next
 /// to the lower panel), the lower panel, and the count note of the whole figure (escaped markup).
-/// Output: the upper panel, the band of title lines (at [`note_size`]), the lower panel, the
+/// Output: the upper panel, the band of title lines (at [`panel_title_size`]), the lower panel, the
 /// vertical labels of both panels (at the label size) at one distance from the shared left edge
 /// (so they line up and keep clear of the tick labels), and the count note at the bottom (at the
 /// general size). The root group carries the tick-label size.
@@ -925,7 +925,7 @@ fn stacked_figure(
     lower: Panel,
     count_note: &str,
 ) -> Result<String> {
-    let note_size = note_size(text);
+    let note_size = panel_title_size(text);
     let title_band = 6.0 + (note_size + 4.0) * band_lines as f64;
     let first_title_line = band_lines - title_lines.len();
     // The lower panel has no title or legend, so its band above the data area is empty; the
@@ -985,9 +985,10 @@ fn stacked_figure(
     }
     write!(
         svg,
-        "<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{count_note}</text></g></svg>",
+        "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{count_note}</text></g></svg>",
+        f64::from(width) / 2.0,
         height - 7.0,
-        text.text,
+        text.legend,
     )
     .unwrap();
     Ok(svg)
@@ -1002,7 +1003,7 @@ fn centered_note(canvas: &mut Canvas, lines: &[String], size: f64, center: Optio
     let line = size + 4.0;
     let box_width = lines
         .iter()
-        .map(|t| crate::frame::text_width(&escape(t), size))
+        .map(|t| crate::fonts::text_width(&escape(t), size))
         .fold(0.0, f64::max)
         + 8.0;
     let box_height = line * lines.len() as f64 + 4.0;
@@ -1251,7 +1252,8 @@ pub fn bayesian_history_svg(
     // The two panels, the band of the lower panel title (two lines with modeled feasibility), and
     // the 4-pixel bottom gap of `stacked_figure` take the figure shape nearest to their natural
     // height.
-    let band = 6.0 + (note_size(figure.text()) + 4.0) * if modeled { 2.0 } else { 1.0 } + 4.0;
+    let band =
+        6.0 + (panel_title_size(figure.text()) + 4.0) * if modeled { 2.0 } else { 1.0 } + 4.0;
     let natural = 2.0 * f64::from(figure.height) + band;
     let target = f64::from(crate::style::nearest_shape_height(figure.width, natural));
     let figure = &FigureOptions {
@@ -1296,7 +1298,7 @@ pub fn bayesian_history_svg(
                 }
             };
             legend.push(LegendEntry {
-                text: escape(&text),
+                text: figure.text().markup(&text),
                 handle,
             });
             if index == 0 && !without_feasible.is_empty() {
@@ -1517,7 +1519,7 @@ pub fn bayesian_history_svg(
         centered_note(
             &mut lower,
             &["no retained acquisition iteration".to_string()],
-            note_size(figure.text()),
+            figure.text().legend,
             None,
         );
     }

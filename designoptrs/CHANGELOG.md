@@ -4,6 +4,56 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `designopt-plotting` bundles CMU Serif Roman and Italic (Computer Modern Unicode, SIL Open Font
+  License 1.1). PNG and GIF copies draw their text in it on every machine. Layout measures text
+  with the glyph widths of these faces instead of a per-character estimate that was about 10 %
+  too wide, so legend gaps are even and labels get the room they need. The `designoptrs` wheel
+  carries the font license `OFL.txt` beside its other license files.
+- The SVG font stack names `Liberation Serif`, `Nimbus Roman`, and `TeX Gyre Termes` before the
+  generic `serif`, so a viewer without CMU Serif takes a narrower Times-like face, not DejaVu Serif.
+- New `SvgPlot::with_embedded_font` (Python `SvgPlot.with_embedded_font()`) and the lesson option
+  `--embed-fonts` (`RunOptions::embed_fonts`, default off) embed the CMU Serif glyphs that a figure
+  uses as `@font-face` subsets, so the SVG shows the same font in every viewer. Default SVGs still
+  name the font only.
+- Figure sizes follow the shared size table of DesignOptPy at 100 pixels per printed inch: 10-point
+  tick labels, legend entries, notes, and general text, 11-point axis labels and panel titles,
+  12-point figure titles, 1.5-point data lines, 4.5-point markers, 0.8-point spines, and 0.5-point
+  grid lines. A physical figure size converts at 100 pixels per inch, not 96.
+- `style::FigureColumn::Single` is 340 pixels wide (3.4 inches), not 453, and scales text, data
+  lines, and markers by 0.8 (8-point text). The new `FigureOptions::column` field carries the width
+  class; `FigureOptions::with_shape` sets it. The Python `figure` dict takes a `column` key.
+- Legend gaps and handle lengths are fractions of the legend text size (handle 1.6, handle gap 0.5,
+  column gap 1.2, row gap 0.3), so a legend keeps its proportions at every size.
+- SSO panel titles and row headings take the axis-label size, not a smaller one, and SSO notes take
+  the legend size. The SSO run-history, comparison, and batch views follow their width class.
+- Every title, axis label, legend entry, and note goes through one markup rule: a `$...$` span is
+  mathematics (italic variables, upright words, `_{}` subscripts, `^{}` superscripts, and
+  `\mathrm{}`), and a power such as `m^3` outside a span is a superscript. `\$` is a literal
+  dollar sign that does not delimit a span. Before, only the SSO frame views drew mathematics spans.
+- Default names are `$x_{1}$`, `$x_{2}$`, ... and `$f_{1}$`, ...: an italic letter with a subscript
+  index, as DesignOptPy draws them, not `x1` or `x₁`. Built-in labels write their subscripts the
+  same way (`$V/V_{box}$`, `$V_{k}/V_{k-1}$`, `$x_{r1}$`).
+- Removed `ProjectionStyle::subscripts` and the Python `subscripts` style key: a `$...$` span now
+  draws a subscript in every view. The X-ray projection export writes a name with script marks,
+  such as `d_{1c}`, as upright mathematics (`$\mathrm{d_{1c}}$`), as DesignOptPy does.
+- A 3D axis name that turns to read upward stands beyond the tick labels on the outward side of
+  its edge, so it no longer crosses the tick labels when the edge is on the right of the box.
+- Notes and count notes are dark grey (`#444444`) at the legend size and centered under the figure,
+  as in DesignOptPy. This includes the panel grids of `cross_validation_svg`,
+  `surrogate_sections_svg`, and `top_down_iteration_progress_svg`, the box note of a scatter matrix,
+  and the `No finite results` note of an empty histogram. A note wider than the figure wraps after
+  its separators, then at spaces; a panel grid no longer widens for its count note. A 3D scene with
+  labels keeps its own wrapped lines above its count note for the count of labels left out because
+  they overlap.
+- An SSO panel title that is wider than its panel wraps onto two lines, and shrinks only when two
+  lines still do not fit, to at least 8 points.
+- Cross-validation markers follow the DesignOptPy point sizes: the table marker at opacity 0.9 up to
+  40 rows, half its area at 0.6 up to 200 rows, and a quarter at 0.5 above. Each marker and its
+  legend key have a darker outline, so overlapping predictions stay countable.
+- A population stage legend stays inside its grid column. Before, a column of fixed width could
+  center its axes further right and push the legend past the figure edge.
+- An SSO panel reserves room above its top edge for the value written over an off-axis arrow, so
+  the value no longer overlaps the legend or the panel title.
 - The `FigureShape` docs state that the seven shapes are defaults that the views choose; any
   other size is fine when the caller asks for it or the content needs it, and 2:1 is the widest
   advised shape for a row of panels.

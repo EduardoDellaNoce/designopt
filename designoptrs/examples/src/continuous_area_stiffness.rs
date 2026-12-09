@@ -1324,7 +1324,7 @@ pub fn normalized_measure_plots(runs: &[ContinuousAreaRun]) -> Result<MeasureFig
         },
         &AxesOptions {
             x_label: "Number of divisions".into(),
-            y_label: "log10 of normalized measure V/V_box".into(),
+            y_label: "log10 of normalized measure $V/V_{box}$".into(),
             ..AxesOptions::default()
         },
     )?;

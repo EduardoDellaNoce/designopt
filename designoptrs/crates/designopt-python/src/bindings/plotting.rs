@@ -9,23 +9,33 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::path::PathBuf;
 
-/// Parse the `figure` dict into [`FigureOptions`]: title, size, text sizes, and work limit.
+/// Parse the `figure` dict into [`FigureOptions`]: title, width class, size, text sizes, and work
+/// limit.
 ///
-/// An omitted key keeps its default. `figure_size` (`[width, height]`, two finite positive values)
+/// An omitted key keeps its default. `column` (`"full"` or `"single"`) selects the width class:
+/// `"single"` starts from the golden landscape figure of one column, with its size table (see
+/// [`FigureOptions::with_shape`]); the other keys then replace its values. `figure_size` (`[width, height]`, two finite positive values)
 /// and `figure_size_units` (`"px"`, `"pt"`, `"in"`, `"cm"`, `"mm"`; default `"px"`) set `width`
-/// and `height` at 96 pixels per inch. `figure_size` with `width` or `height` is an error, and so
+/// and `height` at 100 pixels per inch. `figure_size` with `width` or `height` is an error, and so
 /// is `figure_size_units` without `figure_size`. Errors are `ValueError` for values and an unknown
 /// key, and `TypeError` for kinds.
 pub(super) fn figure_options(figure: Option<&Bound<'_, PyDict>>) -> PyResult<FigureOptions> {
-    let mut result = FigureOptions::default();
     let Some(figure) = figure else {
-        return Ok(result);
+        return Ok(FigureOptions::default());
+    };
+    let mut result = match figure.get_item("column")? {
+        Some(value) => FigureOptions::with_shape(
+            style::FigureShape::GoldenLandscape,
+            super::plotting_sso::figure_column(&value)?,
+        ),
+        None => FigureOptions::default(),
     };
     let mut figure_size: Option<[f64; 2]> = None;
     let mut figure_units: Option<LengthUnit> = None;
     let mut pixel_size_given = false;
     for (key, value) in figure {
         match key.extract::<String>()?.as_str() {
+            "column" => {}
             "title" => result.title = value.extract()?,
             "width" => {
                 result.width = checked_extract(&value)?;
@@ -249,6 +259,17 @@ impl PySvgPlot {
     /// Write the SVG text to `path`; the parent folder must exist, and a failure raises `OSError`.
     fn write(&self, path: PathBuf) -> PyResult<()> {
         self.inner.write(path).map_err(native_error)
+    }
+    /// Return a copy whose SVG embeds the CMU Serif glyphs that its text uses.
+    ///
+    /// A figure names its fonts only, so a viewer without CMU Serif shows a fallback font. The copy holds one
+    /// `@font-face` rule per used face (Roman, Italic) with only the used glyphs, so every viewer shows CMU Serif.
+    /// A typical figure grows by about 20 to 40 kB. The counts stay the same. Raises `ValueError` for a text that
+    /// does not start with an `<svg` element.
+    fn with_embedded_font(&self) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.with_embedded_font().map_err(native_error)?,
+        })
     }
 }
 

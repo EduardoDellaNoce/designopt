@@ -95,35 +95,35 @@ fn equal_scale_view_with_wide_content_keeps_its_requested_size() {
 fn figure_sizes_follow_the_shape_rules() {
     let expected = [
         (FigureShape::DoubleLandscape, FigureColumn::Full, [640, 320]),
-        // A 2:1 figure at one column would be 227 pixels high, so it takes the golden size.
+        // A 2:1 figure at one column would be 170 pixels high, so it takes the golden size.
         (
             FigureShape::DoubleLandscape,
             FigureColumn::Single,
-            [453, 280],
+            [340, 210],
         ),
         (FigureShape::GoldenLandscape, FigureColumn::Full, [640, 396]),
         (
             FigureShape::GoldenLandscape,
             FigureColumn::Single,
-            [453, 280],
+            [340, 210],
         ),
         (FigureShape::IsoLandscape, FigureColumn::Full, [640, 453]),
-        (FigureShape::IsoLandscape, FigureColumn::Single, [453, 320]),
+        (FigureShape::IsoLandscape, FigureColumn::Single, [340, 240]),
         (FigureShape::Square, FigureColumn::Full, [480, 480]),
-        (FigureShape::Square, FigureColumn::Single, [453, 453]),
+        (FigureShape::Square, FigureColumn::Single, [340, 340]),
         (FigureShape::IsoPortrait, FigureColumn::Full, [601, 850]),
-        (FigureShape::IsoPortrait, FigureColumn::Single, [453, 641]),
+        (FigureShape::IsoPortrait, FigureColumn::Single, [340, 481]),
         (FigureShape::GoldenPortrait, FigureColumn::Full, [525, 850]),
         (
             FigureShape::GoldenPortrait,
             FigureColumn::Single,
-            [453, 733],
+            [340, 550],
         ),
         (FigureShape::DoublePortrait, FigureColumn::Full, [425, 850]),
         (
             FigureShape::DoublePortrait,
             FigureColumn::Single,
-            [425, 850],
+            [340, 680],
         ),
     ];
     for (shape, column, size) in expected {
