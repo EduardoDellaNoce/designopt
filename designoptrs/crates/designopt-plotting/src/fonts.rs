@@ -175,10 +175,12 @@ pub(crate) fn register_faces(database: &mut resvg::usvg::fontdb::Database) {
 /// Return `svg` with the glyphs that its text uses from the bundled faces embedded as two
 /// `@font-face` rules (see [`crate::SvgPlot::with_embedded_font`]).
 ///
-/// The characters of each `<text>` element go to the Italic subset inside an italic `<text>` or
-/// `tspan`, and to the Roman subset otherwise. A face without characters is left out, and so is a
-/// character without a glyph, which a viewer draws from a fallback font. The rules go into a
-/// `<defs>` element right after the root start tag.
+/// The characters of a `<text>` element in one style go to the subset of that style: Italic inside
+/// an italic `<text>` or `tspan`, Roman otherwise. An element with both styles puts all its
+/// characters in both subsets, because renderers such as resvg shape a whole element with the
+/// face of each span and replace every glyph when another face covers the element. A face without
+/// characters is left out, and so is a character without a glyph, which a viewer draws from a
+/// fallback font. The rules go into a `<defs>` element right after the root start tag.
 ///
 /// # Errors
 ///
@@ -201,9 +203,19 @@ pub(crate) fn embed_font_subset(svg: &str) -> crate::Result<String> {
         let close = element.find("</text>").unwrap_or(element.len());
         let italic = attribute(&element[..open_end], "font-style") == Some("italic");
         let content = &element[open_end.min(close)..close];
+        let mut characters = Vec::new();
         visit_text(content, italic, |character, italic, _| {
-            used[usize::from(italic)].insert(character);
+            characters.push((character, italic));
         });
+        let mixed = characters.iter().any(|c| c.1) && characters.iter().any(|c| !c.1);
+        for (character, italic) in characters {
+            if mixed {
+                used[0].insert(character);
+                used[1].insert(character);
+            } else {
+                used[usize::from(italic)].insert(character);
+            }
+        }
         rest = &element[close..];
     }
     let mut rules = String::new();
