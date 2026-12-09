@@ -34,12 +34,14 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import RendererBase
+from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.collections import PathCollection
 from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch, Rectangle
+from matplotlib.path import Path
 from matplotlib.patheffects import withStroke
 from matplotlib.text import Annotation
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, ScalarFormatter
@@ -504,14 +506,14 @@ def _dashed_spatial_arrow(
 
 
 class _ArrowHead(FancyArrowPatch):
-    """Filled head at the tip of one vector, never longer than the drawn vector.
+    """Filled head at the tip of one vector that never reaches behind the vector origin.
 
     A head of fixed size on a very short vector extends behind the vector origin. Each draw
-    measures the vector on the screen, after the three-dimensional projection, and shrinks the
-    head with its outline to at most that length. The cap uses the head geometry of the curve
-    arrow styles, such as ``"-|>"``, after the ``mutation_aspect`` distortion. A vector shorter
-    than the outline of the smallest head, which includes a vector of zero drawn length, gets no
-    head.
+    measures the vector on the screen, after the three-dimensional projection, and the head path
+    that the arrow style builds for it. The draw then shrinks the head until the path and its
+    outline end at or ahead of the origin. This cap holds for every arrow style, mutation aspect,
+    join style, and cap style. A vector too short for the outline of the smallest head, which
+    includes a vector of zero drawn length, gets no head.
 
     Parameters
     ----------
@@ -544,32 +546,73 @@ class _ArrowHead(FancyArrowPatch):
         length = float(np.hypot(*(screen[1] - screen[0])))
         if not length > 0.0:
             return
-        # Matplotlib draws the outline of the head (line width w) from the tip back: the head
-        # triangle starts w / (2 sin t) behind the tip (t is the half angle of the head), and
-        # the outline ends w / 2 behind the base. The triangle is head_length mutation scales
-        # long and 2 head_width wide; the mutation scale and w are in points.
-        style = self.get_arrowstyle()
-        head_length = float(getattr(style, "head_length", 0.4))
-        head_width = float(getattr(style, "head_width", 0.2))
-        points = cast(float, renderer.points_to_pixels(1.0))
-        half_width = 0.5 * float(self.get_linewidth()) * points
-        pad = half_width * np.hypot(head_length, head_width) / head_width
-        # With a mutation aspect a, Matplotlib divides the screen y coordinates by a, builds the
-        # head, and multiplies them by a again. The head then reaches (pad + scale (head_length
-        # + head_width skew)) / squeeze behind the tip, for the unit screen direction (dx, dy).
-        aspect = float(self.get_mutation_aspect())
-        dx, dy = (screen[1] - screen[0]) / length
-        squeeze = float(np.hypot(dx, dy / aspect))
-        skew = abs(dx * dy * (aspect - 1.0 / aspect))
-        room = squeeze * (length - half_width) - pad
-        scale = min(self._largest_scale, room / ((head_length + head_width * skew) * points))
-        if not scale > 0.0:
-            return
         # The patch spans the last thousandth of the vector: the span sets only the direction.
         base = tip - 1e-3 * (tip - start)
         self.set_positions((float(base[0]), float(base[1])), (float(tip[0]), float(tip[1])))
-        self.set_mutation_scale(scale)
+        # FancyArrowPatch.draw sets this pixels-per-point factor; get_path needs it before that.
+        self._dpi_cor = float(cast(float, renderer.points_to_pixels(1.0)))
+        direction = (screen[1] - screen[0]) / length
+        room = length - self._outline_reach(renderer)
+        largest = self._largest_scale
+        full = self._reach_behind(largest, screen[1], direction)
+        if np.max(full) > room:
+            # Each head vertex of the built-in styles moves linearly with the mutation scale.
+            # Two scales give that line for each vertex, and the smallest scale at which a
+            # vertex reaches the room is the cap.
+            half = self._reach_behind(0.5 * largest, screen[1], direction)
+            if half.shape != full.shape:
+                return
+            growth = (full - half) / (0.5 * largest)
+            offset = full - growth * largest
+            if np.any((growth <= 0.0) & (offset > room)):
+                return
+            growing = growth > 0.0
+            scale = float(np.min((room - offset[growing]) / growth[growing]))
+            if not scale > 0.0:
+                return
+            # A custom style can move its vertices in another way, so check the capped head.
+            if np.max(self._reach_behind(scale, screen[1], direction)) > room + 1e-6:
+                return
         super().draw(renderer)
+
+    def _reach_behind(self, scale: float, tip: np.ndarray, direction: np.ndarray) -> np.ndarray:
+        """Set the mutation scale; return how far each head vertex lies behind the tip.
+
+        Parameters
+        ----------
+        scale : float
+            Mutation scale of the head, in points; positive.
+        tip, direction : np.ndarray
+            Screen position of the tip and unit screen direction of the vector, shape (2,).
+
+        Returns
+        -------
+        np.ndarray
+            Distance of each drawn path vertex behind the tip along ``direction``, in pixels.
+        """
+        self.set_mutation_scale(scale)
+        path = self.get_path()
+        drawn = np.asarray(path.vertices)
+        if path.codes is not None:
+            drawn = drawn[np.asarray(path.codes) != Path.CLOSEPOLY]
+        return np.asarray((tip - self.get_transform().transform(drawn)) @ direction)
+
+    def _outline_reach(self, renderer: RendererBase) -> float:
+        """Return how far the outline of the head can reach beyond its path, in pixels.
+
+        Notes
+        -----
+        Round and bevel joins and butt and round caps stay within half the line width of the
+        path. A projecting cap reaches sqrt(2) half line widths. A miter tip ends at most the
+        miter limit times half the line width from its vertex. Matplotlib does not set the miter
+        limit: Agg, the raster renderer, uses the line width in pixels; PDF, PostScript, and
+        Cairo use 10; SVG uses 4.
+        """
+        width = float(self.get_linewidth()) * float(cast(float, renderer.points_to_pixels(1.0)))
+        factor = float(np.sqrt(2.0)) if self.get_capstyle() == "projecting" else 1.0
+        if self.get_joinstyle() == "miter":
+            factor = max(factor, width if isinstance(renderer, RendererAgg) else 10.0)
+        return 0.5 * width * factor
 
 
 class _ArrowKey(Line2D):

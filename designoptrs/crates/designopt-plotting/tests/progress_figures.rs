@@ -293,12 +293,12 @@ fn gradient_progress_dashes_the_projected_shaft_in_three_dimensions() {
     let root = parse(&plot);
     let mut paths = Vec::new();
     root.elements("path", &mut paths);
-    // The legend key is a relative "h20" path; a projected scene line is an absolute "M..L.." path.
+    // The legend key is a horizontal "h20" path; a projected scene line uses a line-to command.
     let shafts: Vec<&&Node> = paths
         .iter()
         .filter(|path| {
             path.attribute("stroke-dasharray") == Some("3 2")
-                && path.attribute("d").is_some_and(|d| d.contains('L'))
+                && path.attribute("d").is_some_and(|d| d.contains(['L', 'l']))
         })
         .collect();
     assert_eq!(shafts.len(), 1, "one gradient shaft in the local view");
