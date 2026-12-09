@@ -315,19 +315,28 @@ def test_save_figure_caps_the_long_side_of_a_large_raster_image(
 def test_save_figure_caps_the_saved_image_also_past_the_canvas(
     figure: Figure, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The cap and its console line use the saved image: a crop past the canvas, a fractional size."""
+    """The cap, at the largest fitting DPI, and its console line use the saved image."""
     figure.set_size_inches(6.0, 3.0)
     figure.add_subplot().plot([0, 1], [0, 1])
     figure.text(1.35, 0.5, "Outside annotation", fontsize=18)
-    save_figure(figure, tmp_path / "cropped", crop=True, pickle_file=False)
-    figure.clear()
-    figure.set_size_inches(12.004, 6.004)
-    save_figure(figure, tmp_path / "fractional", pickle_file=False)
-    console = capsys.readouterr().out
-    for name in ("cropped", "fractional"):
+    for name, size in (("cropped", (6.0, 3.0)), ("fractional", (12.004, 6.004))):
+        figure.set_size_inches(*size)
+        save_figure(figure, tmp_path / name, crop=name == "cropped", pickle_file=False)
+        line = capsys.readouterr().out
         with Image.open(tmp_path / f"{name}.png") as image:
             assert max(image.size) <= 1920
-            assert f"({image.size[0]}x{image.size[1]} pixels" in console
+            assert f"({image.size[0]}x{image.size[1]} pixels" in line
+        dpi = int(re.findall(r"(\d+) DPI", line)[0]) + 1
+        save_figure(
+            figure,
+            tmp_path / "above",
+            dpi=dpi,
+            max_raster_side=None,
+            crop=name == "cropped",
+            pickle_file=False,
+        )
+        with Image.open(tmp_path / "above.png") as image:
+            assert max(image.size) > 1920
 
 
 def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:

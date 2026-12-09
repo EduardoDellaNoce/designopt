@@ -38,8 +38,7 @@ import locale
 import pickle
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from io import BytesIO
-from math import atan2, degrees, floor, hypot
+from math import atan2, ceil, degrees, floor, hypot
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -62,6 +61,7 @@ from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import FONT_SIZE, RASTER_DPI, RASTER_MAX_SIDE, figure_style
 
 if TYPE_CHECKING:
+    from matplotlib.transforms import Bbox
     from PIL import Image
 
 FIGURE_FILE_SUFFIX: Final = ".pickle.gz"
@@ -725,12 +725,11 @@ def save_figure(
         not depend on it; rasterized elements inside vector files use it.
     max_raster_side : int or None, default=RASTER_MAX_SIDE
         Largest long side of a raster image (PNG, JPEG, TIFF, WebP) in pixels, positive. An
-        image that is larger at ``dpi`` gets a lower whole DPI that fits, and the function
-        prints one line, for example ``PNG: plot.png (1918x1280 pixels, 150 DPI: the
-        1920-pixel cap)``. The cap applies to the saved image, also when ``crop`` or a
-        bounding box in ``savefig_options`` makes it larger than the canvas; such an image is
-        rendered once more to measure it. None, or a ``"dpi"`` in ``savefig_options``, keeps
-        the DPI for every size.
+        image that is larger at ``dpi`` gets the largest whole DPI that fits, and the function
+        prints one line with the saved size, for example ``PNG: plot.png (1918x1280 pixels,
+        150 DPI: the 1920-pixel cap)``. The cap applies to the saved image, also when ``crop``
+        or a bounding box in ``savefig_options`` makes it larger than the canvas. None, or a
+        ``"dpi"`` in ``savefig_options``, keeps the DPI for every size.
     transparent : bool, default=False
         Whether to save transparent backgrounds.
     savefig_options : mapping or None, default=None
@@ -810,29 +809,19 @@ def save_figure(
         for name in normalized
     )
     options = dict(savefig_options or {})
+    bbox_inches = options.get("bbox_inches", "tight" if crop else None)
+    cap = None if "dpi" in options else max_raster_side
     raster_dpi = dpi
-    raster_size = (0, 0)
-    if (
-        max_raster_side is not None
-        and "dpi" not in options
-        and any(name in _RASTER_FORMATS for name in normalized)
-    ):
-        raster_dpi, raster_size = _capped_raster_dpi(
-            figure, dpi, max_raster_side, {"bbox_inches": "tight" if crop else None, **options}
-        )
+    box = (0.0, 0.0)
+    if cap is not None and any(_is_raster(name, options) for name in normalized):
+        box = _saved_box_inches(figure, bbox_inches, options)
+        raster_dpi = _capped_dpi(max(box), dpi, cap)
     with staged_output_files(created) as staged:
         for format_name, temporary, output in zip(normalized, staged, created, strict=True):
             if format_name == "pickle" and figure_file is not None:
                 temporary.write_bytes(figure_file)
                 continue
-            raster = format_name in _RASTER_FORMATS
-            if raster and raster_dpi < dpi:
-                width, height = raster_size
-                print(
-                    f"{format_name.upper()}: {output} ({width}x{height} pixels, {raster_dpi} DPI: "
-                    f"the {max_raster_side}-pixel cap)",
-                    flush=True,
-                )
+            raster = _is_raster(format_name, options)
             merged = {
                 "format": format_name,
                 "dpi": raster_dpi if raster else dpi,
@@ -840,11 +829,25 @@ def save_figure(
                 "bbox_inches": "tight" if crop else None,
             }
             merged.update(options)
-            # Matplotlib reads bbox_inches=None as rcParams["savefig.bbox"]. The value
-            # "standard" makes None the whole canvas also under a global "tight" setting; an
-            # explicit bbox_inches of the caller still wins.
-            with rc_context({"savefig.bbox": "standard"}):
-                figure.savefig(temporary, **cast(dict[str, Any], merged))
+            while True:
+                # Matplotlib reads bbox_inches=None as rcParams["savefig.bbox"]. The value
+                # "standard" makes None the whole canvas also under a global "tight" setting;
+                # an explicit bbox_inches of the caller still wins.
+                with rc_context({"savefig.bbox": "standard"}):
+                    figure.savefig(temporary, **cast(dict[str, Any], merged))
+                size = _image_size(temporary) if raster and cap is not None else None
+                # The pixel grid of a tight box can add a pixel: save one DPI lower until it fits.
+                if size is None or cap is None or max(size) <= cap or raster_dpi == 1:
+                    break
+                raster_dpi -= 1
+                merged["dpi"] = raster_dpi
+            if raster and raster_dpi < dpi:
+                width, height = size or (floor(box[0] * raster_dpi), floor(box[1] * raster_dpi))
+                print(
+                    f"{format_name.upper()}: {output} ({width}x{height} pixels, {raster_dpi} DPI: "
+                    f"the {max_raster_side}-pixel cap)",
+                    flush=True,
+                )
     return created
 
 
@@ -854,33 +857,50 @@ _RASTER_FORMATS: Final[frozenset[str]] = frozenset(
 """Format names of :meth:`Figure.savefig` that write pixels, which ``max_raster_side`` caps."""
 
 
-def _raster_size(figure: Figure, dpi: int, options: Mapping[str, Any]) -> tuple[int, int]:
-    """Return the width and height in pixels of the raster image of ``savefig`` at ``dpi``."""
-    if options.get("bbox_inches") is None:
-        # The whole canvas: the Agg renderer truncates its size in pixels.
-        width, height = figure.get_size_inches() * dpi
-        return int(width), int(height)
-    buffer = BytesIO()
-    with rc_context({"savefig.bbox": "standard"}):
-        figure.savefig(buffer, **{**options, "format": "png", "dpi": dpi})
-    # A PNG file stores its width and height as 4-byte big-endian integers at byte 16.
-    header = buffer.getvalue()[16:24]
-    return int.from_bytes(header[:4], "big"), int.from_bytes(header[4:], "big")
+def _is_raster(format_name: str, options: Mapping[str, Any]) -> bool:
+    """Return whether ``savefig`` writes pixels for a format; ``options`` can override it."""
+    return str(options.get("format", format_name)).lower() in _RASTER_FORMATS
 
 
-def _capped_raster_dpi(
-    figure: Figure, dpi: int, max_side: int, options: Mapping[str, Any]
-) -> tuple[int, tuple[int, int]]:
-    """Return a whole DPI, at most ``dpi``, whose raster image fits ``max_side``, and its size.
+def _saved_box_inches(
+    figure: Figure, bbox_inches: Bbox | str | None, options: Mapping[str, Any]
+) -> tuple[float, float]:
+    """Return the width and height in inches of the region that ``savefig`` writes.
 
-    The image size is about proportional to the DPI, so each step scales the DPI by the excess
-    ratio; the loop covers the rounding of the pixel grid.
+    A tight box comes from a draw without rendering, so no image of the uncapped size is made.
     """
-    size = _raster_size(figure, dpi, options)
-    while max(size) > max_side and dpi > 1:
-        dpi = max(1, min(dpi - 1, floor(dpi * max_side / max(size))))
-        size = _raster_size(figure, dpi, options)
-    return dpi, size
+    if bbox_inches is None:
+        width, height = figure.get_size_inches()
+    elif isinstance(bbox_inches, str):
+        figure.draw_without_rendering()
+        box = figure.get_tightbbox(bbox_extra_artists=options.get("bbox_extra_artists"))
+        pad = options.get("pad_inches", rcParams["savefig.pad_inches"])
+        # The pad "layout" comes from the layout engine; the size check after saving covers it.
+        width, height = box.padded(0.0 if isinstance(pad, str) else pad).size
+    else:
+        width, height = bbox_inches.size
+    return float(width), float(height)
+
+
+def _capped_dpi(longest_inches: float, dpi: int, max_side: int) -> int:
+    """Return the largest whole DPI, at most ``dpi``, whose long side fits ``max_side`` pixels.
+
+    Agg truncates the size in pixels: a side of ``L`` inches has ``floor(L * DPI)`` pixels.
+    """
+    if longest_inches <= 0.0:
+        return dpi
+    return max(1, min(dpi, ceil((max_side + 1) / longest_inches) - 1))
+
+
+def _image_size(path: Path) -> tuple[int, int] | None:
+    """Return the width and height in pixels of a saved image, or None for a headerless format."""
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(path) as image:
+            return image.size
+    except UnidentifiedImageError:
+        return None
 
 
 def _figure_file_path(destination: Path) -> Path:
