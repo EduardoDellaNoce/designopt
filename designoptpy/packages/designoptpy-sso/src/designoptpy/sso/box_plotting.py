@@ -34,11 +34,13 @@ from numpy.typing import ArrayLike, NDArray
 from designoptpy.core.geometry import Box
 from designoptpy.core.plotting.style import (
     ITEM_COLORS,
+    MARKER_SIZE,
     NEUTRAL_COLOR,
     PHASE_COLOR,
     darker_color,
     is_light_color,
     item_color,
+    text_size,
 )
 from designoptpy.sso.regions.layout import ComponentLayout
 
@@ -546,7 +548,7 @@ def plot_intervals(
         line_style = {
             "color": color,
             "marker": markers[index % len(markers)],
-            "markersize": 4.5,
+            "markersize": MARKER_SIZE,
             "markeredgecolor": to_hex(darker_color(color)) if is_light_color(color) else color,
             "linewidth": 2.5 if count <= 4 else 1.6,
             "solid_capstyle": "butt",
@@ -701,7 +703,7 @@ def _plot_single_interval_box(
     # A thin white halo keeps each value readable on the grey design-space bar without
     # cutting the bar the way a filled box would.
     configured_text: dict[str, Any] = {
-        "fontsize": 10.5,
+        "fontsize": text_size("text"),
         "path_effects": [patheffects.withStroke(linewidth=2.0, foreground="white")],
     }
     configured_text.update(text_options or {})
@@ -778,7 +780,6 @@ def _plot_single_interval_box(
         bbox_to_anchor=(0.5, 1.0),
         ncols=2,
         frameon=False,
-        handlelength=1.6,
     )
     # Bound values left of the first bar need room beside the vertical axis.
     axes.set_xlim(0.4 if shared_space else 0.1, dimension + 0.6)

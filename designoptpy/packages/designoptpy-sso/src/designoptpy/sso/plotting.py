@@ -150,9 +150,12 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     COLUMN_LAYOUTS,
     GOOD_COLOR,
+    GRID_WIDTH,
     INFEASIBLE_RING_COLOR,
     ITEM_COLORS,
     ITEMS_PER_LINE_STYLE,
+    LINE_WIDTH,
+    MARKER_SIZE,
     NEUTRAL_COLOR,
     PHASE_COLOR,
     column_layout,
@@ -160,6 +163,7 @@ from designoptpy.core.plotting.style import (
     figure_size,
     figure_style,
     nearest_shape_size,
+    text_size,
 )
 from designoptpy.core.validation import is_binary_label_array, validate_integer
 from designoptpy.sso.box_plotting import _component_targets
@@ -3215,6 +3219,47 @@ def _percent_text(share: float) -> str:
     return f"{share:.{decimals}f} %"
 
 
+def _add_notes(figure: Figure, notes: Sequence[str]) -> Legend:
+    """Write notes as one centered block below the panels of a figure.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure with a constrained layout, which reserves the height of the block.
+    notes : Sequence[str]
+        Notes, at least one, in reading order. Each starts on a new line; a note wider than
+        the figure wraps at spaces (:func:`_wrapped`).
+
+    Returns
+    -------
+    Legend
+        The figure legend that holds the notes, in the note size and color of
+        :mod:`designoptpy.core.plotting.style`, its lines centered.
+
+    Notes
+    -----
+    The block is a legend without symbols, not a figure text, because the constrained layout
+    reserves the height of an "outside" figure legend.
+    """
+    size = text_size("note")
+    # A character is about half the note size wide.
+    width = max(10, int(72.0 * figure.get_figwidth() / (0.5 * size)))
+    legend = figure.legend(
+        [Line2D([], [], linestyle="none")],
+        ["\n".join(_wrapped(note, width) for note in notes)],
+        loc="outside lower center",
+        frameon=False,
+        borderpad=0.1,
+        handlelength=0.0,
+        handletextpad=0.0,
+        fontsize=size,
+        labelcolor=NEUTRAL_COLOR,
+    )
+    for text in legend.get_texts():
+        text.set_multialignment("center")
+    return legend
+
+
 def _wrapped(note: str, width: int) -> str:
     """Return a note broken into lines of at most ``width`` characters, outside math text.
 
@@ -4096,7 +4141,6 @@ def _label_iterations(
     y: FloatArray,
     indices: Sequence[int],
     callouts: Sequence[tuple[int, str]] = (),
-    font_scale: float = 1.0,
     axes_size: tuple[float, float] | None = None,
     ring_radius: float = 3.0,
 ) -> None:
@@ -4115,8 +4159,6 @@ def _label_iterations(
         Zero-based point index and text of each callout, such as ``"last, $k = 20$"``. A callout
         sits farther from its point and has a thin leader line to it. Callouts are placed before
         the numbers.
-    font_scale : float, default=1.0
-        Factor on the text sizes (10 and 10.5 points), for figures of another width.
     axes_size : tuple[float, float] | None, default=None
         Final width and height of the axes in points, when the figure size changes after the
         labels are placed. None estimates them with :func:`_axes_points`.
@@ -4140,6 +4182,7 @@ def _label_iterations(
     has a white edge, so a crossing that no position avoids reads as one line over the other.
     """
     width, height = _axes_points(axis) if axes_size is None else axes_size
+    size = text_size("text")
     finite = np.isfinite(x) & np.isfinite(y)
     points_x, points_y = _to_points(axis, x[finite], y[finite], axes_size)
     # Major gridlines in points: a vertical or horizontal leader on one would look like a
@@ -4191,11 +4234,11 @@ def _label_iterations(
         if not finite[index]:
             continue
         anchor_x, anchor_y = _to_points(axis, np.asarray(x[index]), np.asarray(y[index]), axes_size)
-        # The label box: about 4.6 points per visible character at 10.5 points (measured with
-        # the shared font) and 2 points of halo on each side; 9 or 10 points high.
+        # The label box: about 0.46 text sizes per visible character (measured with the shared
+        # font) and a halo of 0.2 text sizes on each side; 0.9 or 1 text size high.
         characters = sum(character not in "$\\{}" for character in text)
-        half_width = (2.3 * characters + 2.0) * font_scale
-        half_height = (5.0 if leader else 4.5) * font_scale
+        half_width = (0.23 * characters + 0.2) * size
+        half_height = (0.5 if leader else 0.45) * size
         # Position of the point among the finite points, and the two segments that end at it.
         target = int(np.count_nonzero(finite[:index]))
         adjacent = [segment for segment in (target - 1, target) if 0 <= segment < points_x.size - 1]
@@ -4357,7 +4400,7 @@ def _label_iterations(
             textcoords="offset points",
             ha=horizontal,
             va=vertical,
-            fontsize=(10.5 if leader else 10.0) * font_scale,
+            fontsize=size,
             color="#222222",
             zorder=5,
             # A white halo keeps the label readable where it meets a line.
@@ -4710,19 +4753,15 @@ def _metric_views(
     """
     options = {} if line_options is None else dict(line_options)
     # The shared print widths (designoptpy.core.plotting.style.COLUMN_LAYOUTS): one column of
-    # a paper is about 3.4 inches wide. The figures shrink by that ratio and the text by less,
-    # to 9 points, so a figure printed at its own size stays readable; the legends and
-    # captions reflow to the narrower width.
+    # a paper is about 3.4 inches wide. The figures shrink by that ratio and the text, lines,
+    # and markers by less (print_scale), so a figure printed at its own size stays readable;
+    # the legends and captions reflow to the narrower width.
     layout = column_layout(column)
     size_scale = layout.width / COLUMN_LAYOUTS["full"].width
-    text_scale = layout.text_scale
+    print_scale = layout.scale
     # Stacked panels and rows of bars keep more of their height: their text lines and panel
     # labels need about the same room as at full width.
     panel_scale = 0.8 if column == "single" else 1.0
-    # Marks and lines keep their full-width size poorly on half the width: markers would touch
-    # along a line, so they shrink to 0.7 and lines to 0.85 of their size.
-    mark_scale = layout.mark_scale
-    line_scale = layout.line_scale
     before = np.asarray(metrics.measure_before_trim, dtype=float)
     if before.size == 0:
         # A run without iterations has no history to draw.
@@ -4797,15 +4836,19 @@ def _metric_views(
             defaults = {
                 key: value for key, value in defaults.items() if not key.startswith("marker")
             }
-            defaults["linewidth"] = min(float(cast(float, defaults.get("linewidth", 1.8))), 1.1)
-        if mark_scale != 1.0 or line_scale != 1.0:
+            defaults["linewidth"] = min(
+                float(cast(float, defaults.get("linewidth", LINE_WIDTH))), 1.1
+            )
+        if print_scale != 1.0:
             # The one-column layout scales the view's own sizes; caller options stay as given.
-            defaults["linewidth"] = float(cast(float, defaults.get("linewidth", 1.8))) * line_scale
+            defaults["linewidth"] = (
+                float(cast(float, defaults.get("linewidth", LINE_WIDTH))) * print_scale
+            )
             for key in ("markersize", "markeredgewidth"):
                 if key in defaults:
-                    defaults[key] = float(cast(float, defaults[key])) * mark_scale
+                    defaults[key] = float(cast(float, defaults[key])) * print_scale
             if "marker" in defaults and "markersize" not in defaults:
-                defaults["markersize"] = 4.5 * mark_scale
+                defaults["markersize"] = MARKER_SIZE * print_scale
         return {**defaults, **options}
 
     def columns(
@@ -4919,8 +4962,8 @@ def _metric_views(
         axes = [cast(Axes, grid[row, 0]) for row in range(rows)]
         for axis in axes:
             # Tick labels made after this context ends copy these settings.
-            axis.tick_params(labelfontfamily="cmr10", labelsize=12.0 * text_scale)
-            axis.grid(visible=True, alpha=0.3, linewidth=0.6)
+            axis.tick_params(labelfontfamily="cmr10", labelsize=text_size("tick"))
+            axis.grid(visible=True, alpha=0.3, linewidth=GRID_WIDTH)
             axis.set_axisbelow(True)
         return figure, axes
 
@@ -4961,16 +5004,17 @@ def _metric_views(
             if 1.0 <= tick <= count and float(tick).is_integer()
         ]
         labels = [f"{round(float(spent[int(tick) - 1])):,}" for tick in ticks]
-        # About 6 points per digit: numbers that would fill more than half the axes width
-        # crowd it, so only every other tick (ending at the last) is labeled.
-        if 6.0 * text_scale * sum(len(label) for label in labels) > 0.5 * _axes_points(axis)[0]:
+        # A digit is about half a text size wide: numbers that would fill more than half the
+        # axes width crowd it, so only every other tick (ending at the last) is labeled.
+        digit = 0.5 * text_size("tick")
+        if digit * sum(len(label) for label in labels) > 0.5 * _axes_points(axis)[0]:
             labels = [
                 label if (len(labels) - 1 - position) % 2 == 0 else ""
                 for position, label in enumerate(labels)
             ]
         top.set_xticks(ticks, labels)
         top.set_xlabel("cumulative evaluations after iteration $k$")
-        top.tick_params(labelfontfamily="cmr10", labelsize=12.0 * text_scale)
+        top.tick_params(labelfontfamily="cmr10", labelsize=text_size("tick"))
 
     def phase_boundary(axis: Axes) -> None:
         """Draw the consolidation boundary again above bars, which cover the one under the data.
@@ -5039,7 +5083,7 @@ def _metric_views(
         """
         # Over many iterations the drawn lines are thinner and the before-trimming line is
         # faded; the keys copy that.
-        before_width, after_width = (0.7, 1.0) if dense else (1.4, 1.8)
+        before_width, after_width = (0.7, 1.0) if dense else (1.2, LINE_WIDTH)
         return [
             Line2D(
                 [],
@@ -5106,23 +5150,7 @@ def _metric_views(
         notes = [handle for group in groups for handle in group if is_note(handle)]
         entries = [handle for group in groups for handle in group if not is_note(handle)]
         if notes:
-            # A note longer than the figure width wraps onto further lines.
-            note_width = int(72.0 * figure.get_figwidth() / (0.5 * 10.0 * text_scale))
-            figure.legend(
-                handles=notes,
-                labels=[
-                    _wrapped(str(cast(Artist, note).get_label()), note_width) for note in notes
-                ],
-                loc="outside lower left",
-                ncols=1,
-                frameon=False,
-                borderpad=0.1,
-                handlelength=0.0,
-                handletextpad=0.0,
-                labelspacing=0.25,
-                fontsize=10.0 * text_scale,
-                labelcolor=_NEUTRAL_COLOR,
-            )
+            _add_notes(figure, [str(cast(Artist, note).get_label()) for note in notes])
         if phase_label is not None and consolidation_start is not None:
             entries.append(phase_key(phase_label))
         # The entries fill rows from the left with a fixed gap, and a row wraps only when the
@@ -5157,10 +5185,10 @@ def _metric_views(
                     for text in legend.get_texts()
                 ]
             else:
-                # About 6 points per visible character; mathematical text renders wider than
-                # its source.
+                # About half a text size per visible character; mathematical text renders
+                # wider than its source.
                 widths = [
-                    key_width + 6.0 * text_scale * len(re.sub(r"\\[A-Za-z]+|[${}_^\\]", "", label))
+                    key_width + 0.5 * fontsize * len(re.sub(r"\\[A-Za-z]+|[${}_^\\]", "", label))
                     for label in labels
                 ]
             if not _pack_legend_rows(legend, widths, 0.95 * 72.0 * figure.get_figwidth(), gap):
@@ -5289,7 +5317,7 @@ def _metric_views(
             marker_edge = _darker(color, 0.55) if light else color
             # Line widths: a light line is thinner, on top of a darker underlay 0.9 points
             # wider, so a dark edge outlines it on white and on the shading.
-            before_width, after_width = (1.3, 1.5) if light else (1.4, 1.8)
+            before_width, after_width = (1.1, 1.25) if light else (1.2, LINE_WIDTH)
             outline = 0.5
             if dense:
                 # Thin lines of many iterations keep the same encoding at a smaller weight; the
@@ -5369,7 +5397,7 @@ def _metric_views(
                         line.set_markevery(
                             (position * spacing // len(groups[group_index]), spacing)
                         )
-                    line.set_markersize(0.8 * size * mark_scale)
+                    line.set_markersize(0.8 * size * print_scale)
                     line.set_markeredgecolor(marker_edge)
                     line.set_markeredgewidth(0.8)
                 # The legend key of a light item shows its outline under the line.
@@ -5417,7 +5445,6 @@ def _metric_views(
                     bbox_to_anchor=(1.01, 0.5),
                     frameon=False,
                     borderaxespad=0.0,
-                    labelspacing=0.3,
                     handler_map={_OverlayKey: HandlerTuple(ndivide=1)},
                 )
         axis = panels[0]
@@ -5440,7 +5467,7 @@ def _metric_views(
             # _PLOT_HEIGHT (see finish). Spacing the labels for that height keeps them apart
             # in the finished figure.
             points_per_unit = 72.0 * _PLOT_HEIGHT / (top_value - bottom)
-            gap = 12.0 * text_scale / points_per_unit
+            gap = 1.2 * text_size("text") / points_per_unit
             # Each entry: line-end value, label position, item, iteration of the end.
             placed_ends = sorted([value, value, item, end] for value, item, end in ends)
             # When the names do not fit one gap apart, only the lines that end highest and
@@ -5476,7 +5503,7 @@ def _metric_views(
                     textcoords=("axes fraction", "data"),
                     ha="left",
                     va="center",
-                    fontsize=11.0 * text_scale,
+                    fontsize=text_size("text"),
                     color=text_color,
                     annotation_clip=False,
                     # A moved label keeps a short leader to the end of its line, so its height
@@ -5697,7 +5724,7 @@ def _metric_views(
                     secondary.yaxis.set_minor_locator(NullLocator())
                 # Read from top to bottom, as in DesignOptRs.
                 secondary.set_ylabel(normalized_label, rotation=270, va="bottom")
-                secondary.tick_params(labelfontfamily="cmr10", labelsize=12.0 * text_scale)
+                secondary.tick_params(labelfontfamily="cmr10", labelsize=text_size("tick"))
                 # The symbol is defined in the caption block below the axes.
                 band.append(
                     Line2D(
@@ -5778,7 +5805,7 @@ def _metric_views(
                     clip_on=False,
                 )
                 axis.set_title(
-                    "\n".join(lines), loc="right", fontsize=11.0 * text_scale, color=final_color
+                    "\n".join(lines), loc="right", fontsize=text_size("text"), color=final_color
                 )
             # The top axis relates the measure to the evaluations spent on it.
             cost_axis(axis)
@@ -5871,7 +5898,10 @@ def _metric_views(
                         panel.set_ylim(-0.04, 1.04)
                         panel.set_yticks((0.0, 0.5, 1.0))
                         panel.set_title(
-                            f"$x_{{{index + 1}}}$", loc="left", fontsize=12.0 * text_scale, pad=5.5
+                            f"$x_{{{index + 1}}}$",
+                            loc="left",
+                            fontsize=text_size("panel_title"),
+                            pad=5.5,
                         )
                         iteration_axis(panel, label=index == shown - 1)
                         # The final interval as numbers, in the title row above its right end.
@@ -5880,7 +5910,7 @@ def _metric_views(
                             panel.set_title(
                                 f"final [{last_lower:.2f}, {last_upper:.2f}]",
                                 loc="right",
-                                fontsize=10.5 * text_scale,
+                                fontsize=text_size("text"),
                                 pad=5.5,
                                 color="#333333",
                             )
@@ -5889,7 +5919,7 @@ def _metric_views(
                             trimmed_keys.append(
                                 Patch(facecolor=to_rgba(color, _TRIMMED_ALPHA), linewidth=0.0)
                             )
-                    figure.supylabel("normalized position", fontsize=13.5 * text_scale)
+                    figure.supylabel("normalized position", fontsize=text_size("axis_label"))
                     bound_keys: list[LegendHandle] = [
                         # One swatch per variable color, side by side in one key.
                         Container(tuple(band_keys), label="interval after trimming"),
@@ -6391,7 +6421,7 @@ def _metric_views(
             order_keys: list[LegendHandle] = [
                 path_key,
             ]
-            point_area = mark_scale**2
+            point_area = print_scale**2
             if dense:
                 # Light (early) to dark (late), as the path; one hue stays ordered in grayscale.
                 order_map = LinearSegmentedColormap.from_list(
@@ -6527,7 +6557,7 @@ def _metric_views(
                         textcoords="offset points",
                         ha="left" if right else "right",
                         va="bottom",
-                        fontsize=10.0 * text_scale,
+                        fontsize=text_size("text"),
                         color=_NEUTRAL_COLOR,
                         annotation_clip=False,
                         zorder=4,
@@ -6560,7 +6590,7 @@ def _metric_views(
                 rings = [
                     index for index in labeled if np.isfinite(purity[index] + drawn_path[index])
                 ]
-                ring_area = (110.0 if not dense else 70.0) * mark_scale**2
+                ring_area = (110.0 if not dense else 70.0) * print_scale**2
                 axis.scatter(
                     purity[rings],
                     drawn_path[rings],
@@ -6618,11 +6648,11 @@ def _metric_views(
                         if dense
                         else list(np.linspace(_PATH_LIGHTEST, _PATH_DARKEST, count - 1)),
                         axes_size=final_size,
-                        clear=1.6 * mark_scale
+                        clear=1.6 * print_scale
                         + 0.5 * float(np.sqrt((14.7 if dense else 52.0) * point_area))
                         + 1.5,
                         # Arrowheads shrink with the one-column marks.
-                        head_scale=mark_scale,
+                        head_scale=print_scale,
                     )
                 _label_iterations(
                     axis,
@@ -6630,7 +6660,6 @@ def _metric_views(
                     drawn_path,
                     [],
                     callouts=list(labeled.items()),
-                    font_scale=text_scale,
                     axes_size=final_size,
                     # Ring area in square points; the radius is half the diameter.
                     ring_radius=0.5 * float(np.sqrt(ring_area)),
@@ -7003,7 +7032,7 @@ def _metric_views(
                         ha="right",
                         va="bottom",
                         multialignment="right",
-                        fontsize=10.5 * text_scale,
+                        fontsize=text_size("text"),
                         color=_NEUTRAL_COLOR,
                         arrowprops={
                             "arrowstyle": "-",
@@ -7131,7 +7160,7 @@ def _metric_views(
                             xytext=(4.0, 0.0),
                             textcoords="offset points",
                             va="center",
-                            fontsize=10.5 * text_scale,
+                            fontsize=text_size("text"),
                             color="#222222",
                         )
                     panel.set_yticks(positions, [label for label, _, _, _ in rows])
@@ -7153,7 +7182,7 @@ def _metric_views(
                 axis.set_title(
                     f"run time {_three_digits(run_time * factor)} {unit} over {count} iterations",
                     loc="right",
-                    fontsize=11.0 * text_scale,
+                    fontsize=text_size("text"),
                     color=_NEUTRAL_COLOR,
                 )
                 if detail:
@@ -7171,7 +7200,7 @@ def _metric_views(
                     detail_axis.set_title(
                         _wrapped(detail_title, width),
                         loc="left",
-                        fontsize=10.0 * text_scale,
+                        fontsize=text_size("note"),
                         color=_NEUTRAL_COLOR,
                     )
                 finish("TotalTimeElapsed", figure, [], phase_label=None, fixed_height=False)
@@ -7502,8 +7531,8 @@ def plot_box_metrics(
         Name of the reference in the ``TotalMeasure`` legend, followed by its value: for example,
         ``"largest square"`` gives "largest square, V = 2".
     column : {"full", "single"}, default="full"
-        Print width of the figures. ``"full"``: a full text width, 6.4 inches with 12-point text.
-        ``"single"``: one column of a two-column paper, 3.4 inches with 9-point text; legends take
+        Print width of the figures. ``"full"``: a full text width, 6.4 inches with 10-point text.
+        ``"single"``: one column of a two-column paper, 3.4 inches with 8-point text; legends take
         more rows, long captions wrap, and the figure grows to the next allowed shape. Save the
         figures at their own size, so the text keeps its designed size in print.
 
@@ -7854,7 +7883,7 @@ def _draw_evolution_slices(
         panel.set_title(
             f"slice at ${labels[fixed].strip('$')} = {_math_number(written)}$\n"
             f"samples within $\\pm {_math_number(half)}$ of it",
-            fontsize=10.0,
+            fontsize=text_size("panel_title"),
         )
 
 
@@ -8627,7 +8656,7 @@ def plot_component_evolution(
                                 "no region before the first iteration",
                                 ha="center",
                                 va="center",
-                                fontsize=10.0,
+                                fontsize=text_size("text"),
                                 color=NEUTRAL_COLOR,
                             )
                 elif count == 3:
@@ -8665,7 +8694,7 @@ def plot_component_evolution(
                         if series
                         else f"component {component + 1}, iteration $k = {iteration + 1}$, "
                         f"{record.phase.value}",
-                        fontsize=12.0,
+                        fontsize=text_size("panel_title"),
                         # Left-aligned, as the panel titles of the candidate-region figures.
                         loc="left" if series else "center",
                     )
@@ -8740,7 +8769,7 @@ def plot_component_evolution(
                                     ha="center",
                                     va="top",
                                     multialignment="center",
-                                    fontsize=10.0,
+                                    fontsize=text_size("text"),
                                     color=NEUTRAL_COLOR,
                                 )
                         # A fill key shows the color its region takes on white: the drawn fills
@@ -8816,18 +8845,7 @@ def plot_component_evolution(
                                 if iteration == 0
                                 else _SURFACE_NOTES
                             ) + (_SLICE_NOTE if sliced else ())
-                            figure.legend(
-                                [Line2D([], [], linestyle="none")] * len(surface_notes),
-                                list(surface_notes),
-                                loc="outside lower left",
-                                frameon=False,
-                                borderpad=0.1,
-                                handlelength=0.0,
-                                handletextpad=0.0,
-                                labelspacing=0.25,
-                                fontsize=10.0,
-                                labelcolor=NEUTRAL_COLOR,
-                            )
+                            _add_notes(figure, surface_notes)
                         else:
                             # Two columns, regions left and samples right, each padded to a
                             # fixed number of rows with empty entries: the band above the axes
@@ -8975,22 +8993,12 @@ def plot_component_evolution(
                             )
                     elif title_lines:
                         # Without a legend, the same lines are the figure title.
-                        figure.suptitle("\n".join(title_lines), fontsize=12.0)
+                        figure.suptitle("\n".join(title_lines), fontsize=text_size("figure_title"))
                     if count == 3:
                         # The drawing notes of surfaces: a caption below, as in a separate
                         # three-coordinate figure.
-                        figure.legend(
-                            [Line2D([], [], linestyle="none")] * len(_SURFACE_NOTES),
-                            list(_SURFACE_NOTES),
-                            loc="outside lower left",
-                            frameon=False,
-                            borderpad=0.1,
-                            handlelength=0.0,
-                            handletextpad=0.0,
-                            labelspacing=0.25,
-                            fontsize=10.0,
-                            labelcolor=NEUTRAL_COLOR,
-                        )
+                        with plt.rc_context(figure_style()):
+                            _add_notes(figure, _SURFACE_NOTES)
                 use_exact_decimal_ticks(figure)
                 if figure_formatter is not None:
                     figure_formatter(figure)

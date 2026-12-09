@@ -845,11 +845,11 @@ def test_single_column_metric_views_are_one_column_wide() -> None:
     try:
         assert figures
         # One paper column is about 3.4 inches wide. A full-width figure printed in one column
-        # shrinks its 12-point tick labels to about 5 points, so one column uses 9 points.
+        # shrinks its 10-point tick labels to about 5 points, so one column uses 8 points.
         for figure in figures:
             assert figure.get_figwidth() == pytest.approx(3.4, abs=1e-9)
             labels = figure.axes[0].get_yticklabels()
-            assert labels[0].get_fontsize() == pytest.approx(9.0, abs=1e-9)
+            assert labels[0].get_fontsize() == pytest.approx(8.0, abs=1e-9)
     finally:
         for figure in figures:
             plt.close(figure)

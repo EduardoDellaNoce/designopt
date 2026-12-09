@@ -447,15 +447,15 @@ def test_many_runs_of_both_methods_get_separate_method_panels() -> None:
 
 
 def test_one_column_comparison_views_print_at_column_width() -> None:
-    """One-column views are 3.4 in wide with text of 7 pt or more; other widths fail."""
+    """One-column views are 3.4 in wide with text of 8 pt or more; other widths fail."""
     _, box, component = _metric_fixture()
     # One column of a two-column paper is about 3.4 inches wide.
     figures = plot_sso_comparison_box_component_metrics((box,), (component,), column="single")
     for figure in figures:
         assert figure.get_figwidth() == pytest.approx(3.4)
         tick_label = figure.axes[0].yaxis.get_major_ticks()[0].label1
-        assert tick_label.get_fontsize() == pytest.approx(9.0)
-    # At full width, the row names of 50 runs are drawn at 6.6 points.
+        assert tick_label.get_fontsize() == pytest.approx(8.0)
+    # At full width, the row names of 50 runs shrink to 6 points. One column keeps 8 points.
     many = tuple(BatchCase(f"run_{index}", "", {"gain": index}) for index in range(50))
     large = plot_batch_box_metrics(
         many,
@@ -469,7 +469,7 @@ def test_one_column_comparison_views_print_at_column_width() -> None:
         for text in figure.findobj(Text)
         if text.get_visible() and text.get_text().strip()
     ]
-    assert min(sizes) >= 7.0 - 1e-9
+    assert min(sizes) >= 8.0 - 1e-9
     with pytest.raises(ValueError, match="column"):
         plot_sso_comparison_box_component_metrics(
             (box,),

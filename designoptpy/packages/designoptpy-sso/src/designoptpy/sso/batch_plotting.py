@@ -134,6 +134,7 @@ from designoptpy.core.plotting.style import (
     is_light_color,
     item_color,
     nearest_shape_size,
+    text_size,
 )
 
 from ._component_orchestration import postprocess_components
@@ -584,9 +585,6 @@ def _time_unit(longest: float) -> tuple[float, str]:
 # Print width of the figures that are being drawn (see _print_width). The default is the
 # full width, so a helper called outside a batch function draws its full-width sizes.
 _LAYOUT: ContextVar[ColumnLayout] = ContextVar("_LAYOUT", default=COLUMN_LAYOUTS["full"])
-# Smallest explicit text size in points of a one-column figure: text below about 7 points
-# is hard to read in print. Full-width sizes are all larger, so they stay unchanged.
-_SMALLEST_TEXT = 7.0
 # Full-width figures drawn as golden landscapes (see _new_figure): their legends and captions
 # take room from the axes, so the saved image keeps its shape.
 _FIXED_SHAPES: WeakSet[Figure] = WeakSet()
@@ -605,8 +603,9 @@ def _print_width(column: FigureColumn) -> Iterator[ColumnLayout]:
     ------
     ColumnLayout
         Sizes of the print width. Inside the block, the Matplotlib settings are those of
-        ``figure_style(column=column)``, and :func:`_text`, :func:`_line`, :func:`_mark`, and
-        :func:`_figure_size` scale the explicit sizes of this module to the print width.
+        ``figure_style(column=column)``, so :func:`designoptpy.core.plotting.style.text_size`
+        gives the text sizes of the print width, and :func:`_line`, :func:`_mark`, and
+        :func:`_figure_size` scale the explicit sizes of this module to it.
 
     Raises
     ------
@@ -615,12 +614,11 @@ def _print_width(column: FigureColumn) -> Iterator[ColumnLayout]:
 
     Notes
     -----
-    The style settings (rcParams) scale only the sizes that Matplotlib chooses itself, such
-    as the tick labels. Many sizes of the batch views are explicit, for example the 8.5-point
-    names at the ends of the histories. The helpers read the active print width from a
-    context variable, so every function of the module scales its explicit sizes the same way
-    without a layout argument. The block resets the variable when it ends, also after an
-    error.
+    The style settings (rcParams) scale the text sizes and the sizes that Matplotlib chooses
+    itself. Line widths and marker sizes of the batch views are often explicit, for example
+    the thin reference lines. The helpers read the active print width from a context
+    variable, so every function of the module scales its explicit sizes the same way without
+    a layout argument. The block resets the variable when it ends, also after an error.
     """
     layout = column_layout(column)
     token = _LAYOUT.set(layout)
@@ -639,26 +637,14 @@ def _one_column() -> bool:
     return _LAYOUT.get().width < COLUMN_LAYOUTS["full"].width
 
 
-def _text(size: float) -> float:
-    """Return a full-width text size in points, scaled to the active print width.
-
-    At one column, the result is the size times the text scale (0.75), but at least 7 points
-    (``_SMALLEST_TEXT``), also for a full-width size below 7 points, such as the row names of
-    a large batch. At the full width, the size is unchanged.
-    """
-    if not _one_column():
-        return size
-    return max(size * _LAYOUT.get().text_scale, _SMALLEST_TEXT)
-
-
 def _line(width: float) -> float:
-    """Return a full-width line width in points times the line scale of the print width."""
-    return width * _LAYOUT.get().line_scale
+    """Return a full-width line width in points times the scale of the print width."""
+    return width * _LAYOUT.get().scale
 
 
 def _mark(size: float) -> float:
-    """Return a full-width marker or arrowhead size in points times the print-width mark scale."""
-    return size * _LAYOUT.get().mark_scale
+    """Return a full-width marker or arrowhead size in points times the print-width scale."""
+    return size * _LAYOUT.get().scale
 
 
 def _figure_size(width: float, height: float, single_height: float) -> tuple[float, float]:
@@ -875,9 +861,8 @@ def _legend_above(figure: Figure, handles: Sequence[Artist], notes: Sequence[str
                 ncols=columns,
                 frameon=False,
                 borderpad=0.1,
-                columnspacing=0.8 if narrow else 1.2,
+                columnspacing=0.8 if narrow else None,
                 handlelength=key_length,
-                handletextpad=0.5,
                 handler_map=_marker_handlers(ordered),
             )
             if columns == 1 or legend.get_window_extent().width <= 0.97 * figure.bbox.width:
@@ -901,14 +886,15 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
     figure : Figure
         Figure to annotate.
     notes : sequence of str
-        Explanations, one per line; long notes wrap at 92 characters at the full width
-        (about 65 at one column), so the caption never runs past the figure edges.
+        Explanations, one per line; long notes wrap at the figure width (about 96 characters
+        at the full width and 64 at one column), so the caption never runs past the figure
+        edges.
     """
     if notes:
-        # The line holds fewer characters on a narrower figure and more with smaller text:
-        # 92 characters of 10.5-point text fit 6.4 inches.
-        size = _text(10.5)
-        characters = int(92 * (_LAYOUT.get().width / COLUMN_LAYOUTS["full"].width) * 10.5 / size)
+        # The line holds fewer characters on a narrower figure and more with smaller text: a
+        # character is about 0.48 text sizes wide.
+        size = text_size("note")
+        characters = int(72.0 * _LAYOUT.get().width / (0.48 * size))
         # Text wrapping breaks only at plain spaces: a no-break space keeps a name and its
         # method, such as "v2 (component)", on one line.
         lines = [
@@ -1056,7 +1042,6 @@ def _grouped_legend(
             # Long keys show a whole dash pattern on each side of the marker, also for the
             # thicker lines of dense histories, whose dashes scale with the line width.
             handlelength=2.6 if narrow else 3.4,
-            handletextpad=0.5,
             handler_map=_marker_handlers(ordered),
         )
         if (
@@ -1535,10 +1520,10 @@ def _end_labels(
         return
     figure = cast(Figure, axis.get_figure(root=True))
     dpi = figure.dpi
-    size = _text(8.5)
-    # One line of 8.5-point text plus the halo on both sides, so a halo never cuts into
-    # the next name; smaller text needs a smaller gap.
-    gap = 12.5 * size / 8.5 * dpi / 72.0
+    size = text_size("text")
+    # One line of text plus the halo on both sides, so a halo never cuts into the next name;
+    # smaller text needs a smaller gap.
+    gap = 1.47 * size * dpi / 72.0
     offset = 7.0 * dpi / 72.0
     to_display = axis.transData
     ends = [to_display.transform((entry[0], entry[1])) for entry in kept]
@@ -2082,7 +2067,7 @@ def _history_figure(
             textcoords="offset points",
             ha="center",
             va="bottom",
-            fontsize=_text(9.0),
+            fontsize=text_size("text"),
             color="#222222",
             annotation_clip=False,
         )
@@ -2351,7 +2336,7 @@ def _label_points(
                 textcoords="offset points",
                 ha=horizontal,
                 va=vertical,
-                fontsize=_text(9.5),
+                fontsize=text_size("text"),
                 color="#222222",
                 # Above the grid, below the drawn lines (from layer 1.8 on): a label keeps
                 # clear of every line, so its white halo cannot cut into a stroke beside it.
@@ -2846,7 +2831,7 @@ def _name_guide_at(
         textcoords="offset points",
         ha=horizontal,
         va=vertical,
-        fontsize=_text(10.0),
+        fontsize=text_size("text"),
         color=NEUTRAL_COLOR,
         path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
     )
@@ -2904,7 +2889,7 @@ def _count_hidden(
                 textcoords="offset points",
                 ha="left",
                 va="bottom",
-                fontsize=_text(8.5),
+                fontsize=text_size("text"),
                 color=NEUTRAL_COLOR,
                 path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
             )
@@ -3027,7 +3012,7 @@ def _mark_clipped_growth(
                 textcoords="offset points",
                 ha="left" if inside else "right",
                 va="top",
-                fontsize=_text(9.5),
+                fontsize=text_size("text"),
                 color=NEUTRAL_COLOR,
                 path_effects=[patheffects.withStroke(linewidth=_line(2.5), foreground="white")],
             )
@@ -3044,7 +3029,7 @@ def _mark_clipped_growth(
             textcoords="offset points",
             ha="center",
             va="top",
-            fontsize=_text(9.0),
+            fontsize=text_size("text"),
             color=NEUTRAL_COLOR,
         )
     return [
@@ -3347,7 +3332,7 @@ def _sensitivity_figures(
                     textcoords="offset points",
                     ha="center",
                     va="top",
-                    fontsize=_text(9.5),
+                    fontsize=text_size("text"),
                     color="#222222",
                     path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
                 )
@@ -3363,7 +3348,7 @@ def _sensitivity_figures(
                 textcoords="offset points",
                 ha="center",
                 va="bottom",
-                fontsize=_text(9.5),
+                fontsize=text_size("text"),
                 color="#222222",
                 path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
             )
@@ -4182,9 +4167,8 @@ def _cost_figure(
                 # Two tables side by side fit one column of a paper; three fit the full width.
                 columns=2 if _one_column() else 3,
             )
-            # The key takes its lines (9 points at the full width, line spacing 1.35) plus a
-            # small margin.
-            needed = lines * _text(9.0) * 1.35 / 72.0 + 0.1
+            # The key takes its lines (line spacing 1.35) plus a small margin.
+            needed = lines * text_size("text") * 1.35 / 72.0 + 0.1
         # The key notes come first, directly below the plot, so a reader finds a cluster
         # letter and its runs on a short path.
         key_notes: list[str] = []
@@ -4418,7 +4402,7 @@ def _number_key(
     # A heading row first, so each block reads as a key.
     heading = ("", "case", value_heading if measure is not None else "")
     width = 1.0 / columns
-    size = _text(9.0)
+    size = text_size("text")
     for block, rows in enumerate(blocks):
         part = [heading, *rows]
         left = block * width
@@ -4442,8 +4426,8 @@ def _number_key(
                 color="#222222",
                 linespacing=1.35,
             )
-        # A thin rule between the heading row and the first entry (9.5 points below the top
-        # for 9-point text) makes the key read as a table. The offset is in points, so a
+        # A thin rule between the heading row and the first entry (half a point below the
+        # heading text) makes the key read as a table. The offset is in points, so a
         # later layout change keeps it under the heading.
         key.plot(
             [left, left + width - 0.02],
@@ -4533,7 +4517,11 @@ def _final_values_figure(
     # Rows from the top: the box run first, then the runs in case order.
     all_positions = np.arange(rows, dtype=float)[::-1]
     positions = all_positions[1:] if has_box else all_positions
-    label_size = _text(11.0 if rows <= 30 else max(6.0, 11.0 * 30.0 / rows))
+    # At the full width, more than 30 row names shrink with the row count, to at least 6 points,
+    # so they do not overlap. One column keeps its smallest text size (8 points).
+    label_size = (
+        text_size("tick") if _one_column() else max(text_size("tick") * min(1.0, 30.0 / rows), 6.0)
+    )
     # One column keeps 0.2 inch per row: enough for one line of its smaller row names.
     figure, axes = _new_figure(
         1,
@@ -4823,7 +4811,7 @@ def _write_row_values(
             textcoords="offset points",
             ha="left" if right else "right",
             va="center",
-            fontsize=_text(8.5),
+            fontsize=text_size("text"),
             color="#444444",
             # A white box keeps guide lines from crossing the digits.
             bbox={"boxstyle": "square,pad=0.15", "facecolor": "white", "edgecolor": "none"},
@@ -5448,7 +5436,7 @@ def _comparison_final_figure(
                     xycoords=("axes fraction", "data"),
                     ha="center",
                     va="center",
-                    fontsize=_text(9.5),
+                    fontsize=text_size("text"),
                     color=NEUTRAL_COLOR,
                 )
                 continue
@@ -6017,7 +6005,7 @@ def plot_sso_comparison_box_component_metrics(
                 # the later titles, so it reads as the head of its block, not as a legend row.
                 head.set_title(
                     ("\n" if close and block == 0 else "") + title,
-                    fontsize=labels[0].get_fontsize() if labels else _text(10.5),
+                    fontsize=labels[0].get_fontsize() if labels else text_size("panel_title"),
                     color="#222222",
                     loc="left",
                     x=0.0 if left is None else (left - frame.x0) / frame.width,
@@ -6082,7 +6070,7 @@ def plot_sso_comparison_box_component_metrics(
                         transform=axis.get_xaxis_transform(),
                         ha="center",
                         va="center",
-                        fontsize=_text(9.5),
+                        fontsize=text_size("text"),
                         color=NEUTRAL_COLOR,
                     )
                 if len(curve_axes) > 1:
@@ -6187,7 +6175,7 @@ def plot_sso_comparison_box_component_metrics(
                 textcoords="offset points",
                 ha="left",
                 va="center",
-                fontsize=_text(8.5),
+                fontsize=text_size("text"),
                 color=NEUTRAL_COLOR,
                 annotation_clip=False,
             )
@@ -6486,7 +6474,7 @@ def plot_sso_comparison_box_component_metrics(
             if len(path_groups) > 1:
                 axis.set_title(
                     ("box runs", "component runs")[group],
-                    fontsize=_text(10.0),
+                    fontsize=text_size("panel_title"),
                     color="#222222",
                     loc="left",
                 )
@@ -6554,7 +6542,7 @@ def plot_sso_comparison_box_component_metrics(
                 blocks = len(path_groups) > 1
                 axis.set_title(
                     str(series[position][1]["label"]) if blocks else end_names[position],
-                    fontsize=_text(10.0),
+                    fontsize=text_size("panel_title"),
                     color="#222222",
                     pad=3.0,
                     loc="left",
