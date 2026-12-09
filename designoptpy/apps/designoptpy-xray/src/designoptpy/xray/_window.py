@@ -151,7 +151,7 @@ _ROW_FIT_SHRINK = 0.88
 # shows completely.
 _FIELD_DIGITS = 19
 # The window text is this many points larger than the application text, because the window
-# shows dense technical text next to 12-point plot labels.
+# shows dense technical text next to 11-point plot labels.
 _FONT_INCREASE_POINTS = 1.0
 ERROR_COLOR = "#cc0000"
 WARNING_COLOR = "#bf4000"

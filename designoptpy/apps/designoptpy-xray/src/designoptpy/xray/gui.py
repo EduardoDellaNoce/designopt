@@ -133,9 +133,11 @@ from designoptpy.core.configuration import (
 from designoptpy.core.plotting.figures import ExactDecimalFormatter
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    FONT_SIZE,
     GOOD_COLOR,
     INFEASIBLE_RING_COLOR,
     NEUTRAL_COLOR,
+    TEXT_SIZE_FACTORS,
     darker_color,
     figure_style,
 )
@@ -194,12 +196,19 @@ _MARGIN_LEFT = 0.62
 _MARGIN_RIGHT = 0.16
 _MARGIN_BOTTOM = 0.52
 _MARGIN_TOP = 0.32
-# Font size, in points, of the title of a projection, the smallest size that a narrow tile may
-# give it, and the estimated width of one title character in font sizes; see _fit_titles.
-_TITLE_SIZE = 9.5
-_TITLE_SMALLEST = 7.0
+# Text sizes, in points, of the full-width size table (designoptpy.core.plotting.style): tick
+# labels, axis labels, projection titles, notes, and keys. A title is as large as the axis
+# labels, so the result that it states is never the weakest text of its projection.
+_TICK_SIZE = TEXT_SIZE_FACTORS["tick"] * FONT_SIZE
+_LABEL_SIZE = TEXT_SIZE_FACTORS["axis_label"] * FONT_SIZE
+_TITLE_SIZE = TEXT_SIZE_FACTORS["panel_title"] * FONT_SIZE
+_NOTE_SIZE = TEXT_SIZE_FACTORS["note"] * FONT_SIZE
+_KEY_SIZE = TEXT_SIZE_FACTORS["legend"] * FONT_SIZE
+# The smallest size that a narrow tile may give a title, and the estimated width of one title
+# character in font sizes; see _fit_titles. The smallest size is the 8-point minimum of print.
+_TITLE_SMALLEST = 8.0
 # Title size below which the projection titles drop their prefix, and that prefix.
-_TITLE_COMPACT = 8.5
+_TITLE_COMPACT = 0.9 * _TITLE_SIZE
 _TITLE_PREFIX = "Solid box: "
 # Title prefix of an export that draws one box: the solid box alone, when the dashed current box
 # lies on it. "Solid" then separates nothing, so the title names the solution box.
@@ -254,11 +263,7 @@ _LEGEND_CHARACTERS = 28
 # Smallest and largest legend font sizes, in points. The legend takes the largest size in this
 # range that fits its tile, so it fills a large tile and stays inside a small one.
 _LEGEND_FONT_RANGE = (8.0, 10.0)
-# Font size, in points, of the note below the projections of an export.
-_NOTE_SIZE = 8.5
-# Font size, in points, of the key beside a single-projection image of an export, and the gap,
-# in inches, between the projection and its key.
-_KEY_SIZE = 9.0
+# Gap, in inches, between the projection of a single-projection image of an export and its key.
 _KEY_GAP = 0.15
 # Height, in inches, of the projection of a single-projection image of an export, with its title
 # and labels. At the export resolution of 200 DPI, the image is at least 600 pixels high.
@@ -527,7 +532,7 @@ class _KeyedImage:
         -------
         ndarray of shape (height, width, 4)
             The projection on the left and the key on the right, both centered vertically in
-            their row, and the note left-aligned below that row.
+            their row, and the note centered below that row.
         """
         image, key, note = self.source, self.key, self.note
         top_rows = max(image.shape[0], key.shape[0])
@@ -538,7 +543,8 @@ class _KeyedImage:
         for part, left in ((image, 0), (key, image.shape[1] + gap)):
             top = (top_rows - part.shape[0]) // 2
             joined[top : top + part.shape[0], left : left + part.shape[1]] = part
-        joined[top_rows + gap :, : note.shape[1]] = note
+        left = (columns - note.shape[1]) // 2
+        joined[top_rows + gap :, left : left + note.shape[1]] = note
         return joined
 
 
@@ -2331,10 +2337,10 @@ class XRayController:
         self._legend_band_inches = band
         with _plot_style():
             note_text = figure.text(
-                _LEGEND_INSET / export_width,
+                0.5,
                 (footer - _LEGEND_INSET) / export_height,
                 note,
-                ha="left",
+                ha="center",
                 va="top",
                 fontsize=_NOTE_SIZE,
                 color=NEUTRAL_COLOR,
@@ -2363,9 +2369,7 @@ class XRayController:
                     export_width, export_height + (need - room) / figure.dpi + _LEGEND_INSET
                 )
                 figure.set_size_inches(export_width, export_height, forward=False)
-                note_text.set_position(
-                    (_LEGEND_INSET / export_width, (footer - _LEGEND_INSET) / export_height)
-                )
+                note_text.set_position((0.5, (footer - _LEGEND_INSET) / export_height))
                 self._place_axes(legend_tile=True)
                 self._rescale_auto_markers()
                 with _plot_style():
@@ -2778,6 +2782,7 @@ class XRayController:
                 text,
                 ha="left",
                 va="top",
+                multialignment="center",
                 fontsize=_NOTE_SIZE,
                 color=NEUTRAL_COLOR,
                 linespacing=1.3,
@@ -3499,14 +3504,14 @@ class XRayController:
         )
         for spine in axes.spines.values():
             spine.set_visible(False)
-        axes.tick_params(direction="out", length=3, labelsize=9.5, pad=3, color="0.5")
+        axes.tick_params(direction="out", length=3, labelsize=_TICK_SIZE, pad=3, color="0.5")
         name = _axis_label(record.display_name, record.unit)
         axes.set_title(f"Class share along {name}", fontsize=_TITLE_SIZE, pad=4)
         self._full_titles[axes] = f"Class share along {name}"
         self._short_titles[axes] = "Class shares"
         label_options = dict(self.domain.axis_labels_options)
         if "size" not in label_options:
-            label_options.setdefault("fontsize", 12)
+            label_options.setdefault("fontsize", _LABEL_SIZE)
         axes.set_xlabel(name, **cast(dict[str, Any], label_options))
         self._set_profile_ticks(axes, variable)
         axes.xaxis.set_major_formatter(
@@ -5655,7 +5660,7 @@ class XRayController:
         )
         label_options = dict(self.domain.axis_labels_options)
         if "size" not in label_options:
-            label_options.setdefault("fontsize", 12)
+            label_options.setdefault("fontsize", _LABEL_SIZE)
         axes.set_xlabel(
             _axis_label(variables[x].display_name, variables[x].unit),
             **cast(dict[str, Any], label_options),
@@ -5669,7 +5674,7 @@ class XRayController:
         for spine in axes.spines.values():
             spine.set_visible(False)
         axes.grid(False)
-        axes.tick_params(direction="out", length=3, labelsize=9.5, pad=3, color="0.5")
+        axes.tick_params(direction="out", length=3, labelsize=_TICK_SIZE, pad=3, color="0.5")
         axes.ticklabel_format(useMathText=True)
         self._set_ticks(axes, pair)
         for axis, (lower, upper) in (
@@ -5707,9 +5712,9 @@ class XRayController:
         """
         width = axes.get_position().width * self.figure.bbox.width
         height = axes.get_position().height * self.figure.bbox.height
-        # Approximate size, in pixels, of one character and one line of the 9-point tick labels.
-        character = 0.65 * 9.0 * self.figure.dpi / 72.0
-        line = 1.4 * 9.0 * self.figure.dpi / 72.0
+        # Approximate size, in pixels, of one character and one line of the tick labels.
+        character = 0.65 * _TICK_SIZE * self.figure.dpi / 72.0
+        line = 1.4 * _TICK_SIZE * self.figure.dpi / 72.0
         for axis, variable, side in ((axes.xaxis, pair[0], width), (axes.yaxis, pair[1], height)):
             # A long axis, as in the single-projection view, may use more intervals.
             most = min(max(TICK_INTERVALS, int(side // _PIXELS_PER_TICK)), _MOST_TICK_INTERVALS)
