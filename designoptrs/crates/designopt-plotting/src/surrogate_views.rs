@@ -7,7 +7,7 @@ use crate::diagnostic::{label_check, rgb};
 use crate::fonts::text_width;
 use crate::frame::{
     Handle, LegendEntry, Shape, Ticks, count_note, draw_legend, legend_rows, marker_svg,
-    marker_with_edge, markup_words, number, scatter_marker,
+    marker_with_edge, markup_clauses, markup_words, number, scatter_marker,
 };
 use crate::panels::{COUNT_LINE_GAP, count_lines, nest, write_count_lines};
 use crate::style::{
@@ -899,13 +899,11 @@ fn check_section_prediction(
 /// Split a note into lines that fit `available` pixels at the note size `size` (the legend size).
 /// A line breaks after a ", " or "; " separator; a part wider than the line also breaks at its
 /// spaces, so only a single word wider than the line can pass the edge. `note` is escaped markup;
-/// the separators stay at the line ends without their trailing space.
+/// a break never falls inside a markup element or an entity, and the separators stay at the line
+/// ends without their trailing space.
 pub(crate) fn wrap_note(note: &str, available: f64, size: f64) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
-    for part in note
-        .split_inclusive("; ")
-        .flat_map(|part| part.split_inclusive(", "))
-    {
+    for part in markup_clauses(note, &[',', ';']) {
         if text_width(part.trim_end(), size) > available {
             parts.extend(
                 markup_words(part)

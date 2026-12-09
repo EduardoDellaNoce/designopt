@@ -572,11 +572,12 @@ pub(crate) fn color_label(figure: &FigureOptions, label: &str, default: &str) ->
     }
 }
 
-/// Split escaped markup at the spaces between its words, never inside a tag or an open `<tspan>`
-/// element, so each word is markup on its own.
-pub(crate) fn markup_words(markup: &str) -> Vec<&str> {
-    let mut words = Vec::new();
-    let (mut start, mut depth, mut in_tag) = (0, 0usize, false);
+/// Return the characters of escaped markup, with their byte offsets, that lie outside every tag,
+/// open `<tspan>` element, and entity such as `&amp;`. Only these characters can end a word or a
+/// clause, so each part of a split stays well-formed markup.
+fn top_level_chars(markup: &str) -> Vec<(usize, char)> {
+    let mut chars = Vec::new();
+    let (mut depth, mut in_tag, mut in_entity) = (0usize, false, false);
     for (i, c) in markup.char_indices() {
         match c {
             '<' => {
@@ -593,16 +594,46 @@ pub(crate) fn markup_words(markup: &str) -> Vec<&str> {
                     depth = depth.saturating_sub(1);
                 }
             }
-            ' ' if !in_tag && depth == 0 => {
-                words.push(&markup[start..i]);
-                start = i + 1;
-            }
+            '&' if !in_tag => in_entity = true,
+            ';' if in_entity => in_entity = false,
+            _ if !in_tag && !in_entity && depth == 0 => chars.push((i, c)),
             _ => {}
+        }
+    }
+    chars
+}
+
+/// Split escaped markup at the spaces between its words, never inside a tag, an open `<tspan>`
+/// element, or an entity, so each word is markup on its own.
+pub(crate) fn markup_words(markup: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut start = 0;
+    for (i, c) in top_level_chars(markup) {
+        if c == ' ' {
+            words.push(&markup[start..i]);
+            start = i + 1;
         }
     }
     words.push(&markup[start..]);
     words.retain(|word| !word.is_empty());
     words
+}
+
+/// Split escaped markup after each clause separator: one of the `separators` characters followed
+/// by a space, such as ", " or "; ". The split never falls inside a tag, an open `<tspan>`
+/// element, or an entity. Each clause keeps its separator and trailing space.
+pub(crate) fn markup_clauses<'a>(markup: &'a str, separators: &[char]) -> Vec<&'a str> {
+    let mut clauses = Vec::new();
+    let mut start = 0;
+    for (i, c) in top_level_chars(markup) {
+        if separators.contains(&c) && markup[i + 1..].starts_with(' ') {
+            clauses.push(&markup[start..i + 2]);
+            start = i + 2;
+        }
+    }
+    clauses.push(&markup[start..]);
+    clauses.retain(|clause| !clause.is_empty());
+    clauses
 }
 
 /// Return the count note of a figure: how many items are shown and how many were omitted
@@ -739,11 +770,18 @@ impl Canvas {
                 .as_deref()
                 .map(|text| text.split('\n').collect())
                 .unwrap_or_default();
+            // The "; " clauses of escaped markup, without their separators.
+            fn clauses(text: &str) -> Vec<&str> {
+                markup_clauses(text, &[';'])
+                    .into_iter()
+                    .map(|clause| clause.strip_suffix("; ").unwrap_or(clause))
+                    .collect()
+            }
             for (index, paragraph) in decor.note.split('\n').enumerate() {
-                let parts: Vec<&str> = paragraph.split("; ").collect();
+                let parts: Vec<&str> = clauses(paragraph);
                 let measured: Vec<&str> = wrap_lines
                     .get(index)
-                    .map(|text| text.split("; ").collect::<Vec<_>>())
+                    .map(|text| clauses(text))
                     .filter(|measured| measured.len() == parts.len())
                     .unwrap_or_else(|| parts.clone());
                 // Pieces with the separator before them: the clauses, and the words of a clause

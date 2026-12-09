@@ -634,6 +634,39 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
     Ok(())
 }
 
+/// A wrapped footer keeps a separator inside a subscript or an entity in one well-formed line.
+#[test]
+fn pooled_footer_wraps_markup_with_inner_separators() -> Result<()> {
+    let truth = array![[0.0], [1.0], [2.0]];
+    let predictions = array![[0.1], [0.9], [2.2]];
+    let fold_index = [0, 0, 0];
+    let (r_squared, rmse) = (array![f64::NAN], array![0.1]);
+    let metrics = RegressionMetricsView {
+        r_squared: r_squared.view(),
+        rmse: rmse.view(),
+    };
+    let data = CrossValidationData {
+        true_measures: truth.view(),
+        predictions: predictions.view(),
+        fold_index: &fold_index,
+        metrics,
+        fold_metrics: &[Some(metrics)],
+    };
+    for name in [
+        r"$\mathrm{RMSE}_{lift, drag}$",
+        "$f_{lift coefficient & drag coefficient}$",
+    ] {
+        let options = CrossValidationPlotOptions {
+            panels: CrossValidationPanels::PerFold,
+            measure_names: Some(vec![name.into()]),
+            panel_width: 240,
+            ..Default::default()
+        };
+        parse(&cross_validation_svg(&data, &options)?.svg);
+    }
+    Ok(())
+}
+
 /// Metric titles need one metric record per fold.
 #[test]
 fn fold_metric_count_must_match_folds() -> Result<()> {
