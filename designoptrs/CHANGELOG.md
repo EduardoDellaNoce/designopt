@@ -19,6 +19,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   visible. A marker that needs a white face sets it explicitly.
 - The population-progress figure writes its contour note as a footnote below the panels, in the
   note color and wrapped to the figure width, not as a second title line.
+- The zoom caption of a static population-progress figure uses the text interpreter of the
+  figure, so variable names such as `$x_{1}$` draw as math, and it wraps at spaces to the figure
+  width. Before, it showed the raw TeX and could clip at both edges of a narrow figure.
 - A 3-D scene wraps its count note to the figure width and reserves its lines, so the note no
   longer clips in a single-column figure with large legend text.
 - A tile grid of 3-D component panels with a normalized camera writes "each axis normalized

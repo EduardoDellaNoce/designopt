@@ -352,16 +352,16 @@ pub fn population_progress_svg(
         figure
     };
     let mut plans = panel_plans(data, &variables, dimension, options)?;
-    let mut caption = Vec::new();
-    if frame.is_none()
-        && let Some(line) = zoom(&mut plans, shown, dimension, &names)
-    {
-        caption = wrap_caption(
-            &line,
-            figure.width as f64 * matrix as f64 - 24.0,
-            title_note_size(figure.text()),
-        );
-    }
+    let zoom_caption = frame
+        .is_none()
+        .then(|| zoom(&mut plans, shown, dimension, &names))
+        .flatten();
+    // The zoom caption breaks into lines that fit `width` pixels, less 24 pixels of margin.
+    let caption_lines = |width: f64| {
+        zoom_caption.as_deref().map_or_else(Vec::new, |line| {
+            wrap_caption(line, width - 24.0, figure.text())
+        })
+    };
     let area = marker_area(data.initial_population.nrows());
     let radii = (
         0.5 * area.sqrt() * 4.0 / 3.0,
@@ -380,12 +380,6 @@ pub fn population_progress_svg(
         .map(|frame| member_count(frame, &variables, panel_count > 1))
         .reduce(ItemCount::max)
         .expect("validated: at least one generation")];
-    let captions = Captions {
-        notes: &caption,
-        footnotes: &footnotes,
-        counts: &counts,
-        bound: &bound,
-    };
     let unavailable = contour.is_some_and(|c| !c.lines().omitted_cells.is_empty());
     let text = figure.text();
     let mut legend = Vec::new();
@@ -464,13 +458,21 @@ pub fn population_progress_svg(
         }
         .draw(figure, (cell.0, height))
     };
-    let band = (text.title + 16.0 + (title_note_size(text) + 5.0) * caption.len() as f64).round();
+    let band = |caption: &[String]| {
+        (text.title + 16.0 + (title_note_size(text) + 5.0) * caption.len() as f64).round()
+    };
     if matrix > 1 {
+        let caption = caption_lines(figure.width as f64 * matrix as f64);
         return compose_matrix(
             &title,
-            captions,
+            Captions {
+                notes: &caption,
+                footnotes: &footnotes,
+                counts: &counts,
+                bound: &bound,
+            },
             text,
-            band,
+            band(&caption),
             (figure.height, lower_by),
             gutter.unwrap_or(0.0),
             &plans,
@@ -494,6 +496,9 @@ pub fn population_progress_svg(
         }
         _ => f64::from(figure.width),
     };
+    // The nearest shape below gives the cell at least the needed width, so a caption that fits
+    // the smaller of the requested and the needed width fits the figure.
+    let caption = caption_lines(needed.min(f64::from(figure.width)));
     // The nearest shape whose cells hold the needed width wins, so the data areas keep their
     // size; the free width is split on both sides of each data area.
     // The footnotes wrap at the figure width, which is known only from the shape: the band is
@@ -504,8 +509,9 @@ pub fn population_progress_svg(
             crate::panels::count_lines(f, f64::from(figure.width), title_note_size(text)).len()
         })
         .sum();
-    let figure_height =
-        band + footer_band(footnote_lines, 1, text) + f64::from(figure.height) * matrix as f64;
+    let figure_height = band(&caption)
+        + footer_band(footnote_lines, 1, text)
+        + f64::from(figure.height) * matrix as f64;
     let natural = (needed * matrix as f64 / figure_height).ln();
     let nearest = |wide_enough: bool| {
         crate::style::FigureShape::ALL
@@ -532,6 +538,12 @@ pub fn population_progress_svg(
             column: plan.cell[1],
         });
     }
+    let captions = Captions {
+        notes: &caption,
+        footnotes: &footnotes,
+        counts: &counts,
+        bound: &bound,
+    };
     compose(&title, captions, text, cell, matrix, matrix, panels)
 }
 
@@ -671,7 +683,7 @@ fn compose_matrix(
             "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{note_size}\" fill=\"{TEXT}\">{}</text>",
             width / 2.0,
             text.title + 6.0 + (note_size + 5.0) * (index + 1) as f64,
-            escape(note)
+            text.markup(note)
         )
         .unwrap();
     }
@@ -958,20 +970,34 @@ fn zoom(
     Some(line)
 }
 
-/// Break a zoom caption of text `size` pixels high into lines of at most `width` pixels at its
-/// ", " separators; each broken line keeps its comma.
-fn wrap_caption(text: &str, width: f64, size: f64) -> Vec<String> {
+/// Break a zoom caption into lines of at most `width` pixels at the note size of `text`.
+///
+/// A line breaks at a space outside the math of a TeX name (between `$` signs), so each name stays
+/// whole. The width is measured on the markup of the text interpreter, as the line is drawn. A
+/// word wider than `width` keeps its own line.
+fn wrap_caption(caption: &str, width: f64, text: crate::FigureText) -> Vec<String> {
+    let size = title_note_size(text);
+    let mut words: Vec<String> = vec![String::new()];
+    let mut math = false;
+    for character in caption.chars() {
+        if character == ' ' && !math {
+            words.push(String::new());
+        } else {
+            math ^= character == '$';
+            words.last_mut().expect("one word at least").push(character);
+        }
+    }
     let mut lines: Vec<String> = Vec::new();
     let mut line = String::new();
-    for part in text.split(", ") {
+    for word in words {
         let joined = if line.is_empty() {
-            part.to_string()
+            word.clone()
         } else {
-            format!("{line}, {part}")
+            format!("{line} {word}")
         };
-        if !line.is_empty() && text_width(&joined, size) > width {
-            lines.push(format!("{line},"));
-            line = part.to_string();
+        if !line.is_empty() && text_width(&text.markup(&joined), size) > width {
+            lines.push(line);
+            line = word;
         } else {
             line = joined;
         }
@@ -1098,3 +1124,7 @@ impl PanelDraw<'_, '_> {
 #[cfg(test)]
 #[path = "../../tests/private/population_marker_area.rs"]
 mod population_marker_area_tests;
+
+#[cfg(test)]
+#[path = "../../tests/private/population_zoom_caption.rs"]
+mod population_zoom_caption_tests;

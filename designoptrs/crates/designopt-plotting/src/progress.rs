@@ -672,8 +672,8 @@ pub(crate) fn bottom_aligned(plot: SvgPlot, height: u32) -> Result<SvgPlot> {
 /// The texts of a composed figure around its cells, for [`compose`].
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Captions<'a> {
-    /// Escaped lines below the title, at the note size (see [`title_note_size`]), such as the
-    /// zoom caption of a static population view.
+    /// Lines below the title, at the note size (see [`title_note_size`]) and with the markup of the
+    /// text interpreter, such as the zoom caption of a static population view.
     pub(crate) notes: &'a [String],
     /// Plain footnotes below the cells, centered at the note size and wrapped to the figure width,
     /// such as what the contour bands mean. Every frame of a view passes the same footnotes, so
@@ -784,7 +784,7 @@ pub(crate) fn compose(
             "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{note_size}\" fill=\"{TEXT}\">{}</text>",
             width as f64 / 2.0,
             text.title + 6.0 + note_line * (index + 1) as f64,
-            escape(note)
+            text.markup(note)
         )
         .unwrap();
     }
