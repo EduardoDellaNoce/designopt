@@ -56,6 +56,7 @@ from designoptpy.core.plotting.style import (
     darker_color,
     item_color,
     nearest_shape_size,
+    text_size,
 )
 from designoptpy.point.problem import DEFAULT_CONSTRAINT_TOLERANCE
 from designoptpy.point.results import (
@@ -943,7 +944,7 @@ def _violation_panel(
             transform=axis.transAxes,
             ha="right",
             va="top",
-            fontsize=0.85 * plt.rcParams["font.size"],
+            fontsize=text_size("note"),
             color=NEUTRAL_COLOR,
             path_effects=[withStroke(linewidth=2.5, foreground="white")],
         )
@@ -1599,7 +1600,7 @@ def _constraint_history_plot(
                 textcoords="offset points",
                 ha="left",
                 va="top" if start_objective > high else "bottom",
-                fontsize=0.85 * plt.rcParams["font.size"],
+                fontsize=text_size("text"),
                 color=NEUTRAL_COLOR,
                 annotation_clip=False,
             )

@@ -83,6 +83,7 @@ from designoptpy.core.plotting.style import (
     darker_color,
     item_color,
     nearest_shape_size,
+    text_size,
 )
 from designoptpy.point.methods.differential_evolution import DifferentialEvolutionIteration
 from designoptpy.point.methods.genetic_algorithm import GeneticIteration
@@ -163,7 +164,7 @@ Titles are mostly lowercase words and digits, narrower than the half font size t
 
 
 def _wrap_to_width(text: str, width: float, font_size: float, character_width: float = 0.5) -> str:
-    """Break each line of a text so that it fits a width, after semicolons where possible.
+    """Break each line of a text so that it fits a width, after semicolons or commas if possible.
 
     Parameters
     ----------
@@ -184,7 +185,9 @@ def _wrap_to_width(text: str, width: float, font_size: float, character_width: f
         ``width / (character_width * font_size)``
         visible characters (at least 10). A line breaks after its semicolons, so each clause
         stays whole, when that takes at most one line more than breaks at spaces; otherwise it
-        breaks at spaces. Words are never split, so a longer word keeps its own line.
+        breaks at spaces. A clause too long for one line breaks after its commas first. Words
+        are never split, so a longer word keeps its own line. A last line of one word takes the
+        last word of the line above it when that fits, so no word stands alone.
 
     Notes
     -----
@@ -211,6 +214,33 @@ def _wrap_to_width(text: str, width: float, font_size: float, character_width: f
                 lines.append(word)
         return lines or [""]
 
+    def pack(pieces: list[str], fallback: Callable[[str], list[str]]) -> list[str]:
+        """Join pieces into lines that fit; a piece too long for a line breaks by ``fallback``."""
+        lines: list[str] = []
+        for piece in pieces:
+            if lines and visible(f"{lines[-1]} {piece}") <= characters:
+                lines[-1] = f"{lines[-1]} {piece}"
+            elif visible(piece) <= characters:
+                lines.append(piece)
+            else:
+                lines.extend(fallback(piece))
+        return lines
+
+    def at_commas(clause: str) -> list[str]:
+        """Break a clause after its commas, and a part still too long at spaces."""
+        return pack(re.split(r"(?<=,) ", clause), at_spaces)
+
+    def without_orphan(lines: list[str]) -> list[str]:
+        """Move the last word of the second-last line down to a last line of one word.
+
+        A protected group (mathtext or a short parenthesis) is several words, not an orphan.
+        """
+        if len(lines) > 1 and not re.search("[ \x01]", lines[-1]) and " " in lines[-2]:
+            head, word = lines[-2].rsplit(" ", 1)
+            if visible(f"{word} {lines[-1]}") <= characters:
+                return [*lines[:-2], head, f"{word} {lines[-1]}"]
+        return lines
+
     wrapped: list[str] = []
     for line in text.split("\n"):
         # Spaces inside mathtext become a placeholder, so no break falls between two dollars.
@@ -220,13 +250,8 @@ def _wrap_to_width(text: str, width: float, font_size: float, character_width: f
         )
         # A short parenthesis (up to 40 characters) stays on one line.
         line = re.sub(r"\([^()]{1,40}\)", lambda match: match[0].replace(" ", "\x01"), line)
-        packed: list[str] = []
-        for clause in line.replace("; ", ";\x00").split("\x00"):
-            if packed and visible(f"{packed[-1]} {clause}") <= characters:
-                packed[-1] = f"{packed[-1]} {clause}"
-            else:
-                packed.extend(at_spaces(clause))
-        plain = at_spaces(line)
+        packed = without_orphan(pack(re.split(r"(?<=;) ", line), at_commas))
+        plain = without_orphan(at_spaces(line))
         # Whole clauses read better than a clause broken in its middle, so they win at the cost
         # of at most one more line.
         wrapped.extend(packed if len(packed) <= len(plain) + 1 else plain)
@@ -590,7 +615,7 @@ def _panel_note(axis: Axes, *, boxed: bool) -> Annotation:
         xy=(0.0, 0.0),
         xytext=(7.0, 7.0),
         textcoords="offset points",
-        fontsize=0.85 * plt.rcParams["font.size"],
+        fontsize=text_size("text"),
         color=HIGHLIGHT_COLOR,
         path_effects=[withStroke(linewidth=2.5, foreground="white")],
         bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.85, "pad": 1.0}
@@ -1430,7 +1455,7 @@ def _add_footnote(figure: Figure, note: str) -> None:
     note : str
         One note; it breaks into lines that fit the figure width.
     """
-    size = 0.8 * plt.rcParams["font.size"]
+    size = text_size("note")
     wrapped = _wrap_to_width(note, 72.0 * figure.get_figwidth() - 12.0, size)
     notes, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
     _FOOTNOTE_LINES[figure] = ("\n".join(line for line in (notes, wrapped) if line), stack)
@@ -1469,7 +1494,7 @@ def _stack_text(axis: Axes) -> Annotation:
         xy=(0.0, 0.0),
         xytext=(30.0, 30.0),
         textcoords="offset points",
-        fontsize=0.85 * plt.rcParams["font.size"],
+        fontsize=text_size("text"),
         color=HIGHLIGHT_COLOR,
         # A white text halo, not a box, so the note covers no marker; a thin leader as for the
         # ring names, with a dark dot at the counted point, so the leader can be followed into a
@@ -2440,7 +2465,7 @@ def _create_stage_axes(
     # Every stage figure can count stacked designs; the footnote states once what such a
     # count includes, so each count note stays short. Above it, a figure with an objective
     # background says what the shading shows.
-    footnote_size = 0.8 * plt.rcParams["font.size"]
+    footnote_size = text_size("note")
     contoured = show_contour and result.problem.bounds.dimension == 2
     lines = (
         _contour_note(styles.contour) if contoured else "",
@@ -2806,8 +2831,8 @@ def _differential_evolution_stage_update(
         Callback ``update(frame) -> artists`` that draws generation ``frames[frame]``.
     """
     # Areas scale with the square of the marker scale (a marker size is a length).
-    size = _marker_area(result) * layout.mark_scale**2
-    lines_scale = layout.line_scale
+    size = _marker_area(result) * layout.scale**2
+    lines_scale = layout.scale
     title_size = _style_size("figure.titlesize")
     name_distances, stack_distances, narrow_notes = _note_placement(layout)
     current_options = _stage_marker_options(
@@ -2976,7 +3001,7 @@ def _differential_evolution_stage_update(
                     if role == "links":
                         handles.append(_highlight_symbol(linewidth=1.4 * lines_scale))
                     elif role == "step":
-                        handles.append(_step_symbol(layout.text_scale))
+                        handles.append(_step_symbol(layout.scale))
                     elif role == "difference":
                         handles.append(_highlight_symbol(_DASHED, 0.9 * lines_scale))
                     else:
@@ -3187,8 +3212,8 @@ def _genetic_algorithm_stage_update(
         Callback ``update(frame) -> artists`` that draws generation ``frames[frame]``.
     """
     # Areas scale with the square of the marker scale (a marker size is a length).
-    size = _marker_area(result) * layout.mark_scale**2
-    lines_scale = layout.line_scale
+    size = _marker_area(result) * layout.scale**2
+    lines_scale = layout.scale
     title_size = _style_size("figure.titlesize")
     name_distances, stack_distances, narrow_notes = _note_placement(layout)
     current_options = _stage_marker_options(
@@ -3622,8 +3647,8 @@ def _particle_swarm_stage_update(
         Callback ``update(frame) -> artists`` that draws generation ``frames[frame]``.
     """
     # Areas scale with the square of the marker scale (a marker size is a length).
-    size = _marker_area(result) * layout.mark_scale**2
-    lines_scale = layout.line_scale
+    size = _marker_area(result) * layout.scale**2
+    lines_scale = layout.scale
     title_size = _style_size("figure.titlesize")
     name_distances, stack_distances, narrow_notes = _note_placement(layout)
     current_options = _stage_marker_options(
@@ -3717,7 +3742,7 @@ def _particle_swarm_stage_update(
                 [],
                 linestyle="None",
                 marker=r"$\rightarrow$",
-                markersize=14.0 * layout.text_scale,
+                markersize=14.0 * layout.scale,
                 color=velocity_options.get("color", NEUTRAL_COLOR),
             )
             _figure_legend_above(
@@ -3730,7 +3755,7 @@ def _particle_swarm_stage_update(
                     velocity_legend,
                     _role_symbol(axis, "now", 3.2 * size, lines_scale),
                     _role_symbol(axis, "next", 3.2 * size, lines_scale),
-                    _step_symbol(layout.text_scale),
+                    _step_symbol(layout.scale),
                     _highlight_symbol(_DASHED, 0.9 * lines_scale),
                     *unavailable,
                 ],

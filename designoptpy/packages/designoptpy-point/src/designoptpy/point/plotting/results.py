@@ -81,6 +81,7 @@ from designoptpy.core.plotting.style import (
     figure_size,
     item_color,
     nearest_shape_size,
+    text_size,
 )
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
@@ -1131,9 +1132,6 @@ def _row_legend(
             ncols=columns,
             frameon=False,
             borderaxespad=0.2,
-            handlelength=1.6,
-            handletextpad=0.5,
-            columnspacing=1.2,
         )
         if legend.get_window_extent().width <= 0.96 * figure.bbox.width:
             break
@@ -1494,7 +1492,7 @@ def _secondary_heading(text: Text) -> Text:
     Text
         The same text.
     """
-    text.set_fontsize(plt.rcParams["legend.fontsize"])
+    text.set_fontsize(text_size("legend"))
     text.set_color(_MUTED_TEXT_COLOR)
     return text
 
@@ -1740,7 +1738,7 @@ def _shared_value_colorbar(
     colorbar = figure.colorbar(
         mappable, label=label + scale.label_suffix, extend=scale.extend, **placement
     )
-    colorbar.ax.tick_params(labelsize=0.85 * plt.rcParams["font.size"])
+    colorbar.ax.tick_params(labelsize=text_size("tick"))
     colorbar.outline.set_edgecolor("#9A9A9A")
     colorbar.outline.set_linewidth(0.5)
     if not isinstance(scale.norm, LogNorm):
@@ -1775,7 +1773,7 @@ def _recorded_value_colorbar(
         The new colorbar.
     """
     colorbar = figure.colorbar(mappable, cax=axis.inset_axes((1.04, 0.0, 0.045, 1.0)), label=label)
-    colorbar.ax.tick_params(labelsize=0.85 * plt.rcParams["font.size"])
+    colorbar.ax.tick_params(labelsize=text_size("tick"))
     colorbar.outline.set_edgecolor("#9A9A9A")
     colorbar.outline.set_linewidth(0.5)
     colorbar.ax.yaxis.set_major_formatter(FuncFormatter(_tick_number))
@@ -1949,7 +1947,7 @@ def plot_point_optimization_contour_2d(
     contour_levels: int | Sequence[float] = 10,
     design_variable_names: tuple[str, str] | None = None,
     contour_options: Mapping[str, Any] | None = None,
-    axis_font_size: float = 14.0,
+    axis_font_size: float | None = None,
     show_colorbar: bool = True,
     equal_aspect: bool = True,
     show_grid: bool | str = True,
@@ -2002,8 +2000,9 @@ def plot_point_optimization_contour_2d(
         Options for :meth:`matplotlib.axes.Axes.contour` of the contour lines. ``corner_mask``
         must be absent or False, because the field and the lines leave out whole grid cells
         around unavailable values.
-    axis_font_size : float
-        Finite positive font size of the two coordinate labels.
+    axis_font_size : float | None
+        Finite positive font size of the two coordinate labels. None gives the axis-label size
+        of the shared style (:data:`designoptpy.core.plotting.style.TEXT_SIZE_FACTORS`).
     show_colorbar : bool
         True adds a colorbar of the values.
     equal_aspect : bool
@@ -2039,7 +2038,7 @@ def plot_point_optimization_contour_2d(
         raise ValueError("bounds must be a two-dimensional Bounds instance.")
     if not 0.0 < grid_relative_step_size <= 1.0:
         raise ValueError("grid_relative_step_size must lie in (0, 1].")
-    if not np.isfinite(axis_font_size) or axis_font_size <= 0.0:
+    if axis_font_size is not None and (not np.isfinite(axis_font_size) or axis_font_size <= 0.0):
         raise ValueError("axis_font_size must be finite and positive.")
     names = design_variable_names or ("$x_{1}$", "$x_{2}$")
     if len(names) != 2:
@@ -2091,8 +2090,11 @@ def plot_point_optimization_contour_2d(
         )
         if ax is None and (symbols := _unavailable_symbols((axis,))):
             _legend_above(axis, symbols, heading=False)
-        axis.set_xlabel(names[0], fontsize=axis_font_size)
-        axis.set_ylabel(names[1], fontsize=axis_font_size)
+        axis.set_xlabel(names[0])
+        axis.set_ylabel(names[1])
+        if axis_font_size is not None:
+            axis.xaxis.label.set_fontsize(axis_font_size)
+            axis.yaxis.label.set_fontsize(axis_font_size)
         if use_design_space_as_axis_limits:
             axis.set_xlim(*_finite_limits(bounds.lower[0], bounds.upper[0]))
             axis.set_ylim(*_finite_limits(bounds.lower[1], bounds.upper[1]))
@@ -2654,7 +2656,7 @@ def _note_final_stack(
         xy=(float(points[-1, 0]), float(points[-1, 1])),
         xytext=(0.0, 0.0),
         textcoords="offset points",
-        fontsize=0.85 * plt.rcParams["font.size"],
+        fontsize=text_size("text"),
         color=HIGHLIGHT_COLOR,
         # A white text halo, not a box, and a thin leader, as for the stack counts of the stage
         # views; the leader stops at the edge of the final diamond.
