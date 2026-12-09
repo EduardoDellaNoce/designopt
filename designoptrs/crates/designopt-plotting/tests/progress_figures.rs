@@ -5,9 +5,9 @@
 
 use designopt_plotting::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, DesignOptError,
-    FigureOptions, GradientProgressData, GradientProgressOptions, GradientStep, HistoryRenderer,
-    LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions,
-    POPULATION_MATRIX_VARIABLES, PopulationFrame, PopulationProgressData,
+    FieldLimits, FigureOptions, GradientProgressData, GradientProgressOptions, GradientStep,
+    HistoryRenderer, LandscapeGrid, LineSearchTrace, LineSearchTrial, ObjectiveProgressData,
+    ObjectiveProgressOptions, POPULATION_MATRIX_VARIABLES, PopulationFrame, PopulationProgressData,
     PopulationProgressOptions, SvgPlot, constraint_progress_svg, design_limits,
     gradient_progress_svg, line_search_progress_svg, objective_progress_pairs,
     objective_progress_svg, population_matrix_pairs, population_progress_svg,
@@ -247,6 +247,41 @@ fn gradient_progress_reveals_one_more_accepted_design_per_frame() {
         assert_eq!(root_size(&frame), root_size(&static_view));
     }
     assert!(gradient_progress_svg(&data, Some(3), &options, &plot).is_err());
+}
+
+/// Both gradient panels draw their grid above the objective bands, as a Matplotlib axes does.
+#[test]
+fn gradient_panels_draw_the_grid_above_the_objective_bands() {
+    let fixture = GradientFixture::new(None);
+    let steps = fixture.steps();
+    let nodes: Vec<f64> = vec![-1.0, 0.0, 1.0, 2.0, 3.0];
+    let values =
+        Array2::from_shape_fn((5, 5), |(j, i)| (nodes[i] - 2.0).powi(2) + nodes[j].powi(2));
+    let grid = LandscapeGrid::from_values(0, 1, nodes.clone(), nodes, values).unwrap();
+    let levels = grid.quantile_levels(6).unwrap();
+    let contour = grid.background(&levels, &FieldLimits::default()).unwrap();
+    let data = GradientProgressData {
+        initial_point: fixture.initial.view(),
+        steps: &steps,
+        lower: fixture.lower.view(),
+        upper: fixture.upper.view(),
+        contour: Some(&contour),
+    };
+    let options = GradientProgressOptions::default();
+    let svg = gradient_progress_svg(&data, Some(0), &options, &FigureOptions::default())
+        .unwrap()
+        .svg;
+    // The local view and the global panel each draw their bands and then a grid.
+    let band = "class=\"objective-band\"";
+    let panels: Vec<&str> = svg
+        .split("<svg x=\"")
+        .filter(|panel| panel.contains(band))
+        .collect();
+    assert_eq!(panels.len(), 2);
+    for panel in panels {
+        let after_bands = &panel[panel.rfind(band).unwrap()..];
+        assert!(after_bands.contains("class=\"grid\""));
+    }
 }
 
 /// Three-dimensional gradient progress frames keep the root size of the static view.

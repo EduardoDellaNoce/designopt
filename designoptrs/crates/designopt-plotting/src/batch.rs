@@ -29,8 +29,9 @@ use crate::sso_comparison::{
     fixed_decimals, history_scale, is_wide, log_limits, nice_ticks, purity_ticks,
 };
 use crate::sso_frame::{
-    Anchor, AxisSpec, FigureSpec, Fill, FrameText, Hatch, Key, Mark, Panel, PanelRow, Pos, Stroke,
-    TickSpec, label_stack_height, left_margin, render, right_margin, shape_frame, spread_labels,
+    Anchor, AxisSpec, FigureSpec, Fill, FrameText, Hatch, Key, LabelCenter, Mark, Panel, PanelRow,
+    Pos, Stroke, TickSpec, label_stack_height, left_margin, render, right_margin, shape_frame,
+    spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan, open};
@@ -1803,6 +1804,11 @@ fn evaluations_view(
         panel
     });
     main.break_top = strip.is_some();
+    // The label of a broken axis names both parts: it stands at the middle of the strip and the
+    // main panel.
+    if strip.is_some() {
+        main.label_center = LabelCenter::WithRowAbove;
+    }
     let mut purity = Panel::new(
         x_axis(true),
         AxisSpec::linear(0.0, 1.05, "sample purity").with_ticks(purity_ticks()),

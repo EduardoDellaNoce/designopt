@@ -341,6 +341,27 @@ pub fn scatter_svg(
     Ok(canvas.finish(finite.len(), points.nrows() - finite.len()))
 }
 
+/// Return the marker radius in pixels and the opacity of the scatter-matrix markers for `count`
+/// samples, by the rule of the DesignOptPy matrix: up to 40 samples, the shared marker size at
+/// opacity 0.9; up to 200, half that marker area at 0.6; above, a quarter at 0.5. Partly
+/// transparent markers add up to a darker tone where samples overlap, so dense regions show their
+/// density. The rule depends on the sample count only, so every panel of a matrix and its legend
+/// draw one marker.
+pub(crate) fn matrix_marker(count: usize, text: crate::FigureText) -> (f64, f64) {
+    let radius = text.marker_radius();
+    if count <= 40 {
+        (radius, 0.9)
+    } else if count <= 200 {
+        (radius / std::f64::consts::SQRT_2, 0.6)
+    } else {
+        (0.5 * radius, 0.5)
+    }
+}
+
+/// Bin count of both axes of every scatter-matrix panel and histogram (see `Decor::tick_count`):
+/// one variable keeps its ticks as a matrix row and as a matrix column.
+pub(crate) const MATRIX_TICKS: usize = 4;
+
 /// Draw one scatter panel of a matrix with a fixed left margin and band above the data area, so
 /// panels align. `margins` holds the left margin and the band above the data area in pixels.
 /// `good` labels the rows as in `scatter_svg` (green circles, red crosses); without it, all
@@ -383,8 +404,7 @@ pub(crate) fn scatter_panel(
         items: "samples",
         x_tick_labels: tick_labels[0],
         y_tick_labels: tick_labels[1],
-        // One tick count on both axes: a variable keeps its ticks as a row and as a column.
-        tick_count: Some(4),
+        tick_count: Some(MATRIX_TICKS),
         ..Decor::default()
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
@@ -398,9 +418,7 @@ pub(crate) fn scatter_panel(
         )
         .unwrap();
     }
-    // Matrix panels are small: markers are a fifth smaller than in a full scatter.
-    let (radius, opacity) = scatter_marker(finite.len(), figure.text());
-    let radius = radius * 0.8;
+    let (radius, opacity) = matrix_marker(points.nrows(), figure.text());
     for &(index, x, y) in &finite {
         let (px, py) = canvas.point(x, y);
         let (color, shape) = match good {

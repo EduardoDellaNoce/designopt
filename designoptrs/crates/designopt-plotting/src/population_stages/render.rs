@@ -243,7 +243,7 @@ pub fn population_stage_svg(
         ),
         None => (f64::from(figure.height), first.widths_at(d0)),
     };
-    let draw = |cell: f64| {
+    let draw = |cell: f64, columns: &[f64], margin: f64| {
         let snapped = FigureOptions {
             height: cell.max(200.0) as u32,
             ..figure.clone()
@@ -255,14 +255,16 @@ pub fn population_stage_svg(
             options,
             &snapped,
             grid,
-            Some(&columns),
+            Some((columns, margin)),
         )
     };
-    let second = draw(cell)?;
+    let second = draw(cell, &columns, 0.0)?;
     // Without a solution, or when a legend wraps into another number of rows, the cell height
     // takes the rest of the way to a shape. A taller figure leaves empty bands above and below
-    // each data area (the height added), a lower one beside it (the height removed, once per
-    // column of one screen scale); the shape with the smaller empty area wins.
+    // each data area (the height added). A lower figure shrinks the data areas: the columns of
+    // one screen scale shrink with them, and the width they free goes to two equal outer
+    // margins, so no gap opens between the columns (the width removed, once per such column).
+    // The shape with the smaller empty area wins.
     let [width, height] = second.size;
     if crate::style::FigureShape::ALL
         .into_iter()
@@ -285,7 +287,15 @@ pub fn population_stage_svg(
             cost(*a).total_cmp(&cost(*b))
         })
         .unwrap_or(height);
-    Ok(draw((cell + (target - height) / rows).round())?.plot)
+    let snapped = (cell + (target - height) / rows).round();
+    let (columns, margin) = if target < height {
+        let tight = first.widths_at(second.data_height + snapped - cell);
+        let margin = ((width - tight.iter().sum::<f64>()) / 2.0).max(0.0);
+        (tight, margin)
+    } else {
+        (columns, 0.0)
+    };
+    Ok(draw(snapped, &columns, margin)?.plot)
 }
 
 /// One drawn stage view and the widths that decide its shape.
@@ -356,7 +366,8 @@ fn drawn_grid(grid: [usize; 2], width: u32, options: &PopulationStageOptions) ->
 ///
 /// Without `fixed`, each grid column is as wide as its widest panel and legend need: a panel with
 /// one screen scale drops the empty side bands of a cell `figure.width` wide, so the gap between
-/// two panels is the label margin only. With `fixed`, the columns take these widths.
+/// two panels is the label margin only. With `fixed = (widths, margin)`, the columns take these
+/// widths, and an empty outer margin of `margin` pixels lies left and right of them.
 fn stage_svg_at(
     history: &PopulationStageHistory<'_>,
     frame: Option<usize>,
@@ -364,7 +375,7 @@ fn stage_svg_at(
     options: &PopulationStageOptions,
     figure: &FigureOptions,
     grid: [usize; 2],
-    fixed: Option<&[f64]>,
+    fixed: Option<(&[f64], f64)>,
 ) -> Result<StageLayout> {
     let sizes = StageText::of(figure.text());
     let view = build(history, frame, contour, options)?;
@@ -395,7 +406,7 @@ fn stage_svg_at(
     let mut drawn = Vec::with_capacity(data.panels.len());
     let (mut plotted, mut skipped) = (0usize, 0usize);
     for (index, panel) in data.panels.iter().enumerate() {
-        let width = fixed.map_or(figure.width as f64, |w| w[panel.cell % columns]);
+        let width = fixed.map_or(figure.width as f64, |(w, _)| w[panel.cell % columns]);
         let body = draw_panel(
             &view,
             index,
@@ -462,8 +473,9 @@ fn stage_svg_at(
         }
         _ => 0.0,
     };
+    let margin = fixed.map_or(0.0, |(_, margin)| margin);
     let column_width: Vec<f64> = match fixed {
-        Some(widths) => widths.to_vec(),
+        Some((widths, _)) => widths.to_vec(),
         None => spread_to(
             panel_part
                 .iter()
@@ -475,13 +487,13 @@ fn stage_svg_at(
     };
     let column_x: Vec<f64> = column_width
         .iter()
-        .scan(0.0, |x, w| {
+        .scan(margin, |x, w| {
             let left = *x;
             *x += w;
             Some(left)
         })
         .collect();
-    let figure_width: f64 = column_width.iter().sum::<f64>().max(200.0);
+    let figure_width: f64 = (column_width.iter().sum::<f64>() + 2.0 * margin).max(200.0);
     let text_room = figure_width - 24.0;
     // Title lines, broken at spaces to fit the figure width.
     let head = |lines: &mut Vec<String>| {

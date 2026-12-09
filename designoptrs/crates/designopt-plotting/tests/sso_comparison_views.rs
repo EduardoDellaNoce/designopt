@@ -291,9 +291,9 @@ fn text_box(x: f64, y: f64, chars: usize, size: f64, middle: bool) -> [f64; 4] {
     [left, y - size, left + width, y + 0.25 * size]
 }
 
-/// A row grows to its end-name stack, so no end name overlaps a tick label or leaves the image.
-#[test]
-fn end_names_clear_the_tick_labels_of_a_three_row_view() {
+/// Return the SVG of a single-column `MeasureRatioPurity` view of eight equal runs whose first
+/// measure ratio is far below the others, so the view has an axis-break strip and three rows.
+fn three_row_ratio_view() -> String {
     let n = 100;
     let mut measure = vec![1.0; n];
     measure[0] = 0.1;
@@ -317,18 +317,23 @@ fn end_names_clear_the_tick_labels_of_a_three_row_view() {
             ..SsoComparisonRun::default()
         })
         .collect();
-    // A single column gives `MeasureRatioPurity` an axis-break strip and three rows.
     let options = SsoComparisonOptions {
         column: FigureColumn::Single,
         ..SsoComparisonOptions::default()
     };
     let views = sso_comparison_views(&runs, &[], &options).unwrap();
-    let svg = &views
-        .iter()
+    views
+        .into_iter()
         .find(|view| view.name == "MeasureRatioPurity")
         .unwrap()
         .plot
-        .svg;
+        .svg
+}
+
+/// A row grows to its end-name stack, so no end name overlaps a tick label or leaves the image.
+#[test]
+fn end_names_clear_the_tick_labels_of_a_three_row_view() {
+    let svg = &three_row_ratio_view();
     let height = attribute(&svg[..svg.find('>').unwrap()], "height").unwrap();
     // The tick labels take the font size of the text group.
     let group = &svg[svg.find("<g font-family=").unwrap()..];
@@ -373,6 +378,36 @@ fn end_names_clear_the_tick_labels_of_a_three_row_view() {
             );
         }
     }
+}
+
+/// The measure-ratio label of a broken axis is centered on the strip and the main panel together.
+#[test]
+fn broken_axis_label_spans_the_strip_and_the_main_panel() {
+    let svg = three_row_ratio_view();
+    // Return `[top, bottom]` of the clip rectangle of panel `index`.
+    let panel = |index: usize| {
+        let start = svg
+            .find(&format!("<clipPath id=\"panel-{index}\"><rect "))
+            .unwrap();
+        let rect = &svg[start..start + svg[start..].find("/>").unwrap()];
+        let top = attribute(rect, "y").unwrap();
+        [top, top + attribute(rect, "height").unwrap()]
+    };
+    let (strip, main) = (panel(0), panel(1));
+    let label = svg.find(" rotate(-90)\" text-anchor=\"middle\"").unwrap();
+    let translate = &svg[svg[..label].rfind("translate(").unwrap() + 10..label - 1];
+    let y: f64 = translate.split_once(',').unwrap().1.parse().unwrap();
+    assert!(
+        svg[label..]
+            .split_once('>')
+            .unwrap()
+            .1
+            .starts_with("measure ratio")
+    );
+    assert!(
+        (y - 0.5 * (strip[0] + main[1])).abs() < 0.1,
+        "label at {y}, panels {strip:?} {main:?}"
+    );
 }
 
 /// `ComparisonFinal` names every run and writes "unavailable" for a missing normalized measure.

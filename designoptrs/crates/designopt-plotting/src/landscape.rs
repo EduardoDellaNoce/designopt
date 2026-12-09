@@ -301,9 +301,10 @@ impl ObjectiveBackground {
         &self.edges
     }
 
-    /// Draw the bands, the hatch of the omitted cells, and the level lines into `canvas`.
-    /// `opacity` scales the band fill: 1 for a panel of one path, 0.5 for a panel of many small
-    /// markers. Backgrounds are references, not records, so they add no count.
+    /// Draw the bands, the hatch of the omitted cells, the grid lines of the frame, and the level
+    /// lines into `canvas`, in this order: the grid stays visible above opaque bands, as in a
+    /// Matplotlib axes. `opacity` scales the band fill: 1 for a panel of one path, 0.5 for a panel
+    /// of many small markers. Backgrounds are references, not records, so they add no count.
     pub(crate) fn draw(&self, canvas: &mut crate::frame::Canvas, opacity: f64) {
         let mut svg = std::mem::take(&mut canvas.svg);
         self.draw_into(&mut svg, canvas, opacity);
@@ -339,6 +340,7 @@ impl ObjectiveBackground {
                 .unwrap();
             }
         }
+        canvas.draw_grid_into(svg);
         crate::progress::draw_contour_lines(svg, canvas, &self.lines);
     }
 }

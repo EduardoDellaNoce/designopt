@@ -603,16 +603,9 @@ fn local_panel(
     };
     let mut canvas = fitted_canvas(&panel, &panel_axes, x, y, decor)?;
     if let Some(contour) = data.contour {
-        // Grey marks the space outside the bounds, where the objective field ends.
-        let (x0, y0) = (canvas.left, canvas.top);
-        write!(
-            canvas.svg,
-            "<rect x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\" fill-opacity=\"0.45\"/>",
-            canvas.width,
-            canvas.height,
-            hex(PHASE_COLOR)
-        )
-        .unwrap();
+        // Grey marks the space outside the bounds, where the objective field ends: one path of
+        // the data area and the bounds rectangle under the even-odd rule leaves the inside
+        // unpainted, so the grid stays visible there.
         let clamp = |v: f64, axis: Axis| v.clamp(axis.low, axis.high);
         let (a, b) = (
             canvas.point(clamp(data.lower[0], x), clamp(data.upper[1], y)),
@@ -620,11 +613,18 @@ fn local_panel(
         );
         write!(
             canvas.svg,
-            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"#ffffff\"/>",
+            "<path d=\"M{:.2},{:.2}h{:.2}v{:.2}h{:.2}ZM{:.2},{:.2}H{:.2}V{:.2}H{:.2}Z\" fill=\"{}\" fill-opacity=\"0.45\" fill-rule=\"evenodd\"/>",
+            canvas.left,
+            canvas.top,
+            canvas.width,
+            canvas.height,
+            -canvas.width,
             a.0,
             a.1,
-            (b.0 - a.0).max(0.0),
-            (b.1 - a.1).max(0.0)
+            b.0.max(a.0),
+            b.1.max(a.1),
+            a.0,
+            hex(PHASE_COLOR)
         )
         .unwrap();
         contour.draw(&mut canvas, 1.0);

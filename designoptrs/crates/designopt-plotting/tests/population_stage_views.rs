@@ -541,6 +541,34 @@ fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
     assert_eq!(sizes[0], sizes[1]);
 }
 
+/// A grid of square panels that is taller than its shape fits its columns to the panels, so no
+/// wide empty strip separates the columns.
+#[test]
+fn stage_grid_columns_fit_their_square_panels() {
+    let (lower, upper, swarm) = six_member_history(PopulationStage::ParticleSwarm, 4);
+    let history = history_of(&lower, &upper, vec![swarm[0].view()]);
+    let plot = FigureOptions {
+        width: 640,
+        height: 453,
+        ..FigureOptions::default()
+    };
+    let svg = population_stage_svg(&history, None, None, &named(4), &plot)
+        .unwrap()
+        .svg;
+    let panels: Vec<&str> = svg.split("<svg x=\"").skip(1).collect();
+    assert_eq!(panels.len(), 6, "a 3 by 2 grid");
+    for panel in panels {
+        let (width, _) = svg_size(panel);
+        let rect = &panel[panel.find("-data\"><rect ").unwrap()..];
+        let (_, tail) = rect.split_once(" x=\"").unwrap();
+        let left: f64 = tail[..tail.find('"').unwrap()].parse().unwrap();
+        let (data_width, _) = svg_size(rect);
+        let spare = width.parse::<f64>().unwrap() - left - data_width.parse::<f64>().unwrap();
+        // The right margin of a frame is 24 pixels; tick labels can add a few more.
+        assert!(spare < 32.0, "{spare} pixels right of a data area");
+    }
+}
+
 /// Absent legend entries fade in frames and leave the static view; the global best is optional.
 #[test]
 fn absent_legend_entries_fade_in_frames_and_leave_the_static_view() {
