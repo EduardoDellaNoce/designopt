@@ -620,10 +620,23 @@ pub(crate) struct Panel {
     /// at least this high: a fitted shape frame ([`shape_frame`]) scales all its rows, and takes
     /// a taller shape when the stack needs more room.
     pub(crate) min_height: f64,
-    /// Center the vertical axis label on the gap between this panel and the panel of the next
-    /// row, not on this panel: the shared label of an even stack of panels then sits at the
-    /// middle of the stack.
-    pub(crate) label_on_gap_below: bool,
+    /// Where the vertical axis label is centered (see [`LabelCenter`]).
+    pub(crate) label_center: LabelCenter,
+}
+
+/// Where a panel centers its vertical axis label. A label that names more than one panel stands
+/// at the middle of them, so the reader relates it to all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LabelCenter {
+    /// The middle of the panel. This is the default.
+    #[default]
+    Own,
+    /// The gap between this panel and the same-column panel of the next row: the shared label of
+    /// an even stack of panels then sits at the middle of the stack.
+    GapBelow,
+    /// The middle of the union of this panel and the same-column panel of the row above: the
+    /// label of a broken axis (an upper strip above this main panel) names both parts.
+    WithRowAbove,
 }
 
 impl Panel {
@@ -651,7 +664,7 @@ impl Panel {
             label_size: None,
             label_color: None,
             min_height: 0.0,
-            label_on_gap_below: false,
+            label_center: LabelCenter::Own,
         }
     }
 
@@ -1796,14 +1809,22 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     }
     for (clip, (row_index, panel_index, rect)) in placed.iter().enumerate() {
         let panel = &figure.rows[*row_index].panels[*panel_index];
-        let mut label_y = rect.top + rect.height / 2.0;
-        if panel.label_on_gap_below
-            && let Some((_, _, next)) = placed
+        // The same-column panel of the row `offset` rows away, when there is one.
+        let neighbor = |offset: isize| {
+            placed
                 .iter()
-                .find(|(row, index, _)| *row == row_index + 1 && *index == *panel_index)
-        {
-            label_y = 0.5 * (rect.top + rect.height + next.top);
-        }
+                .find(|(row, index, _)| {
+                    *row as isize == *row_index as isize + offset && *index == *panel_index
+                })
+                .map(|(_, _, other)| *other)
+        };
+        let label_y = match (panel.label_center, neighbor(1), neighbor(-1)) {
+            (LabelCenter::GapBelow, Some(next), _) => 0.5 * (rect.top + rect.height + next.top),
+            (LabelCenter::WithRowAbove, _, Some(above)) => {
+                0.5 * (above.top + rect.top + rect.height)
+            }
+            _ => rect.top + rect.height / 2.0,
+        };
         draw_panel(&mut svg, panel, *rect, clip, text, label_y);
     }
     let mut baseline = notes_top;

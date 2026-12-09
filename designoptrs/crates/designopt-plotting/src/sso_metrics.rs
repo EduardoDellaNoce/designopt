@@ -6,8 +6,9 @@
 use crate::fonts::text_width;
 use crate::frame::{GlyphPaint, scale_by_power_of_ten};
 use crate::sso_frame::{
-    Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, Mark, Panel, PanelRow, Pos,
-    Stroke, TickSpec, TopAxis, label_stack_height, render, shape_frame, spread_labels,
+    Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, LabelCenter, Mark, Panel,
+    PanelRow, Pos, Stroke, TickSpec, TopAxis, label_stack_height, render, shape_frame,
+    spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_text::{general, math_number, percent_text, thousands, three_digits, time_unit};
@@ -1323,7 +1324,9 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 },
             ),
         );
-        panel.label_on_gap_below = split && g == label_panel && groups.len().is_multiple_of(2);
+        if split && g == label_panel && groups.len().is_multiple_of(2) {
+            panel.label_center = LabelCenter::GapBelow;
+        }
         panel.marks.extend(run.shading());
         let mut ends: Vec<(f64, usize, f64)> = Vec::new();
         let mut keys: Vec<Key> = Vec::new();

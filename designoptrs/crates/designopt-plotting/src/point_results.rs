@@ -14,8 +14,8 @@ use crate::frame::{
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
     BACKGROUND_COLOR, BAD_COLOR, BOUNDS_OUTLINE_COLOR, FIELD_LINE_COLOR, GOOD_COLOR,
-    HIGHLIGHT_COLOR, ITEMS_PER_LINE_STYLE, NEUTRAL_COLOR, ORDER_EDGE_COLOR, PHASE_COLOR,
-    POPULATION_RING_COLOR, SURFACE_HIGH, SURFACE_LOW, blend, darker_color, hex, item_color,
+    ITEMS_PER_LINE_STYLE, NEUTRAL_COLOR, ORDER_EDGE_COLOR, PHASE_COLOR, POPULATION_RING_COLOR,
+    SURFACE_HIGH, SURFACE_LOW, blend, darker_color, hex, item_color,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, Camera3d, Canvas, Decor, FigureOptions, Point3d, PointRole,
@@ -2409,7 +2409,8 @@ struct ProjectionPanel<'a> {
     shown: Vec<bool>,
     /// Shared color key of the scalars, or `None` when no scalar is finite (no markers, no key).
     key: Option<ScalarKey>,
-    /// Draw the color key beside this panel. One panel of a grid carries the shared key.
+    /// Draw the color key beside this panel. One panel of a grid carries the shared key; the
+    /// other panels reserve its band, so all panels keep the same data width.
     show_key: bool,
     /// Label of the color key, plain text, before the note of the key scale.
     key_label: String,
@@ -2434,6 +2435,25 @@ struct ProjectionPanel<'a> {
     /// About how many ticks both axes take (see [`HistoryPanel`]); `None` keeps the automatic
     /// count.
     tick_count: Option<usize>,
+    /// Fixed left margin in pixels, so the panels of one row keep one data width; `None` keeps
+    /// the margin of the panel's own tick labels.
+    left_margin: Option<f64>,
+}
+
+/// Return the horizontal and vertical ranges of a projection panel: the fixed ranges, or the
+/// range of its finite points with a margin of 5 % on each side, so the start ring and the final
+/// diamond at a data extreme stay whole.
+fn projection_ranges(panel: &ProjectionPanel<'_>) -> (Axis, Axis) {
+    let finite: Vec<&[f64; 2]> = panel
+        .points
+        .iter()
+        .filter(|p| p[0].is_finite() && p[1].is_finite())
+        .collect();
+    let range = |limits: Option<(f64, f64)>, coordinate: usize| {
+        Axis::from_values(finite.iter().map(|p| p[coordinate]), limits)
+            .padded(if limits.is_some() { 0.0 } else { 0.05 })
+    };
+    (range(panel.axes.x, 0), range(panel.axes.y, 1))
 }
 
 /// How a color key of recorded scalars maps a value onto the order ramp.
@@ -2600,25 +2620,29 @@ fn draw_projection_panel(
         }
         legend.extend(path_end_entries(panel.ends));
     }
-    let colorbar = panel
-        .key
-        .filter(|_| markers && panel.show_key)
-        .map(|key| Colorbar {
-            axis: key.axis,
-            label: figure.text().markup(&key.label(&panel.key_label)),
-            map: ColorMap::Order,
-            integer: false,
-            data: None,
-            bands: None,
-        });
+    let key = panel.key.filter(|_| markers).map(|key| Colorbar {
+        axis: key.axis,
+        label: figure.text().markup(&key.label(&panel.key_label)),
+        map: ColorMap::Order,
+        integer: false,
+        data: None,
+        bands: None,
+    });
+    let (colorbar, colorbar_room) = if panel.show_key {
+        (key, None)
+    } else {
+        (None, key)
+    };
     // The panel pads an automatic range itself (below), so the canvas adds no second margin.
     let decor = Decor {
         legend,
         colorbar,
+        colorbar_room,
         equal_aspect: panel.axes.equal,
         pad: false,
         top_band: panel.top_band,
         tick_count: panel.tick_count,
+        left_margin: panel.left_margin,
         items: "designs",
         ..Decor::default()
     };
@@ -2629,18 +2653,7 @@ fn draw_projection_panel(
         y_limits: panel.axes.y,
         ..AxesOptions::default()
     };
-    let finite: Vec<&[f64; 2]> = panel
-        .points
-        .iter()
-        .filter(|p| p[0].is_finite() && p[1].is_finite())
-        .collect();
-    // An automatic range gets a margin of 5 % on each side, so the start ring and the final
-    // diamond at a data extreme stay whole.
-    let margin = |limits: Option<(f64, f64)>| if limits.is_some() { 0.0 } else { 0.05 };
-    let x =
-        Axis::from_values(finite.iter().map(|p| p[0]), panel.axes.x).padded(margin(panel.axes.x));
-    let y =
-        Axis::from_values(finite.iter().map(|p| p[1]), panel.axes.y).padded(margin(panel.axes.y));
+    let (x, y) = projection_ranges(panel);
     let show_key = decor.colorbar.is_some();
     let mut canvas = Canvas::new(figure, &panel_axes, x, y, &decor)?;
     if let Some([x_lo, x_hi, y_lo, y_hi]) = panel.axes.outline {
@@ -2740,8 +2753,10 @@ fn draw_projection_panel(
 /// Draw the note "final + n earlier records here" beside the final marker at `point`, with a thin
 /// leader to it.
 ///
-/// The note takes the first of eight places (12 or 26 pixels from the marker, on the side toward
-/// the panel center first) that lies in the data area and covers the fewest points of `screen`.
+/// The note wraps to the width of the data area. It takes the first of eight places (12 or 26
+/// pixels from the marker, on the side toward the panel center first) that lies in the data area
+/// and covers the fewest points of `screen`. When no place fits, each place moves inside the data
+/// area and the same rule chooses, so the data clip never cuts a line.
 fn draw_final_stack_note(
     canvas: &mut Canvas,
     point: (f64, f64),
@@ -2752,8 +2767,15 @@ fn draw_final_stack_note(
         "final + {earlier} earlier record{} here",
         if earlier > 1 { "s" } else { "" }
     );
-    let font = canvas.text.text;
-    let width = crate::fonts::text_width(&text, font);
+    let font = canvas.text.legend;
+    // A 4-pixel inset on each side keeps the halo of the text inside the data area.
+    let lines = crate::surrogate_views::wrap_note(&escape(&text), canvas.width - 8.0, font);
+    let step = font + 2.0;
+    let width = lines
+        .iter()
+        .map(|line| crate::fonts::text_width(line, font))
+        .fold(0.0, f64::max);
+    let height = lines.len() as f64 * step - 2.0;
     let center = (
         canvas.left + 0.5 * canvas.width,
         canvas.top + 0.5 * canvas.height,
@@ -2775,16 +2797,23 @@ fn draw_final_stack_note(
             let top = if dy > 0.0 {
                 point.1 + dy
             } else {
-                point.1 + dy - font
+                point.1 + dy - height
             };
-            places.push([left, top, left + width, top + font]);
+            places.push([left, top, left + width, top + height]);
         }
     }
-    let inside = |b: &[f64; 4]| {
-        b[0] >= canvas.left
-            && b[2] <= canvas.left + canvas.width
-            && b[1] >= canvas.top
-            && b[3] <= canvas.top + canvas.height
+    let area = [
+        canvas.left,
+        canvas.top,
+        canvas.left + canvas.width,
+        canvas.top + canvas.height,
+    ];
+    let inside =
+        |b: &[f64; 4]| b[0] >= area[0] && b[2] <= area[2] && b[1] >= area[1] && b[3] <= area[3];
+    let moved_inside = |b: &[f64; 4]| {
+        let left = b[0].clamp(area[0], (area[2] - width).max(area[0]));
+        let top = b[1].clamp(area[1], (area[3] - height).max(area[1]));
+        [left, top, left + width, top + height]
     };
     let covers = |b: &[f64; 4]| {
         screen
@@ -2795,37 +2824,49 @@ fn draw_final_stack_note(
             })
             .count()
     };
-    let spot = places
+    let fitting: Vec<[f64; 4]> = places.iter().filter(|b| inside(b)).copied().collect();
+    let candidates = if fitting.is_empty() {
+        places.iter().map(moved_inside).collect()
+    } else {
+        fitting
+    };
+    let spot = *candidates
         .iter()
-        .filter(|b| inside(b))
         .min_by_key(|b| covers(b))
-        .copied()
-        .unwrap_or(places[0]);
+        .expect("eight places");
+    canvas.svg.push_str("<g class=\"final-stack-note\">");
+    // The leader starts at the edge of the final diamond, so the marker stays whole. A note that
+    // touches the marker needs no leader.
     let end = (
         point.0.clamp(spot[0], spot[2]),
         point.1.clamp(spot[1], spot[3]),
     );
-    // The leader starts at the edge of the final diamond, so the marker stays whole.
     let length = (end.0 - point.0).hypot(end.1 - point.1);
-    let start = (
-        point.0 + 5.0 * (end.0 - point.0) / length,
-        point.1 + 5.0 * (end.1 - point.1) / length,
-    );
-    write!(
-        canvas.svg,
-        "<g class=\"final-stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.6\"/><text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{font}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
-        start.0,
-        start.1,
-        end.0,
-        end.1,
-        hex(PHASE_COLOR),
-        spot[0],
-        spot[3] - 0.2 * font,
-        hex(HIGHLIGHT_COLOR),
-        hex(BACKGROUND_COLOR),
-        escape(&text),
-    )
-    .unwrap();
+    if length > 5.0 {
+        write!(
+            canvas.svg,
+            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.6\"/>",
+            point.0 + 5.0 * (end.0 - point.0) / length,
+            point.1 + 5.0 * (end.1 - point.1) / length,
+            end.0,
+            end.1,
+            hex(PHASE_COLOR),
+        )
+        .unwrap();
+    }
+    for (index, line) in lines.iter().enumerate() {
+        write!(
+            canvas.svg,
+            "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{font}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
+            0.5 * (spot[0] + spot[2]),
+            spot[1] + index as f64 * step + 0.8 * font,
+            crate::style::MUTED_TEXT,
+            hex(BACKGROUND_COLOR),
+            line,
+        )
+        .unwrap();
+    }
+    canvas.svg.push_str("</g>");
 }
 
 /// Draw one pairwise projection panel of the dashboard: the recorded path in coordinates `pair`
@@ -2871,6 +2912,7 @@ fn draw_pairwise_panel(
         ),
         top_band: None,
         tick_count: None,
+        left_margin: None,
     };
     Ok(draw_projection_panel(&panel, figure)?.0)
 }
@@ -3954,7 +3996,7 @@ pub fn scalarized_objectives_svg(
     let pairs: Vec<[usize; 2]> = (0..k)
         .flat_map(|i| (i + 1..k).map(move |j| [i, j]))
         .collect();
-    let mut pair_top = None;
+    let mut projections = Vec::with_capacity(pairs.len());
     for (index, &[i, j]) in pairs.iter().enumerate() {
         let points: Vec<[f64; 2]> = columns
             .masked
@@ -3989,14 +4031,39 @@ pub fn scalarized_objectives_svg(
                 equal: style.equal_aspect == Some(true),
                 outline: None,
             },
-            top_band: pair_top,
+            top_band: None,
             tick_count: Some(SCALARIZED_TICKS),
+            left_margin: None,
         };
-        // The first panel is the history of f1, so a projection has no title.
-        let projection_figure = FigureOptions {
-            title: String::new(),
-            ..figure.clone()
-        };
+        projections.push(panel);
+    }
+    // The widest vertical tick-label band of the row is the left margin of every projection, so
+    // with the reserved key band they keep one data width. One screen scale sets its own widths.
+    if style.equal_aspect != Some(true) {
+        let margin = projections
+            .iter()
+            .map(|panel| {
+                crate::frame::vertical_axis_margin(
+                    projection_ranges(panel).1,
+                    true,
+                    AxisScale::Linear,
+                    true,
+                    figure.text(),
+                )
+            })
+            .fold(0.0, f64::max);
+        for panel in &mut projections {
+            panel.left_margin = Some(margin);
+        }
+    }
+    // The first panel is the history of f1, so a projection has no title.
+    let projection_figure = FigureOptions {
+        title: String::new(),
+        ..figure.clone()
+    };
+    let mut pair_top = None;
+    for mut panel in projections {
+        panel.top_band = pair_top;
         let (plot, top) = draw_projection_panel(&panel, &projection_figure)?;
         pair_top = pair_top.or(Some(top));
         plots.push(plot);
@@ -4339,3 +4406,7 @@ pub fn design_variable_summaries_svg(
 #[cfg(test)]
 #[path = "../tests/private/point_result_vectors.rs"]
 mod reference_vectors;
+
+#[cfg(test)]
+#[path = "../tests/private/projection_stack_note.rs"]
+mod projection_stack_note;

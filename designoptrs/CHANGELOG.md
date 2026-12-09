@@ -4,6 +4,28 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The vertical label of an axis with an axis-break strip, in the SSO batch and comparison views,
+  is centered on the strip and the main panel together, as in DesignOptPy, not on the main panel.
+- A panel grid with one shared color key reserves the key band in every panel, so all panels keep
+  one data width. The scalarized-objective projections and the pairwise dashboard panels use it.
+  The scalarized-objective projections also share one left margin, so tick labels of different
+  widths keep their data widths equal (except with `equal_aspect`, which sets its own widths).
+- The note "final + n earlier records here" of a projection wraps to the width of the data area
+  and stays inside it, in the muted note color. A narrow panel no longer clips it.
+- A population stage view whose square panels are narrower than its columns, such as the 3 by 2
+  grid of a 4-D swarm, fits the columns to the panels and centers the grid. The wide empty strip
+  between the columns is gone.
+- The local view of a gradient step draws its grid, as in DesignOptPy. Every view with filled
+  objective bands draws its grid lines above the bands and below the level lines.
+- Scatter matrix (`scatter_matrix_svg`): only the first column holds vertical tick labels, so the
+  inner columns keep a narrow gutter that still holds half of their widest horizontal tick label;
+  each data area is at least 204 pixels wide (was 280-pixel panels). The histograms take the tick
+  count of the scatter panels, so a column keeps one set of ticks.
+  Markers shrink and fade with the sample count as in DesignOptPy. An empty track splits the
+  design-variable block from the measure block. One count scale (0 and the peak count) marks the
+  shared histogram range on one histogram, with room for its labels at every tick-label size, and
+  a note names it; the per-histogram captions and the "count" name are removed. In the full
+  matrix, the first row has no vertical tick labels.
 - `designopt-plotting` bundles CMU Serif Roman and Italic (Computer Modern Unicode, SIL Open Font
   License 1.1). PNG and GIF copies draw their text in it on every machine. Layout measures text
   with the glyph widths of these faces instead of a per-character estimate that was about 10 %
