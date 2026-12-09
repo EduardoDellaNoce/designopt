@@ -2256,19 +2256,8 @@ fn draw_box_axes(
                 })
                 .collect()
         };
-        // The 1-2-5 sequence plus 2.5 (0.25, 2.5, …), which often fits a short axis.
-        let mut steps = crate::frame::nice_steps(finest / 2.0, coarsest * 2.0);
-        steps.extend(
-            steps
-                .iter()
-                .filter(|&&step| {
-                    let mantissa = step / 10f64.powf(step.log10().floor());
-                    (mantissa - 2.0).abs() < 1e-9
-                })
-                .map(|&step| step * 1.25)
-                .collect::<Vec<f64>>(),
-        );
-        steps.sort_by(f64::total_cmp);
+        // The nice steps include 2.5 (0.25, 2.5, …), which often fits a short axis.
+        let steps = crate::frame::nice_steps(finest / 2.0, coarsest * 2.0);
         let shared = steps.iter().find_map(|&step| shared_with(step, 3));
         if let Some(shared) = shared {
             tick_sets = shared;
