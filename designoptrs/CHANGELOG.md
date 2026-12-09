@@ -13,7 +13,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The note "final + n earlier records here" of a projection wraps to the width of the data area
   and stays inside it, in the muted note color. A narrow panel no longer clips it.
 - A population stage view whose square panels are narrower than its columns, such as the 3 by 2
-  grid of a 4-D swarm, fits the columns to the panels and centers the grid. The wide empty strip
+  grid of a 4-D swarm, fits the columns to the panels and centers the grid. A particle-swarm
+  legend wider than the panels widens the two outer margins, not the columns. The wide empty strip
   between the columns is gone.
 - The local view of a gradient step draws its grid, as in DesignOptPy. Every view with filled
   objective bands draws its grid lines above the bands and below the level lines.

@@ -541,32 +541,67 @@ fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
     assert_eq!(sizes[0], sizes[1]);
 }
 
-/// A grid of square panels that is taller than its shape fits its columns to the panels, so no
-/// wide empty strip separates the columns.
+/// A grid of square panels that is taller than its shape fits its columns to the panels and
+/// centers them, so no wide empty strip separates the columns.
 #[test]
 fn stage_grid_columns_fit_their_square_panels() {
-    let (lower, upper, swarm) = six_member_history(PopulationStage::ParticleSwarm, 4);
-    let history = history_of(&lower, &upper, vec![swarm[0].view()]);
     let plot = FigureOptions {
-        width: 640,
-        height: 453,
+        width: 1280,
+        height: 906,
         ..FigureOptions::default()
     };
-    let svg = population_stage_svg(&history, None, None, &named(4), &plot)
+    assert_columns_fit_their_panels(&plot);
+}
+
+/// A particle-swarm legend wider than the square panels widens the outer margins, not the columns.
+#[test]
+fn swarm_legend_wider_than_the_panels_widens_the_outer_margins() {
+    assert_columns_fit_their_panels(&FigureOptions::default());
+}
+
+/// Check that the 3 by 2 particle-swarm stage grid in `plot` has adjacent columns, equal outer
+/// margins, and only the frame margin right of each data area.
+fn assert_columns_fit_their_panels(plot: &FigureOptions) {
+    let (lower, upper, swarm) = six_member_history(PopulationStage::ParticleSwarm, 4);
+    let history = history_of(&lower, &upper, vec![swarm[0].view()]);
+    let svg = population_stage_svg(&history, None, None, &named(4), plot)
         .unwrap()
         .svg;
-    let panels: Vec<&str> = svg.split("<svg x=\"").skip(1).collect();
+    let elements = svg_elements::elements(&svg);
+    // Each panel is a nested `svg`; its data area is the rectangle of its `…-data` clip path.
+    let panels: Vec<[f64; 4]> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.name == "clipPath" && e.attributes["id"].ends_with("-data"))
+        .map(|(i, _)| {
+            let rect = elements
+                .iter()
+                .find(|e| e.parent == Some(i) && e.name == "rect")
+                .expect("data rectangle");
+            let mut panel = elements[i].parent;
+            while let Some(k) = panel.filter(|&k| elements[k].name != "svg") {
+                panel = elements[k].parent;
+            }
+            let panel = &elements[panel.expect("panel")];
+            [
+                panel.number("x"),
+                panel.number("width"),
+                rect.number("x"),
+                rect.number("width"),
+            ]
+        })
+        .collect();
     assert_eq!(panels.len(), 6, "a 3 by 2 grid");
-    for panel in panels {
-        let (width, _) = svg_size(panel);
-        let rect = &panel[panel.find("-data\"><rect ").unwrap()..];
-        let (_, tail) = rect.split_once(" x=\"").unwrap();
-        let left: f64 = tail[..tail.find('"').unwrap()].parse().unwrap();
-        let (data_width, _) = svg_size(rect);
-        let spare = width.parse::<f64>().unwrap() - left - data_width.parse::<f64>().unwrap();
+    for [_, width, left, data_width] in &panels {
+        let spare = width - left - data_width;
         // The right margin of a frame is 24 pixels; tick labels can add a few more.
         assert!(spare < 32.0, "{spare} pixels right of a data area");
     }
+    // Panels fill the grid row by row: panel 0 is in the left column, panel 1 in the right.
+    let ([x0, w0, ..], [x1, w1, ..]) = (panels[0], panels[1]);
+    assert!((x1 - x0 - w0).abs() < 1.0, "columns at {x0} and {x1}");
+    let right = elements[0].number("width") - x1 - w1;
+    assert!((x0 - right).abs() < 1.0, "outer margins {x0} and {right}");
 }
 
 /// Absent legend entries fade in frames and leave the static view; the global best is optional.
