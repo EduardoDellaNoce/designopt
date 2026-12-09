@@ -123,8 +123,10 @@ from designoptpy.core.plotting.figures import use_exact_decimal_ticks
 from designoptpy.core.plotting.style import (
     COLUMN_LAYOUTS,
     ITEM_COLORS,
+    MINIMUM_TEXT_SIZE,
     NEUTRAL_COLOR,
     PHASE_COLOR,
+    SHAPE_RATIOS,
     TOL_BRIGHT,
     ColumnLayout,
     FigureColumn,
@@ -647,7 +649,9 @@ def _mark(size: float) -> float:
     return size * _LAYOUT.get().scale
 
 
-def _figure_size(width: float, height: float, single_height: float) -> tuple[float, float]:
+def _figure_size(
+    width: float, height: float, single_height: float, *, minimum_height: float = 0.0
+) -> tuple[float, float]:
     """Return the figure size in inches for the active print width.
 
     Parameters
@@ -658,18 +662,20 @@ def _figure_size(width: float, height: float, single_height: float) -> tuple[flo
         Height of the axes of the one-column view with their tick and axis labels, in
         inches. The legend and the caption add their own height (see :func:`_grow`), because
         they take more lines at the narrower width, and their number varies.
+    minimum_height : float, default=0.0
+        Full-width height in inches below which the content does not fit.
 
     Returns
     -------
     tuple of float
         At the full width, ``width`` and the height of the figure shape nearest to
-        ``(width, height)`` (see :func:`designoptpy.core.plotting.style.nearest_shape_size`):
-        the rows scale to fill that shape. At one column, the one-column width and
-        ``single_height``.
+        ``(width, height)`` among the shapes at least ``minimum_height`` high (see
+        :func:`designoptpy.core.plotting.style.nearest_shape_size`): the rows scale to fill
+        that shape. At one column, the one-column width and ``single_height``.
     """
     if _one_column():
         return _LAYOUT.get().width, single_height
-    return nearest_shape_size(width, height)
+    return nearest_shape_size(width, height, minimum_height=minimum_height)
 
 
 def _panel_label(text: str) -> str:
@@ -4509,6 +4515,12 @@ def _final_values_figure(
     have no guide lines: with many runs, a guide would cross most markers, and the box and
     reference rows show those values. A thin line separates the groups of runs that share
     a reference.
+
+    The row names keep the tick size: the full-width figure grows with the row count, so its
+    rows fit. Only a batch whose rows do not fit the tallest figure shape (1:2, 12.8 inches)
+    keeps that shape and shrinks its names, to at least
+    :data:`~designoptpy.core.plotting.style.MINIMUM_TEXT_SIZE`; past that size, the figure
+    grows taller than 1:2. The single-column names are at that minimum already.
     """
     run_rows = len(cases)
     has_box = box_final is not None
@@ -4517,16 +4529,25 @@ def _final_values_figure(
     # Rows from the top: the box run first, then the runs in case order.
     all_positions = np.arange(rows, dtype=float)[::-1]
     positions = all_positions[1:] if has_box else all_positions
-    # At the full width, more than 30 row names shrink with the row count, to at least 6 points,
-    # so they do not overlap. One column keeps its smallest text size (8 points).
-    label_size = (
-        text_size("tick") if _one_column() else max(text_size("tick") * min(1.0, 30.0 / rows), 6.0)
-    )
-    # One column keeps 0.2 inch per row: enough for one line of its smaller row names.
+    # Row names: see the Notes. A row takes 1.3 name sizes, one line and a gap; the panels
+    # take 1.6 inches more for their axis labels.
+    label_size = text_size("tick")
+    rows_height = 0.0
+    if not _one_column():
+        inches_per_point = 1.3 * rows / 72.0
+        tallest = 6.4 / SHAPE_RATIOS["double_portrait"]
+        label_size = min(label_size, max(MINIMUM_TEXT_SIZE, (tallest - 1.6) / inches_per_point))
+        rows_height = 1.6 + inches_per_point * label_size
+    # One column keeps 0.2 inch per row: enough for one line of its 8-point row names.
     figure, axes = _new_figure(
         1,
         3,
-        size=_figure_size(6.4, max(3.4, 1.6 + 0.24 * rows), max(1.9, 0.9 + 0.2 * rows)),
+        size=_figure_size(
+            6.4,
+            max(3.4, 1.6 + 0.24 * rows),
+            max(1.9, 0.9 + 0.2 * rows),
+            minimum_height=rows_height,
+        ),
         # At one column, the measure and evaluation panels, which write their values
         # beside the dots, take the width that the purity panel does not need.
         width_ratios=(1.25, 0.75, 1.25) if _one_column() else None,
@@ -4913,7 +4934,7 @@ def plot_batch_box_metrics(
         Print width of every figure, the single-run views included: ``"full"`` (6.4 inches
         wide) or ``"single"`` (one column of a two-column paper, 3.4 inches wide, drawn at
         its print size); see :data:`designoptpy.core.plotting.style.COLUMN_LAYOUTS`. At one
-        column, no text is smaller than 7 points, legends take more rows, captions wrap at
+        column, no text is smaller than 8 points, legends take more rows, captions wrap at
         fewer characters, and the case key of the cost view has two tables side by side
         instead of three.
 
@@ -4939,7 +4960,8 @@ def plot_batch_box_metrics(
           evaluation count.
         - ``comparison``, ``PerformanceComparisonFinal``: one row per run with its last
           measure, last sample purity, and total evaluations, each value written beside its
-          dot.
+          dot. The figure grows with the run count. At the full width, the run names shrink,
+          to at least 8 points, only when the rows do not fit a figure twice as high as wide.
         - ``sensitivity``, ``OptionSensitivity/<option>/<reference ID>/Sensitivity``: one
           figure per selection of :func:`~designoptpy.sso.batch.sensitivity_selections`,
           with the last measure, the total evaluations, and the last sample purity against

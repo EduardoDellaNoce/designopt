@@ -5307,8 +5307,10 @@ def _metric_views(
             color = identity[position % len(identity)]
             marker = _ITEM_MARKERS[position % len(_ITEM_MARKERS)]
             # Markers of equal area, so no item looks heavier: a square, a diamond, or a
-            # triangle of the same area as a 6-point circle is drawn at the size below.
-            size = {"o": 6.0, "s": 5.3, "D": 5.0, "^": 6.6, "v": 6.6}.get(marker, 6.0)
+            # triangle has the area of a circle of the table marker size.
+            size = MARKER_SIZE * {"o": 1.0, "s": 0.883, "D": 0.833, "^": 1.1, "v": 1.1}.get(
+                marker, 1.0
+            )
             # Light colors (cyan, yellow) get heavier lines and darker marker edges, so they
             # keep their contrast on white and on the phase shading.
             light = _is_light(color)
@@ -5344,7 +5346,9 @@ def _metric_views(
                             linestyle="-"
                             if dashes is None
                             else (0, tuple(length * width / under for length in dashes)),
-                            linewidth=under,
+                            # The print scale of styled(), which draws the line above it. The
+                            # caller's line options do not apply to the underlay.
+                            linewidth=under * print_scale,
                             zorder=1.9,
                             label="_nolegend_",
                         )
@@ -5403,7 +5407,12 @@ def _metric_views(
                 # The legend key of a light item shows its outline under the line.
                 entries.append(
                     _OverlayKey(
-                        (Line2D([], [], color=edge, linewidth=after_width + outline), line),
+                        (
+                            Line2D(
+                                [], [], color=edge, linewidth=(after_width + outline) * print_scale
+                            ),
+                            line,
+                        ),
                         label=item_label(index),
                     )
                     if light

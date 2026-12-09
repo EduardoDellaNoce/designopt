@@ -455,8 +455,13 @@ def test_one_column_comparison_views_print_at_column_width() -> None:
         assert figure.get_figwidth() == pytest.approx(3.4)
         tick_label = figure.axes[0].yaxis.get_major_ticks()[0].label1
         assert tick_label.get_fontsize() == pytest.approx(8.0)
-    # At full width, the row names of 50 runs shrink to 6 points. One column keeps 8 points.
+    # The full-width figure grows with the rows, so 50 row names keep the 10-point tick size.
     many = tuple(BatchCase(f"run_{index}", "", {"gain": index}) for index in range(50))
+    # The dot chart, one row per run, is the last figure of the comparison family.
+    wide = plot_batch_box_metrics(
+        many, (BoxRunMetrics(**_sampled_metrics()),) * len(many), plot_families=("comparison",)
+    )[-1]
+    assert {label.get_fontsize() for label in wide.axes[0].get_yticklabels()} == {10.0}
     large = plot_batch_box_metrics(
         many,
         (BoxRunMetrics(**_sampled_metrics()),) * len(many),
