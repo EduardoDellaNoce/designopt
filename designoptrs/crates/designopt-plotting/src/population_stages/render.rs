@@ -269,7 +269,7 @@ pub fn population_stage_svg(
     // one screen scale shrink with them, and the width they free goes to two equal outer
     // margins, so no gap opens between the columns (the width removed, once per such column).
     // The shape with the smaller empty area wins. A lower shape that needs a cell lower than 200
-    // pixels is out of reach.
+    // pixels is out of reach; without a shape in reach, the view keeps its natural shape.
     let [width, height] = second.size;
     if crate::style::FigureShape::ALL
         .into_iter()
@@ -278,22 +278,25 @@ pub fn population_stage_svg(
         return Ok(second.plot);
     }
     let scaled = first.scalable.iter().filter(|&&s| s).count().max(1) as f64;
-    let target = crate::style::FigureShape::ALL
+    let cost = |t: f64| {
+        if t >= height {
+            Some(t - height)
+        } else if (height - t) / rows <= cell - 200.0 {
+            Some(scaled * (height - t) / rows)
+        } else {
+            None
+        }
+    };
+    let Some(target) = crate::style::FigureShape::ALL
         .into_iter()
         .map(|shape| width / shape.ratio())
-        .min_by(|a, b| {
-            let cost = |t: f64| {
-                if t >= height {
-                    t - height
-                } else if (height - t) / rows <= cell - 200.0 {
-                    scaled * (height - t) / rows
-                } else {
-                    f64::INFINITY
-                }
-            };
-            cost(*a).total_cmp(&cost(*b))
-        })
-        .unwrap_or(height);
+        .filter_map(|t| cost(t).map(|c| (t, c)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(t, _)| t)
+    else {
+        // No shape is in reach: the view keeps its natural shape.
+        return Ok(second.plot);
+    };
     let snapped = (cell + (target - height) / rows).round();
     let (columns, margin) = if target < height {
         let tight = first.widths_at(second.data_height + snapped - cell);

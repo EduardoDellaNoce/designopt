@@ -559,6 +559,23 @@ fn swarm_legend_wider_than_the_panels_widens_the_outer_margins() {
     assert_columns_fit_their_panels(&FigureOptions::default());
 }
 
+/// A narrow 3-D or 4-D particle-swarm view renders when no figure shape keeps the 200-pixel cells.
+#[test]
+fn narrow_swarm_views_render_without_a_reachable_shape() {
+    let plot = FigureOptions {
+        width: 340,
+        ..FigureOptions::default()
+    };
+    for d in [3, 4] {
+        let (lower, upper, swarm) = six_member_history(PopulationStage::ParticleSwarm, d);
+        let history = history_of(&lower, &upper, vec![swarm[0].view()]);
+        for frame in [None, Some(0)] {
+            population_stage_svg(&history, frame, None, &named(d), &plot)
+                .unwrap_or_else(|e| panic!("{d}-D, frame {frame:?}: {e}"));
+        }
+    }
+}
+
 /// Check that the 3 by 2 particle-swarm stage grid in `plot` has adjacent columns, equal outer
 /// margins, and only the frame margin right of each data area.
 fn assert_columns_fit_their_panels(plot: &FigureOptions) {
