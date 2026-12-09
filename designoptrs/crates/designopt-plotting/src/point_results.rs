@@ -2767,7 +2767,7 @@ fn draw_final_stack_note(
         "final + {earlier} earlier record{} here",
         if earlier > 1 { "s" } else { "" }
     );
-    let font = canvas.text.text;
+    let font = canvas.text.legend;
     // A 4-pixel inset on each side keeps the halo of the text inside the data area.
     let lines = crate::surrogate_views::wrap_note(&escape(&text), canvas.width - 8.0, font);
     let step = font + 2.0;

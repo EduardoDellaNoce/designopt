@@ -20,7 +20,8 @@ fn attribute(tag: &str, name: &str) -> f64 {
         .expect("a number")
 }
 
-/// Every line of a stack note lies inside the data area of its narrow projection panel.
+/// Every line of a stack note takes the legend size and lies inside the data area of its narrow
+/// projection panel.
 #[test]
 fn stack_note_lines_stay_inside_the_data_area() {
     // The final design repeats three earlier records, so each projection writes the note.
@@ -32,6 +33,10 @@ fn stack_note_lines_stay_inside_the_data_area() {
         [0.0, 0.0, 0.0],
         [0.0, 0.0, 0.0]
     ];
+    let figure = FigureOptions {
+        legend_font_size: 1.2 * FigureOptions::default().legend_font_size,
+        ..FigureOptions::default()
+    };
     let svg = scalarized_objectives_svg(
         &ScalarizedObjectiveData {
             iterations: &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
@@ -39,7 +44,7 @@ fn stack_note_lines_stay_inside_the_data_area() {
             scalar_objectives: &[3.0, 1.5, 0.0, 0.0, 0.0, 0.0],
         },
         &ScalarizedObjectivePlotOptions::default(),
-        &FigureOptions::default(),
+        &figure,
     )
     .unwrap()
     .svg;
@@ -59,6 +64,7 @@ fn stack_note_lines_stay_inside_the_data_area() {
                 attribute(tag, "y"),
                 attribute(tag, "font-size"),
             );
+            assert_eq!(size, figure.legend_font_size, "{line:?}");
             let half = text_width(line, size) / 2.0;
             assert!(
                 x - half >= left

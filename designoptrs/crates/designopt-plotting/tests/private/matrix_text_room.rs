@@ -76,7 +76,7 @@ fn matrix_tick_labels_stay_inside_their_panels() {
     let mut checked = 0;
     for (width, _, content) in panels(&svg) {
         for (tag, label) in texts(content) {
-            if !tag.ends_with("text-anchor=\"middle\"") || !label.starts_with('−') {
+            if !tag.contains("text-anchor=\"middle\"") || !label.starts_with('−') {
                 continue;
             }
             let x = attribute(tag, "x");
