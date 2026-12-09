@@ -809,7 +809,7 @@ def save_figure(
         for name in normalized
     )
     options = dict(savefig_options or {})
-    bbox_inches = options.get("bbox_inches", "tight" if crop else None)
+    bbox_inches = cast("Bbox | str | None", options.get("bbox_inches", "tight" if crop else None))
     cap = None if "dpi" in options else max_raster_side
     raster_dpi = dpi
     box = (0.0, 0.0)
