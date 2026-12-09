@@ -12,8 +12,10 @@ use designopt_plotting::{
     projection_svg,
 };
 use ndarray::{Array2, array};
-use std::collections::BTreeMap;
 use std::path::Path;
+
+#[path = "support/svg_elements.rs"]
+mod svg_elements;
 
 /// Six projection rows that cover every layer: valid, infeasible, violations, and model rejected.
 struct Fixture {
@@ -77,60 +79,25 @@ fn hex(color: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
 }
 
-/// Parse the SVG document and return the attributes of every element, by name.
-/// The key `#text` holds the text content that directly follows a start tag.
-fn elements(plot: &SvgPlot) -> Vec<BTreeMap<String, String>> {
-    let mut reader = quick_xml::Reader::from_str(&plot.svg);
-    let mut found: Vec<BTreeMap<String, String>> = Vec::new();
-    let mut open = false;
-    loop {
-        let event = reader.read_event().unwrap();
-        if let quick_xml::events::Event::Text(text) = &event
-            && open
-            && let Some(element) = found.last_mut()
-        {
-            element.insert(
-                "#text".into(),
-                String::from_utf8_lossy(text.as_ref()).into_owned(),
-            );
-        }
-        open = matches!(event, quick_xml::events::Event::Start(_));
-        match event {
-            quick_xml::events::Event::Start(tag) | quick_xml::events::Event::Empty(tag) => {
-                found.push(
-                    tag.attributes()
-                        .map(|attribute| {
-                            let attribute = attribute.unwrap();
-                            (
-                                std::str::from_utf8(attribute.key.as_ref())
-                                    .unwrap()
-                                    .to_owned(),
-                                std::str::from_utf8(&attribute.value).unwrap().to_owned(),
-                            )
-                        })
-                        .collect(),
-                );
-            }
-            quick_xml::events::Event::Eof => break,
-            _ => {}
-        }
-    }
-    found
-}
-
 /// An expected attribute value: a text, or a number within 0.01.
 enum Value<'a> {
     Text(&'a str),
     Number(f64),
 }
 
-/// Count the elements that carry every expected attribute.
+/// Count the elements that carry every expected attribute. The key `#text` matches the escaped
+/// markup inside an element.
 fn count(plot: &SvgPlot, expected: &[(&str, Value)]) -> usize {
-    elements(plot)
+    svg_elements::elements(&plot.svg)
         .iter()
         .filter(|element| {
             expected.iter().all(|(key, value)| {
-                element.get(*key).is_some_and(|found| match value {
+                let found = if *key == "#text" {
+                    Some(&element.markup)
+                } else {
+                    element.attributes.get(*key)
+                };
+                found.is_some_and(|found| match value {
                     Value::Text(text) => found == text,
                     Value::Number(number) => found
                         .parse::<f64>()
@@ -284,7 +251,11 @@ fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
         ("stroke-width", Value::Number(3.0)),
         ("opacity", Value::Number(0.35)),
     ];
-    assert_eq!(count(&plot, &ring), 2, "two infeasible rows");
+    assert_eq!(
+        count(&plot, &ring),
+        3,
+        "two infeasible rows and their legend key"
+    );
     let good = hex(GOOD_COLOR);
     let dot = [
         ("fill", Value::Text(&good)),

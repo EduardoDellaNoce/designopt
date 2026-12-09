@@ -5,9 +5,9 @@
 
 use designopt_plotting::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, DesignOptError,
-    FigureOptions, GradientProgressData, GradientProgressOptions, GradientStep, HistoryRenderer,
-    LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions,
-    POPULATION_MATRIX_VARIABLES, PopulationFrame, PopulationProgressData,
+    FieldLimits, FigureOptions, GradientProgressData, GradientProgressOptions, GradientStep,
+    HistoryRenderer, LandscapeGrid, LineSearchTrace, LineSearchTrial, ObjectiveProgressData,
+    ObjectiveProgressOptions, POPULATION_MATRIX_VARIABLES, PopulationFrame, PopulationProgressData,
     PopulationProgressOptions, SvgPlot, constraint_progress_svg, design_limits,
     gradient_progress_svg, line_search_progress_svg, objective_progress_pairs,
     objective_progress_svg, population_matrix_pairs, population_progress_svg,
@@ -247,6 +247,41 @@ fn gradient_progress_reveals_one_more_accepted_design_per_frame() {
         assert_eq!(root_size(&frame), root_size(&static_view));
     }
     assert!(gradient_progress_svg(&data, Some(3), &options, &plot).is_err());
+}
+
+/// Both gradient panels draw their grid above the objective bands, as a Matplotlib axes does.
+#[test]
+fn gradient_panels_draw_the_grid_above_the_objective_bands() {
+    let fixture = GradientFixture::new(None);
+    let steps = fixture.steps();
+    let nodes: Vec<f64> = vec![-1.0, 0.0, 1.0, 2.0, 3.0];
+    let values =
+        Array2::from_shape_fn((5, 5), |(j, i)| (nodes[i] - 2.0).powi(2) + nodes[j].powi(2));
+    let grid = LandscapeGrid::from_values(0, 1, nodes.clone(), nodes, values).unwrap();
+    let levels = grid.quantile_levels(6).unwrap();
+    let contour = grid.background(&levels, &FieldLimits::default()).unwrap();
+    let data = GradientProgressData {
+        initial_point: fixture.initial.view(),
+        steps: &steps,
+        lower: fixture.lower.view(),
+        upper: fixture.upper.view(),
+        contour: Some(&contour),
+    };
+    let options = GradientProgressOptions::default();
+    let svg = gradient_progress_svg(&data, Some(0), &options, &FigureOptions::default())
+        .unwrap()
+        .svg;
+    // The local view and the global panel each draw their bands and then a grid.
+    let band = "class=\"objective-band\"";
+    let panels: Vec<&str> = svg
+        .split("<svg x=\"")
+        .filter(|panel| panel.contains(band))
+        .collect();
+    assert_eq!(panels.len(), 2);
+    for panel in panels {
+        let after_bands = &panel[panel.rfind(band).unwrap()..];
+        assert!(after_bands.contains("class=\"grid\""));
+    }
 }
 
 /// Three-dimensional gradient progress frames keep the root size of the static view.
@@ -1157,7 +1192,12 @@ fn narrow_population_figure_wraps_its_count_note() {
     let lines: Vec<&Node> = texts
         .into_iter()
         .filter(|text| {
-            text.attribute("font-size") == Some("24") && text.attribute("fill") == Some("#444444")
+            text.attribute("font-size")
+                .and_then(|size| size.parse::<f64>().ok())
+                == Some(24.0)
+                && text
+                    .attribute("fill")
+                    .is_some_and(|fill| fill.eq_ignore_ascii_case("#444444"))
         })
         .collect();
     assert!(lines.len() >= 2, "the count note does not wrap");
@@ -1176,4 +1216,95 @@ fn narrow_population_figure_wraps_its_count_note() {
         .parse()
         .unwrap();
     assert!(last < height, "the last note line lies outside the figure");
+}
+
+/// Return the root width and the `(x, y)` corner of each panel of a composed figure.
+fn panel_corners(plot: &SvgPlot) -> (f64, Vec<(f64, f64)>) {
+    let root = parse(plot);
+    let number = |node: &Node, key: &str| -> f64 { node.attribute(key).unwrap().parse().unwrap() };
+    let corners = root
+        .panels()
+        .iter()
+        .map(|panel| (number(panel, "x"), number(panel, "y")))
+        .collect();
+    (number(&root, "width"), corners)
+}
+
+/// The gradient and objective pairs fill the view width: side by side at full width, stacked in
+/// a single column.
+#[test]
+fn progress_pairs_fit_the_view_width() {
+    use designopt_plotting::style::{FigureColumn, FigureShape};
+    let fixture = GradientFixture::new(None);
+    let steps = fixture.steps();
+    let gradient = GradientProgressData {
+        initial_point: fixture.initial.view(),
+        steps: &steps,
+        lower: fixture.lower.view(),
+        upper: fixture.upper.view(),
+        contour: None,
+    };
+    let path = array![[0.8, 0.8], [0.5, 0.6], [0.2, 0.3], [0.0, 0.1]];
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let objective = ObjectiveProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2, 3],
+        objective: &[1.92, 0.77, 0.14, 0.02],
+        lower: lower.view(),
+        upper: upper.view(),
+        populations: None,
+        contours: &[],
+    };
+    for column in [FigureColumn::Full, FigureColumn::Single] {
+        let figure = FigureOptions::with_shape(FigureShape::GoldenLandscape, column);
+        let plots = [
+            gradient_progress_svg(
+                &gradient,
+                None,
+                &GradientProgressOptions::default(),
+                &figure,
+            ),
+            objective_progress_svg(
+                &objective,
+                None,
+                &ObjectiveProgressOptions::default(),
+                &figure,
+            ),
+        ];
+        for plot in plots {
+            let (width, corners) = panel_corners(&plot.unwrap());
+            assert_eq!(width, f64::from(figure.width));
+            assert_eq!(corners.len(), 2);
+            let ((x0, y0), (x1, y1)) = (corners[0], corners[1]);
+            if column == FigureColumn::Full {
+                assert_eq!((x0, x1, y0), (0.0, 320.0, y1));
+            } else {
+                assert_eq!((x0, x1), (0.0, 0.0));
+                assert!(y1 > y0);
+            }
+        }
+    }
+}
+
+/// The default six-variable objective view renders its static view and every frame at one size.
+#[test]
+fn six_variable_objective_frames_share_one_size() {
+    let path = Array2::from_shape_fn((4, 6), |(row, _)| [0.8, 0.5, 0.2, 0.1][row]);
+    let (lower, upper) = (Array1::from_elem(6, -1.0), Array1::from_elem(6, 1.0));
+    let data = ObjectiveProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2, 3],
+        objective: &[1.92, 0.77, 0.14, 0.02],
+        lower: lower.view(),
+        upper: upper.view(),
+        populations: None,
+        contours: &[],
+    };
+    let options = ObjectiveProgressOptions::default();
+    let figure = FigureOptions::default();
+    let size = root_size(&objective_progress_svg(&data, None, &options, &figure).unwrap());
+    for frame in 0..4 {
+        let plot = objective_progress_svg(&data, Some(frame), &options, &figure).unwrap();
+        assert_eq!(root_size(&plot), size, "frame {frame}");
+    }
 }

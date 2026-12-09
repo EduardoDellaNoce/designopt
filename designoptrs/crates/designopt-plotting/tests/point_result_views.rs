@@ -810,6 +810,35 @@ fn scalarized_views_count_unavailable_values_and_reject_one_column() {
     assert!(scalarized(&limit, &scalars).is_ok());
 }
 
+/// Projection panels share one left margin and the key band, so all have one data width.
+#[test]
+fn projection_panels_keep_one_data_width_beside_the_shared_key() {
+    // The ranges of f3 need tick labels of another width than those of f2.
+    let base = array![[0.0, 0.0, 0.0], [0.25, 0.5, 0.125], [1.0, 1.0, 0.25]];
+    let svg = scalarized(&base, &[0.5, 0.25, 0.5]).unwrap().svg;
+    // Return `(width, height, has key)` of the data area of each nested panel.
+    let areas: Vec<(String, String, bool)> = svg
+        .split("<svg x=\"")
+        .skip(1)
+        .filter_map(|panel| {
+            let rect = &panel[panel.find("-data\"><rect ")?..];
+            let value = |name: &str| {
+                let text = rect.split(&format!("{name}=\"")).nth(1).unwrap();
+                text[..text.find('"').unwrap()].to_string()
+            };
+            Some((value("width"), value("height"), panel.contains("Gradient")))
+        })
+        .collect();
+    let key = areas.iter().find(|area| area.2).unwrap();
+    // The projection panels share the data height of the key panel.
+    let projections: Vec<_> = areas.iter().filter(|area| area.1 == key.1).collect();
+    assert_eq!(projections.len(), 3);
+    assert!(
+        projections.iter().all(|area| area.0 == key.0),
+        "{projections:?}"
+    );
+}
+
 /// The end labels of a continuous key have at least the decimals of its tick labels, so an end
 /// does not look rounded (#34); an end beside whole ticks keeps its own decimals.
 #[test]

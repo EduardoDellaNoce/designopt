@@ -762,12 +762,17 @@ fn legend_keys(
     if two && region_label.is_none() {
         keys.push(Key::Break);
     }
+    // A key glyph has the size of the markers of the first panel.
+    let point_size = panels.first().map_or(0.0, |panel| panel.point_size);
     for class in class_keys(panels, legend) {
-        let (shape, _) = class.marker();
+        let (shape, factor) = class.marker();
         keys.push(Key::Glyph {
             text: class.label().into(),
             shape,
             paint: class.paint(class_color(panels, class)),
+            radius: radius_of(
+                point_size * factor * crate::projection::matplotlib_area_factor(shape),
+            ),
         });
     }
     keys

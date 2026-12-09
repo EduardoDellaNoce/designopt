@@ -14,7 +14,9 @@ use crate::frame::{
     Handle, ItemCount, Omission, OpenShape, Shape, marker_svg, number, open_shape_svg,
 };
 use crate::landscape::ObjectiveBackground;
-use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
+use crate::style::{
+    BLUE, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, fitted_columns, hex, item_color,
+};
 use crate::{
     Axis, Camera3d, Decor, FigureOptions, Label3d, Line3d, LineLayer, LinePattern, Point3d,
     PointRole, Result, Scene3d, SceneMarker, SvgPlot, invalid,
@@ -260,9 +262,13 @@ const WINDOW_MIN_DRAWN: f64 = 0.02;
 /// nonzero gradient can remain at a bound-constrained optimum when the bounds block descent.
 ///
 /// `frame: None` draws the static view, which equals the last frame; `frame: Some(k)` draws step
-/// `k`. `figure.width` sets the width of each panel; the figure is golden landscape (ISO
-/// landscape, sqrt 2, for three variables), which sets the panel height. `figure.max_points` bounds the drawn records, and a nonempty `figure.title`
-/// replaces the generated title. Each panel names and limits its own axes. The [crate docs](crate) state the rules that all progress views share.
+/// `k`. `figure.width` is the width of the whole view. The two panels stand side by side, and the
+/// figure is golden landscape (ISO landscape, sqrt 2, for three variables). When a column would be
+/// narrower than 300 pixels, the panels stack, local panel first, and the figure is double
+/// portrait. The shape sets the panel height.
+/// `figure.max_points` bounds the drawn records, and a nonempty `figure.title` replaces the
+/// generated title. Each panel names and limits its own axes. The [crate docs](crate) state the
+/// rules that all progress views share.
 ///
 /// # Panels
 ///
@@ -278,7 +284,8 @@ const WINDOW_MIN_DRAWN: f64 = 0.02;
 ///   then the end of each step), landmark designs ("accepted design", or "1 of every {stride}"
 ///   above 40 path rows) below the path, the open "start" circle, the dark "step end" disk of the
 ///   shown step, the "final design" diamond on the last frame, and the dashed outline of the
-///   local window at its true size, named "local view (left panel)" by a leader. A window
+///   local window at its true size, named "local view (left panel)" ("upper panel" when the
+///   panels stack) by a leader. A window
 ///   narrower than 2 % of the larger whole-space span would hide under the markers at its center,
 ///   so only a vertical leader then points to it.
 ///
@@ -393,13 +400,19 @@ pub fn gradient_progress_svg(
     let note = legend_title(step, options.arrow_scale, geometry, reserve_grey, shaded);
     // Each panel holds a square plot below its legend, so the figure is golden landscape, as in
     // DesignOptPy. Three-dimensional boxes need more height for the same width, so three
-    // variables take the ISO landscape shape (sqrt 2).
-    let shape = if n == 3 {
-        crate::style::FigureShape::IsoLandscape
-    } else {
-        crate::style::FigureShape::GoldenLandscape
+    // variables take the ISO landscape shape (sqrt 2). Stacked panels keep about the cell shape
+    // of the side-by-side panels; the tallest figure shape, double portrait, is the nearest.
+    let columns = fitted_columns(figure.width, 2);
+    let shape = match (n == 3, columns == 2) {
+        (_, false) => FigureShape::DoublePortrait,
+        (true, true) => FigureShape::IsoLandscape,
+        (false, true) => FigureShape::GoldenLandscape,
     };
-    let size = shaped_cell(figure, 0, 1, 2, shape);
+    let cell = FigureOptions {
+        width: figure.width / columns as u32,
+        ..figure.clone()
+    };
+    let size = shaped_cell(&cell, 0, 3 - columns, columns, shape);
     let (left, right) = if n == 2 {
         // Each legend sits directly above its square plot, and both panels sit at the bottom of
         // their cells, so the two plots share their top and bottom edges.
@@ -440,6 +453,7 @@ pub fn gradient_progress_svg(
         .map(arrows)
         .reduce(ItemCount::max)
         .expect("checked: at least one step")];
+    // The whole-space panel stands right of the local panel, or below it in one column.
     compose(
         &title,
         Captions {
@@ -449,8 +463,8 @@ pub fn gradient_progress_svg(
         },
         figure.text(),
         size,
-        1,
-        2,
+        3 - columns,
+        columns,
         vec![
             Placed {
                 plot: left,
@@ -459,8 +473,8 @@ pub fn gradient_progress_svg(
             },
             Placed {
                 plot: right,
-                row: 0,
-                column: 1,
+                row: 2 - columns,
+                column: columns - 1,
             },
         ],
     )
@@ -517,7 +531,7 @@ fn final_label(animated: bool) -> String {
     }
 }
 
-/// Draw the left panel of a two-variable run: the local view of step `k`.
+/// Draw the local panel of a two-variable run: the local view of step `k`.
 #[allow(
     clippy::too_many_arguments,
     reason = "Data, options, names, frame geometry, frame, legend title, frame kind, figure options, and size are distinct panel inputs."
@@ -613,16 +627,9 @@ fn local_panel(
     };
     let mut canvas = fitted_canvas(&panel, &panel_axes, x, y, decor)?;
     if let Some(contour) = data.contour {
-        // Grey marks the space outside the bounds, where the objective field ends.
-        let (x0, y0) = (canvas.left, canvas.top);
-        write!(
-            canvas.svg,
-            "<rect x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\" fill-opacity=\"0.45\"/>",
-            canvas.width,
-            canvas.height,
-            hex(PHASE_COLOR)
-        )
-        .unwrap();
+        // Grey marks the space outside the bounds, where the objective field ends: one path of
+        // the data area and the bounds rectangle under the even-odd rule leaves the inside
+        // unpainted, so the grid stays visible there.
         let clamp = |v: f64, axis: Axis| v.clamp(axis.low, axis.high);
         let (a, b) = (
             canvas.point(clamp(data.lower[0], x), clamp(data.upper[1], y)),
@@ -630,11 +637,18 @@ fn local_panel(
         );
         write!(
             canvas.svg,
-            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"#ffffff\"/>",
+            "<path d=\"M{:.2},{:.2}h{:.2}v{:.2}h{:.2}ZM{:.2},{:.2}H{:.2}V{:.2}H{:.2}Z\" fill=\"{}\" fill-opacity=\"0.45\" fill-rule=\"evenodd\"/>",
+            canvas.left,
+            canvas.top,
+            canvas.width,
+            canvas.height,
+            -canvas.width,
             a.0,
             a.1,
-            (b.0 - a.0).max(0.0),
-            (b.1 - a.1).max(0.0)
+            b.0.max(a.0),
+            b.1.max(a.1),
+            a.0,
+            hex(PHASE_COLOR)
         )
         .unwrap();
         contour.draw(&mut canvas, 1.0);
@@ -767,7 +781,7 @@ fn landmark_label(stride: usize) -> String {
     }
 }
 
-/// Draw the right panel of a two-variable run: the whole design space through frame `k`.
+/// Draw the whole-space panel of a two-variable run: the whole design space through frame `k`.
 #[allow(
     clippy::too_many_arguments,
     reason = "Data, options, names, frame geometry, spans, frame, frame kind, figure options, and size are distinct panel inputs."
@@ -1016,22 +1030,41 @@ fn whole_panel(
     )
     .unwrap();
     let size = canvas.text.text * 11.0 / 12.0;
+    // The local panel stands left of this panel, or above it in one column.
+    let label = if fitted_columns(figure.width, 2) == 2 {
+        "local view (left panel)"
+    } else {
+        "local view (upper panel)"
+    };
+    // The label starts beside the leader tip, on the side that the leader points to. The data
+    // area clips it, so it then moves inside that area, with room for its halo; the tip stays.
+    let label_width = crate::fonts::text_width(label, size);
+    let preferred = if toward[0] > 0.0 {
+        tip.0 + 2.0
+    } else if toward[0] < 0.0 {
+        tip.0 - 2.0 - label_width
+    } else {
+        tip.0 - label_width / 2.0
+    };
+    let baseline = if toward[1] > 0.0 {
+        tip.1
+    } else {
+        tip.1 + size * 0.8
+    };
+    // The ascent of the text is about 0.8 and its descent about 0.25 of the font size.
+    let pad = 4.0;
+    let left = preferred
+        .min(canvas.left + canvas.width - pad - label_width)
+        .max(canvas.left + pad);
+    let baseline = baseline
+        .min(canvas.top + canvas.height - pad - 0.25 * size)
+        .max(canvas.top + pad + 0.8 * size);
     halo_text(
         &mut window,
-        tip.0 + 2.0 * toward[0],
-        if toward[1] > 0.0 {
-            tip.1
-        } else {
-            tip.1 + size * 0.8
-        },
-        if toward[0] > 0.0 {
-            "start"
-        } else if toward[0] < 0.0 {
-            "end"
-        } else {
-            "middle"
-        },
-        "local view (left panel)",
+        left,
+        baseline,
+        "start",
+        label,
         NEUTRAL_COLOR,
         size,
     );
@@ -1168,7 +1201,7 @@ fn position(values: ArrayView1<'_, f64>) -> [f64; 3] {
     [values[0], values[1], values[2]]
 }
 
-/// Draw the left panel of a three-variable run: the local view of step `k` in its cubic window.
+/// Draw the local panel of a three-variable run: the local view of step `k` in its cubic window.
 #[allow(
     clippy::too_many_arguments,
     reason = "Data, options, names, frame geometry, frame, legend title, frame kind, figure options, and size are distinct panel inputs."

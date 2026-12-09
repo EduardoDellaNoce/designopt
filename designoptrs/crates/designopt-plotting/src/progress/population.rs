@@ -11,7 +11,8 @@ use super::{
 use crate::diagnostic::label_check;
 use crate::fonts::text_width;
 use crate::frame::{
-    Handle, ItemCount, LegendEntry, Omission, Shape, draw_legend, marker_with_edge, open_marker_svg,
+    Handle, ItemCount, LegendEntry, Omission, Shape, draw_legend, legend_columns, marker_with_edge,
+    open_marker_svg,
 };
 use crate::landscape::ObjectiveBackground;
 use crate::population_stages::{ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
@@ -756,7 +757,7 @@ fn compose_matrix(
     })
 }
 
-/// Return a cell document of `cell` pixels that lists the legend `entries` one per row, from
+/// Return a cell document of `cell` pixels that lists the legend `entries` in one column, from
 /// `left` pixels and from the top of the data areas (26 pixels), with markers of radius `radius`.
 fn legend_cell(
     entries: &[LegendEntry],
@@ -766,29 +767,20 @@ fn legend_cell(
     size: f64,
 ) -> SvgPlot {
     let mut svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\"><g class=\"figure-legend\" font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\"><g class=\"figure-legend\" font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\" transform=\"translate({left:.1},0)\">",
         cell.0, cell.1
     );
-    for (index, entry) in entries.iter().enumerate() {
-        // `draw_legend` centers a row in its width; a row as wide as its entry starts at 0.
-        let handle = if matches!(entry.handle, Handle::Patch { .. }) {
-            30.0
-        } else {
-            14.0
-        };
-        let width = handle + 6.0 + text_width(&entry.text, size);
-        write!(svg, "<g transform=\"translate({left:.1},0)\">").unwrap();
-        draw_legend(
-            &mut svg,
-            std::slice::from_ref(entry),
-            &[vec![0]],
-            width,
-            26.0 + 1.5 * size * index as f64,
-            Some((radius, 1.0)),
-            size,
-        );
-        svg.push_str("</g>");
-    }
+    // `draw_legend` centers the grid in its width; a width equal to the grid starts it at 0.
+    let grid = legend_columns(entries, 1, size);
+    draw_legend(
+        &mut svg,
+        entries,
+        &grid,
+        grid.width,
+        26.0,
+        Some((radius, 1.0)),
+        size,
+    );
     svg.push_str("</g></svg>");
     SvgPlot {
         svg,

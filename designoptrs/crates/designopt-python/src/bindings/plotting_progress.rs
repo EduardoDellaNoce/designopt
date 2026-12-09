@@ -73,7 +73,9 @@ fn py_population_matrix_pairs(
 /// nonfinite values are skipped and counted), and the bounds. Optional `populations` gives the
 /// population of each path row. Optional `contours` holds the `ObjectiveBackground`
 /// of shown pairs; each background names its pair. `line_type` ("line", "stairs", "stem", "semilogx", "semilogy",
-/// or "loglog") sets the objective panel; each panel chooses its own scales.
+/// or "loglog") sets the objective panel; each panel chooses its own scales. `figure.width` is
+/// the width of the whole view; the panel columns share it, and the panels stack in fewer columns
+/// when a column would be narrower than 300 pixels.
 #[pyfunction(name="objective_progress_svg",signature=(path,iterations,objective,lower,upper,*,populations=None,contours=None,frame=None,algorithm=None,selected_pairs=None,panel_budget=None,include_legend=true,include_arrow=true,arrow_scale=0.01,line_type="line",variable_names=None,use_design_space_as_axis_limits=true,background_label="objective",figure=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -150,7 +152,9 @@ struct StepArrays {
 /// `iteration` (one-based), `starting_point`, `point`, `gradient`, and `search_direction`; a
 /// nonfinite gradient or direction entry omits that arrow and counts it in `skipped`), the
 /// bounds, and an optional `contour` (`ObjectiveBackground` of pair `[0, 1]`; two variables only). `arrow_scale=None` draws
-/// each vector as long as the step; a finite value multiplies both stored vectors.
+/// each vector as long as the step; a finite value multiplies both stored vectors. `figure.width`
+/// is the width of the whole view; the two panels stack, local panel first, when a column would
+/// be narrower than 300 pixels.
 #[pyfunction(name="gradient_progress_svg",signature=(initial_point,steps,lower,upper,*,contour=None,frame=None,optimization_method="Conjugate gradient",design_variable_names=None,arrow_scale=None,use_design_space_as_axis_limits=true,figure=None))]
 #[allow(
     clippy::too_many_arguments,

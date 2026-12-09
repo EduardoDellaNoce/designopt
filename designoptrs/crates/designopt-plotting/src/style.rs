@@ -406,6 +406,18 @@ pub fn figure_size(shape: FigureShape, column: FigureColumn) -> [u32; 2] {
     }
 }
 
+/// Narrowest column in pixels of a multi-panel view whose `figure.width` is the width of the
+/// whole view: a panel with its legend and axis labels needs it at the text sizes of the full
+/// width class.
+pub(crate) const MIN_COLUMN_WIDTH: u32 = 300;
+
+/// Return the column count of a view `width` pixels wide that has up to `columns` panel columns:
+/// the most columns of at least [`MIN_COLUMN_WIDTH`] pixels, at least one. A narrow view thus
+/// stacks its panels in one column instead of shrinking them below a legible size.
+pub(crate) fn fitted_columns(width: u32, columns: usize) -> usize {
+    ((width / MIN_COLUMN_WIDTH) as usize).clamp(1, columns.max(1))
+}
+
 /// Return the height in pixels of the shape at `width` whose side ratio is nearest to
 /// `width / natural_height`.
 ///

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{GradientProgressData, GradientStep, frame_arrow_scales, frame_geometry, full_limits};
+use crate::svg_elements;
 use ndarray::Array1;
 use serde_json::Value;
 use std::path::Path;
@@ -114,5 +115,91 @@ fn automatic_arrow_scales_match_reference_vectors() {
                 close(geometry.center[c] + geometry.half, expected[1], &what);
             }
         }
+    }
+}
+
+/// The leader label of the local view stays inside the data area of the whole-space panel.
+#[test]
+fn local_view_label_stays_inside_the_data_area() {
+    use crate::style::{FigureColumn, FigureShape};
+    let rows = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 1.0]];
+    let row = |k: usize| Array1::from(rows[k].to_vec());
+    let owned: Vec<[Array1<f64>; 4]> = (0..3)
+        .map(|k| {
+            let (start, end) = (row(k), row(k + 1));
+            [start.clone(), end.clone(), &start - &end, &end - &start]
+        })
+        .collect();
+    let steps: Vec<GradientStep<'_>> = owned
+        .iter()
+        .enumerate()
+        .map(|(k, [start, end, gradient, direction])| GradientStep {
+            iteration: k + 1,
+            starting_point: start.view(),
+            point: end.view(),
+            gradient: gradient.view(),
+            search_direction: direction.view(),
+        })
+        .collect();
+    let (initial, lower, upper) = (
+        row(0),
+        Array1::from_elem(2, -1.0),
+        Array1::from_elem(2, 3.0),
+    );
+    let data = GradientProgressData {
+        initial_point: initial.view(),
+        steps: &steps,
+        lower: lower.view(),
+        upper: upper.view(),
+        contour: None,
+    };
+    for column in [FigureColumn::Full, FigureColumn::Single] {
+        let figure = crate::FigureOptions::with_shape(FigureShape::GoldenLandscape, column);
+        let plot = super::gradient_progress_svg(
+            &data,
+            Some(0),
+            &super::GradientProgressOptions::default(),
+            &figure,
+        )
+        .unwrap();
+        let elements = svg_elements::elements(&plot.svg);
+        let label = elements
+            .iter()
+            .position(|e| e.name == "text" && e.markup.starts_with("local view ("))
+            .unwrap();
+        // The data area of the label's panel: the last clipping rectangle before the label.
+        let clip = elements[..label]
+            .iter()
+            .rev()
+            .find(|e| e.name == "rect" && e.parent.is_some_and(|p| elements[p].name == "clipPath"))
+            .unwrap();
+        let text = &elements[label];
+        let size = text.number("font-size");
+        let length = crate::fonts::text_width(&text.markup, size);
+        let anchor = text
+            .attributes
+            .get("text-anchor")
+            .map_or("start", String::as_str);
+        let left = text.number("x")
+            - match anchor {
+                "middle" => length / 2.0,
+                "end" => length,
+                _ => 0.0,
+            };
+        let baseline = text.number("y");
+        let (x, y) = (clip.number("x"), clip.number("y"));
+        let (width, height) = (clip.number("width"), clip.number("height"));
+        assert!(
+            left >= x && left + length <= x + width,
+            "{column:?}: label spans [{left:.2}, {:.2}], data area [{x:.2}, {:.2}]",
+            left + length,
+            x + width
+        );
+        // The ascent is about 0.8 and the descent about 0.25 of the font size.
+        assert!(
+            baseline - 0.8 * size >= y && baseline + 0.25 * size <= y + height,
+            "{column:?}: label baseline {baseline:.2} outside [{y:.2}, {:.2}]",
+            y + height
+        );
     }
 }

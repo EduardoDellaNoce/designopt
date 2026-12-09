@@ -12,6 +12,9 @@ use ndarray::{Array1, Array2};
 use serde_json::Value;
 use std::path::Path;
 
+#[path = "support/svg_elements.rs"]
+mod svg_elements;
+
 /// Read one reference vector of this crate.
 fn vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -538,6 +541,86 @@ fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
     assert_eq!(sizes[0], sizes[1]);
 }
 
+/// A grid of square panels that is taller than its shape fits its columns to the panels and
+/// centers them, so no wide empty strip separates the columns.
+#[test]
+fn stage_grid_columns_fit_their_square_panels() {
+    let plot = FigureOptions {
+        width: 1280,
+        height: 906,
+        ..FigureOptions::default()
+    };
+    assert_columns_fit_their_panels(&plot);
+}
+
+/// A particle-swarm legend wider than the square panels widens the outer margins, not the columns.
+#[test]
+fn swarm_legend_wider_than_the_panels_widens_the_outer_margins() {
+    assert_columns_fit_their_panels(&FigureOptions::default());
+}
+
+/// A narrow 3-D or 4-D particle-swarm view renders when no figure shape keeps the 200-pixel cells.
+#[test]
+fn narrow_swarm_views_render_without_a_reachable_shape() {
+    let plot = FigureOptions {
+        width: 340,
+        ..FigureOptions::default()
+    };
+    for d in [3, 4] {
+        let (lower, upper, swarm) = six_member_history(PopulationStage::ParticleSwarm, d);
+        let history = history_of(&lower, &upper, vec![swarm[0].view()]);
+        for frame in [None, Some(0)] {
+            population_stage_svg(&history, frame, None, &named(d), &plot)
+                .unwrap_or_else(|e| panic!("{d}-D, frame {frame:?}: {e}"));
+        }
+    }
+}
+
+/// Check that the 3 by 2 particle-swarm stage grid in `plot` has adjacent columns, equal outer
+/// margins, and only the frame margin right of each data area.
+fn assert_columns_fit_their_panels(plot: &FigureOptions) {
+    let (lower, upper, swarm) = six_member_history(PopulationStage::ParticleSwarm, 4);
+    let history = history_of(&lower, &upper, vec![swarm[0].view()]);
+    let svg = population_stage_svg(&history, None, None, &named(4), plot)
+        .unwrap()
+        .svg;
+    let elements = svg_elements::elements(&svg);
+    // Each panel is a nested `svg`; its data area is the rectangle of its `…-data` clip path.
+    let panels: Vec<[f64; 4]> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.name == "clipPath" && e.attributes["id"].ends_with("-data"))
+        .map(|(i, _)| {
+            let rect = elements
+                .iter()
+                .find(|e| e.parent == Some(i) && e.name == "rect")
+                .expect("data rectangle");
+            let mut panel = elements[i].parent;
+            while let Some(k) = panel.filter(|&k| elements[k].name != "svg") {
+                panel = elements[k].parent;
+            }
+            let panel = &elements[panel.expect("panel")];
+            [
+                panel.number("x"),
+                panel.number("width"),
+                rect.number("x"),
+                rect.number("width"),
+            ]
+        })
+        .collect();
+    assert_eq!(panels.len(), 6, "a 3 by 2 grid");
+    for [_, width, left, data_width] in &panels {
+        let spare = width - left - data_width;
+        // The right margin of a frame is 24 pixels; tick labels can add a few more.
+        assert!(spare < 32.0, "{spare} pixels right of a data area");
+    }
+    // Panels fill the grid row by row: panel 0 is in the left column, panel 1 in the right.
+    let ([x0, w0, ..], [x1, w1, ..]) = (panels[0], panels[1]);
+    assert!((x1 - x0 - w0).abs() < 1.0, "columns at {x0} and {x1}");
+    let right = elements[0].number("width") - x1 - w1;
+    assert!((x0 - right).abs() < 1.0, "outer margins {x0} and {right}");
+}
+
 /// Absent legend entries fade in frames and leave the static view; the global best is optional.
 #[test]
 fn absent_legend_entries_fade_in_frames_and_leave_the_static_view() {
@@ -680,4 +763,97 @@ fn invalid_stage_inputs_are_rejected_before_drawing() {
         &options,
         &plot
     ));
+}
+
+/// Stage legend keys are 1.6 legend sizes long and copy the radius of their plotted circles.
+#[test]
+fn stage_keys_follow_the_legend_size_and_the_plotted_radius() {
+    let (lower, upper, swarm) = six_member_history(PopulationStage::ParticleSwarm, 2);
+    let history = history_of(&lower, &upper, vec![swarm[0].view()]);
+    let plot = FigureOptions {
+        legend_font_size: 20.0,
+        ..FigureOptions::default()
+    };
+    let svg = population_stage_svg(&history, Some(0), None, &named(2), &plot)
+        .unwrap()
+        .svg;
+    let elements = svg_elements::elements(&svg);
+    // The links key is the path just before its entry text: 1.6 times 20 pixels long.
+    let text = elements
+        .iter()
+        .position(|e| e.name == "text" && e.markup.starts_with("links to its"))
+        .unwrap();
+    let key = &elements[text - 1];
+    assert_eq!(key.name, "path");
+    let length = horizontal_extent(&key.attributes["d"]);
+    assert!((length - 32.0).abs() < 0.01, "{length}");
+    // Each circle style (fill, outline, and dashes) has one radius, in the panel and in its key.
+    let mut radii: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
+    for circle in elements.iter().filter(|e| e.name == "circle") {
+        let mut style = circle.attributes.clone();
+        for place in ["cx", "cy", "r"] {
+            style.remove(place);
+        }
+        let radius = circle.number("r");
+        let entry = radii.entry(format!("{style:?}")).or_default();
+        if !entry.iter().any(|&r| (r - radius).abs() < 0.01) {
+            entry.push(radius);
+        }
+    }
+    assert!(radii.values().all(|r| r.len() == 1), "{radii:?}");
+}
+
+/// Return the horizontal extent of an SVG path of straight segments (`M`, `L`, `H`, `V`, and
+/// their relative forms).
+fn horizontal_extent(d: &str) -> f64 {
+    let mut commands: Vec<(char, Vec<f64>)> = Vec::new();
+    let mut number = String::new();
+    let flush = |number: &mut String, commands: &mut Vec<(char, Vec<f64>)>| {
+        if !number.is_empty() {
+            let value = number.parse().expect("path number");
+            commands.last_mut().expect("path command").1.push(value);
+            number.clear();
+        }
+    };
+    for c in d.chars() {
+        if c.is_ascii_alphabetic() && c != 'e' && c != 'E' {
+            flush(&mut number, &mut commands);
+            commands.push((c, Vec::new()));
+        } else if c == ',' || c.is_whitespace() {
+            flush(&mut number, &mut commands);
+        } else if c == '-' && !number.is_empty() && !number.ends_with(['e', 'E']) {
+            flush(&mut number, &mut commands);
+            number.push(c);
+        } else {
+            number.push(c);
+        }
+    }
+    flush(&mut number, &mut commands);
+    let mut x = 0.0;
+    let mut xs = Vec::new();
+    for (command, values) in commands {
+        match command {
+            'M' | 'L' => values.chunks(2).for_each(|p| {
+                x = p[0];
+                xs.push(x);
+            }),
+            'm' | 'l' => values.chunks(2).for_each(|p| {
+                x += p[0];
+                xs.push(x);
+            }),
+            'H' => values.iter().for_each(|&v| {
+                x = v;
+                xs.push(x);
+            }),
+            'h' => values.iter().for_each(|&v| {
+                x += v;
+                xs.push(x);
+            }),
+            'V' | 'v' => {}
+            other => panic!("unsupported path command {other}"),
+        }
+    }
+    let low = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    high - low
 }

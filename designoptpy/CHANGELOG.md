@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `plot_data_scatter_full` targets three tick intervals on each matrix axis and keeps the
+  Matplotlib minimum of two ticks. A narrow range such as 250 to 290 gets the labels 260 and
+  280, not five labels that run together.
 - SSO callout leaders (`_label_iterations`) weigh each marker that they cross or graze,
   without the cap of 3, and coincident markers count once. A leader through a dense marker
   cluster now ranks below a leader past one marker. Leaders lie below the markers and the
@@ -17,7 +20,6 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   batch comparison, sensitivity, cost, final-value, and box/component comparison figures, where
   the note ends the caption. New in `designoptpy.core.plotting.figures`: `ItemCount`,
   `omission_note`, and `set_omission_note`.
-
 - `plot_point_optimization_contour_2d` draws an equal-scale map in the ISO landscape shape,
   not a square: the key beside the map took width, so the square figure left white bands above
   and below the map. The map now takes about 85 % of the figure height instead of 68 %.

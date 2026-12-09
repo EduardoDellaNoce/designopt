@@ -4,10 +4,14 @@
 //! Multi-panel figure frame of the SSO run-history, comparison, and region-evolution views.
 
 use crate::fonts::text_width;
-use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten};
+use crate::frame::{
+    GlyphPaint, LegendGrid, Ticks, column_groups, glyph_svg, handle_spots, line_color,
+    scale_by_power_of_ten,
+};
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, GRID_PIXELS,
-    MUTED_TEXT, MarkerShape, SPINE_PIXELS, TEXT, hex, nearest_shape_height,
+    LEGEND_COLUMN_GAP, LEGEND_HANDLE_GAP, LEGEND_HANDLE_LENGTH, MUTED_TEXT, MarkerShape,
+    SPINE_PIXELS, TEXT, hex, nearest_shape_height,
 };
 use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, escape, invalid, label_markup};
 use std::fmt::Write;
@@ -620,10 +624,23 @@ pub(crate) struct Panel {
     /// at least this high: a fitted shape frame ([`shape_frame`]) scales all its rows, and takes
     /// a taller shape when the stack needs more room.
     pub(crate) min_height: f64,
-    /// Center the vertical axis label on the gap between this panel and the panel of the next
-    /// row, not on this panel: the shared label of an even stack of panels then sits at the
-    /// middle of the stack.
-    pub(crate) label_on_gap_below: bool,
+    /// Where the vertical axis label is centered (see [`LabelCenter`]).
+    pub(crate) label_center: LabelCenter,
+}
+
+/// Where a panel centers its vertical axis label. A label that names more than one panel stands
+/// at the middle of them, so the reader relates it to all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LabelCenter {
+    /// The middle of the panel. This is the default.
+    #[default]
+    Own,
+    /// The gap between this panel and the same-column panel of the next row: the shared label of
+    /// an even stack of panels then sits at the middle of the stack.
+    GapBelow,
+    /// The middle of the union of this panel and the same-column panel of the row above: the
+    /// label of a broken axis (an upper strip above this main panel) names both parts.
+    WithRowAbove,
 }
 
 impl Panel {
@@ -651,7 +668,7 @@ impl Panel {
             label_size: None,
             label_color: None,
             min_height: 0.0,
-            label_on_gap_below: false,
+            label_center: LabelCenter::Own,
         }
     }
 
@@ -706,20 +723,24 @@ impl PanelRow {
     }
 }
 
-/// One legend entry.
+/// One legend entry. Every handle is [`LEGEND_HANDLE_LENGTH`] legend sizes long, so the texts
+/// of a legend column align. A glyph takes the radius of the glyphs that it keys in the panels,
+/// so the key and the data look alike (see [`handle_spots`] for small radii).
 #[derive(Clone, Debug)]
 pub(crate) enum Key {
-    /// A short line with an optional glyph.
+    /// A short line with an optional glyph: shape, paint, and radius in pixels, drawn as
+    /// [`handle_spots`] places it.
     Line {
         text: String,
         stroke: Stroke,
-        glyph: Option<(MarkerShape, GlyphPaint)>,
+        glyph: Option<(MarkerShape, GlyphPaint, f64)>,
     },
-    /// A glyph alone.
+    /// A glyph alone, of `radius` pixels.
     Glyph {
         text: String,
         shape: MarkerShape,
         paint: GlyphPaint,
+        radius: f64,
     },
     /// A short line with a small open arrowhead at its middle, pointing right: the key of a path
     /// with [`Mark::Heads`].
@@ -750,15 +771,18 @@ impl Key {
         }
     }
 
-    /// Width of the entry handle in pixels.
-    fn handle_width(&self) -> f64 {
+    /// Return the width of the entry handle in pixels at the legend size of `text`: the legend
+    /// handle length; a header has no handle and no gap before its text.
+    fn handle_width(&self, text: FrameText) -> f64 {
         match self {
-            Self::Line { .. } | Self::Arrow { .. } | Self::Patch { .. } | Self::Swatches { .. } => {
-                30.0
-            }
-            Self::Glyph { .. } => 14.0,
-            Self::Header { .. } | Self::Break => -6.0,
+            Self::Header { .. } | Self::Break => -LEGEND_HANDLE_GAP * text.legend,
+            _ => LEGEND_HANDLE_LENGTH * text.legend,
         }
+    }
+
+    /// Return the left edge of the entry text in pixels for a handle at `x`.
+    fn text_left(&self, x: f64, text: FrameText) -> f64 {
+        x + self.handle_width(text) + LEGEND_HANDLE_GAP * text.legend
     }
 }
 
@@ -795,14 +819,18 @@ pub(crate) struct FigureSpec {
     pub(crate) options: FrameOptions,
 }
 
-/// Layout choices of a [`FigureSpec`]. The default draws the legend in centered rows above the
-/// panels and caller texts with the markup of the interpreter only.
+/// Layout choices of a [`FigureSpec`]. The default draws the legend as a centered grid above the
+/// panels (see [`legend_grids`]) and caller texts with the markup of the interpreter only.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FrameOptions {
     /// Draw the legend as one left-aligned column at the right of the panels, centered on them,
     /// instead of rows above them. The caller breaks long entry texts into lines, because the
     /// column is as wide as its widest entry.
     pub(crate) legend_beside: bool,
+    /// Column count of each legend grid, whose columns are groups; a grid wider than the figure
+    /// lists its groups one after the other (see [`legend_grids`]). `None` takes the most columns
+    /// that fit the width.
+    pub(crate) legend_columns: Option<usize>,
 }
 
 impl FigureSpec {
@@ -812,11 +840,11 @@ impl FigureSpec {
         if !self.options.legend_beside || self.legend.is_empty() {
             return 0.0;
         }
-        // The widest entry without the space before a next entry, and a margin on each side.
+        // The widest entry and a margin on each side.
         let widest = self
             .legend
             .iter()
-            .map(|key| key_width(key, text) - 18.0)
+            .map(|key| key_width(key, text))
             .fold(0.0, f64::max);
         widest + 16.0
     }
@@ -827,17 +855,15 @@ impl FigureSpec {
         !self.items.is_empty() && self.skipped > 0
     }
 
-    /// Return the legend rows: one entry per row for a legend beside the panels, else the rows
-    /// of [`legend_rows`] at the figure width.
-    fn legend_layout(&self, text: FrameText) -> Vec<Vec<usize>> {
-        if self.options.legend_beside {
-            (0..self.legend.len())
-                .filter(|&index| !matches!(self.legend[index], Key::Break))
-                .map(|index| vec![index])
-                .collect()
+    /// Return the legend grids: one column for a legend beside the panels, else the grids of
+    /// [`legend_grids`] at the figure width.
+    fn legend_layout(&self, text: FrameText) -> Vec<LegendGrid> {
+        let columns = if self.options.legend_beside {
+            Some(1)
         } else {
-            legend_rows(&self.legend, self.width - 32.0, text)
-        }
+            self.options.legend_columns
+        };
+        legend_grids(&self.legend, self.width - 32.0, columns, text)
     }
 }
 
@@ -1072,15 +1098,15 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
     result
 }
 
-/// Return the width of a legend entry at the legend size of `text`, including the space before
-/// the next entry. An entry text with line breaks is as wide as its widest line.
+/// Return the width of a legend entry at the legend size of `text`: handle, gap, and text. An
+/// entry text with line breaks is as wide as its widest line.
 fn key_width(key: &Key, text: FrameText) -> f64 {
     let width = key.markup(text).map_or(0.0, |m| {
         m.split('\n')
             .map(|line| text_width(line, text.legend))
             .fold(0.0, f64::max)
     });
-    key.handle_width() + 6.0 + width + 18.0
+    key.handle_width(text) + LEGEND_HANDLE_GAP * text.legend + width
 }
 
 /// Return the room in pixels that a [`Panel::side_key`] of `keys` needs right of the axes, and its
@@ -1089,7 +1115,7 @@ pub(crate) fn side_key_size(keys: &[Key], text: FigureText) -> [f64; 2] {
     let text = FrameText::of(text);
     let widest = keys
         .iter()
-        .map(|key| key_width(key, text) - 18.0)
+        .map(|key| key_width(key, text))
         .fold(0.0, f64::max);
     [10.0 + widest, keys.len() as f64 * text.legend_row]
 }
@@ -1099,84 +1125,130 @@ fn key_lines(key: &Key, text: FrameText) -> usize {
     key.markup(text).map_or(1, |m| m.split('\n').count())
 }
 
-/// Return the height of the legend rows: each row takes one legend row height (1.5 legend sizes,
-/// 21 pixels by default) per line of its entry with the most lines, so an entry of two lines takes
-/// two rows of height.
-fn legend_height(keys: &[Key], rows: &[Vec<usize>], text: FrameText) -> f64 {
-    rows.iter()
-        .map(|row| {
-            row.iter()
-                .map(|&i| key_lines(&keys[i], text))
-                .max()
-                .unwrap_or(1) as f64
-                * text.legend_row
-        })
+/// Return the height of legend grids: each row takes one legend row height (1.3 legend sizes)
+/// per line of its entry with the most lines, so an entry of two lines takes two rows of height.
+fn legend_height(keys: &[Key], grids: &[LegendGrid], text: FrameText) -> f64 {
+    grids
+        .iter()
+        .flat_map(|grid| &grid.rows)
+        .map(|row| row_height(keys, row, text))
         .sum()
 }
 
-/// Return the height in pixels of the legend rows of a figure `width` pixels wide with the entries
-/// `keys` and the text sizes `text` (see [`FigureSpec::text`]), as [`render`] lays them out: the
-/// rows of [`legend_rows`] with the heights of [`legend_height`]. No entry gives zero.
+/// Return the height of one legend row in pixels (see [`legend_height`]).
+fn row_height(keys: &[Key], row: &[usize], text: FrameText) -> f64 {
+    row.iter()
+        .map(|&i| key_lines(&keys[i], text))
+        .max()
+        .unwrap_or(1) as f64
+        * text.legend_row
+}
+
+/// Return the height in pixels of the legend of a figure `width` pixels wide with the entries
+/// `keys` and the text sizes `text` (see [`FigureSpec::text`]), as [`render`] lays it out: the
+/// grids of [`legend_grids`] with the heights of [`legend_height`]. No entry gives zero.
 pub(crate) fn legend_rows_height(keys: &[Key], width: f64, text: FigureText) -> f64 {
     let text = FrameText::of(text);
-    legend_height(keys, &legend_rows(keys, width - 32.0, text), text)
+    legend_height(keys, &legend_grids(keys, width - 32.0, None, text), text)
 }
 
-/// Split legend entries into rows that fit `available` pixels; a [`Key::Break`] starts a row.
-fn legend_rows(keys: &[Key], available: f64, text: FrameText) -> Vec<Vec<usize>> {
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    let mut used = f64::INFINITY;
-    for (index, key) in keys.iter().enumerate() {
-        if matches!(key, Key::Break) {
-            used = f64::INFINITY;
-            continue;
-        }
-        let size = key_width(key, text);
-        if used + size > available {
-            rows.push(Vec::new());
-            used = 0.0;
-        }
-        rows.last_mut().expect("a row exists").push(index);
-        used += size;
-    }
-    rows
+/// Arrange legend entries in regular grids, one grid per part between two [`Key::Break`]
+/// entries: `columns` columns, or the most that fit `available` pixels for `None` (see
+/// [`LegendGrid::new`]). The column gap is [`LEGEND_COLUMN_GAP`] legend sizes.
+///
+/// The columns of a grid of `columns` columns are groups. When that grid is wider than
+/// `available` pixels, each group takes its own grid below the previous one, without the empty
+/// headers that only hold a place (see [`column_groups`]).
+fn legend_grids(
+    keys: &[Key],
+    available: f64,
+    columns: Option<usize>,
+    text: FrameText,
+) -> Vec<LegendGrid> {
+    let gap = LEGEND_COLUMN_GAP * text.legend;
+    let filler = |index: usize| matches!(&keys[index], Key::Header { text } if text.is_empty());
+    keys.split(|key| matches!(key, Key::Break))
+        .scan(0, |start, part| {
+            let items: Vec<(usize, f64)> = part
+                .iter()
+                .enumerate()
+                .map(|(offset, key)| (*start + offset, key_width(key, text)))
+                .collect();
+            *start += part.len() + 1;
+            Some(match columns {
+                Some(count) => {
+                    let grid = LegendGrid::with_columns(&items, count, gap);
+                    if grid.width <= available {
+                        vec![grid]
+                    } else {
+                        column_groups(&items, count, filler)
+                            .iter()
+                            .map(|group| LegendGrid::new(group, available, gap))
+                            .collect()
+                    }
+                }
+                None => vec![LegendGrid::new(&items, available, gap)],
+            })
+        })
+        .flatten()
+        .filter(|grid| !grid.rows.is_empty())
+        .collect()
 }
 
-/// Draw the handle of a legend entry at `x`, centered on `middle`.
-fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64) {
+/// Draw the handle of a legend entry at `x`, centered on `middle`, at the legend size of `text`.
+fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
+    let length = LEGEND_HANDLE_LENGTH * text.legend;
     match key {
         Key::Line { stroke, glyph, .. } => {
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h30\" fill=\"none\"{}/>",
+                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" fill=\"none\"{}/>",
                 stroke.attributes()
             )
             .unwrap();
-            if let Some((shape, paint)) = glyph {
-                glyph_svg(svg, *shape, x + 15.0, middle, 4.0, *paint);
+            if let Some((shape, paint, radius)) = glyph {
+                for (spot_x, spot_y) in handle_spots(x, middle, *radius, text.legend) {
+                    glyph_svg(svg, *shape, spot_x, spot_y, *radius, *paint);
+                }
             }
         }
         Key::Arrow { stroke, .. } => {
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h30\" fill=\"none\"{}/>",
+                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" fill=\"none\"{}/>",
                 stroke.attributes()
             )
             .unwrap();
-            direction_head(svg, (x, middle), (x + 30.0, middle), &[], 0.0, stroke.color);
+            direction_head(
+                svg,
+                (x, middle),
+                (x + length, middle),
+                &[],
+                0.0,
+                stroke.color,
+            );
         }
-        Key::Glyph { shape, paint, .. } => glyph_svg(svg, *shape, x + 7.0, middle, 4.5, *paint),
+        Key::Glyph {
+            shape,
+            paint,
+            radius,
+            ..
+        } => {
+            for (spot_x, spot_y) in handle_spots(x, middle, *radius, text.legend) {
+                glyph_svg(svg, *shape, spot_x, spot_y, *radius, *paint);
+            }
+        }
         Key::Patch { fill, .. } => {
             let rect = Rect {
                 left: x,
                 top: middle - 6.0,
-                width: 30.0,
+                width: length,
                 height: 12.0,
             };
             fill_rect(svg, rect, fill);
         }
         Key::Swatches { fills, .. } => {
-            let width = 30.0 / fills.len().max(1) as f64;
+            let width = length / fills.len().max(1) as f64;
             for (index, fill) in fills.iter().enumerate() {
                 let rect = Rect {
                     left: x + index as f64 * width,
@@ -1522,6 +1594,10 @@ fn note_line_height(line: &str, text: FrameText) -> f64 {
 /// Every row gets at least the [`Panel::min_height`] of its panels, such as the height of a stack
 /// of line-end names, and the figure grows by the difference. A figure with a
 /// [`FigureSpec::fixed_height`] also keeps every row at 60 pixels or more.
+///
+/// A row whose panels are all [`Panel::square`] does not grow toward the fixed height: a taller
+/// row would only add empty bands between the squares and the legend. The drawing (title, legend,
+/// panels, and notes) is then centered vertically in the fixed height. It can still shrink to fit.
 pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     if let Some(total) = figure.fixed_height
         && !figure.rows.is_empty()
@@ -1529,7 +1605,7 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         let mut adjusted = figure.clone();
         adjusted.fixed_height = None;
         // The text bands do not depend on the data heights, so one proportional step reaches
-        // the fixed height unless a row stops at its minimum.
+        // the fixed height unless a row stops at its minimum or keeps its squares.
         let natural = total_height(&adjusted);
         let data = adjusted
             .rows
@@ -1539,10 +1615,23 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
             .max(f64::MIN_POSITIVE);
         for row in &mut adjusted.rows {
             let floor = row_floor(row);
-            row.height = (row.height + (total - natural) * row.height / data).max(floor);
+            let scaled = row.height + (total - natural) * row.height / data;
+            let squares = row.panels.iter().all(|panel| panel.square);
+            row.height = if squares {
+                scaled.min(row.height)
+            } else {
+                scaled
+            }
+            .max(floor);
         }
-        return render(&adjusted);
+        return draw(&adjusted, Some(total));
     }
+    draw(figure, None)
+}
+
+/// Draw a figure whose rows keep their heights (see [`render`]). With `canvas`, the root is that
+/// many pixels high, or the drawing height when that is more, and the drawing is centered in it.
+fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     // A row that keeps its height still grows to what its panels need; a row that has the room
     // draws as before.
     if figure.rows.iter().any(|row| panel_need(row) > row.height) {
@@ -1550,17 +1639,21 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         for row in &mut grown.rows {
             row.height = row.height.max(panel_need(row));
         }
-        return render(&grown);
+        return draw(&grown, canvas);
     }
     if let Some(fitted) = fit_panel_titles(figure) {
-        return render(&fitted);
+        return draw(&fitted, canvas);
     }
     let text = FrameText::of(figure.text);
     let width = figure.width;
     // A legend beside the panels takes a column at the right; the panels share the rest.
     let beside = figure.beside_width(text);
     let content = width - beside;
-    let mut top = 8.0;
+    // Half the room that the drawing leaves in the canvas goes above it.
+    let offset = canvas.map_or(0.0, |canvas| {
+        (0.5 * (canvas - total_height(figure))).max(0.0)
+    });
+    let mut top = 8.0 + offset;
     let mut title_y = None;
     if !figure.title.is_empty() {
         top += text.title + 4.0;
@@ -1667,7 +1760,8 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         .iter()
         .map(|line| note_line_height(line, text))
         .collect();
-    let height = (notes_top + note_heights.iter().sum::<f64>() + count_band(figure, text)).round();
+    let drawn = (notes_top + note_heights.iter().sum::<f64>() + count_band(figure, text)).round();
+    let height = canvas.map_or(drawn, |canvas| canvas.round().max(drawn));
     // The text sizes set the margins and bands. Margins wider than the figure leave a data area
     // outside it, and huge sizes give a nonfinite or unbounded layout: the text does not fit.
     let inside = |rect: &Rect| {
@@ -1745,43 +1839,44 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         )
         .unwrap();
     }
-    // The legend is one centered block whose rows start at its left edge, as the columns of a
-    // Matplotlib legend do: rows of different lengths then do not stagger.
-    let block = rows
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|&i| key_width(&figure.legend[i], text))
-                .sum::<f64>()
-                - 18.0
-        })
-        .fold(0.0, f64::max);
-    let block_left = ((width - block) / 2.0).max(4.0);
+    // The legend is one centered block whose grids start at its left edge, as the columns of a
+    // Matplotlib legend do.
+    let block = rows.iter().map(|grid| grid.width).fold(0.0, f64::max);
+    let block_left = if figure.options.legend_beside {
+        content + 8.0
+    } else {
+        ((width - block) / 2.0).max(4.0)
+    };
     let mut row_top = legend_top;
-    for row in &rows {
-        let mut x = if figure.options.legend_beside {
-            content + 8.0
-        } else {
-            block_left
-        };
-        for &index in row {
-            let key = &figure.legend[index];
-            // The handle sits at the middle of the entry's lines; each line takes one row.
-            let lines = key_lines(key, text) as f64;
-            draw_key(&mut svg, key, x, row_top + lines * text.legend_row / 2.0);
-            let text_x = x + key.handle_width() + 6.0;
-            for (line_index, line) in key.markup(text).unwrap_or_default().split('\n').enumerate() {
-                write!(
-                    svg,
-                    "<text x=\"{text_x:.2}\" y=\"{:.2}\" font-size=\"{}\">{line}</text>",
-                    row_top + (line_index as f64 + 0.5) * text.legend_row + text.legend * 0.35,
-                    size_text(text.legend),
-                )
-                .unwrap();
+    for grid in &rows {
+        for (row, lefts) in grid.rows.iter().zip(&grid.lefts) {
+            for (&index, entry_left) in row.iter().zip(lefts) {
+                let key = &figure.legend[index];
+                let x = block_left + entry_left;
+                // The handle sits at the middle of the entry's lines; each line takes one row.
+                let lines = key_lines(key, text) as f64;
+                draw_key(
+                    &mut svg,
+                    key,
+                    x,
+                    row_top + lines * text.legend_row / 2.0,
+                    text,
+                );
+                let text_x = key.text_left(x, text);
+                for (line_index, line) in
+                    key.markup(text).unwrap_or_default().split('\n').enumerate()
+                {
+                    write!(
+                        svg,
+                        "<text x=\"{text_x:.2}\" y=\"{:.2}\" font-size=\"{}\">{line}</text>",
+                        row_top + (line_index as f64 + 0.5) * text.legend_row + text.legend * 0.35,
+                        size_text(text.legend),
+                    )
+                    .unwrap();
+                }
             }
-            x += key_width(key, text);
+            row_top += row_height(&figure.legend, row, text);
         }
-        row_top += legend_height(&figure.legend, std::slice::from_ref(row), text);
     }
     for (baseline, heading) in headings {
         write!(
@@ -1794,14 +1889,22 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     }
     for (clip, (row_index, panel_index, rect)) in placed.iter().enumerate() {
         let panel = &figure.rows[*row_index].panels[*panel_index];
-        let mut label_y = rect.top + rect.height / 2.0;
-        if panel.label_on_gap_below
-            && let Some((_, _, next)) = placed
+        // The same-column panel of the row `offset` rows away, when there is one.
+        let neighbor = |offset: isize| {
+            placed
                 .iter()
-                .find(|(row, index, _)| *row == row_index + 1 && *index == *panel_index)
-        {
-            label_y = 0.5 * (rect.top + rect.height + next.top);
-        }
+                .find(|(row, index, _)| {
+                    *row as isize == *row_index as isize + offset && *index == *panel_index
+                })
+                .map(|(_, _, other)| *other)
+        };
+        let label_y = match (panel.label_center, neighbor(1), neighbor(-1)) {
+            (LabelCenter::GapBelow, Some(next), _) => 0.5 * (rect.top + rect.height + next.top),
+            (LabelCenter::WithRowAbove, _, Some(above)) => {
+                0.5 * (above.top + rect.top + rect.height)
+            }
+            _ => rect.top + rect.height / 2.0,
+        };
         draw_panel(&mut svg, panel, *rect, clip, text, label_y);
     }
     let mut baseline = notes_top;
@@ -1821,7 +1924,7 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
             svg,
             "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
             width / 2.0,
-            height - 7.0,
+            drawn - 7.0,
             text.note,
             crate::frame::count_note(figure.items, figure.plotted, figure.skipped)
         )
@@ -2866,11 +2969,11 @@ fn draw_panel(
     for (index, key) in panel.side_key.iter().enumerate() {
         let middle = key_top + (index as f64 + 0.5) * text.legend_row;
         let x = right + 10.0;
-        draw_key(svg, key, x, middle);
+        draw_key(svg, key, x, middle, text);
         write!(
             svg,
             "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\">{}</text>",
-            x + key.handle_width() + 6.0,
+            key.text_left(x, text),
             middle + text.legend * 0.35,
             size_text(text.legend),
             key.markup(text).unwrap_or_default()

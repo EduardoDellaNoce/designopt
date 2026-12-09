@@ -4,12 +4,36 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The vertical label of an axis with an axis-break strip, in the SSO batch and comparison views,
+  is centered on the strip and the main panel together, as in DesignOptPy, not on the main panel.
+- A panel grid with one shared color key reserves the key band in every panel, so all panels keep
+  one data width. The scalarized-objective projections and the pairwise dashboard panels use it.
+  The scalarized-objective projections also share one left margin, so tick labels of different
+  widths keep their data widths equal (except with `equal_aspect`, which sets its own widths).
+- The note "final + n earlier records here" of a projection wraps to the width of the data area
+  and stays inside it, in the muted note color. A narrow panel no longer clips it.
+- A population stage view whose square panels are narrower than its columns, such as the 3 by 2
+  grid of a 4-D swarm, fits the columns to the panels and centers the grid. A particle-swarm
+  legend wider than the panels widens the two outer margins, not the columns. The wide empty strip
+  between the columns is gone.
+- The local view of a gradient step draws its grid, as in DesignOptPy. Every view with filled
+  objective bands draws its grid lines above the bands and below the level lines.
+- Scatter matrix (`scatter_matrix_svg`): only the first column holds vertical tick labels, so the
+  inner columns keep a narrow gutter that still holds half of their widest horizontal tick label;
+  each data area is at least 204 pixels wide (was 280-pixel panels). The histograms take the tick
+  count of the scatter panels, so a column keeps one set of ticks.
+  Markers shrink and fade with the sample count as in DesignOptPy. An empty track splits the
+  design-variable block from the measure block. One count scale (0 and the peak count) marks the
+  shared histogram range on one histogram, with room for its labels at every tick-label size, and
+  a note names it; the per-histogram captions and the "count" name are removed. In the full
+  matrix, the first row has no vertical tick labels.
 - A count note ("records shown: N; omitted as nonfinite: M") appears only when a figure omits an
   item, and a figure of several panels writes at most one, centered at the legend size below
   them. It counts each source item once, also when several panels draw it ("omitted from at
   least one panel"), and wraps to the figure width; an animation reserves the lines of its
   longest note. The dashboard surface counts its grid values in a clause of that note, and an
-  undrawn surface design counts as omitted. The panels no longer repeat a note with M = 0.
+  undrawn surface design counts as omitted. The panels no longer repeat a note with M = 0, and the
+  panels of a population stage view keep no empty note line, so their data areas grow.
   Truss structure figures omit nothing and have no count note.
 - Removed `ProjectionStyle::count_note` and the Python `count_note` style key: the note follows
   the rule above in every view.
@@ -29,7 +53,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - SSO callout leaders (`place_callouts`) weigh each marker that they cross or graze, without the
   cap of 3, and coincident markers count once. A leader through a dense marker cluster now ranks
   below a leader past one marker.
-
 - `designopt-plotting` bundles CMU Serif Roman and Italic (Computer Modern Unicode, SIL Open Font
   License 1.1). PNG and GIF copies draw their text in it on every machine. Layout measures text
   with the glyph widths of these faces instead of a per-character estimate that was about 10 %
@@ -50,6 +73,30 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   class; `FigureOptions::with_shape` sets it. The Python `figure` dict takes a `column` key.
 - Legend gaps and handle lengths are fractions of the legend text size (handle 1.6, handle gap 0.5,
   column gap 1.2, row gap 0.3), so a legend keeps its proportions at every size.
+- Legends with several columns form a regular grid: each column is as wide as its widest entry, so
+  handles and texts of one column align. Entries of unequal width are packed instead when the grid
+  would need more rows. A grid whose columns are groups (the region and mark keys of
+  `classifier_training_svg`, the headed box and component runs of an SSO comparison) lists its
+  groups one after the other when it is wider than the figure. Every legend key is 1.6 legend
+  sizes long.
+- A legend glyph takes the radius of its plotted markers, so a key matches its data. This includes
+  the rings and markers of the population stage views and the class markers of
+  `classifier_training_svg` and `surrogate_sections_svg`, which were enlarged before. A marker
+  under 0.7 of the table marker radius draws three glyphs along the key, also on a line key.
+- A square grid of SSO panels (projection, candidate, evolution) with a fixed height is centered
+  in that height by the frame, together with its legend.
+- `population_stage_svg` takes `figure.width` as the width of the whole view: the grid columns share
+  it. A view narrower than 300 pixels per column stacks its stages, so a single-column figure fits
+  its 340 pixels unless the options set the grid. `figure.height` only starts the layout; the view
+  height follows its content. Pass twice the former panel width to keep a two-column view.
+- `gradient_progress_svg` and `objective_progress_svg` take `figure.width` as the width of the whole
+  view, not of one panel, so the default figure is 640 pixels wide, not 1280. Their panels stack in
+  fewer columns when a column would be narrower than 300 pixels: a single-column pair stacks into a
+  double-portrait figure 340 pixels wide, and an objective triangle that does not fit becomes the
+  grid. Pass the former panel width times the column count to keep a wide view.
+- A grid cell of `objective_progress_svg` grows when its legend needs more room, so the static
+  view and every frame of a many-variable grid render at one size.
+- The "local view" leader label of `gradient_progress_svg` stays inside the whole-space panel.
 - SSO panel titles and row headings take the axis-label size, not a smaller one, and SSO notes take
   the legend size. The SSO run-history, comparison, and batch views follow their width class.
 - Every title, axis label, legend entry, and note goes through one markup rule: a `$...$` span is

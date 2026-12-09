@@ -87,8 +87,8 @@ pub struct TextOptions {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegendOptions {
     /// Font size of the entry texts in points, finite and positive. It replaces
-    /// [`FigureOptions::legend_font_size`], and a legend row is 1.3 times that size high. The entry
-    /// handles keep their size. `None` keeps `FigureOptions::legend_font_size`.
+    /// [`FigureOptions::legend_font_size`]. A legend row is 1.3 times that size high, and the
+    /// entry handles are 1.6 times that size long. `None` keeps `FigureOptions::legend_font_size`.
     pub font_size: Option<f64>,
 }
 
@@ -162,7 +162,7 @@ pub struct ProjectionStyle {
     /// axis spans get equal lengths and the legend does not take height from the plot. A legend
     /// text that is longer than 40 % of the figure width breaks into lines, never inside a value
     /// range such as `0 to 320 m/s^2` or before a count. Default: `false`,
-    /// which draws the legend in centered rows above a data area of the full width.
+    /// which draws the legend in a centered grid above a data area of the full width.
     pub legend_beside: bool,
     /// Draw vertical grid lines at the horizontal ticks. Default: `true`.
     pub grid: bool,
@@ -438,11 +438,18 @@ pub fn projection_svg(
             ),
         });
         for key in &drawn.keys {
-            if let Key::Glyph { shape, paint, .. } = &key.key {
+            if let Key::Glyph {
+                shape,
+                paint,
+                radius,
+                ..
+            } = &key.key
+            {
                 legend.push(Key::Glyph {
                     text: format!("{}: {}", key.label, share_text(key.inside, drawn.inside)),
                     shape: *shape,
                     paint: *paint,
+                    radius: *radius,
                 });
             }
         }
@@ -492,6 +499,7 @@ pub fn projection_svg(
         text,
         options: FrameOptions {
             legend_beside: style.legend_beside,
+            legend_columns: None,
         },
     };
     crate::sso_frame::render(&spec)
@@ -633,6 +641,7 @@ impl ProjectionData<'_> {
             text: legend_text(style, figure),
             options: FrameOptions {
                 legend_beside: false,
+                legend_columns: None,
             },
         };
         render_square_grid(&spec)
@@ -643,14 +652,12 @@ impl ProjectionData<'_> {
 ///
 /// The frame centers a square data area inside its row, so a row taller than its squares leaves
 /// empty bands between the legend, the panels, and the count note. This function gives every row
-/// the height of the largest square that fits all panels, renders the figure at that natural
-/// height, and centers the drawing vertically in `spec.fixed_height`. The legend then stays
-/// directly above the panels. When that drawing is taller than the fixed height, the squares
-/// shrink until it fits, and each square stays centered in its cell. A row of several panels
-/// without weights of its own gets the cells of [`balanced_weights`], so the gaps between its
-/// squares are equal also when only the first panel has tick labels. A figure whose squares
-/// cannot fit, or that has a panel that is not square, renders as [`crate::sso_frame::render`]
-/// renders it.
+/// the height of the largest square that fits the width of all panels. The frame keeps these rows
+/// and centers the drawing in `spec.fixed_height`, or shrinks the squares when the drawing is
+/// taller (see [`crate::sso_frame::render`]). The legend then stays directly above the panels.
+/// A row of several panels without weights of its own gets the cells of [`balanced_weights`], so
+/// the gaps between its squares are equal also when only the first panel has tick labels. A
+/// figure that has a panel that is not square renders as [`crate::sso_frame::render`] renders it.
 pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
     let Some(height) = spec.fixed_height else {
         return crate::sso_frame::render(spec);
@@ -665,7 +672,6 @@ pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
     }
     let text = crate::sso_frame::FrameText::of(spec.text);
     let mut natural = spec.clone();
-    natural.fixed_height = None;
     // The margins depend on the row height (the tick count), so the weights follow each height.
     let balanced: Vec<bool> = spec
         .rows
@@ -705,36 +711,8 @@ pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
         }
     }
     balance(&mut natural.rows);
-    let mut plot = crate::sso_frame::render(&natural)?;
-    let mut drawn = svg_height(&plot.svg);
-    // A drawing taller than the fixed height takes the excess from its rows, at most twice:
-    // the margins can change with the row height.
-    for _ in 0..2 {
-        let Some(excess) = drawn
-            .map(|drawn| drawn - height)
-            .filter(|&excess| excess > 0.0)
-        else {
-            break;
-        };
-        let rows = natural.rows.len() as f64;
-        let side = natural.rows[0].height - (excess / rows).ceil();
-        if side < 60.0 {
-            break;
-        }
-        for row in &mut natural.rows {
-            row.height = side;
-        }
-        balance(&mut natural.rows);
-        plot = crate::sso_frame::render(&natural)?;
-        drawn = svg_height(&plot.svg);
-    }
-    match drawn
-        .filter(|&drawn| drawn <= height)
-        .and_then(|drawn| padded(&plot.svg, drawn, height))
-    {
-        Some(svg) => Ok(SvgPlot { svg, ..plot }),
-        None => crate::sso_frame::render(spec),
-    }
+    natural.fixed_height = Some(height);
+    crate::sso_frame::render(&natural)
 }
 
 /// Return the cell weights of a row of square panels: the left and right margin of each panel
@@ -761,39 +739,6 @@ fn balanced_weights(
     margins.iter().map(|margin| margin + share).collect()
 }
 
-/// Return the height attribute of the root element of an SVG document of the frame.
-fn svg_height(svg: &str) -> Option<f64> {
-    let start = svg.find(" height=\"")? + 9;
-    let end = start + svg[start..].find('"')?;
-    svg[start..end].parse().ok()
-}
-
-/// Return an SVG document of the frame with the height `height` and its drawing (all elements
-/// after the background) moved down by half the added height; `None` for a document in another
-/// form.
-fn padded(svg: &str, drawn: f64, height: f64) -> Option<String> {
-    let width_start = svg.find(" width=\"")? + 8;
-    let width = &svg[width_start..width_start + svg[width_start..].find('"')?];
-    let old = format!(" height=\"{drawn}\" viewBox=\"0 0 {width} {drawn}\"");
-    if !svg.contains(&old) {
-        return None;
-    }
-    let new = format!(" height=\"{height}\" viewBox=\"0 0 {width} {height}\"");
-    let mut result = svg.replacen(&old, &new, 1);
-    let start = result.find("<rect width=\"100%\" height=\"100%\"")?;
-    let at = start + result[start..].find("/>")? + 2;
-    let close = result.rfind("</svg>")?;
-    result.insert_str(close, "</g>");
-    result.insert_str(
-        at,
-        &format!(
-            "<g transform=\"translate(0 {:.2})\">",
-            0.5 * (height - drawn)
-        ),
-    );
-    Some(result)
-}
-
 /// One legend key of a drawn layer: its key without a count, its label, its row count, its row
 /// count inside the solution box, and its place in the grid legend (0 valid, 1 infeasible, 2 + k
 /// requirement k, then rejected).
@@ -809,10 +754,16 @@ impl LayerKey {
     /// Return the key with the row count after its label, as a single projection names it.
     fn counted(&self) -> Key {
         match &self.key {
-            Key::Glyph { shape, paint, .. } => Key::Glyph {
+            Key::Glyph {
+                shape,
+                paint,
+                radius,
+                ..
+            } => Key::Glyph {
                 text: format!("{} ({})", self.label, self.count),
                 shape: *shape,
                 paint: *paint,
+                radius: *radius,
             },
             other => other.clone(),
         }
@@ -1249,6 +1200,7 @@ fn projection_panel(
                         }),
                         ..paint
                     },
+                    radius: layer.radius,
                 },
                 label: layer.label.clone(),
                 count: points.len(),

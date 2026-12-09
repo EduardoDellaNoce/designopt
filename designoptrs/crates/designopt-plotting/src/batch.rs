@@ -29,8 +29,9 @@ use crate::sso_comparison::{
     fixed_decimals, history_scale, is_wide, log_limits, nice_ticks, purity_ticks,
 };
 use crate::sso_frame::{
-    Anchor, AxisSpec, FigureSpec, Fill, FrameText, Hatch, Key, Mark, Panel, PanelRow, Pos, Stroke,
-    TickSpec, label_stack_height, left_margin, render, right_margin, shape_frame, spread_labels,
+    Anchor, AxisSpec, FigureSpec, Fill, FrameText, Hatch, Key, LabelCenter, Mark, Panel, PanelRow,
+    Pos, Stroke, TickSpec, label_stack_height, left_margin, render, right_margin, shape_frame,
+    spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan, open};
@@ -1247,12 +1248,26 @@ fn marker_paint(color: [u8; 3], is_open: bool) -> GlyphPaint {
     if is_open { open(color) } else { solid(color) }
 }
 
-/// Return the legend key of an open marker.
-fn open_key() -> Key {
+/// Radius in pixels of the run markers of the cost and final-value views.
+const GROUP_MARKER: f64 = 4.2;
+/// Radius in pixels of the box-run marker of the final-value view.
+const BOX_ROW_MARKER: f64 = 4.4;
+/// Radius in pixels of the ring around a non-dominated run of the cost view.
+const FRONT_RING: f64 = 8.0;
+/// Radius in pixels of the markers of the sensitivity view: runs with other options, runs with
+/// only the shown option changed, and the reference run.
+const CONTEXT_MARKER: f64 = 2.6;
+const INDIVIDUAL_MARKER: f64 = 3.3;
+const REFERENCE_MARKER: f64 = 4.0;
+
+/// Return the legend key of an open marker of `radius` pixels, the radius of the open markers of
+/// the panel.
+fn open_key(radius: f64) -> Key {
     Key::Glyph {
         text: OPEN_KEY.into(),
         shape: MarkerShape::Circle,
         paint: open(NEUTRAL_COLOR),
+        radius,
     }
 }
 
@@ -1789,6 +1804,11 @@ fn evaluations_view(
         panel
     });
     main.break_top = strip.is_some();
+    // The label of a broken axis names both parts: it stands at the middle of the strip and the
+    // main panel.
+    if strip.is_some() {
+        main.label_center = LabelCenter::WithRowAbove;
+    }
     let mut purity = Panel::new(
         x_axis(true),
         AxisSpec::linear(0.0, 1.05, "sample purity").with_ticks(purity_ticks()),
@@ -1938,7 +1958,7 @@ fn evaluations_view(
     let key = |style: &CurveStyle| Key::Line {
         text: style.label.clone().unwrap_or_default(),
         stroke: style.stroke(),
-        glyph: Some((style.marker, style.paint)),
+        glyph: Some((style.marker, style.paint, style.radius)),
     };
     for (run, style) in &curves {
         if run.is_box {
@@ -1964,11 +1984,11 @@ fn evaluations_view(
         figure.legend.push(Key::Line {
             text: format!("other runs ({others})"),
             stroke: Stroke::exact(CONTEXT_COLOR, curve_line(sizes, 0.8)),
-            glyph: Some((MarkerShape::Circle, CONTEXT_PAINT)),
+            glyph: Some((MarkerShape::Circle, CONTEXT_PAINT, curve_marker(sizes, 1.8))),
         });
     }
     if any_open {
-        figure.legend.push(open_key());
+        figure.legend.push(open_key(curve_marker(sizes, 3.6)));
     }
     figure.notes = scale.notes.clone();
     if many && !highlighted.is_empty() {
@@ -2007,7 +2027,8 @@ fn run_groups(runs: &[Run]) -> Vec<(Vec<usize>, MarkerShape, [u8; 3], bool)> {
 }
 
 /// Return the legend keys of the marker groups: `run` and `reference run` (filled when a filled
-/// marker of the kind is drawn, else open), and the open key when some run is open.
+/// marker of the kind is drawn, else open), and the open key when some run is open. The glyphs
+/// have the radius of the group markers, [`GROUP_MARKER`] pixels.
 fn group_keys(groups: &[(Vec<usize>, MarkerShape, [u8; 3], bool)]) -> Vec<Key> {
     let mut keys = Vec::new();
     for (shape, text) in [
@@ -2021,11 +2042,12 @@ fn group_keys(groups: &[(Vec<usize>, MarkerShape, [u8; 3], bool)]) -> Vec<Key> {
                 text: text.into(),
                 shape,
                 paint: marker_paint(first.2, !filled),
+                radius: GROUP_MARKER,
             });
         }
     }
     if groups.iter().any(|g| g.3) {
-        keys.push(open_key());
+        keys.push(open_key(GROUP_MARKER));
     }
     keys
 }
@@ -2138,7 +2160,7 @@ fn cost_view(
     for &i in &front {
         panel.marks.push(Mark::Ring {
             point: [evaluations[i], measure[i]],
-            radius: 8.0,
+            radius: FRONT_RING,
             color: GUIDE_COLOR,
         });
     }
@@ -2150,7 +2172,7 @@ fn cost_view(
                 .map(|&i| [evaluations[i], measure[i]])
                 .collect(),
             shape: *shape,
-            radius: 4.2,
+            radius: GROUP_MARKER,
             paint: marker_paint(*color, *is_open),
         });
     }
@@ -2158,7 +2180,7 @@ fn cost_view(
         panel.marks.push(Mark::Glyphs {
             points: vec![[last[2], last[0]]],
             shape: MarkerShape::Square,
-            radius: 4.2,
+            radius: GROUP_MARKER,
             paint: marker_paint(NEUTRAL_COLOR, last[1] < 1.0),
         });
     }
@@ -2255,13 +2277,14 @@ fn cost_view(
         Key::Line {
             text: "non-dominated (purity ignored)".into(),
             stroke: Stroke::exact(FRONT_COLOR, FRONT_WIDTH),
-            glyph: Some((MarkerShape::Circle, ring)),
+            glyph: Some((MarkerShape::Circle, ring, FRONT_RING)),
         }
     } else {
         Key::Glyph {
             text: "non-dominated (purity ignored)".into(),
             shape: MarkerShape::Circle,
             paint: ring,
+            radius: FRONT_RING,
         }
     });
     if pure_line {
@@ -2276,9 +2299,10 @@ fn cost_view(
             text: "box run".into(),
             shape: MarkerShape::Square,
             paint: marker_paint(NEUTRAL_COLOR, last[1] < 1.0),
+            radius: GROUP_MARKER,
         });
         if last[1] < 1.0 && !purity.iter().any(|p| *p < 1.0) {
-            figure.legend.push(open_key());
+            figure.legend.push(open_key(GROUP_MARKER));
         }
     }
     // The key comes first, directly below the plot, so a reader finds a cluster letter and its
@@ -2512,7 +2536,7 @@ fn final_view(
                     })
                     .collect(),
                 shape: *shape,
-                radius: 4.2,
+                radius: GROUP_MARKER,
                 paint: marker_paint(*color, *is_open),
             });
         }
@@ -2520,7 +2544,7 @@ fn final_view(
             panel.marks.push(Mark::Glyphs {
                 points: vec![[values[0], row_of(0)]],
                 shape: MarkerShape::Square,
-                radius: 4.4,
+                radius: BOX_ROW_MARKER,
                 paint: marker_paint(NEUTRAL_COLOR, purities[0] < 1.0),
             });
         }
@@ -2583,9 +2607,10 @@ fn final_view(
             text: "box run".into(),
             shape: MarkerShape::Square,
             paint: marker_paint(NEUTRAL_COLOR, purities[0] < 1.0),
+            radius: BOX_ROW_MARKER,
         });
         if purities[0] < 1.0 && !runs.iter().any(Run::open) {
-            figure.legend.push(open_key());
+            figure.legend.push(open_key(GROUP_MARKER));
         }
     }
     for (_, dash, label) in guides {
@@ -2943,7 +2968,7 @@ fn sensitivity_figure(
                     .map(|p| [p[0], p[k]])
                     .collect(),
                 shape: MarkerShape::Circle,
-                radius: 2.6,
+                radius: CONTEXT_MARKER,
                 paint: context_paint(is_open),
             });
         }
@@ -2964,14 +2989,14 @@ fn sensitivity_figure(
                     .map(|p| [p[0], p[k]])
                     .collect(),
                 shape: MarkerShape::Circle,
-                radius: 3.3,
+                radius: INDIVIDUAL_MARKER,
                 paint: marker_paint(blue, is_open),
             });
         }
         panel.marks.push(Mark::Glyphs {
             points: vec![[reference[0], reference[k]]],
             shape: MarkerShape::Diamond,
-            radius: 4.0,
+            radius: REFERENCE_MARKER,
             paint: marker_paint(REFERENCE_RUN_COLOR, reference[3] < 1.0),
         });
         for point in &related {
@@ -3083,29 +3108,36 @@ fn sensitivity_figure(
         Key::Line {
             text: individual_text,
             stroke: Stroke::solid(blue, 1.4),
-            glyph: Some((MarkerShape::Circle, marker_paint(blue, all_open))),
+            glyph: Some((
+                MarkerShape::Circle,
+                marker_paint(blue, all_open),
+                INDIVIDUAL_MARKER,
+            )),
         }
     } else {
         Key::Glyph {
             text: individual_text,
             shape: MarkerShape::Circle,
             paint: marker_paint(blue, all_open),
+            radius: INDIVIDUAL_MARKER,
         }
     });
     figure.legend.push(Key::Glyph {
         text: format!("reference run {reference_name}"),
         shape: MarkerShape::Diamond,
         paint: marker_paint(REFERENCE_RUN_COLOR, reference[3] < 1.0),
+        radius: REFERENCE_MARKER,
     });
     if !others.is_empty() {
         figure.legend.push(Key::Glyph {
             text: "other runs (other options differ)".into(),
             shape: MarkerShape::Circle,
             paint: context_paint(false),
+            radius: CONTEXT_MARKER,
         });
     }
     if related.iter().any(|p| p[3] < 1.0) || reference[3] < 1.0 {
-        figure.legend.push(open_key());
+        figure.legend.push(open_key(INDIVIDUAL_MARKER));
     }
     figure.notes = scale.notes.clone();
     figure.notes.push(if view.value_source == "executed" {
