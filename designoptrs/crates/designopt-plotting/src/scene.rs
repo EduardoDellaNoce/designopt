@@ -3046,8 +3046,9 @@ fn join_boxes(parts: &[Part]) -> [f64; 4] {
 ///
 /// The footprint is what the primitive paints, without the antialiasing pixel of [`reach`]. A
 /// marker or a support is the disc around its glyph, at the depth of its node. A segment is the
-/// rectangle of its stroke, and its depth runs linearly along it; a segment seen end-on paints
-/// nothing (butt caps). A face is its triangle with the depth of its plane. Its seam stroke is
+/// rectangle of its stroke, and its depth runs linearly along it. A segment seen end-on paints
+/// nothing when it is patterned (butt caps); a solid one paints its round cap, the disc of the
+/// stroke at the mean depth of its ends. A face is its triangle with the depth of its plane. Its seam stroke is
 /// left out, so faces that share an edge do not overlap. A face narrower than its seam stroke,
 /// such as a face seen edge-on, paints mostly its stroke: it is its three edges, as segments of
 /// the seam width. A label has no footprint.
@@ -3091,8 +3092,22 @@ fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
     let mut parts = Vec::new();
     match primitive {
         Primitive::Point(p, _) | Primitive::Support(p, _) => return disc(p),
-        Primitive::Line([a, b], _) => {
-            parts.extend(segment_part(*a, *b, (reach(primitive) - 1.0) * unit));
+        Primitive::Line([a, b], line) => {
+            let half = (reach(primitive) - 1.0) * unit;
+            match segment_part(*a, *b, half) {
+                Some(part) => parts.push(part),
+                None if line.pattern == LinePattern::Solid => {
+                    let mean = |c: usize| (a[c] + b[c]) / 2.0;
+                    parts.push(Part::new(
+                        Cover::Disc([a[0], a[1]], half),
+                        Depth {
+                            at: [mean(0), mean(1), mean(2)],
+                            slope: [0.0, 0.0],
+                        },
+                    ));
+                }
+                None => {}
+            }
         }
         Primitive::Triangle(p, ..) => face(p, SEAM_WIDTH, &mut parts),
         Primitive::Surface(faces, ..) => {

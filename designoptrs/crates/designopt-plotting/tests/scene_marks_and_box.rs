@@ -301,6 +301,19 @@ fn exact_overlaps_order_faces_and_marks() {
             },
             vec![translucent, disc],
         ),
+        (
+            "a solid segment seen end-on, whose round cap lies in front of a face",
+            0.0,
+            Scene3d {
+                triangles: vec![face(
+                    [[-1.0, -1.0, -1.0], [-1.0, 1.0, -1.0], [-1.0, 0.0, 1.0]],
+                    0.5,
+                )],
+                lines: vec![line([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])],
+                ..Scene3d::default()
+            },
+            vec![translucent, segment],
+        ),
     ];
     for (case, elevation, scene, order) in cases {
         let camera = Camera3d {
