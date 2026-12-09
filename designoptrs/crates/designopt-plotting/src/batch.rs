@@ -74,16 +74,16 @@ pub struct BatchMeasureScale {
     /// Measure axis label of the last-value views. Default: `"last measure V"`.
     pub final_label: String,
     /// Caption lines, in order, before the notes of each view. Default: the one line
-    /// `"V: measure before trimming, in the units of the design space"`.
+    /// `"$V$: measure before trimming, in the units of the design space"`.
     pub notes: Vec<String>,
     /// Value and name of a dashed guide line in the cost and sensitivity views, such as
-    /// `(1.0, "V = V_box")`. Default: `None` (no guide).
+    /// `(1.0, "$V = V_{box}$")`. Default: `None` (no guide).
     pub measure_reference: Option<(f64, String)>,
 }
 
 /// Caption of the measure.
 pub(crate) const MEASURE_NOTE: &str =
-    "V: measure before trimming, in the units of the design space";
+    "$V$: measure before trimming, in the units of the design space";
 
 impl Default for BatchMeasureScale {
     /// Return the raw scale that the field docs state.
@@ -104,18 +104,19 @@ impl BatchMeasureScale {
     /// `normalization` is the box measure, finite and positive (the views reject another value).
     /// `source` says where it comes from, such as `given box measure`, `last sampled box measure
     /// before trimming`, or `returned box measure`. The result has the labels
-    /// `relative measure\nV / V_box` and `last relative measure\nV / V_box`, the notes
-    /// `V: measure ...` and `V_box: <source>, <normalization>`, and the guide `(1.0, "V = V_box")`.
+    /// `relative measure\n$V/V_{box}$` and `last relative measure\n$V/V_{box}$`, the notes
+    /// `$V$: measure ...` and `$V_{box}$: <source>, <normalization>`, and the guide
+    /// `(1.0, "$V = V_{box}$")`.
     pub fn relative(normalization: f64, source: &str) -> Self {
         Self {
             normalization: Some(normalization),
-            history_label: "relative measure\nV / V_box".into(),
-            final_label: "last relative measure\nV / V_box".into(),
+            history_label: "relative measure\n$V/V_{box}$".into(),
+            final_label: "last relative measure\n$V/V_{box}$".into(),
             notes: vec![
                 MEASURE_NOTE.into(),
-                format!("V_box: {source}, {}", number(normalization)),
+                format!("$V_{{box}}$: {source}, {}", number(normalization)),
             ],
-            measure_reference: Some((1.0, "V = V_box".into())),
+            measure_reference: Some((1.0, "$V = V_{box}$".into())),
         }
     }
 }
@@ -123,7 +124,7 @@ impl BatchMeasureScale {
 /// Print width and size cap of the batch views.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchViewOptions {
-    /// Print width: `Full` (640 pixels; 720 for the dot chart) or `Single` (453 pixels). Default:
+    /// Print width: `Full` (640 pixels; 720 for the dot chart) or `Single` (340 pixels). Default:
     /// `Full`.
     pub column: FigureColumn,
     /// Largest number of records one view may draw, at least 1; more records are an error, not
@@ -425,16 +426,16 @@ pub(crate) fn count_texts(counts: &[f64]) -> Vec<String> {
 }
 
 /// Return the axis label of a narrow side-by-side panel: unchanged at full width; at one column,
-/// each line wrapped at 14 characters, with `V / V_box` kept on one line.
+/// each line wrapped at 14 characters. A mathematics span (`$V/V_{box}$`) has no space, so it
+/// stays on one line.
 fn panel_label(text: &str, single: bool) -> String {
     if !single {
         return text.to_string();
     }
     let mut lines = Vec::new();
     for line in text.split('\n') {
-        let kept = line.replace("V / V_box", "V\u{a0}/\u{a0}V_box");
         let mut current = String::new();
-        for word in kept.split(' ').filter(|w| !w.is_empty()) {
+        for word in line.split(' ').filter(|w| !w.is_empty()) {
             if current.is_empty() {
                 current = word.to_string();
             } else if current.chars().count() + 1 + word.chars().count() <= 14 {
@@ -891,6 +892,10 @@ const LABEL_GAP: f64 = 3.3;
 /// most one third of the way to it. A leader keeps 1.25 marker diameters from every other marker
 /// and crosses no label or earlier leader. A label without such a place is left out and
 /// reported.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The panel, the points and their marks, the obstacles, the canvas size, and the text size are distinct inputs of one placement."
+)]
 pub(crate) fn label_points(
     panel: &Panel,
     points: &[([f64; 2], String)],
@@ -1489,7 +1494,7 @@ fn curve_marks(
 /// (raw without one). The last measure, last purity, and total evaluations are the values of the
 /// last iteration; a nonfinite last value is unavailable, not replaced by an earlier value. Case
 /// IDs are drawn as typed (see [`identifier`]). The views draw the text sizes of
-/// their width class (see [`crate::FigureText::for_column`]) with the
+/// their width class (see [`crate::FigureOptions::with_shape`]) with the
 /// [`crate::TextInterpreter::Tex`] markup.
 ///
 /// The result is `PerformanceComparison-Evaluations`, then `PerformanceComparison-Cost` when the
@@ -2572,7 +2577,7 @@ fn final_view(
 /// Draw the one-option sensitivity view of one selection.
 ///
 /// Each `measure` is divided by `scale.normalization`. The view draws the text sizes of
-/// its width class (see [`crate::FigureText::for_column`]) with the
+/// its width class (see [`crate::FigureOptions::with_shape`]) with the
 /// [`crate::TextInterpreter::Tex`] markup.
 ///
 /// The result is one figure with three stacked panels that share the option value as horizontal

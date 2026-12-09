@@ -1138,9 +1138,9 @@ pub(crate) fn render_scene(
                 .iter()
                 .filter(|p| p.color == entry.color && finite(&p.position))
                 .count();
-            format!("{} ({count})", escape(&entry.label))
+            format!("{} ({count})", figure.text().markup(&entry.label))
         } else {
-            escape(&entry.label)
+            figure.text().markup(&entry.label)
         };
         legend.push(LegendEntry { text, handle });
     }
@@ -2269,8 +2269,9 @@ fn draw_box_axes(
         factors[chosen.axis] = ticks.factor.clone();
     }
     let mut widest = [0.0f64; 3];
-    // Left end of the drawn tick labels of each axis, for a turned name.
+    // Left and right ends of the drawn tick labels of each axis, for a turned name.
     let mut leftmost = [f64::INFINITY; 3];
+    let mut rightmost = [f64::NEG_INFINITY; 3];
     // The screen boxes of the written tick labels and of each line of each axis name (see
     // `text_box`), for the extent of the text and the crossing test.
     let mut tick_boxes: Vec<[f64; 4]> = Vec::new();
@@ -2364,6 +2365,7 @@ fn draw_box_axes(
         let width = text_width(&label.text, sizes.axes);
         widest[label.axis] = widest[label.axis].max(width);
         leftmost[label.axis] = leftmost[label.axis].min(label.center - label.half);
+        rightmost[label.axis] = rightmost[label.axis].max(label.center + label.half);
         tick_boxes.push(text_box(label.x, label.y, width, sizes.axes, anchor));
     }
     if !grid_path.is_empty() {
@@ -2402,17 +2404,34 @@ fn draw_box_axes(
         // The lines of the name, the anchor point of its first line, and its outward direction.
         let (lines, x, y, direction) = if turned {
             // A turned name reads upward along its edge, as the label of a vertical 2D axis: it
-            // is centered on the height of its edge, and its right side (the descenders, a
-            // quarter of the label size below the baseline) keeps 6 pixels left of its edge and
-            // of the tick labels of its axis. It moves to the left.
-            let right = leftmost[i].min(chosen.edge.0.0).min(chosen.edge.1.0) - 6.0;
+            // is centered on the height of its edge and stands on the outward side of the edge,
+            // beyond the tick labels of its axis, as the label of a left or right 2D axis does.
+            // On the left, its right side (the descenders, a quarter of the label size below
+            // the baseline) keeps 6 pixels left of the edge and the tick labels, and it moves to
+            // the left. On the right, its left side (the ascenders, three quarters of the label
+            // size above the baseline) keeps 6 pixels right of them, and it moves to the right.
             let name = format!("{}{factor}", sizes.markup(label));
-            (
-                vec![name],
-                right - 0.25 * sizes.label,
-                chosen.middle.1,
-                (-1.0, 0.0),
-            )
+            let (edge_left, edge_right) = (
+                chosen.edge.0.0.min(chosen.edge.1.0),
+                chosen.edge.0.0.max(chosen.edge.1.0),
+            );
+            if ox > 0.0 {
+                let left = rightmost[i].max(edge_right) + 6.0;
+                (
+                    vec![name],
+                    left + 0.75 * sizes.label,
+                    chosen.middle.1,
+                    (1.0, 0.0),
+                )
+            } else {
+                let right = leftmost[i].min(edge_left) - 6.0;
+                (
+                    vec![name],
+                    right - 0.25 * sizes.label,
+                    chosen.middle.1,
+                    (-1.0, 0.0),
+                )
+            }
         } else {
             let lines = match (names != NameForm::OneLine)
                 .then(|| two_line_name(label, &factor, sizes))

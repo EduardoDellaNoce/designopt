@@ -496,7 +496,7 @@ pub fn scatter_matrix_svg(
         } else {
             text.text + 6.0
         };
-    // The footer holds the count note: 22 pixels for 12-pixel text. The height stays a number
+    // The footer holds the count note: its text size and 10 pixels. The height stays a number
     // until it passes the size check, so a huge title or legend size gives the size error.
     let height = row_top(cells) + header.trunc() + (text.text + 10.0).round();
     if width > 32768 || height > 32768.0 {
@@ -659,9 +659,10 @@ pub fn scatter_matrix_svg(
     }
     write!(
         svg,
-        "<text x=\"8\" y=\"{}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{} samples in {} scatter panels{}; {}</text></g></svg>",
+        "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{} samples in {} scatter panels{}; {}</text></g></svg>",
+        width as f64 / 2.0,
         height - 7,
-        text.text,
+        text.legend,
         samples.nrows(),
         pairs.len(),
         if lower_triangle_only {
@@ -914,7 +915,7 @@ pub fn box_history_svg(
         let end = body
             .find('>')
             .ok_or_else(|| invalid("panel has no SVG root"))?;
-        // The panel keeps the note line of a figure (18 pixels for 12-pixel text); the stacked
+        // The panel keeps the note line of a figure (its text size and 6 pixels); the stacked
         // panels drop it.
         let panel_height =
             dimension(&body[..end], "height")?.saturating_sub((text.text + 6.0).round() as u32);
@@ -965,7 +966,7 @@ pub fn box_history_svg(
     });
     let legend_rows = crate::frame::legend_rows(&legend, width as f64 - 40.0, text.legend);
     let header = title_band + crate::frame::legend_height(&legend, &legend_rows, text.legend) + 8.0;
-    // The footer holds the count note: 26 pixels for 12-pixel text.
+    // The footer holds the count note: its text size and 14 pixels.
     let footer = (text.text + 14.0).round();
     // The panels fill `figure.height`. The axes bands of a panel do not change with its data
     // height, so one trial drawing measures them. The data areas then share the remaining room;
@@ -1039,9 +1040,10 @@ pub fn box_history_svg(
     }
     write!(
         svg,
-        "<text x=\"8\" y=\"{}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{} boxes of {variables} variables; {}</text></g></svg>",
+        "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{} boxes of {variables} variables; {}</text></g></svg>",
+        width as f64 / 2.0,
         height - 7,
-        text.text,
+        text.legend,
         rows,
         crate::frame::count_note("bound pairs", shown, omitted)
     )
@@ -1156,8 +1158,8 @@ fn histogram_panel(
     )
     .unwrap();
     // A count axis on the right edge, outside the bars: a line, two or three nice counts with
-    // outward ticks, and the name "count" above it, in a muted color (12-pixel texts at the
-    // default sizes). It does not compete with the row variable, which the left side names.
+    // outward ticks, and the name "count" above it, in a muted color (6/7 of the tick-label size and
+    // 3/4 of the axis-label size). It does not compete with the row variable, which the left side names.
     let (number_size, name_size) = (text.axes * 12.0 / 14.0, text.label * 12.0 / 16.0);
     let counts = crate::frame::Ticks::new(y, 3, true);
     let right = canvas.left + canvas.width;
@@ -1394,7 +1396,7 @@ fn named_camera(style: &ComponentPlotOptions, names: &[String]) -> Camera3d {
 /// one blue outline box ([`crate::style::BLUE`], 2 pixels, no fill), with one screen scale when
 /// both labels end with the same unit or as `axes.equal_aspect` sets it. Three coordinates: a
 /// scene of the twelve box edges ([`crate::box_scene`] with the [`crate::BoxSceneStyle`]
-/// defaults). Axis labels: the names of the variables of the component, or "x{j+1}" for the
+/// defaults). Axis labels: the names of the variables of the component, or `$x_{j+1}$` for the
 /// zero-based variable j. Overlay: every component box on one pair of axes (two coordinates) or in
 /// one scene (three); the axis labels are the names of the first component when names are given,
 /// else `axes.x_label` and `axes.y_label` (the camera labels in 3D).
@@ -1463,7 +1465,7 @@ pub fn component_boxes_svg(
                 variable_names
                     .get(j)
                     .cloned()
-                    .unwrap_or_else(|| format!("x{}", j + 1))
+                    .unwrap_or_else(|| crate::default_name("x", j + 1))
             })
             .collect()
     };
@@ -1617,7 +1619,7 @@ fn box_outlines_svg(
 /// Tiles (default): one panel per component, titled by `style.titles` or "component i", composed
 /// with [`svg_grid`]: [`crate::candidate_slice_svg`] for one or two displayed coordinates, and
 /// [`crate::scene3d_svg`] of [`crate::candidate_slice_scene`] at opacity 0.25 for three. Axis
-/// labels: the names of the displayed coordinates of the slice, or "x{j+1}" for the zero-based slice
+/// labels: the names of the displayed coordinates of the slice, or `$x_{j+1}$` for the zero-based slice
 /// coordinate j. Overlay: the filled regions and the dashed envelope frames of every slice on one
 /// pair of axes (two coordinates), with the rendering rules of `candidate_slice_svg`, or the
 /// merged scenes of `candidate_slice_scene` (three); the axis labels are the names of the first
@@ -1670,7 +1672,7 @@ pub fn component_regions_svg(
                     .get(index)
                     .and_then(|names| names.get(j))
                     .cloned()
-                    .unwrap_or_else(|| format!("x{}", j + 1))
+                    .unwrap_or_else(|| crate::default_name("x", j + 1))
             })
             .collect()
     };

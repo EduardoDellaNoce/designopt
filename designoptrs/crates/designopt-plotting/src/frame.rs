@@ -528,6 +528,7 @@ pub(crate) struct Canvas {
     /// and below the data area. The data area is at most this high. An equal-scale data area of
     /// wide content is lower and is centered in this room.
     pub(crate) room_height: f64,
+    pub(crate) figure_width: f64,
     pub(crate) figure_height: f64,
     /// Text sizes and interpreter of the figure, from its [`FigureOptions`].
     pub(crate) text: FigureText,
@@ -565,6 +566,39 @@ pub(crate) fn color_label(figure: &FigureOptions, label: &str, default: &str) ->
     } else {
         figure.text().markup(label)
     }
+}
+
+/// Split escaped markup at the spaces between its words, never inside a tag or an open `<tspan>`
+/// element, so each word is markup on its own.
+pub(crate) fn markup_words(markup: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let (mut start, mut depth, mut in_tag) = (0, 0usize, false);
+    for (i, c) in markup.char_indices() {
+        match c {
+            '<' => {
+                in_tag = true;
+                if markup[i..].starts_with("</") {
+                    depth = depth.saturating_sub(1);
+                } else {
+                    depth += 1;
+                }
+            }
+            '>' => {
+                in_tag = false;
+                if markup[..i].ends_with('/') {
+                    depth = depth.saturating_sub(1);
+                }
+            }
+            ' ' if !in_tag && depth == 0 => {
+                words.push(&markup[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    words.push(&markup[start..]);
+    words.retain(|word| !word.is_empty());
+    words
 }
 
 /// Return the count note of a figure: how many items are shown and how many were omitted
@@ -704,30 +738,35 @@ impl Canvas {
                     .map(|text| text.split("; ").collect::<Vec<_>>())
                     .filter(|measured| measured.len() == parts.len())
                     .unwrap_or_else(|| parts.clone());
+                // Pieces with the separator before them: the clauses, and the words of a clause
+                // that alone is wider than the figure.
+                let limit = figure_width - 24.0;
+                let mut pieces: Vec<(&str, &str, &str)> = Vec::new();
+                for (k, (part, measure)) in parts.iter().zip(&measured).enumerate() {
+                    let separator = if k == 0 { "" } else { "; " };
+                    if part == measure && text_width(part, text.legend) > limit {
+                        for (w, word) in markup_words(part).into_iter().enumerate() {
+                            pieces.push((if w == 0 { separator } else { " " }, word, word));
+                        }
+                    } else {
+                        pieces.push((separator, part, measure));
+                    }
+                }
                 let mut line = String::new();
                 let mut line_measure = String::new();
-                for (part, measure) in parts.iter().zip(&measured) {
-                    let (joined, joined_measure) = if line.is_empty() {
-                        (part.to_string(), measure.to_string())
-                    } else {
-                        (
-                            format!("{line}; {part}"),
-                            format!("{line_measure}; {measure}"),
-                        )
-                    };
-                    if !line.is_empty()
-                        && text_width(&joined_measure, text.text) > figure_width - 24.0
-                    {
-                        top += text.text + 4.0;
-                        note_lines.push((top, line));
-                        line = part.to_string();
+                for (separator, piece, measure) in pieces {
+                    let joined_measure = format!("{line_measure}{separator}{measure}");
+                    if !line.is_empty() && text_width(&joined_measure, text.legend) > limit {
+                        top += text.legend + 4.0;
+                        note_lines.push((top, std::mem::take(&mut line)));
+                        line = piece.to_string();
                         line_measure = measure.to_string();
                     } else {
-                        line = joined;
+                        line = format!("{line}{separator}{piece}");
                         line_measure = joined_measure;
                     }
                 }
-                top += text.text + 4.0;
+                top += text.legend + 4.0;
                 note_lines.push((top, line));
             }
         }
@@ -758,10 +797,10 @@ impl Canvas {
             } else {
                 8.0
             };
-            // The count note line: 18 pixels for 12-pixel text.
-            tick_band + if label_band { text.label + 10.0 } else { 0.0 } + text.text + 6.0
+            // The count note line: the legend size and 6 pixels.
+            tick_band + if label_band { text.label + 10.0 } else { 0.0 } + text.legend + 6.0
         } else {
-            text.text + 12.0
+            text.legend + 12.0
         };
         // Horizontal layout: the color key on the right of the data area. Left of the bar, a mark
         // column holds the labels of the data extremes inside the key ("min −1.75"); right of
@@ -1026,7 +1065,7 @@ impl Canvas {
                 svg,
                 "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
                 figure_width / 2.0,
-                text.text
+                text.legend
             )
             .unwrap();
         }
@@ -1182,6 +1221,7 @@ impl Canvas {
             width,
             height,
             room_height,
+            figure_width,
             figure_height,
             text,
             items: decor.items,
@@ -1260,9 +1300,10 @@ impl Canvas {
     ) -> SvgPlot {
         write!(
             self.svg,
-            "</g><text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{note}</text></g></svg>",
+            "</g><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{note}</text></g></svg>",
+            self.figure_width / 2.0,
             self.figure_height - 7.0,
-            self.text.text
+            self.text.legend
         )
         .unwrap();
         SvgPlot {

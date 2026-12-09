@@ -246,12 +246,13 @@ pub fn histogram_svg(
         }
         write!(
             svg,
-            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\">No finite results</text><text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\">No finite results</text><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
             width / 2.0,
             height / 2.0,
             text.text,
+            width / 2.0,
             height - 7.0,
-            text.text,
+            text.legend,
             count_note("values", 0, histogram.skipped)
         )
         .unwrap();

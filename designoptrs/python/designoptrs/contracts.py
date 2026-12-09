@@ -6881,7 +6881,6 @@ class ProjectionStyle(TypedDict, total=False):
     legend_beside: bool
     grid: bool
     count_note: bool
-    subscripts: bool
     box_shares: str | None
 
 class BatchFigureRun(TypedDict):

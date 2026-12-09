@@ -6,8 +6,8 @@
 use crate::diagnostic::{label_check, rgb};
 use crate::fonts::text_width;
 use crate::frame::{
-    Handle, LegendEntry, Shape, Ticks, count_note, draw_legend, legend_rows, marker_svg, number,
-    scatter_marker,
+    Handle, LegendEntry, Shape, Ticks, count_note, draw_legend, legend_rows, marker_svg,
+    marker_with_edge, number, scatter_marker,
 };
 use crate::panels::nest;
 use crate::style::{
@@ -45,10 +45,10 @@ pub struct SectionPlotOptions {
     /// each prediction call, not the model. Default: `100`.
     pub interpolation_points: usize,
     /// Display names of the design variables, one per column of the training designs, also for
-    /// unselected columns. Default: `None`, which writes "x1", "x2", and so on.
+    /// unselected columns. Default: `None`, which writes "$x_{1}$", "$x_{2}$", and so on.
     pub design_variable_names: Option<Vec<String>>,
     /// Display names of the measures, one per column of the training measures, also for unselected
-    /// columns. Default: `None`, which writes "f1", "f2", and so on.
+    /// columns. Default: `None`, which writes "$f_{1}$", "$f_{2}$", and so on.
     pub measure_names: Option<Vec<String>>,
     /// Draw the band of two predicted standard deviations around a section whose prediction has
     /// deviations. `false` draws the means only and ignores returned deviations, so the closure can
@@ -800,7 +800,7 @@ fn section_grid(
 }
 
 /// Return the display names of `count` columns: the supplied names, or `symbol` followed by the
-/// one-based column number ("x1", "x2", ...).
+/// one-based column number ("$x_{1}$", "$x_{2}$", ...).
 ///
 /// Errors: an input error when the supplied names do not number `count`.
 pub(crate) fn column_names(
@@ -811,7 +811,7 @@ pub(crate) fn column_names(
 ) -> Result<Vec<String>> {
     match names {
         None => Ok((1..=count)
-            .map(|number| format!("{symbol}{number}"))
+            .map(|number| crate::default_name(symbol, number))
             .collect()),
         Some(names) if names.len() == count => Ok(names.to_vec()),
         Some(_) => Err(DesignOptError::InvalidInput(format!(
@@ -925,7 +925,8 @@ use crate::frame::{
     data_range, legend_height, open_marker_svg, require_linear_scales, spatial_equal_aspect,
 };
 use crate::style::{
-    BAD_COLOR, DENSE_SUPPORT_RING_COLOR, GOOD_COLOR, PHASE_COLOR, PHASE_EDGE_COLOR, item_color,
+    BAD_COLOR, DENSE_SUPPORT_RING_COLOR, GOOD_COLOR, PHASE_COLOR, PHASE_EDGE_COLOR, darker_color,
+    item_color,
 };
 use crate::{
     CandidateSliceData, Point3d, PointRole, Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol,
@@ -1715,7 +1716,7 @@ impl CrossValidationPanels {
 pub struct CrossValidationPlotOptions {
     /// Panel layout. Default: [`CrossValidationPanels::Pooled`].
     pub panels: CrossValidationPanels,
-    /// Display names of the measures, one per column. Default: `None`, which writes "f1", "f2",
+    /// Display names of the measures, one per column. Default: `None`, which writes "$f_{1}$", "$f_{2}$",
     /// and so on.
     pub measure_names: Option<Vec<String>>,
     /// Draw the dotted identity line (exact prediction) across each panel and the zero line of
@@ -1800,6 +1801,23 @@ struct FoldCell {
     left: bool,
     /// The panel labels the horizontal axis (no panel of its measure below it).
     bottom: bool,
+}
+
+/// Return the marker radius in pixels and the opacity of the held-out predictions of a
+/// cross-validation figure with `count` rows.
+///
+/// Up to 40 rows, a marker has the table radius of `text` at opacity 0.9. Up to 200 rows, it has
+/// half that area at 0.6; above, a quarter at 0.5. Each marker has a darker outline of its own
+/// color, so overlapping predictions stay countable.
+fn held_out_marker(count: usize, text: FigureText) -> (f64, f64) {
+    let radius = text.marker_radius();
+    if count <= 40 {
+        (radius, 0.9)
+    } else if count <= 200 {
+        (radius * 0.5_f64.sqrt(), 0.6)
+    } else {
+        (0.5 * radius, 0.5)
+    }
 }
 
 /// Compare held-out predictions with observations: one panel per measure, or one panel per
@@ -2045,8 +2063,9 @@ pub fn cross_validation_svg(
         .floor();
     let residual_height = (side / 2.0).max(60.0).floor();
     let cell_width = (gutter + side + RIGHT_MARGIN).max(0.0) as u32;
-    let (radius, opacity) = scatter_marker(rows, text);
+    let (radius, opacity) = held_out_marker(rows, text);
     let blue = item_color(0);
+    let edge = Some(darker_color(blue, 0.6));
     let neutral = rgb(NEUTRAL_COLOR);
     let reference = |canvas: &mut Canvas, from: (f64, f64), to: (f64, f64)| {
         let (x0, y0) = canvas.point(from.0, from.1);
@@ -2129,10 +2148,11 @@ pub fn cross_validation_svg(
         for (line, text_line) in title_lines.enumerate() {
             write!(
                 title,
-                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{text_line}</text>",
+                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
                 canvas.left + canvas.width / 2.0,
                 8.0 + (line as f64 + 1.0) * (canvas.text.text + 4.0),
-                canvas.text.text
+                canvas.text.text,
+                text.markup(text_line)
             )
             .unwrap();
         }
@@ -2148,7 +2168,7 @@ pub fn cross_validation_svg(
             let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
             if drawn_markers(observed, prediction).0 {
                 let (px, py) = canvas.point(observed, prediction);
-                marker_svg(
+                marker_with_edge(
                     &mut canvas.svg,
                     Shape::Circle,
                     px,
@@ -2156,6 +2176,7 @@ pub fn cross_validation_svg(
                     radius,
                     blue,
                     opacity,
+                    edge,
                 );
                 drawn += 1;
             } else {
@@ -2212,7 +2233,7 @@ pub fn cross_validation_svg(
                 let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
                 if drawn_markers(observed, prediction).1 {
                     let (px, py) = canvas.point(observed, prediction - observed);
-                    marker_svg(
+                    marker_with_edge(
                         &mut canvas.svg,
                         Shape::Circle,
                         px,
@@ -2220,6 +2241,7 @@ pub fn cross_validation_svg(
                         radius,
                         blue,
                         opacity,
+                        edge,
                     );
                     drawn += 1;
                 } else {
@@ -2270,7 +2292,7 @@ pub fn cross_validation_svg(
             counted(rows, "sample"),
             counted(folds.len(), "fold")
         ),
-        handle: Handle::Marker {
+        handle: Handle::OutlinedMarker {
             color: blue,
             shape: Shape::Circle,
         },

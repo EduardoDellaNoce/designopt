@@ -7,8 +7,7 @@ use crate::fonts::text_width;
 use crate::frame::{GlyphPaint, scale_by_power_of_ten};
 use crate::sso_frame::{
     Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, Mark, Panel, PanelRow, Pos,
-    Stroke, TickSpec, TopAxis, frame_markup, label_stack_height, render, shape_frame,
-    spread_labels,
+    Stroke, TickSpec, TopAxis, label_stack_height, render, shape_frame, spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_text::{general, math_number, percent_text, thousands, three_digits, time_unit};
@@ -90,7 +89,7 @@ const FULL_AXES_RATIO: f64 = 1.5 / 6.4;
 ///
 /// Stage timers measure parts of an iteration and can overlap or miss work, so the timing views
 /// report the time that no stage covers ("not attributed to a stage") instead of hiding it. The
-/// views use the text sizes of their width class (see [`crate::FigureText::for_column`]) with
+/// views use the text sizes of their width class (see [`crate::FigureOptions::with_shape`]) with
 /// the [`crate::TextInterpreter::Tex`] markup.
 ///
 /// # Views
@@ -1514,7 +1513,7 @@ fn name_line_ends(
         let color = item_color(*j);
         let text_color = text_color(color);
         let name = item_name(*j);
-        room = room.max(text_width(&frame_markup(&name, TextInterpreter::Tex), size) + 12.0);
+        room = room.max(text_width(&crate::label_markup(&name, TextInterpreter::Tex), size) + 12.0);
         if (position - value).abs() / per_pixel > 2.0 || *end < run.n as f64 {
             panel.marks.push(Mark::Line {
                 points: vec![[*end, *value], [run.x_range[1], *position]],

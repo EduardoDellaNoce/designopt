@@ -177,7 +177,7 @@ impl Default for ContourLevels {
 /// Drawing choices of [`point_optimization_results_svg`].
 #[derive(Clone, Debug)]
 pub struct PointResultPlotOptions {
-    /// Name of each design column; empty gives `x1`, `x2`, and so on.
+    /// Name of each design column; empty gives `$x_{1}$`, `$x_{2}$`, and so on.
     pub design_variable_names: Vec<String>,
     /// Name of the drawn landscape scalar, in the contour key, the legend heading, and the surface
     /// axis. Write `"merit"` for a merit landscape. Default `"objective"`.
@@ -1004,7 +1004,11 @@ fn check_landscape(landscape: &LandscapeData<'_>, figure: &FigureOptions) -> Res
 /// the count differs from `count`.
 fn variable_names(names: &[String], count: usize, prefix: &str) -> Option<Vec<String>> {
     if names.is_empty() {
-        Some((1..=count).map(|k| format!("{prefix}{k}")).collect())
+        Some(
+            (1..=count)
+                .map(|k| crate::default_name(prefix, k))
+                .collect(),
+        )
     } else {
         (names.len() == count).then(|| names.to_vec())
     }
@@ -1522,7 +1526,7 @@ fn draw_history_panel_with_top(
     if panel.legend {
         for curve in panel.curves.iter().filter(|curve| !curve.label.is_empty()) {
             legend.push(LegendEntry {
-                text: escape(&curve.label),
+                text: figure.text().markup(&curve.label),
                 handle: Handle::Line {
                     color: curve.color,
                     width: line_width.max(1.6),
@@ -1955,7 +1959,10 @@ fn draw_contour_panel(
         }
     }
     if style.show_contour {
-        notes.insert(0, format!("background: {}", escape(&style.scalar_name)));
+        notes.insert(
+            0,
+            format!("background: {}", figure.text().markup(&style.scalar_name)),
+        );
     }
     // Cells with an unavailable corner (`+inf`) are masked: no shade, no line, a grey hatch.
     let unavailable: Option<Array2<bool>> = landscape
@@ -2088,7 +2095,7 @@ fn draw_contour_panel(
         && !arrow.label.is_empty()
     {
         legend.push(LegendEntry {
-            text: escape(&arrow.label),
+            text: figure.text().markup(&arrow.label),
             handle: Handle::Arrow {
                 color: NEUTRAL_COLOR,
             },
@@ -2997,7 +3004,7 @@ pub struct ParetoArchiveData<'a> {
 /// Drawing choices of [`pareto_archive_svg`].
 #[derive(Clone, Debug)]
 pub struct ParetoArchivePlotOptions {
-    /// Name of each design column; empty gives `x1`, `x2`, and so on.
+    /// Name of each design column; empty gives `$x_{1}$`, `$x_{2}$`, and so on.
     pub design_variable_names: Vec<String>,
     /// Name of each objective column; empty gives `f1`, `f2`, and so on.
     pub objective_value_names: Vec<String>,
@@ -3424,11 +3431,11 @@ pub fn pareto_archive_svg(
     if n == 1 {
         notes.push(format!(
             "objectives of the archive designs over {}",
-            escape(&design_names[0])
+            figure.text().markup(&design_names[0])
         ));
         for (c, name) in objective_names.iter().enumerate() {
             legend.push(LegendEntry {
-                text: escape(name),
+                text: figure.text().markup(name),
                 handle: if c == 0 {
                     Handle::Marker {
                         color: middle_color,
@@ -3448,8 +3455,8 @@ pub fn pareto_archive_svg(
         if n > 2 {
             notes.push(format!(
                 "projection on {} and {} of {n} variables",
-                escape(&design_names[0]),
-                escape(&design_names[1])
+                figure.text().markup(&design_names[0]),
+                figure.text().markup(&design_names[1])
             ));
         }
         equal = style.equal_aspect == Some(true);
@@ -3460,9 +3467,9 @@ pub fn pareto_archive_svg(
                 // from the canvas below.
                 notes.push(format!(
                     "{} axis magnified {} times against {}",
-                    escape(&design_names[narrow]),
+                    figure.text().markup(&design_names[narrow]),
                     number(ratio),
-                    escape(&design_names[wide])
+                    figure.text().markup(&design_names[wide])
                 ));
                 magnified = Some((narrow, wide, notes.len() - 1));
             }
@@ -3518,9 +3525,9 @@ pub fn pareto_archive_svg(
         };
         notes[line] = format!(
             "{} axis magnified {} times against {}",
-            escape(&design_names[narrow]),
+            figure.text().markup(&design_names[narrow]),
             number(ratio),
-            escape(&design_names[wide])
+            figure.text().markup(&design_names[wide])
         );
         decor.note = notes.join("\n");
         canvas = Canvas::new(&design_figure, &design_axes, x, y, &decor)?;
@@ -4099,7 +4106,7 @@ pub struct DesignHistoryData<'a> {
 /// Drawing choices of [`design_variable_summaries_svg`].
 #[derive(Clone, Debug)]
 pub struct DesignVariableSummaryPlotOptions {
-    /// Name of each design column; empty gives `x1`, `x2`, and so on.
+    /// Name of each design column; empty gives `$x_{1}$`, `$x_{2}$`, and so on.
     pub design_variable_names: Vec<String>,
     /// Include the display limits of the variable in the shared vertical range of its value and
     /// difference panels (default true): its two finite bounds, or the padded history extreme for

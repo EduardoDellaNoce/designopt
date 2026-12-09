@@ -24,7 +24,7 @@ use crate::surrogate_views::{
 use crate::{
     AxesOptions, Axis, Camera3d, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Line3d,
     LineLayer, LinePattern, Point3d, PointRole, Result, Scene3d, SceneLegendEntry, SceneMarker,
-    SceneSymbol, SvgPlot, Triangle3d, escape, invalid,
+    SceneSymbol, SvgPlot, Triangle3d, invalid,
 };
 use designopt_core::DesignBox;
 use ndarray::{Array2, ArrayView1, ArrayView2, ArrayView3, Axis as ArrayAxis, Slice};
@@ -157,10 +157,10 @@ pub struct ProgressPlotOptions {
     /// order do not matter. `None` selects the rounds that evaluated at least one design or keep a
     /// snapshot. Default `None`.
     pub iterations: Option<Vec<usize>>,
-    /// Display names of the design variables, one per variable. `None` gives "x1", "x2", "x3".
+    /// Display names of the design variables, one per variable. `None` gives "$x_{1}$", "$x_{2}$", "$x_{3}$".
     /// Default `None`.
     pub design_variable_names: Option<Vec<String>>,
-    /// Display names of the measures, one per measure. `None` gives "f1", "f2", and so on.
+    /// Display names of the measures, one per measure. `None` gives "$f_{1}$", "$f_{2}$", and so on.
     /// Default `None`.
     pub measure_names: Option<Vec<String>>,
     /// One screen scale on the two map axes. `None` selects it when the longer side of the box in
@@ -1531,7 +1531,10 @@ fn map_figure(
         y_limits: Some((spec.lower[1], spec.upper[1])),
         ..AxesOptions::default()
     };
-    let mut note: Vec<String> = spec.title[1..].iter().map(|line| escape(line)).collect();
+    let mut note: Vec<String> = spec.title[1..]
+        .iter()
+        .map(|line| figure.text().markup(line))
+        .collect();
     if spec.unpredictable {
         note.push(NO_PREDICTION.into());
     }
@@ -1784,7 +1787,10 @@ fn slice_figure(
             ),
         ]
     };
-    let mut header_notes: Vec<String> = spec.title[1..].iter().map(|line| escape(line)).collect();
+    let mut header_notes: Vec<String> = spec.title[1..]
+        .iter()
+        .map(|line| text.markup(line))
+        .collect();
     if spec.unpredictable {
         header_notes.push(NO_PREDICTION.into());
     }
@@ -1985,7 +1991,7 @@ fn volume_figure(
     }
     let extra_note: String = lines
         .iter()
-        .map(|line| format!("\n{}", escape(line)))
+        .map(|line| format!("\n{}", FigureText::STANDARD.markup(line)))
         .collect();
     let (elevation, azimuth) = CAMERA_ANGLES;
     let camera = Camera3d {

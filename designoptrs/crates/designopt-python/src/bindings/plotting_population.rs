@@ -462,7 +462,7 @@ fn stage_data_to_python<'py>(
 ///   animation frame.
 /// - `contour`: an optional `{"x", "y", "values"}` grid of a two-variable problem: the nodes of variable 0
 ///   (across) and variable 1 (up), and the values indexed `[y, x]`.
-/// - `style`: `variable_names` (None gives `x1`, `x2`, ...; an empty sequence raises the name-count error),
+/// - `style`: `variable_names` (None gives `$x_{1}$`, `$x_{2}$`, ...; an empty sequence raises the name-count error),
 ///   `use_design_space_as_axis_limits`, `show_grid`, `include_legend`, `number_of_rows` and
 ///   `number_of_columns` (particle swarm only; None derives them), and `selected_pairs` (zero-based
 ///   `[across, up]` pairs or None).

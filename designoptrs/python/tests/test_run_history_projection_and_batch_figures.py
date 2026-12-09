@@ -74,7 +74,7 @@ class RunHistoryViewBehavior(unittest.TestCase):
         self.assertIn("TimeElapsed", names)
         self.assertEqual(set(views[0]), set(NamedPlot.__annotations__))
         self.assertEqual(ElementTree.fromstring(views[0]["plot"].svg).tag, SVG)
-        self.assertEqual(svg_width(views[0]["plot"].svg), 453.0)
+        self.assertEqual(svg_width(views[0]["plot"].svg), 340.0)
         self.assertGreater(views[0]["plot"].skipped, 0)
         bounds = np.array([[0.1, 0.2], [0.1, 0.2], [0.2, 0.3]])
         history["box_bounds"] = {"lower_before": bounds, "upper_before": bounds + 0.5,
@@ -276,11 +276,11 @@ class BatchFigureBehavior(unittest.TestCase):
         scale = batch_measure_scale_relative(2.0, "given box measure")
         self.assertEqual(set(scale), set(BatchMeasureScale.__annotations__))
         self.assertEqual(scale["normalization"], 2.0)
-        self.assertEqual(scale["measure_reference"], (1.0, "V = V_box"))
+        self.assertEqual(scale["measure_reference"], (1.0, "$V = V_{box}$"))
         relative = batch_comparison_svgs(runs, box_run=box_history([2.0, 2.0], [10, 20]), scale=scale,
                                          options={"column": "single"})
-        self.assertIn("V = V_box", relative[1]["plot"].svg)
-        self.assertEqual(svg_width(relative[1]["plot"].svg), 453.0)
+        self.assertIn('<tspan baseline-shift="sub" font-size="85%">box</tspan>', relative[1]["plot"].svg)
+        self.assertEqual(svg_width(relative[1]["plot"].svg), 340.0)
         with self.assertRaisesRegex(ValueError, "unknown batch measure scale option: label"):
             batch_comparison_svgs(runs, scale={"label": "V"})  # type: ignore[typeddict-unknown-key]
 

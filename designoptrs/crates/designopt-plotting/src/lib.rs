@@ -526,8 +526,16 @@ pub(crate) fn validate_label(text: &str) -> Result<()> {
 /// writer does not have, so no LaTeX variant exists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextInterpreter {
-    /// Process the TeX power notation: "^3" or "^-2" becomes a superscript ("m^3" reads m³).
-    /// A "^" without digits and other TeX commands stay literal text. Default.
+    /// Process the TeX mathematics spans and power notation of every caller text. Default.
+    ///
+    /// A span between two dollar signs is mathematics, as in a Matplotlib label: `$V_{box}$`
+    /// draws V in italics with an upright subscript "box". Inside a span, `_x` or `_{...}` is a
+    /// subscript and `^x` or `^{...}` a superscript; a single letter is an italic variable, a run
+    /// of two or more letters is an upright word (`after`, `ds`), and a hyphen is a minus sign.
+    /// `\mathrm{...}` keeps its letters upright, and `\ ` and `\,` are a space. Outside the
+    /// spans, a power such as "^3" or "^-2" is a superscript, so "m^3" or "m s^-2" read as typeset
+    /// units (m³, m s⁻²); a "^" without digits stays. An unpaired dollar sign and other TeX
+    /// commands stay literal text.
     #[default]
     Tex,
     /// Show every character literally: "m^3" stays "m^3".
@@ -986,14 +994,44 @@ fn escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// Escape label text and, with [`TextInterpreter::Tex`], write a power such as "^3" or "^-2" as a
-/// superscript, so units such as "m^3" or "m s^-2" read as typeset units (m³, m s⁻²). A "^"
-/// without digits stays as it is. With [`TextInterpreter::None`], the text is only escaped.
+/// Return the default name of one-based item `k` with letter `prefix`, such as `$x_{1}$` or
+/// `$f_{2}$`: the letter in italics with `k` as subscript, as DesignOptPy writes it.
+pub(crate) fn default_name(prefix: &str, k: usize) -> String {
+    format!("${prefix}_{{{k}}}$")
+}
+
+/// Escape a caller text and apply the markup of `interpreter` (see [`TextInterpreter::Tex`]).
+/// Every title, axis label, legend entry, note, and annotation of a figure goes through this one
+/// function.
 fn label_markup(text: &str, interpreter: TextInterpreter) -> String {
-    let escaped = escape(text);
     if interpreter == TextInterpreter::None {
-        return escaped;
+        return escape(text);
     }
+    let parts: Vec<&str> = text.split('$').collect();
+    // An odd number of dollar signs leaves the last one unpaired: it stays literal.
+    let paired = if parts.len() % 2 == 1 {
+        parts.len()
+    } else {
+        parts.len() - 1
+    };
+    let mut out = String::new();
+    for (index, part) in parts[..paired].iter().enumerate() {
+        if index % 2 == 1 {
+            out.push_str(&math_markup(part));
+        } else {
+            out.push_str(&power_markup(part));
+        }
+    }
+    if paired < parts.len() {
+        out.push_str(&power_markup(&format!("${}", parts[paired])));
+    }
+    out
+}
+
+/// Escape a text outside mathematics spans and write each power ("^3", "^-2") as a superscript
+/// (see [`label_markup`]).
+fn power_markup(text: &str) -> String {
+    let escaped = escape(text);
     let chars: Vec<char> = escaped.chars().collect();
     let mut out = String::with_capacity(escaped.len());
     let mut i = 0;
@@ -1016,6 +1054,107 @@ fn label_markup(text: &str, interpreter: TextInterpreter) -> String {
             }
         }
         out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Return the SVG markup of the inside of one mathematics span (see [`label_markup`]).
+///
+/// `\mathrm{...}` sets its letters upright, as Matplotlib does, and `\ ` and the thin space `\,`
+/// are a space.
+fn math_markup(math: &str) -> String {
+    math_span(math, false)
+}
+
+/// Return the markup of a mathematics text; `upright` keeps single letters upright.
+fn math_span(math: &str, upright: bool) -> String {
+    use std::fmt::Write as _;
+    let chars: Vec<char> = math.chars().collect();
+    // Index after the brace that closes the group opened at `open`, or the end of the text.
+    let group_end = |open: usize| {
+        let mut depth = 0;
+        for (k, &d) in chars.iter().enumerate().skip(open) {
+            depth += match d {
+                '{' => 1,
+                '}' => -1,
+                _ => 0,
+            };
+            if depth == 0 {
+                return k + 1;
+            }
+        }
+        chars.len()
+    };
+    let inside = |open: usize, end: usize| -> String {
+        chars[open + 1..end.saturating_sub(1).max(open + 1)]
+            .iter()
+            .collect()
+    };
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let rest: String = chars[i..].iter().take(8).collect();
+        if rest == "\\mathrm{" {
+            let end = group_end(i + 7);
+            out.push_str(&math_span(&inside(i + 7, end), true));
+            i = end;
+            continue;
+        }
+        if c == '\\' && matches!(chars.get(i + 1), Some(' ' | ',')) {
+            out.push(' ');
+            i += 2;
+            continue;
+        }
+        if (c == '_' || c == '^') && i + 1 < chars.len() {
+            // The argument: a braced group, or a signed digit run, or one character.
+            let (argument, next) = if chars[i + 1] == '{' {
+                let end = group_end(i + 1);
+                (inside(i + 1, end), end)
+            } else if c == '^' && matches!(chars[i + 1], '-' | '\u{2212}' | '0'..='9') {
+                let digits = chars[i + 2..]
+                    .iter()
+                    .take_while(|d| d.is_ascii_digit())
+                    .count();
+                (
+                    chars[i + 1..i + 2 + digits].iter().collect(),
+                    i + 2 + digits,
+                )
+            } else {
+                (chars[i + 1].to_string(), i + 2)
+            };
+            write!(
+                out,
+                "<tspan baseline-shift=\"{}\" font-size=\"85%\">{}</tspan>",
+                if c == '_' { "sub" } else { "super" },
+                math_span(&argument, upright)
+            )
+            .unwrap();
+            i = next;
+            continue;
+        }
+        if c.is_alphabetic() {
+            let run = chars[i..].iter().take_while(|d| d.is_alphabetic()).count();
+            let word: String = chars[i..i + run].iter().collect();
+            if run == 1 && !upright {
+                write!(
+                    out,
+                    "<tspan font-style=\"italic\">{}</tspan>",
+                    escape(&word)
+                )
+                .unwrap();
+            } else {
+                out.push_str(&escape(&word));
+            }
+            i += run;
+            continue;
+        }
+        match c {
+            '-' => out.push('\u{2212}'),
+            '{' | '}' => {}
+            _ => out.push_str(&escape(&c.to_string())),
+        }
         i += 1;
     }
     out

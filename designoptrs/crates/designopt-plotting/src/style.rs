@@ -589,8 +589,8 @@ pub const FIELD_LINE_COLOR: [u8; 3] = [0x6F, 0x7E, 0x8E];
 pub(crate) const MEMBER_EDGE_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
 /// Main text color.
 pub(crate) const TEXT: &str = "#222222";
-/// Secondary text color, for counts and method notes.
-pub(crate) const MUTED_TEXT: &str = "#555555";
+/// Secondary text color, for counts and notes: dark grey `#444444`, as in DesignOptPy.
+pub(crate) const MUTED_TEXT: &str = "#444444";
 /// Axis lines and tick marks.
 pub(crate) const AXIS: &str = "#444444";
 /// Box edges of 3D scenes, darker than the grid so they stay visible behind surfaces.

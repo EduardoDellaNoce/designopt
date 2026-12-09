@@ -1073,7 +1073,7 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
         legend_title.push('\n');
         legend_title.push_str(&growth_note(first.growth_rate, 1.0));
     }
-    stage_figure(&stages, ["x₁", "x₂"], [0.0, 1.0], &legend_title)
+    stage_figure(&stages, ["$x_{1}$", "$x_{2}$"], [0.0, 1.0], &legend_title)
 }
 
 /// Return a number for a figure text with at most six decimals and without trailing zeros, so a product such as
@@ -1123,7 +1123,7 @@ fn draw_update(lessons: &[UpdateLesson]) -> Result<SvgPlot> {
     }
     stage_figure(
         &stages,
-        ["x₁", "x₂"],
+        ["$x_{1}$", "$x_{2}$"],
         [0.0, 1.0],
         "acceptable: distance from (0.5, 0.5) in [0.15, 0.3] (first batch), [0.15, 0.25] (second batch)",
     )
@@ -1171,7 +1171,7 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
         [names[0].as_str(), names[1].as_str()],
         [-4.0, 4.0],
         &format!(
-            "acceptable: distance of (x₁, x₂, x₃) from the origin at most {}\n{}",
+            "acceptable: distance of ($x_{{1}}$, $x_{{2}}$, $x_{{3}}$) from the origin at most {}\n{}",
             lesson.acceptance_radius,
             growth_note(lesson.growth_rate, width)
         ),

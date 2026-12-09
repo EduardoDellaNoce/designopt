@@ -7,8 +7,8 @@ use crate::frame::{Handle, LegendEntry, Shape, marker_svg, scatter_marker};
 use crate::overlay::scaled_dash;
 use crate::style::{NEUTRAL_COLOR, is_light_color};
 use crate::{
-    AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, LinePattern, Result, SvgPlot,
-    escape, invalid, invalid_xml_character,
+    AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, FigureText, LinePattern, Result,
+    SvgPlot, escape, invalid, invalid_xml_character,
 };
 use std::fmt::Write;
 
@@ -396,6 +396,7 @@ pub(crate) fn diagnostic_layout(
                 width,
                 dash: scaled_dash(layer.pattern, width),
             },
+            figure.text(),
         ));
     }
     for (index, s) in series.iter().enumerate() {
@@ -415,7 +416,7 @@ pub(crate) fn diagnostic_layout(
                 marker: marker_of(index, s),
             }
         };
-        legend.push(legend_entry(&s.label, handle));
+        legend.push(legend_entry(&s.label, handle, figure.text()));
     }
     for b in bands.iter().filter(|b| !b.label.is_empty()) {
         legend.push(legend_entry(
@@ -425,6 +426,7 @@ pub(crate) fn diagnostic_layout(
                 opacity: 0.2,
                 stroke: None,
             },
+            figure.text(),
         ));
     }
     // Reference lines carry direct labels at the line, not legend entries.
@@ -477,6 +479,7 @@ pub(crate) fn diagnostic_layout(
                         color,
                         shape: Shape::Gap,
                     },
+                    figure.text(),
                 ));
             }
             gap_texts.push(text);
@@ -595,7 +598,7 @@ pub(crate) fn diagnostic_layout(
             p2.0,
             p2.1,
             rgb(color),
-            escape(label)
+            figure.text().markup(label)
         )
         .unwrap();
     }
@@ -783,7 +786,7 @@ pub(crate) fn diagnostic_layout(
         if label.is_empty() {
             continue;
         }
-        let text = escape(label);
+        let text = figure.text().markup(label);
         let best = candidates
             .iter()
             .min_by_key(|(px, py, anchor)| crowding(*px, *py, anchor, &text))
@@ -792,7 +795,14 @@ pub(crate) fn diagnostic_layout(
     }
     for (point, text, color) in &extras.labels {
         let (px, py) = canvas.point(point[0], point[1]);
-        label_chip(&mut canvas.svg, px, py, &escape(text), *color, size);
+        label_chip(
+            &mut canvas.svg,
+            px,
+            py,
+            &figure.text().markup(text),
+            *color,
+            size,
+        );
     }
     // Unavailable values are marked on the horizontal axis, outside the data area, so the
     // marker cannot be read as a value.
@@ -887,9 +897,10 @@ const DASH: &str = "7 4";
 /// Dot pattern of reference lines.
 const DOT: &str = "1.5 3.5";
 
-/// Build one legend entry. Labels longer than 60 characters are abbreviated with an ellipsis;
+/// Build one legend entry with the markup of `text`. Labels longer than 60 characters are
+/// abbreviated with an ellipsis and drawn literally, so a cut never splits a mathematics span;
 /// the SVG title keeps the complete text.
-fn legend_entry(label: &str, handle: Handle) -> LegendEntry {
+fn legend_entry(label: &str, handle: Handle, text: FigureText) -> LegendEntry {
     let text = if label.chars().count() > 60 {
         format!(
             "<title>{}</title>{}…",
@@ -897,7 +908,7 @@ fn legend_entry(label: &str, handle: Handle) -> LegendEntry {
             escape(&label.chars().take(59).collect::<String>())
         )
     } else {
-        escape(label)
+        text.markup(label)
     };
     LegendEntry { text, handle }
 }

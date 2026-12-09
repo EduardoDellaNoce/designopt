@@ -51,7 +51,8 @@ const STACK_FOOTNOTE: &str = "stack counts: n ... here = n designs within 0.5 % 
 /// Footnote of the differential-evolution views that states the donor rule. The projection onto
 /// the bounds can change the length and the direction of the step, so the step arrow, which ends
 /// at the recorded donor vector, is not always F times the difference.
-const DONOR_NOTE: &str = "donor vector: x_r1 + F (x_r2 − x_r3), projected onto the bounds";
+const DONOR_NOTE: &str =
+    r"donor vector: $x_{r1} + F\,(x_{r2} - x_{r3})$, projected onto the bounds";
 /// Layers of genetic-algorithm candidates that the zoom of one stage leaves out. A mutation can
 /// move a candidate across the whole domain; the highlighted candidates keep their squares, so the
 /// zoom of the mutation and survivor stages shows the decision of the highlighted couple and marks
@@ -115,7 +116,7 @@ impl PopulationStage {
         match self {
             Self::DifferentialEvolution => &[
                 "1. donor selection",
-                "2. donor vectors: x_r1 + F (x_r2 − x_r3)",
+                r"2. donor vectors: $x_{r1} + F\,(x_{r2} - x_{r3})$",
                 "3. recombination",
                 "4. survivor selection",
             ],
@@ -274,7 +275,7 @@ pub struct ObjectiveGrid {
 /// from [`crate::FigureOptions`].
 #[derive(Debug, Clone)]
 pub struct PopulationStageOptions {
-    /// One axis name per design variable; empty uses `x1`, `x2`, ... (one-based, plain text).
+    /// One axis name per design variable; empty uses `$x_{1}$`, `$x_{2}$`, ... (one-based).
     /// Default: empty.
     pub variable_names: Vec<String>,
     /// True draws the bounds, widened by 3 % of each span, as axis limits, with a thin outline at
@@ -1254,9 +1255,11 @@ fn differential_evolution_panels<'a>(
     donor_panel.layer("population member", all_rows(current), styles::member());
     donor_panel.layer("selected donor member", selected, styles::selected(1.3));
     donor_panel.layer("donor vector", all_rows(donors), styles::star(2.0, 1.0));
-    donor_panel
-        .connectors
-        .push(("base member x_r1 to its donor vector", false, donor_lines));
+    donor_panel.connectors.push((
+        "base member $x_{r1}$ to its donor vector",
+        false,
+        donor_lines,
+    ));
     // The donor rule of the target: a step arrow from the base member x_r1 to the recorded
     // (projected) donor, and a dashed link from x_r3 to x_r2, the difference that F scales. Inside
     // the bounds, the step is parallel to the difference in every projection.
@@ -1275,11 +1278,11 @@ fn differential_evolution_panels<'a>(
             LegendSymbol::Ring(RingRole::Donor),
         ),
         (
-            "step of the target: x_r1 to its donor vector",
+            "step of the target: $x_{r1}$ to its donor vector",
             LegendSymbol::Step,
         ),
         (
-            "difference x_r3 to x_r2",
+            "difference $x_{r3}$ to $x_{r2}$",
             LegendSymbol::Links { dashed: true },
         ),
     ];
@@ -1995,18 +1998,6 @@ fn variable_limits(
     (limits, spans)
 }
 
-/// Return the default name of one-based design variable `k`: `x` with `k` in subscript digits
-/// (`x₁`), as the mathematical text of DesignOptPy shows it.
-pub(crate) fn default_variable_name(k: usize) -> String {
-    const DIGITS: [char; 10] = ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
-    let digits: String = k
-        .to_string()
-        .chars()
-        .map(|c| DIGITS[c.to_digit(10).unwrap_or(0) as usize])
-        .collect();
-    format!("x{digits}")
-}
-
 /// Project a design row onto a coordinate pair.
 fn project(design: &ArrayView1<'_, f64>, [a, b]: [usize; 2]) -> [f64; 2] {
     [design[a], design[b]]
@@ -2509,7 +2500,7 @@ pub(crate) fn build(
     options.validate()?;
     let (stage, d) = check_history(history)?;
     let names: Vec<String> = if options.variable_names.is_empty() {
-        (1..=d).map(default_variable_name).collect()
+        (1..=d).map(|k| crate::default_name("x", k)).collect()
     } else if options.variable_names.len() == d {
         options.variable_names.clone()
     } else {

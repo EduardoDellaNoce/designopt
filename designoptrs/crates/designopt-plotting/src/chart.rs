@@ -158,7 +158,7 @@ pub fn scatter_svg_colored_with_boxes(
         .map(|category| LegendEntry {
             text: format!(
                 "{} ({})",
-                escape(&category.label),
+                figure.text().markup(&category.label),
                 finite
                     .iter()
                     .filter(|point| colors[point.0] == category.color)
@@ -172,7 +172,7 @@ pub fn scatter_svg_colored_with_boxes(
         .collect();
     for overlay in boxes.iter().filter(|b| !b.label.is_empty()) {
         legend.push(LegendEntry {
-            text: escape(&overlay.label),
+            text: figure.text().markup(&overlay.label),
             handle: Handle::Outline {
                 color: overlay.color,
                 dashed: overlay.dashed,

@@ -190,7 +190,7 @@ struct Ctx<'a> {
 ///
 /// `box_runs` hold box histories and `component_runs` component histories. Each run keeps one
 /// color, marker, and line pattern in every view (see [`SsoComparisonRun`]). The views use the
-/// text sizes of their width class (see [`crate::FigureText::for_column`]) with the
+/// text sizes of their width class (see [`crate::FigureOptions::with_shape`]) with the
 /// [`crate::TextInterpreter::Tex`] markup.
 ///
 /// # Views
@@ -321,7 +321,7 @@ pub fn sso_comparison_views(
         ctx.blocks.is_some().then_some(1.0),
         &|ctx| {
             ctx.history_view(&HistoryView {
-                ylabel: "normalized measure\nV_after / V_ds".into(),
+                ylabel: "normalized measure\n$V_{after}/V_{ds}$".into(),
                 values: Box::new(normalized),
                 allow_break: true,
                 log_rule: true,
@@ -547,9 +547,9 @@ fn visible_part(a: [f64; 2], b: [f64; 2], size: [f64; 2]) -> Option<(f64, f64)> 
 }
 
 /// Name of the guide line of the measure ratio 1.
-const GUIDE_NAME: &str = "V_k = V_(k-1)";
+const GUIDE_NAME: &str = "$V_{k} = V_{k-1}$";
 /// Caption of the normalized measure.
-const NORMALIZED_NOTE: &str = "V_after: measure after trimming; V_ds: design-space measure";
+const NORMALIZED_NOTE: &str = "$V_{after}$: measure after trimming; $V_{ds}$: design-space measure";
 
 /// Return the normalized measure of a run, NaN where it is not recorded.
 fn normalized(series: &Series<'_>) -> Vec<f64> {
@@ -1607,13 +1607,13 @@ impl<'a> Ctx<'a> {
         let (blocks, block_notes, mut opened) = self.history_blocks(
             &curves,
             &x_axis,
-            "measure ratio\nV_k / V_(k-1)",
+            "measure ratio\n$V_{k}/V_{k-1}$",
             (true, false, Some(2.0)),
             true,
             true,
             false,
         );
-        let mut notes = vec!["V_k: measure before trimming in iteration k".to_string()];
+        let mut notes = vec!["$V_{k}$: measure before trimming in iteration $k$".to_string()];
         // The band of this view holds measure ratios.
         notes.extend(block_notes.into_iter().map(|note| {
             if note.starts_with("grey band") {
@@ -1838,7 +1838,7 @@ impl<'a> Ctx<'a> {
         // The overview panels share their scales; only the first writes the tick labels.
         for index in 0..groups.len() {
             let y = y_axis(if index == 0 {
-                "normalized measure\nV_after / V_ds"
+                "normalized measure\n$V_{after}/V_{ds}$"
             } else {
                 ""
             });
@@ -1941,7 +1941,7 @@ impl<'a> Ctx<'a> {
                         window_range[0],
                         window_range[1],
                         &if position == 0 {
-                            format!("{method}V_after / V_ds")
+                            format!("{method}$V_{{after}}/V_{{ds}}$")
                         } else {
                             String::new()
                         },
@@ -2225,7 +2225,7 @@ impl<'a> Ctx<'a> {
         let (blocks, block_notes, mut opened) = self.history_blocks(
             &curves,
             &x_axis,
-            "normalized measure\nV_after / V_ds",
+            "normalized measure\n$V_{after}/V_{ds}$",
             (true, true, None),
             true,
             true,
@@ -2327,7 +2327,11 @@ impl<'a> Ctx<'a> {
                 finite_min(finite_measure.iter().copied()).unwrap_or(1.0),
                 finite_max(finite_measure.iter().copied()).unwrap_or(10.0),
             );
-            AxisSpec::log(a / 1.5, b * 1.5, "last normalized measure\nV_after / V_ds")
+            AxisSpec::log(
+                a / 1.5,
+                b * 1.5,
+                "last normalized measure\n$V_{after}/V_{ds}$",
+            )
         } else {
             let (a, b) = (
                 finite_min(finite_measure.iter().copied()).unwrap_or(0.0),
@@ -2341,7 +2345,7 @@ impl<'a> Ctx<'a> {
             AxisSpec::linear(
                 a - 0.12 * span,
                 b + 0.12 * span,
-                "last normalized measure\nV_after / V_ds",
+                "last normalized measure\n$V_{after}/V_{ds}$",
             )
         };
         let largest = finite_max(evaluations.iter().copied()).unwrap_or(0.0);

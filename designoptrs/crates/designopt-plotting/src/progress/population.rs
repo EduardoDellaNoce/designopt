@@ -300,7 +300,7 @@ pub fn population_progress_svg(
     // Default names carry subscript digits (`x₁`), as in the stage views.
     let names = match options.variable_names.as_deref() {
         None => (1..=dimension)
-            .map(crate::population_stages::default_variable_name)
+            .map(|k| crate::default_name("x", k))
             .collect(),
         given => variable_names(dimension, given, "variable_names")?,
     };

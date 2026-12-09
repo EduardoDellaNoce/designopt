@@ -191,7 +191,8 @@ fn structure_switches_remove_wall_loads_axes_and_legend() {
     };
     let wall = "stroke-width=\"11\"";
     let shaft = "stroke-width=\"1.7\"";
-    let axis = "stroke=\"#444444\" stroke-width=\"1\" fill=\"none\"";
+    // The axis spines are 0.8 points wide (1.11 pixels).
+    let axis = "stroke=\"#444444\" stroke-width=\"1.11\" fill=\"none\"";
     let bare = TrussStructureOptions {
         show_wall: false,
         show_loads: false,

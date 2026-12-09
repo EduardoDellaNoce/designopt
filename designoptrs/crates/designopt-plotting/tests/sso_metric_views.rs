@@ -296,11 +296,11 @@ fn one_and_two_row_views_fill_the_golden_frame() {
     };
     for view in sso_metric_views(&box_fixture(), &single).unwrap() {
         let size = root_size(&view.plot.svg);
-        assert!(size[0] == 453 && size[1] >= 280, "{}: {size:?}", view.name);
+        assert!(size[0] == 340 && size[1] >= 210, "{}: {size:?}", view.name);
         if view.name == "TotalMeasure" {
             // One axes at least 0.565 times the width high, with its legend, cost axis, and
             // final-value title, takes the square-root-of-two portrait frame.
-            assert_eq!(size, [453, 641]);
+            assert_eq!(size, [340, 481]);
         }
     }
     // A third variable that repeats the first one.

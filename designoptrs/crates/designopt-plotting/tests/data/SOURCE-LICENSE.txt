@@ -252,9 +252,9 @@ scales (packages designoptpy-core and designoptpy-point, and the Matplotlib
   tests/palettes.rs reads it (exact).
 - G197-figure-size-units.json: set_figure_size of
   designoptpy.core.plotting.figures (Matplotlib 3.11.1), read back as inches.
-  The test physical_figure_sizes_convert_at_96_pixels_per_inch in
+  The test physical_figure_sizes_convert_at_100_pixels_per_inch in
   tests/figure_text_and_size.rs reads its physical-unit cases (exact pixel
-  counts at 96 pixels per inch) and skips the case marked python_only.
+  counts at 100 pixels per inch).
 - G198-azimuth-rotation-schedule.json: save_gif_video_3d_azimuth_rotation of
   designoptpy.core.plotting.figures (Matplotlib 3.11.1), recorded at the
   view_init calls of the axes. The test

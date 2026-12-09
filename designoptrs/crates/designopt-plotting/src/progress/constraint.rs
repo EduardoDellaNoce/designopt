@@ -83,7 +83,7 @@ impl ConstraintProgressData<'_> {
 pub struct ConstraintProgressOptions {
     /// Method name in the title. Default: `None`, which writes "Constrained optimization".
     pub optimization_method: Option<String>,
-    /// Two names for the design panel. Default: `None`, which writes "x1" and "x2". The
+    /// Two names for the design panel. Default: `None`, which writes "$x_{1}$" and "$x_{2}$". The
     /// history-only view takes no names.
     pub design_variable_names: Option<Vec<String>>,
     /// Length of the schematic reference arrow as a fraction of the display spans, finite and
