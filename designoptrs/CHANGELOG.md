@@ -4,6 +4,42 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
+  times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two
+  on a vertical one, and at most 9 bins. Continuous color keys follow the vertical rule. Every
+  tick is labeled, and equal-scale axes share a step when one step fits both axes.
+- Tick labels of one axis share one decimal count, the fewest that write every tick exactly, and
+  a whole number has none: "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75".
+- The end labels of a continuous color key have at least the decimals of its tick labels: "1.80"
+  beside "1.75", not "1.8" (#34). On a key with a ×10^k factor, the ends are mantissas of that
+  factor, like the ticks ("1.50", not "1.50×10^-5"), and the factor stands above the top end
+  label instead of overlapping it.
+- Automatic ticks near the ends of the floating-point range keep their nice steps: limits 0 to
+  1e-307 or 0 to 1e308 get five ticks, not only the two ends.
+- Numbers round to three significant digits before they choose their form, as in DesignOptPy:
+  3609.5 reads "3610", not "3609", and 99960 reads "1×10^5".
+- The end marker of a point-result design path is labeled "final design", not "final".
+- `style::ITEM_COLORS` has eight colors: blue, cyan, yellow, purple, and the new constants
+  `PERIWINKLE` (`#8888EE`), `DARK_BROWN` (`#664400`), `ULTRAMARINE` (`#1100EE`), and `MAUVE`
+  (`#BB88AA`). Simulated protanopia, deuteranopia, and tritanopia keep every role pair at least
+  CIEDE2000 11.5 apart, except blue and the good green (8.6 under tritanopia).
+- New `style::ITEMS_PER_LINE_STYLE` (6): item lines change dash pattern after every six items, so
+  items 7 and 8 are dashed and the first 24 items differ in color or dash pattern.
+- The batch views and the SSO comparison views give up to eight runs their own item color, not a
+  darker shade of a repeated color.
+- New `style::INFEASIBLE_RING_COLOR` (`#77333C`, the bad red at half brightness) colors the rings
+  of physically infeasible designs in the projections.
+- The contour background runs from white to `#97A8BA` (`FIELD_HIGH`), with contour lines in
+  `#6F7E8E` (`FIELD_LINE_COLOR`), so the bands stay visible on a light screen.
+- The level key labels every level when the labels fit, else every n-th level with the smallest n
+  that fits.
+- The infeasible-region hatch of the point views is finer (6 px instead of 9 px).
+- The gradient arrow of the gradient progress view has a short-dashed shaft (`3 2`) and a solid
+  head, in the view and in its legend. The search direction stays solid. In the three-variable
+  view, the dash applies after projection, so it also shows on arrows near the view direction.
+  `Handle::VectorArrow` has a new `dash` field.
+- Examples: the fifth UAV product takes the fifth item color (`PERIWINKLE`), not the dark grey of
+  reference lines.
 - `FigureShape` has seven shapes, named by side ratio and orientation: `DoubleLandscape` (2:1),
   `GoldenLandscape` (the default), `IsoLandscape` (the ISO 216 ratio, sqrt 2), `Square`,
   `IsoPortrait`, `GoldenPortrait`, and `DoublePortrait` (1:2). `Landscape` and `Portrait` are
@@ -28,13 +64,13 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   cumulative-evaluation axis.
 - sso_metric_views: off-scale values get thin arrows or one bracket, a dashed connector, and one
   caption note that names the series.
-- sso_metric_views: item views of 5 to 16 items split into stacked panels of at most four items;
+- sso_metric_views: item views of 7 to 24 items split into stacked panels of at most six items;
   IntervalBounds shows one swatch key and the trimmed-away band.
 - sso_metric_views: NormalizedMeasureSample uses the 8-decade log range, fits the purity axis, draws
   open direction heads, and places callouts with leader lines clear of the path and markers.
 - sso_metric_views: at one column, a view with one axes keeps axes at least 0.565 times the width
   high; stage colors follow the stage identity; TotalTimeElapsed uses the full width.
-- sso_metric_views: fraction ticks read 0.0, 0.5, 1.0; value axes keep at least three ticks; legends
+- sso_metric_views: value axes keep at least three ticks; legends
   are a centered block of left-aligned rows.
 - New ProjectionData::grid_svg, EvolutionPanel::grid_svg, EvolutionLegend::region_label,
   CandidateSliceData::layered_svg, and CandidateSliceData::layered_row_svg: several square panels
@@ -54,7 +90,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   and iteration ticks every 1, 2, or 5; count axes drop thousands separators.
 - Batch cost view: names avoid lines and each other, overlapping points share a cluster letter, and
   the cluster key with '(reference)' marks leads the footer; fronts are a light underlay and a dark
-  dash-dot purity-1 front.
+  dash-dot purity-1 front. A name keeps 2.5 points from the outer edge of the ring of each front
+  run that it names.
 - Batch evaluations view: named runs are drawn above grey context runs; context-run rings use the
   legend grey.
 - End labels carry leaders, move below or above their end when they would cover lines, and start
@@ -100,12 +137,14 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Particle-swarm stage views default to rows = ceil(sqrt(n)).
 - scalarized_objectives_svg: each objective pair is drawn once. One key has a pointed end for a
   start value beyond the scale and uses a log scale for wide positive ranges. A note states the
-  normalization, and automatic projection ranges are padded by 5 %.
+  normalization, and automatic projection ranges are padded by 5 %. When earlier records lie
+  under the final marker, the note 'final + n earlier records here' points to it.
 - Dashboard: opaque surface triangles remove draw-order tears. The 3-D count note counts grid
   values. Infeasible crosses are larger, with a white halo. Normalized panels use [-0.05, 1.05].
 - pareto_archive_svg: centered headings and the legend entry 'archive design'. The archive is joined
   by a line only for at most 40 designs. Archived and not-archived final members are shown with
-  counts. The magnification is measured on the drawn data area.
+  counts. The magnification is measured on the drawn data area. The legend entries read 'final,
+  archived (n)', 'final, not archived (n)', and 'archive, in first-objective order'.
 - bayesian_history_svg: the incumbent line reads 'incumbent: best design so far', with open markers,
   and the new method BayesianHistory::incumbents_without_feasible_observation. The panels have equal
   data heights. The count note names the initial designs. PF-alone squares are larger, and the lower
@@ -144,7 +183,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   interval_label, box_label, items, notes (also drawn by ProjectionData::grid_svg), outside_label,
   legend_beside, grid, count_note and subscripts. MarkerOptions gains edge_shade.
 - designopt-plotting: the projection legend lists the valid layer first and names the band outside
-  the design space.
+  the design space. It always lists the valid layer, with count 0 when no valid row is drawn.
+- designopt-plotting: new `ProjectionStyle::box_shares` adds to the key of `projection_svg` the
+  share of each class among the rows inside the solution box. The Python binding accepts
+  `box_shares`.
+- designopt-xray: above 1500 rows, a projection export keeps every mark, says in its note that the
+  marks overlap, and, when rows lie inside the solution box, lists their class shares in its key.
 - designopt-plotting: in a box without failures, projection_svg draws the failure marks that touch
   the outline from outside above it.
 - designopt-xray: the projection export uses a square plot with a side legend, requirement shapes, a

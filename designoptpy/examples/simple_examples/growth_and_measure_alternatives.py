@@ -388,7 +388,7 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
     Parameters
     ----------
     runs : sequence of AlternativeRun
-        Runs of :func:`compare_alternatives`; at most four, one for each item color.
+        Runs of :func:`compare_alternatives`; at most eight, one for each item color.
 
     Returns
     -------
@@ -400,7 +400,7 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
     Raises
     ------
     ValueError
-        If ``runs`` holds more than four runs.
+        If ``runs`` holds more than eight runs.
 
     Notes
     -----
@@ -419,7 +419,7 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
     )
 
     if len(runs) > len(ITEM_COLORS):
-        raise ValueError("draw_alternatives draws at most four runs")
+        raise ValueError(f"draw_alternatives draws at most {len(ITEM_COLORS)} runs")
     with plt.rc_context(figure_style()):
         figure = plt.figure(figsize=(10.0, 5.0))
         try:

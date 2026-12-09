@@ -996,6 +996,14 @@ def _show_highlight(
 CONNECTOR_WEIGHT = 0.2
 """Cost weight of a grey connector-line point under a note, relative to a marker."""
 
+HIGHLIGHT_LINK_WEIGHT = 4.0
+"""Cost weight of a highlight-link point under a note, relative to a marker.
+
+A highlight link traces the decision that the panel shows, such as the parent of a child. A name
+on this link hides that decision, so a link point costs more than a marker, and a name takes a
+longer leader or a more crowded position before it covers the link.
+"""
+
 
 def _marks_to_avoid(axis: Axes, spacing: float = 4.0) -> np.ndarray:
     """Return display points of the marks that a note should not cover.
@@ -1011,10 +1019,11 @@ def _marks_to_avoid(axis: Axes, spacing: float = 4.0) -> np.ndarray:
     -------
     np.ndarray
         Shape (n_points, 3): display coordinates and a weight. Weight 1: the centers of the
-        visible markers (rings excluded; they are boxes of their own) and points along the
-        highlight links, the step and velocity arrows, and the outline of the bounds,
-        whose lines a note would hide. Weight :data:`CONNECTOR_WEIGHT`: points along the grey
-        connector lines, which a note may cross when no clear position exists.
+        visible markers (rings excluded; they are boxes of their own) and points along the step
+        and velocity arrows and the outline of the bounds, whose lines a note would hide. Weight
+        :data:`HIGHLIGHT_LINK_WEIGHT`: points along the highlight links. Weight
+        :data:`CONNECTOR_WEIGHT`: points along the grey connector lines, which a note may cross
+        when no clear position exists.
     """
     points: list[np.ndarray] = []
     weights: list[np.ndarray] = []
@@ -1046,7 +1055,9 @@ def _marks_to_avoid(axis: Axes, spacing: float = 4.0) -> np.ndarray:
                 steps = max(2, int(np.hypot(*(path[1] - path[0])) / spacing) + 1)
                 add(path[0] + np.linspace(0.0, 1.0, steps)[:, None] * (path[1] - path[0]), 1.0)
         if isinstance(collection, LineCollection) and collection.get_visible():
-            weight = 1.0 if collection.get_gid() == HIGHLIGHT_GID else CONNECTOR_WEIGHT
+            weight = (
+                HIGHLIGHT_LINK_WEIGHT if collection.get_gid() == HIGHLIGHT_GID else CONNECTOR_WEIGHT
+            )
             for segment in collection.get_segments():
                 path = axis.transData.transform(np.asarray(segment, dtype=np.float64))
                 for start, stop in pairwise(path):
@@ -1128,6 +1139,8 @@ def _place_note(
     - a marker footprint for each part of the leader (sampled every 3 pixels, except its first
       12 pixels at the point) inside a box of ``placed``, so a leader does not cross another
       name;
+    - a marker footprint for each point of ``avoid`` with weight 1 or more within a marker
+      radius of these leader parts, so a leader does not run through a marker or along a link;
     - the overlap weight times one square text height for each crossing with one of
       ``leaders``, so two leaders do not form an X that swaps their names;
     - four marker footprints times the squared excess, in text heights, of a leader longer than
@@ -1183,6 +1196,8 @@ def _place_note(
     # The radius of a population marker (about 2.7 points), so a text does not touch a marker.
     reach = 2.7 * dpi / 72.0
     overlap_weight = 1000.0 if narrow else 100.0
+    # Marks and links that a leader must not run through (connector lines may be crossed).
+    solid = avoid[avoid[:, 2] >= 1.0, :2]
     # The point of the note in display coordinates (notes use data coordinates for xy).
     axes = note.axes
     assert axes is not None
@@ -1260,6 +1275,15 @@ def _place_note(
             )
             for other in placed
         )
+        # The marks within a marker radius of the leader beyond its first 12 pixels, each
+        # counted once: the distance of each mark to that part of the leader.
+        near_leader = 0
+        if length > 12.0 and solid.size:
+            start = point + (12.0 / length) * (end - point)
+            along = end - start
+            fraction = np.clip((solid - start) @ along / float(along @ along), 0.0, 1.0)
+            nearest = start + fraction[:, None] * along
+            near_leader = int(np.count_nonzero(np.hypot(*(solid - nearest).T) <= reach))
         crossings = sum(
             _segments_cross(point, end, other[0], other[1]) for other in (leaders or [])
         )
@@ -1268,7 +1292,7 @@ def _place_note(
         cost = (
             1.0e6 * outside
             + overlap_weight * (shared + 10.0 * collided + pixels**2 * crossings)
-            + footprint * (covered + crossed + 4.0 * excess**2)
+            + footprint * (covered + crossed + near_leader + 4.0 * excess**2)
             + 0.5 * leader**2
         )
         if best is None or cost < best[0]:

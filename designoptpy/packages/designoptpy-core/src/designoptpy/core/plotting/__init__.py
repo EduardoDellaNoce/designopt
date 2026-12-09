@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     )
     from designoptpy.core.plotting.figures import (
         FIGURE_FILE_SUFFIX,
+        ExactDecimalFormatter,
         format_figure_text,
         legend_valid,
         load_figure,
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
         save_print_figure,
         set_figure_size,
         style_axes,
+        use_exact_decimal_ticks,
     )
     from designoptpy.core.plotting.geometry import (
         plot_circle_2d,
@@ -67,9 +69,11 @@ if TYPE_CHECKING:
         COLUMN_LAYOUTS,
         GOLDEN_RATIO,
         GOOD_COLOR,
+        INFEASIBLE_RING_COLOR,
         ISO_RATIO,
         ITEM_COLORS,
         ITEM_LINESTYLES,
+        ITEMS_PER_LINE_STYLE,
         MAGNITUDE_COLORMAP,
         NEUTRAL_COLOR,
         PHASE_COLOR,
@@ -98,7 +102,9 @@ __all__: list[str] = [
     "FIGURE_FILE_SUFFIX",
     "GOLDEN_RATIO",
     "GOOD_COLOR",
+    "INFEASIBLE_RING_COLOR",
     "ISO_RATIO",
+    "ITEMS_PER_LINE_STYLE",
     "ITEM_COLORS",
     "ITEM_LINESTYLES",
     "MAGNITUDE_COLORMAP",
@@ -113,6 +119,7 @@ __all__: list[str] = [
     "SSO_COLORS",
     "TOL_BRIGHT",
     "ColumnLayout",
+    "ExactDecimalFormatter",
     "FigureColumn",
     "FigureShape",
     "color_palette_ibm",
@@ -151,6 +158,7 @@ __all__: list[str] = [
     "set_figure_size",
     "sso_color",
     "style_axes",
+    "use_exact_decimal_ticks",
 ]
 
 # Submodule that defines each public name.
@@ -170,6 +178,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
     ),
     "figures": (
         "FIGURE_FILE_SUFFIX",
+        "ExactDecimalFormatter",
         "format_figure_text",
         "legend_valid",
         "load_figure",
@@ -179,6 +188,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "save_print_figure",
         "set_figure_size",
         "style_axes",
+        "use_exact_decimal_ticks",
     ),
     "geometry": (
         "plot_circle_2d",
@@ -196,9 +206,11 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "COLUMN_LAYOUTS",
         "GOLDEN_RATIO",
         "GOOD_COLOR",
+        "INFEASIBLE_RING_COLOR",
         "ISO_RATIO",
         "ITEM_COLORS",
         "ITEM_LINESTYLES",
+        "ITEMS_PER_LINE_STYLE",
         "MAGNITUDE_COLORMAP",
         "NEUTRAL_COLOR",
         "PHASE_COLOR",

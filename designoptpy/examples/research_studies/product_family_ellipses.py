@@ -670,12 +670,17 @@ def _draw_outlines(axes: Axes, ellipses: FloatArray, *, labeled: bool) -> None:
     from matplotlib import patheffects
 
     from designoptpy.core.plotting.geometry import plot_ellipse_2d
-    from designoptpy.core.plotting.style import darker_color, is_light_color, item_color
+    from designoptpy.core.plotting.style import (
+        ITEMS_PER_LINE_STYLE,
+        darker_color,
+        is_light_color,
+        item_color,
+    )
 
     for index, row in enumerate(ellipses):
         color = item_color(index)
         # A light color (cyan, yellow) gets a darker outline, as the library views do.
-        # Item colors repeat after four products, so products 5 to 8 are also dashed.
+        # Products after the first ITEMS_PER_LINE_STYLE are also dashed, as in the library views.
         edge = darker_color(color, 0.7) if is_light_color(color) else color
         plot_ellipse_2d(
             axes,
@@ -685,7 +690,7 @@ def _draw_outlines(axes: Axes, ellipses: FloatArray, *, labeled: bool) -> None:
             facecolor="none",
             edgecolor=edge,
             linewidth=1.8,
-            linestyle="-" if index < 4 else "--",
+            linestyle="-" if index < ITEMS_PER_LINE_STYLE else "--",
             # An artist without a label stays out of the legend.
             label=f"product {index + 1}" if labeled else None,
             gid=f"product-region-{index}" if labeled else None,

@@ -88,11 +88,12 @@ import io
 import re
 import sys
 import time
+import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from functools import partial
+from functools import cache, partial
 from math import ceil, floor
 from pathlib import Path
 from threading import get_ident
@@ -129,9 +130,11 @@ from designoptpy.core.configuration import (
     capture_configuration,
     configuration_status,
 )
+from designoptpy.core.plotting.figures import ExactDecimalFormatter
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
+    INFEASIBLE_RING_COLOR,
     NEUTRAL_COLOR,
     darker_color,
     figure_style,
@@ -344,13 +347,14 @@ _VALID_EDGE_SHADE = 0.55
 # filled circles are valid designs and red open rings are physically infeasible designs, so the
 # fill (filled or open) separates the two classes also in grayscale. A ring stays open, so a
 # requirement shape drawn on the same row stays visible inside it. The ring is wider than the
-# requirement shapes, so a small gap separates it from a shape inside, and a darker shade of the
-# red separates it from a red requirement shape. Model-rejected rows have no model result,
+# requirement shapes, so a small gap separates it from a shape inside, and the much darker red
+# INFEASIBLE_RING_COLOR separates it from a red requirement shape.
+# Model-rejected rows have no model result,
 # which is neither good nor bad, so they are dark gray open squares.
 _VALID_STYLE: dict[str, object] = {"c": GOOD_COLOR, "marker": "o", "s": 16, "linewidths": 0.5}
 _INFEASIBLE_STYLE: dict[str, object] = {
     "facecolors": "none",
-    "edgecolors": darker_color(BAD_COLOR, 0.75),
+    "edgecolors": INFEASIBLE_RING_COLOR,
     "marker": "o",
     "s": 36,
     "linewidths": 1.0,
@@ -404,6 +408,8 @@ _TERMINATION_TEXT = {
 _MINIMUM_GRAB_PIXELS = 8.0
 # Prefix of the identifier (gid) of a requirement class collection; the requirement number follows.
 _REQUIREMENT_GID = "xray-requirement-"
+# Identifier (gid) of the valid (or good) class collection, whose label a domain can configure.
+_VALID_GID = "xray-valid"
 # Axis length in pixels per tick interval on a long axis, and the largest interval count there.
 _PIXELS_PER_TICK = 60.0
 _MOST_TICK_INTERVALS = 10
@@ -2637,47 +2643,10 @@ class XRayController:
         Returns
         -------
         ndarray of shape (rows, columns, 4)
-            Red, green, blue, and alpha (RGBA) bytes of the key, cropped to its entries.
-
-        Notes
-        -----
-        The key holds the entries of :meth:`_export_legend_entries`: the classes that this
-        projection draws, each with its number of marks in this projection, the box entries, the
-        band outside the design space, and the enlarged marks when this projection has any. A
-        matrix tile lists only what it draws: a scatter tile its class markers, and a share tile
-        of the upper triangle its class hatches and the shade levels, without counts. The note
-        below the image states the box bounds; see :meth:`_sampling_note`.
+            Red, green, blue, and alpha (RGBA) bytes of the key, cropped to the entries of
+            :meth:`_projection_key_entries`.
         """
-        axes = self.axes[pair]
-        handles, labels = self._export_legend_entries()
-        if self._matrix_view:
-            handles, labels = self._matrix_tile_entries(handles, labels, pair[0] > pair[1])
-        # Marks of each drawn class, over its interleaved and lifted layers, as a DesignOptRs
-        # projection export counts them.
-        counts: dict[str, int] = {}
-        for collection in axes.collections:
-            rows = np.shape(collection.get_offsets())[0]
-            if (
-                isinstance(collection, PathCollection)
-                and rows
-                and not str(collection.get_label()).startswith("_")
-            ):
-                key = _class_key(collection)
-                counts[key] = counts.get(key, 0) + rows
-        lifted = any(collection.get_zorder() == _LIFTED_ZORDER for collection in axes.collections)
-        kept_handles, kept_labels = [], []
-        for handle, label in zip(handles, labels, strict=True):
-            first = handle[0] if isinstance(handle, tuple) else handle
-            if isinstance(first, PathCollection) and _class_key(first) not in counts:
-                continue
-            if label.startswith("Enlarged") and not lifted:
-                continue
-            if isinstance(handle, PathCollection) and not self._share_view:
-                # The count stays on the line of the word before it.
-                text = f"{label.replace(chr(10), ' ')}\x00({counts[_class_key(handle)]:,})"
-                label = wrap_text_to_limit(text, _LEGEND_CHARACTERS).replace("\x00", " ")
-            kept_handles.append(handle)
-            kept_labels.append(label)
+        kept_handles, kept_labels = self._projection_key_entries(pair)
         stream = io.BytesIO()
         with _plot_style():
             figure = Figure(facecolor=cast(Any, face))
@@ -2701,6 +2670,81 @@ class XRayController:
             )
         stream.seek(0)
         return _png_pixels(stream)
+
+    def _projection_key_entries(self, pair: tuple[int, int]) -> tuple[list[Any], list[str]]:
+        """Return the handles and texts of the key of one single-projection image of an export.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Zero-based horizontal and vertical variables of the projection.
+
+        Returns
+        -------
+        tuple of (list, list[str])
+            Legend handles and their texts, in key order.
+
+        Notes
+        -----
+        The key holds the entries of :meth:`_export_legend_entries`: the classes that this
+        projection draws, each with its number of marks in this projection; the valid (or good)
+        class also with 0 marks, so the key shows that it is missing; the box entries, the
+        band outside the design space, and the enlarged marks when this projection has any. A
+        matrix tile lists only what it draws: a scatter tile its class markers, and a share tile
+        of the upper triangle its class hatches and the shade levels, without counts. The note
+        below the image states the box bounds; see :meth:`_sampling_note`.
+        """
+        axes = self.axes[pair]
+        handles, labels = self._export_legend_entries()
+        if self._matrix_view:
+            handles, labels = self._matrix_tile_entries(handles, labels, pair[0] > pair[1])
+        # Marks of each drawn class, over its interleaved and lifted layers, as a DesignOptRs
+        # projection export counts them.
+        counts: dict[str, int] = {}
+        for collection in axes.collections:
+            rows = np.shape(collection.get_offsets())[0]
+            if (
+                isinstance(collection, PathCollection)
+                and rows
+                and not str(collection.get_label()).startswith("_")
+            ):
+                key = _class_key(collection)
+                counts[key] = counts.get(key, 0) + rows
+        lifted = any(collection.get_zorder() == _LIFTED_ZORDER for collection in axes.collections)
+        # The valid (or good) class always has an entry, with the count 0 when the projection
+        # draws none, so the key shows which class is missing.
+        valid = next(
+            (
+                collection
+                for collection in axes.collections
+                if isinstance(collection, PathCollection) and collection.get_gid() == _VALID_GID
+            ),
+            None,
+        )
+        if valid is not None and not (self._matrix_view or self._share_view):
+            valid_key = _class_key(valid)
+            counts.setdefault(valid_key, 0)
+            if not any(
+                isinstance(handle, PathCollection) and _class_key(handle) == valid_key
+                for handle in handles
+            ):
+                handles.insert(0, valid)
+                labels.insert(0, valid_key[:1].upper() + valid_key[1:])
+        kept_handles: list[Any] = []
+        kept_labels: list[str] = []
+        for handle, label in zip(handles, labels, strict=True):
+            first = handle[0] if isinstance(handle, tuple) else handle
+            if isinstance(first, PathCollection) and _class_key(first) not in counts:
+                continue
+            if label.startswith("Enlarged") and not lifted:
+                continue
+            if isinstance(handle, PathCollection) and not self._share_view:
+                # The count stays on the line of the word before it.
+                text = f"{label.replace(chr(10), ' ')}\x00({counts[_class_key(handle)]:,})"
+                label = wrap_text_to_limit(text, _LEGEND_CHARACTERS).replace("\x00", " ")
+            kept_handles.append(handle)
+            kept_labels.append(label)
+        return kept_handles, kept_labels
 
     def _note_pixels(self, note: str, width: float, dpi: float, face: object) -> np.ndarray:
         """Render the note of one single-projection image of an export.
@@ -3465,8 +3509,11 @@ class XRayController:
             label_options.setdefault("fontsize", 12)
         axes.set_xlabel(name, **cast(dict[str, Any], label_options))
         self._set_profile_ticks(axes, variable)
-        if tick_formatter(lower, upper) is not None:
-            axes.xaxis.set_major_formatter(EngFormatter(sep="", useMathText=True))
+        axes.xaxis.set_major_formatter(
+            ExactDecimalFormatter(useMathText=True)
+            if tick_formatter(lower, upper) is None
+            else EngFormatter(sep="", useMathText=True)
+        )
         if not values:
             return
         position = np.concatenate(values)
@@ -3912,7 +3959,7 @@ class XRayController:
                 )
             )
         _, ring, text = collected.get(
-            "infeasible", (BAD_COLOR, darker_color(BAD_COLOR, 0.75), "Physically infeasible")
+            "infeasible", (BAD_COLOR, INFEASIBLE_RING_COLOR, "Physically infeasible")
         )
         styles.append(
             (
@@ -4563,6 +4610,7 @@ class XRayController:
         # requirement, model rejected (only with a rejected row), and valid. A configured label
         # can rename a class, so the positions identify the classes.
         infeasible_artist, valid_artist = artists[0], artists[-1]
+        valid_artist.set_gid(_VALID_GID)
         rejected_rows = projection.model_rejected
         rejected_artist = (
             artists[-2]
@@ -5077,8 +5125,12 @@ class XRayController:
                 handles, texts, **{"fontsize": size, "markerscale": size / 9.0, **choice}
             )
             if self._matrix_view:
-                # The band columns start at one height, whatever their entry heights.
-                cast(Any, legend)._legend_handle_box.align = "top"
+                # The band columns start at one height, whatever their entry heights. Matplotlib
+                # has no public option for this, so the private box is changed when it exists.
+                if hasattr(legend, "_legend_handle_box"):
+                    legend._legend_handle_box.align = "top"
+                else:
+                    _warn_baseline_legend_columns()
             extent = legend.get_window_extent(renderer)
             return bool(extent.width <= room.width and extent.height <= room.height)
 
@@ -5624,10 +5676,14 @@ class XRayController:
             (axes.xaxis, (x_lower, x_upper)),
             (axes.yaxis, (y_lower, y_upper)),
         ):
-            if tick_formatter(lower, upper) is not None:
-                # The prefix rule of the sliders, written as math text: the text font of the
-                # projections has no minus sign, and math text draws it from the math font.
-                axis.set_major_formatter(EngFormatter(sep="", useMathText=True))
+            # The prefix rule of the sliders, written as math text: the text font of the
+            # projections has no minus sign, and math text draws it from the math font. Other
+            # axes write every tick with one exact decimal count ("0, 0.5, 1").
+            axis.set_major_formatter(
+                ExactDecimalFormatter(useMathText=True)
+                if tick_formatter(lower, upper) is None
+                else EngFormatter(sep="", useMathText=True)
+            )
 
     def _set_ticks(self, axes: Axes, pair: tuple[int, int]) -> None:
         """Choose round ticks for the design spaces of a projection at its current size.
@@ -5667,10 +5723,13 @@ class XRayController:
                     continue
                 spacing = side * (candidate[1] - candidate[0]) / span
                 if axis is axes.xaxis:
-                    labels = [
-                        f"{value:.4g}" if formatter is None else formatter(value)
-                        for value in candidate
-                    ]
+                    if formatter is None:
+                        # The labels of the exact-decimal formatter, without math-text markup.
+                        measure = ExactDecimalFormatter(useMathText=False)
+                        measure.set_axis(axis)
+                        labels = measure.format_ticks(list(candidate))
+                    else:
+                        labels = [formatter(value) for value in candidate]
                     needed = character * max(len(label) for label in labels) + 10.0
                 else:
                     needed = line
@@ -7844,6 +7903,17 @@ def _even_legend_markers(legend: Legend | None) -> None:
     for handle in legend.legend_handles:
         if isinstance(handle, PathCollection):
             handle.set_sizes([area])
+
+
+@cache
+def _warn_baseline_legend_columns() -> None:
+    """Warn that the matrix legend columns keep the baseline alignment; the cache warns once."""
+    warnings.warn(
+        f"Matplotlib {mpl.__version__} Legend has no _legend_handle_box: the Box X-Ray matrix "
+        "legend falls back to plain Matplotlib columns, aligned at the baseline, not the top.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
 
 
 def _plot_style() -> AbstractContextManager[None]:

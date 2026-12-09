@@ -808,6 +808,136 @@ fn diverging_map_is_grey_at_zero_and_symmetric_in_lightness() {
     }
 }
 
+/// Return the CIELAB (D65) color of `color` as a viewer with `vision` sees it: `None` for normal
+/// vision, otherwise a Machado, Oliveira, and Fernandes (2009) severity-1 matrix on linear sRGB.
+fn simulated_lab(color: [u8; 3], vision: Option<&[[f64; 3]; 3]>) -> [f64; 3] {
+    let encoded = color.map(|channel| f64::from(channel) / 255.0);
+    let mut linear = encoded.map(|c| {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    if let Some(matrix) = vision {
+        linear = std::array::from_fn(|i| {
+            (0..3)
+                .map(|j| matrix[i][j] * linear[j])
+                .sum::<f64>()
+                .clamp(0.0, 1.0)
+        });
+    }
+    let to_xyz = [
+        [0.4124564, 0.3575761, 0.1804375],
+        [0.2126729, 0.7151522, 0.0721750],
+        [0.0193339, 0.1191920, 0.9503041],
+    ];
+    let white = [0.95047, 1.0, 1.08883];
+    let f: [f64; 3] = std::array::from_fn(|i| {
+        let t = (0..3).map(|j| to_xyz[i][j] * linear[j]).sum::<f64>() / white[i];
+        if t > (6.0f64 / 29.0).powi(3) {
+            t.cbrt()
+        } else {
+            t / (3.0 * (6.0f64 / 29.0).powi(2)) + 4.0 / 29.0
+        }
+    });
+    [
+        116.0 * f[1] - 16.0,
+        500.0 * (f[0] - f[1]),
+        200.0 * (f[1] - f[2]),
+    ]
+}
+
+/// Return the CIEDE2000 color difference of two CIELAB colors (Sharma, Wu, and Dalal, 2005).
+fn ciede2000([l1, a1, b1]: [f64; 3], [l2, a2, b2]: [f64; 3]) -> f64 {
+    let mean_chroma = (a1.hypot(b1) + a2.hypot(b2)) / 2.0;
+    let g = 0.5 * (1.0 - (mean_chroma.powi(7) / (mean_chroma.powi(7) + 25f64.powi(7))).sqrt());
+    let (a1, a2) = ((1.0 + g) * a1, (1.0 + g) * a2);
+    let (c1, c2) = (a1.hypot(b1), a2.hypot(b2));
+    let hue = |b: f64, a: f64| b.atan2(a).to_degrees().rem_euclid(360.0);
+    let (h1, h2) = (hue(b1, a1), hue(b2, a2));
+    let dh = if c1 * c2 == 0.0 {
+        0.0
+    } else {
+        (h2 - h1 + 180.0).rem_euclid(360.0) - 180.0
+    };
+    let big_dh = 2.0 * (c1 * c2).sqrt() * (dh / 2.0).to_radians().sin();
+    let (mean_l, mean_c) = ((l1 + l2) / 2.0, (c1 + c2) / 2.0);
+    let mean_h = if c1 * c2 == 0.0 {
+        h1 + h2
+    } else if (h1 - h2).abs() <= 180.0 {
+        (h1 + h2) / 2.0
+    } else if h1 + h2 < 360.0 {
+        (h1 + h2 + 360.0) / 2.0
+    } else {
+        (h1 + h2 - 360.0) / 2.0
+    };
+    let cos = |degrees: f64| degrees.to_radians().cos();
+    let t =
+        1.0 - 0.17 * cos(mean_h - 30.0) + 0.24 * cos(2.0 * mean_h) + 0.32 * cos(3.0 * mean_h + 6.0)
+            - 0.20 * cos(4.0 * mean_h - 63.0);
+    let rotation = -(60.0 * (-((mean_h - 275.0) / 25.0).powi(2)).exp())
+        .to_radians()
+        .sin()
+        * 2.0
+        * (mean_c.powi(7) / (mean_c.powi(7) + 25f64.powi(7))).sqrt();
+    let sl = 1.0 + 0.015 * (mean_l - 50.0).powi(2) / (20.0 + (mean_l - 50.0).powi(2)).sqrt();
+    let (sc, sh) = (1.0 + 0.045 * mean_c, 1.0 + 0.015 * mean_c * t);
+    let (dl, dc, dh) = ((l2 - l1) / sl, (c2 - c1) / sc, big_dh / sh);
+    (dl * dl + dc * dc + dh * dh + rotation * dc * dh).sqrt()
+}
+
+/// Role colors, the diverging-map ends, and the ring stay apart under simulated deficiencies.
+#[test]
+fn role_colors_stay_distinct_under_color_vision_deficiency() {
+    use designopt_plotting::style::{
+        BAD_COLOR, BLUE, GOOD_COLOR, INFEASIBLE_RING_COLOR, ITEM_COLORS, NEUTRAL_COLOR,
+        PHASE_COLOR, diverging_color,
+    };
+    // Machado, Oliveira, and Fernandes (2009): protanopia, deuteranopia, tritanopia.
+    const MATRICES: [[[f64; 3]; 3]; 3] = [
+        [
+            [0.152286, 1.052583, -0.204868],
+            [0.114503, 0.786281, 0.099216],
+            [-0.003882, -0.048116, 1.051998],
+        ],
+        [
+            [0.367322, 0.860646, -0.227968],
+            [0.280085, 0.672501, 0.047413],
+            [-0.011820, 0.042940, 0.968881],
+        ],
+        [
+            [1.255528, -0.076749, -0.178779],
+            [-0.078411, 0.930809, 0.147602],
+            [0.004733, 0.691367, 0.303900],
+        ],
+    ];
+    // Sharma, Wu, and Dalal (2005), test pair 1.
+    let sharma = ciede2000([50.0, 2.6772, -79.7751], [50.0, 0.0, -82.7485]);
+    assert!((sharma - 2.0425).abs() < 1e-4, "{sharma}");
+    let worst = |first: [u8; 3], second: [u8; 3]| {
+        std::iter::once(None)
+            .chain(MATRICES.iter().map(Some))
+            .map(|vision| ciede2000(simulated_lab(first, vision), simulated_lab(second, vision)))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut roles = ITEM_COLORS.to_vec();
+    roles.extend([GOOD_COLOR, BAD_COLOR, NEUTRAL_COLOR, PHASE_COLOR]);
+    for (index, &first) in roles.iter().enumerate() {
+        for &second in &roles[index + 1..] {
+            // Tol blue and Tol green are 8.6 apart under tritanopia, the rarest deficiency;
+            // every other pair is at least 11.7 apart (mauve and light grey, deuteranopia).
+            let blue_green = [first, second] == [BLUE, GOOD_COLOR];
+            let minimum = if blue_green { 8.5 } else { 11.5 };
+            let distance = worst(first, second);
+            assert!(distance >= minimum, "{first:?} {second:?}: {distance}");
+        }
+    }
+    assert!(worst(diverging_color(0.0), diverging_color(1.0)) >= 20.0);
+    assert!(worst(diverging_color(0.45), diverging_color(0.55)) >= 20.0);
+    assert!(worst(INFEASIBLE_RING_COLOR, BAD_COLOR) >= 20.0);
+}
+
 /// The gradient of a diverging key shows the member color of each value, also near zero.
 #[test]
 fn diverging_key_gradient_matches_the_member_colors() {

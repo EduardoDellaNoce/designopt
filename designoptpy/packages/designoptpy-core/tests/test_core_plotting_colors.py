@@ -342,3 +342,122 @@ def test_signed_colormap_is_grey_at_zero_and_symmetric_in_lightness() -> None:
     assert_allclose(below, above, atol=1.5)
     assert np.all(np.diff(below) < 0.0)
     assert lightness(0.5) > below[0]
+
+
+# Machado, Oliveira, and Fernandes (2009) simulation matrices at severity 1, applied to linear
+# sRGB channels.
+_CVD_MATRICES: dict[str, NDArray[np.float64]] = {
+    "protanopia": np.array(
+        [
+            [0.152286, 1.052583, -0.204868],
+            [0.114503, 0.786281, 0.099216],
+            [-0.003882, -0.048116, 1.051998],
+        ]
+    ),
+    "deuteranopia": np.array(
+        [
+            [0.367322, 0.860646, -0.227968],
+            [0.280085, 0.672501, 0.047413],
+            [-0.011820, 0.042940, 0.968881],
+        ]
+    ),
+    "tritanopia": np.array(
+        [
+            [1.255528, -0.076749, -0.178779],
+            [-0.078411, 0.930809, 0.147602],
+            [0.004733, 0.691367, 0.303900],
+        ]
+    ),
+}
+
+
+def _simulated_lab(color: str, vision: str) -> NDArray[np.float64]:
+    """Return the CIELAB (D65) color of ``color`` as a viewer with ``vision`` sees it."""
+    from matplotlib.colors import to_rgb
+
+    encoded = np.asarray(to_rgb(color), dtype=float)
+    linear = np.where(encoded <= 0.04045, encoded / 12.92, ((encoded + 0.055) / 1.055) ** 2.4)
+    if vision != "normal":
+        linear = np.clip(_CVD_MATRICES[vision] @ linear, 0.0, 1.0)
+    to_xyz = np.array(
+        [
+            [0.4124564, 0.3575761, 0.1804375],
+            [0.2126729, 0.7151522, 0.0721750],
+            [0.0193339, 0.1191920, 0.9503041],
+        ]
+    )
+    xyz = to_xyz @ linear / np.array([0.95047, 1.0, 1.08883])
+    f = np.where(xyz > (6 / 29) ** 3, np.cbrt(xyz), xyz / (3 * (6 / 29) ** 2) + 4 / 29)
+    return np.array([116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])])
+
+
+def _ciede2000(first: NDArray[np.float64], second: NDArray[np.float64]) -> float:
+    """Return the CIEDE2000 color difference of two CIELAB colors (Sharma et al., 2005)."""
+    (l1, a1, b1), (l2, a2, b2) = first, second
+    mean_chroma = (np.hypot(a1, b1) + np.hypot(a2, b2)) / 2
+    g = 0.5 * (1 - np.sqrt(mean_chroma**7 / (mean_chroma**7 + 25**7)))
+    a1, a2 = (1 + g) * a1, (1 + g) * a2
+    c1, c2 = np.hypot(a1, b1), np.hypot(a2, b2)
+    h1, h2 = np.degrees(np.arctan2(b1, a1)) % 360, np.degrees(np.arctan2(b2, a2)) % 360
+    dh = 0.0 if c1 * c2 == 0 else (h2 - h1 + 180) % 360 - 180
+    big_dh = 2 * np.sqrt(c1 * c2) * np.sin(np.radians(dh / 2))
+    mean_l, mean_c = (l1 + l2) / 2, (c1 + c2) / 2
+    if c1 * c2 == 0:
+        mean_h = h1 + h2
+    elif abs(h1 - h2) <= 180:
+        mean_h = (h1 + h2) / 2
+    else:
+        mean_h = (h1 + h2 + 360) / 2 if h1 + h2 < 360 else (h1 + h2 - 360) / 2
+    t = (
+        1
+        - 0.17 * np.cos(np.radians(mean_h - 30))
+        + 0.24 * np.cos(np.radians(2 * mean_h))
+        + 0.32 * np.cos(np.radians(3 * mean_h + 6))
+        - 0.20 * np.cos(np.radians(4 * mean_h - 63))
+    )
+    rotation = -np.sin(np.radians(60 * np.exp(-(((mean_h - 275) / 25) ** 2)))) * (
+        2 * np.sqrt(mean_c**7 / (mean_c**7 + 25**7))
+    )
+    sl = 1 + 0.015 * (mean_l - 50) ** 2 / np.sqrt(20 + (mean_l - 50) ** 2)
+    sc, sh = 1 + 0.045 * mean_c, 1 + 0.015 * mean_c * t
+    dl, dc, dh_term = (l2 - l1) / sl, (c2 - c1) / sc, big_dh / sh
+    return float(np.sqrt(dl**2 + dc**2 + dh_term**2 + rotation * dc * dh_term))
+
+
+def test_role_colors_stay_distinct_under_color_vision_deficiency() -> None:
+    """Role colors, the signed-map ends, and the ring stay apart under simulated deficiencies."""
+    from matplotlib.colors import to_hex
+
+    from designoptpy.core.plotting.style import (
+        BAD_COLOR,
+        GOOD_COLOR,
+        INFEASIBLE_RING_COLOR,
+        ITEM_COLORS,
+        NEUTRAL_COLOR,
+        PHASE_COLOR,
+        SIGNED_COLORMAP,
+    )
+
+    # Sharma, Wu, and Dalal (2005), test pair 1.
+    sharma = _ciede2000(np.array([50.0, 2.6772, -79.7751]), np.array([50.0, 0.0, -82.7485]))
+    assert sharma == pytest.approx(2.0425, abs=1e-4)
+    visions = ("normal", *_CVD_MATRICES)
+
+    def worst(first: str, second: str) -> float:
+        """Return the smallest CIEDE2000 difference of two colors over the visions."""
+        return min(
+            _ciede2000(_simulated_lab(first, vision), _simulated_lab(second, vision))
+            for vision in visions
+        )
+
+    roles = [*ITEM_COLORS, GOOD_COLOR, BAD_COLOR, NEUTRAL_COLOR, PHASE_COLOR]
+    for index, first in enumerate(roles):
+        for second in roles[index + 1 :]:
+            # Tol blue and Tol green are 8.6 apart under tritanopia, the rarest deficiency;
+            # every other pair is at least 11.7 apart (mauve and light grey, deuteranopia).
+            minimum = 8.5 if {first, second} == {ITEM_COLORS[0], GOOD_COLOR} else 11.5
+            assert worst(first, second) >= minimum, (first, second)
+    signed = [to_hex(SIGNED_COLORMAP(fraction)) for fraction in (0.0, 1.0, 0.45, 0.55)]
+    assert worst(signed[0], signed[1]) >= 20.0
+    assert worst(signed[2], signed[3]) >= 20.0
+    assert worst(INFEASIBLE_RING_COLOR, BAD_COLOR) >= 20.0

@@ -276,7 +276,9 @@ pub(crate) fn group(svg: &mut String, class: &str, content: &str) {
 
 /// Draw a straight arrow from `from` to `to` in screen pixels: a shaft and a filled triangular head
 /// of `head_length` by `head_width` pixels whose point is the tip. The shaft stops at the base of
-/// the head. An arrow shorter than its head gets a head of its own length.
+/// the head. An arrow shorter than its head gets a head of its own length. `dash` is the SVG dash
+/// array of the shaft, such as [`GRADIENT_SHAFT_DASH`], or `None` for a solid shaft; the head is
+/// always filled.
 ///
 /// Output: true when drawn. A zero-length or nonfinite arrow draws nothing and returns false; the
 /// caller counts a nonfinite arrow in `skipped`.
@@ -287,6 +289,7 @@ pub(crate) fn arrow_svg(
     color: [u8; 3],
     shaft_width: f64,
     head: (f64, f64),
+    dash: Option<&str>,
 ) -> bool {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let length = dx.hypot(dy);
@@ -299,9 +302,10 @@ pub(crate) fn arrow_svg(
     let base = (to.0 - ux * head_length, to.1 - uy * head_length);
     let stroke = hex(color);
     if head_length < length {
+        let dash = dash.map_or(String::new(), |d| format!(" stroke-dasharray=\"{d}\""));
         write!(
             svg,
-            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{stroke}\" stroke-width=\"{shaft_width:.2}\" fill=\"none\"/>",
+            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{stroke}\" stroke-width=\"{shaft_width:.2}\"{dash} fill=\"none\"/>",
             from.0, from.1, base.0, base.1
         )
         .unwrap();
@@ -323,11 +327,17 @@ pub(crate) fn arrow_svg(
 /// Head length and head width, in pixels, of the vector arrows of the progress views.
 pub(crate) const ARROW_HEAD: (f64, f64) = (10.0, 7.0);
 
+/// SVG dash array of the gradient-arrow shaft: 3-pixel dashes with 2-pixel gaps. The short dash
+/// tells the gradient apart from the solid search-direction arrow when color is lost, and from
+/// the longer grey dashes of the step line.
+pub(crate) const GRADIENT_SHAFT_DASH: &str = "3 2";
+
 /// Add a three-dimensional arrow from `start` along `delta` to `scene`: the shaft and a filled
 /// head `head` data units long (at most 30 % of the arrow) and 70 % as wide, as the heads of the
 /// two-variable views. The head lies in the plane of the arrow and of the screen direction across
 /// it, for the unit vector `toward_viewer` that points out of the screen, so it faces the viewer.
-/// Return false, and add nothing, for a zero or nonfinite arrow.
+/// The shaft is the last segment of `scene.lines`, so a caller can dash it on the screen with
+/// `SceneRenderExtras::line_dashes`. Return false, and add nothing, for a zero or nonfinite arrow.
 pub(crate) fn push_arrow_3d(
     scene: &mut crate::Scene3d,
     start: [f64; 3],

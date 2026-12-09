@@ -308,6 +308,7 @@ def _draw_figure(result: ComponentSharingResult, number_variants: int, path: Pat
     from designoptpy.core.plotting.figures import save_figure
     from designoptpy.core.plotting.style import (
         GOOD_COLOR,
+        ITEMS_PER_LINE_STYLE,
         NEUTRAL_COLOR,
         darker_color,
         figure_size,
@@ -325,14 +326,14 @@ def _draw_figure(result: ComponentSharingResult, number_variants: int, path: Pat
             for index in range(len(result.regions)):
                 color = item_color(index)
                 # A light color (cyan, yellow) gets a darker outline, as the library views do.
-                # Item colors repeat after four products, so product 5 is also dashed.
+                # The seventh and later products are also dashed (ITEMS_PER_LINE_STYLE).
                 axes.add_patch(
                     Circle(
                         tuple(CIRCLE_CENTERS[index]),
                         float(CIRCLE_RADII[index]),
                         fill=False,
                         edgecolor=darker_color(color, 0.7) if is_light_color(color) else color,
-                        linestyle="-" if index < 4 else "--",
+                        linestyle="-" if index < ITEMS_PER_LINE_STYLE else "--",
                         linewidth=1.5,
                         label=f"product {index + 1}",
                         gid=f"product-region-{index}",

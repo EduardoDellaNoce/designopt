@@ -149,7 +149,7 @@ fn parse_arguments(
 
 /// Collect every palette and both role colormaps, print the gallery summary, and draw both figures.
 ///
-/// Reference result: 21 palettes (the 8 color roles, IBM with 5 colors, Okabe-Ito with 8, and the 18 Tol palettes
+/// Reference result: 21 palettes (the 12 color roles, IBM with 5 colors, Okabe-Ito with 8, and the 18 Tol palettes
 /// with 7, 5, 7, 10, 8, 6, 6, 9, 12, 18, 10, 10, 10, 24, 12, 15, 24, and 35 colors) and 2 colormaps of `N` rows
 /// each. With an odd `N`, the middle row of `signed` is the grey `SIGNED_ZERO_COLOR`. The run returns an error
 /// when one of these checks fails.

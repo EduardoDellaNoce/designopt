@@ -269,17 +269,6 @@ pub fn identifier(text: &str) -> String {
     output
 }
 
-/// Return the color of a run that needs its own color, by position: the four item colors, then
-/// darker shades of them (factor 0.62); the cycle of eight repeats.
-fn series_color(position: usize) -> [u8; 3] {
-    let color = item_color(position);
-    if position % 8 < ITEM_COLORS.len() {
-        color
-    } else {
-        darker_color(color, 0.62)
-    }
-}
-
 /// Return the runs that no other run beats in last measure for equal or less cost.
 ///
 /// Inputs: the last measure of each run (larger is better) and its total evaluations (fewer is
@@ -871,6 +860,10 @@ pub(crate) struct PointLabels {
     pub(crate) clusters: Vec<(char, Vec<usize>)>,
 }
 
+/// Gap in pixels (2.5 points at 96 pixels per inch) between the outer edge of a drawn mark and a
+/// label beside it, so a name does not touch the ring of a front run.
+const LABEL_GAP: f64 = 3.3;
+
 /// Return the labels of points without collisions.
 ///
 /// Inputs: the panel with its final axes; the points with their names, in priority order;
@@ -882,6 +875,10 @@ pub(crate) struct PointLabels {
 /// key). Reference runs merge too, so a run under a reference marker does not get a label of its
 /// own that points at the reference marker. A label first tries the places beside, above, below,
 /// and diagonal to its point (the center of a cluster), then farther places with a thin leader.
+/// The near places keep [`LABEL_GAP`] from the outer edge of the largest drawn mark of the group
+/// (`radii`, in pixels; a run of the front carries its ring), and at least 9 pixels from the
+/// center. Every label box keeps that gap from the outer edge of each mark of its group, at the
+/// center of that mark.
 /// A label without a leader stands above or below its point only when no other point of the same
 /// column lies on that side; in a vertical stack, the places beside the point come first, so every
 /// name stands beside its marker.
@@ -895,6 +892,7 @@ pub(crate) struct PointLabels {
 pub(crate) fn label_points(
     panel: &Panel,
     points: &[([f64; 2], String)],
+    radii: &[f64],
     extra: &[[f64; 2]],
     lines: &[Vec<[f64; 2]>],
     line_width: f64,
@@ -943,18 +941,23 @@ pub(crate) fn label_points(
             .filter(|&n| n < 26)
             .map(|n| char::from(b'A' + n as u8))
     };
-    // Places: offset in pixels and the horizontal and vertical alignment of the box
-    // (-1 left or top at the offset, 0 centered, 1 right or bottom at the offset).
-    let mut places: Vec<(f64, f64, i8, i8)> = vec![
-        (9.0, 0.0, -1, 0),
-        (-9.0, 0.0, 1, 0),
-        (0.0, -9.0, 0, 1),
-        (0.0, 9.0, 0, -1),
-        (8.0, -7.0, -1, 1),
-        (8.0, 7.0, -1, -1),
-        (-8.0, -7.0, 1, 1),
-        (-8.0, 7.0, 1, -1),
-    ];
+    // Places: offset in pixels, the horizontal and vertical alignment of the box (-1 left or top
+    // at the offset, 0 centered, 1 right or bottom at the offset), and whether a leader joins it.
+    // The near places of a group scale with its clearance (below); the far ones are fixed.
+    let near_places = |clearance: f64| -> Vec<(f64, f64, i8, i8, bool)> {
+        let (c, d, e) = (clearance, clearance * 8.0 / 9.0, clearance * 7.0 / 9.0);
+        vec![
+            (c, 0.0, -1, 0, false),
+            (-c, 0.0, 1, 0, false),
+            (0.0, -c, 0, 1, false),
+            (0.0, c, 0, -1, false),
+            (d, -e, -1, 1, false),
+            (d, e, -1, -1, false),
+            (-d, -e, 1, 1, false),
+            (-d, e, 1, -1, false),
+        ]
+    };
+    let mut far_places: Vec<(f64, f64, i8, i8, bool)> = Vec::new();
     for reach in [24.0, 40.0, 60.0, 80.0, 107.0, 133.0] {
         for (ux, uy, h, v) in [
             (1.0, 0.0, -1, 0),
@@ -966,7 +969,7 @@ pub(crate) fn label_points(
             (0.0, -1.0, 0, 1),
             (0.0, 1.0, 0, -1),
         ] {
-            places.push((reach * ux, reach * uy, h, v));
+            far_places.push((reach * ux, reach * uy, h, v, true));
         }
     }
     let mut boxes: Vec<[f64; 4]> = Vec::new();
@@ -1016,12 +1019,16 @@ pub(crate) fn label_points(
         let (column_above, column_below) = (column(true), column(false));
         // In a vertical stack, every place beside the point comes first, so the names stand left
         // and right of the stack.
-        let mut order = places.clone();
+        let drawn = group
+            .iter()
+            .filter_map(|&m| radii.get(m).copied())
+            .fold(0.0, f64::max);
+        let mut order = near_places((drawn + LABEL_GAP).max(9.0));
+        order.extend(far_places.iter().copied());
         if column_above || column_below {
             order.sort_by_key(|place| place.1 != 0.0);
         }
-        let found = order.iter().find_map(|&(ox, oy, h, v)| {
-            let leader = ox.abs() > 13.0 || oy.abs() > 13.0;
+        let found = order.iter().find_map(|&(ox, oy, h, v, leader)| {
             // A label without a leader above or below its point must not stand between two
             // points of one column: there, a reader cannot tell which one it names.
             if !leader && ((oy < 0.0 && column_above) || (oy > 0.0 && column_below)) {
@@ -1067,7 +1074,14 @@ pub(crate) fn label_points(
                     3.0 * (b[3] - first.1) < q.1 - first.1
                 }
             });
+            // The members of a group can have other centers and other radii, so each member
+            // keeps the gap from its own outer edge; the tolerance absorbs rounding only.
+            let own_edges_clear = group.iter().all(|&m| match (screens[m], radii.get(m)) {
+                (Some(q), Some(&r)) => gap(&b, q) >= r + LABEL_GAP - 1e-9,
+                _ => true,
+            });
             if to_own <= 0.6 * radius
+                || !own_edges_clear
                 || to_others <= radius
                 || (!leader && (!stack_clear || to_unstacked <= 2.0 * to_own))
             {
@@ -1486,8 +1500,8 @@ fn curve_marks(
 ///   pattern and marker (solid with a diamond, dash-dot with a pentagon, dotted with a thin
 ///   diamond). Up to six
 ///   runs, every other run has its own item color, line pattern, and marker (circle, triangle up,
-///   triangle down, filled plus, filled cross, hexagon). With more runs, up to four non-dominated
-///   runs of the cost view keep a color and the legend text `<ID> (non-dominated)`; the other runs
+///   triangle down, filled plus, filled cross, hexagon). With more runs, up to eight non-dominated
+///   runs of the cost view (one per item color) keep a color and the legend text `<ID> (non-dominated)`; the other runs
 ///   are thin grey context lines, counted in `other runs (<n>)`. The measure axis is logarithmic
 ///   when the last finite measures (box run included) are positive and span more than a factor of
 ///   100; otherwise start peaks above 1.6 times the settled values move to a short upper panel (an
@@ -1679,7 +1693,7 @@ fn evaluations_view(
             )
         } else {
             let style = CurveStyle::named(
-                series_color(position),
+                item_color(position),
                 RUN_MARKERS[position % RUN_MARKERS.len()],
                 RUN_DASHES[position % RUN_DASHES.len()],
                 dense,
@@ -2162,12 +2176,19 @@ fn cost_view(
         .map(|last| [last[2], last[0]])
         .into_iter()
         .collect();
+    // The outer edge of each drawn mark: the ring of a front run (radius 8, stroke 1.2), or the
+    // run marker otherwise.
+    let radii: Vec<f64> = priority
+        .iter()
+        .map(|i| if front.contains(i) { 8.6 } else { 4.2 })
+        .collect();
     let placed = label_points(
         &panel,
         &priority
             .iter()
             .map(|&i| ([evaluations[i], measure[i]], runs[i].name.clone()))
             .collect::<Vec<_>>(),
+        &radii,
         &extra,
         &lines,
         FRONT_WIDTH,

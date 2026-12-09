@@ -55,6 +55,7 @@ outside the counts and the evaluation budget of the finished run.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
@@ -67,6 +68,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.axis import Axis
 from matplotlib.collections import PathCollection, PolyCollection
 from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, Normalize, to_rgba
 from matplotlib.container import StemContainer
@@ -85,11 +87,11 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import save_figure
+from designoptpy.core.plotting.figures import save_figure, use_exact_decimal_ticks
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
-    ITEM_COLORS,
+    ITEMS_PER_LINE_STYLE,
     NEUTRAL_COLOR,
     FigureColumn,
     darker_color,
@@ -168,7 +170,8 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     final_point : Mapping[str, object] | None, default=None
         Marker at the final design.
     gradient_arrow : Mapping[str, object] | None, default=None
-        Arrow of the objective gradient.
+        Arrow of the objective gradient: ``FancyArrowPatch`` properties of its shaft and
+        head. The shaft is short-dashed by default; the head stays solid.
     search_direction_arrow : Mapping[str, object] | None, default=None
         Arrow of the search direction of a line search.
     violation_history : Mapping[str, object] | None, default=None
@@ -1329,11 +1332,17 @@ DENSE_POINTS = 40
 LANDMARK_COUNT = 10
 """Number of landmark designs that a dense path marks (plus its ends) instead of every design."""
 
-FIELD_COLORMAP = LinearSegmentedColormap.from_list("designopt_field", ["#FFFFFF", "#CCD5DE"])
-"""Light single-hue map of an objective background: white is low, slate grey is high."""
+FIELD_COLORMAP = LinearSegmentedColormap.from_list("designopt_field", ["#FFFFFF", "#97A8BA"])
+"""Single-hue map of an objective background: white is low, slate grey is high.
 
-FIELD_LINE_COLOR = "#A3AEBA"
-"""Color of the objective contour lines on the background field."""
+The high end has CIELAB lightness L* 68, so ten bands differ by about 2.3 CIEDE2000 units each,
+about two just-noticeable differences. The field stays lighter than the item colors and the red
+hatch of infeasible regions, so marks on top of it stay readable.
+"""
+
+FIELD_LINE_COLOR = "#6F7E8E"
+"""Color of the objective contour lines on the background field: slate grey, L* 52, darker
+than every band of :data:`FIELD_COLORMAP`."""
 
 ORDER_COLORMAP = LinearSegmentedColormap.from_list(
     "designopt_order", ["#9DBAD8", item_color(0), "#1B3350"]
@@ -1379,13 +1388,16 @@ def _figure_context(
 
 
 def _finish_owned_figure(figure: Figure) -> None:
-    """Set the tick font of an owned figure and keep every legend inside the figure.
+    """Set the tick font and format of an owned figure and keep every legend inside the figure.
 
     Every tick label gets the Computer Modern font (``cmr10``), so tick labels that Matplotlib
-    creates later, outside the style context, keep it. Then :func:`_fit_legends` runs.
+    creates later, outside the style context, keep it. The scalar axes get exact tick decimals
+    (:func:`~designoptpy.core.plotting.figures.use_exact_decimal_ticks`). Then
+    :func:`_fit_legends` runs.
     """
     for axis in figure.axes:
         axis.tick_params(labelfontfamily="cmr10")
+    use_exact_decimal_ticks(figure)
     _fit_legends(figure)
 
 
@@ -1687,6 +1699,36 @@ def _unavailable_symbols(axes: Iterable[Axes]) -> list[Artist]:
     return [symbol]
 
 
+class _LevelLocator(FixedLocator):
+    """Tick the band limits of a level key that fit one text line apart.
+
+    Ticks are counted from the lowest limit. The stride is the smallest whole number of bands
+    that is at least one text line (1.3 times the tick-label size) high, so every limit is
+    labeled when the labels fit. The highest limit is always a tick; a strided tick closer than
+    one text line to it is left out. The key height is read when the figure is drawn, after the
+    layout has placed the key.
+    """
+
+    def __init__(self, levels: Iterable[float], label_size: float) -> None:
+        self.levels = [float(level) for level in levels]
+        self.label_size = label_size
+        super().__init__(self.levels)
+
+    def __call__(self) -> list[float]:
+        axes = self.axis.axes if isinstance(self.axis, Axis) else None
+        last = len(self.levels) - 1
+        if axes is None or last < 1:
+            return self.levels
+        line = 1.3 * self.label_size * axes.figure.dpi / 72.0
+        band = axes.get_window_extent().height / last
+        stride = max(1, math.ceil(line / band)) if band > 0.0 else last
+        return [
+            level
+            for index, level in enumerate(self.levels)
+            if index == last or (index % stride == 0 and (last - index) * band >= line)
+        ]
+
+
 def _field_colorbar(
     figure: Figure,
     axis: Axes,
@@ -1699,8 +1741,9 @@ def _field_colorbar(
     """Add a colorbar inset right of the axes box, with the contour lines marked.
 
     The inset follows the box of an equal-aspect panel. The bands have equal height. The ticks name
-    every band limit, or every second one above nine limits, always with the lowest and the highest
-    sampled value, in the number form of :func:`_tick_number`.
+    every band limit when the labels are one text line apart, otherwise every second one or the
+    smallest larger stride that keeps them apart (see :class:`_LevelLocator`), in the number form
+    of :func:`_tick_number`.
 
     Parameters
     ----------
@@ -1726,17 +1769,11 @@ def _field_colorbar(
         cax=colorbar_axis,
         label=f"{label}, levels at quantiles" if quantile_levels else label,
     )
-    colorbar.ax.tick_params(labelsize=0.85 * plt.rcParams["font.size"])
+    label_size = 0.85 * plt.rcParams["font.size"]
+    colorbar.ax.tick_params(labelsize=label_size)
     if filled is not None:
         colorbar.add_lines(lines)
-        # Every band limit is a tick when they fit; otherwise every second one, always with
-        # the lowest and the highest sampled value.
-        levels = list(filled.levels)
-        stride = 1 if len(levels) <= 9 else 2
-        ticks = levels[::stride]
-        if ticks[-1] != levels[-1]:
-            ticks.append(levels[-1])
-        colorbar.set_ticks(ticks)
+        colorbar.set_ticks(_LevelLocator(filled.levels, label_size))
     colorbar.outline.set_edgecolor("#9A9A9A")
     colorbar.outline.set_linewidth(0.5)
     colorbar.ax.yaxis.set_major_formatter(FuncFormatter(_tick_number))
@@ -2432,7 +2469,7 @@ def _draw_design_path(
         zorder=3.6,
         clip_on=False,
         in_layout=False,
-        label="final",
+        label="final design",
     )
     return line, start, end
 
@@ -2486,8 +2523,10 @@ def _infeasible_region(
 
     Notes
     -----
-    Red marks infeasible designs, and the hatching keeps the region visible in grayscale. Equality
-    constraints hold only on their boundary curves, so the shading omits them.
+    Red marks infeasible designs, and the hatching keeps the region visible in grayscale. The hatch
+    is fine (``"////"``, about 12 lines per inch), so it reads as a texture and not as contour
+    lines when color is lost. Equality constraints hold only on their boundary curves, so the
+    shading omits them.
     """
     if inequality.size == 0:
         return None
@@ -2500,7 +2539,7 @@ def _infeasible_region(
         largest,
         levels=[0.0, max(float(np.max(largest)), 1e-300) * 2.0],
         colors="none",
-        hatches=["///"],
+        hatches=["////"],
         zorder=0.3,
     )
     region.set_facecolor(to_rgba(BAD_COLOR, 0.06))
@@ -2850,6 +2889,7 @@ def _finalize_plot(
     default_filename: str,
     *,
     legend_handles: Mapping[Axes, Sequence[Artist]] | None = None,
+    before_saving: Callable[[], None] | None = None,
 ) -> PlotResult:
     """Apply plot options to a finished plot, then save it and close it when the options say so.
 
@@ -2869,6 +2909,9 @@ def _finalize_plot(
     legend_handles : Mapping[Axes, Sequence[Artist]] | None, optional
         Legend symbols of selected axes, for symbols that the automatic discovery cannot find.
         Other axes use the artists of their legend.
+    before_saving : Callable[[], None] | None, optional
+        Step that runs after the styling and before the saving, also without options. A plot
+        uses it for artists that depend on the styled page layout.
 
     Returns
     -------
@@ -2882,6 +2925,8 @@ def _finalize_plot(
     """
 
     if options is None:
+        if before_saving is not None:
+            before_saving()
         return result
     if options.figure_options is not None:
         result.figure.set(**dict(options.figure_options))
@@ -2954,6 +2999,8 @@ def _finalize_plot(
     # colorbars and legends; only a caller figure without a layout engine is tightened.
     if result.figure.get_layout_engine() is None:
         result.figure.tight_layout()
+    if before_saving is not None:
+        before_saving()
     if options.save_path is not None:
         target = Path(options.save_path)
         if target.suffix == "":
@@ -2965,7 +3012,8 @@ def _finalize_plot(
 
 
 _LINE_STYLES: tuple[str, ...] = ("-", "--", ":", "-.")
-"""Line styles that tell apart the fifth and later series, which repeat the item colors."""
+"""Line styles of the groups of :data:`~designoptpy.core.plotting.style.ITEMS_PER_LINE_STYLE`
+series: the seventh and later series take a dashed or other line in addition to their color."""
 
 _MARKERS: tuple[tuple[str, float], ...] = (
     ("o", 4.5),
@@ -2977,9 +3025,9 @@ _MARKERS: tuple[tuple[str, float], ...] = (
     ("h", 4.4),
     ("<", 4.9),
 )
-"""Marker shapes and sizes of about equal area for the series of one panel: the first four
-variables take the four item colors with the first four shapes, the next four repeat the colors
-with a dashed line and the next four shapes."""
+"""Marker shapes and sizes of about equal area for the series of one panel: the first eight
+variables take the eight item colors with the eight shapes, and later variables repeat both
+with another line style."""
 
 
 def _number(value: float, *, trailing_zeros: bool = True) -> str:
@@ -3085,11 +3133,12 @@ def _plot_variable_histories(
 
     Notes
     -----
-    Variables take the four item colors in turn; later variables repeat them with another line
-    style, so no two of the first sixteen variables look alike. Each variable also has its own
-    marker shape, of equal area. Above :data:`DENSE_POINTS` iterations, the markers are dropped,
-    the lines are thinner, and neighboring variables take different line styles, so the curves
-    stay readable without color.
+    Variables take the eight item colors in turn. Every group of
+    :data:`~designoptpy.core.plotting.style.ITEMS_PER_LINE_STYLE` variables takes the next line
+    style, so no two of the first 24 variables look alike. Each of the first eight variables also
+    has its own marker shape, of equal area. Above :data:`DENSE_POINTS` iterations, the markers
+    are dropped, the lines are thinner, and neighboring variables take different line styles,
+    so the curves stay readable without color.
     """
     dense = values.shape[0] > DENSE_POINTS
     identities = list(range(values.shape[1])) if variables is None else list(variables)
@@ -3102,7 +3151,11 @@ def _plot_variable_histories(
             "color": darker_color(color, 0.8) if is_light_color(color) else color,
             # Dense histories lose their markers, so each one also takes its own line style.
             "linestyle": _LINE_STYLES[
-                ((index + index // len(ITEM_COLORS)) if dense else index // len(ITEM_COLORS))
+                (
+                    (index + index // ITEMS_PER_LINE_STYLE)
+                    if dense
+                    else index // ITEMS_PER_LINE_STYLE
+                )
                 % len(_LINE_STYLES)
             ],
             "linewidth": 1.3 if dense else 1.5,
@@ -3297,7 +3350,7 @@ def _draw_constraint_slice(
             Patch(
                 facecolor=to_rgba(BAD_COLOR, 0.08),
                 edgecolor=to_rgba(BAD_COLOR, 0.6),
-                hatch="///",
+                hatch="////",
                 linewidth=0.0,
                 label=str(region.get_label()),
             )

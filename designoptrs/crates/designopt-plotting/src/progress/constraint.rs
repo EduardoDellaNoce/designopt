@@ -940,6 +940,7 @@ fn design_panel(
                 "reference direction (schematic)",
                 Handle::VectorArrow {
                     color: NEUTRAL_COLOR,
+                    dash: None,
                 },
             ));
         }
@@ -964,12 +965,7 @@ fn design_panel(
         draw_neutral_contour_background(&mut canvas, contour);
     }
     if !region.is_empty() {
-        let red = hex(BAD_COLOR);
-        write!(
-            canvas.svg,
-            "<defs><pattern id=\"infeasible\" width=\"9\" height=\"9\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"9\" height=\"9\" fill=\"{red}\" fill-opacity=\"0.06\"/><path d=\"M0,0v9\" stroke=\"{red}\" stroke-opacity=\"0.55\" stroke-width=\"1.6\"/></pattern></defs>"
-        )
-        .unwrap();
+        crate::chart::infeasible_pattern(&mut canvas.svg);
         let mut path = String::new();
         for polygon in &region {
             for (index, point) in polygon.iter().enumerate() {
@@ -1088,7 +1084,7 @@ fn design_panel(
             arrow.start[1] + arrow.displacement[1],
         );
         let mut shape = String::new();
-        if arrow_svg(&mut shape, from, to, NEUTRAL_COLOR, 1.5, ARROW_HEAD) {
+        if arrow_svg(&mut shape, from, to, NEUTRAL_COLOR, 1.5, ARROW_HEAD, None) {
             plotted += 1;
         }
         group(&mut canvas.svg, "reference-arrow", &shape);

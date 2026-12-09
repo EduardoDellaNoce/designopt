@@ -119,6 +119,7 @@ from matplotlib.transforms import (
 from matplotlib.typing import LineStyleType
 
 from designoptpy.core.choices import parse_choice
+from designoptpy.core.plotting.figures import use_exact_decimal_ticks
 from designoptpy.core.plotting.style import (
     COLUMN_LAYOUTS,
     ITEM_COLORS,
@@ -420,6 +421,9 @@ _DENSE_POINTS = 40
 # Above this many runs, one color per run cannot be told apart: the reference runs keep a
 # color, and the other runs become thin grey context lines.
 _MANY_RUNS = 6
+# Gap in points between the drawn edge of a mark (a run marker or a front ring) and a label
+# beside it, so the white halo of the label does not touch the mark.
+_LABEL_GAP = 2.5
 # Line styles and markers of the colored runs of a batch. Dashed lines and squares are left
 # out: they belong to the box run in the component batch views.
 _LINE_STYLES: tuple[LineStyleType, ...] = ("-", "-.", ":", (0.0, (5.0, 1.5, 1.0, 1.5, 1.0, 1.5)))
@@ -511,16 +515,6 @@ def _label_color(style: Mapping[str, Any]) -> str:
 def _line_shade(color: str) -> str:
     """Return the line color of ``color``: its darker shade (``_LINE_SHADE``) when it is light."""
     return to_hex(darker_color(color, _LINE_SHADE)) if is_light_color(color) else color
-
-
-def _series_color(position: int) -> str:
-    """Return the color of a run that gets its own color, by zero-based position.
-
-    Positions 0 to 3 get the four item colors, and positions 4 to 7 darker shades of them, so
-    a fifth run does not repeat the color of the first. The cycle then repeats.
-    """
-    color = item_color(position)
-    return color if position % 8 < len(ITEM_COLORS) else to_hex(darker_color(color, 0.62))
 
 
 def _identifier(text: str) -> str:
@@ -2159,6 +2153,7 @@ def _label_points(
     below: Sequence[bool] = (),
     short: Sequence[str] | None = None,
     letters: bool = False,
+    radii: Sequence[float] = (),
 ) -> tuple[bool, bool, list[int], list[int], list[tuple[str, list[int]]]]:
     """Write a label next to each point, or group of coincident points, without collisions.
 
@@ -2191,6 +2186,10 @@ def _label_points(
         Whether a group of overlapping points gets a capital letter (a cluster letter)
         instead of a list of names. The letters run from left to right in the plot. The
         caller lists the members of each cluster (a membership key).
+    radii : sequence of float, default=()
+        For each point, the drawn radius in points of its largest mark: the marker radius
+        plus half its edge width, such as a ring around a non-dominated run. An empty
+        sequence uses the radius of a run marker for every point.
 
     Returns
     -------
@@ -2211,10 +2210,13 @@ def _label_points(
     beside its marker. It keeps the first position
     whose box stays inside the axes, covers no marker, overlaps no earlier label, and lies
     closer to its own point than to any other point, so a reader cannot attach it to a
-    neighbor: without a leader, twice as near. Beside a point in a vertical stack, a point of
-    the same column counts by its vertical distance: the label box reaches at most one third
-    of the way to it. A label without such a position is left out and reported. Labels do not take
-    part in the constrained layout, so they cannot move the axes.
+    neighbor: without a leader, twice as near. A label beside its point starts
+    :data:`_LABEL_GAP` points outside the drawn radius of the largest mark of its group, and
+    every label box keeps that gap from the drawn edge of each mark of its group.
+    Beside a point in a vertical stack, a point of the same column counts by its vertical
+    distance: the label box reaches at most one third of the way to it. A label without such a
+    position is left out and reported. Labels do not take part in the constrained layout, so they
+    cannot move the axes.
     """
     dpi = cast(Figure, axis.get_figure(root=True)).dpi
     frame = axis.get_window_extent()
@@ -2261,16 +2263,9 @@ def _label_points(
         for number, group in enumerate(clustered)
         if number < 26
     }
-    near = (
-        (7.0, 0.0, "left", "center"),
-        (-7.0, 0.0, "right", "center"),
-        (0.0, 7.0, "center", "bottom"),
-        (0.0, -7.0, "center", "top"),
-        (6.0, 5.0, "left", "bottom"),
-        (6.0, -5.0, "left", "top"),
-        (-6.0, 5.0, "right", "bottom"),
-        (-6.0, -5.0, "right", "top"),
-    )
+    # The drawn radius of the run markers, the default of each point.
+    run_radius = 0.5 * _mark(6.0) + 0.5 * _line(1.2)
+    point_radii = list(radii) if len(radii) else [run_radius] * len(texts)
     far = tuple(
         (reach * step_x, reach * step_y, horizontal, vertical)
         for reach in (18.0, 30.0, 45.0, 60.0, 80.0, 100.0)
@@ -2320,6 +2315,20 @@ def _label_points(
         column = others[np.abs(others[:, 0] - origin[0]) < diameter] if others.size else others
         column_above = bool(column.size and np.any(column[:, 1] > origin[1]))
         column_below = bool(column.size and np.any(column[:, 1] < origin[1]))
+        # The places beside the group start a small gap outside its largest drawn mark; the
+        # diagonal places keep the ratio 6 : 5 of their offsets.
+        clearance = max(point_radii[index] for index in group) + _LABEL_GAP
+        side, rise = 6.0 / 7.0 * clearance, 5.0 / 7.0 * clearance
+        near = (
+            (clearance, 0.0, "left", "center"),
+            (-clearance, 0.0, "right", "center"),
+            (0.0, clearance, "center", "bottom"),
+            (0.0, -clearance, "center", "top"),
+            (side, rise, "left", "bottom"),
+            (side, -rise, "left", "top"),
+            (-side, rise, "right", "bottom"),
+            (-side, -rise, "right", "top"),
+        )
         offsets = [*near, *far]
         if column_above or column_below:
             # In a vertical stack, every place beside the point comes first, so the names
@@ -2327,7 +2336,8 @@ def _label_points(
             offsets.sort(key=lambda offset: offset[1] != 0.0)
         positions = [(text, by_id, *offset) for text, by_id in candidates for offset in offsets]
         for text, by_id, offset_x, offset_y, horizontal, vertical in positions:
-            leader = abs(offset_x) > 10.0 or abs(offset_y) > 10.0
+            # The far places, and only they, get a leader.
+            leader = (offset_x, offset_y, horizontal, vertical) not in near
             if not leader and (
                 (offset_y > 0.0 and column_above) or (offset_y < 0.0 and column_below)
             ):
@@ -2407,8 +2417,11 @@ def _label_points(
                     )
                 )
             )
-            # The label also covers none of its own markers.
-            clear = clear and float(np.hypot(own_x, own_y).min()) > 0.6 * radius
+            # The label keeps the gap from the drawn edge of each own mark, at its own center:
+            # the members of a group can have other centers and other radii. The half pixel
+            # absorbs the rounding of a text box placed exactly at the gap.
+            edges = (np.asarray([point_radii[index] for index in group]) + _LABEL_GAP) * dpi / 72.0
+            clear = clear and bool(np.all(np.hypot(own_x, own_y) >= edges - 0.5))
             center = np.array([0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)])
             if clear and not leader and others.size:
                 # A long label beside its point could still be read as belonging to a
@@ -2571,7 +2584,7 @@ def _history_styles(
         defaults of every run and of its legend key.
     highlighted : sequence of int, default=()
         Positions of the runs that keep an item color in a batch of many runs, such as the
-        non-dominated runs of the cost view; at most four are used.
+        non-dominated runs of the cost view; at most one per item color is used.
 
     Returns
     -------
@@ -2620,7 +2633,7 @@ def _history_styles(
                 ]
                 reference_position += 1
             else:
-                color = _series_color(position)
+                color = item_color(position)
                 marker = _RUN_MARKERS[position % len(_RUN_MARKERS)]
                 line_style = _LINE_STYLES[position % len(_LINE_STYLES)]
                 position += 1
@@ -3426,6 +3439,7 @@ def _sensitivity_figures(
                     (individual_values[0], individual_values[1]),
                 ],
             )
+        use_exact_decimal_ticks(figure)
         _retain_figure(
             figures,
             figure,
@@ -3491,7 +3505,7 @@ def _comparison_figures(
     figures: list[Figure] = []
     final = _final_values(metrics, lambda item: _last(measure(item), "measure"))
     # With many runs, the non-dominated runs of the cost view keep an item color, so the
-    # reader can follow the runs that matter; the four item colors limit them to four.
+    # reader can follow the runs that matter; the eight item colors limit them to eight.
     references = set(_reference_indices(cases))
     highlighted = [
         index for index in _non_dominated(final[0], final[2]) if index not in references
@@ -3639,6 +3653,7 @@ def _comparison_figures(
             *((_DEGREE_NOTE,) if marked_names else ()),
         ),
     )
+    use_exact_decimal_ticks(figure)
     _retain_figure(
         figures, figure, save_folder, "PerformanceComparison-Evaluations", False, save_options
     )
@@ -3657,12 +3672,14 @@ def _comparison_figures(
                 cases, final, box_final, final_label, notes, scatter_options, measure_reference
             )
         )
+        use_exact_decimal_ticks(figures[-1])
         _retain_figure(
             figures, figures[-1], save_folder, "PerformanceComparison-Cost", False, save_options
         )
     figures.append(
         _final_values_figure(cases, final, box_final, final_label, notes, scatter_options)
     )
+    use_exact_decimal_ticks(figures[-1])
     _retain_figure(
         figures, figures[-1], save_folder, "PerformanceComparisonFinal", False, save_options
     )
@@ -4132,6 +4149,13 @@ def _cost_figure(
             [bool(purity[index] < 1.0) for index in priority],
             [str(index + 1) for index in priority] if many else None,
             letters=many,
+            # A non-dominated run is ringed: its labels keep clear of the ring.
+            radii=[
+                0.5 * float(ring["markersize"]) + 0.5 * float(ring["markeredgewidth"])
+                if index in front
+                else 0.5 * _mark(6.0) + 0.5 * _line(1.2)
+                for index in priority
+            ],
         )
         numbered_runs = sorted(set(priority[position] for position in numbered))
         cluster_runs = [
@@ -4916,8 +4940,8 @@ def plot_batch_box_metrics(
           folder ``<case ID>``.
         - ``comparison``, ``PerformanceComparison-Evaluations``: the measure and the sample
           purity of every run over its total evaluations. With more than six runs, the
-          reference runs stay dark grey, the non-dominated runs (at most four) keep an item
-          color, and the other runs become grey context lines.
+          reference runs stay dark grey, the non-dominated runs (at most eight, one per item
+          color) keep an item color, and the other runs become grey context lines.
         - ``comparison``, ``PerformanceComparison-Cost``: the last measure against the total
           evaluations, one point per run labeled with its case ID, with the front of the
           non-dominated runs and, when it differs, the front of the runs with sample purity
@@ -5262,10 +5286,9 @@ def _series_styles(
     default_label : str
         Name of the run family in default labels, such as ``"box"``.
     colors : Sequence[object] | None
-        One color per series, or ``None`` for the item colors in run order, then darker
-        shades of them from the fifth run on (see :func:`_series_color`). Both families
-        start at the first item color, so the n-th box run and the n-th component run share
-        a color and differ in line style and marker.
+        One color per series, or ``None`` for the eight item colors in run order, then
+        repeated. Both families start at the first item color, so the n-th box run and the
+        n-th component run share a color and differ in line style and marker.
     markers, line_styles : Sequence[str] | str | None
         Shared or per-series markers and line styles. ``None`` selects one line pattern and
         one marker per run position of the family (``_FAMILY_LINE_STYLES`` and
@@ -5291,7 +5314,7 @@ def _series_styles(
         else tuple(labels)
     )
     shown_colors: tuple[object, ...] = (
-        tuple(_series_color(index) for index in range(count)) if colors is None else tuple(colors)
+        tuple(item_color(index) for index in range(count)) if colors is None else tuple(colors)
     )
     shown_markers = (
         (markers,) * count
@@ -5569,8 +5592,8 @@ def plot_sso_comparison_box_component_metrics(
         and ``ComparisonFinal`` rows add the method, because variant names often repeat
         across the methods.
     box_colors, component_colors : Sequence[object] | None, default=None
-        One Matplotlib color per run of the method; None gives the item colors in run order,
-        then darker shades of them from the fifth run on.
+        One Matplotlib color per run of the method; None gives the eight item colors in run
+        order, then repeats them.
     box_markers : Sequence[str] | str | None, default=None
         One marker for all box runs or one per run; None gives square, diamond, plus, cross,
         pentagon, and thin diamond in run order, then repeats.
@@ -5846,6 +5869,7 @@ def plot_sso_comparison_box_component_metrics(
                     ),
                 ),
             )
+            use_exact_decimal_ticks(figure)
             _retain_figure(figures, figure, folder, name, False, save_style)
 
         def round_ticks(axis: Axes) -> None:
@@ -6697,5 +6721,6 @@ def plot_sso_comparison_box_component_metrics(
         figure = _comparison_final_figure(
             rows, normalized_series, len(boxes), normalized_label_short, (normalized_note,)
         )
+        use_exact_decimal_ticks(figure)
         _retain_figure(figures, figure, folder, "ComparisonFinal", False, save_style)
     return tuple(figures)

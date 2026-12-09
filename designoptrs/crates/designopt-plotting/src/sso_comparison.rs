@@ -27,8 +27,8 @@ pub struct SsoComparisonRun {
     pub history: SsoRunHistory,
     /// Run name; `None` gives `"box {i+1}"` or `"component {i+1}"` by position in the family.
     pub label: Option<String>,
-    /// Run color; `None` gives the family color by position: the four item colors, then darker
-    /// shades of them (factor 0.62), so both families start at the first item color.
+    /// Run color; `None` gives the family color by position: the eight item colors, then repeated,
+    /// so both families start at the first item color.
     pub color: Option<[u8; 3]>,
     /// Run marker; `None` gives the family marker by position (box: square, diamond, filled
     /// plus, filled cross, pentagon, thin diamond; component: circle, triangle-up,
@@ -836,14 +836,7 @@ impl<'a> Ctx<'a> {
                     .label
                     .clone()
                     .unwrap_or_else(|| format!("{method} {}", i + 1));
-                let color = run.color.unwrap_or_else(|| {
-                    let color = item_color(i);
-                    if i % 8 < 4 {
-                        color
-                    } else {
-                        darker_color(color, 0.62)
-                    }
-                });
+                let color = run.color.unwrap_or_else(|| item_color(i));
                 let marker = run
                     .marker
                     .unwrap_or(FAMILY_MARKERS[family][i % FAMILY_MARKERS[family].len()]);

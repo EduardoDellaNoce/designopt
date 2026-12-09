@@ -4,7 +4,9 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, NEUTRAL_COLOR, PURPLE, darker_color};
+use designopt_plotting::style::{
+    BAD_COLOR, GOOD_COLOR, INFEASIBLE_RING_COLOR, NEUTRAL_COLOR, PURPLE, darker_color,
+};
 use designopt_plotting::{
     AxesOptions, DesignOptError, FigureOptions, ProjectionData, ProjectionStyle, SvgPlot,
     projection_svg,
@@ -94,13 +96,37 @@ fn projection_layers_follow_the_reference_order() {
         .collect();
     assert!(positions.windows(2).all(|w| w[0] < w[1]), "legend order");
     for color in [
-        darker_color(BAD_COLOR, 0.75),
+        INFEASIBLE_RING_COLOR,
         BAD_COLOR,
         PURPLE,
         NEUTRAL_COLOR,
         GOOD_COLOR,
     ] {
         assert!(plot.svg.contains(&hex(color)), "no {}", hex(color));
+    }
+}
+
+/// The key names the valid layer without a valid row, and `box_shares` lists the classes in the box.
+#[test]
+fn key_lists_the_empty_valid_layer_and_the_box_shares() {
+    let mut fixture = fixture();
+    fixture.good = [false; 6];
+    let plain = draw(&fixture, &two_colors()).unwrap().svg;
+    assert!(plain.contains("valid design (0)"));
+    assert!(!plain.contains("Inside the box"));
+    let style = ProjectionStyle {
+        box_shares: Some("Inside the box".into()),
+        ..two_colors()
+    };
+    let svg = draw(&fixture, &style).unwrap().svg;
+    // Rows 2, 3, and 6 lie inside the box: one infeasible row and two requirement violations.
+    for text in [
+        "Inside the box: 3 rows",
+        "valid design: 0 %",
+        "physically infeasible: 33 %",
+        "violates requirement 2: 0 %",
+    ] {
+        assert!(svg.contains(&format!(">{text}</text>")), "{text}");
     }
 }
 
@@ -176,7 +202,7 @@ fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
     // An area of 144 square points is a radius of 8.33 pixels; 2.16 points are 3 pixels.
     let ring = format!(
         "r=\"8.33\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"3.00\" opacity=\"0.35\"",
-        hex(darker_color(BAD_COLOR, 0.75))
+        hex(INFEASIBLE_RING_COLOR)
     );
     assert_eq!(plot.svg.matches(&ring).count(), 2, "two infeasible rows");
     let dot = format!(
@@ -216,7 +242,7 @@ fn zero_width_open_and_stroke_marks_draw_nothing() {
     ] {
         assert!(plot.svg.contains(label), "no {label}");
     }
-    for color in [darker_color(BAD_COLOR, 0.75), BAD_COLOR, PURPLE] {
+    for color in [INFEASIBLE_RING_COLOR, BAD_COLOR, PURPLE] {
         assert!(!plot.svg.contains(&hex(color)), "a mark in {}", hex(color));
     }
     assert!(plot.svg.contains(&hex(GOOD_COLOR)), "the valid dot stays");
@@ -365,7 +391,7 @@ fn projection_layers_match_the_reference_vectors() {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let plot = draw(&fixture(), &two_colors()).unwrap();
     let native_colors = [
-        darker_color(BAD_COLOR, 0.75),
+        INFEASIBLE_RING_COLOR,
         BAD_COLOR,
         PURPLE,
         PURPLE,

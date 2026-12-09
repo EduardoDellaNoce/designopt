@@ -16,10 +16,13 @@ from typing import NoReturn
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from matplotlib.colors import to_rgba
 from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
+from matplotlib.patches import ArrowStyle, FancyArrowPatch
+from matplotlib.path import Path as DrawingPath
 from matplotlib.quiver import Quiver
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.random import default_rng
@@ -676,14 +679,79 @@ def test_nested_save_options_reach_the_png_writer() -> None:
         assert target.read_bytes().startswith(b"\x89PNG")
 
 
+def _gradient_arrow_parts(axis: Axes) -> tuple[FancyArrowPatch, FancyArrowPatch]:
+    """Return the shaft (the headless "-" patch) and the head of the arrow tagged "gradient"."""
+    parts = [
+        patch
+        for patch in axis.patches
+        if patch.get_gid() == "gradient" and isinstance(patch, FancyArrowPatch)
+    ]
+    shafts = [part for part in parts if isinstance(part.get_arrowstyle(), ArrowStyle.Curve)]
+    heads = [part for part in parts if part not in shafts]
+    assert len(shafts) == 1 and len(heads) == 1, "missing gradient shaft or head"
+    return shafts[0], heads[0]
+
+
 def test_gradient_arrows_start_at_actual_sparse_step_origin() -> None:
     """Sparse gradient arrows start at the recorded step origin (0.5, 0.25)."""
-    plotted = plot_point_gradient_progress(sparse_gradient_result(), show_contour=False)
-    arrows = [artist for artist in plotted.axes[0].collections if isinstance(artist, Quiver)]
-    assert arrows
-    for arrow in arrows:
-        # A retained step stores its own start, because its predecessor can be absent.
-        np.testing.assert_allclose(arrow.get_offsets(), [[0.5, 0.25]], atol=1e-12)
+    plotted = plot_point_gradient_progress(
+        sparse_gradient_result(),
+        show_contour=False,
+        style_options=ProgressStyleOptions(gradient_arrow={"gid": "gradient"}),
+    )
+    plotted.figure.canvas.draw()
+    axis = plotted.axes[0]
+    shaft, _ = _gradient_arrow_parts(axis)
+    # A retained step stores its own start, because its predecessor can be absent. The automatic
+    # scale draws the gradient (1, 0.5) as long as the step, 0.125 * (1, 0.5).
+    shaft_vertices = shaft.get_path().vertices
+    assert_allclose(shaft_vertices[[0, -1]], [[0.5, 0.25], [0.625, 0.3125]], atol=1e-9)
+    directions = [artist for artist in axis.collections if isinstance(artist, Quiver)]
+    assert len(directions) == 1
+    assert_allclose(directions[0].get_offsets(), [[0.5, 0.25]], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("gradient", "arrow_scale", "arrow_options"),
+    [
+        ((1.0, 0.5), 3e-3, {"mutation_aspect": 1.0}),
+        ((1.0, 0.5), 3e-3, {"mutation_aspect": 2.0}),
+        ((0.5, np.sqrt(3.0) / 2.0), 2.5e-3, {"mutation_aspect": 0.5, "joinstyle": "miter"}),
+        ((np.sqrt(3.0) / 2.0, 0.5), 2.5e-3, {"mutation_aspect": 0.25, "arrowstyle": "]->"}),
+    ],
+)
+def test_gradient_arrow_head_stays_within_a_short_vector(
+    gradient: tuple[float, float], arrow_scale: float, arrow_options: dict[str, object]
+) -> None:
+    """The head of a short gradient arrow shrinks, and its outline stays ahead of the origin."""
+    result = sparse_gradient_result()
+    *earlier, last = result.history
+    result = replace(result, history=(*earlier, replace(last, gradient=np.array(gradient))))
+    plotted = plot_point_gradient_progress(
+        result,
+        arrow_scale=arrow_scale,
+        show_contour=False,
+        style_options=ProgressStyleOptions(gradient_arrow={"gid": "gradient", **arrow_options}),
+    )
+    plotted.figure.canvas.draw()
+    axis = plotted.axes[0]
+    # An arrow style option applies to the shaft too, so find the head as the part added last.
+    head = [patch for patch in axis.patches if patch.get_gid() == "gradient"][-1]
+    assert isinstance(head, FancyArrowPatch)
+    origin = np.array([0.5, 0.25])
+    origin, tip = axis.transData.transform([origin, origin + arrow_scale * np.array(gradient)])
+    length = float(np.hypot(*(tip - origin)))
+    # The vector is a few pixels long: shorter than the full head, longer than its outline.
+    assert 0.0 < head.get_mutation_scale() < 14.0
+    # Agg, the test renderer, ends the outline half a line width from the path, or a miter tip
+    # at most (line width in pixels) half line widths from its vertex.
+    width = head.get_linewidth() * plotted.figure.dpi / 72.0
+    outline = 0.5 * width * (width if arrow_options.get("joinstyle") == "miter" else 1.0)
+    path = head.get_path()
+    # Position of each drawn head vertex along the vector, in pixels from the origin.
+    vertices = axis.transData.transform(path.vertices[path.codes != DrawingPath.CLOSEPOLY])
+    along = (vertices - origin) @ (tip - origin) / length
+    assert np.all(along >= outline - 1e-6)
 
 
 def test_gradient_progress_supports_spatial_vectors_and_slider_updates() -> None:

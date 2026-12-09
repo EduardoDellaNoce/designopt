@@ -17,7 +17,7 @@ from matplotlib.figure import Figure
 
 from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, MappingResult
 from designoptpy.core.geometry import Box
-from designoptpy.core.plotting.style import BAD_COLOR, NEUTRAL_COLOR, darker_color
+from designoptpy.core.plotting.style import INFEASIBLE_RING_COLOR, NEUTRAL_COLOR
 from designoptpy.sso.models import ProjectionEvaluation
 from designoptpy.sso.plotting import (
     SelectiveProjectionPlotResult,
@@ -669,7 +669,7 @@ def test_projection_draws_model_rejection_as_its_own_category(
         # The rejected row satisfies its physical requirement, so it gets the rejection color,
         # not the red rings of physical infeasibility.
         expected_groups = {
-            "infeasible": ([False, False, True, False], (*darker_color(BAD_COLOR, 0.75), 1.0)),
+            "infeasible": ([False, False, True, False], to_rgba(INFEASIBLE_RING_COLOR)),
             "rejected": ([False, False, False, True], to_rgba(NEUTRAL_COLOR)),
         }
         for membership_expected, color in expected_groups.values():
@@ -871,6 +871,32 @@ def test_selective_projection_reuses_axes_and_returns_provenance() -> None:
     assert result.initial_rng_state == initial_state
     assert result.plot_options["plot_grid"] == (1, 2)
     plt.close(figure)
+
+
+def test_selective_projection_legend_names_the_good_class_without_good_samples() -> None:
+    """The figure legend names the good designs, with their configured label, without any."""
+
+    def all_bad(samples: np.ndarray) -> DesignEvaluation:
+        """Return the deficit 1 at every sample and no physical requirements."""
+        return DesignEvaluation(np.ones((len(samples), 1)), np.empty((len(samples), 0)))
+
+    for projection_options, label in (
+        (None, "good design"),
+        ({"valid_options": {"label": "acceptable design"}}, "acceptable design"),
+    ):
+        result = plot_selective_projection(
+            all_bad,
+            Box(np.full(3, -0.25), np.full(3, 0.25)),
+            Box(-np.ones(3), np.ones(3)),
+            number_samples=5,
+            rng=3,
+            projection_options=projection_options,
+        )
+        try:
+            texts = [text.get_text() for legend in result.figure.legends for text in legend.texts]
+            assert texts[0] == label
+        finally:
+            plt.close(result.figure)
 
 
 def test_selective_projection_provenance_replays_cross_pair_batches() -> None:

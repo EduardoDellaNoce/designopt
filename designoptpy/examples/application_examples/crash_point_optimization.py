@@ -602,7 +602,7 @@ def run(
                 try:
                     axes = figure.subplots()
                     # The score is signed: at most zero for good designs, above zero for bad
-                    # ones. The signed map shows the sign by hue (blue below zero, purple
+                    # ones. The signed map shows the sign by hue (blue below zero, ochre
                     # above) with limits symmetric about zero, and it holds no green or red,
                     # which mean good and bad designs in every figure.
                     contours = axes.contour(

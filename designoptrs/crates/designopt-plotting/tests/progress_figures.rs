@@ -49,6 +49,16 @@ impl Node {
         }
     }
 
+    /// Return the descendant elements of one name.
+    fn elements<'n>(&'n self, name: &str, found: &mut Vec<&'n Node>) {
+        for child in &self.children {
+            if child.name == name {
+                found.push(child);
+            }
+            child.elements(name, found);
+        }
+    }
+
     /// Return the number of descendant groups of one role class.
     fn group_count(&self, class: &str) -> usize {
         let mut found = Vec::new();
@@ -261,6 +271,40 @@ fn gradient_progress_frames_keep_one_size_in_three_dimensions() {
     }
 }
 
+/// The projected three-dimensional gradient shaft is short-dashed ("3 2") with butt caps.
+#[test]
+fn gradient_progress_dashes_the_projected_shaft_in_three_dimensions() {
+    let fixture = GradientFixture::new(Some([0.0, 0.5, 1.0, 1.5]));
+    let steps = fixture.steps();
+    let data = GradientProgressData {
+        initial_point: fixture.initial.view(),
+        steps: &steps,
+        lower: fixture.lower.view(),
+        upper: fixture.upper.view(),
+        contour: None,
+    };
+    let plot = gradient_progress_svg(
+        &data,
+        None,
+        &GradientProgressOptions::default(),
+        &FigureOptions::default(),
+    )
+    .unwrap();
+    let root = parse(&plot);
+    let mut paths = Vec::new();
+    root.elements("path", &mut paths);
+    // The legend key is a horizontal "h20" path; a projected scene line uses a line-to command.
+    let shafts: Vec<&&Node> = paths
+        .iter()
+        .filter(|path| {
+            path.attribute("stroke-dasharray") == Some("3 2")
+                && path.attribute("d").is_some_and(|d| d.contains(['L', 'l']))
+        })
+        .collect();
+    assert_eq!(shafts.len(), 1, "one gradient shaft in the local view");
+    assert_eq!(shafts[0].attribute("stroke-linecap"), Some("butt"));
+}
+
 /// One-variable and four-variable gradient data are input errors.
 #[test]
 fn gradient_progress_rejects_unsupported_dimensions() {
@@ -392,6 +436,40 @@ fn line_search_selection_matches_reference_vectors() {
         }
         assert_eq!(root.marks("selected-step"), 1, "{name}");
     }
+}
+
+/// The objective axis follows the `AutoLocator` rule: on a 640 by 453 figure, an objective
+/// range from 0 to 30 has a tick and a label at every multiple of 5.
+#[test]
+fn line_search_objective_axis_labels_every_tick_of_the_automatic_step() {
+    let trials =
+        [(0.0, 30.0), (0.5, 12.0), (1.0, 0.0)].map(|(step_size, objective)| LineSearchTrial {
+            step_size,
+            objective_value: Some(objective),
+            phase: "bracketing",
+        });
+    let trace = LineSearchTrace {
+        iteration: 1,
+        trials: &trials,
+        search_step_size: 1.0,
+        design_step_size: 1.0,
+        converged: true,
+        selected_objective_value: 0.0,
+    };
+    let figure = FigureOptions {
+        width: 640,
+        height: 453,
+        ..FigureOptions::default()
+    };
+    let plot = line_search_progress_svg(&trace, None, None, &figure).unwrap();
+    // The vertical tick labels are the only text that ends at its anchor.
+    let labels: Vec<&str> = plot
+        .svg
+        .split("text-anchor=\"end\">")
+        .skip(1)
+        .map(|rest| rest.split('<').next().unwrap())
+        .collect();
+    assert_eq!(labels, ["0", "5", "10", "15", "20", "25", "30"]);
 }
 
 /// Line search frame `j` reveals the first `j + 1` trials and one selected-step line.

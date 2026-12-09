@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -698,6 +699,69 @@ def test_genetic_stage_plot_without_parent_couples_draws_no_parent_lines() -> No
             if isinstance(lines, LineCollection):
                 assert lines.get_segments() == []
     assert_xy_data((plotted.axes[2],), "mutation_population_mutated", np.asarray(record.mutated))
+
+
+def test_genetic_stage_names_do_not_cover_the_highlighted_links() -> None:
+    """A crossover child name in a panel corner stays off the highlighted parent link."""
+    from matplotlib.text import Text
+
+    from designoptpy.point.methods.genetic_algorithm import (
+        GeneticAlgorithmOptions,
+        genetic_algorithm,
+    )
+
+    # The Himmelblau run of population_progress_views: the ring of child 2 sits in the
+    # lower-right corner of the crossover panel, beside the black link to its parent.
+    problem = OptimizationProblem(
+        lambda points: (
+            (points[:, 0] ** 2 + points[:, 1] - 11.0) ** 2
+            + (points[:, 0] + points[:, 1] ** 2 - 7.0) ** 2
+        ),
+        np.empty((0, 2)),
+        Bounds([-4.0, -4.0], [4.0, 4.0]),
+    )
+    result = genetic_algorithm(
+        problem,
+        options=GeneticAlgorithmOptions(max_iterations=12, population_size=8, rng=5),
+        convergence_function=lambda state: False,
+    )
+    plotted = plot_population_progress(result, stage="genetic_algorithm", animate=False)
+    assert not isinstance(plotted, AnimationController)
+    try:
+        figure = plotted.figure
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()  # type: ignore[attr-defined]
+        crossover = plotted.axes[1]
+        paths = [
+            crossover.transData.transform(np.asarray(segment, dtype=np.float64))
+            for lines in crossover.collections
+            if isinstance(lines, LineCollection) and lines.get_gid() == "stage-highlight"
+            for segment in lines.get_segments()
+        ]
+        # 200 points along each straight part of each link.
+        samples = np.vstack(
+            [
+                start + np.linspace(0.0, 1.0, 200)[:, None] * (stop - start)
+                for path in paths
+                for start, stop in pairwise(path)
+            ]
+        )
+        names = [
+            text
+            for text in crossover.texts
+            if text.get_visible() and text.get_text().startswith("child")
+        ]
+        assert names
+        for name in names:
+            extent = Text.get_window_extent(name, renderer)
+            assert not np.any(
+                (samples[:, 0] >= extent.x0)
+                & (samples[:, 0] <= extent.x1)
+                & (samples[:, 1] >= extent.y0)
+                & (samples[:, 1] <= extent.y1)
+            ), name.get_text()
+    finally:
+        plt.close(plotted.figure)
 
 
 def test_genetic_algorithm_style_options_override_every_stage_marker() -> None:

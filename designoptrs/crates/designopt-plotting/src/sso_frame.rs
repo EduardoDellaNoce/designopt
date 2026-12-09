@@ -534,7 +534,8 @@ pub(crate) enum Hatch {
 }
 
 impl Hatch {
-    /// Return the hatch of a stage by its rank group (`index / 4`): none, `//`, `..`, `xx`.
+    /// Return the hatch of a stage by its color cycle (`slot / ITEM_COLORS.len()`): none, `//`,
+    /// `..`, `xx`.
     pub(crate) fn of_group(group: usize) -> Option<Self> {
         [
             None,

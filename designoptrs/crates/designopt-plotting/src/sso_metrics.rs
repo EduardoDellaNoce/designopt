@@ -12,8 +12,9 @@ use crate::sso_frame::{
 use crate::sso_history::validate_history;
 use crate::sso_text::{general, math_number, percent_text, thousands, three_digits, time_unit};
 use crate::style::{
-    BAD_COLOR, BLUE, FigureColumn, GOOD_COLOR, MarkerShape, NEUTRAL_COLOR, PHASE_COLOR,
-    PHASE_EDGE_COLOR, PURPLE, UNATTRIBUTED_COLOR, YELLOW, darker_color, is_light_color, item_color,
+    BAD_COLOR, BLUE, FigureColumn, GOOD_COLOR, ITEM_COLORS, ITEMS_PER_LINE_STYLE, MarkerShape,
+    NEUTRAL_COLOR, PHASE_COLOR, PHASE_EDGE_COLOR, PURPLE, UNATTRIBUTED_COLOR, YELLOW, darker_color,
+    is_light_color, item_color,
 };
 use crate::{
     DesignOptError, GrowthTarget, NamedPlot, Result, SsoPhase, SsoRunHistory, SsoRunKind, invalid,
@@ -100,8 +101,8 @@ const FULL_AXES_RATIO: f64 = 1.5 / 6.4;
 /// `NormalizedMeasureSample` (always); `PaddingRatio` (component, with `padding_ratio`);
 /// `TimeElapsed` (some stage series or the iteration time recorded); `CumulativeTimeElapsed` (the
 /// stage times stack, or `cumulative_time` has a finite value); and `TotalTimeElapsed` (the stage
-/// times stack). A history without iterations gives no view. The item view splits 5 to 16
-/// items into stacked panels of at most four, so no item color repeats in a panel.
+/// times stack). A history without iterations gives no view. The item view splits 7 to 24
+/// items into stacked panels of at most six, so no item color repeats in a panel.
 /// `NormalizedMeasureSample` uses the logarithmic range rule of `TotalMeasure` (at most 8
 /// decades); a point below the axis is marked on the bottom edge, with a label of its iterations
 /// beside the mark, and named in a caption note.
@@ -1448,9 +1449,9 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     Some(figure)
 }
 
-/// Most items in one panel of the item view: the four item colors, so no color repeats in a
-/// panel.
-const ITEMS_PER_PANEL: usize = 4;
+/// Most items in one panel of the item view: the item colors that stay apart by color alone, so no
+/// color repeats in a panel and the dashed line keeps its meaning (before trimming).
+const ITEMS_PER_PANEL: usize = ITEMS_PER_LINE_STYLE;
 /// Most panels of a split item view. More items than these panels hold stay in one panel, where
 /// only the highest and lowest lines are named.
 const MAX_ITEM_PANELS: usize = 4;
@@ -1461,7 +1462,7 @@ const SPLIT_PANEL_HEIGHT: f64 = 170.0;
 /// Return the zero-based item ranges of the panels of the item view: one panel for up to
 /// [`ITEMS_PER_PANEL`] items or for more than [`MAX_ITEM_PANELS`] such panels hold, otherwise
 /// the fewest panels that hold [`ITEMS_PER_PANEL`] items each, with sizes as equal as possible
-/// (15 items: four panels of 4, 4, 4, and 3).
+/// (15 items: three panels of 5 each).
 fn item_groups(items: usize) -> Vec<std::ops::Range<usize>> {
     if items <= ITEMS_PER_PANEL || items > ITEMS_PER_PANEL * MAX_ITEM_PANELS {
         return std::iter::once(0..items).collect();
@@ -1643,7 +1644,7 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
         });
     }
     // One key per mark, with one adjoining swatch per distinct item color.
-    let colors = shown.min(crate::style::ITEM_COLORS.len());
+    let colors = shown.min(ITEM_COLORS.len());
     figure.legend.push(Key::Swatches {
         text: "interval after trimming".into(),
         fills: (0..colors)
@@ -2853,10 +2854,11 @@ pub(crate) fn stage_slots(major: &[(&'static str, Vec<f64>)]) -> Vec<usize> {
         .collect()
 }
 
-/// Fill of a major stage by its color slot: the item color and the hatch of its group of four.
+/// Fill of a major stage by its color slot: the item color and the hatch of its cycle through the
+/// item colors, so a repeated color gets another hatch.
 fn stage_fill(slot: usize) -> Fill {
     Fill::plain(item_color(slot), 1.0)
-        .hatched(Hatch::of_group(slot / 4), [0xFF; 3])
+        .hatched(Hatch::of_group(slot / ITEM_COLORS.len()), [0xFF; 3])
         .edged([0xFF; 3], 0.4)
 }
 
@@ -2957,7 +2959,7 @@ fn time_elapsed(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
                 let color = item_color(index);
                 let shape = ITEM_MARKERS[index % ITEM_MARKERS.len()];
                 let stroke = Stroke::solid(color, if run.dense { 1.1 } else { 1.8 })
-                    .dashed(PATTERNS[(index / 4) % 4]);
+                    .dashed(PATTERNS[(index / ITEMS_PER_LINE_STYLE) % 4]);
                 let values = scaled(values, factor);
                 marks.push(Mark::Line {
                     points: run.points(&values),

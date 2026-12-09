@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, DENSE_POINTS, LANDMARK_COUNT, Placed, arrow_svg, at_end, bottom_aligned,
-    box_edges_3d, check_contour, check_records, compose, coordinate_limits, draw_bounds_outline,
-    draw_neutral_contour_background, entry, fitted_canvas, group, pair_panel_limits, panel_options,
-    push_arrow_3d, shaped_cell, shown_frame, variable_names,
+    ARROW_HEAD, DENSE_POINTS, GRADIENT_SHAFT_DASH, LANDMARK_COUNT, Placed, arrow_svg, at_end,
+    bottom_aligned, box_edges_3d, check_contour, check_records, compose, coordinate_limits,
+    draw_bounds_outline, draw_neutral_contour_background, entry, fitted_canvas, group,
+    pair_panel_limits, panel_options, push_arrow_3d, shaped_cell, shown_frame, variable_names,
 };
 use crate::diagnostic::{halo_text, label_check};
 use crate::field::ContourData;
@@ -550,12 +550,14 @@ fn local_panel(
             "gradient (ascent)",
             Handle::VectorArrow {
                 color: item_color(3),
+                dash: Some(GRADIENT_SHAFT_DASH),
             },
         ),
         entry(
             "search direction",
             Handle::VectorArrow {
                 color: item_color(0),
+                dash: None,
             },
         ),
         entry(
@@ -661,9 +663,15 @@ fn local_panel(
         );
         group(&mut canvas.svg, "final-design", &marks);
     }
-    for (index, (class, name, color)) in [
-        ("gradient-arrow", "∇f", item_color(3)),
-        ("search-direction-arrow", "d", item_color(0)),
+    // The gradient shaft is short-dashed, so the two arrows differ also without color.
+    for (index, (class, name, color, dash)) in [
+        (
+            "gradient-arrow",
+            "∇f",
+            item_color(3),
+            Some(GRADIENT_SHAFT_DASH),
+        ),
+        ("search-direction-arrow", "d", item_color(0), None),
     ]
     .into_iter()
     .enumerate()
@@ -674,7 +682,7 @@ fn local_panel(
         };
         let tip_screen = canvas.point(tip[0], tip[1]);
         let mut arrow = String::new();
-        if arrow_svg(&mut arrow, start, tip_screen, color, 1.5, ARROW_HEAD) {
+        if arrow_svg(&mut arrow, start, tip_screen, color, 1.5, ARROW_HEAD, dash) {
             plotted += 1;
             // The name sits past the tip along the arrow, so it covers neither shaft nor head.
             let (dx, dy) = (tip_screen.0 - start.0, tip_screen.1 - start.1);
@@ -1159,7 +1167,10 @@ fn local_scene(
     let (mut plotted, mut skipped) = (2usize, 0usize);
     // Each arrow name has the color of its arrow and the tick-label size, without a chip.
     let mut label_styles = Vec::new();
-    for (index, (name, color)) in [("∇f", item_color(3)), ("d", item_color(0))]
+    // The gradient shaft is short-dashed, as in the two-variable view. The dash applies on the
+    // screen, after projection, so the dashes and gaps keep their length in every view direction.
+    let mut line_dashes = Vec::new();
+    for (index, (name, color, dashed)) in [("∇f", item_color(3), true), ("d", item_color(0), false)]
         .into_iter()
         .enumerate()
     {
@@ -1173,6 +1184,10 @@ fn local_scene(
         let head = 0.08 * geometry.half;
         if !push_arrow_3d(&mut scene, start, delta, color, toward_viewer(), head) {
             continue;
+        }
+        if dashed {
+            line_dashes.resize(scene.lines.len() - 1, None);
+            line_dashes.push(Some(GRADIENT_SHAFT_DASH));
         }
         plotted += 1;
         // The name sits past the tip along the arrow, moved inside the cube.
@@ -1224,12 +1239,14 @@ fn local_scene(
             "gradient (ascent)",
             Handle::VectorArrow {
                 color: item_color(3),
+                dash: Some(GRADIENT_SHAFT_DASH),
             },
         ),
         entry(
             "search direction",
             Handle::VectorArrow {
                 color: item_color(0),
+                dash: None,
             },
         ),
         final_entry(animated, last),
@@ -1239,6 +1256,7 @@ fn local_scene(
         names,
         legend,
         label_styles,
+        line_dashes,
         &format!("\n{note}"),
         figure,
         size,
@@ -1334,6 +1352,7 @@ fn whole_scene(
         names,
         legend,
         Vec::new(),
+        Vec::new(),
         "
 whole design space",
         figure,
@@ -1343,17 +1362,18 @@ whole design space",
     )
 }
 
-/// Render one gradient scene with [`scene_camera`] and the given legend, label styles, note, and
-/// counts.
+/// Render one gradient scene with [`scene_camera`] and the given legend, label styles, line dashes
+/// (see `SceneRenderExtras::line_dashes`), note, and counts.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Scene, names, legend, label styles, note, figure options, size, and both counts are distinct panel inputs."
+    reason = "Scene, names, legend, label styles, line dashes, note, figure options, size, and both counts are distinct panel inputs."
 )]
 fn render(
     scene: &Scene3d,
     names: &[String],
     legend: Vec<crate::frame::LegendEntry>,
     label_styles: Vec<crate::scene::SceneLabelStyle>,
+    line_dashes: Vec<Option<&'static str>>,
     note: &str,
     figure: &FigureOptions,
     size: (u32, u32),
@@ -1372,6 +1392,7 @@ fn render(
             extra_note: note.to_string(),
             count_note: Some(count_note("records", plotted, skipped)),
             label_styles,
+            line_dashes,
             ..crate::scene::SceneRenderExtras::default()
         },
     )?;

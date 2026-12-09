@@ -917,6 +917,11 @@ pub(crate) struct SceneRenderExtras {
     /// of two labels uses the mean of their font sizes as the box height, which is the shared
     /// size when both sizes are equal. Default: empty, so every label uses the shared style.
     pub(crate) label_styles: Vec<SceneLabelStyle>,
+    /// SVG dash array that replaces the pattern of each scene line, in the order of
+    /// `Scene3d::lines`, such as the short dashes of a gradient-arrow shaft. The dash applies
+    /// after projection, with butt caps, so its dashes and gaps keep their screen length. A line
+    /// without an entry, or with `None`, keeps its pattern. Default: empty.
+    pub(crate) line_dashes: Vec<Option<&'static str>>,
 }
 
 /// Text style of one scene label, for [`SceneRenderExtras::label_styles`].
@@ -955,6 +960,7 @@ impl Default for SceneRenderExtras {
             supports: Vec::new(),
             box_axes: true,
             label_styles: Vec::new(),
+            line_dashes: Vec::new(),
         }
     }
 }
@@ -984,6 +990,7 @@ pub(crate) fn render_scene(
         supports,
         box_axes,
         label_styles,
+        line_dashes,
     } = extras;
     // The scene title is the plot title. A figure has one title line, so only one of the two
     // titles may be set.
@@ -1613,12 +1620,13 @@ pub(crate) fn render_scene(
             ));
         }
     }
-    for l in &scene.lines {
+    for (index, l) in scene.lines.iter().enumerate() {
         if l.points.iter().all(finite) {
             let q = l.points.map(project);
+            let dash = line_dashes.get(index).copied().flatten();
             // A segment sorts by its midpoint, so a marker at its near end is drawn after it and a
             // marker behind it is drawn before it.
-            draw.push(((q[0][2] + q[1][2]) / 2.0, Primitive::Line(q, l)));
+            draw.push(((q[0][2] + q[1][2]) / 2.0, Primitive::Line(q, l, dash)));
         }
     }
     // Every triangle sorts by its mean depth. A translucent face enters as a surface of one face;
@@ -1686,7 +1694,7 @@ pub(crate) fn render_scene(
     // face, so no member crosses its number. Markers, data segments, and faces keep their depth
     // order (the sort is stable).
     draw.sort_by_key(|(_, primitive)| match primitive {
-        Primitive::Line(_, line) if line.layer == LineLayer::Reference => 0,
+        Primitive::Line(_, line, _) if line.layer == LineLayer::Reference => 0,
         Primitive::Label(..) => 2,
         _ => 1,
     });
@@ -1734,7 +1742,7 @@ pub(crate) fn render_scene(
                     ),
                 }
             }
-            Primitive::Line(p, style) => {
+            Primitive::Line(p, style, replaced_dash) => {
                 let (a, b) = (
                     canvas.point(p[0][0], p[0][1]),
                     canvas.point(p[1][0], p[1][1]),
@@ -1743,6 +1751,11 @@ pub(crate) fn render_scene(
                     0.4 * style.opacity
                 } else {
                     style.opacity
+                };
+                // A replaced dash keeps flat ends: round caps would fill its short gaps.
+                let stroke = match replaced_dash {
+                    Some(dash) => format!(" stroke-dasharray=\"{dash}\" stroke-linecap=\"butt\""),
+                    None => style.pattern.stroke(style.width),
                 };
                 write!(
                     canvas.svg,
@@ -1753,7 +1766,7 @@ pub(crate) fn render_scene(
                     b.1,
                     rgb(crate::frame::line_color(style.color)),
                     style.width,
-                    style.pattern.stroke(style.width),
+                    stroke,
                     if opacity < 1.0 {
                         format!(" stroke-opacity=\"{opacity:.2}\"")
                     } else {
@@ -2787,7 +2800,7 @@ fn group_surfaces<'a>(
     let mut surfaces: Vec<(SurfaceKey, Vec<FaceToPlace>)> = Vec::new();
     for (depth, primitive) in draw {
         match &primitive {
-            Primitive::Line(_, line) if line.layer == LineLayer::Reference => {
+            Primitive::Line(_, line, _) if line.layer == LineLayer::Reference => {
                 below.push((depth, primitive));
             }
             Primitive::Label(..) => above.push((depth, primitive)),
@@ -3047,9 +3060,9 @@ fn join_boxes(parts: &[Part]) -> [f64; 4] {
 /// The footprint is what the primitive paints, without the antialiasing pixel of [`reach`]. A
 /// marker or a support is the disc around its glyph, at the depth of its node. A segment is the
 /// rectangle of its stroke, and its depth runs linearly along it. A segment seen end-on paints
-/// nothing when it is patterned (butt caps); a solid one paints its round cap, the disc of the
-/// stroke at the mean depth of its ends. A face is its triangle with the depth of its plane. Its seam stroke is
-/// left out, so faces that share an edge do not overlap. A face narrower than its seam stroke,
+/// nothing when it is patterned or has a replaced dash (butt caps); a solid one paints its round
+/// cap, the disc of the stroke at the mean depth of its ends. A face is its triangle with the
+/// depth of its plane. Its seam stroke is left out, so faces that share an edge do not overlap. A face narrower than its seam stroke,
 /// such as a face seen edge-on, paints mostly its stroke: it is its three edges, as segments of
 /// the seam width. A label has no footprint.
 fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
@@ -3092,11 +3105,11 @@ fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
     let mut parts = Vec::new();
     match primitive {
         Primitive::Point(p, _) | Primitive::Support(p, _) => return disc(p),
-        Primitive::Line([a, b], line) => {
+        Primitive::Line([a, b], line, dash) => {
             let half = (reach(primitive) - 1.0) * unit;
             match segment_part(*a, *b, half) {
                 Some(part) => parts.push(part),
-                None if line.pattern == LinePattern::Solid => {
+                None if line.pattern == LinePattern::Solid && dash.is_none() => {
                     let mean = |c: usize| (a[c] + b[c]) / 2.0;
                     parts.push(Part::new(
                         Cover::Disc([a[0], a[1]], half),
@@ -3403,7 +3416,7 @@ fn reach(primitive: &Primitive) -> f64 {
     match primitive {
         // A cross reaches 1.23 radii with its stroke, a ring one radius plus its stroke.
         Primitive::Point(_, style) => 1.25 * style.radius + RING_WIDTH + 1.0,
-        Primitive::Line(_, style) => style.width / 2.0 + 1.0,
+        Primitive::Line(_, style, _) => style.width / 2.0 + 1.0,
         Primitive::Triangle(..) => SEAM_WIDTH / 2.0 + 1.0,
         Primitive::Surface(..) => CULLED_SEAM_WIDTH / 2.0 + 1.0,
         // The support triangle hangs below its apex at the node.
@@ -3594,7 +3607,8 @@ fn surface_color(index: usize, count: usize) -> [u8; 3] {
 /// Borrow drawing styles while retaining projected finite coordinates for painter sorting.
 enum Primitive<'a> {
     Point([f64; 3], &'a Point3d),
-    Line([[f64; 3]; 2], &'a Line3d),
+    /// A segment: projected ends, style, and the dash of `SceneRenderExtras::line_dashes`.
+    Line([[f64; 3]; 2], &'a Line3d, Option<&'static str>),
     /// An opaque face: projected vertices, color, and facing (see [`smooth_facing`]).
     Triangle([[f64; 3]; 3], [u8; 3], f64),
     /// Written translucent faces of one color and opacity, far to near, drawn as one group (culled

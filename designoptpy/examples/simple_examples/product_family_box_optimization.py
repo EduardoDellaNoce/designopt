@@ -217,6 +217,7 @@ def _draw_figure(result: BoxFamilyResult, path: Path | None) -> Figure:
     from designoptpy.core.plotting.figures import save_figure
     from designoptpy.core.plotting.style import (
         GOOD_COLOR,
+        ITEMS_PER_LINE_STYLE,
         darker_color,
         figure_size,
         figure_style,
@@ -234,7 +235,7 @@ def _draw_figure(result: BoxFamilyResult, path: Path | None) -> Figure:
             for index in range(result.boxes.shape[2]):
                 color = item_color(index)
                 # A light color (cyan, yellow) gets a darker outline, as the library views do.
-                # Item colors repeat after four products, so products 5 and 6 are also dashed.
+                # The seventh and later products are also dashed (ITEMS_PER_LINE_STYLE).
                 plot_box(
                     axes,
                     result.boxes[:, :, index],
@@ -243,7 +244,7 @@ def _draw_figure(result: BoxFamilyResult, path: Path | None) -> Figure:
                     alpha=0.15,
                     line_width=1.5,
                     edgecolor=darker_color(color, 0.7) if is_light_color(color) else color,
-                    linestyle="-" if index < 4 else "--",
+                    linestyle="-" if index < ITEMS_PER_LINE_STYLE else "--",
                     label=f"product {index + 1}",
                     gid=f"product-box-{index}",
                 )
