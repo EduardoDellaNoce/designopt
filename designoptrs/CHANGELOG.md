@@ -320,10 +320,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   axis writes its labels with the fewest decimals that write all of them exactly. An axis whose
   box edge projects to less than 40 pixels has no ticks and no name.
 - 3D scenes paint each translucent surface in depth order with the markers, segments, and other
-  surfaces that it overlaps: the face that shows at a mark is painted before the mark when the mark
-  lies in front of the face plane, and after it when the mark lies behind. A mark that touches the
-  plane has no order. A surface splits into separate groups only where a mark must lie between two
-  of its faces, and only one group strokes an edge that two groups share.
+  surfaces that it overlaps on screen, by an exact overlap test of their footprints: a face is
+  painted before a mark that lies in front of it over the whole overlap, and after a mark that lies
+  behind it. A mark that crosses the face has no order. A face seen edge-on is ordered by its
+  stroked edges. Faces of one surface that overlap on screen stay in one group, so a surface splits
+  only where a mark must lie between two of its faces, and only one group strokes an edge that two
+  groups share.
 - 3D scenes size the view from the projected extent of the box and its text instead of a fixed
   room, so the box is larger in most figures.
 - The 3D scene note reads only "each axis normalized separately", and only with

@@ -219,6 +219,112 @@ fn tilted_face_orders_by_its_plane_at_the_marker() {
     );
 }
 
+/// Exact screen overlaps order faces with marks that sampling or boxes misjudged.
+#[test]
+fn exact_overlaps_order_faces_and_marks() {
+    let face = |points: [[f64; 3]; 3], opacity: f64| Triangle3d {
+        points,
+        color: BLUE,
+        opacity,
+        closed_surface: false,
+    };
+    let line = |points: [[f64; 3]; 2]| Line3d {
+        points,
+        color: BLUE,
+        width: 2.5,
+        pattern: LinePattern::Solid,
+        opacity: 1.0,
+        layer: LineLayer::Data,
+    };
+    let marker =
+        |position: [f64; 3]| point(position, BAD_COLOR, SceneMarker::Disc, PointRole::Mark);
+    // The SVG text of each item, in the order in which it must be painted.
+    let translucent = "<g opacity=\"0.500\"";
+    let opaque = "stroke-width=\"0.4\" stroke-linejoin=\"round\"/>";
+    let segment = "stroke-width=\"2.5\"";
+    let disc = "fill=\"#ee6677\"";
+    // Each case: what it protects, its elevation, the scene, and the paint order (from above, the
+    // depth is z; from elevation 0 and azimuth 0, the depth is x).
+    let cases = [
+        (
+            "a segment that crosses only a thin tip of a face behind it",
+            90.0,
+            Scene3d {
+                triangles: vec![face(
+                    [[-0.5, -1.0, -1.0], [1.5, -1.0, -1.0], [0.5, 1.0, -1.0]],
+                    0.5,
+                )],
+                lines: vec![line([[-2.0, 0.9, 0.0], [2.0, 0.9, 0.0]])],
+                ..Scene3d::default()
+            },
+            vec![translucent, segment],
+        ),
+        (
+            "faces whose centers lie outside each other",
+            90.0,
+            Scene3d {
+                triangles: vec![
+                    face(
+                        [[-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [-1.0, 1.0, -1.0]],
+                        0.5,
+                    ),
+                    face([[1.0, 1.0, 0.0], [-1.2, 1.0, 0.0], [1.0, -1.2, 0.0]], 1.0),
+                ],
+                ..Scene3d::default()
+            },
+            vec![translucent, opaque],
+        ),
+        (
+            "a marker and a segment whose boxes meet but whose footprints do not",
+            90.0,
+            Scene3d {
+                triangles: vec![face(
+                    [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, 1.0, 0.0]],
+                    0.5,
+                )],
+                points: vec![marker([-0.7, 0.2, 0.5])],
+                lines: vec![line([[-0.95, -0.95, -1.0], [3.0, 3.0, 3.0]])],
+                ..Scene3d::default()
+            },
+            vec![segment, translucent, disc],
+        ),
+        (
+            "a face seen edge-on behind a marker",
+            0.0,
+            Scene3d {
+                triangles: vec![face(
+                    [[-1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+                    0.5,
+                )],
+                points: vec![marker([2.0, 0.0, 0.0])],
+                ..Scene3d::default()
+            },
+            vec![translucent, disc],
+        ),
+    ];
+    for (case, elevation, scene, order) in cases {
+        let camera = Camera3d {
+            azimuth: 0.0,
+            elevation,
+            ..Camera3d::default()
+        };
+        let svg = scene3d_svg(
+            &scene,
+            &camera,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap()
+        .svg;
+        let data = &svg[svg.find("<g clip-path=\"url(#data)\">").unwrap()..];
+        let places: Vec<usize> = order
+            .iter()
+            .map(|item| data.find(item).unwrap_or_else(|| panic!("{case}: {item}")))
+            .collect();
+        assert!(places.is_sorted(), "{case}: paint order {places:?}");
+    }
+}
+
 /// Member-number chips at the top edge of a 3D truss without box axes stay inside the data area,
 /// also at the largest font size.
 #[test]
