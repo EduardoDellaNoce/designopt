@@ -110,8 +110,7 @@ fn horizontal_tick_labels_stay_apart_on_a_narrow_figure() {
     }
 }
 
-/// The end labels of a key with factored ticks are mantissas of the same factor, padded to the
-/// tick decimals: "1.50" beside the ticks "1.55" and "1.75" and one "×10^−5", also when negative.
+/// Factored key ends are mantissas of the tick factor, padded to the tick decimals.
 #[test]
 fn factored_key_end_labels_are_padded_mantissas_of_the_tick_factor() {
     for (low, high, ends) in [
@@ -127,8 +126,7 @@ fn factored_key_end_labels_are_padded_mantissas_of_the_tick_factor() {
     }
 }
 
-/// Automatic ticks near both ends of the floating-point range keep a nice step: four bins over
-/// 0 to 1e-307 or 0 to 1e308 give five ticks, not only the two ends.
+/// Ticks near both ends of the floating-point range keep a nice step, not only the two ends.
 #[test]
 fn ticks_at_the_ends_of_the_floating_point_range_keep_their_nice_step() {
     for high in [1e-307, 1e308] {
