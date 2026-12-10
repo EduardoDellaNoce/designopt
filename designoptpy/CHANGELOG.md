@@ -34,8 +34,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   "the" stays with the next word.
 - Examples: the candidate-region stage figures share one tick step on both axes, wrap long panel
   titles per column, and fit the figure height to the square panels, so no blank band remains.
-  The growth figure states from the data whether component 2 excludes rejected samples inside the
-  drawn region. The hollow-sphere projections are in one row. The saved planar movable-node truss
+  The growth figure counts, per panel, the rejected samples inside the drawn region that
+  component 2 excludes (open triangles) and those that every component region holds (filled
+  squares). All samples lie above the region outline. The hollow-sphere projections are in one row. The saved planar movable-node truss
   figures are cut to their drawing, without a blank band.
 - New `column` option of `plot_point_optimization_results` and
   `plot_objective_value_progress_nd`. `column="single"` stacks the panels in one 3.4-inch
@@ -118,13 +119,20 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   note style, and its legend reads row by row, sample classes before the box elements. A
   figure that it sizes itself is lowered to its square panels, without empty bands above and
   below.
+- `plot_projection` draws the solution box in two layers: the full outline below the samples and
+  a 0.6-point centerline above them. The box edge stays continuous and hides no sample. The Box
+  X-Ray projections use the same outline. The interval guides lost their white halo.
+- `plot_selective_projection` uses up to six tick intervals per axis (was four), so the
+  hollow-sphere example shows ticks at -6, -4, ..., 6.
+- The truss analysis example fills its legend by rows of two: one row each for undeformed and
+  deformed, and for tension and compression.
 - Truss legends draw an applied load as an arrow (new `load_legend_key` for shared keys) and
   center the support triangle on its text line; the drawn triangle still hangs below its node.
   The movable-node truss figures put the drawing directly below the legend; the margin that pads
   the saved image to its shape goes below the drawing.
 - X-Ray projection titles state their scope: "Inside the solution box: 65 of 264 good (25 %)"
   (was "Solution box: ..."), and the note of a single-projection export says that the legend
-  counts all shown samples. The band outside the design space has the gray outline of its key.
+  counts all shown samples. The note calls the key the legend, as the figure does. The band outside the design space has the gray outline of its key.
 - A dense X-Ray single-projection export (more than 1,500 marks) lists the share of each class
   inside the box in its key, as DesignOptRs does, and its note says so. The note pointed to the
   Class shares display of the window.

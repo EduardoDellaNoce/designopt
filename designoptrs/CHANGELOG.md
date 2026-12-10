@@ -32,9 +32,24 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The truss figures scale bar widths and node markers with the width class, so a
   single-column figure has thinner lines. The planar truss legend has two entries per row: one
   row for each truss (undeformed, deformed).
-- Examples: the candidate-region growth figure states from the data whether component 2 excludes
-  rejected samples inside the drawn region. A corner-removal region draws straight, axis-aligned
-  outlines. The data-to-model solution-box projections put their sample note under the figure,
+- The undeformed reference of `truss_svg` and `truss_diagnostic_svg` is 0.75 of the member width
+  (was 1.6 pixels), as in the planar truss figures. Truss node markers have a radius of 3.5
+  pixels on the result and 2.5 on the reference (were 2.8 and 2.0), as in DesignOptPy.
+- New `TrussStructureOptions::key_room`: a 3D truss scene keeps the room of a color key without
+  drawing it, so a deformation panel lines up with the response panels beside it.
+- New `EvolutionLegend::class_labels`: replaces the legend text of chosen sample classes.
+- `projection_svg` draws the solution box in two layers: the full outline below the samples and a
+  0.6-point centerline above them. The box edge stays continuous and hides no sample. The white
+  under-stroke of the box and the interval guides is gone. The Box X-Ray projections use the same
+  outline.
+- `projection_svg` notes keep a variable with its range and a class with its share on one line.
+  A square panel with engineering ticks has the same tick count on both axes.
+- The Box X-Ray export note calls the key the legend, as the figure does, and states the overlap
+  of dense marks before the marker rule.
+- Examples: the candidate-region growth figure counts, per panel, the rejected samples inside the
+  drawn region that component 2 excludes (open triangles) and those that every component region
+  holds (filled squares). A corner-removal region draws its exact outline, with right-angled
+  corners. The data-to-model solution-box projections put their sample note under the figure,
   fit the figure height, and name the keys "solution box", "box bounds", and "outside the design
   space".
 - Text outside `$...$` math spans draws Unicode subscripts and superscripts (such as "x₁") as
