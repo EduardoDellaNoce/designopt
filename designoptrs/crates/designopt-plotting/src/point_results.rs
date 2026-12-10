@@ -331,7 +331,7 @@ pub struct PointResultFigure {
 /// | Panel | Condition | Content |
 /// | --- | --- | --- |
 /// | `DesignHistory` | always | every design variable against the iteration; item colors, equal-area markers, a dash for the seventh and later variables; legend above |
-/// | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green rings at feasible designs and red crosses at infeasible designs |
+/// | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green rings at feasible designs and filled red crosses with a darker edge at infeasible designs |
 /// | `Normalized`, `NormalizedError` | `make_normalized_design_variable_plots` | each column normalized by its two finite bounds, otherwise by its history range (legend suffix `" (history range)"`); fixed intervals and constant histories map to zero; vertical range `[-0.05, 1.05]`, so markers at zero stay whole; then `normalized[last] - normalized` with a dotted zero line |
 /// | `Individual(i)`, `IndividualError(i)` | `make_individual_design_variable_plots`, per column | the values (vertical range from the display limits with `use_design_space_as_axis_limits`) and `x[last] - x` with a dotted zero line; all difference panels share one vertical range |
 /// | `Pairwise([i, j])` | `pairwise_projections`, per pair of `selected_pairs` (default every `[i, j]` with `i < j`) | the recorded path in coordinates `i` (across) and `j` (up) with start and final markers, and every design with a finite recorded scalar colored by that scalar on the order ramp, with a color key `"recorded {scalar_name}"` per panel; the first pairwise panel has the legend |
@@ -1656,9 +1656,9 @@ fn draw_history_panel_with_top(
         if drawn_verdicts.iter().any(|v| !v.1) {
             legend.push(LegendEntry {
                 text: "infeasible design".into(),
-                handle: Handle::Marker {
+                handle: Handle::OutlinedMarker {
                     color: BAD_COLOR,
-                    shape: Shape::Cross,
+                    shape: Shape::FilledCross,
                 },
             });
         }
@@ -1818,7 +1818,17 @@ fn draw_history_panel_with_top(
                 )
                 .unwrap();
             } else {
-                infeasible_cross(&mut canvas.svg, px, py);
+                // A filled cross with a darker edge, as DesignOptPy draws its "X" marker.
+                crate::frame::marker_with_edge(
+                    &mut canvas.svg,
+                    Shape::FilledCross,
+                    px,
+                    py,
+                    INFEASIBLE_ARM,
+                    BAD_COLOR,
+                    1.0,
+                    Some(crate::style::darker_color(BAD_COLOR, 0.6)),
+                );
             }
         }
     }
@@ -1861,43 +1871,13 @@ fn draw_history_panel_with_top(
     Ok((canvas.finish_scaled(plotted, nonfinite, nonpositive), top))
 }
 
-/// Return the SVG path data of a line through screen points; `None` breaks the line. `step` joins
-/// two points by a horizontal segment and a vertical jump at the later point. Also return the
-/// points that have no neighbor on either side, which need a marker to be seen.
 /// Half length of one arm of the infeasible-design cross, in pixels. With the feasible circle of
 /// radius 4, the cross spans about 1.3 circle diameters, as in DesignOptPy.
 const INFEASIBLE_ARM: f64 = 5.3;
-/// Stroke width of the infeasible-design cross, in pixels.
-const INFEASIBLE_STROKE: f64 = 2.75;
-/// Stroke width of the white halo under the infeasible-design cross, in pixels.
-const INFEASIBLE_HALO: f64 = 5.5;
 
-/// Draws the infeasible-design cross over a white halo, so it stays visible on lines and circles.
-fn infeasible_cross(svg: &mut String, x: f64, y: f64) {
-    let a = INFEASIBLE_ARM;
-    let d = format!(
-        "M{:.2},{:.2}l{:.2},{:.2}M{:.2},{:.2}l{:.2},{:.2}",
-        x - a,
-        y - a,
-        2.0 * a,
-        2.0 * a,
-        x - a,
-        y + a,
-        2.0 * a,
-        -2.0 * a
-    );
-    for (color, width) in [
-        ("#ffffff".to_string(), INFEASIBLE_HALO),
-        (hex(BAD_COLOR), INFEASIBLE_STROKE),
-    ] {
-        write!(
-            svg,
-            "<path d=\"{d}\" stroke=\"{color}\" stroke-width=\"{width:.2}\" stroke-linecap=\"round\" fill=\"none\"/>"
-        )
-        .unwrap();
-    }
-}
-
+/// Return the SVG path data of a line through screen points; `None` breaks the line. `step` joins
+/// two points by a horizontal segment and a vertical jump at the later point. Also return the
+/// points that have no neighbor on either side, which need a marker to be seen.
 fn line_path(points: &[Option<(f64, f64)>], step: bool) -> (String, Vec<(f64, f64)>) {
     let mut path = String::new();
     let mut isolated = Vec::new();

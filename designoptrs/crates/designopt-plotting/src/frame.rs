@@ -64,6 +64,9 @@ pub(crate) enum Shape {
     /// A filled five-pointed star (inner radius 0.382 of the outer radius). The population stage
     /// views mark donor vectors, offspring, and the global best position with it.
     Star,
+    /// A filled diagonal cross: the [`Shape::Plus`] turned by 45 degrees. The progress views mark
+    /// infeasible designs with it, with a darker edge, as DesignOptPy draws its "X" marker.
+    FilledCross,
 }
 
 impl Shape {
@@ -3293,7 +3296,7 @@ pub(crate) fn marker_with_edge(
                 y - h / 3.0
             )
         }
-        Shape::Plus | Shape::Star => write!(
+        Shape::Plus | Shape::Star | Shape::FilledCross => write!(
             svg,
             "<path d=\"{}\" fill=\"{fill}\"{edge}{alpha}/>",
             polygon_path(shape, x, y, radius)
@@ -3548,7 +3551,7 @@ pub(crate) fn polygon_path(shape: Shape, x: f64, y: f64, radius: f64) -> String 
                 corner(i, x + dx, y + dy);
             }
         }
-        Shape::Plus => {
+        Shape::Plus | Shape::FilledCross => {
             let long = radius * 1.189;
             let half = long / 3.0;
             let outline = [
@@ -3565,7 +3568,14 @@ pub(crate) fn polygon_path(shape: Shape, x: f64, y: f64, radius: f64) -> String 
                 (-long, -half),
                 (-half, -half),
             ];
+            // The cross turns each corner by 45 degrees.
+            let c = std::f64::consts::FRAC_1_SQRT_2;
             for (i, (dx, dy)) in outline.into_iter().enumerate() {
+                let (dx, dy) = if shape == Shape::FilledCross {
+                    (c * (dx - dy), c * (dx + dy))
+                } else {
+                    (dx, dy)
+                };
                 corner(i, x + dx, y + dy);
             }
         }
