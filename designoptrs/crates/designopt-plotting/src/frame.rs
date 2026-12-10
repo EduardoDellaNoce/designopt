@@ -547,6 +547,11 @@ pub(crate) struct Decor {
     /// margins allow, instead of centered between the margins. A panel of a figure grid with a
     /// color key then keeps its title over its axes.
     pub(crate) center_under_title: bool,
+    /// Horizontal data value over which the title is centered, as far as the figure edges allow.
+    /// A 3D scene passes the center of its projected content, so its title stays over the scene
+    /// and not over the room of its axis names and color key, as a Matplotlib axes title does.
+    /// `None` centers the title on the figure.
+    pub(crate) title_center: Option<f64>,
     /// Upper bound of the color-key height in pixels; a shorter key is centered beside the data
     /// area. For 3D scenes, whose data area is much taller than the drawn structure.
     pub(crate) colorbar_max_height: Option<f64>,
@@ -595,6 +600,7 @@ impl Default for Decor {
             reserved_note: None,
             reserve_title: false,
             center_under_title: false,
+            title_center: None,
             colorbar_max_height: None,
             grid: true,
             axis_scales: false,
@@ -1329,12 +1335,19 @@ impl Canvas {
             text.axes,
         );
         if let Some(baseline) = title_y {
+            let markup = text.markup(&figure.title);
+            let center = match decor.title_center {
+                Some(value) => {
+                    let half = crate::fonts::text_width(&markup, text.title) / 2.0;
+                    let edge = (crate::scene::TEXT_EDGE + half).min(figure_width / 2.0);
+                    (left + width * x.fraction(value)).clamp(edge, figure_width - edge)
+                }
+                None => figure_width / 2.0,
+            };
             write!(
                 svg,
-                "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-                figure_width / 2.0,
+                "<text x=\"{center:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{markup}</text>",
                 text.title,
-                text.markup(&figure.title)
             )
             .unwrap();
         }
