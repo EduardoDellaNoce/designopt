@@ -801,7 +801,8 @@ def _role_symbol(axis: Axes, role: str, size: float, line_scale: float = 1.0) ->
     role : str
         Key of :data:`_ROLE_STYLES`.
     size : float
-        Ring area in square points; a square role takes half of it, as in the panels.
+        Ring area in square points; a square role takes :data:`SQUARE_AREA_RATIO` of it, as in
+        the panels.
     line_scale : float
         Factor on the edge width of 1.3 points.
 
@@ -814,8 +815,7 @@ def _role_symbol(axis: Axes, role: str, size: float, line_scale: float = 1.0) ->
     symbol = axis.scatter(
         [0.0],
         [0.0],
-        # A square is drawn at half the ring area, as in the panels.
-        s=0.5 * size if marker == "s" else size,
+        s=SQUARE_AREA_RATIO * size if marker == "s" else size,
         marker=marker,
         facecolors="none",
         edgecolors=HIGHLIGHT_COLOR,
@@ -824,6 +824,11 @@ def _role_symbol(axis: Axes, role: str, size: float, line_scale: float = 1.0) ->
     )
     symbol.remove()
     return symbol
+
+
+SQUARE_AREA_RATIO = 0.7
+"""Area of a highlight square as a fraction of the ring area. The square keeps a clear band
+around the marker inside it, so the class of the followed design stays readable."""
 
 
 def _highlight_artists(
@@ -844,9 +849,9 @@ def _highlight_artists(
     Returns
     -------
     tuple[LineCollection, PathCollection, PathCollection, tuple[Annotation, ...]]
-        Dark connector lines, dark open circles, smaller dark open squares inscribed in the
-        circles, and :data:`HIGHLIGHT_NAMES` hidden name notes, all empty and drawn above the
-        population.
+        Dark connector lines, dark open circles, smaller dark open squares (see
+        :data:`SQUARE_AREA_RATIO`), and :data:`HIGHLIGHT_NAMES` hidden name notes, all empty
+        and drawn above the population.
     """
     lines = LineCollection(
         [], colors=HIGHLIGHT_COLOR, linewidths=1.4 * line_scale, zorder=4.2, gid=HIGHLIGHT_GID
@@ -868,12 +873,12 @@ def _highlight_artists(
         path_effects=halo,
     )
     rings.set_visible(False)
-    # The squares are inscribed in the rings (half the ring area), so a square on its target
-    # leaves the target ring visible around it.
+    # The squares have no halo: a white halo would cover the marker inside a square, the design
+    # that the reader follows.
     squares = axis.scatter(
         [],
         [],
-        s=1.6 * size,
+        s=SQUARE_AREA_RATIO * 3.2 * size,
         marker="s",
         facecolors="none",
         edgecolors=HIGHLIGHT_COLOR,
@@ -882,7 +887,6 @@ def _highlight_artists(
         clip_on=False,
         in_layout=False,
         gid=HIGHLIGHT_GID,
-        path_effects=halo,
     )
     squares.set_visible(False)
     # Names take a white text halo, not an opaque box, so they do not cut markers.
@@ -950,8 +954,8 @@ def _show_highlight(
     # The equal-aspect box is applied first, so the measured box is the drawn one.
     axis.apply_aspect()
     box = axis.get_window_extent(renderer)
-    # The squares take half the ring area (see _highlight_artists).
-    ring_area = 2.0 * float(squares.get_sizes()[0])
+    # The squares take SQUARE_AREA_RATIO of the ring area (see _highlight_artists).
+    ring_area = float(squares.get_sizes()[0]) / SQUARE_AREA_RATIO
     ring_radius = 0.5 * float(np.sqrt(ring_area)) * axis.figure.dpi / 72.0
     ring_centers: np.ndarray = (
         axis.transData.transform(shown[:, [first, second]]) if shown.size else np.empty((0, 2))
@@ -1030,7 +1034,7 @@ def _show_highlight(
         dtype=bool,
     )
     rings.set_sizes(
-        np.where(on_square, 2.0 * ring_area, ring_area) if on_square.size else [ring_area]
+        np.where(on_square, 2.5 * ring_area, ring_area) if on_square.size else [ring_area]
     )
     rings.set_linestyle(
         [_ROLE_STYLES[role][1] for role, square in zip(roles, is_square, strict=True) if not square]
@@ -1909,8 +1913,8 @@ def _stage_row_legends(
 
 
 def _short_title(title: str) -> str:
-    """Return the one-column heading of a stage: without the donor rule, "survivors" shortened."""
-    return title.split(": $")[0].replace("survivor selection", "survivors")
+    """Return the one-column heading of a stage: without the donor rule."""
+    return title.split(": $")[0]
 
 
 def _member(size: float, *, color: object = "#8C8C8C", line_scale: float = 1.0) -> dict[str, Any]:
@@ -2215,8 +2219,7 @@ def _stage_panels(
     panel_titles = _STAGE_TITLES[stage]
     if not full_width:
         # At one column, the donor-panel heading leaves out the donor rule, which is wider than
-        # the panel; the footnote states the rule. "4. survivor selection" is wider than its
-        # panel, so it reads "4. survivors".
+        # the panel; the footnote states the rule.
         panel_titles = tuple(_short_title(title) for title in panel_titles)
     figure, axes = _create_stage_axes(
         result,
