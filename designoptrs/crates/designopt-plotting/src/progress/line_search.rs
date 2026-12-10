@@ -382,7 +382,7 @@ pub fn line_search_progress_svg(
     let (panel, mut panel_axes) = panel_options(
         figure,
         (figure.width, figure.height),
-        ("step size α", "objective"),
+        ("step size $α$", "objective"),
         (Some((scale.unscaled(x.low), scale.unscaled(x.high))), None),
     );
     panel_axes.x_scale = scale;

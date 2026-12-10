@@ -684,7 +684,9 @@ fn compose_matrix(
     let row_y = |row: usize| band + dy + f64::from(upper) * row as f64;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
-        escape(&super::accessible_title(&title, notes))
+        crate::figure_name(&super::accessible_title(&title, notes), || {
+            "Population progress".into()
+        })
     );
     write_title_band(&mut svg, &title, notes, width, text);
     let (mut plotted, mut skipped) = (0usize, 0usize);
