@@ -14,6 +14,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   0.4, or 1.5. `ExactDecimalFormatter` gives every label of an axis the same decimal count:
   "0.0, 0.5, 1.0", not "0, 0.5, 1". The SSO time and thousands axes and the round ticks of the
   truss color keys follow the same rule.
+- The SSO figures write value labels and panel titles in the shared text ink (was #222 or #333
+  beside black tick labels). The truss ranking measures its element numbers at their drawn size
+  when it decides whether they fit horizontally. The box tutorial takes its note sizes from the
+  size table.
 - New `designoptpy.core.plotting.figures.wrap_note` breaks a note at its widest clause
   boundary that fits a measured width. Omission notes, stage titles, and stage footnotes use
   it, so no note runs past the figure edge.

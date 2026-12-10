@@ -4449,7 +4449,6 @@ def _label_iterations(
             ha=horizontal,
             va=vertical,
             fontsize=size,
-            color="#222222",
             zorder=5,
             path_effects=[patheffects.withStroke(linewidth=3.0, foreground="white")],
         )
@@ -4712,7 +4711,6 @@ def _pack_legend_rows(
 # line-style key, the size-purity path, and merged minor stages.
 _PHASE_ALPHA = 0.25
 _PHASE_EDGE_COLOR = "#8c8c8c"
-_NEUTRAL_COLOR = "#444444"
 _CONSOLIDATION_POINT_COLOR = to_hex(darker_color(ITEM_COLORS[0]))
 _PATH_LIGHTEST = 0.65
 _PATH_DARKEST = 0.15
@@ -5150,7 +5148,7 @@ def _metric_views(
             Line2D(
                 [],
                 [],
-                color=_NEUTRAL_COLOR,
+                color=NEUTRAL_COLOR,
                 linestyle=(0, (3.7 * unit, 1.6 * unit)),
                 linewidth=before_width,
                 alpha=0.45 if dense else 1.0,
@@ -5159,7 +5157,7 @@ def _metric_views(
             Line2D(
                 [],
                 [],
-                color=_NEUTRAL_COLOR,
+                color=NEUTRAL_COLOR,
                 linestyle="-",
                 linewidth=after_width,
                 label="after trimming",
@@ -5745,7 +5743,7 @@ def _metric_views(
                     # Behind the data, so a curve that settles on it stays visible.
                     axis.axhline(
                         reference_measure,
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         linestyle=":",
                         linewidth=1.3,
                         zorder=1.5,
@@ -6038,7 +6036,6 @@ def _metric_views(
                                 loc="right",
                                 fontsize=text_size("text"),
                                 pad=5.5,
-                                color="#333333",
                             )
                         if index < len(identity):
                             band_keys.append(Patch(facecolor=to_rgba(color, 0.3), linewidth=0.0))
@@ -6053,7 +6050,7 @@ def _metric_views(
                         Line2D(
                             [],
                             [],
-                            color=_NEUTRAL_COLOR,
+                            color=NEUTRAL_COLOR,
                             linestyle="--",
                             linewidth=0.8,
                             label="bounds before trimming",
@@ -6177,7 +6174,7 @@ def _metric_views(
                         target_purity,
                         0.5,
                         x_high if consolidation_start is None else consolidation_start,
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         linestyle=":",
                         linewidth=1.5,
                         zorder=3.5,
@@ -6317,7 +6314,7 @@ def _metric_views(
                 }
                 count_lines: list[Line2D] = []
                 for label, values in counted:
-                    color, marker, extra = count_looks.get(label, (_NEUTRAL_COLOR, "o", {}))
+                    color, marker, extra = count_looks.get(label, (NEUTRAL_COLOR, "o", {}))
                     (line,) = axis.plot(
                         steps[: values.size],
                         values,
@@ -6394,11 +6391,11 @@ def _metric_views(
                 ),
             )
             for level in (0.0, 1.0):
-                axis.axhline(level, color=_NEUTRAL_COLOR, linestyle=":", linewidth=1.2, zorder=1)
+                axis.axhline(level, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.2, zorder=1)
             level_key = Line2D(
                 [],
                 [],
-                color=_NEUTRAL_COLOR,
+                color=NEUTRAL_COLOR,
                 linestyle=":",
                 linewidth=1.2,
                 label="references: change 0; kept fraction and purity 1",
@@ -6571,7 +6568,7 @@ def _metric_views(
                         vmax=float(count),
                         s=size * point_area,
                         marker=marker,
-                        edgecolors=_NEUTRAL_COLOR,
+                        edgecolors=NEUTRAL_COLOR,
                         linewidths=0.3,
                         zorder=3,
                     )
@@ -6583,7 +6580,7 @@ def _metric_views(
                         linestyle="none",
                         marker=marker,
                         markersize=size,
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         label=name,
                     )
                     for marker, size, name in (
@@ -6655,7 +6652,7 @@ def _metric_views(
                 _mark_off_scale(
                     axis,
                     np.unique(purity[below_path & np.isfinite(purity)]),
-                    _NEUTRAL_COLOR,
+                    NEUTRAL_COLOR,
                     below=True,
                 )
                 _connect_off_scale(
@@ -6684,7 +6681,7 @@ def _metric_views(
                         ha="left" if right else "right",
                         va="bottom",
                         fontsize=text_size("text"),
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         annotation_clip=False,
                         zorder=4,
                     )
@@ -6725,7 +6722,7 @@ def _metric_views(
                     drawn_path[rings],
                     s=ring_area,
                     facecolors="none",
-                    edgecolors=_NEUTRAL_COLOR,
+                    edgecolors=NEUTRAL_COLOR,
                     linewidths=0.8,
                     zorder=4,
                 )
@@ -7120,7 +7117,7 @@ def _metric_views(
                     steps,
                     cumulative,
                     **styled(
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         marker="o",
                         markersize=3.5,
                         label=f"total run time{total_text}",
@@ -7175,10 +7172,10 @@ def _metric_views(
                         va="bottom",
                         multialignment="right",
                         fontsize=text_size("text"),
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         arrowprops={
                             "arrowstyle": "-",
-                            "color": _NEUTRAL_COLOR,
+                            "color": NEUTRAL_COLOR,
                             "linewidth": 0.6,
                             "shrinkA": 2.0,
                             "shrinkB": 2.0,
@@ -7303,7 +7300,6 @@ def _metric_views(
                             textcoords="offset points",
                             va="center",
                             fontsize=text_size("text"),
-                            color="#222222",
                         )
                     panel.set_yticks(positions, [label for label, _, _, _ in rows])
                     panel.set_ylim(-0.6, len(rows) - 0.4)
@@ -7325,7 +7321,7 @@ def _metric_views(
                     f"run time {_three_digits(run_time * factor)} {unit} over {count} iterations",
                     loc="right",
                     fontsize=text_size("text"),
-                    color=_NEUTRAL_COLOR,
+                    color=NEUTRAL_COLOR,
                 )
                 if detail:
                     # The lower panel names its rule where the reader sees it, in the words of
@@ -7344,7 +7340,7 @@ def _metric_views(
                         _wrapped(detail_title, width),
                         loc="left",
                         fontsize=text_size("note"),
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                     )
                 finish("TotalTimeElapsed", figure, [], phase_label=None, fixed_height=False)
             return tuple(views)

@@ -477,6 +477,7 @@ def run(
                 darker_color,
                 figure_size,
                 figure_style,
+                text_size,
             )
             from designoptpy.sso.plotting import (
                 plot_box,
@@ -546,7 +547,11 @@ def run(
                     inset.spines[:].set_color(NEUTRAL_COLOR)
                     # The right-aligned title ends at the inset edge, inside the figure.
                     inset.set_title(
-                        "corner, magnified", fontsize=10, color=NEUTRAL_COLOR, pad=2, loc="right"
+                        "corner, magnified",
+                        fontsize=text_size("note"),
+                        color=NEUTRAL_COLOR,
+                        pad=2,
+                        loc="right",
                     )
                     for target in (axes, inset):
                         # Only the main axes adds legend entries.
@@ -627,7 +632,7 @@ def run(
                         f"purity: share of good designs among {disk_validation_samples:,}\n"
                         "new uniform samples in the returned box",
                         transform=axes.transAxes,
-                        fontsize=10,
+                        fontsize=text_size("note"),
                         color=NEUTRAL_COLOR,
                     )
                     # Two columns keep the legend short, so the axes get more of the square figure.
@@ -672,7 +677,7 @@ def run(
                                 if exceeds
                                 else ""
                             ),
-                            title_fontproperties={"size": 10},
+                            title_fontproperties={"size": text_size("legend")},
                             alignment="left",
                             loc="best",
                             frameon=False,

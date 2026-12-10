@@ -2131,7 +2131,6 @@ def _history_figure(
             ha="center",
             va="bottom",
             fontsize=text_size("text"),
-            color="#222222",
             annotation_clip=False,
         )
         notes.append("arrow at the top edge: one value above the axis, written above the arrow")
@@ -2400,7 +2399,6 @@ def _label_points(
                 ha=horizontal,
                 va=vertical,
                 fontsize=text_size("text"),
-                color="#222222",
                 # Above the grid, below the drawn lines (from layer 1.8 on): a label keeps
                 # clear of every line, so its white halo cannot cut into a stroke beside it.
                 zorder=1.7,
@@ -3435,7 +3433,6 @@ def _sensitivity_figures(
                     ha="center",
                     va="top",
                     fontsize=text_size("text"),
-                    color="#222222",
                     path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
                 )
         # Equal totals of the joined runs form a flat line: its value is written once, above
@@ -3452,7 +3449,6 @@ def _sensitivity_figures(
                 ha="right",
                 va="bottom",
                 fontsize=text_size("text"),
-                color="#222222",
                 path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
             )
         figure.align_ylabels(axes)
@@ -4553,7 +4549,6 @@ def _number_key(
                 fontsize=size,
                 # Computer Modern, as the tick labels (see _new_figure).
                 fontfamily="cmr10",
-                color="#222222",
                 linespacing=1.35,
             )
         # A thin rule between the heading row and the first entry (half a point below the
@@ -4981,7 +4976,6 @@ def _write_row_values(
             ha="left" if right else "right",
             va="center",
             fontsize=text_size("text"),
-            color="#444444",
             # A white halo keeps guide lines from crossing the digits; unlike a box, it
             # leaves the grid lines beside the text.
             path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
@@ -6200,7 +6194,6 @@ def plot_sso_comparison_box_component_metrics(
                 head.set_title(
                     ("\n" if close and block == 0 else "") + title,
                     fontsize=labels[0].get_fontsize() if labels else text_size("panel_title"),
-                    color="#222222",
                     loc="left",
                     x=0.0 if left is None else (left - frame.x0) / frame.width,
                     fontname="cmb10",
@@ -6692,7 +6685,6 @@ def plot_sso_comparison_box_component_metrics(
                 axis.set_title(
                     ("box runs", "component runs")[group],
                     fontsize=text_size("panel_title"),
-                    color="#222222",
                     loc="left",
                 )
         _fraction_axis(overviews[0], "x")
@@ -6760,7 +6752,6 @@ def plot_sso_comparison_box_component_metrics(
                 axis.set_title(
                     str(series[position][1]["label"]) if blocks else end_names[position],
                     fontsize=text_size("panel_title"),
-                    color="#222222",
                     pad=3.0,
                     loc="left",
                 )

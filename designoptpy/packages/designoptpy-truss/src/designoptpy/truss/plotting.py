@@ -99,7 +99,6 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.colorbar import Colorbar
 from matplotlib.colors import Colormap, Normalize, is_color_like, to_rgba
 from matplotlib.container import BarContainer
-from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
@@ -2185,8 +2184,9 @@ def _bars_fit_numbers(axes: Axes, count: int, width: float) -> bool:
     Returns
     -------
     bool
-        True when the drawn bar width is at least :data:`LABEL_FIT_FACTOR` times the height of
-        ``"small"`` text, about the width of a two-digit number. False for axes without a figure.
+        True when the drawn bar width is at least :data:`LABEL_FIT_FACTOR` times the size of
+        the element numbers (``text_size("text")``), about the width of a two-digit number.
+        False for axes without a figure.
 
     Notes
     -----
@@ -2198,7 +2198,7 @@ def _bars_fit_numbers(axes: Axes, count: int, width: float) -> bool:
         return False
     axes_width = axes.get_position().width * figure.get_figwidth() * 72.0
     bar_width = axes_width * width / (count + 1.0)
-    text_height = FontProperties(size="small").get_size_in_points()
+    text_height = text_size("text")
     return bar_width >= LABEL_FIT_FACTOR * text_height
 
 
