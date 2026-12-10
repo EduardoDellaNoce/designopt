@@ -8,8 +8,8 @@ use crate::chart::{HistoryLine, HistoryRenderer, draw_stems, has_position};
 use crate::diagnostic::label_check;
 use crate::field::{ContourSegment, FieldLimits, contours_2d, polylines};
 use crate::frame::{
-    ColorMap, Colorbar, Handle, ItemCount, LegendEntry, Omission, Shape, arrow_svg, key_color,
-    line_color, marker_svg, marker_with_edge, number, omit, open_marker_svg,
+    ColorMap, Colorbar, Handle, ItemCount, LegendEntry, Omission, OpenShape, Shape, arrow_svg,
+    key_color, line_color, marker_svg, marker_with_edge, number, omit, open_marker_svg,
 };
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
@@ -71,9 +71,8 @@ pub struct PointHistoryData<'a> {
     /// Upper bound of each design column; `+inf` allowed, NaN and `-inf` rejected; `lower <= upper`.
     pub upper_bounds: &'a [f64],
     /// Optional feasibility verdict of each row. `Some(false)` marks an infeasible design with a
-    /// red cross on the objective history. `Some(true)` marks a feasible record (rows 1 and later)
-    /// with a green circle. Row 0 gets a cross when it is infeasible and never a circle: the view
-    /// marks only an infeasible start. The plotting crate evaluates no constraint, so supply the
+    /// red cross on the objective history. `Some(true)` puts a green ring around the history
+    /// marker of a feasible design. The plotting crate evaluates no constraint, so supply the
     /// verdict of the start, for example from your own constraint evaluation (a `PointTrajectory`
     /// gives `None` for row 0). `None` draws no marks.
     pub feasible: Option<&'a [Option<bool>]>,
@@ -330,7 +329,7 @@ pub struct PointResultFigure {
 /// | Panel | Condition | Content |
 /// | --- | --- | --- |
 /// | `DesignHistory` | always | every design variable against the iteration; item colors, equal-area markers, a dash for the seventh and later variables; legend above |
-/// | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green circles at feasible records and red crosses at infeasible designs |
+/// | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green rings at feasible designs and red crosses at infeasible designs |
 /// | `Normalized`, `NormalizedError` | `make_normalized_design_variable_plots` | each column normalized by its two finite bounds, otherwise by its history range (legend suffix `" (history range)"`); fixed intervals and constant histories map to zero; vertical range `[-0.05, 1.05]`, so markers at zero stay whole; then `normalized[last] - normalized` with a dotted zero line |
 /// | `Individual(i)`, `IndividualError(i)` | `make_individual_design_variable_plots`, per column | the values (vertical range from the display limits with `use_design_space_as_axis_limits`) and `x[last] - x` with a dotted zero line; all difference panels share one vertical range |
 /// | `Pairwise([i, j])` | `pairwise_projections`, per pair of `selected_pairs` (default every `[i, j]` with `i < j`) | the recorded path in coordinates `i` (across) and `j` (up) with start and final markers, and every design with a finite recorded scalar colored by that scalar on the order ramp, with a color key `"recorded {scalar_name}"` per panel; the first pairwise panel has the legend |
@@ -387,13 +386,12 @@ pub struct PointResultFigure {
 ///
 /// Gradient arrow: with grid box corner `low` and side lengths `span`, the displacement is
 /// `d = gradient_arrow_scale * span * g / ||g||` (componentwise), shortened so its head stays in the
-/// grid box. The arrow is a schematic direction cue; its displacement is not a recorded solver step.
-/// An arrow that this shortening leaves under 2 % of the box diagonal in box units is not drawn;
-/// its legend entry is left out, and the note "gradient arrow: points out of the plotted grid, not
-/// drawn" takes its place.
+/// grid box. When less than half of it fits, the arrow ends just before the start design and comes
+/// from inside the box instead. The arrow is a schematic direction cue; its displacement is not a
+/// recorded solver step.
 ///
 /// Surface panel: two triangles per landscape cell, shaded by the mean height between light and
-/// dark slate, opacity 0.85, under the default camera with normalized axes. A cell with an
+/// dark slate, opacity 0.85, under the default camera with normalized axes, in an open wire box. A cell with an
 /// unavailable corner has no triangles, so the surface has a hole there. The scene spans the
 /// landscape grid; `use_design_space_as_axis_limits` does not change it, because scenes take no
 /// axis limits.
@@ -475,6 +473,7 @@ pub fn point_optimization_results_svg(
         color: item_color(column),
         shape: Shape::of_series(column),
         dash: series_dash(column, dense),
+        open: false,
     };
     let (normalized, history_range) =
         normalized_histories(history.designs, history.lower_bounds, history.upper_bounds);
@@ -551,6 +550,7 @@ pub fn point_optimization_results_svg(
                     color: item_color(0),
                     shape: Shape::Circle,
                     dash: None,
+                    open: false,
                 };
                 draw_history_panel(
                     &HistoryPanel {
@@ -1062,18 +1062,14 @@ fn series_dash(index: usize, dense: bool) -> Option<&'static str> {
     SERIES_DASHES[if dense { index + group } else { group } % SERIES_DASHES.len()]
 }
 
-/// Return the feasibility marks of the objective panel: `(row, feasible)` pairs. Row 0 gets a
-/// mark only when it is infeasible; later rows get a mark for each recorded verdict.
+/// Return the feasibility marks of the objective panel: `(row, feasible)` pairs, one for each
+/// recorded verdict.
 fn verdict_marks(feasible: Option<&[Option<bool>]>) -> Vec<(usize, bool)> {
     feasible
         .unwrap_or_default()
         .iter()
         .enumerate()
-        .filter_map(|(row, verdict)| match (row, verdict) {
-            (0, Some(false)) => Some((0, false)),
-            (0, _) | (_, None) => None,
-            (_, Some(value)) => Some((row, *value)),
-        })
+        .filter_map(|(row, verdict)| verdict.map(|value| (row, value)))
         .collect()
 }
 
@@ -1327,6 +1323,43 @@ pub(crate) fn arrow_displacement(
     delta.map(|d| ratio * d)
 }
 
+/// Gap between the head of an incoming gradient arrow and its origin, as a fraction of each grid
+/// side. The gap keeps the head outside the start marker, so the arrow does not read as a pin.
+const ARROW_GAP: f64 = 0.035;
+
+/// Return the tail and the displacement of the schematic gradient arrow inside the grid box.
+///
+/// The arrow starts at `origin` with [`arrow_displacement`] when at least half of its length fits
+/// in the box. Otherwise, such as at a start in a corner where the ascent leaves the box, it ends
+/// [`ARROW_GAP`] before `origin` and comes from inside the box, so it stays visible and still
+/// points in the gradient direction. Inputs as for [`arrow_displacement`], with positive spans.
+fn arrow_placement(
+    origin: [f64; 2],
+    gradient: [f64; 2],
+    low: [f64; 2],
+    span: [f64; 2],
+    scale: f64,
+) -> ([f64; 2], [f64; 2]) {
+    // The fraction of the full length `scale` (in box units) that a displacement keeps.
+    let fraction = |d: [f64; 2]| (d[0] / span[0]).hypot(d[1] / span[1]) / scale;
+    let forward = arrow_displacement(origin, gradient, low, span, scale);
+    if fraction(forward) >= 0.5 {
+        return (origin, forward);
+    }
+    let norm = gradient[0].hypot(gradient[1]);
+    let head = [0, 1].map(|i| {
+        (origin[i] - ARROW_GAP * span[i] * gradient[i] / norm).clamp(low[i], low[i] + span[i])
+    });
+    let backward = arrow_displacement(head, [-gradient[0], -gradient[1]], low, span, scale);
+    if fraction(backward) <= fraction(forward) {
+        return (origin, forward);
+    }
+    (
+        [head[0] + backward[0], head[1] + backward[1]],
+        [-backward[0], -backward[1]],
+    )
+}
+
 /// One history curve of a panel.
 struct Curve {
     /// Legend text (plain text); empty gives no legend entry.
@@ -1339,6 +1372,27 @@ struct Curve {
     shape: Shape,
     /// Optional dash pattern.
     dash: Option<&'static str>,
+    /// Draw open markers, for a curve that covers an earlier one (see [`reveal_coincident`]).
+    open: bool,
+}
+
+/// Dash a curve that covers an earlier curve of its panel and give it open markers, so both stay
+/// visible. Normalized objectives often share their end values (1 and 0), and two objectives that
+/// change in proportion share the whole line. Two curves coincide when every value pair is equal
+/// within `1e-9` relative and `1e-12` absolute tolerance, or both values are NaN.
+fn reveal_coincident(curves: &mut [Curve]) {
+    let same = |a: &[f64], b: &[f64]| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(&u, &v)| {
+                (u.is_nan() && v.is_nan()) || u == v || (u - v).abs() <= 1e-12 + 1e-9 * v.abs()
+            })
+    };
+    for later in 1..curves.len() {
+        if (0..later).any(|earlier| same(&curves[later].values, &curves[earlier].values)) {
+            curves[later].dash = Some("4 3");
+            curves[later].open = true;
+        }
+    }
 }
 
 /// Line shape and axis scales of one history panel.
@@ -1595,9 +1649,9 @@ fn draw_history_panel_with_top(
         if drawn_verdicts.iter().any(|v| v.1) {
             legend.push(LegendEntry {
                 text: "feasible design".into(),
-                handle: Handle::Marker {
-                    color: GOOD_COLOR,
-                    shape: Shape::Circle,
+                handle: Handle::OpenShapeMarker {
+                    edge: GOOD_COLOR,
+                    shape: OpenShape::Circle,
                 },
             });
         }
@@ -1726,15 +1780,29 @@ fn draw_history_panel_with_top(
         };
         let radius = if dense { 2.4 } else { 3.2 };
         for (px, py) in marked {
-            marker_svg(
-                &mut canvas.svg,
-                curve.shape,
-                px,
-                py,
-                radius,
-                curve.color,
-                1.0,
-            );
+            if curve.open {
+                open_marker_svg(
+                    &mut canvas.svg,
+                    curve.shape,
+                    px,
+                    py,
+                    radius,
+                    curve.color,
+                    1.2,
+                    None,
+                    1.0,
+                );
+            } else {
+                marker_svg(
+                    &mut canvas.svg,
+                    curve.shape,
+                    px,
+                    py,
+                    radius,
+                    curve.color,
+                    1.0,
+                );
+            }
         }
     }
     if let Some(curve) = first {
@@ -1743,16 +1811,14 @@ fn draw_history_panel_with_top(
                 .try_point(panel.iterations[row], curve.values[row])
                 .expect("a drawn feasibility mark has a position");
             if feasible {
-                marker_with_edge(
-                    &mut canvas.svg,
-                    Shape::Circle,
-                    px,
-                    py,
-                    4.0,
-                    GOOD_COLOR,
-                    1.0,
-                    Some([0xFF, 0xFF, 0xFF]),
-                );
+                // A green ring around the history marker: its shape, not only its color, tells
+                // it from the marker of an unclassified record.
+                write!(
+                    canvas.svg,
+                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"6.3\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.6\"/>",
+                    hex(GOOD_COLOR)
+                )
+                .unwrap();
             } else {
                 infeasible_cross(&mut canvas.svg, px, py);
             }
@@ -2021,7 +2087,10 @@ fn draw_contour_panel(
     if style.show_contour {
         notes.insert(
             0,
-            format!("background: {}", figure.text().markup(&style.scalar_name)),
+            format!(
+                "background: {} (lighter = lower)",
+                figure.text().markup(&style.scalar_name)
+            ),
         );
     }
     // Cells with an unavailable corner (`+inf`) are masked: no shade, no line, a grey hatch.
@@ -2104,24 +2173,15 @@ fn draw_contour_panel(
     let arrow = data.gradient.as_ref().and_then(|arrow| {
         let norm = arrow.gradient[0].hypot(arrow.gradient[1]);
         (norm > 0.0 && style.gradient_arrow_scale > 0.0).then(|| {
-            let displacement = arrow_displacement(
+            let (tail, displacement) = arrow_placement(
                 arrow.origin,
                 arrow.gradient,
                 grid_low,
                 span,
                 style.gradient_arrow_scale,
             );
-            (arrow, displacement)
+            (arrow, tail, displacement)
         })
-    });
-    // An arrow that the grid box cuts to under 2 % of the box has no visible shaft or head: it
-    // is left out with its legend entry, and a note says where the gradient points.
-    let arrow = arrow.filter(|(arrow, d)| {
-        let visible = (d[0] / span[0]).hypot(d[1] / span[1]) >= 0.02;
-        if !visible && !arrow.label.is_empty() {
-            notes.push("gradient arrow: points out of the plotted grid, not drawn".into());
-        }
-        visible
     });
     // Limits and scaling.
     let DesignAxes {
@@ -2160,7 +2220,7 @@ fn draw_contour_panel(
         },
     }];
     legend.extend(path_end_entries([true, true]));
-    if let Some((arrow, _)) = &arrow
+    if let Some((arrow, _, _)) = &arrow
         && !arrow.label.is_empty()
     {
         legend.push(LegendEntry {
@@ -2351,12 +2411,9 @@ fn draw_contour_panel(
         screen.first().copied().flatten(),
         screen.last().copied().flatten(),
     );
-    if let Some((arrow, displacement)) = &arrow {
-        let start = canvas.point(arrow.origin[0], arrow.origin[1]);
-        let end = canvas.point(
-            arrow.origin[0] + displacement[0],
-            arrow.origin[1] + displacement[1],
-        );
+    if let Some((_, tail, displacement)) = &arrow {
+        let start = canvas.point(tail[0], tail[1]);
+        let end = canvas.point(tail[0] + displacement[0], tail[1] + displacement[1]);
         arrow_svg(&mut canvas.svg, start, end, NEUTRAL_COLOR, 2.0);
     }
     Ok(canvas.finish(path.len(), 0))
@@ -3106,6 +3163,8 @@ fn draw_surface_panel(
                 number(camera.azimuth),
                 number(camera.elevation)
             ),
+            // An open wire box: panes and grids would crowd the small surface panel.
+            wire_box: true,
             ..SceneRenderExtras::default()
         },
     )?;
@@ -3935,7 +3994,7 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 /// | first row, `k` panels | raw objective `i` against the iteration, in the item color, marker, and dash of column `i`; vertical label its name |
 /// | next rows, one panel per pair `i < j` | the recorded designs at `(f_i, f_j)` colored by their recorded scalar on the order ramp (dark navy edge), over a thin grey line in recorded order ("recorded order"), with the start (open circle) and final (open diamond) markers under the colored marker of their design; the note "final + n earlier records here" when n drawn earlier designs lie within one marker diameter of the final design on the page; the first pair panel has the legend, and the last one the shared color key `"recorded {scalar_name}"` |
 /// | next row, `k` panels | `f_i(final) - f_i` with a dotted zero line, label `"final minus current {name}"`; without a final value, no curve and the centered text "final value unavailable" |
-/// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, the note "each objective scaled to [0, 1] / by its own recorded minimum and maximum" above the legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized") |
+/// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, the note "each objective scaled to [0, 1] / by its own recorded minimum and maximum" above the legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized"); a line that covers an earlier line of its panel is dashed with open markers |
 ///
 /// Masking: a display copy replaces each `+inf` (an unavailable value) with NaN, so every panel
 /// shows it as a gap and the projections leave it out. A design is drawn in a projection only
@@ -4067,6 +4126,7 @@ pub fn scalarized_objectives_svg(
         color: item_color(column),
         shape: Shape::of_series(column),
         dash: series_dash(column, dense),
+        open: false,
     };
     let history_figure = |index: usize| FigureOptions {
         title: if index == 0 {
@@ -4217,6 +4277,10 @@ pub fn scalarized_objectives_svg(
         )?);
     }
     end_row(&mut plots);
+    let mut normalized_curves: Vec<Curve> = (0..k)
+        .map(|c| curve(c, columns.normalized.column(c).to_vec()))
+        .collect();
+    reveal_coincident(&mut normalized_curves);
     let normalized = HistoryPanel {
         legend: true,
         // The note names the reference range of both normalized panels.
@@ -4225,9 +4289,7 @@ pub fn scalarized_objectives_svg(
         tick_count: Some(SCALARIZED_TICKS),
         ..HistoryPanel::new(
             iterations,
-            (0..k)
-                .map(|c| curve(c, columns.normalized.column(c).to_vec()))
-                .collect(),
+            normalized_curves,
             "normalized objective".into(),
             scales,
         )
@@ -4241,16 +4303,18 @@ pub fn scalarized_objectives_svg(
     plots.push(plot);
     // The legend of the normalized panel names the curves of both panels; the neighbor takes
     // its band above the data, so the two data areas align.
+    let mut difference_curves: Vec<Curve> = (0..k)
+        .filter(|&c| columns.masked[[rows - 1, c]].is_finite())
+        .map(|c| curve(c, columns.normalized_differences.column(c).to_vec()))
+        .collect();
+    reveal_coincident(&mut difference_curves);
     let normalized_differences = HistoryPanel {
         references: vec![(0.0, String::new())],
         top_band: Some(legend_top),
         tick_count: Some(SCALARIZED_TICKS),
         ..HistoryPanel::new(
             iterations,
-            (0..k)
-                .filter(|&c| columns.masked[[rows - 1, c]].is_finite())
-                .map(|c| curve(c, columns.normalized_differences.column(c).to_vec()))
-                .collect(),
+            difference_curves,
             "final minus current, normalized".into(),
             scales,
         )
@@ -4474,6 +4538,7 @@ pub fn design_variable_summaries_svg(
             color: item_color(c),
             shape: Shape::of_series(c),
             dash: series_dash(c, dense),
+            open: false,
         };
         let suffix = if history_range[c] {
             " (history range)"
