@@ -40,9 +40,48 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   least three ticks and moves the 3D z label clear of its tick labels. The secondary headings
   and notes of the result views use the shared note color #444 instead of #555.
 - The constraint-progress example names its method "Sequential quadratic programming (SQP)".
-- The "all: N" total of the option sensitivity figures (`plot_batch_box_metrics`,
-  `plot_batch_component_metrics`) ends at the last joined point. It no longer overlaps the "+n"
-  note beside a reference marker at the same option value.
+- The option sensitivity figures (`plot_batch_box_metrics`, `plot_batch_component_metrics`)
+  write the equal total of the joined runs as "joined runs: N", ending at the last joined
+  point. A "+n" count now stands beside every marker that hides context runs, not only the
+  reference marker, and gives the values of the hidden runs where they differ, such as
+  "+4: 0.980 to 1.000". Open context markers have a darker, wider edge.
+- The batch cost comparison names the non-dominated runs in its caption, and the final-value
+  labels use a white halo instead of a white box, so grid lines stay visible. A caption note
+  no longer ends with a line of one word.
+- The box metric views mark the returned measure. TotalMeasure draws a diamond at the returned
+  box measure beside the ring of the last iteration, names both in the legend, and explains why
+  they differ: a box run measures the returned box after final leanness with useful fraction 1.
+  A value that both share reads "returned V = ... (= last iteration)". IntervalBounds writes
+  "last iteration [a, b]" instead of "final [a, b]".
+- The size-purity path (NormalizedMeasureSample) places the "last" callout first, so the
+  "first" leader no longer crosses it, keeps a ring near zero inside the axes, and draws smaller
+  points (DesignOptRs sizes), so the consolidation points stay apart.
+- The component-measure views draw the dashed line of a light item (cyan) in its own hue on a
+  darker outline, and the "before trimming" key holds three whole dashes. The TotalTimeElapsed
+  lower-panel note wraps at the axes width and writes "< 2 %" with the spacing of the bar labels.
+  Notes below the panels have the legend line spacing.
+- The two-ellipses examples put the title above the centered legend. The box example notes
+  which designs the requirement-space rule accepts and counts as useful. The component example
+  draws each component region in its ComponentMeasures color (a bar on the axis of a
+  one-variable component) and the product of the component sampling boxes in purple.
+- `plot_projection` has a `box_label` option ("solution box" by default). The hollow-sphere
+  projection example names its fixed box "design box": the box holds bad designs.
+  `plot_selective_projection` writes its sampling notes centered below the panels in the
+  note style, and its legend reads row by row, sample classes before the box elements.
+- Truss legends draw an applied load as an arrow (new `load_legend_key` for shared keys) and
+  center the support triangle on its text line; the drawn triangle still hangs below its node.
+  The movable-node truss figures put the drawing directly below the legend; the margin that pads
+  the saved image to its shape goes below the drawing.
+- X-Ray projection titles state their scope: "Inside the solution box: 65 of 264 good (25 %)"
+  (was "Solution box: ..."), and the note of a single-projection export says that the legend
+  counts all shown samples. The band outside the design space has the gray outline of its key.
+- A dense X-Ray single-projection export (more than 1,500 marks) lists the share of each class
+  inside the box in its key, as DesignOptRs does, and its note says so. The note pointed to the
+  Class shares display of the window.
+- The candidate-region stage figures write their notes below the panels in the note style
+  (were the legend title). The growth note states the design-space bounds ("grown by 0.12: 1 %
+  of the design-space width, from -6 to 6"), and the trim-grow-trim figure explains why a not
+  acceptable sample can lie inside the drawn component region.
 - The candidate-region stage figures (`candidate_region_growth_and_update.py`) break a panel
   title wider than its panel into two lines. The right-column title "planar-trimming: updated
   with the second batch" ran past the figure edge.
@@ -99,7 +138,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   (12 points), left and right axes titles the panel-title size, legend titles the legend size,
   and `supxlabel` and `supylabel` the axis-label size. They took `text_font_size`.
 - A panel title is at least as large as the axis labels of its panel. The X-Ray projection
-  titles, such as "Solution box: 33 of 256 good", were smaller than the axis labels. A narrow
+  titles, such as "Inside the solution box: 33 of 256 good", were smaller than the axis labels. A narrow
   X-Ray tile now wraps its titles onto two lines first, then shortens them, and shrinks them,
   to at least 8 points, only when no form fits, as in a dense matrix view. The Bayesian
   acquisition and history panel titles have the panel-title size (were the legend size).

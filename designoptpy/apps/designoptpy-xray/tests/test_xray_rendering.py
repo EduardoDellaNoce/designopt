@@ -238,8 +238,9 @@ def test_projection_title_counts_the_good_samples_inside_the_box() -> None:
         assert 0 < np.count_nonzero(good) < np.count_nonzero(inside)
         count, total = np.count_nonzero(good), np.count_nonzero(inside)
         share = round(100 * count / total)
-        expected = f"Solid box: {count:,} of {total:,} good ({share} %)"
-        assert controller.axes[(0, 1)].get_title() == expected
+        # A narrow tile shortens the prefix, so only the counts are checked.
+        expected = f": {count:,} of {total:,} good ({share} %)"
+        assert controller.axes[(0, 1)].get_title().endswith(expected)
     finally:
         controller.close()
 

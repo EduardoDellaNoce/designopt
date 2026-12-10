@@ -205,11 +205,12 @@ _LABEL_SIZE = TEXT_SIZE_FACTORS["axis_label"] * FONT_SIZE
 _TITLE_SIZE = TEXT_SIZE_FACTORS["panel_title"] * FONT_SIZE
 _NOTE_SIZE = TEXT_SIZE_FACTORS["note"] * FONT_SIZE
 _KEY_SIZE = TEXT_SIZE_FACTORS["legend"] * FONT_SIZE
-# Prefix of the projection titles, which a narrow tile shortens; see _fit_titles.
-_TITLE_PREFIX = "Solid box: "
+# Prefix of the projection titles, which a narrow tile shortens; see _fit_titles. The title counts
+# only the samples inside the box, and the prefix states that scope; the legend counts all samples.
+_TITLE_PREFIX = "Inside the solid box: "
 # Title prefix of an export that draws one box: the solid box alone, when the dashed current box
 # lies on it. "Solid" then separates nothing, so the title names the solution box.
-_SINGLE_BOX_PREFIX = "Solution box: "
+_SINGLE_BOX_PREFIX = "Inside the solution box: "
 # Estimated width of one title character and height of one title line, in font sizes, and the
 # padding in points between a title and its plot; see _fit_titles.
 _TITLE_CHARACTER_WIDTH = 0.5
@@ -308,6 +309,9 @@ _EDITED_HALO_WIDTH = 2.0
 _AXIS_PADDING = 0.02
 # Color outside the design space, inside the padded axes.
 _OUTSIDE_COLOR = "#ececec"
+# Outline of that band: the axes frame. The legend key has the same outline, so the light band
+# reads as the region of its key and not as a plain margin.
+_OUTSIDE_EDGE = "0.7"
 # Line width of line-shaped requirement markers, such as a configured x or +. The default width
 # makes them hard to see on a small tile.
 _REQUIREMENT_LINE_WIDTH = 1.8
@@ -2699,7 +2703,9 @@ class XRayController:
         band outside the design space, and the enlarged marks when this projection has any. A
         matrix tile lists only what it draws: a scatter tile its class markers, and a share tile
         of the upper triangle its class hatches and the shade levels, without counts. The note
-        below the image states the box bounds; see :meth:`_sampling_note`.
+        below the image states the box bounds; see :meth:`_sampling_note`. Above
+        ``_DENSE_SAMPLES`` marks, the marks overlap, so a scatter key ends with the share of each
+        drawn class among the marks inside the box, as the key of a DesignOptRs export does.
         """
         axes = self.axes[pair]
         handles, labels = self._export_legend_entries()
@@ -2751,7 +2757,80 @@ class XRayController:
                 label = wrap_text_to_limit(text, _LEGEND_CHARACTERS).replace("\x00", " ")
             kept_handles.append(handle)
             kept_labels.append(label)
+        if self._dense_scatter(pair):
+            box = self._panel(pair).solution_box
+            x, y = pair
+            inside: dict[str, int] = {}
+            for collection in axes.collections:
+                points = np.asarray(collection.get_offsets())
+                if not (
+                    isinstance(collection, PathCollection)
+                    and len(points)
+                    and _class_key(collection) in counts
+                ):
+                    continue
+                within = (
+                    (points[:, 0] >= box.lower[x])
+                    & (points[:, 0] <= box.upper[x])
+                    & (points[:, 1] >= box.lower[y])
+                    & (points[:, 1] <= box.upper[y])
+                )
+                key = _class_key(collection)
+                inside[key] = inside.get(key, 0) + int(np.count_nonzero(within))
+            total = sum(inside.values())
+            noun = "point" if self._stored_source else "sample"
+            name = "solution box" if self._single_box else "solid box"
+            kept_handles.append(Line2D([], [], linestyle="none", marker="none"))
+            kept_labels.append(f"Inside the {name}: {total:,} {noun}{'' if total == 1 else 's'}")
+            for handle, label in zip(handles, labels, strict=True):
+                if isinstance(handle, PathCollection) and _class_key(handle) in inside and total:
+                    share = _share_text(inside[_class_key(handle)], total)
+                    text = f"{label.replace(chr(10), ' ')}:\x00{share}"
+                    kept_handles.append(handle)
+                    kept_labels.append(
+                        wrap_text_to_limit(text, _LEGEND_CHARACTERS).replace("\x00", " ")
+                    )
         return kept_handles, kept_labels
+
+    def _panel(self, pair: tuple[int, int]) -> ProjectionPanel:
+        """Return the retained projection of a variable pair.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Zero-based horizontal and vertical variables of a shown projection.
+
+        Returns
+        -------
+        ProjectionEvaluation or StoredProjectionEvaluation
+            The projection of ``pair``.
+        """
+        return next(item for item in self.runtime.projections if item.dimensions == pair)
+
+    def _dense_scatter(self, pair: tuple[int, int]) -> bool:
+        """Return whether a single-projection image draws more marks than read one by one.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Zero-based horizontal and vertical variables of a shown projection.
+
+        Returns
+        -------
+        bool
+            True when the image is a scatter, not share cells, and its projection holds more
+            than ``_DENSE_SAMPLES`` samples or shown rows. The key then lists the share of each
+            class inside the box, and the note says so.
+        """
+        if self._share_view or (self._matrix_view and pair[0] > pair[1]):
+            return False
+        projection = self._panel(pair)
+        shown = (
+            projection.source_row_indices
+            if isinstance(projection, StoredProjectionEvaluation)
+            else projection.samples
+        )
+        return len(shown) > _DENSE_SAMPLES
 
     def _note_pixels(self, note: str, width: float, dpi: float, face: object) -> np.ndarray:
         """Render the note of one single-projection image of an export.
@@ -3506,7 +3585,7 @@ class XRayController:
             )
         )
         for spine in axes.spines.values():
-            spine.set_visible(False)
+            spine.set(visible=True, color=_OUTSIDE_EDGE, linewidth=0.8)
         axes.tick_params(direction="out", length=3, labelsize=_TICK_SIZE, pad=3, color="0.5")
         name = _axis_label(record.display_name, record.unit)
         axes.set_title(f"Class share along {name}", fontsize=_TITLE_SIZE, pad=4)
@@ -4307,12 +4386,13 @@ class XRayController:
         ``margin`` (in inches) on each side. Above the plot it may use the height that
         :meth:`_place_axes` leaves (``_title_room``). The method tries the title forms in this
         order, each at ``_TITLE_SIZE``, the axis-label size: the full title on one line, the full
-        title on two lines, the compact title (``Solid:`` in place of ``Solid box:``) on one line
-        and then on two, and the short title (the share alone, such as ``Solid: 19 % good``, the
-        shown-row count of stored rows, or ``Class shares`` on the diagonal) on one line and then
-        on two. The first form that fits is used. Only when no form fits, as in a dense matrix
-        view, does the text shrink: the form that fits the largest size is used, at that size,
-        but at least :data:`~designoptpy.core.plotting.style.MINIMUM_TEXT_SIZE`.
+        title on two lines, the compact title (``Solid:`` in place of ``Inside the solid box:``)
+        on one line and then on two, and the short title (the share alone, such as
+        ``Solid: 19 % good``, the shown-row count of stored rows, or ``Class shares`` on the
+        diagonal) on one line and then on two. The first form that fits is used. Only when no
+        form fits, as in a dense matrix view, does the text shrink: the form that fits the
+        largest size is used, at that size, but at least
+        :data:`~designoptpy.core.plotting.style.MINIMUM_TEXT_SIZE`.
 
         Notes
         -----
@@ -4780,10 +4860,10 @@ class XRayController:
         inside, accepted, physical = _box_counts(projection)
         noun = "point" if self._stored_source else "sample"
         title = (
-            f"Solid box: {accepted:,} of {inside:,} {'valid' if physical else 'good'}"
+            f"{_TITLE_PREFIX}{accepted:,} of {inside:,} {'valid' if physical else 'good'}"
             f" ({_share_text(accepted, inside)})"
             if inside
-            else f"Solid box: no {noun}"
+            else f"{_TITLE_PREFIX}no {noun}"
         )
         if self.domain.sample_data is not None:
             # Every stored projection holds the same rows inside the box, so the box count is
@@ -5038,7 +5118,7 @@ class XRayController:
             )
         )
         labels.append("Selected point" if self._stored_source else "Selected sample")
-        handles.append(Patch(facecolor=_OUTSIDE_COLOR, edgecolor="0.7"))
+        handles.append(Patch(facecolor=_OUTSIDE_COLOR, edgecolor=_OUTSIDE_EDGE, linewidth=0.8))
         labels.append("Outside the design space")
         self._legend_entries = (handles, labels)
         legend = cast(Any, legend_axes).legend(handles, labels, **self._legend_options())
@@ -5574,6 +5654,11 @@ class XRayController:
                 amount = sum(len(item.samples) for item in projections)
                 note += f"{amount:,} random samples"
                 note += "; the other variables vary inside the solution box." if others else "."
+            if not self._share_view:
+                # The title counts only the box; the legend counts every shown mark.
+                note += (
+                    f" The legend counts all shown {noun}s; the title counts those inside the box."
+                )
         elif self._stored_source:
             each = "The projection" if len(projections) == 1 else "Each projection"
             note += (
@@ -5591,7 +5676,18 @@ class XRayController:
         if bounds:
             note += " Box bounds: " + "; ".join(bounds) + "."
         note += f" The {noun}s are evidence, not proof that every design in the box is {word}."
-        if not cells and any(
+        if pair is not None and projections and self._dense_scatter(pair):
+            shown = len(
+                projections[0].source_row_indices
+                if isinstance(projections[0], StoredProjectionEvaluation)
+                else projections[0].samples
+            )
+            box = "solution box" if self._single_box else "solid box"
+            note += (
+                f" The {shown:,} {noun}s overlap at this density; the key lists the share of each"
+                f" class inside the {box}."
+            )
+        elif not cells and any(
             len(
                 item.source_row_indices
                 if isinstance(item, StoredProjectionEvaluation)
@@ -5686,7 +5782,7 @@ class XRayController:
         axes.set_box_aspect(None if self._focused_tile() is not None else 1)
         self._show_outer_labels(axes, pair, self._focused_tile() is not None)
         for spine in axes.spines.values():
-            spine.set_visible(False)
+            spine.set(visible=True, color=_OUTSIDE_EDGE, linewidth=0.8)
         axes.grid(False)
         axes.tick_params(direction="out", length=3, labelsize=_TICK_SIZE, pad=3, color="0.5")
         axes.ticklabel_format(useMathText=True)
@@ -7410,8 +7506,8 @@ def _wrap_title(title: str) -> str:
     Returns
     -------
     str
-        The title with a line break after its prefix, such as ``Solid box:``, or else at the
-        space that best balances the two lines. A title without a space outside math text, or
+        The title with a line break after its prefix, such as ``Inside the solid box:``, or else
+        at the space that best balances the two lines. A title without a space outside math text, or
         with a line break already, is returned unchanged.
     """
     if "\n" in title:
@@ -7438,13 +7534,13 @@ def _compact_title(title: str) -> str:
     Parameters
     ----------
     title : str
-        Full title, such as ``Solid box: 57 of 256 good (22 %)``.
+        Full title, such as ``Inside the solid box: 57 of 256 good (22 %)``.
 
     Returns
     -------
     str
-        The title with ``Solid:`` in place of ``Solid box:`` and ``Box:`` in place of
-        ``Solution box:``, so it keeps its scope; another title unchanged.
+        The title with ``Solid:`` in place of ``Inside the solid box:`` and ``Box:`` in place of
+        ``Inside the solution box:``, so it keeps its scope; another title unchanged.
     """
     if title.startswith(_TITLE_PREFIX):
         return "Solid: " + title.removeprefix(_TITLE_PREFIX)
