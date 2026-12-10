@@ -4,6 +4,22 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The genetic-algorithm and differential-evolution stage figures put one legend above each
+  stage panel. At the single width, the four stages form a 2 x 2 grid that takes its content
+  height, and long legend entries wrap inside their column.
+- Markers outside a zoomed stage or population view are edge triangles in their marker color
+  (filled or open), not gray. Each legend class then has a matching mark.
+- The 3D objective progress view keeps its legend above the objective panel; the projections
+  start at the top of the figure.
+- The objective progress view of a population method names its markers "best design of an
+  iteration".
+- Design-path panels and scalarized views place ticks at 1, 2, 2.5, or 5 times a power of ten,
+  as DesignOptRs does. Whole color-key end labels take the decimals of the other labels
+  ("2.00", not "2").
+- The search-path lesson figure writes "background: objective (lighter = lower)" as a note
+  below the axes.
+- Line markers in legends are at most 1.2 legend font sizes across, so neighboring keys do not
+  touch. A column legend that would pass the right figure edge ends at that edge.
 - New `column` option of `plot_point_optimization_results` and
   `plot_objective_value_progress_nd`. `column="single"` stacks the panels in one 3.4-inch
   column with the single-column text sizes, as DesignOptRs does. The default

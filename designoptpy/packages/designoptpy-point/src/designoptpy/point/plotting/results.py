@@ -45,6 +45,7 @@ path; they do not establish a Pareto front or a known optimum.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations, pairwise
@@ -1742,10 +1743,10 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
 
     An inner tick within 8 % of the range of an end value is left out, so no two labels overlap.
     The inner labels follow :func:`_tick_format`, for example ``1.60`` beside ``1.65``, as in
-    DesignOptRs. The end labels have the number form of :func:`_tick_number`, padded with zeros
-    to the decimals of the inner labels when they share their power of ten (``1.80``, not
-    ``1.8``; ``1.50 x 10^-5`` beside ``1.55 x 10^-5``), so an end value does not look rounded.
-    An end at a whole number keeps no decimals, as a whole tick does.
+    DesignOptRs; a whole inner tick keeps the decimals too (``2.00`` beside ``2.25``). The end
+    labels have the number form of :func:`_tick_number`, padded with zeros to the decimals of
+    the inner labels when they share their power of ten (``1.80``, not ``1.8``; ``1.50 x 10^-5``
+    beside ``1.55 x 10^-5``), so an end value does not look rounded.
 
     Parameters
     ----------
@@ -1762,10 +1763,16 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
     inner = [tick for tick in automatic if low + gap < tick < high - gap]
     form = _tick_format(automatic)
     exponent, decimals = form or (0, 0)
-    inner_labels = [
-        _tick_number(tick, None) if form is None else _decimal_tick(tick, decimals, exponent)
-        for tick in inner
-    ]
+
+    def padded(value: float) -> str:
+        """Return the label of ``value`` with all decimals of the inner labels."""
+        text = _decimal_tick(value, decimals, exponent)
+        if decimals and "." not in text:
+            # A whole number: the first integer of the label gets the decimals of the axis.
+            text = re.sub(r"\d+", lambda match: f"{match.group(0)}.{'0' * decimals}", text, count=1)
+        return text
+
+    inner_labels = [_tick_number(tick, None) if form is None else padded(tick) for tick in inner]
 
     def end_label(value: float) -> str:
         """Return the end label with at least the decimals of the inner labels."""
@@ -1775,15 +1782,10 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
         rounded = f"{value:.2e}"
         small_or_large = value != 0.0 and not 1e-3 <= abs(float(rounded)) < 1e5
         own_exponent = int(rounded.partition("e")[2]) if small_or_large else 0
-        scaled = value / 10.0**exponent
         shown = text.strip("$").split(" ")[0].partition(".")[2]
-        if (
-            own_exponent != exponent
-            or len(shown) >= decimals
-            or abs(scaled - round(scaled)) <= 1e-9 * max(1.0, abs(scaled))
-        ):
+        if own_exponent != exponent or len(shown) >= decimals:
             return text
-        return _decimal_tick(value, decimals, exponent)
+        return padded(value)
 
     colorbar.set_ticks(
         [low, *inner, high],
@@ -2612,11 +2614,12 @@ def _whole_iteration_ticks() -> MaxNLocator:
 
 
 def _scalarized_value_ticks(*, integer: bool = False) -> MaxNLocator:
-    """Return the locator of a scalarized-view axis: about six ticks of 1, 2, or 5 steps.
+    """Return the locator of a scalarized-view axis: about six ticks at the allowed steps.
 
-    DesignOptRs uses the same count on its scalarized panels, so both show the same ticks.
+    DesignOptRs uses the same count and steps on its scalarized panels, so both show the same
+    ticks.
     """
-    return MaxNLocator(nbins=SCALARIZED_TICKS, steps=[1, 2, 5, 10], integer=integer)
+    return tick_locator(SCALARIZED_TICKS, integer=integer)
 
 
 def _reveal_coincident_lines(axis: Axes) -> None:

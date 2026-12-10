@@ -100,6 +100,7 @@ from designoptpy.core.plotting import (
     is_light_color,
     item_color,
 )
+from designoptpy.core.plotting.figures import set_omission_note
 from designoptpy.point.plotting import (
     plot_constraint_boundaries_2d,
     plot_point_optimization_contour_2d,
@@ -632,7 +633,8 @@ def plot_point_lesson(
         identifier ``"constraint-boundary"``), the path of each run (identifier
         ``"search-path-<i>"``), and the analytical minima above the paths (identifier
         ``"analytical-minima"``). The legend lies under the title, above the axes. Its
-        title states what a path marker is and the shade direction of the contours.
+        title states what a path marker is; a note below the axes states the shade direction
+        of the contours.
         Figure label ``"<lesson name> search paths"``.
     error_figure : Figure
         ``|f - f*|`` of each path row over its iteration number on a logarithmic axis
@@ -724,18 +726,18 @@ def plot_point_lesson(
             axes.set_xlabel("$x_{1}$")
             axes.set_ylabel("$x_{2}$")
             # The legend lies above the axes and under the figure title; the constrained layout
-            # reserves its height. Its title is a note: what a marker is and the shade direction.
+            # reserves its height. Its title states what a marker is. The shade direction is a
+            # note below the axes, as in the other views.
             legend = axes.legend(
                 handles=handles,
                 loc="lower center",
                 bbox_to_anchor=(0.5, 1.02),
                 ncols=2,
-                title=(
-                    "marker: best design of an iteration\nbackground: objective (lighter = lower)"
-                ),
+                title="marker: best design of an iteration",
                 title_fontsize=plt.rcParams["legend.fontsize"],
             )
             legend.get_title().set_color(NEUTRAL_COLOR)
+            set_omission_note(path_figure, (), footer="background: objective (lighter = lower)")
             path_figure.set_label(f"{lesson.name} search paths")
 
             error_figure = plt.figure()

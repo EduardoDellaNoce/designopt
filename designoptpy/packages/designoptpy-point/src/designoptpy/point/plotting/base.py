@@ -79,7 +79,7 @@ from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
-from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, MultipleLocator
+from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
 from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.art3d import Line3D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -678,7 +678,7 @@ def _set_design_axis_limits(
     ):
         axis.set_aspect("equal", adjustable="box")
         # One tick step on both axes: equal scaling then shows equal steps as equal lengths.
-        ticks = MaxNLocator(7, steps=[1, 2, 5, 10]).tick_values(0.0, max(x_span, y_span))
+        ticks = tick_locator(7).tick_values(0.0, max(x_span, y_span))
         step = float(ticks[1] - ticks[0]) if len(ticks) > 1 else max(x_span, y_span)
         axis.xaxis.set_major_locator(MultipleLocator(step))
         axis.yaxis.set_major_locator(MultipleLocator(step))
@@ -2026,17 +2026,22 @@ def _build_legend(
         if not heading:
             legend.get_title().set_color(NEUTRAL_COLOR)
     # A column legend (_place_legend_in_column) wider than its centered place allows starts at
-    # the left edge of its grid column, a figure x position, just above the axes.
+    # the left edge of its grid column, a figure x position, just above the axes; one that would
+    # pass the right figure edge ends 6 points inside it.
     start = _LEGEND_COLUMN_STARTS.get(axis)
     root = axis.get_figure(root=True)
     if start is not None and root is not None:
         box = axis.get_window_extent()
         half = 0.5 * legend.get_window_extent().width
-        if 0.5 * (box.x0 + box.x1) - half < start * root.bbox.width:
+        center = 0.5 * (box.x0 + box.x1)
+        end = 1.0 - 6.0 * root.dpi / 72.0 / root.bbox.width
+        transform = blended_transform_factory(root.transFigure, axis.transAxes)
+        if center - half < start * root.bbox.width:
             legend.set_loc("lower left")
-            legend.set_bbox_to_anchor(
-                (start, 1.01), transform=blended_transform_factory(root.transFigure, axis.transAxes)
-            )
+            legend.set_bbox_to_anchor((start, 1.01), transform=transform)
+        elif center + half > end * root.bbox.width:
+            legend.set_loc("lower right")
+            legend.set_bbox_to_anchor((end, 1.01), transform=transform)
     _show_legend_symbols(legend)
     _LEGEND_SOURCES[legend] = (list(handles), columns, heading)
     if start is not None:
@@ -2247,12 +2252,25 @@ def _show_legend_symbols(legend: Legend) -> None:
     A legend symbol copies the visibility of its artist, and an empty marker set waits hidden for
     its first frame, so the function makes each symbol visible. Scatter symbols take their plotted
     size, clipped to 24 to 70 square points, so the small markers of a large population still show
-    and large markers stay compact.
+    and large markers stay compact. A line marker is at most 1.2 legend font sizes across, so the
+    large open markers of two rows (a start ring above a final-design diamond) stay apart.
     """
+    texts = legend.get_texts()
+    size = (
+        texts[0].get_fontsize()
+        if texts
+        else FontProperties(size=plt.rcParams["legend.fontsize"]).get_size_in_points()
+    )
+    largest = 1.2 * float(size)
     for symbol in legend.legend_handles:
         if symbol is None:
             continue
         symbol.set_visible(True)
+        if isinstance(symbol, Line2D) and symbol.get_marker() not in (None, "None", ""):
+            # A diamond is a square turned by 45 degrees: sqrt(2) marker sizes across.
+            across = symbol.get_markersize() * (np.sqrt(2.0) if symbol.get_marker() == "D" else 1.0)
+            if across > largest:
+                symbol.set_markersize(symbol.get_markersize() * largest / across)
         if isinstance(symbol, PathCollection):
             sizes = symbol.get_sizes()
             plotted = float(sizes[0]) if len(sizes) else 30.0
