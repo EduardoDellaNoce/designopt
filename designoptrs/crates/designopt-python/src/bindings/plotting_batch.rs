@@ -15,7 +15,7 @@ use pyo3::types::{PyDict, PyList};
 
 /// Parse a measure scale mapping, with the keys that `batch_comparison_svgs` lists, over the raw scale.
 ///
-/// The raw scale has no normalization, the labels "measure V" and "last measure V", the measure note, and
+/// The raw scale has no normalization, the labels "measure $V$" and "last measure $V$", the measure note, and
 /// no guide. `notes` holds caption lines, in order. Unknown keys raise `ValueError("unknown batch measure
 /// scale option: <name>")`; the views check the values.
 fn measure_scale(scale: Option<&Bound<'_, PyDict>>) -> PyResult<BatchMeasureScale> {

@@ -310,11 +310,11 @@ pub fn sso_comparison_views(
     let (samples_note, constant_counts, varying) = ctx.samples_note();
     push("Measure", ctx.blocks.is_some().then_some(1.0), &|ctx| {
         ctx.history_view(&HistoryView {
-            ylabel: "measure V".into(),
+            ylabel: "measure $V$".into(),
             values: Box::new(|s: &Series<'_>| finite_or_nan(&s.history.measure_before_trim)),
             allow_break: true,
             log_rule: true,
-            notes: vec!["V: measure before trimming, in the units of the design space".into()],
+            notes: vec!["$V$: measure before trimming, in the units of the design space".into()],
             blocks: true,
             end_names: true,
             growth: false,
