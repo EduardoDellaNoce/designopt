@@ -378,9 +378,8 @@ pub(crate) fn matplotlib_area_factor(shape: MarkerShape) -> f64 {
 ///
 /// `figure` gives the title, the size, the text sizes, the text interpreter, and the row limit
 /// `max_points`. `axes` gives the axis labels when `style.axes_labels` is `None` and the axis
-/// limits (default: the design-space bounds). The legend above the axes starts, when a layer has a
-/// key, with the header "All n samples" (`style.items`), the scope of the counts, and names each
-/// drawn layer with its row count: the valid layer first, then the other layers in the layer order
+/// limits (default: the design-space bounds). The legend above the axes names each drawn layer
+/// with its row count: the valid layer first, then the other layers in the layer order
 /// infeasible, requirements, rejected, such as "valid design (12)". The valid layer always has an
 /// entry, "valid design (0)" when no row is valid, so the legend shows that the class is missing.
 /// The solution box, the band outside the design space, and the box intervals follow when drawn,
@@ -426,19 +425,7 @@ pub fn projection_svg(
     let mut drawn = projection_panel(data, style, [&x_label, &y_label], limits, figure)?;
     // The valid layer first, then the other layers in layer order (a stable sort by grid place).
     drawn.keys.sort_by_key(|key| key.order);
-    // The class counts cover every drawn row, while a title or the box shares can count the
-    // rows inside the box: a header names the scope of the counts.
-    let mut legend: Vec<Key> = Vec::new();
-    if !drawn.keys.is_empty() {
-        legend.push(Key::Header {
-            text: format!(
-                "All {} {}",
-                crate::sso_text::thousands(drawn.plotted as f64),
-                style.items
-            ),
-        });
-    }
-    legend.extend(drawn.keys.iter().map(|key| key.counted()));
+    let mut legend: Vec<Key> = drawn.keys.iter().map(|key| key.counted()).collect();
     legend.extend(drawn.guides.iter().cloned());
     if let Some(header) = &style.box_shares
         && drawn.inside > 0
@@ -1131,6 +1118,11 @@ fn projection_panel(
                     fill: Fill::plain(color, 1.0),
                 });
             }
+        }
+        // The top and right edges outline the band as its legend key is outlined, as in
+        // DesignOptPy.
+        if outside_drawn {
+            panel.edge = Some((OUTSIDE_EDGE, 1.0));
         }
     }
     let mut keys = Vec::new();

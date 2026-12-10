@@ -1123,13 +1123,17 @@ fn styled_projection_svg_of(
         ));
     }
     // The title states the result of the solution box. For stored rows, the rows inside the box in
-    // the two plotted variables are the rows inside the box in every variable.
+    // the two plotted variables are the rows inside the box in every variable. The title counts
+    // only the box, the legend every shown row, and the note says so, as in DesignOptPy.
+    method.push(format!(
+        "The legend counts all shown {noun}s; the title counts those inside the box."
+    ));
     if figure.title.is_empty() {
         figure.title = if inside.is_empty() {
-            format!("Solution box: no {noun}")
+            format!("Inside the solution box: no {noun}")
         } else {
             format!(
-                "Solution box: {} of {} {word} ({})",
+                "Inside the solution box: {} of {} {word} ({})",
                 with_thousands(accepted),
                 with_thousands(inside.len()),
                 share_text(accepted, inside.len())

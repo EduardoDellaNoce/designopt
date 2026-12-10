@@ -626,6 +626,10 @@ pub(crate) struct Panel {
     pub(crate) min_height: f64,
     /// Where the vertical axis label is centered (see [`LabelCenter`]).
     pub(crate) label_center: LabelCenter,
+    /// Color and width in pixels of a line on the top and right edges of the data area where no
+    /// axis is drawn; `None` for none. A fill that reaches those edges, such as the band outside
+    /// the design space, then has the outline of its legend key.
+    pub(crate) edge: Option<([u8; 3], f64)>,
 }
 
 /// Where a panel centers its vertical axis label. A label that names more than one panel stands
@@ -669,6 +673,7 @@ impl Panel {
             label_color: None,
             min_height: 0.0,
             label_center: LabelCenter::Own,
+            edge: None,
         }
     }
 
@@ -2861,6 +2866,24 @@ fn draw_panel(
             if let Some(x) = px(*value) {
                 write!(axes, "M{x:.2},{:.2}v-5", rect.top).unwrap();
             }
+        }
+    }
+    if let Some((color, width)) = panel.edge {
+        // Outside the clip path, so the line keeps its whole width.
+        let mut d = String::new();
+        if panel.top.is_none() {
+            write!(d, "M{:.2},{:.2}H{right:.2}", rect.left, rect.top).unwrap();
+        }
+        if panel.right.is_none() {
+            write!(d, "M{right:.2},{:.2}V{bottom:.2}", rect.top).unwrap();
+        }
+        if !d.is_empty() {
+            write!(
+                svg,
+                "<path d=\"{d}\" stroke=\"{}\" stroke-width=\"{width:.2}\" fill=\"none\"/>",
+                hex(color)
+            )
+            .unwrap();
         }
     }
     write!(

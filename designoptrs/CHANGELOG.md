@@ -25,8 +25,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   beside square panels stands next to them, with the block centered. The X-Ray projection export
   draws its scatter about twice as large, without the wide gap before the legend.
 - Projection views (`projection_svg`, `grid_svg`) draw the dashed box-interval lines below the
-  marks, without a white under-stroke, so the lines no longer cut the marks. A single projection
-  starts its legend with the header "All n samples", the scope of the class counts.
+  marks, without a white under-stroke, so the lines no longer cut the marks.
+- The band outside the design space of a projection view has a gray outline on the top and right
+  edges, as its legend key has, as in DesignOptPy.
+- X-Ray projection exports title the result "Inside the solution box: n of m good (p %)", and the
+  note says that the legend counts all shown samples and the title those inside the box, as in
+  DesignOptPy.
 - `truss_svg` takes `sign_names`; the keys read "<positive name> (solid)" and
   "<negative name> (dashed)". The truss application example writes "tension (solid)" and
   "compression (dashed)".
