@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::fonts::text_width;
+use crate::svg_elements;
 use crate::{
     FigureOptions, PopulationFrame, PopulationProgressData, PopulationProgressOptions,
     population_progress_svg,
@@ -12,24 +13,21 @@ use ndarray::array;
 
 /// Return the root width and height of `svg` and its text lines at the font size `size`.
 fn size_and_lines(svg: &str, size: f64) -> ((f64, f64), Vec<String>) {
-    let number = |key: &str| -> f64 {
-        svg.split(&format!("{key}=\""))
-            .nth(1)
-            .and_then(|rest| rest.split('"').next())
-            .unwrap()
-            .parse()
-            .unwrap()
-    };
-    let lines = svg
-        .split("<text ")
-        .skip(1)
-        .filter_map(|text| {
-            let (tag, rest) = text.split_once('>')?;
-            (tag.contains(&format!("font-size=\"{size}\"")))
-                .then(|| rest.split("</text>").next().unwrap_or("").to_string())
+    let elements = svg_elements::elements(svg);
+    let root = &elements[0];
+    let lines = elements
+        .iter()
+        .filter(|element| element.name == "text")
+        .filter(|element| {
+            element
+                .attributes
+                .get("font-size")
+                .and_then(|value| value.parse::<f64>().ok())
+                == Some(size)
         })
+        .map(|element| element.markup.clone())
         .collect();
-    ((number("width"), number("height")), lines)
+    ((root.number("width"), root.number("height")), lines)
 }
 
 /// Narrow animation frames wrap the title inside the figure and keep one size.
