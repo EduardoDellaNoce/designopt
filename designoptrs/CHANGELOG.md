@@ -4,6 +4,23 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- PNG and GIF exports draw minus, plus, and equals signs with the weight of the digits. The CMU
+  Serif rule (0.023 em) drew as a gray hairline. SVG files are unchanged.
+- The nabla sign "∇" stays the character U+2207 in figure text (it was a rotated "Δ"). Figures
+  that use it embed a one-glyph font for it.
+- The constraint progress view marks an infeasible design with a filled cross with a dark edge,
+  as DesignOptPy does.
+- The SVG title of a figure with several panels names all panels, not only the first.
+- `point_optimization_results_svg` gives a contour or surface row 1.6 times the height of a
+  history row, as DesignOptPy does. The start ring of a design path at a domain corner is not
+  clipped.
+- The Bayesian progress views center the title and the legend over the axes, as DesignOptPy
+  does. The key draws the new design as the tinted diamond of the panel. Interval labels write
+  "±1.96 σ" and "±1 standard deviation".
+- `cross_validation_svg` panels reserve no count-note line of their own; the figure writes one
+  note under all panels. The data areas then fill their panels. `panel_width` accepts panels from
+  180 pixels (was 240). The cross-validation example is 9.9 in wide (was 11.9 in), with the 1 in
+  data areas of the DesignOptPy figure.
 - Markers outside a zoomed stage or population view are edge triangles in their marker color
   (filled or open), not gray. The zoom note and the stack-count note use the DesignOptPy
   sentences.

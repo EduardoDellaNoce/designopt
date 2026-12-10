@@ -415,7 +415,8 @@ fn feasibility_note(tolerance: Option<f64>) -> String {
     }
 }
 
-/// Draw one feasibility marker: a green circle (feasible) or a red cross (infeasible).
+/// Draw one feasibility marker: a green circle (feasible) or a red filled cross with a darker edge
+/// (infeasible).
 fn feasibility_marker(svg: &mut String, feasible: bool, x: f64, y: f64, radius: f64) {
     if feasible {
         crate::frame::marker_with_edge(
@@ -429,7 +430,16 @@ fn feasibility_marker(svg: &mut String, feasible: bool, x: f64, y: f64, radius: 
             Some([255, 255, 255]),
         );
     } else {
-        marker_svg(svg, Shape::Cross, x, y, radius, BAD_COLOR, 1.0);
+        crate::frame::marker_with_edge(
+            svg,
+            Shape::FilledCross,
+            x,
+            y,
+            radius,
+            BAD_COLOR,
+            1.0,
+            Some(crate::style::darker_color(BAD_COLOR, 0.6)),
+        );
     }
 }
 
@@ -448,9 +458,9 @@ fn feasibility_entries(feasible: bool, infeasible: bool) -> Vec<LegendEntry> {
     if infeasible {
         entries.push(entry(
             "infeasible design",
-            Handle::Marker {
+            Handle::OutlinedMarker {
                 color: BAD_COLOR,
-                shape: Shape::Cross,
+                shape: Shape::FilledCross,
             },
         ));
     }

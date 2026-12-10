@@ -47,6 +47,7 @@ from matplotlib.axes import Axes
 from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.text import Text
 from matplotlib.ticker import MaxNLocator
 from numpy.typing import ArrayLike
 
@@ -681,6 +682,26 @@ def _bayesian_progress_frame(
     return figure, axis, acquisition_axis
 
 
+def _center_suptitle(figure: Figure, axis: Axes) -> None:
+    """Center the figure title over the data area of ``axis``, as its legend is centered.
+
+    Call it after :func:`~designoptpy.point.plotting.results._center_legends`, when the panels
+    have their final places. The layout keeps the new horizontal position.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure whose title moves; a figure without a title stays unchanged.
+    axis : Axes
+        Panel over whose data area the title is centered.
+    """
+    # The Text of Figure.suptitle; Matplotlib has no public accessor for it.
+    title: Text | None = figure._suptitle
+    if title is not None:
+        box = axis.get_position()
+        title.set_x(0.5 * (box.x0 + box.x1))
+
+
 def _frame_panel_texts(
     acquisition: _AcquisitionText, kind: BayesianAcquisitionKind, *, with_acquisition: bool
 ) -> tuple[str, str]:
@@ -1015,8 +1036,9 @@ def plot_bayesian_progress_1d(
         for frame_axis in figure.axes:
             box = frame_axis.get_position()
             frame_axis.set_position((FRAME_LEFT, box.y0, box.x1 - FRAME_LEFT, box.height))
-        # The legend is centered over the prediction panel, as in DesignOptRs.
+        # The legend and the title are centered over the prediction panel, as in DesignOptRs.
         _center_legends([axis])
+        _center_suptitle(figure, axis)
         if folder is not None:
             # Render into a temporary sibling first; a failed frame keeps the previous bytes.
             _save_point_figure(figure, folder / filename, keyword_save_options)
@@ -1367,6 +1389,7 @@ def plot_bayesian_history(
                 _legend_above(objective_axis, [*upper, *lower], max_columns=1)
     _finish_owned_figure(figure)
     _center_legends([objective_axis])
+    _center_suptitle(figure, objective_axis)
     return _finalize_plot(
         PlotResult(figure=figure, axes=(objective_axis, acquisition_axis)),
         plot_options,

@@ -25,8 +25,11 @@
 /// Layout measures text in CMU Serif. A viewer without it takes Latin Modern Roman, which has the
 /// same widths, or one of the Times-like faces, which are narrower, so text keeps inside its
 /// room. They come before the generic `serif`, which is often the wider DejaVu Serif on Linux.
-pub const FONT_FAMILY: &str = "'CMU Serif', 'Latin Modern Roman', 'Computer Modern', \
-     'Liberation Serif', 'Nimbus Roman', 'TeX Gyre Termes', 'Times New Roman', serif";
+/// The second name, DesignOpt Nabla, is the one-glyph face of the nabla "∇", which CMU Serif
+/// lacks; an SVG with the embedded font carries it.
+pub const FONT_FAMILY: &str = "'CMU Serif', 'DesignOpt Nabla', 'Latin Modern Roman', \
+     'Computer Modern', 'Liberation Serif', 'Nimbus Roman', 'TeX Gyre Termes', 'Times New Roman', \
+     serif";
 
 /// Pixels per printed inch of every figure: 640 pixels print 6.4 inches wide.
 ///

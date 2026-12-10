@@ -57,6 +57,7 @@ from matplotlib import patheffects
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.axis import XAxis, YAxis
+from matplotlib.backend_bases import RendererBase
 from matplotlib.collections import PathCollection
 from matplotlib.colorbar import Colorbar
 from matplotlib.colors import LinearSegmentedColormap, LogNorm, Normalize, to_hex
@@ -67,7 +68,7 @@ from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.text import Annotation, Text
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
-from matplotlib.transforms import blended_transform_factory
+from matplotlib.transforms import ScaledTranslation, blended_transform_factory
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
@@ -967,6 +968,8 @@ def plot_point_optimization_results(
                         else np.empty((0, 4))
                     )
                     if arrow_colors.size and arrow_colors[0, 3] > 0.0:
+                        # The key breaks before the parenthesis, so the legend of the panel
+                        # fits two columns in the width of its grid column.
                         arrow_symbols.append(
                             Line2D(
                                 [],
@@ -975,7 +978,7 @@ def plot_point_optimization_results(
                                 marker=r"$\rightarrow$",
                                 markersize=14.0,
                                 color=to_hex(arrow_colors[0]),
-                                label=arrow_label,
+                                label=arrow_label.replace(" (", "\n(", 1),
                             )
                         )
                 path_artists = _draw_design_path(
@@ -986,15 +989,16 @@ def plot_point_optimization_results(
                 if use_design_space_as_axis_limits:
                     _set_design_axis_limits(axis, result, 0, 1)
                 # The legend stays out of the layout and takes the width of its grid column, so
-                # several legend columns neither widen the column nor shrink the slice.
+                # several legend columns neither widen the column nor shrink the slice. Two
+                # columns list the path symbols, then the constraint symbols.
                 _place_legend_in_column(axis, ((panel_index - 1) % columns) / columns)
                 _legend_above(
                     axis,
                     [*path_artists, *arrow_symbols, *symbols, *_unavailable_symbols((axis,))],
                     title=_background_note(scalar) if show_contour else None,
-                    max_columns=3,
+                    max_columns=2,
                     heading=False,
-                    width_factor=1.6,
+                    width_factor=2.0,
                 )
             else:
                 assert contour_data is not None and isinstance(axis, Axes3D)
@@ -1078,6 +1082,10 @@ def plot_point_optimization_results(
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
                     coordinate_axis._axinfo["tick"].update(inward_factor=0.0, outward_factor=0.3)
                 axis.tick_params(pad=-3.0)
+                # The vertical-axis labels stand left of their stubs and level with them.
+                label_color = str(plt.rcParams["ytick.color"])
+                axis.tick_params(axis="z", labelcolor=(0.0, 0.0, 0.0, 0.0))
+                axis.add_artist(_StubAlignedZLabels(axis, gap=3.0, color=label_color))
                 _secondary_heading(
                     axis.set_title(
                         f"orthographic view, azimuth ${SURFACE_VIEW[0]:g}^\\circ$, "
@@ -1330,6 +1338,58 @@ def _shaded_surface_colors(
     colors[:-1, :-1] = SURFACE_COLORMAP(np.where(np.isfinite(mean), mean, 0.0))
     colors[:-1, :-1, :3] *= (0.5 + 0.5 * facing)[..., np.newaxis]
     return colors
+
+
+class _StubAlignedZLabels(Artist):
+    """Vertical-axis tick labels of a 3D panel, right-aligned at a fixed gap from their stubs.
+
+    Matplotlib moves a 3D tick label away from the box center along both other axes, so a
+    vertical-axis label lands below its tick and can cross the axis line. This artist draws each
+    label instead, right-aligned ``gap`` points left of the outer end of its stub and centered on
+    it. It reads the stubs after the axis has drawn them, so it follows the layout and the view.
+    The axis keeps its own labels, in a transparent color, so the layout reserves their room.
+
+    Parameters
+    ----------
+    axis : Axes3D
+        Panel whose vertical-axis tick labels are drawn.
+    gap : float
+        Gap between the stub end and the right edge of a label, in points.
+    color : str
+        Label color, the tick-label color of the style.
+    """
+
+    def __init__(self, axis: Axes3D, gap: float, color: str) -> None:
+        super().__init__()
+        self._axis = axis
+        self._gap = gap
+        self._color = color
+        self.set_in_layout(False)
+
+    def draw(self, renderer: RendererBase) -> None:
+        """Draw one label per tick inside the vertical limits, at the stub of that tick."""
+        low, high = sorted(self._axis.get_zlim())
+        figure = self._axis.get_figure(root=True)
+        assert figure is not None
+        shift = ScaledTranslation(-self._gap / 72.0, 0.0, figure.dpi_scale_trans)
+        for tick in self._axis.zaxis.get_major_ticks():
+            text = tick.label1.get_text()
+            if not text or not low <= tick.get_loc() <= high:
+                continue
+            # The first point of the stub is its outer end (Axis3D._draw_ticks).
+            xs, ys = tick.tick1line.get_data()
+            label = Text(
+                float(np.asarray(xs)[0]),
+                float(np.asarray(ys)[0]),
+                text,
+                horizontalalignment="right",
+                verticalalignment="center_baseline",
+                fontproperties=tick.label1.get_fontproperties(),
+                color=self._color,
+                transform=tick.tick1line.get_transform() + shift,
+            )
+            label.set_figure(figure)
+            label.draw(renderer)
 
 
 def _surface_box(axis: Axes3D) -> None:

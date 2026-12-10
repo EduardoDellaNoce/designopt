@@ -331,7 +331,7 @@ pub struct PointResultFigure {
 /// | Panel | Condition | Content |
 /// | --- | --- | --- |
 /// | `DesignHistory` | always | every design variable against the iteration; item colors, equal-area markers, a dash for the seventh and later variables; legend above |
-/// | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green rings at feasible designs and red crosses at infeasible designs |
+/// | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green rings at feasible designs and filled red crosses with a darker edge at infeasible designs |
 /// | `Normalized`, `NormalizedError` | `make_normalized_design_variable_plots` | each column normalized by its two finite bounds, otherwise by its history range (legend suffix `" (history range)"`); fixed intervals and constant histories map to zero; vertical range `[-0.05, 1.05]`, so markers at zero stay whole; then `normalized[last] - normalized` with a dotted zero line |
 /// | `Individual(i)`, `IndividualError(i)` | `make_individual_design_variable_plots`, per column | the values (vertical range from the display limits with `use_design_space_as_axis_limits`) and `x[last] - x` with a dotted zero line; all difference panels share one vertical range |
 /// | `Pairwise([i, j])` | `pairwise_projections`, per pair of `selected_pairs` (default every `[i, j]` with `i < j`) | the recorded path in coordinates `i` (across) and `j` (up) with start and final markers, and every design with a finite recorded scalar colored by that scalar on the order ramp, with a color key `"recorded {scalar_name}"` per panel; the first pairwise panel has the legend |
@@ -339,8 +339,10 @@ pub struct PointResultFigure {
 /// | `Surface` | two columns and `show_surface` | the objective surface over the landscape grid, optionally with the recorded designs at their recorded values |
 ///
 /// Layout: two columns (`Grid`), one row (`Horizontal`), or one column (`Vertical`). Each panel
-/// takes the size of `figure`; `Grid` at `FigureColumn::Single` stacks the panels in one column,
-/// so the figure keeps the single-column width. At most 64
+/// takes the width of `figure`. A grid of several rows keeps the height of `figure` per row on
+/// average and gives a row with a pairwise, contour, or surface panel 1.6 times the height of a
+/// row of histories, so the equal-scale views get the room. `Grid` at `FigureColumn::Single`
+/// stacks the panels in one column, so the figure keeps the single-column width. At most 64
 /// panels: every pair of `n >= 12` variables exceeds that limit together with the history
 /// panels, so `selected_pairs` keeps a large design inside it.
 ///
@@ -500,6 +502,13 @@ pub fn point_optimization_results_svg(
         }),
         true,
     );
+    let columns = match style.subplot_structure {
+        SubplotStructure::Grid if figure.column == FigureColumn::Single => 1,
+        SubplotStructure::Grid => 2.min(plan.panels.len()),
+        SubplotStructure::Horizontal => plan.panels.len(),
+        SubplotStructure::Vertical => 1,
+    };
+    let row_heights = dashboard_row_heights(&plan.panels, columns, figure.height);
     let mut plots = Vec::with_capacity(plan.panels.len());
     // One omission reason per record, over all panels, and the grid values of the surface.
     let mut records = vec![None; history.iterations.len()];
@@ -512,6 +521,7 @@ pub fn point_optimization_results_svg(
         };
         let panel_figure = FigureOptions {
             title,
+            height: row_heights[index / columns],
             ..figure.clone()
         };
         let history_panel = |curves: Vec<Curve>, y_label: &str| HistoryPanel {
@@ -664,15 +674,9 @@ pub fn point_optimization_results_svg(
         };
         plots.push(plot);
     }
-    let columns = match style.subplot_structure {
-        SubplotStructure::Grid if figure.column == FigureColumn::Single => 1,
-        SubplotStructure::Grid => 2.min(plots.len()),
-        SubplotStructure::Horizontal => plots.len(),
-        SubplotStructure::Vertical => 1,
-    };
     Ok(PointResultFigure {
         figure: with_count_note(
-            svg_grid(&plots, columns)?,
+            stacked_rows(&plots, columns)?,
             &[
                 Some(ItemCount::of("records", &records, plan.panels.len() > 1)),
                 grid,
@@ -683,6 +687,104 @@ pub fn point_optimization_results_svg(
             figure,
         )?,
         panels: plan.panels,
+    })
+}
+
+/// Height of a dashboard row with a spatial panel (pairwise, contour, or surface), relative to a
+/// row of histories.
+///
+/// A spatial panel draws an equal-scale design slice or a box with its legend and color key, so
+/// it needs the height; a history reads well wider and flatter. DesignOptPy uses the same ratio.
+const SPATIAL_ROW_HEIGHT: f64 = 1.6;
+
+/// Return the panel height of each row of the dashboard grid: the `rows * height` pixels of the
+/// figure, split so that a row with a spatial panel is [`SPATIAL_ROW_HEIGHT`] times as high as a
+/// row of histories. A single row keeps `height`. Each row is at least 200 pixels, the minimum of
+/// [`FigureOptions::validate`].
+fn dashboard_row_heights(panels: &[ResultPanel], columns: usize, height: u32) -> Vec<u32> {
+    let rows: Vec<&[ResultPanel]> = panels.chunks(columns).collect();
+    let ratios: Vec<f64> = rows
+        .iter()
+        .map(|row| {
+            let spatial = row.iter().any(|panel| {
+                matches!(
+                    panel,
+                    ResultPanel::Pairwise(_) | ResultPanel::Contour | ResultPanel::Surface
+                )
+            });
+            if spatial && rows.len() > 1 {
+                SPATIAL_ROW_HEIGHT
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let total = f64::from(height) * rows.len() as f64;
+    let sum: f64 = ratios.iter().sum();
+    ratios
+        .iter()
+        .map(|ratio| ((total * ratio / sum).round() as u32).max(200))
+        .collect()
+}
+
+/// Compose the dashboard panels in rows of `columns`: [`svg_grid`] when all panels have one
+/// height, otherwise one grid per row, stacked with each row at its own height.
+fn stacked_rows(plots: &[SvgPlot], columns: usize) -> Result<SvgPlot> {
+    let heights: Vec<u32> = plots
+        .iter()
+        .map(|plot| {
+            crate::panels::dimension(&plot.svg[..plot.svg.find('>').unwrap_or(0)], "height")
+        })
+        .collect::<Result<_>>()?;
+    if heights.windows(2).all(|pair| pair[0] == pair[1]) {
+        return svg_grid(plots, columns);
+    }
+    let rows: Vec<SvgPlot> = plots
+        .chunks(columns)
+        .map(|row| svg_grid(row, columns.min(row.len())))
+        .collect::<Result<_>>()?;
+    let sizes: Vec<(usize, u32, u32)> = rows
+        .iter()
+        .map(|row| {
+            let end = row.svg.find('>').unwrap_or(0);
+            let root = &row.svg[..end];
+            Ok((
+                end,
+                crate::panels::dimension(root, "width")?,
+                crate::panels::dimension(root, "height")?,
+            ))
+        })
+        .collect::<Result<_>>()?;
+    let width = sizes.iter().map(|s| s.1).max().unwrap_or(0);
+    let height: u32 = sizes.iter().map(|s| s.2).sum();
+    let name = rows
+        .iter()
+        .filter_map(|row| crate::root_title(&row.svg))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{name}</title><rect width=\"100%\" height=\"100%\" fill=\"{}\"/>",
+        hex(BACKGROUND_COLOR)
+    );
+    let mut top = 0;
+    for (index, (row, &(end, w, h))) in rows.iter().zip(&sizes).enumerate() {
+        crate::panels::nest(
+            &mut svg,
+            &row.svg[end + 1..row.svg.len() - 6],
+            index,
+            f64::from(width - w) / 2.0,
+            f64::from(top),
+            (w, h),
+            (w, h),
+        );
+        top += h;
+    }
+    svg.push_str("</svg>");
+    Ok(SvgPlot {
+        svg: crate::coordinate_band::bound_coordinates(svg),
+        plotted: rows.iter().map(|row| row.plotted).sum(),
+        skipped: rows.iter().map(|row| row.skipped).sum(),
+        hidden_back_faces: rows.iter().map(|row| row.hidden_back_faces).sum(),
     })
 }
 
@@ -1656,9 +1758,9 @@ fn draw_history_panel_with_top(
         if drawn_verdicts.iter().any(|v| !v.1) {
             legend.push(LegendEntry {
                 text: "infeasible design".into(),
-                handle: Handle::Marker {
+                handle: Handle::OutlinedMarker {
                     color: BAD_COLOR,
-                    shape: Shape::Cross,
+                    shape: Shape::FilledCross,
                 },
             });
         }
@@ -1818,7 +1920,17 @@ fn draw_history_panel_with_top(
                 )
                 .unwrap();
             } else {
-                infeasible_cross(&mut canvas.svg, px, py);
+                // A filled cross with a darker edge, as DesignOptPy draws its "X" marker.
+                crate::frame::marker_with_edge(
+                    &mut canvas.svg,
+                    Shape::FilledCross,
+                    px,
+                    py,
+                    INFEASIBLE_ARM,
+                    BAD_COLOR,
+                    1.0,
+                    Some(crate::style::darker_color(BAD_COLOR, 0.6)),
+                );
             }
         }
     }
@@ -1861,43 +1973,13 @@ fn draw_history_panel_with_top(
     Ok((canvas.finish_scaled(plotted, nonfinite, nonpositive), top))
 }
 
-/// Return the SVG path data of a line through screen points; `None` breaks the line. `step` joins
-/// two points by a horizontal segment and a vertical jump at the later point. Also return the
-/// points that have no neighbor on either side, which need a marker to be seen.
 /// Half length of one arm of the infeasible-design cross, in pixels. With the feasible circle of
 /// radius 4, the cross spans about 1.3 circle diameters, as in DesignOptPy.
 const INFEASIBLE_ARM: f64 = 5.3;
-/// Stroke width of the infeasible-design cross, in pixels.
-const INFEASIBLE_STROKE: f64 = 2.75;
-/// Stroke width of the white halo under the infeasible-design cross, in pixels.
-const INFEASIBLE_HALO: f64 = 5.5;
 
-/// Draws the infeasible-design cross over a white halo, so it stays visible on lines and circles.
-fn infeasible_cross(svg: &mut String, x: f64, y: f64) {
-    let a = INFEASIBLE_ARM;
-    let d = format!(
-        "M{:.2},{:.2}l{:.2},{:.2}M{:.2},{:.2}l{:.2},{:.2}",
-        x - a,
-        y - a,
-        2.0 * a,
-        2.0 * a,
-        x - a,
-        y + a,
-        2.0 * a,
-        -2.0 * a
-    );
-    for (color, width) in [
-        ("#ffffff".to_string(), INFEASIBLE_HALO),
-        (hex(BAD_COLOR), INFEASIBLE_STROKE),
-    ] {
-        write!(
-            svg,
-            "<path d=\"{d}\" stroke=\"{color}\" stroke-width=\"{width:.2}\" stroke-linecap=\"round\" fill=\"none\"/>"
-        )
-        .unwrap();
-    }
-}
-
+/// Return the SVG path data of a line through screen points; `None` breaks the line. `step` joins
+/// two points by a horizontal segment and a vertical jump at the later point. Also return the
+/// points that have no neighbor on either side, which need a marker to be seen.
 fn line_path(points: &[Option<(f64, f64)>], step: bool) -> (String, Vec<(f64, f64)>) {
     let mut path = String::new();
     let mut isolated = Vec::new();
@@ -2411,11 +2493,15 @@ fn draw_contour_panel(
             );
         }
     }
+    // The start and final markers stay whole at a corner of the bounds, where the 3 % margin is
+    // narrower than a marker: they are drawn outside the clip of the data area.
+    canvas.svg.push_str("</g>");
     draw_path_ends(
         &mut canvas,
         screen.first().copied().flatten(),
         screen.last().copied().flatten(),
     );
+    canvas.svg.push_str("<g clip-path=\"url(#data)\">");
     if let Some((arrow, displacement, _)) = &arrow {
         let tail = arrow.origin;
         let start = canvas.point(tail[0], tail[1]);

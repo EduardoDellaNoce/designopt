@@ -577,7 +577,9 @@ mod gif_export {
         speed: i32,
         parser: &usvg::Options<'_>,
     ) -> Result<gif::Frame<'static>> {
-        let tree = usvg::Tree::from_str(&plot.svg, parser)
+        // The raster takes signs with a heavier rule (see `fonts::weight_signs`).
+        let svg = crate::fonts::weight_signs(plot.svg.clone());
+        let tree = usvg::Tree::from_str(&svg, parser)
             .map_err(|error| DesignOptError::Io(format!("parse GIF frame {index}: {error}")))?;
         let mut pixmap = tiny_skia::Pixmap::new(raster.0.into(), raster.1.into())
             .ok_or_else(|| DesignOptError::Io(format!("allocate GIF frame {index}")))?;
