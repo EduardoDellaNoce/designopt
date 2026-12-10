@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The UAV product-family histogram example draws its "No finite results" note in the muted
+  note color at the legend size, as DesignOptRs does.
 - `plot_data_scatter_full` targets three tick intervals on each matrix axis and keeps the
   Matplotlib minimum of two ticks. A narrow range such as 250 to 290 gets the labels 260 and
   280, not five labels that run together.
