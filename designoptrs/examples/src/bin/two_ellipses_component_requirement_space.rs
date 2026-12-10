@@ -449,7 +449,11 @@ fn main() -> Result<()> {
                 let edge = DESIGN_SPACE.0[1 - variable] + 0.3;
                 let ends = [lower[variable], upper[variable]];
                 series.push(Series2d {
-                    label: format!("component {} ($x_{{{}}}$)", index + 1, variable + 1),
+                    label: format!(
+                        "component {} requirement space ($x_{{{}}}$)",
+                        index + 1,
+                        variable + 1
+                    ),
                     points: ends
                         .iter()
                         .map(|&end| {
@@ -464,8 +468,15 @@ fn main() -> Result<()> {
                 });
             }
         }
+        // A one-variable component requirement space is an interval, equal to its sampling box; the
+        // product of the sampling boxes is then the product of the component requirement spaces.
+        let intervals_only = groups.iter().all(|group| group.len() == 1);
         series.push(Series2d {
-            label: "product of the component sampling boxes".into(),
+            label: if intervals_only {
+                "product of the component requirement spaces".into()
+            } else {
+                "product of the component sampling boxes".into()
+            },
             points: vec![
                 [lower[0], lower[1]],
                 [upper[0], lower[1]],

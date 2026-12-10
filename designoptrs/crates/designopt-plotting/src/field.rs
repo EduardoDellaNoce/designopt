@@ -339,6 +339,7 @@ pub fn contour_svg(
         } else {
             format!("contour levels of {}", figure.text().markup(color_label))
         },
+        footer: String::new(),
         equal_aspect: crate::frame::spatial_equal_aspect(axes),
         line_width: Some(1.5),
         labels,
