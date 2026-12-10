@@ -743,6 +743,7 @@ fn objective_legend(
                     width: 1.5,
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             ),
         );
@@ -757,6 +758,7 @@ fn objective_legend(
                     width: 1.5,
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             ),
             recorded_entry(context.data.path.nrows()),
@@ -838,6 +840,7 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
                 width: 1.5,
                 dash: None,
                 marker: None,
+                open: false,
             },
         ),
         recorded_entry(context.data.path.nrows()),
@@ -860,6 +863,7 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
+                dash: None,
             },
         ),
     ];
@@ -897,6 +901,7 @@ fn objective_extras(context: &Context<'_, '_>) -> Vec<LegendEntry> {
                 width: 1.0,
                 dash: Some("1.5 3"),
                 marker: None,
+                open: false,
             },
         });
     }

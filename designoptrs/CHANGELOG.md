@@ -26,12 +26,13 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The objective history of `point_optimization_results_svg` rings each feasible design in green,
   around its history marker, also the start design when its verdict is given.
 - The line-search view (`line_search_progress_svg`) draws the selected trial as an open green
-  ring, dashed when the criterion is unmet, so the trial marker stays visible. Its
+  ring, dashed when the criterion is unmet (also in its legend key), so the trial marker stays
+  visible. Its
   "iteration k: n trials" heading has the text color and the axis-label size.
 - The Bayesian progress frames (`bayesian_frame_svg`) draw the new design as a translucent
   diamond, so an earlier design below it stays visible.
 - The normalized panels of `scalarized_objectives_svg` dash a line that covers an earlier one and
-  give it open markers.
+  give it open markers; its legend key shows the open marker.
 - The zoom note of the population views states one sentence per line: "{m} markers outside the
   views: grey triangles at the edges" is its own line.
 - Infeasible regions use the hatch weight of DesignOptPy.

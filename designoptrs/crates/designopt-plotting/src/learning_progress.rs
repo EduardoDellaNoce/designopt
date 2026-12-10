@@ -1429,6 +1429,7 @@ fn map_legend(spec: &FigureSpec<'_>, training_range: bool) -> Vec<LegendEntry> {
                         width: 1.8,
                         dash,
                         marker: None,
+                        open: false,
                     },
                 });
             }
@@ -1447,6 +1448,7 @@ fn map_legend(spec: &FigureSpec<'_>, training_range: bool) -> Vec<LegendEntry> {
                     width: 1.0,
                     dash: Some(DOTTED),
                     marker: None,
+                    open: false,
                 },
             });
         }

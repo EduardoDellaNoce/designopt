@@ -567,6 +567,7 @@ pub fn truss_structure_with_regions_svg(
                 width: WALL_KEY_WIDTH,
                 dash: None,
                 marker: None,
+                open: false,
             }
         } else {
             wall_patch(style.camera.as_ref())
@@ -1634,6 +1635,7 @@ fn draw_plane(
                 width: WALL_KEY_WIDTH,
                 dash: None,
                 marker: None,
+                open: false,
             },
         );
         legend.extend(region_legend_entries(regions, false));

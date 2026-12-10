@@ -536,6 +536,7 @@ pub fn truss_diagnostic_svg(
                     width: width_of(index),
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             });
         }

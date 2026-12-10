@@ -233,6 +233,7 @@ pub fn surrogate_svg(
             width: 1.4,
             dash: Some("1.5 3.5"),
             marker: None,
+            open: false,
         },
     });
     // One screen scale on both axes draws the identity line at 45 degrees.
@@ -446,6 +447,7 @@ pub fn surrogate_residual_svg(
             width: 1.4,
             dash: Some("1.5 3.5"),
             marker: None,
+            open: false,
         },
     });
     let decor = Decor {
@@ -693,6 +695,7 @@ pub fn truss_svg(
                         width: 3.0,
                         dash: None,
                         marker: None,
+                        open: false,
                     }
                 },
             },

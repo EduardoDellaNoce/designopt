@@ -945,6 +945,7 @@ pub fn boxes_svg(
                 width: 2.4,
                 dash: None,
                 marker: None,
+                open: false,
             },
         });
     }

@@ -418,6 +418,7 @@ pub(crate) fn diagnostic_layout(
                 width: line_width(s).max(1.6),
                 dash: s.dashed.then_some(DASH),
                 marker: marker_of(index, s),
+                open: false,
             }
         };
         legend.push(legend_entry(&s.label, handle, figure.text()));

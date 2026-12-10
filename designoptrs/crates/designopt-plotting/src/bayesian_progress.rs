@@ -489,6 +489,7 @@ pub fn bayesian_frame_svg(
                     width: 2.4,
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             });
         }
@@ -530,6 +531,7 @@ pub fn bayesian_frame_svg(
                     width: 1.7,
                     dash: Some("5 3"),
                     marker: None,
+                    open: false,
                 },
             });
         }
@@ -1330,6 +1332,7 @@ pub fn bayesian_history_svg(
                     width: HISTORY_LINE_WIDTH,
                     dash: None,
                     marker: Some(shape),
+                    open: false,
                 }
             };
             legend.push(LegendEntry {

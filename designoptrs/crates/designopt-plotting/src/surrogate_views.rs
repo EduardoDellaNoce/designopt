@@ -495,6 +495,7 @@ fn section_grid(
             width: SECTION_LINE_WIDTH,
             dash: None,
             marker: None,
+            open: false,
         },
     }];
     if first_band {
@@ -1409,6 +1410,7 @@ pub fn classifier_training_svg(
                     width: BOUNDARY_WIDTH,
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             ),
             (
@@ -2289,6 +2291,7 @@ pub fn cross_validation_svg(
                 width: 1.4,
                 dash: Some("1.5 3"),
                 marker: None,
+                open: false,
             },
         });
     }

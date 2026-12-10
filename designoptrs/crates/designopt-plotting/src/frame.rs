@@ -76,12 +76,15 @@ impl Shape {
 /// One legend sample: what the reader matches with the data.
 #[derive(Clone, Debug)]
 pub(crate) enum Handle {
-    /// A short line with an optional dash pattern and an optional marker at its middle.
+    /// A short line with an optional dash pattern and an optional marker at its middle; `open`
+    /// draws the marker as an open outline, as [`open_marker_svg`] draws the markers of a line that
+    /// covers another one.
     Line {
         color: [u8; 3],
         width: f64,
         dash: Option<&'static str>,
         marker: Option<Shape>,
+        open: bool,
     },
     /// A marker alone.
     Marker { color: [u8; 3], shape: Shape },
@@ -116,8 +119,13 @@ pub(crate) enum Handle {
         stroke: Option<[u8; 3]>,
     },
     /// An open marker of an [`OpenShape`] (white inside, colored outline), for start and final
-    /// designs, as [`open_shape_svg`] draws it.
-    OpenShapeMarker { edge: [u8; 3], shape: OpenShape },
+    /// designs, as [`open_shape_svg`] draws it; `dash` is the SVG dash array of the outline, for a
+    /// dashed ring on the plot (`None` is solid).
+    OpenShapeMarker {
+        edge: [u8; 3],
+        shape: OpenShape,
+        dash: Option<&'static str>,
+    },
     /// A short arrow pointing right, for vector arrows such as gradients: a 20-pixel shaft with the
     /// SVG dash array `dash` (`None` is solid) and a filled 9-pixel head.
     VectorArrow {
@@ -2493,6 +2501,7 @@ fn draw_handle(
             width,
             dash,
             marker,
+            open,
         } => {
             let (offset, drawn) = dash.map_or((0.0, length), |d| dashed_key_span(length, d));
             write!(
@@ -2504,8 +2513,12 @@ fn draw_handle(
                     .unwrap_or_default()
             )
             .unwrap();
-            if let Some(shape) = marker {
-                marker_svg(svg, *shape, center, middle, radius, *color, 1.0);
+            match marker {
+                Some(shape) if *open => {
+                    open_marker_svg(svg, *shape, center, middle, radius, *color, 1.2, None, 1.0)
+                }
+                Some(shape) => marker_svg(svg, *shape, center, middle, radius, *color, 1.0),
+                None => {}
             }
         }
         Handle::Outline { color, dashed } => {
@@ -2619,8 +2632,14 @@ fn draw_handle(
             )
             .unwrap();
         }
-        Handle::OpenShapeMarker { edge, shape } => {
-            open_shape_svg(svg, *shape, center, middle, table_radius, *edge, 1.4);
+        Handle::OpenShapeMarker { edge, shape, dash } => {
+            let mut key = String::new();
+            open_shape_svg(&mut key, *shape, center, middle, table_radius, *edge, 1.4);
+            // Each open shape is one element, so the dash array goes before its end.
+            if let Some(dash) = dash {
+                key = key.replacen("/>", &format!(" stroke-dasharray=\"{dash}\"/>"), 1);
+            }
+            svg.push_str(&key);
         }
         Handle::VectorArrow { color, dash } => {
             let stroke = hex(*color);

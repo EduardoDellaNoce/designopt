@@ -2138,6 +2138,7 @@ fn region_overlay_svg(
                 width: 1.2,
                 dash: Some("6 4"),
                 marker: None,
+                open: false,
             },
         });
     }
