@@ -145,7 +145,7 @@ from designoptpy.core.arrays import (
 )
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
-from designoptpy.core.plotting.figures import use_exact_decimal_ticks
+from designoptpy.core.plotting.figures import tick_locator, use_exact_decimal_ticks
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -2809,7 +2809,7 @@ def plot_selective_projection(
             # and both axes the same tick rule.
             subplot.set_box_aspect(1.0)
             for coordinate_axis in (subplot.xaxis, subplot.yaxis):
-                coordinate_axis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]))
+                coordinate_axis.set_major_locator(tick_locator(4))
             subplot.grid(visible=True, which="both", alpha=0.25)
         if remove_unused_axes:
             for unused_axes in axes_flat[len(projections) :]:
@@ -3343,55 +3343,58 @@ def _scaled_tick_formatter(axis: Axis, factor: float) -> FuncFormatter:
         Axis whose major ticks the formatter labels.
     factor : float
         Positive factor that converts the data values into the display unit, for example
-        1000 for seconds shown in milliseconds.
+        1000 for seconds shown in milliseconds, or 0.001 for counts shown in thousands.
 
     Returns
     -------
     FuncFormatter
-        Formatter that writes ``value * factor`` with as many decimals as the tick step
-        needs: steps of 0.25 give 0, 0.25, 0.50, and steps of 5 give 0, 5, 10.
+        Formatter that writes ``value * factor`` with the decimal rule of
+        :class:`~designoptpy.core.plotting.figures.ExactDecimalFormatter`: all labels of the
+        axis have the fewest decimals that write every scaled tick exactly (``0.00, 0.25,
+        0.50`` and ``0, 5, 10``).
 
     Notes
     -----
-    The decimals come from the tick step when the axis draws, so one axis never mixes "1"
-    with "1.75". The step is written in positional notation, without ``e``. The formatter
-    holds a :func:`functools.partial` of the module-level :func:`_scaled_tick_text`, not a
-    local function, so the figure can be pickled into an editable figure file.
+    The decimals come from the visible ticks when the axis draws. The formatter holds a
+    :func:`functools.partial` of the module-level :func:`_scaled_tick_text`, not a local
+    function, so the figure can be pickled into an editable figure file.
     """
     return FuncFormatter(partial(_scaled_tick_text, axis=axis, factor=factor))
 
 
 def _scaled_tick_text(value: float, _position: int | None, *, axis: Axis, factor: float) -> str:
-    """Return the label of one tick, scaled, with the decimals of the tick step.
+    """Return the label of one tick, scaled, with the shared decimals of the axis.
 
     Parameters
     ----------
     value : float
         Tick value in data units.
     _position : int or None
-        Tick index from Matplotlib; not needed.
+        Tick index from Matplotlib. Not used by this formatter.
     axis : Axis
-        Axis whose major tick locations give the tick step.
+        Axis whose visible major ticks set the decimals.
     factor : float
         Positive factor from the data values to the display unit.
 
     Returns
     -------
     str
-        ``value * factor`` with the decimals of the smallest positive scaled tick step, or
-        without decimals for a whole number.
+        ``value * factor`` with the fewest decimals, at most 12, that write every visible
+        scaled tick within a thousandth of the smallest tick gap.
     """
-    steps = np.abs(np.diff(np.asarray(axis.get_majorticklocs(), dtype=float))) * factor
-    steps = steps[steps > 0.0]
-    step = float(np.min(steps)) if steps.size else 0.0
-    decimals = (
-        len(np.format_float_positional(step, precision=6, trim="-").partition(".")[2])
-        if step > 0.0
-        else 0
-    )
+    low, high = sorted(axis.get_view_interval())
+    locations = np.asarray(axis.get_majorticklocs(), dtype=float)
+    span = high - low
+    shown = locations[(locations >= low - 1e-9 * span) & (locations <= high + 1e-9 * span)]
+    scaled = np.unique(shown * factor)
+    gaps = np.diff(scaled)
+    tolerance = 1e-3 * float(np.min(gaps)) if gaps.size else 0.0
+    decimals = 0
+    while decimals < 12 and np.any(np.abs(scaled - np.round(scaled, decimals)) > tolerance):
+        decimals += 1
     text = f"{value * factor:.{decimals}f}"
-    # A whole number is exact without decimals: "0", "0.25", "0.50", "1".
-    return text.partition(".")[0] if not text.partition(".")[2].strip("0") else text
+    # A rounded zero has no minus sign.
+    return text.lstrip("-") if float(text) == 0.0 else text
 
 
 def _identity(value: ArrayLike) -> ArrayLike:
@@ -4446,7 +4449,6 @@ def _label_iterations(
             ha=horizontal,
             va=vertical,
             fontsize=size,
-            color="#222222",
             zorder=5,
             path_effects=[patheffects.withStroke(linewidth=3.0, foreground="white")],
         )
@@ -4709,7 +4711,6 @@ def _pack_legend_rows(
 # line-style key, the size-purity path, and merged minor stages.
 _PHASE_ALPHA = 0.25
 _PHASE_EDGE_COLOR = "#8c8c8c"
-_NEUTRAL_COLOR = "#444444"
 _CONSOLIDATION_POINT_COLOR = to_hex(darker_color(ITEM_COLORS[0]))
 _PATH_LIGHTEST = 0.65
 _PATH_DARKEST = 0.15
@@ -5147,7 +5148,7 @@ def _metric_views(
             Line2D(
                 [],
                 [],
-                color=_NEUTRAL_COLOR,
+                color=NEUTRAL_COLOR,
                 linestyle=(0, (3.7 * unit, 1.6 * unit)),
                 linewidth=before_width,
                 alpha=0.45 if dense else 1.0,
@@ -5156,7 +5157,7 @@ def _metric_views(
             Line2D(
                 [],
                 [],
-                color=_NEUTRAL_COLOR,
+                color=NEUTRAL_COLOR,
                 linestyle="-",
                 linewidth=after_width,
                 label="after trimming",
@@ -5204,7 +5205,7 @@ def _metric_views(
                 and str(handle.get_marker()).lower() in ("none", "")
             )
 
-        # "0, 0.5, 1", not "0.0, 0.5, 1.0" (see use_exact_decimal_ticks).
+        # "0.0, 0.5, 1.0", not "0, 0.5, 1" (see use_exact_decimal_ticks).
         use_exact_decimal_ticks(figure)
         notes = [handle for group in groups for handle in group if is_note(handle)]
         entries = [handle for group in groups for handle in group if not is_note(handle)]
@@ -5482,9 +5483,7 @@ def _metric_views(
         if largest > 0.0:
             # The axis fits the data, so narrow intervals do not lie in the lowest part of a
             # fixed range (the DesignOptRs rule of nice_top).
-            fit_ticks = np.asarray(
-                MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]).tick_values(0.0, 1.1 * largest)
-            )
+            fit_ticks = np.asarray(tick_locator(4).tick_values(0.0, 1.1 * largest))
             top = float(fit_ticks[fit_ticks >= 1.1 * largest * (1.0 - 1e-12)][0])
             if normalized and top > 1.0:
                 top = 1.05 * max(1.0, largest)
@@ -5744,7 +5743,7 @@ def _metric_views(
                     # Behind the data, so a curve that settles on it stays visible.
                     axis.axhline(
                         reference_measure,
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         linestyle=":",
                         linewidth=1.3,
                         zorder=1.5,
@@ -6037,7 +6036,6 @@ def _metric_views(
                                 loc="right",
                                 fontsize=text_size("text"),
                                 pad=5.5,
-                                color="#333333",
                             )
                         if index < len(identity):
                             band_keys.append(Patch(facecolor=to_rgba(color, 0.3), linewidth=0.0))
@@ -6052,7 +6050,7 @@ def _metric_views(
                         Line2D(
                             [],
                             [],
-                            color=_NEUTRAL_COLOR,
+                            color=NEUTRAL_COLOR,
                             linestyle="--",
                             linewidth=0.8,
                             label="bounds before trimming",
@@ -6095,9 +6093,7 @@ def _metric_views(
             # ends 6 % above that tick, so a peak on the tick keeps its whole marker.
             finite_rate = rate[np.isfinite(rate)]
             if finite_rate.size and float(finite_rate.max()) > 0.0:
-                rate_ticks = MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]).tick_values(
-                    0.0, float(finite_rate.max())
-                )
+                rate_ticks = tick_locator(4).tick_values(0.0, float(finite_rate.max()))
                 top_tick = float(rate_ticks[rate_ticks >= finite_rate.max()][0])
                 axis.set_ylim(0.0, 1.06 * top_tick)
                 # Every tick up to the top tick, so the axis keeps at least three.
@@ -6178,7 +6174,7 @@ def _metric_views(
                         target_purity,
                         0.5,
                         x_high if consolidation_start is None else consolidation_start,
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         linestyle=":",
                         linewidth=1.5,
                         zorder=3.5,
@@ -6318,7 +6314,7 @@ def _metric_views(
                 }
                 count_lines: list[Line2D] = []
                 for label, values in counted:
-                    color, marker, extra = count_looks.get(label, (_NEUTRAL_COLOR, "o", {}))
+                    color, marker, extra = count_looks.get(label, (NEUTRAL_COLOR, "o", {}))
                     (line,) = axis.plot(
                         steps[: values.size],
                         values,
@@ -6395,11 +6391,11 @@ def _metric_views(
                 ),
             )
             for level in (0.0, 1.0):
-                axis.axhline(level, color=_NEUTRAL_COLOR, linestyle=":", linewidth=1.2, zorder=1)
+                axis.axhline(level, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.2, zorder=1)
             level_key = Line2D(
                 [],
                 [],
-                color=_NEUTRAL_COLOR,
+                color=NEUTRAL_COLOR,
                 linestyle=":",
                 linewidth=1.2,
                 label="references: change 0; kept fraction and purity 1",
@@ -6572,7 +6568,7 @@ def _metric_views(
                         vmax=float(count),
                         s=size * point_area,
                         marker=marker,
-                        edgecolors=_NEUTRAL_COLOR,
+                        edgecolors=NEUTRAL_COLOR,
                         linewidths=0.3,
                         zorder=3,
                     )
@@ -6584,7 +6580,7 @@ def _metric_views(
                         linestyle="none",
                         marker=marker,
                         markersize=size,
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         label=name,
                     )
                     for marker, size, name in (
@@ -6656,7 +6652,7 @@ def _metric_views(
                 _mark_off_scale(
                     axis,
                     np.unique(purity[below_path & np.isfinite(purity)]),
-                    _NEUTRAL_COLOR,
+                    NEUTRAL_COLOR,
                     below=True,
                 )
                 _connect_off_scale(
@@ -6685,7 +6681,7 @@ def _metric_views(
                         ha="left" if right else "right",
                         va="bottom",
                         fontsize=text_size("text"),
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         annotation_clip=False,
                         zorder=4,
                     )
@@ -6726,7 +6722,7 @@ def _metric_views(
                     drawn_path[rings],
                     s=ring_area,
                     facecolors="none",
-                    edgecolors=_NEUTRAL_COLOR,
+                    edgecolors=NEUTRAL_COLOR,
                     linewidths=0.8,
                     zorder=4,
                 )
@@ -7121,7 +7117,7 @@ def _metric_views(
                     steps,
                     cumulative,
                     **styled(
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         marker="o",
                         markersize=3.5,
                         label=f"total run time{total_text}",
@@ -7176,10 +7172,10 @@ def _metric_views(
                         va="bottom",
                         multialignment="right",
                         fontsize=text_size("text"),
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                         arrowprops={
                             "arrowstyle": "-",
-                            "color": _NEUTRAL_COLOR,
+                            "color": NEUTRAL_COLOR,
                             "linewidth": 0.6,
                             "shrinkA": 2.0,
                             "shrinkB": 2.0,
@@ -7304,7 +7300,6 @@ def _metric_views(
                             textcoords="offset points",
                             va="center",
                             fontsize=text_size("text"),
-                            color="#222222",
                         )
                     panel.set_yticks(positions, [label for label, _, _, _ in rows])
                     panel.set_ylim(-0.6, len(rows) - 0.4)
@@ -7313,7 +7308,7 @@ def _metric_views(
                     # Room right of the longest bar for its value label.
                     largest = max(total for _, total, _, _ in rows)
                     panel.set_xlim(0.0, 1.35 * largest)
-                    panel.xaxis.set_major_locator(MaxNLocator(nbins=5, steps=[1, 2, 2.5, 5, 10]))
+                    panel.xaxis.set_major_locator(tick_locator(5))
                     # Each panel takes its unit from its own largest value.
                     panel_factor, panel_unit = _time_unit(largest)
                     panel.xaxis.set_major_formatter(
@@ -7326,7 +7321,7 @@ def _metric_views(
                     f"run time {_three_digits(run_time * factor)} {unit} over {count} iterations",
                     loc="right",
                     fontsize=text_size("text"),
-                    color=_NEUTRAL_COLOR,
+                    color=NEUTRAL_COLOR,
                 )
                 if detail:
                     # The lower panel names its rule where the reader sees it, in the words of
@@ -7345,7 +7340,7 @@ def _metric_views(
                         _wrapped(detail_title, width),
                         loc="left",
                         fontsize=text_size("note"),
-                        color=_NEUTRAL_COLOR,
+                        color=NEUTRAL_COLOR,
                     )
                 finish("TotalTimeElapsed", figure, [], phase_label=None, fixed_height=False)
             return tuple(views)
@@ -8020,7 +8015,7 @@ def _draw_evolution_slices(
         panel.set_ylabel(labels[shown[1]])
         panel.set_box_aspect(1.0)
         for coordinate_axis in (panel.xaxis, panel.yaxis):
-            coordinate_axis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]))
+            coordinate_axis.set_major_locator(tick_locator(4))
         panel.grid(visible=True, alpha=0.25)
         # A center within rounding noise of zero (a symmetric region) is written as 0.
         written = 0.0 if abs(center) <= 1e-9 * max(1.0, 20.0 * half) else center
@@ -8734,8 +8729,8 @@ def plot_component_evolution(
                     # that fit, and the shorter labels of the vertical axis would give it a
                     # finer step. A step from 1, 2, 2.5, or 5 times a power of ten matches the
                     # DesignOptRs ticks.
-                    axes.xaxis.set_major_locator(MaxNLocator(nbins=3, steps=[1, 2, 2.5, 5, 10]))
-                    axes.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=[1, 2, 2.5, 5, 10]))
+                    axes.xaxis.set_major_locator(tick_locator(3))
+                    axes.yaxis.set_major_locator(tick_locator(3))
                 elif count == 3:
                     # A slightly smaller cube keeps the tick labels inside the figure.
                     cast(Any, axes).set_box_aspect((1.0, 1.0, 1.0), zoom=0.9)
@@ -8807,9 +8802,7 @@ def plot_component_evolution(
                     # At most four tick intervals with round steps per axis keep the tick
                     # labels of the cube apart.
                     for coordinate_axis in (axes.xaxis, axes.yaxis, cast(Any, axes).zaxis):
-                        coordinate_axis.set_major_locator(
-                            MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10])
-                        )
+                        coordinate_axis.set_major_locator(tick_locator(4))
                 axes.grid(
                     visible=True,
                     which=cast(Literal["major", "minor", "both"], grid_style),

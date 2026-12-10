@@ -10,9 +10,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   `subplot_structure` of the dashboard is now None: "grid" at the full width, "vertical" at the
   single width.
 - New `designoptpy.core.plotting.figures.tick_locator` places ticks at 1, 2, 2.5, or 5 times a
-  power of ten. The point and surrogate views use it, so no axis steps by 3, 4, 0.4, or 1.5.
-  `ExactDecimalFormatter` gives every label of an axis the same decimal count: "0.0, 0.5,
-  1.0", not "0, 0.5, 1".
+  power of ten. The point, surrogate, SSO, and truss views use it, so no axis steps by 3, 4,
+  0.4, or 1.5. `ExactDecimalFormatter` gives every label of an axis the same decimal count:
+  "0.0, 0.5, 1.0", not "0, 0.5, 1". The SSO time and thousands axes and the round ticks of the
+  truss color keys follow the same rule.
+- The SSO figures write value labels and panel titles in the shared text ink (was #222 or #333
+  beside black tick labels). The truss ranking measures its element numbers at their drawn size
+  when it decides whether they fit horizontally. The box tutorial takes its note sizes from the
+  size table.
 - New `designoptpy.core.plotting.figures.wrap_note` breaks a note at its widest clause
   boundary that fits a measured width. Omission notes, stage titles, and stage footnotes use
   it, so no note runs past the figure edge.
@@ -20,7 +25,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   place member names and counts again after the zoom and the final layout. Names no longer
   overlap markers or other names. A zoomed panel labels its own ticks. The one-column legend
   lists only the entries that the panels draw, and the footnote shows one sentence per line.
-- Contour backgrounds of the point views state "(lighter = lower)" in their notes.
+- Contour backgrounds of the point views state "(lighter = lower)" in their notes. The
+  steepest-descent example evaluates its contours on 101 nodes per coordinate, so the grid holds
+  the minimum and the color key starts at 0 (was 0.00255).
 - Feasible records in the constraint views are green open rings, so feasibility does not
   depend on color alone. The evaluated initial design gets a ring too.
 - The accepted step of the line-search view is an open green ring (dashed when the criterion

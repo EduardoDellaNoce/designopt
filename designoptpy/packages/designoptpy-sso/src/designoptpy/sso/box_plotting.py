@@ -26,12 +26,12 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.colors import to_hex, to_rgba
 from matplotlib.patches import Rectangle
-from matplotlib.ticker import MaxNLocator
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core.geometry import Box
+from designoptpy.core.plotting.figures import tick_locator
 from designoptpy.core.plotting.style import (
     ITEM_COLORS,
     MARKER_SIZE,
@@ -789,7 +789,7 @@ def _plot_single_interval_box(
         # One design space for all variables: normalized and raw positions differ by the same
         # linear map, so the axis shows raw values, in the unit of the value labels.
         axes.set_ylim(-0.04, 1.04)
-        raw_ticks = MaxNLocator(nbins=6, steps=[1, 2, 2.5, 5, 10]).tick_values(lower[0], upper[0])
+        raw_ticks = tick_locator(6).tick_values(lower[0], upper[0])
         raw_ticks = raw_ticks[(raw_ticks >= lower[0]) & (raw_ticks <= upper[0])]
         axes.set_yticks(
             (raw_ticks - lower[0]) / (upper[0] - lower[0]),
