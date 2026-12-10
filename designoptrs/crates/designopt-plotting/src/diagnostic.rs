@@ -102,7 +102,9 @@ pub enum ReferenceLine {
 ///
 /// The legend sits above the axes and wraps into rows; labels longer than 60 characters are
 /// abbreviated, with their complete text in SVG titles. Series `i` uses marker shape `i mod 4`
-/// (circle, square, diamond, triangle), all of equal area, so series also differ without color.
+/// (circle, square, diamond, triangle), all of equal area, so series also differ without color;
+/// `i` counts only the series without a [`SeriesStyle::ScatterShape`], so a series with its own
+/// shape does not shift the shapes of the series after it.
 /// Series with more than 40 records drop their markers and use thinner lines; a dense curve that
 /// shares its line style (solid or dashed) with another dense curve gets about eight staggered
 /// markers, so the two differ without color. [`SeriesStyle::ScatterShape`] sets the marker shape of
@@ -232,6 +234,10 @@ pub(crate) struct DiagnosticExtras {
     pub(crate) note: String,
     /// Escaped note below the plot, above the count note. Empty means no note.
     pub(crate) footer: String,
+    /// Draw the markers of each line-and-markers series larger than those of the series after it,
+    /// by half the base radius per later series, so the markers of series that coincide
+    /// stay visible as nested shapes. The legend keys keep the base size.
+    pub(crate) nested_markers: bool,
     /// Draw the axis scales of `AxesOptions::x_scale` and `y_scale` (true only for
     /// [`diagnostic_svg`]). False rejects a scale that is not linear (see `Decor::axis_scales`).
     pub(crate) axis_scales: bool,
@@ -256,6 +262,7 @@ impl Default for DiagnosticExtras {
             note: String::new(),
             footer: String::new(),
             axis_scales: false,
+            nested_markers: false,
         }
     }
 }
@@ -404,7 +411,19 @@ pub(crate) fn diagnostic_layout(
                 .count()
                 > 1
     };
+    // Place of each series in the cycle of marker shapes: a series with its own shape takes none.
+    let shape_index: Vec<usize> = series
+        .iter()
+        .scan(0usize, |next, s| {
+            let index = *next;
+            if !matches!(s.style, SeriesStyle::ScatterShape(_)) {
+                *next += 1;
+            }
+            Some(index)
+        })
+        .collect();
     let marker_of = |index: usize, s: &Series2d| -> Option<Shape> {
+        let index = shape_index[index];
         match s.style {
             SeriesStyle::Scatter | SeriesStyle::ScatterShape(_) => Some(Shape::of_series(index)),
             // Dense curves of one line style get sparse markers, about eight per curve, so they
@@ -456,7 +475,7 @@ pub(crate) fn diagnostic_layout(
         } else if is_scatter(s) {
             Handle::Marker {
                 color: s.color,
-                shape: Shape::of_series(index),
+                shape: Shape::of_series(shape_index[index]),
             }
         } else {
             Handle::Line {
@@ -691,6 +710,12 @@ pub(crate) fn diagnostic_layout(
         let marker = marker_of(index, s);
         let (radius, opacity) = if is_scatter(s) {
             scatter_marker(s.points.len(), figure.text())
+        } else if extras.nested_markers {
+            let later = series[index + 1..]
+                .iter()
+                .filter(|other| matches!(other.style, SeriesStyle::LineAndMarkers(_)))
+                .count();
+            (3.6 * (1.0 + 0.5 * later as f64), 1.0)
         } else {
             (3.6, 1.0)
         };

@@ -64,7 +64,8 @@
 
 use designopt_core::{DesignOptError, Result, format_general};
 use designopt_plotting::style::{
-    FIELD_LINE_COLOR, FigureColumn, FigureShape, ITEMS_PER_LINE_STYLE, NEUTRAL_COLOR, item_color,
+    FIELD_LINE_COLOR, FigureColumn, FigureShape, ITEMS_PER_LINE_STYLE, MarkerShape, NEUTRAL_COLOR,
+    item_color,
 };
 use designopt_plotting::{
     AxesOptions, AxisScale, ContourLayer, CoordinateOrder, FieldLimits, FigureOptions, LinePattern,
@@ -638,9 +639,11 @@ pub fn lesson_table_lines(lesson: &PointLesson, summaries: &[PointRunSummary]) -
 ///   `"inequality boundary k"`) and of every equality column (`item_color(3)`, dashed,
 ///   `"equality boundary k"`), `k` from 1; then the path of each run with lines and markers
 ///   (`item_color(i)`, marker shape `i mod 4`, dashed from the seventh run, legend the method name);
-///   and last the analytical minima as `NEUTRAL_COLOR` markers (`"analytical minimum"`), on top of
-///   the paths, which often end on a minimum. Title `"Best-design paths on objective contours"`, axis
-///   labels `$x_{1}$` and `$x_{2}$`.
+///   and last the analytical minima as `NEUTRAL_COLOR` plus signs (`"analytical minimum"`), on top
+///   of the paths, which often end on a minimum. The markers of an earlier run are larger, so runs
+///   that end at one design stay visible as nested shapes, also under a plus sign. Title `"Best-design paths on objective
+///   contours"`, key title `"marker: best design of an iteration"`, axis labels `$x_{1}$` and
+///   `$x_{2}$`.
 /// - The error figure, drawn with [`diagnostic_svg`]: `|f_k - f*|` of each path row over its
 ///   iteration number on a logarithmic vertical axis, with the colors, markers, and line styles of
 ///   the path figure. A row without an objective value is a missing value, marked below the axis.
@@ -786,7 +789,8 @@ pub fn lesson_figures(
             dashed: index >= ITEMS_PER_LINE_STYLE,
         })
         .collect();
-    // Above the paths, which often end on a minimum.
+    // Above the paths, which often end on a minimum. The open plus sign leaves a method marker
+    // under it visible, and an explicit shape keeps the shapes of the method markers.
     paths.push(Series2d {
         label: "analytical minimum".into(),
         points: lesson
@@ -796,7 +800,7 @@ pub fn lesson_figures(
             .map(|row| [row[0], row[1]])
             .collect(),
         color: NEUTRAL_COLOR,
-        style: SeriesStyle::Scatter,
+        style: SeriesStyle::ScatterShape(MarkerShape::Plus),
         dashed: false,
     });
     let path_figure = contour_overlay_svg(
@@ -815,6 +819,7 @@ pub fn lesson_figures(
             equal_aspect: Some(true),
             ..AxesOptions::default()
         },
+        "marker: best design of an iteration",
     )?;
     let errors: Vec<Series2d> = summaries
         .iter()

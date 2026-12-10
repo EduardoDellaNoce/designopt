@@ -86,6 +86,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
@@ -100,7 +101,6 @@ from designoptpy.core.plotting import (
     is_light_color,
     item_color,
 )
-from designoptpy.core.plotting.figures import set_omission_note
 from designoptpy.point.plotting import (
     plot_constraint_boundaries_2d,
     plot_point_optimization_contour_2d,
@@ -562,7 +562,15 @@ def print_point_lesson(lesson: PointLesson, summaries: Sequence[PointRunSummary]
         )
 
 
-def _plot_run(axes: Axes, x: FloatArray, y: FloatArray, index: int, label: str, gid: str) -> Line2D:
+def _plot_run(
+    axes: Axes,
+    x: FloatArray,
+    y: FloatArray,
+    index: int,
+    label: str,
+    gid: str,
+    markersize: float = 5.0,
+) -> Line2D:
     """Draw the line of run ``index`` with its color, marker, and line style.
 
     Parameters
@@ -577,6 +585,8 @@ def _plot_run(axes: Axes, x: FloatArray, y: FloatArray, index: int, label: str, 
         Legend text, the method name.
     gid : str
         Artist identifier.
+    markersize : float
+        Marker size in points, positive.
 
     Returns
     -------
@@ -598,7 +608,7 @@ def _plot_run(axes: Axes, x: FloatArray, y: FloatArray, index: int, label: str, 
         y,
         color=darker_color(color, 0.8) if light else color,
         marker=_MARKERS[index % len(_MARKERS)],
-        markersize=5,
+        markersize=markersize,
         markerfacecolor=color,
         markeredgecolor=darker_color(color, 0.6) if light else color,
         linewidth=1.5,
@@ -628,13 +638,13 @@ def plot_point_lesson(
     Returns
     -------
     path_figure : Figure
-        Objective contours over the bounds at :data:`LESSON_CONTOUR_LEVELS`, the zero level of
-        every inequality and equality (labels and styles of ``plot_constraint_boundaries_2d``,
+        Objective contour lines over the bounds at :data:`LESSON_CONTOUR_LEVELS`, the zero level
+        of every inequality and equality (labels and styles of ``plot_constraint_boundaries_2d``,
         identifier ``"constraint-boundary"``), the path of each run (identifier
-        ``"search-path-<i>"``), and the analytical minima above the paths (identifier
-        ``"analytical-minima"``). The legend lies under the title, above the axes. Its
-        title states what a path marker is; a note below the axes states the shade direction
-        of the contours.
+        ``"search-path-<i>"``), and the analytical minima as plus signs on top of the paths
+        (identifier ``"analytical-minima"``). The markers of an earlier run are larger, so runs
+        that end at one design stay visible as nested shapes, also under a plus sign. The legend
+        lies under the title, above the axes. Its title states what a path marker is.
         Figure label ``"<lesson name> search paths"``.
     error_figure : Figure
         ``|f - f*|`` of each path row over its iteration number on a logarithmic axis
@@ -676,6 +686,11 @@ def plot_point_lesson(
                 contour_levels=LESSON_CONTOUR_LEVELS,
                 show_colorbar=False,
             )
+            # Contour lines only, as in DesignOptRs: a filled field lowers the contrast of the
+            # path colors.
+            for artist in list(axes.collections):
+                if isinstance(artist, ContourSet) and artist.filled:
+                    artist.remove()
             # The contour lines have no legend entry of their own, so a proxy line keys them.
             handles: list[Artist] = [
                 Line2D([], [], color=FIELD_LINE_COLOR, linewidth=0.8, label="objective contours")
@@ -697,20 +712,6 @@ def plot_point_lesson(
                     symbol = boundary.legend_elements()[0][0]
                     symbol.set_label(boundary.get_label())
                     handles.append(symbol)
-            (minima,) = axes.plot(
-                lesson.reference_points[:, 0],
-                lesson.reference_points[:, 1],
-                linestyle="none",
-                marker="*",
-                markersize=14,
-                color=NEUTRAL_COLOR,
-                markeredgecolor="white",
-                label="analytical minimum",
-                gid="analytical-minima",
-                # Above the paths, which often end on a minimum.
-                zorder=3,
-            )
-            handles.append(minima)
             for index, summary in enumerate(summaries):
                 handles.append(
                     _plot_run(
@@ -720,14 +721,31 @@ def plot_point_lesson(
                         index,
                         summary.run.method,
                         f"search-path-{index}",
+                        # Larger markers for earlier runs: runs that end at one design stay
+                        # visible as nested shapes.
+                        markersize=5.0 * (1.0 + 0.5 * (len(summaries) - 1 - index)),
                     )
                 )
+            (minima,) = axes.plot(
+                lesson.reference_points[:, 0],
+                lesson.reference_points[:, 1],
+                linestyle="none",
+                marker="+",
+                markersize=8.0,
+                markeredgewidth=1.5,
+                color=NEUTRAL_COLOR,
+                label="analytical minimum",
+                gid="analytical-minima",
+                # Above the paths, which often end on a minimum. The open plus sign leaves a
+                # method marker under it visible.
+                zorder=4.0,
+            )
+            handles.append(minima)
             path_figure.suptitle("Best-design paths on objective contours")
             axes.set_xlabel("$x_{1}$")
             axes.set_ylabel("$x_{2}$")
             # The legend lies above the axes and under the figure title; the constrained layout
-            # reserves its height. Its title states what a marker is. The shade direction is a
-            # note below the axes, as in the other views.
+            # reserves its height. Its title states what a marker is.
             legend = axes.legend(
                 handles=handles,
                 loc="lower center",
@@ -737,7 +755,10 @@ def plot_point_lesson(
                 title_fontsize=plt.rcParams["legend.fontsize"],
             )
             legend.get_title().set_color(NEUTRAL_COLOR)
-            set_omission_note(path_figure, (), footer="background: objective (lighter = lower)")
+            # The method keys share the base marker size; only the plotted markers nest.
+            for symbol in legend.legend_handles[-len(summaries) - 1 : -1]:
+                if isinstance(symbol, Line2D):
+                    symbol.set_markersize(5.0)
             path_figure.set_label(f"{lesson.name} search paths")
 
             error_figure = plt.figure()

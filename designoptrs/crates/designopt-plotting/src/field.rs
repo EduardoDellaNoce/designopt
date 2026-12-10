@@ -357,6 +357,7 @@ pub fn contour_svg(
         gap_marks: false,
         gap_legend: false,
         missing_cells: data.omitted_cells.clone(),
+        nested_markers: false,
         left_margin: None,
         max_data_height: None,
         integer_x: false,
