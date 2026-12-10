@@ -96,6 +96,14 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// connectors: thinner than the 0.8-pixel connector lines, so a leader does not read as a data
 /// line.
 const LEADER_WIDTH: f64 = 0.55;
+/// Smallest grid cell height in pixels.
+const MIN_CELL_HEIGHT: f64 = 200.0;
+/// Smallest grid cell height in pixels at `FigureColumn::Single`, whose panels take compact
+/// margins ([`Decor::compact`]).
+const MIN_COMPACT_CELL_HEIGHT: f64 = 150.0;
+/// Smallest grid column in pixels at `FigureColumn::Single`: two columns fit one column of a
+/// page, as in the 2 x 2 grid of DesignOptPy.
+const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 
 /// Draw a population stage view as one SVG figure.
 ///
@@ -110,9 +118,10 @@ const LEADER_WIDTH: f64 = 0.55;
 ///   pixels). The final height follows the content: the title lines, legend bands, panel rows,
 ///   and footnotes add to the cell heights, so a stacked view is much taller than
 ///   `figure.height`. When a column would be narrower than 300 pixels, the panels take fewer
-///   columns in the same order, so a single-column figure stacks the stages. At
-///   `FigureColumn::Single`, the data areas grow or shrink so that the view is `figure.width`
-///   wide, and no figure shape applies. A grid that
+///   columns in the same order. At `FigureColumn::Single`, the panels take compact margins, a
+///   column may be 150 pixels wide (so the four stages form a 2 x 2 grid in 340 pixels), a cell
+///   at least 120 pixels high, and the data areas grow or shrink so that the view is
+///   `figure.width` wide; no figure shape applies. A grid that
 ///   `options.number_of_rows` or `options.number_of_columns` sets keeps its columns. A grid of
 ///   `m > 2` rows scales the cell height by `2.5 / m`, so a large grid keeps legible text when the
 ///   figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
@@ -154,7 +163,8 @@ const LEADER_WIDTH: f64 = 0.55;
 /// again (so a ring does not hide it), the stack note, and the grey edge triangles of a zoom. The
 /// halo of one ring therefore hides neither a marker nor another outline. Rings closer than two
 /// thirds of their diameter shrink to the marker size, so two outlines do not merge into one
-/// glyph, and rings that overlap share one name. A donor ring on its base member x_r1 hides the
+/// glyph, and rings that overlap share one name. A stack note at a named ring is the second line of
+/// that name. A donor ring on its base member x_r1 hides the
 /// step, so its name gives the step in the two panel coordinates (`r1, donor: step (+0.05,
 /// −0.04)`). Trial vectors and candidates are upward triangles, and stars are as large
 /// as the Matplotlib stars of DesignOptPy. Green filled markers are kept designs and red open markers discarded
@@ -198,13 +208,19 @@ pub fn population_stage_svg(
     // matrix does, so its text stays legible when the figure is fit to a screen.
     let (stage, d) = check_history(history)?;
     let (_, grid, _) = resolve_pairs(stage, d, options)?;
-    let grid = drawn_grid(grid, figure.width, options);
+    let grid = drawn_grid(grid, figure, options);
+    let min_cell = if figure.column == FigureColumn::Single {
+        MIN_COMPACT_CELL_HEIGHT
+    } else {
+        MIN_CELL_HEIGHT
+    };
     let rows = if grid[0] > 2 {
         grid[0] as f64 / 2.5
     } else {
         1.0
     };
-    let height = ((f64::from(figure.height) / grid[1] as f64 / rows).round() as u32).max(200);
+    let height =
+        ((f64::from(figure.height) / grid[1] as f64 / rows).round() as u32).max(min_cell as u32);
     let view_width = f64::from(figure.width);
     let cell = FigureOptions {
         width: figure.width / grid[1] as u32,
@@ -229,7 +245,7 @@ pub fn population_stage_svg(
     let height_at = |d: f64| height + rows * (d - d0);
     let draw = |cell: f64, columns: &[f64], margin: f64| {
         let snapped = FigureOptions {
-            height: cell.max(200.0) as u32,
+            height: cell.max(min_cell) as u32,
             ..figure.clone()
         };
         stage_svg_at(
@@ -247,8 +263,8 @@ pub fn population_stage_svg(
     let scaled = first.scalable.iter().filter(|&&s| s).count();
     if figure.column == FigureColumn::Single && scaled > 0 {
         // The width is piecewise linear in `d`; a few secant steps reach the target, and the
-        // last steps down keep the view inside it. A cell is at least 200 pixels high.
-        let lowest = d0 + 200.0 - f64::from(figure.height);
+        // last steps down keep the view inside it. A cell is at least `min_cell` pixels high.
+        let lowest = d0 + min_cell - f64::from(figure.height);
         let mut d = d0;
         for _ in 0..4 {
             d = (d + (view_width - width_at(d)) / scaled as f64).max(lowest);
@@ -264,7 +280,7 @@ pub fn population_stage_svg(
     // The width has a floor (the legend) in some columns, so `d` is scanned down from `d0` in
     // one-pixel steps; the first sign change of the shape gap gives the largest `d`. The cell
     // height has a floor of 200 pixels, so `d` does not go below the data height of that cell.
-    let d_floor = (d0 - (f64::from(figure.height) - 200.0)).max(0.5 * d0);
+    let d_floor = (d0 - (f64::from(figure.height) - min_cell)).max(0.5 * d0);
     let solve = |ratio: f64| {
         let gap = |d: f64| width_at(d) - ratio * height_at(d);
         let mut upper = d0;
@@ -311,7 +327,7 @@ pub fn population_stage_svg(
     let cost = |t: f64| {
         if t >= height {
             Some(t - height)
-        } else if (height - t) / rows <= cell - 200.0 {
+        } else if (height - t) / rows <= cell - min_cell {
             Some(scaled * (height - t) / rows)
         } else {
             None
@@ -389,17 +405,25 @@ fn legend_margin(columns: f64, floor: f64) -> f64 {
     ((floor - columns) / 2.0).max(0.0).ceil()
 }
 
-/// Return the drawn panel grid `[rows, columns]` of the data grid `grid` in a figure `width`
-/// pixels wide.
+/// Return the drawn panel grid `[rows, columns]` of the data grid `grid` in the figure `figure`.
 ///
 /// The panels keep their row-major order. The grid takes the columns of
-/// [`fitted_columns`](crate::style::fitted_columns), so a narrow figure stacks the stages. A grid
-/// that `options` sets keeps its columns.
-fn drawn_grid(grid: [usize; 2], width: u32, options: &PopulationStageOptions) -> [usize; 2] {
+/// [`fitted_columns`](crate::style::fitted_columns), so a narrow figure stacks the stages; at
+/// `FigureColumn::Single`, columns of [`MIN_COMPACT_COLUMN_WIDTH`] pixels. A grid that `options`
+/// sets keeps its columns.
+fn drawn_grid(
+    grid: [usize; 2],
+    figure: &FigureOptions,
+    options: &PopulationStageOptions,
+) -> [usize; 2] {
     if options.number_of_rows.is_some() || options.number_of_columns.is_some() {
         return grid;
     }
-    let columns = crate::style::fitted_columns(width, grid[1]);
+    let columns = if figure.column == FigureColumn::Single {
+        ((figure.width / MIN_COMPACT_COLUMN_WIDTH) as usize).clamp(1, grid[1].max(1))
+    } else {
+        crate::style::fitted_columns(figure.width, grid[1])
+    };
     [(grid[0] * grid[1]).div_ceil(columns), columns]
 }
 
@@ -666,6 +690,11 @@ fn stage_svg_at(
     let mut row_top = Vec::with_capacity(rows);
     for (r, height) in row_height.iter().enumerate() {
         let overlap = if band(r) > 0.0 { LEGEND_OVERLAP } else { 0.0 };
+        // One heading line of space under the axis label of the row above, so a stage heading
+        // does not read as part of the panel above it.
+        if r > 0 && band(r) > 0.0 {
+            y += sizes.heading;
+        }
         band_top.push(y);
         row_top.push(y + band(r) - overlap);
         y += band(r) - overlap + height;
@@ -1626,6 +1655,7 @@ fn draw_panel(
         // About three ticks on zoomed axes, whose long numbers need room, and five on the bounds,
         // so no axis gets minor-looking steps of half a unit.
         tick_count: Some(if panel.zoomed { 3 } else { 5 }),
+        compact: figure.column == FigureColumn::Single,
         ..Decor::default()
     };
     let x_axis = Axis {
@@ -1642,13 +1672,19 @@ fn draw_panel(
     let square = !panel.equal_aspect && panel.zoomed;
     if fit && (panel.equal_aspect || square) {
         // One screen scale centers a narrow data area between empty side bands. The panel then
-        // drops these bands: its width is the left margin, the data area, and the 24-pixel right
+        // drops these bands: its width is the left margin, the data area, and the right
         // margin. Centering adds half the free width to the left margin, so the left margin
-        // without it is `2 left + width + 24 - cell width`.
-        let needed = if square {
-            (canvas.left + canvas.height + 24.0).ceil()
+        // without it is `2 left + width + right - cell width`.
+        let right = if decor.compact {
+            crate::frame::COMPACT_RIGHT_MARGIN
         } else {
-            (2.0 * canvas.left + 2.0 * canvas.width + 48.0 - f64::from(panel_options.width)).ceil()
+            crate::frame::RIGHT_MARGIN
+        };
+        let needed = if square {
+            (canvas.left + canvas.height + right).ceil()
+        } else {
+            (2.0 * canvas.left + 2.0 * canvas.width + 2.0 * right - f64::from(panel_options.width))
+                .ceil()
         };
         if needed + 1.0 < f64::from(panel_options.width) {
             panel_options.width = needed as u32;
@@ -1969,8 +2005,12 @@ fn draw_panel(
             .find(|ring| ring.role == role && finite(&ring.point))
             .map(|ring| ring.point)
     };
+    // A stack count at a named ring is a second line of that name, so the two labels of one
+    // point do not compete for space and their leaders do not cross.
+    let stack_note = panel.stack_note.as_ref().filter(|note| finite(&note.at));
+    let joined = stack_note.and_then(|note| named.iter().position(|(p, _)| overlap(p, &note.at)));
     let mut leaders: Vec<Leader> = Vec::new();
-    for (point_data, names) in &named {
+    for (index, (point_data, names)) in named.iter().enumerate() {
         let parts: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut name = join_names(&parts);
         if let (Some(base), Some(donor)) = (ring_of(RingRole::Member), ring_of(RingRole::Donor))
@@ -1994,11 +2034,14 @@ fn draw_panel(
         );
         let point = canvas.point(ring_point[0], ring_point[1]);
         // A name wider than the plot area, such as the donor step, breaks into two lines.
-        let lines = if text_width(&sizes.markup(name), font) > area[2] - area[0] {
+        let mut lines = if text_width(&sizes.markup(name), font) > area[2] - area[0] {
             two_lines(name)
         } else {
             vec![name.as_str()]
         };
+        if let Some(note) = stack_note.filter(|_| joined == Some(index)) {
+            lines.push(note.text.as_str());
+        }
         let width = lines
             .iter()
             .map(|line| text_width(&sizes.markup(line), font))
@@ -2073,9 +2116,7 @@ fn draw_panel(
         .unwrap();
     }
     svg.push_str("</g>");
-    if let Some(note) = &panel.stack_note
-        && finite(&note.at)
-    {
+    if let Some(note) = stack_note.filter(|_| joined.is_none()) {
         // The count first tries the side toward the panel corner with the fewest markers.
         let (right, top) = emptiest_corner(panel);
         let point = canvas.point(note.at[0], note.at[1]);

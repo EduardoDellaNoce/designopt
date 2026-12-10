@@ -587,7 +587,18 @@ pub(crate) struct Decor {
     /// against observed f₁". `None` takes [`crate::axes_name`] of the visible axis labels, which
     /// is incomplete when a shared axis hides a label.
     pub(crate) name: Option<String>,
+    /// Narrow outer margins: 4 pixels left of the vertical-axis label, 6 pixels between that label
+    /// and the tick labels, and [`COMPACT_RIGHT_MARGIN`] right of the data area. For the panels of
+    /// a single-column grid, whose neighbor columns hold no text at these edges.
+    pub(crate) compact: bool,
 }
+
+/// Right margin in pixels of a data area without a color key.
+pub(crate) const RIGHT_MARGIN: f64 = 24.0;
+
+/// Right margin in pixels of a data area without a color key under [`Decor::compact`]: room for
+/// half of the last horizontal tick label.
+pub(crate) const COMPACT_RIGHT_MARGIN: f64 = 12.0;
 
 impl Default for Decor {
     fn default() -> Self {
@@ -627,6 +638,7 @@ impl Default for Decor {
             x_ticks: None,
             y_ticks: None,
             name: None,
+            compact: false,
         }
     }
 }
@@ -1145,7 +1157,8 @@ impl Canvas {
                     as f64;
                 18.0 + marks + 14.0 + 7.0 + width + 10.0 + lines * (text.label + 2.0) + 10.0
             }
-            None => 24.0,
+            None if decor.compact => COMPACT_RIGHT_MARGIN,
+            None => RIGHT_MARGIN,
         };
         let mut height = figure_height - top - bottom;
         if let Some(cap) = decor.max_data_height {
@@ -1188,7 +1201,9 @@ impl Canvas {
         let base_x = pad(x, axes.x_limits.is_some());
         let base_y = pad(y, axes.y_limits.is_some());
         let (mut x, mut y) = (base_x, base_y);
-        let mut left = 70.0;
+        // A first guess of the left margin; the passes below measure it. Compact margins start
+        // lower, so a narrow panel is not rejected before its margin is measured.
+        let mut left = if decor.compact { 50.0 } else { 70.0 };
         let mut y_ticks = Ticks::for_scale(y_scale, y, 6, decor.integer_y);
         for pass in 0..5 {
             let width = figure_width - left - right;
@@ -1252,8 +1267,16 @@ impl Canvas {
                 // A 3D scene keeps this margin for its orientation triad.
                 150.0
             } else if decor.vertical_axis {
-                14.0 + if has_y_label { text.label + 10.0 } else { 0.0 }
-                    + y_ticks.max_width(text.axes)
+                let (edge, label_gap) = if decor.compact {
+                    (4.0, 6.0)
+                } else {
+                    (14.0, 10.0)
+                };
+                edge + if has_y_label {
+                    text.label + label_gap
+                } else {
+                    0.0
+                } + y_ticks.max_width(text.axes)
                     + 10.0
             } else {
                 24.0
@@ -1514,7 +1537,9 @@ impl Canvas {
                 write!(
                     svg,
                     "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-                    left - y_ticks.max_width(text.axes) - 19.0 - text.label * 0.2,
+                    left - y_ticks.max_width(text.axes)
+                        - if decor.compact { 15.0 } else { 19.0 }
+                        - text.label * 0.2,
                     top + height / 2.0,
                     text.label,
                     text.markup(&axes.y_label)
