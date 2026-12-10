@@ -26,6 +26,8 @@ from designoptpy.sso import (
     OptimizationPhase,
 )
 from designoptpy.sso.batch_plotting import (
+    _count_hidden,
+    _outline,
     plot_batch_box_metrics,
     plot_batch_component_metrics,
     plot_sso_comparison_box_component_metrics,
@@ -311,6 +313,29 @@ def test_clipped_growth_rate_is_marked_in_the_sensitivity_view() -> None:
         cases, (box, honest), plot_families=("comparison", "sensitivity")
     )
     assert not any("clipped" in _caption_text(figure) for figure in figures)
+
+
+def test_run_under_the_reference_diamond_is_counted_with_its_fill() -> None:
+    """A run fully under the reference diamond gets "+1" with its value and its other fill."""
+    figure, axes = plt.subplots(3, figsize=(4.0, 3.0))
+    try:
+        for axis, limits in zip(axes, ((0.0, 400.0), (0.0, 10000.0), (0.0, 1.05)), strict=True):
+            axis.set_xlim(0.0, 0.3)
+            axis.set_ylim(*limits)
+        # Reference: growth 0.2, purity 1 (filled). The other run lies 0.02 below it in purity,
+        # about one point on these axes: inside the diamond.
+        shown = tuple(np.array([value]) for value in (0.2, 221.0, 8000.0, 1.0))
+        context = tuple(np.array([value]) for value in (0.2, 306.0, 8000.0, 0.98))
+        diamond = _outline({"marker": "D", "markersize": 6.0}, 1.2)
+        ring = _outline({"marker": "o", "markersize": 4.5}, 1.0)
+        counted, fills = _count_hidden(axes, shown, context, ([diamond], [ring]))
+        assert counted
+        assert fills == {"open"}
+        assert [text.get_text() for text in axes[0].texts] == []
+        assert [text.get_text() for text in axes[1].texts] == ["+1 (1 open)"]
+        assert [text.get_text() for text in axes[2].texts] == ["+1: 0.980 (1 open)"]
+    finally:
+        plt.close(figure)
 
 
 def test_start_peak_stays_visible_above_an_axis_break() -> None:

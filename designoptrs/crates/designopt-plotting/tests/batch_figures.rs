@@ -241,6 +241,33 @@ fn sensitivity_view_draws_roles_and_the_value_source() {
     ));
 }
 
+/// A run under the reference marker is counted, with its fill when the fill differs.
+#[test]
+fn hidden_runs_state_their_count_and_their_other_fill() {
+    let reference = point(1.0, 2.0, 40.0, 1.0);
+    let individual = [reference, point(2.0, 2.5, 50.0, 1.0)];
+    // Same total as the reference, and a purity just below it: under the diamond in both panels.
+    let others = [point(1.0, 3.0, 40.0, 0.999)];
+    let view = SensitivityView {
+        option_name: "gain",
+        reference_id: "base",
+        value_source: "executed",
+        reference,
+        individual: &individual,
+        others: &others,
+    };
+    let plot = batch_sensitivity_svg(
+        &view,
+        &BatchMeasureScale::default(),
+        &BatchViewOptions::default(),
+    )
+    .unwrap();
+    let svg = parsed(&plot.svg);
+    assert!(svg.contains("1 (1 open)</text>"), "evaluations count");
+    assert!(svg.contains("1: 0.999 (1 open)</text>"), "purity count");
+    assert!(svg.contains("(k open): k of the hidden runs have a last sample purity below 1"));
+}
+
 /// One tolerance decides both the line and the mark of a clipped growth rate.
 #[test]
 fn one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() {

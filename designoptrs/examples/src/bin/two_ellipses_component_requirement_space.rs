@@ -442,11 +442,13 @@ fn main() -> Result<()> {
     // metric views of the search.
     if out.folder().is_some() {
         let mut series = ellipse_series(&ellipses)?;
-        // A one-variable component region is an interval: a bar just inside the axis of its
-        // variable, in the component color of the metric views.
+        // A one-variable component region is an interval: a bar on the axis of its variable, in
+        // the exact component color of the metric views, inside the axes so that it covers
+        // neither the axis line nor the ticks. Its center lies half the bar width (2 points,
+        // about 0.15 at the 19 pixels per unit of this square figure) from the axis line.
         for (index, group) in groups.iter().enumerate() {
             if let [variable] = group[..] {
-                let edge = DESIGN_SPACE.0[1 - variable] + 0.3;
+                let edge = DESIGN_SPACE.0[1 - variable] + 0.15;
                 let ends = [lower[variable], upper[variable]];
                 series.push(Series2d {
                     label: format!(
@@ -463,7 +465,7 @@ fn main() -> Result<()> {
                         })
                         .collect(),
                     color: item_color(index),
-                    style: SeriesStyle::Line(CoordinateOrder::AsProvided),
+                    style: SeriesStyle::Bar,
                     dashed: false,
                 });
             }

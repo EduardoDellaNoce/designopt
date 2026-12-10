@@ -38,6 +38,9 @@ pub enum SeriesStyle {
     ScatterShape(MarkerShape),
     /// Draw both a curve and a marker at each finite record.
     LineAndMarkers(CoordinateOrder),
+    /// Draw the records as a bar in the exact series color: a line 4 points wide with flat ends,
+    /// for example an interval along an axis. A missing record breaks the bar.
+    Bar,
 }
 
 /// One numerical series with explicit coordinates, category color, and legend text.
@@ -429,7 +432,7 @@ pub(crate) fn diagnostic_layout(
             // Dense curves of one line style get sparse markers, about eight per curve, so they
             // differ without color.
             _ if dense(s) && alike(s) => Some(Shape::of_series(index)),
-            SeriesStyle::Line(_) => None,
+            SeriesStyle::Line(_) | SeriesStyle::Bar => None,
             SeriesStyle::LineAndMarkers(_) if dense(s) => None,
             SeriesStyle::LineAndMarkers(_) => Some(Shape::of_series(index)),
         }
@@ -448,6 +451,8 @@ pub(crate) fn diagnostic_layout(
             width
         }
     };
+    // A bar is 4 points wide at the scale of the figure text.
+    let bar_width = 4.0 * crate::style::PIXELS_PER_POINT * figure.text().scale;
     let mut legend = Vec::new();
     // Layer keys are at least one pixel wide, so a thin background line stays visible in the
     // legend; their dashes scale with the key width. They keep the exact layer color.
@@ -476,6 +481,12 @@ pub(crate) fn diagnostic_layout(
             Handle::Marker {
                 color: s.color,
                 shape: Shape::of_series(shape_index[index]),
+            }
+        } else if s.style == SeriesStyle::Bar {
+            Handle::ExactLine {
+                color: s.color,
+                width: bar_width,
+                dash: None,
             }
         } else {
             Handle::Line {
@@ -755,7 +766,14 @@ pub(crate) fn diagnostic_layout(
                 markers.push((px, py));
             }
         }
-        if !path.is_empty() {
+        if !path.is_empty() && s.style == SeriesStyle::Bar {
+            write!(
+                canvas.svg,
+                "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{bar_width:.2}\" stroke-linecap=\"butt\"/>",
+                rgb(s.color)
+            )
+            .unwrap();
+        } else if !path.is_empty() {
             write!(
                 canvas.svg,
                 "<path d=\"{path}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{}\" stroke-linejoin=\"round\"{}/>",

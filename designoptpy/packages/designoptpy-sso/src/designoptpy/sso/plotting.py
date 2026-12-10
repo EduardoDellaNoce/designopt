@@ -3340,7 +3340,7 @@ def _add_notes(figure: Figure, notes: Sequence[str]) -> Legend:
 
 
 def _wrapped(note: str, width: int) -> str:
-    """Return a note broken into lines of at most ``width`` characters, outside math text.
+    """Return a note broken into lines of at most ``width`` characters, clause by clause.
 
     Parameters
     ----------
@@ -3352,32 +3352,81 @@ def _wrapped(note: str, width: int) -> str:
     Returns
     -------
     str
-        The note with line breaks at spaces. A space inside ``$...$`` is never a break, so
-        each mathematical expression stays on one line. Characters count as drawn: math
-        commands such as ``\\times`` count as one character and ``$``, braces, ``_``, and ``^``
-        as none. A last line of one word takes the last word of the line above it, so no word
-        stands alone.
+        The note with line breaks. A line breaks after a ``"; "`` separator when it can, so
+        each clause stays whole; a clause too wide breaks after its commas, and a part still too
+        wide at spaces. A comma inside parentheses or ``$...$`` is not a break, and a space
+        inside ``$...$`` never is. Of the widths with the same line count, the narrowest one is
+        taken, so the lines have about one length. Characters count as drawn: math commands
+        such as ``\\times`` count as one character and ``$``, braces, ``_``, and ``^`` as none.
+        A last line of one word takes the last word of the line above it.
     """
-    words: list[str] = []
-    for part_index, part in enumerate(note.split("$")):
-        # Odd parts lie between dollar signs: math text, kept whole.
-        chunk = part.replace(" ", "\u00a0") if part_index % 2 else part
-        words.append(chunk)
-    tokens = "$".join(words).split(" ")
-    limit = max(10, width)
 
     def visible(text: str) -> int:
         """Return the number of drawn characters of a text with math markup."""
         return len(re.sub(r"[${}_^]", "", re.sub(r"\\[A-Za-z]+", "x", text)))
 
-    lines: list[list[str]] = [[]]
-    for token in tokens:
-        if lines[-1] and visible(" ".join([*lines[-1], token])) > limit:
-            lines.append([])
-        lines[-1].append(token)
-    if len(lines) > 1 and len(lines[-1]) == 1 and len(lines[-2]) > 2:
-        lines[-1].insert(0, lines[-2].pop())
-    return "\n".join(" ".join(line).replace("\u00a0", " ") for line in lines)
+    def split(text: str, mark: str) -> list[str]:
+        """Split ``text`` after each ``mark`` and space outside parentheses and math text."""
+        parts = [""]
+        depth, math = 0, False
+        index = 0
+        while index < len(text):
+            character = text[index]
+            math = math != (character == "$")
+            depth = max(0, depth + (character == "(") - (character == ")"))
+            parts[-1] += character
+            if character == mark and not depth and not math and text[index + 1 : index + 2] == " ":
+                parts.append("")
+                index += 1
+            index += 1
+        return parts
+
+    def words(text: str, limit: int) -> list[str]:
+        """Return ``text`` broken at spaces outside math text."""
+        tokens = "$".join(
+            part.replace(" ", "\u00a0") if number % 2 else part
+            for number, part in enumerate(text.split("$"))
+        ).split(" ")
+        lines: list[list[str]] = [[]]
+        for token in tokens:
+            if lines[-1] and visible(" ".join([*lines[-1], token])) > limit:
+                lines.append([])
+            lines[-1].append(token)
+        return [" ".join(line).replace("\u00a0", " ") for line in lines]
+
+    def pack(text: str, marks: str, limit: int) -> tuple[list[str], int]:
+        """Pack the parts of ``text`` after ``marks[0]``; a part too wide breaks further.
+
+        Returns the lines and the number of parts that broke further.
+        """
+        lines: list[str] = []
+        broken = 0
+        for part in split(text, marks[0]):
+            if lines and visible(f"{lines[-1]} {part}") <= limit:
+                lines[-1] = f"{lines[-1]} {part}"
+            elif visible(part) <= limit:
+                lines.append(part)
+            else:
+                inner, deeper = (
+                    pack(part, marks[1:], limit) if marks[1:] else (words(part, limit), 0)
+                )
+                lines.extend(inner)
+                broken += 1 + deeper
+        return lines, broken
+
+    limit = max(10, width)
+    lines, broken = pack(note, ";,", limit)
+    # The narrowest width with the same line count that breaks no further clause.
+    while len(lines) > 1 and limit > 10:
+        narrower, more = pack(note, ";,", limit - 1)
+        if (len(narrower), more) != (len(lines), broken):
+            break
+        lines, limit = narrower, limit - 1
+    if len(lines) > 1 and " " not in lines[-1]:
+        kept, _, word = lines[-2].rpartition(" ")
+        if kept:
+            lines[-2:] = [kept, f"{word} {lines[-1]}"]
+    return "\n".join(lines)
 
 
 def _scaled_tick_formatter(axis: Axis, factor: float) -> FuncFormatter:
@@ -5152,6 +5201,13 @@ def _metric_views(
 
         ``label`` writes the axis label; only the bottom axes of a stacked figure needs it.
         """
+        nonlocal x_low, x_high
+        # The end marks (the ring and the diamond of the last iteration reach 4.6 points from
+        # their center) keep 2.4 points of room to the axis line: with ``u`` data units per
+        # point, ``pad >= 7 u`` and ``u = (count - 1 + 2 pad) / width`` give the pad below.
+        width = _axes_points(axis)[0]
+        pad = max(x_pad, 7.0 * (count - 1) / max(width - 14.0, 1.0))
+        x_low, x_high = 1.0 - pad, count + pad
         axis.set_xlim(x_low, x_high)
         # About one tick per 70 pixels of a 640-pixel DesignOptRs figure at steps of 1, 2, or 5
         # times a power of ten (seven intervals at the full width, four at one column), and no
@@ -5194,7 +5250,8 @@ def _metric_views(
         """Return the legend entries that explain the line styles of the trimming states.
 
         The neutral dashed and solid entries read "before trimming" and "after trimming". They have
-        no marker, because marker shapes identify the series.
+        no marker, because marker shapes identify the series; with markers drawn, the texts name
+        the open and filled markers, which tell the states apart where the lines coincide.
         """
         # Over many iterations the drawn lines are thinner and the before-trimming line is
         # faded; the keys copy that.
@@ -5207,7 +5264,7 @@ def _metric_views(
                 linestyle=key_dashes(before_width),
                 linewidth=before_width,
                 alpha=0.45 if dense else 1.0,
-                label="before trimming",
+                label="before trimming" if dense else "before trimming (open markers)",
             ),
             Line2D(
                 [],
@@ -5215,7 +5272,7 @@ def _metric_views(
                 color=NEUTRAL_COLOR,
                 linestyle="-",
                 linewidth=after_width,
-                label="after trimming",
+                label="after trimming" if dense else "after trimming (filled markers)",
             ),
         ]
 
@@ -5480,11 +5537,13 @@ def _metric_views(
                         alpha=0.45 if dense else 1.0,
                         marker=marker,
                         # Larger than the filled marker after trimming: where the two values
-                        # coincide, the open marker stays a ring around the filled one.
+                        # coincide, the open marker stays a ring around the filled one, with a
+                        # white gap of about 0.5 points between the ring and a dark dot (edge
+                        # widths as in DesignOptRs).
                         markersize=1.4 * size,
                         markerfacecolor="white",
                         markeredgecolor=marker_edge,
-                        markeredgewidth=1.2,
+                        markeredgewidth=0.85,
                         label=item_label(index),
                     ),
                 )
@@ -5501,7 +5560,8 @@ def _metric_views(
                         marker=marker,
                         markersize=size,
                         markeredgecolor=marker_edge,
-                        markeredgewidth=1.0,
+                        # Only a light marker needs a darker edge to stand out on white.
+                        markeredgewidth=0.6 if light else 0.0,
                         label=item_label(index),
                         # Later items lie on top of the larger markers of earlier ones.
                         zorder=2.5 + 0.01 * index,
@@ -7000,17 +7060,16 @@ def _metric_views(
             # _stage_slots), in every timing view.
             slots = _stage_slots([label for label, _ in major])
             # The time of each iteration that no stage records. One rule for all three time
-            # views: it is reported once its sum reaches 0.1 % of the run time, so the stage
-            # times of every view add up to the same run time. Below 2 % the per-iteration
-            # views give it as a note, not as a layer.
+            # views: it is reported once its sum exceeds a millionth of the run time (above the
+            # rounding of the time sums), so the stage times of every view add up to the run
+            # time that the view states. Below 2 % the per-iteration views give it as a note,
+            # not as a layer.
             unattributed_time = (
                 np.clip(iteration_time - attributed, 0.0, None)
                 if stacked and iteration_time is not None and attributed is not None
                 else np.zeros(count)
             )
-            show_unattributed = bool(
-                stacked and float(np.sum(unattributed_time)) > 0.001 * run_time
-            )
+            show_unattributed = bool(stacked and float(np.sum(unattributed_time)) > 1e-6 * run_time)
             unattributed_sum = float(np.sum(unattributed_time))
             unattributed_factor, unattributed_unit = _time_unit(unattributed_sum)
             unattributed_label = (

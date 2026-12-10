@@ -945,8 +945,9 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
     figure : Figure
         Figure to annotate.
     notes : sequence of str
-        Explanations, one per line; long notes wrap at the figure width (about 96 characters
-        at the full width and 64 at one column), so the caption never runs past the figure
+        Explanations, one per line; long notes wrap clause by clause at the figure width
+        (about 96 characters at the full width and 64 at one column; see
+        :func:`designoptpy.sso.plotting._wrapped`), so the caption never runs past the figure
         edges.
     """
     if notes:
@@ -954,26 +955,14 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
         # character is about 0.48 text sizes wide.
         size = text_size("note")
         characters = int(72.0 * _LAYOUT.get().width / (0.48 * size))
-        # Text wrapping breaks only at plain spaces: a no-break space keeps a name and its
-        # method, such as "v2 (component)", on one line.
-        lines: list[str] = []
-        for note in notes:
-            wrapped = textwrap.wrap(note.replace(" (", "\u00a0("), characters)
-            head, comma, tail = wrapped[-2].rpartition(", ") if len(wrapped) > 1 else ("", "", "")
-            if (
-                comma
-                and len(wrapped[-1].split()) <= 2
-                and len(tail) + 1 + len(wrapped[-1]) <= characters
-            ):
-                # A short last line breaks the clause before it: the line breaks after the
-                # last comma above it instead.
-                wrapped[-2:] = [f"{head},", f"{tail} {wrapped[-1]}"]
-            elif len(wrapped) > 1 and " " not in wrapped[-1]:
-                # A last line of one word takes the last word of the line above it.
-                kept, _, word = wrapped[-2].rpartition(" ")
-                if kept:
-                    wrapped[-2:] = [kept, f"{word} {wrapped[-1]}"]
-            lines.extend(line.replace("\u00a0", " ") for line in wrapped)
+        from .plotting import _wrapped
+
+        # A no-break space keeps a name and its method, such as "v2 (component)", on one line.
+        lines = [
+            line.replace("\u00a0", " ")
+            for note in notes
+            for line in _wrapped(note.replace(" (", "\u00a0("), characters).split("\n")
+        ]
         # A caption that replaces an earlier one adds only its extra lines; a new caption
         # also adds the gap above it.
         earlier = figure.get_supxlabel()
@@ -2907,12 +2896,38 @@ def _name_guide_at(
     )
 
 
+# A marker part of at most half a pixel at 100 dpi (0.36 pt) does not show beside the dark outline
+# of the marker above it, so a marker that leaves only such a part is hidden.
+_HIDDEN_TOLERANCE = 0.36
+
+
+def _outline(style: Mapping[str, Any], edge: float | None = None) -> tuple[str, float, float]:
+    """Return the shape, inner radius, and outer radius in points of a drawn run marker.
+
+    ``style`` holds the ``marker``, ``markersize``, and ``markeredgewidth`` of the marker;
+    ``edge`` replaces the edge width, as for the open markers drawn over filled ones. The inner
+    radius is the radius of the largest circle (``"o"``) or the distance from the center to a
+    side (``"D"``) that the marker covers; the outer radius is the radius of the smallest circle
+    around it. Both include half the edge width. Other shapes count as their inscribed circle.
+    """
+    marker = str(style.get("marker", "o"))
+    size = float(style.get("markersize", plt.rcParams["lines.markersize"]))
+    width = float(
+        style.get("markeredgewidth", plt.rcParams["lines.markeredgewidth"])
+        if edge is None
+        else edge
+    )
+    outer = 0.5 * size if marker == "o" else 0.5 * size * np.sqrt(2.0)
+    return marker, 0.5 * (size + width), outer + 0.5 * width
+
+
 def _count_hidden(
     axes: Sequence[Axes],
     shown: tuple[np.ndarray, ...],
     context: tuple[np.ndarray, ...],
-) -> bool:
-    """Write "+n" beside each marker that hides n context runs, with their values if they differ.
+    outlines: tuple[Sequence[tuple[str, float, float]], Sequence[tuple[str, float, float]]],
+) -> tuple[bool, set[str]]:
+    """Write "+n" beside each marker that hides n context runs, with what the marker does not show.
 
     Parameters
     ----------
@@ -2925,46 +2940,67 @@ def _count_hidden(
     context : tuple of numpy.ndarray
         The same values of the context runs: the ``All`` runs that are not ``Individual``
         runs.
+    outlines : tuple of two sequences of (str, float, float)
+        Shape, inner radius, and outer radius in points (:func:`_outline`) of each marker of
+        ``shown`` and of ``context``, as drawn.
 
     Returns
     -------
-    bool
-        Whether any panel got a count, so the caller explains it in the caption.
+    tuple of (bool, set of str)
+        Whether any panel got a count, and the fill clauses written (``"open"``,
+        ``"filled"``), so the caller explains them in the caption.
 
     Notes
     -----
-    A context run is hidden when its point lies within 0.75 points of a marker: the marker,
-    which is at least as large, covers it completely. A marker that only overlaps another one
-    stays partly visible, so it is not counted. A shown run covers context runs first; context
-    runs that cover each other form a stack under the first of them. The count gives the values of
-    the hidden runs when their text differs from the text of the covering marker, for example
-    "+4: 0.980 to 1.000": a count alone would read as "n more runs with this value". The check
-    uses the display positions before the final layout, which differ from the final ones only
-    by a small scale.
+    A context run is hidden when its marker lies inside the outline of a marker drawn above it,
+    within ``_HIDDEN_TOLERANCE``: a circle of outer radius ``r`` at the distance ``d`` lies in a
+    circle of inner radius ``a`` when ``d + r <= a``, and in a diamond of inner radius ``a``
+    when ``(|dx| + |dy|) / sqrt(2) + r <= a``. A marker that stays partly visible is not
+    counted. Shown runs lie above all context runs, and open context markers above filled ones
+    (later points of one kind above earlier ones), so each context run goes to the first marker
+    above it that covers it. The count gives the values of the hidden runs where their text
+    differs from the text of the covering marker, for example "+4: 0.980 to 1.000": a count
+    alone would read as "n more runs with this value". It also gives the number of hidden runs
+    whose fill differs from the covering marker, for example "+1 (1 open)": the fill encodes the
+    purity in every panel. The check uses the display positions before the final layout, which
+    differ from the final ones only by a small scale.
     """
     if not context[0].size:
-        return False
+        return False, set()
     written = False
+    fills: set[str] = set()
     formats = (
         _fixed_decimals,
         _count_texts,
         lambda values: [f"{float(value):.3f}" for value in values],
     )
+    shapes = [*outlines[0], *outlines[1]]
+    is_open = np.concatenate((shown[3], context[3])) < 1.0
+    count = len(shown[0])
+    # Context runs from the topmost drawn one down: open markers above filled ones, later
+    # points of one plot call above earlier ones.
+    order = sorted(
+        range(count, count + len(context[0])), key=lambda index: (not is_open[index], -index)
+    )
     for row, axis in enumerate(axes):
         figure = cast(Figure, axis.get_figure(root=True))
-        tolerance = 0.75 * figure.dpi / 72.0
+        points_per_pixel = 72.0 / figure.dpi
         values = np.concatenate((shown[row + 1], context[row + 1]))
         texts = formats[row](values)
         positions = np.concatenate((shown[0], context[0]))
         finite = np.isfinite(positions) & np.isfinite(values)
-        points = axis.transData.transform(np.column_stack((positions, values)))
-        # Each stack: the position of its covering marker, then the hidden context positions.
-        stacks: list[list[int]] = [[index] for index in range(len(shown[0])) if finite[index]]
-        for index in range(len(shown[0]), len(values)):
+        points = axis.transData.transform(np.column_stack((positions, values))) * points_per_pixel
+
+        # Each stack: its covering marker, then the hidden context runs.
+        stacks: list[list[int]] = [[index] for index in range(count) if finite[index]]
+        for index in order:
             if not finite[index]:
                 continue
             for stack in stacks:
-                if float(np.hypot(*(points[index] - points[stack[0]]))) < tolerance:
+                shape, inner, _ = shapes[stack[0]]
+                dx, dy = np.abs(points[index] - points[stack[0]])
+                distance = (dx + dy) / np.sqrt(2.0) if shape == "D" else np.hypot(dx, dy)
+                if distance + shapes[index][2] <= inner + _HIDDEN_TOLERANCE:
                     stack.append(index)
                     break
             else:
@@ -2982,6 +3018,11 @@ def _count_hidden(
                     if texts[lowest] == texts[highest]
                     else f"{texts[lowest]} to {texts[highest]}"
                 )
+            other_fill = sum(1 for index in hidden if is_open[index] != is_open[top])
+            if other_fill:
+                fill = "filled" if is_open[top] else "open"
+                fills.add(fill)
+                text += f" ({other_fill} {fill})"
             style: dict[str, Any] = {
                 "textcoords": "offset points",
                 "fontsize": text_size("text"),
@@ -2990,11 +3031,12 @@ def _count_hidden(
             }
             xy = (float(positions[top]), float(values[top]))
             label = axis.annotate(text, xy=xy, xytext=(6.0, 5.0), ha="left", va="bottom", **style)
-            # A count that would leave the figure on the right stands below left of its marker.
-            if label.get_window_extent().x1 > figure.bbox.x1 - 4.0:
+            # A count that would leave the axes on the right stands below left of its marker, so
+            # the layout does not narrow the axes for it.
+            if label.get_window_extent().x1 > axis.get_window_extent().x1:
                 label.remove()
                 axis.annotate(text, xy=xy, xytext=(-6.0, -5.0), ha="right", va="top", **style)
-    return written
+    return written, fills
 
 
 def _executed_growth_rate(metrics: BoxRunMetrics) -> float | None:
@@ -3464,10 +3506,31 @@ def _sensitivity_figures(
         figure.align_ylabels(axes)
         context = [index for index in related if index not in individual]
         shown = [reference_index, *(index for index in individual if index != reference_index)]
-        if _count_hidden(axes, values(shown, option_value), values(context, option_value)):
+        shown_values = values(shown, option_value)
+        context_values = values(context, option_value)
+        # The outline of each marker as drawn: open markers get their own edge width.
+        individual_outline = (_outline(individual_style), _outline(individual_style, _line(1.2)))
+        context_outline = (_outline(all_style), _outline(all_style, _line(1.0)))
+        counted, fills = _count_hidden(
+            axes,
+            shown_values,
+            context_values,
+            (
+                [
+                    _outline(reference_style, _line(1.2)),
+                    *(individual_outline[bool(purity < 1.0)] for purity in shown_values[3][1:]),
+                ],
+                [context_outline[bool(purity < 1.0)] for purity in context_values[3]],
+            ),
+        )
+        if counted:
             figure_notes.append(
                 "+n: n more runs hidden under the marker, with their values where they differ"
             )
+        if "open" in fills:
+            figure_notes.append("(k open): k of the hidden runs have a last sample purity below 1")
+        if "filled" in fills:
+            figure_notes.append("(k filled): k of the hidden runs have a last sample purity of 1")
         # Each panel needs the option value of a run and one of its last values.
         figure_notes.extend(_omission_lines([_item_count("runs", all_values, shared=True)]))
         _legend_above(
@@ -4765,7 +4828,13 @@ def _final_values_figure(
             _two_ticks(axes[0])
         else:
             axes[0].xaxis.set_major_locator(tick_locator(5))
-    _write_row_values(axes[0], measures, row_positions, _fixed_decimals(measures))
+    _write_row_values(
+        axes[0],
+        measures,
+        row_positions,
+        _fixed_decimals(measures),
+        guides=[guide for guide, _, _ in guides],
+    )
     _fraction_axis(axes[1], "x")
     _write_row_values(
         axes[1], purities, row_positions, [f"{float(purity):.3f}" for purity in purities]
@@ -4944,14 +5013,20 @@ def _two_ticks(axis: Axes) -> None:
 
 
 def _write_row_values(
-    axis: Axes, values: np.ndarray, positions: np.ndarray, texts: Sequence[str]
+    axis: Axes,
+    values: np.ndarray,
+    positions: np.ndarray,
+    texts: Sequence[str],
+    *,
+    guides: Sequence[float] = (),
 ) -> None:
     """Write the value of each dot of a dot chart beside it, inside the axes.
 
     The text stands right of its dot, or left of it when the dot lies in the right quarter
     of the panel, so no text leaves the axes. A one-column panel is too narrow for a fixed
     rule: there the text stands where its measured width fits inside the axes, right first,
-    and on the side with more room when it fits on neither side.
+    and on the side with more room when it fits on neither side. A text that a vertical guide
+    line would cross moves away from its dot until it starts past the line.
 
     Parameters
     ----------
@@ -4964,14 +5039,17 @@ def _write_row_values(
         Vertical position of each row.
     texts : sequence of str
         Text of each row.
+    guides : sequence of float, default=()
+        Horizontal positions of vertical guide lines, such as the measure of the reference run.
     """
     to_fraction = axis.transScale + axis.transLimits
     figure = cast(Figure, axis.get_figure(root=True))
     narrow = _one_column()
     # Gap between the dot center and the text, in points: clear of the dot's marker.
     offset = _mark(7.0)
-    if narrow:
-        # The axes width after the layout, so the measured fit holds in the saved figure.
+    points = figure.dpi / 72.0
+    if narrow or len(guides):
+        # The axes width after the layout, so the measured places hold in the saved figure.
         figure.draw_without_rendering()
     for value, row, text in zip(values, positions, texts, strict=True):
         if not np.isfinite(value):
@@ -5000,6 +5078,17 @@ def _write_row_values(
             right = fits_right or (not fits_left and frame.x1 - dot >= dot - frame.x0)
             label.xyann = (offset if right else -offset, 0.0)
             label.set_horizontalalignment("left" if right else "right")
+        extent = Text.get_window_extent(label)
+        for guide in guides:
+            line = float(axis.transData.transform((guide, 0.0))[0])
+            if extent.x0 - points <= line <= extent.x1 + points:
+                # The text starts 3 points past the line, on the side of the text.
+                dot = float(axis.transData.transform((float(value), 0.0))[0])
+                shift = (line - dot) / points + (
+                    3.0 if label.get_horizontalalignment() == "left" else -3.0
+                )
+                label.xyann = (shift, 0.0)
+                extent = Text.get_window_extent(label)
 
 
 def plot_batch_box_metrics(
