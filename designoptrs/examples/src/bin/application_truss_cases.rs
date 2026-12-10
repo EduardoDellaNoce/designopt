@@ -523,10 +523,12 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
     let natural = band + 2.0 * f64::from(panel_size[1]);
     let figure_height = f64::from(nearest_shape_height(2 * panel_size[0], natural));
     let panel_height = ((figure_height - band) / 2.0).round() as u32;
+    // The title of a panel is a panel title: it takes the axis-label size, below the grid title.
     let panel_figure = |title: &str| FigureOptions {
         title: title.into(),
         width: panel_size[0],
         height: panel_height,
+        title_font_size: FigureOptions::default().label_font_size,
         ..Default::default()
     };
     // One scale for the three drawings: the panels share the extent of the deformation panel, which holds the

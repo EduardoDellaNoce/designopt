@@ -311,6 +311,11 @@ pub struct TrussStructureOptions {
     /// panels of one truss. Not used on 2D axes. Default: `None`, which fits the box to the drawn
     /// primitives.
     pub scene_limits: Option<[[f64; 2]; 3]>,
+    /// On 2D axes, lower the figure height to the drawing: one screen scale on both axes leaves a
+    /// wide truss a lower data area, and the blank bands above and below it go. The width stays.
+    /// Use it for a figure that stands alone; a panel of a figure grid keeps its size. Not used
+    /// in 3D. Default: `false`.
+    pub fit_height: bool,
 }
 
 impl Default for TrussStructureOptions {
@@ -338,6 +343,7 @@ impl Default for TrussStructureOptions {
             legend_only: false,
             camera: None,
             scene_limits: None,
+            fit_height: false,
         }
     }
 }
@@ -1646,6 +1652,15 @@ fn draw_plane(
         ..Decor::default()
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
+    // The data area of a wide truss is lower than its room; a fitted figure drops the difference.
+    let blank = (canvas.room_height - canvas.height).floor();
+    if style.fit_height && blank >= 1.0 {
+        let fitted = FigureOptions {
+            height: figure.height - blank as u32,
+            ..figure.clone()
+        };
+        canvas = Canvas::new(&fitted, axes, x, y, &decor)?;
+    }
     if let Some(extent) = &plan.wall {
         let (wx, y1) = canvas.point(style.wall_position, extent[0][0]);
         let (_, y2) = canvas.point(style.wall_position, extent[0][1]);

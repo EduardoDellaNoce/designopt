@@ -70,9 +70,9 @@ pub struct BatchMeasureScale {
     /// Divisor of `measure_before_trim`, finite and positive. Default: `None` (the raw measure).
     pub normalization: Option<f64>,
     /// Measure axis label of the history view; a line break starts a second line. Default:
-    /// `"measure V"`.
+    /// `"measure $V$"`.
     pub history_label: String,
-    /// Measure axis label of the last-value views. Default: `"last measure V"`.
+    /// Measure axis label of the last-value views. Default: `"last measure $V$"`.
     pub final_label: String,
     /// Caption lines, in order, before the notes of each view. Default: the one line
     /// `"$V$: measure before trimming, in the units of the design space"`.
@@ -91,8 +91,8 @@ impl Default for BatchMeasureScale {
     fn default() -> Self {
         Self {
             normalization: None,
-            history_label: "measure V".into(),
-            final_label: "last measure V".into(),
+            history_label: "measure $V$".into(),
+            final_label: "last measure $V$".into(),
             notes: vec![MEASURE_NOTE.into()],
             measure_reference: None,
         }
@@ -2494,10 +2494,23 @@ fn final_view(
     }
     let groups = run_groups(runs);
     let height = (20.0 * count as f64 + 24.0) * column.height_scale().max(0.8);
-    let weights = if single {
-        vec![1.25, 0.75, 1.25]
-    } else {
-        Vec::new()
+    // The data widths, not the cells, follow the shares (equal, or 1.25 : 0.75 : 1.25 at single
+    // width): each cell adds the margin of its panel, so the run names of the first panel do not
+    // narrow its data area.
+    let shares = if single { [1.25, 0.75, 1.25] } else { [1.0; 3] };
+    let weights: Vec<f64> = {
+        let text = FrameText::of(figure.text);
+        let margins: Vec<f64> = panels
+            .iter()
+            .map(|panel| left_margin(panel, height, text) + right_margin(panel, height, text))
+            .collect();
+        let unit =
+            ((figure.width - margins.iter().sum::<f64>()) / shares.iter().sum::<f64>()).max(20.0);
+        margins
+            .iter()
+            .zip(shares)
+            .map(|(margin, share)| share * unit + margin)
+            .collect()
     };
     for (index, panel) in panels.iter_mut().enumerate() {
         panel.grid = false;
@@ -2947,14 +2960,15 @@ fn sensitivity_figure(
         });
     }
     // Points of every panel.
-    // An open context point has a white face, as the open markers of the runs.
+    // An open context point has a white face, as the open markers of the runs, and a wider edge,
+    // so the small open marker still reads as open.
     let context_paint = |is_open: bool| GlyphPaint {
         fill: Some(if is_open {
             crate::style::BACKGROUND_COLOR
         } else {
             CONTEXT_COLOR
         }),
-        edge: Some((GUIDE_COLOR, 0.6)),
+        edge: Some((GUIDE_COLOR, if is_open { 1.0 } else { 0.6 })),
         opacity: 1.0,
     };
     let blue = item_color(0);
@@ -3039,12 +3053,13 @@ fn sensitivity_figure(
     {
         let totals: Vec<f64> = related.iter().map(|p| p[2]).chain([costs[0]]).collect();
         let text = count_texts(&totals).pop().unwrap_or_default();
+        // The total belongs to the runs on the line only; other runs can differ.
         panels[1].marks.push(Mark::Text {
             x: Pos::Data(last[0]),
             y: Pos::Data(costs[0]),
             dx: -6.0,
             dy: -5.0,
-            text: format!("all: {text}"),
+            text: format!("joined runs: {text}"),
             anchor: Anchor::End,
             color: DARK_TEXT,
             size: sizes.text,
@@ -3070,23 +3085,53 @@ fn sensitivity_figure(
         else {
             continue;
         };
-        let hidden = others
+        let hidden: Vec<f64> = others
             .iter()
-            .filter_map(|p| screen(panel, [p[0], p[k]], width, heights[row]))
-            .filter(|(x, y)| (x - rx).abs() < tolerance && (y - ry).abs() < tolerance)
-            .count();
-        if hidden > 0 {
+            .filter(|p| {
+                screen(panel, [p[0], p[k]], width, heights[row])
+                    .is_some_and(|(x, y)| (x - rx).abs() < tolerance && (y - ry).abs() < tolerance)
+            })
+            .map(|p| p[k])
+            .collect();
+        if !hidden.is_empty() {
             hidden_note = true;
+            // Hidden runs whose values read differently from the reference value give their
+            // range, so "+n" never hides a different value (such as a purity below 1).
+            let texts = hidden_value_texts(k, &hidden, reference[k]);
+            let (reference_text, hidden_texts) = texts.split_last().expect("reference text");
+            let text = match (
+                hidden_texts.iter().min_by(|a, b| a.1.total_cmp(&b.1)),
+                hidden_texts.iter().max_by(|a, b| a.1.total_cmp(&b.1)),
+            ) {
+                (Some(low), Some(high))
+                    if hidden_texts.iter().any(|(t, _)| t != &reference_text.0) =>
+                {
+                    if low.0 == high.0 {
+                        format!("+{}: {}", hidden.len(), low.0)
+                    } else {
+                        format!("+{}: {} to {}", hidden.len(), low.0, high.0)
+                    }
+                }
+                _ => format!("+{}", hidden.len()),
+            };
+            // The note starts right of the marker; when it would pass the right margin, it ends
+            // left of the marker instead.
+            let room = width + right_margin(panel, heights[row], FrameText::of(figure.text));
+            let fits_right = rx + 6.0 + text_width(&crate::escape(&text), sizes.text) <= room;
             figure.rows[row].panels[0].marks.push(Mark::Text {
                 x: Pos::Data(reference[0]),
                 y: Pos::Data(reference[k]),
-                dx: 6.0,
+                dx: if fits_right { 6.0 } else { -6.0 },
                 dy: -5.0,
-                text: format!("+{hidden}"),
-                anchor: Anchor::Start,
+                text,
+                anchor: if fits_right {
+                    Anchor::Start
+                } else {
+                    Anchor::End
+                },
                 color: NEUTRAL_COLOR,
-                // 11 pixels beside the 12-pixel general text.
-                size: sizes.text * 11.0 / 12.0,
+                // The general text size, as the value labels of the purity panel.
+                size: sizes.text,
                 clip: false,
             });
         }
@@ -3130,10 +3175,12 @@ fn sensitivity_figure(
         radius: REFERENCE_MARKER,
     });
     if !others.is_empty() {
+        // The key copies the drawn state, as the key of the joined runs does.
+        let others_open = others.iter().all(|p| p[3] < 1.0);
         figure.legend.push(Key::Glyph {
             text: "other runs (other options differ)".into(),
             shape: MarkerShape::Circle,
-            paint: context_paint(false),
+            paint: context_paint(others_open),
             radius: CONTEXT_MARKER,
         });
     }
@@ -3153,11 +3200,26 @@ fn sensitivity_figure(
     }
     figure.notes.extend(mark_notes);
     if hidden_note {
-        figure
-            .notes
-            .push("+n: n other runs hidden under the reference marker".into());
+        figure.notes.push(
+            "+n: n more runs hidden under the reference marker, with their values where they differ"
+                .into(),
+        );
     }
     figure
+}
+
+/// Return the texts of the values of runs hidden under the reference marker in panel `k` (1
+/// measure, 2 evaluations, 3 purity), with the reference value last, each with its value. The
+/// texts use the precision of the panel labels: three decimals for purity, the count rule for
+/// evaluations, and three significant digits for the measure.
+fn hidden_value_texts(k: usize, hidden: &[f64], reference: f64) -> Vec<(String, f64)> {
+    let values: Vec<f64> = hidden.iter().copied().chain([reference]).collect();
+    let texts: Vec<String> = match k {
+        3 => values.iter().map(|v| format!("{v:.3}")).collect(),
+        2 => count_texts(&values),
+        _ => values.iter().map(|v| number(*v)).collect(),
+    };
+    texts.into_iter().zip(values).collect()
 }
 
 /// Return a case ID or option name as one portable, distinct folder name.

@@ -392,8 +392,8 @@ fn main() -> Result<()> {
                 ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
             },
             &AxesOptions {
-                x_label: "x1".into(),
-                y_label: "x2".into(),
+                x_label: "$x_1$".into(),
+                y_label: "$x_2$".into(),
                 x_limits: Some((DESIGN_SPACE.0[0], DESIGN_SPACE.1[0])),
                 y_limits: Some((DESIGN_SPACE.0[1], DESIGN_SPACE.1[1])),
                 equal_aspect: Some(true),

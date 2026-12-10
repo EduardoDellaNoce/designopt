@@ -930,8 +930,8 @@ struct Stage<'a> {
 
 /// Draw a grid of stage panels with three columns below one legend of the region and the sample classes.
 ///
-/// Inputs: the stages in row order (three per row), the two axis labels, the limits of both axes, and the legend title,
-/// which states the label rule. Each region is classified on a grid of its plot envelope with step [`STAGE_STEP`]
+/// Inputs: the stages in row order (three per row), the two axis labels, the limits of both axes, and the note below
+/// the panels, which states the label rule. Each region is classified on a grid of its plot envelope with step [`STAGE_STEP`]
 /// (`region_slice`) and drawn as a blue fill at opacity 0.25 with a darker blue edge of width 1. Acceptable samples
 /// are green circles, not acceptable samples red crosses. The legend names the region once as "candidate region",
 /// because the same figure shows fitted, grown, trimmed, and updated regions and the panel titles name the stage, and
@@ -942,7 +942,7 @@ fn stage_figure(
     stages: &[Stage<'_>],
     axis_labels: [&str; 2],
     limits: [f64; 2],
-    legend_title: &str,
+    note: &str,
 ) -> Result<SvgPlot> {
     let style = RegionStyle {
         fill: BLUE,
@@ -1005,10 +1005,12 @@ fn stage_figure(
     }
     let legend = EvolutionLegend {
         show: true,
-        title: legend_title.to_owned(),
+        title: String::new(),
         states: Some(Vec::new()),
         classes: Some(classes),
         region_label: Some("candidate region".into()),
+        // The note style of the figure, as in DesignOptPy: the rule is not a legend entry.
+        notes: vec![note.to_owned()],
     };
     let columns = stages.len().clamp(1, 3);
     let width = 1020;
@@ -1055,13 +1057,13 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
             title: format!("{method}: grown by {}", short_number(item.growth_rate)),
         });
     }
-    // The panels of a row show one set of samples again, so the count note counts marks; the legend
-    // title names the samples once.
+    // The panels of a row show one set of samples again, so the count note counts marks; the note
+    // names the samples once.
     let shared = lessons
         .iter()
         .all(|item| item.samples == lessons[0].samples);
     let count = lessons.first().map_or(0, |item| item.samples.nrows());
-    let mut legend_title = format!(
+    let mut note = format!(
         "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]; the same {count} samples in {}",
         if shared { "every panel" } else { "each row" }
     );
@@ -1070,10 +1072,10 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
             .iter()
             .all(|item| item.growth_rate == first.growth_rate)
     {
-        legend_title.push('\n');
-        legend_title.push_str(&growth_note(first.growth_rate, 1.0));
+        note.push('\n');
+        note.push_str(&growth_note(first.growth_rate, 0.0, 1.0));
     }
-    stage_figure(&stages, ["$x_{1}$", "$x_{2}$"], [0.0, 1.0], &legend_title)
+    stage_figure(&stages, ["$x_{1}$", "$x_{2}$"], [0.0, 1.0], &note)
 }
 
 /// Return a number for a figure text with at most six decimals and without trailing zeros, so a product such as
@@ -1083,15 +1085,18 @@ fn short_number(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// Return the legend line that states the growth distance of `rate` (a nonnegative fraction of the design-space
-/// width) for the design-space `width` of the drawn coordinates: the rate as a percentage of the width and the
-/// distance in axis units. The panel titles give the distance alone, so a reader can read it against the axes.
-fn growth_note(rate: f64, width: f64) -> String {
+/// Return the note line that states the growth distance of `rate` (a nonnegative fraction of the design-space width)
+/// for the design-space interval `[lower, upper]` of the drawn coordinates: the distance in axis units, the rate as a
+/// percentage of the width, and the interval (the axes can show less of it). The panel titles give the distance
+/// alone, so a reader can read it against the axes.
+fn growth_note(rate: f64, lower: f64, upper: f64) -> String {
+    let width = upper - lower;
     format!(
-        "grown by: {}% of the design-space width of {}, or {}",
+        "grown by {}: {} % of the design-space width, from ${}$ to ${}$",
+        short_number(rate * width),
         short_number(100.0 * rate),
-        short_number(width),
-        short_number(rate * width)
+        short_number(lower),
+        short_number(upper)
     )
 }
 
@@ -1132,13 +1137,14 @@ fn draw_update(lessons: &[UpdateLesson]) -> Result<SvgPlot> {
 /// Draw the first component (zero-based index 0, named "component 1" in the titles) at the three stages of the trim,
 /// grow, and trim-again lesson: trimmed with the first batch, grown, and trimmed again with the second batch. The
 /// samples are projected on the full-design columns of that component (`x1` and `x3`), and the axes span `[-4, 4]^2`. A projected not acceptable sample can lie inside the drawn region
-/// when component 1 excludes it: the product of the component regions decides membership.
+/// when component 2 excludes it: the product of the component regions decides membership.
 fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
     let columns = &lesson.layout.indices()[0];
     let points = columns_of(&lesson.samples, columns);
     // The growth rate is a fraction of the design-space width of the component.
     let bounds = lesson.candidates[0].bounds();
-    let width = bounds.upper()[0] - bounds.lower()[0];
+    let (lower, upper) = (bounds.lower()[0], bounds.upper()[0]);
+    let width = upper - lower;
     let stages = [
         Stage {
             points: points.clone(),
@@ -1171,9 +1177,11 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
         [names[0].as_str(), names[1].as_str()],
         [-4.0, 4.0],
         &format!(
-            "acceptable: distance of ($x_{{1}}$, $x_{{2}}$, $x_{{3}}$) from the origin at most {}\n{}",
+            "acceptable: distance of ($x_{{1}}$, $x_{{2}}$, $x_{{3}}$) from the origin at most {}\n{}\n\
+             The markers classify full designs. The product region holds a design only when every component region \
+             holds it, so component 2 ($x_{{2}}$) excludes a not acceptable sample inside this region.",
             lesson.acceptance_radius,
-            growth_note(lesson.growth_rate, width)
+            growth_note(lesson.growth_rate, lower, upper)
         ),
     )
 }

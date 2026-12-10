@@ -373,7 +373,7 @@ pub(crate) fn matplotlib_area_factor(shape: MarkerShape) -> f64 {
 /// (a positive-infinity deficit), which is not a finite requirement violation, so it draws no
 /// requirement mark. Default markers shrink above 400 rows (density factor
 /// `max(0.15, min(1, 400 / n))`), so a dense projection stays readable. Default markers have the
-/// size of the DesignOptPy marks, and the dashed guides have a white under-stroke.
+/// size of the DesignOptPy marks. The dashed interval guides lie below the marks.
 /// [`ProjectionData::grid_svg`] draws several pairs below one legend.
 ///
 /// `figure` gives the title, the size, the text sizes, the text interpreter, and the row limit
@@ -1119,6 +1119,11 @@ fn projection_panel(
                 });
             }
         }
+        // The top and right edges outline the band as its legend key is outlined, as in
+        // DesignOptPy.
+        if outside_drawn {
+            panel.edge = Some((OUTSIDE_EDGE, 1.0));
+        }
     }
     let mut keys = Vec::new();
     let mut marks: Vec<Mark> = Vec::new();
@@ -1230,7 +1235,6 @@ fn projection_panel(
     // so a bad sample is never hidden under a good one.
     let valid = marks.pop().expect("the valid layer exists");
     marks.insert(1, valid);
-    panel.marks.extend(marks);
     let mut guides = Vec::new();
     // The interval key comes last, after the box and the band.
     let mut guide_key = None;
@@ -1241,23 +1245,19 @@ fn projection_panel(
         let stroke = Stroke::solid(line.color.unwrap_or(GUIDE_COLOR), width)
             .dashed(&dash.iter().map(|v| v * width).collect::<Vec<_>>())
             .faded(line.opacity.unwrap_or(1.0));
-        // A narrow white under-stroke of the same dashes keeps the grey dashes apart from dense
-        // grey or red marks.
-        let backing = Stroke::exact([0xFF; 3], width + 1.6).dashed(&stroke.dash);
-        for line in [backing, stroke.clone()] {
-            for x in [data.box_lower[0], data.box_upper[0]] {
-                panel.marks.push(Mark::VLine {
-                    x,
-                    stroke: line.clone(),
-                });
-            }
-            for y in [data.box_lower[1], data.box_upper[1]] {
-                panel.marks.push(Mark::HLine {
-                    y,
-                    x: [Pos::Frac(0.0), Pos::Frac(1.0)],
-                    stroke: line.clone(),
-                });
-            }
+        // The interval lines lie below the marks, as in DesignOptPy, so they never cut a mark.
+        for x in [data.box_lower[0], data.box_upper[0]] {
+            panel.marks.push(Mark::VLine {
+                x,
+                stroke: stroke.clone(),
+            });
+        }
+        for y in [data.box_lower[1], data.box_upper[1]] {
+            panel.marks.push(Mark::HLine {
+                y,
+                x: [Pos::Frac(0.0), Pos::Frac(1.0)],
+                stroke: stroke.clone(),
+            });
         }
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
         if !style.interval_label.is_empty() {
@@ -1268,6 +1268,7 @@ fn projection_panel(
             });
         }
     }
+    panel.marks.extend(marks);
     if style.plot_solution_box {
         let line = &style.box_options;
         let default_style = *line == LineOptions::default();

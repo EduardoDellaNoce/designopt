@@ -301,7 +301,7 @@ fn dense_styled_projection_export_lists_the_class_shares_in_the_box() {
             .unwrap()
     };
     let sparse = export(64, false);
-    assert!(!sparse.svg.contains("Inside the solution box"));
+    assert!(!sparse.svg.contains(">Good design: "));
     let dense = export(1600, false);
     assert_eq!(dense.plotted, 1600);
     assert!(dense.svg.contains("overlap at this density; the key lists"));
@@ -311,7 +311,7 @@ fn dense_styled_projection_export_lists_the_class_shares_in_the_box() {
     let empty = export(1600, true);
     assert!(empty.svg.contains("overlap at this density."));
     assert!(!empty.svg.contains("the key lists"));
-    assert!(!empty.svg.contains("Inside the solution box"));
+    assert!(!empty.svg.contains(">Good design: "));
 }
 
 /// The marker area `s`, edge width `linewidths`, and opacity `alpha` reach the styled export in the units of the window.

@@ -103,15 +103,10 @@ fn stage_series(kind: SsoRunKind, timings: &[&IterationTimings]) -> Vec<StageTim
         .collect()
 }
 
-/// Return the display name of a zero-based design variable: "x" with the one-based index in Unicode subscript
-/// digits, such as "x₁" for index 0, as the Python figures write `$x_1$`.
+/// Return the display name of a zero-based design variable in the TeX markup of the figures: an italic "x" with
+/// the one-based index as a subscript, such as `$x_{1}$` for index 0, as the Python figures write `$x_1$`.
 pub fn variable_name(index: usize) -> String {
-    let digits: String = (index + 1)
-        .to_string()
-        .chars()
-        .map(|digit| char::from_u32(0x2080 + digit.to_digit(10).unwrap_or(0)).unwrap_or(digit))
-        .collect();
-    format!("x{digits}")
+    format!("$x_{{{}}}$", index + 1)
 }
 
 /// Return the height of a figure of [`designopt_plotting::EvolutionPanel::grid_svg`] at the nearest figure shape.
@@ -119,7 +114,7 @@ pub fn variable_name(index: usize) -> String {
 /// Inputs: the first panel and the legend of the figure, which give the legend rows
 /// ([`component_evolution_legend_height`] at the figure width), the panel count, the column count (positive), and
 /// the figure width in pixels. The natural height holds the legend, then per row the panel title, a data area, and
-/// the axis bands, then the count note. A data area of two coordinates is a square of the cell width less the axis
+/// the axis bands, then the notes of the legend and the count note. A data area of two coordinates is a square of the cell width less the axis
 /// margins (at least 120 pixels); one of one coordinate is 200 pixels high. The result is the height of the figure
 /// shape nearest to that natural height (`nearest_shape_height`), so every panel keeps about its natural size.
 ///
@@ -147,8 +142,23 @@ pub fn evolution_grid_height(
     } else {
         (f64::from(width) / columns.max(1) as f64 - 80.0).max(120.0)
     };
-    // Bands: 16 pixels above the legend, a title band and the axis bands (77 pixels) per row, and the count note.
-    let natural = 16.0 + legend_rows + rows * (data + 77.0) + 26.0;
+    // Notes: an estimate of the wrapped lines at an average glyph width of half the note size, each line 4 pixels
+    // higher than the size. The shape rounding absorbs the error of the estimate.
+    let size = FigureOptions::default().legend_font_size;
+    let notes: f64 = legend
+        .notes
+        .iter()
+        .flat_map(|note| note.split('\n'))
+        .map(|line| {
+            (0.5 * size * line.chars().count() as f64 / (f64::from(width) - 16.0))
+                .ceil()
+                .max(1.0)
+        })
+        .sum::<f64>()
+        * (size + 4.0);
+    // Bands: 16 pixels above the legend, a title band and the axis bands (77 pixels) per row, the notes, and the
+    // count note.
+    let natural = 16.0 + legend_rows + rows * (data + 77.0) + notes + 26.0;
     Ok(nearest_shape_height(width, natural))
 }
 
@@ -508,7 +518,7 @@ pub struct ComponentEvolutionOptions {
     /// Positive maximum number of panel columns of a series; one coordinate uses one column. Default 3: six
     /// iterations then fill a 3 x 2 grid near the golden ratio.
     pub columns: usize,
-    /// Labels by design variable; `None` gives [`variable_name`] ("x₁" for index 0). They must cover every selected
+    /// Labels by design variable; `None` gives [`variable_name`] (`$x_{1}$` for index 0). They must cover every selected
     /// coordinate. Default `None`.
     pub variable_names: Option<Vec<String>>,
     /// Draw the retained samples of each iteration. Default true.
@@ -1332,6 +1342,7 @@ pub fn component_evolution(
                         states: None,
                         classes: None,
                         region_label: None,
+                        notes: Vec::new(),
                     };
                     let plot = draw_separate(result, panel, &legend, options, (j, *i), &mut work)?;
                     figures.plots.push(NamedPlot {
@@ -1416,6 +1427,7 @@ pub fn component_evolution(
                     states: Some(states.clone()),
                     classes: Some(classes.clone()),
                     region_label: None,
+                    notes: Vec::new(),
                 };
                 let columns = if d == 1 {
                     1

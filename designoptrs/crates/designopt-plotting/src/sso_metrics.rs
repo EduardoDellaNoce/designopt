@@ -81,6 +81,10 @@ const LINE: f64 = 1.8;
 /// Radius in pixels of the primary marker, against which the views state each marker radius (see
 /// [`Run::marker_radius`]).
 const MARKER: f64 = 3.3;
+/// Radius in pixels of the ring around the last-iteration point of `TotalMeasure`.
+const RING_RADIUS: f64 = 5.5;
+/// Primary radius of the diamond of the returned measure (scaled as [`MARKER`]).
+const RETURNED_MARKER: f64 = 4.2;
 /// Natural data-area height of a single-axes view at full width, in pixels. Every view is then
 /// fitted to a shape frame (see [`sso_metric_views`]), so this height sets only the first layout
 /// pass and, for views with three or more rows, the shape that the rows are nearest to.
@@ -1015,6 +1019,8 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         measure_cap(run, reference)
     };
     let label = format!("{} measure $V$", run.region);
+    // The returned measure has its own mark, so the axis holds it as well.
+    let returned = run.history.final_measure.filter(|v| v.is_finite());
     let log_range = log.then(|| {
         let values: Vec<f64> = run
             .before
@@ -1022,6 +1028,7 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             .chain(&run.after)
             .copied()
             .chain(reference)
+            .chain(returned)
             .collect();
         measure_log_range(&values)
     });
@@ -1048,6 +1055,9 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         }
         if let Some(cap) = cap {
             top = cap;
+        }
+        if let Some(r) = returned {
+            top = top.max(1.05 * r);
         }
         AxisSpec::linear(0.0, top, &label)
     };
@@ -1151,22 +1161,36 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             AxisSpec::linear(0.0, top * scale, normalized)
         });
     }
+    // The last iteration has a ring, and a returned measure that differs from it (after the final
+    // leanness, or measured with useful fraction 1) has a diamond: each mark has a legend key.
     let last = run.after[run.n - 1];
+    let mut final_keys = Vec::new();
     if last.is_finite() {
-        let returned = run.history.final_measure.filter(|v| v.is_finite());
         let differs = returned.is_some_and(|r| math_number(r) != math_number(last));
         let final_value = if differs {
             returned.unwrap_or(last)
         } else {
             last
         };
-        let mut lines = if differs {
-            vec![
-                format!("last iteration $V = {}$", math_number(last)),
-                format!("returned $V = {}$", math_number(final_value)),
-            ]
-        } else {
-            vec![format!("final $V = {}$", math_number(last))]
+        let (mut lines, ring_text) = match returned {
+            Some(r) if differs => (
+                vec![
+                    format!("last iteration $V = {}$", math_number(last)),
+                    format!("returned $V = {}$", math_number(r)),
+                ],
+                "last iteration",
+            ),
+            Some(_) => (
+                vec![format!(
+                    "returned $V = {}$ (= last iteration)",
+                    math_number(last)
+                )],
+                "last iteration = returned",
+            ),
+            None => (
+                vec![format!("last iteration $V = {}$", math_number(last))],
+                "last iteration",
+            ),
         };
         if let Some(scale) = run.scale {
             let line = lines.last_mut().expect("one line exists");
@@ -1177,11 +1201,34 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         }
         panel.title_right = lines;
         panel.title_right_color = dark_blue;
+        // Annotation text, not a title: the general text size, as in DesignOptPy.
+        panel.title_right_size = Some(run.text.text);
         panel.marks.push(Mark::Ring {
             point: [run.n as f64, last],
-            radius: 5.5,
+            radius: RING_RADIUS,
             color: dark_blue,
         });
+        final_keys.push(Key::Glyph {
+            text: ring_text.into(),
+            shape: MarkerShape::Circle,
+            paint: open(dark_blue),
+            radius: RING_RADIUS,
+        });
+        if differs {
+            let radius = run.marker_radius(RETURNED_MARKER);
+            panel.marks.push(Mark::Glyphs {
+                points: vec![[run.n as f64, final_value]],
+                shape: MarkerShape::Diamond,
+                radius,
+                paint: filled(dark_blue),
+            });
+            final_keys.push(Key::Glyph {
+                text: "returned box".into(),
+                shape: MarkerShape::Diamond,
+                paint: filled(dark_blue),
+                radius,
+            });
+        }
     }
     panel.top = run.cost_axis();
     figure.legend.push(Key::Line {
@@ -1211,6 +1258,19 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
     }
     if let Some(key) = run.phase_key("consolidation phase") {
         figure.legend.push(key);
+    }
+    figure.legend.extend(final_keys);
+    if run.history.is_using_requirement_spaces {
+        // The configured measure receives the useful fraction of the sample, and the returned
+        // measure receives 1. So V can rise in a trim, and the returned V can lie above every
+        // iteration value.
+        let mut note =
+            "$V$ of an iteration uses the useful fraction of its samples, so trimming can raise it"
+                .to_string();
+        if returned.is_some() {
+            note.push_str("; returned $V$ uses useful fraction 1");
+        }
+        figure.notes.push(note);
     }
     if run.scale.is_some() {
         figure
@@ -1356,6 +1416,15 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     Stroke::solid(edge, run.line_width(0.7))
                         .dashed(&DASHED)
                         .faded(0.45)
+                } else if light {
+                    // A light item keeps its own hue: a dark casing under a core in the exact
+                    // item color, both with the same dashes, as the line after trimming.
+                    let width = run.line_width(1.4);
+                    panel.marks.push(Mark::Line {
+                        points: run.points(values),
+                        stroke: Stroke::solid(edge, width + run.line_width(0.5)).dashed(&DASHED),
+                    });
+                    Stroke::exact(color, width).dashed(&DASHED)
                 } else {
                     Stroke::solid(edge, run.line_width(1.4)).dashed(&DASHED)
                 };
@@ -1386,9 +1455,14 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                         ),
                     });
                 }
+                // The core of a cased light line keeps the exact item color.
                 panel.marks.push(Mark::Line {
                     points: run.points(values),
-                    stroke: Stroke::solid(color, width),
+                    stroke: if light {
+                        Stroke::exact(color, width)
+                    } else {
+                        Stroke::solid(color, width)
+                    },
                 });
                 let points = run.points(values);
                 let marked: Vec<[f64; 2]> = if run.dense {
@@ -1416,7 +1490,11 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 }
             }
             let key_stroke = if after.is_some() {
-                Stroke::solid(color, run.line_width(1.8))
+                // The key shows the core color of the line, which a light item draws exactly.
+                Stroke {
+                    exact: light,
+                    ..Stroke::solid(color, run.line_width(1.8))
+                }
             } else {
                 Stroke::solid(edge, run.line_width(1.4)).dashed(&DASHED)
             };
@@ -1676,8 +1754,9 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
         panel.title_left = format!("$x_{{{}}}$", j + 1);
         let (low, high) = (lower_after[run.n - 1], upper_after[run.n - 1]);
         if low.is_finite() && high.is_finite() {
-            panel.title_right = vec![format!("final [{low:.2}, {high:.2}]")];
+            panel.title_right = vec![format!("last iteration [{low:.2}, {high:.2}]")];
             panel.title_right_color = NEUTRAL_COLOR;
+            panel.title_right_size = Some(run.text.text);
         }
         figure.rows.push(PanelRow {
             height,

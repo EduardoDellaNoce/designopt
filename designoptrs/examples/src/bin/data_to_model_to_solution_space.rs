@@ -106,8 +106,8 @@ use designopt_surrogate::{
     SurrogateModel, UncertaintyKind, cross_validate,
 };
 use designopt_xray::{
-    EvaluatorRegistry, JobControl, MeasureResponse, MeasuresEvaluator, XRayDomain, XRaySession,
-    compute_projections, projection_style,
+    EvaluatorRegistry, JobControl, MarkerCriterion, MeasureResponse, MeasuresEvaluator, XRayDomain,
+    XRaySession, compute_projections, projection_style,
 };
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::SeedableRng;
@@ -1003,8 +1003,17 @@ fn main() -> LessonResult<()> {
                 &labels,
                 columns,
                 &format!(
-                    "{} samples per panel, labeled by the fitted surrogate model; other variables sampled inside the solution box",
-                    config.samples_per_pair
+                    "{} samples per panel, labeled by the fitted surrogate model; other variables sampled inside the solution box{}",
+                    config.samples_per_pair,
+                    // One mark per bad sample: name the rule that picks its requirement.
+                    match config.marker_criterion {
+                        _ if config.quantities.len() < 2 => "",
+                        Some(MarkerCriterion::Worst) =>
+                            "\na bad sample shows its worst violated requirement",
+                        Some(MarkerCriterion::Random) =>
+                            "\na bad sample shows one violated requirement, chosen at random",
+                        None => "",
+                    }
                 ),
                 &style,
                 &FigureOptions {

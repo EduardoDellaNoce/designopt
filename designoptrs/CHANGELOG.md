@@ -49,10 +49,51 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   figure keeps scale 2.
 - The arrow names "∇f" and "d" of the gradient-step view stay inside the data area.
 - The programming-solver dashboards mark each feasible record of the path.
+- `TotalMeasure` of the SSO metric views marks the returned measure with a diamond when it
+  differs from the last iteration, and keys the ring ("last iteration") and the diamond
+  ("returned box"). With requirement spaces in use, a note states that the measure of an
+  iteration uses the sampled useful fraction, so trimming can raise it, and that the returned
+  measure uses useful fraction 1. Equal values read "returned V = ... (= last iteration)", not
+  "final", as in DesignOptPy.
+- `IntervalBounds` writes "last iteration [a, b]", not "final [a, b]", at the annotation size.
+- The item views (`ComponentMeasures`, `IntervalSizeNormalized`) draw a light item, such as
+  component 2, as a dark casing under a core in the exact item color, also for the dashed line
+  before trimming, so its hue differs from item 1.
+- The option sensitivity view names the equal total of the joined runs "joined runs: N", not
+  "all: N", as in DesignOptPy. A "+n" note over hidden runs whose values differ from the reference gives their
+  range, such as "+4: 0.848 to 0.920". The "other runs" key copies the drawn (open) state, and
+  open context markers have a wider edge.
+- `PerformanceComparisonFinal` gives its three panels equal data widths; the run names no
+  longer narrow the first panel.
+- The SSO batch and comparison views write the measure symbol in italics ("measure $V$").
+- A square panel of a fixed-height SSO-frame figure grows to the width of its cell, and a legend
+  beside square panels stands next to them, with the block centered. The X-Ray projection export
+  draws its scatter about twice as large, without the wide gap before the legend.
+- Projection views (`projection_svg`, `grid_svg`) draw the dashed box-interval lines below the
+  marks, without a white under-stroke, so the lines no longer cut the marks.
+- The band outside the design space of a projection view has a gray outline on the top and right
+  edges, as its legend key has, as in DesignOptPy.
+- X-Ray projection exports title the result "Inside the solution box: n of m good (p %)", and the
+  note says that the legend counts all shown samples and the title those inside the box, as in
+  DesignOptPy.
+- `truss_svg` takes `sign_names`; the keys read "<positive name> (solid)" and
+  "<negative name> (dashed)". The truss application example writes "tension (solid)" and
+  "compression (dashed)".
+- `TrussStructureOptions::fit_height` lowers a plane structure figure to its drawing. The
+  movable-node truss figures use it, so they have no blank bands above and below the truss.
+- Examples: the ellipse figures label their axes $x_1$ and $x_2$ in math italics; the component
+  ellipse figure draws each one-variable component interval as a bar beside its axis in the
+  component color and the "product of the component sampling boxes" in purple, as in
+  DesignOptPy. `sso_figures::variable_name` returns TeX markup (`$x_{1}$`). The truss case
+  panels take the axis-label size for their titles. The candidate-region figures write their
+  label rules as notes below the panels; the growth note states the design-space bounds, and the
+  trim-grow-trim note says why a not acceptable sample can lie inside the drawn region. The
+  solution-box projections name the rule that picks the requirement of a bad sample.
+- `EvolutionLegend::notes` writes notes below the panels of an evolution figure.
 - A view without axes that has a color key, such as a 3D truss or scene view, keeps room below
   the data area for the lowest key label. The "−20" label of the twelve-bar truss touched the
   figure edge.
-- The "all: N" total of the option sensitivity view (`batch_sensitivity_svg`) ends at the last
+- The joined-runs total of the option sensitivity view (`batch_sensitivity_svg`) ends at the last
   joined point. It no longer overlaps the "+n" note beside a reference marker at the same option
   value.
 - The Bayesian progress frame (`bayesian_frame_svg`) keeps the band above the acquisition panel

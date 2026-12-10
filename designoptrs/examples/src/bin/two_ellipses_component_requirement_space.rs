@@ -13,8 +13,8 @@
 //! A plain run saves into a new run folder
 //! `RESULTS/two_ellipses_component_requirement_space/YYYY-MM-DD_HH-MM-SS` below the current folder:
 //! `Console Output.txt`, `ellipses_and_components.svg` (both ellipses, the box of the sampling boxes,
-//! the outline of each two-variable component region with `x1` horizontal, and the initial design, with
-//! one screen scale on both axes), the SSO metric views of the search, and `Results.json` (the checked
+//! the interval of each one-variable component as a bar beside its axis, the outline of each two-variable
+//! component region with `x1` horizontal, and the initial design, with one screen scale on both axes), the SSO metric views of the search, and `Results.json` (the checked
 //! inputs, the box of the sampling boxes, the measures, and the termination reason). At its end, the run
 //! opens the figure index.
 //!
@@ -69,7 +69,7 @@ use designopt_examples::lesson_records::{bounds_record, component_reason_text};
 use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
 use designopt_examples::sso_figures::{component_run_history, region_outline_2d};
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{BLUE, FigureColumn, FigureShape, NEUTRAL_COLOR, PURPLE};
+use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, PURPLE, item_color};
 use designopt_plotting::{
     AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SsoMetricOptions,
     diagnostic_svg, sso_metric_views,
@@ -440,8 +440,30 @@ fn main() -> Result<()> {
     // metric views of the search.
     if out.folder().is_some() {
         let mut series = ellipse_series(&ellipses)?;
+        // A one-variable component region is an interval: a bar just inside the axis of its
+        // variable, in the component color of the metric views.
+        for (index, group) in groups.iter().enumerate() {
+            if let [variable] = group[..] {
+                let edge = DESIGN_SPACE.0[1 - variable] + 0.3;
+                let ends = [lower[variable], upper[variable]];
+                series.push(Series2d {
+                    label: format!("component {} ($x_{{{}}}$)", index + 1, variable + 1),
+                    points: ends
+                        .iter()
+                        .map(|&end| {
+                            let mut point = [edge; 2];
+                            point[variable] = end;
+                            point
+                        })
+                        .collect(),
+                    color: item_color(index),
+                    style: SeriesStyle::Line(CoordinateOrder::AsProvided),
+                    dashed: false,
+                });
+            }
+        }
         series.push(Series2d {
-            label: "box of the component sampling boxes".into(),
+            label: "product of the component sampling boxes".into(),
             points: vec![
                 [lower[0], lower[1]],
                 [upper[0], lower[1]],
@@ -449,7 +471,8 @@ fn main() -> Result<()> {
                 [lower[0], upper[1]],
                 [lower[0], lower[1]],
             ],
-            color: BLUE,
+            // Purple: the colors of the metric views name the components.
+            color: PURPLE,
             style: SeriesStyle::Line(CoordinateOrder::AsProvided),
             dashed: false,
         });
@@ -497,8 +520,8 @@ fn main() -> Result<()> {
                 ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
             },
             &AxesOptions {
-                x_label: "x1".into(),
-                y_label: "x2".into(),
+                x_label: "$x_1$".into(),
+                y_label: "$x_2$".into(),
                 x_limits: Some((DESIGN_SPACE.0[0], DESIGN_SPACE.1[0])),
                 y_limits: Some((DESIGN_SPACE.0[1], DESIGN_SPACE.1[1])),
                 equal_aspect: Some(true),

@@ -118,6 +118,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(model.prescribed_displacements().view()),
                 Some(model.node_forces().view()),
                 "axial force (N)",
+                // Axial forces are positive in tension.
+                ["tension", "compression"],
                 // A truss drawing keeps its size: it is drawn to scale, and its geometry sets the frame. The legend
                 // states the magnification of the deformed shape.
                 &FigureOptions {
