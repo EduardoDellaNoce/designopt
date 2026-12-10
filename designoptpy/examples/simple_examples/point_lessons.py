@@ -631,9 +631,9 @@ def plot_point_lesson(
         every inequality and equality (labels and styles of ``plot_constraint_boundaries_2d``,
         identifier ``"constraint-boundary"``), the path of each run (identifier
         ``"search-path-<i>"``), and the analytical minima above the paths (identifier
-        ``"analytical-minima"``). The legend lies under the title, above the axes; its title
-        states what a path marker is and the shade direction of the contours. Figure label
-        ``"<lesson name> search paths"``.
+        ``"analytical-minima"``). The legend lies under the title, above the axes. Its
+        title states what a path marker is and the shade direction of the contours.
+        Figure label ``"<lesson name> search paths"``.
     error_figure : Figure
         ``|f - f*|`` of each path row over its iteration number on a logarithmic axis
         (identifier ``"objective-error-<i>"``). The line data keep exact zeros; the axis masks
@@ -723,12 +723,13 @@ def plot_point_lesson(
             path_figure.suptitle("Best-design paths on objective contours")
             axes.set_xlabel("$x_{1}$")
             axes.set_ylabel("$x_{2}$")
-            # A figure legend outside the axes gets its room from the constrained layout; an
-            # axes legend placed outside an equal-aspect axes would be cut off.
-            legend = path_figure.legend(
+            # The legend lies above the axes and under the figure title; the constrained layout
+            # reserves its height. Its title is a note: what a marker is and the shade direction.
+            legend = axes.legend(
                 handles=handles,
-                loc="outside upper center",
-                ncols=3,
+                loc="lower center",
+                bbox_to_anchor=(0.5, 1.02),
+                ncols=2,
                 title=(
                     "marker: best design of an iteration\nbackground: objective (lighter = lower)"
                 ),
