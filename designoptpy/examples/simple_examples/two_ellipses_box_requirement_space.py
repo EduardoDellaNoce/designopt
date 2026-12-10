@@ -394,12 +394,13 @@ def run(
             # Matplotlib and the plotting views load only when a figure is drawn.
             import matplotlib.pyplot as plt
 
-            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.figures import save_figure, set_omission_note
             from designoptpy.core.plotting.style import (
                 ITEM_COLORS,
                 NEUTRAL_COLOR,
                 figure_size,
                 figure_style,
+                text_size,
             )
             from designoptpy.sso.plotting import plot_box, plot_box_metrics
 
@@ -415,7 +416,7 @@ def run(
                         axes,
                         box,
                         color=ITEM_COLORS[0],
-                        line_width=2.2,
+                        line_width=1.8,
                         label="box requirement space",
                     )
                     axes.plot(
@@ -425,6 +426,8 @@ def run(
                         markersize=9,
                         color=NEUTRAL_COLOR,
                         label="initial design",
+                        # Above the box outline, so the box does not hide an arm of the cross.
+                        zorder=3,
                     )
                     axes.set_xlim(design_space.lower[0], design_space.upper[0])
                     axes.set_ylim(design_space.lower[1], design_space.upper[1])
@@ -433,9 +436,21 @@ def run(
                     axes.set_xlabel("$x_1$")
                     axes.set_ylabel("$x_2$")
                     axes.grid(True)
-                    axes.set_title(f"{rule.value}: box requirement space")
                     # An "outside" legend location needs a figure legend with constrained layout.
-                    figure.legend(loc="outside upper center", ncols=1, frameon=False)
+                    # The title is the legend title, so it stands above the centered legend.
+                    figure.legend(
+                        loc="outside upper center",
+                        ncols=1,
+                        frameon=False,
+                        title=f"{rule.value}: box requirement space",
+                        title_fontsize=text_size("panel_title"),
+                    )
+                    # The rule decides whether the box can leave the physical feasibility
+                    # ellipse; the note says so below the plot.
+                    note = f"{rule.value}: accepted: {accepted}; useful: {useful}"
+                    if rule is not RequirementSpace.OMEGA_1:
+                        note += "\nso the box can hold physically infeasible designs"
+                    set_omission_note(figure, (), footer=note)
                     if run_folder is not None:
                         save_figure(figure, run_folder / "ellipses_and_box.png")
                     # The usual SSO metric views: one figure per metric over the iterations.

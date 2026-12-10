@@ -109,6 +109,7 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.colors import LinearSegmentedColormap, is_color_like, to_hex, to_rgba
 from matplotlib.container import Container
 from matplotlib.figure import Figure
+from matplotlib.font_manager import FontProperties
 from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerBase, HandlerTuple
@@ -2181,9 +2182,7 @@ def _fitted_figure_legend(
         columns -= 1
 
 
-def _center_legend_and_panels(
-    figure: Figure, legend: Legend, notes: Legend | None = None
-) -> None:
+def _center_legend_and_panels(figure: Figure, legend: Legend, notes: Legend | None = None) -> None:
     """Remove the empty bands of a figure legend above square panels and center the block.
 
     Parameters
@@ -4739,8 +4738,9 @@ _BAND_ALPHA = 0.22
 # the bars, which cover it.
 _BAR_HEADROOM = 1.08
 # "< 2 %" in mathematical text. A relation symbol at the start of a formula gets its full
-# space on both sides; the negative thin spaces give it the word spacing of plain text.
-_UNDER_TWO_PERCENT = r"$\!<\!\;2\,\%$"
+# space on both sides; the negative thin spaces give it the word spacing of plain text. The
+# percent sign follows a plain space, as in the bar labels.
+_UNDER_TWO_PERCENT = r"$\!<\!\;2$ %"
 # Grey of the bars of the evaluated samples, drawn at 0.55 opacity.
 _EVALUATED_GREY = "#bbbbbb"
 # Above this many iterations, a marker or a bar per iteration hides the data: lines lose their
@@ -5136,12 +5136,19 @@ def _metric_views(
         # Over many iterations the drawn lines are thinner and the before-trimming line is
         # faded; the keys copy that.
         before_width, after_width = (0.7, 1.0) if dense else (1.2, LINE_WIDTH)
+        # Three whole dashes fill the key: the default dash pattern (3.7 on, 1.6 off, in line
+        # widths) leaves a short last dash at the legend handle length, which reads as a dot.
+        handle = (
+            float(plt.rcParams["legend.handlelength"])
+            * FontProperties(size=plt.rcParams["legend.fontsize"]).get_size_in_points()
+        )
+        unit = handle / (before_width * (3 * 3.7 + 2 * 1.6))
         return [
             Line2D(
                 [],
                 [],
                 color=_NEUTRAL_COLOR,
-                linestyle="--",
+                linestyle=(0, (3.7 * unit, 1.6 * unit)),
                 linewidth=before_width,
                 alpha=0.45 if dense else 1.0,
                 label="before trimming",
@@ -5409,9 +5416,9 @@ def _metric_views(
                     steps,
                     before_columns[:, index],
                     **styled(
-                        # A light item draws its dashed line in its darker shade, which keeps
-                        # contrast on white and in print; the solid line keeps the light hue.
-                        color=edge if light else color,
+                        # A light item keeps its hue on the dashed line too, on the darker
+                        # underlay above, so its color stays apart from the other items.
+                        color=edge if light and dense else color,
                         linestyle="--",
                         linewidth=before_width,
                         alpha=0.45 if dense else 1.0,
@@ -5747,6 +5754,14 @@ def _metric_views(
                 if not log_measure:
                     # The fixed lower limit stops autoscaling, so the range must include the line.
                     axis.set_ylim(0.0, max(axis.get_ylim()[1], 1.08 * reference_measure))
+            # The returned measure is marked too (below), so a linear range includes it.
+            returned_measure = metrics.final_measure
+            if (
+                not log_measure
+                and returned_measure is not None
+                and bool(np.isfinite(returned_measure))
+            ):
+                axis.set_ylim(0.0, max(axis.get_ylim()[1], 1.08 * float(returned_measure)))
             if measure_cap is not None:
                 axis.set_ylim(0.0, measure_cap)
                 _mark_off_scale(axis, steps[off_scale], blue)
@@ -5825,12 +5840,15 @@ def _metric_views(
             )
             if missing is not None:
                 band.append(Line2D([], [], linestyle="none", label=missing))
+            marks: list[LegendHandle] = []
             if count and np.isfinite(after[-1]):
                 last = float(after[-1])
                 returned = metrics.final_measure
-                # The returned measure can differ from the last iteration, for example after a
-                # final leanness step; then the label gives both values. Values that read the
-                # same at the written precision (three significant digits) are written once.
+                # The returned measure can differ from the last iteration: a box run measures
+                # the returned box after final leanness and with useful fraction one, while
+                # each iteration uses its sampled useful fraction (a component run: the product
+                # of the returned regions after final leanness). Then the view marks both. Values that read the same at the written precision
+                # (three significant digits) are written once.
                 differs = (
                     returned is not None
                     and bool(np.isfinite(returned))
@@ -5843,34 +5861,77 @@ def _metric_views(
                         f"returned $V = {_math_number(final)}$",
                     ]
                     if differs
-                    else [f"final $V = {_math_number(last)}$"]
+                    else [f"returned $V = {_math_number(last)}$ (= last iteration)"]
                 )
                 if scale is not None:
                     lines[-1] += rf" ($V/V_{{\mathrm{{ds}}}} = {_math_number(final * scale)}$)"
-                # The final values sit in the title row above the right end of the axes, as in
+                # The values sit in the title row above the right end of the axes, as in
                 # IntervalBounds. There they never cover the curves, which in long runs end at
-                # the same height as any label beside them. A ring marks the point they name.
+                # the same height as any label beside them. A ring marks the last iteration and
+                # a diamond the returned measure; the legend names both marks.
                 # A darker shade of the series color keeps the text contrast high.
                 final_color = to_hex(_darker(blue))
-                axis.plot(
-                    [float(count)],
-                    [last],
-                    linestyle="none",
-                    marker="o",
-                    markersize=8.0,
-                    markerfacecolor="none",
-                    markeredgecolor=final_color,
-                    markeredgewidth=1.2,
-                    zorder=4,
-                    # The last iteration sits near the right spine; the ring may cross it.
-                    clip_on=False,
+                ring_style: dict[str, Any] = {
+                    "linestyle": "none",
+                    "marker": "o",
+                    "markersize": 8.0,
+                    "markerfacecolor": "none",
+                    "markeredgecolor": final_color,
+                    "markeredgewidth": 1.2,
+                }
+                # The last iteration sits near the right spine; the marks may cross it.
+                axis.plot([float(count)], [last], zorder=4, clip_on=False, **ring_style)
+                marks.append(
+                    Line2D(
+                        [],
+                        [],
+                        label="last iteration" if differs else "last iteration = returned",
+                        **ring_style,
+                    )
                 )
+                if differs:
+                    diamond_style: dict[str, Any] = {
+                        "linestyle": "none",
+                        "marker": "D",
+                        "markersize": 6.0,
+                        "markerfacecolor": final_color,
+                        "markeredgecolor": "white",
+                        "markeredgewidth": 0.8,
+                    }
+                    low, high = axis.get_ylim()
+                    if low <= final <= high:
+                        (diamond,) = axis.plot(
+                            [float(count)], [final], zorder=4.1, clip_on=False, **diamond_style
+                        )
+                        # The unclipped mark lies inside the limits; like the ring, it only
+                        # may cross the spine, so it takes no part in the layout.
+                        diamond.set_in_layout(False)
+                    else:
+                        # A range capped for outliers or a log range can leave it out: an
+                        # arrow at the edge then marks it.
+                        _mark_off_scale(
+                            axis, np.asarray([float(count)]), final_color, below=final < low
+                        )
+                    marks.append(Line2D([], [], label="returned box", **diamond_style))
+                    band.append(
+                        Line2D(
+                            [],
+                            [],
+                            linestyle="none",
+                            label=(
+                                "returned $V$: product of the returned regions after final leanness"
+                                if component
+                                else "returned $V$: box after final leanness, with useful "
+                                "fraction 1 (iterations: sampled fraction)"
+                            ),
+                        )
+                    )
                 axis.set_title(
                     "\n".join(lines), loc="right", fontsize=text_size("text"), color=final_color
                 )
             # The top axis relates the measure to the evaluations spent on it.
             cost_axis(axis)
-            finish("TotalMeasure", figure, [[before_line, after_line], band])
+            finish("TotalMeasure", figure, [[before_line, after_line], marks, band])
 
             if component:
                 # Both lines of a component use the same scale: normalized when recorded, else
@@ -5965,11 +6026,13 @@ def _metric_views(
                             pad=5.5,
                         )
                         iteration_axis(panel, label=index == shown - 1)
-                        # The final interval as numbers, in the title row above its right end.
+                        # The interval of the last iteration as numbers, in the title row above
+                        # its right end. It is not the returned box, which final leanness can
+                        # change, so it is named by its iteration.
                         last_lower, last_upper = lower_after[-1, index], upper_after[-1, index]
                         if np.isfinite(last_lower) and np.isfinite(last_upper):
                             panel.set_title(
-                                f"final [{last_lower:.2f}, {last_upper:.2f}]",
+                                f"last iteration [{last_lower:.2f}, {last_upper:.2f}]",
                                 loc="right",
                                 fontsize=text_size("text"),
                                 pad=5.5,
@@ -6552,7 +6615,9 @@ def _metric_views(
                     axis.scatter(
                         purity[exploring],
                         drawn_path[exploring],
-                        s=34 * point_area,
+                        # Circles 5.1 points wide, as in DesignOptRs: the consolidation points
+                        # near the end of the run stay apart.
+                        s=26 * point_area,
                         color=blue,
                         zorder=3,
                         label="exploration",
@@ -6562,7 +6627,7 @@ def _metric_views(
                         drawn_path[~exploring],
                         # The white edge separates the squares from the dark path; a larger
                         # size keeps their visible fill equal to the exploration points.
-                        s=52 * point_area,
+                        s=34 * point_area,
                         marker="s",
                         color=_CONSOLIDATION_POINT_COLOR,
                         edgecolors="white",
@@ -6631,7 +6696,12 @@ def _metric_views(
                 # consolidation iteration, and the first and the last iteration. Each is a
                 # callout away from the points, with a leader to a ring around its point, so
                 # no label can be read as the number of a neighboring point.
-                milestones: list[tuple[int, str]] = [(0, r"first, $k = 1$")]
+                # The last iteration, the result of the run, is placed first, so the other
+                # callouts and their leaders keep clear of it.
+                milestones: list[tuple[int, str]] = (
+                    [(count - 1, rf"last, $k = {count}$")] if count > 1 else []
+                )
+                milestones.append((0, r"first, $k = 1$"))
                 if np.any(np.isfinite(path)):
                     peak = int(np.nanargmax(path))
                     milestones.append((peak, f"largest measure, $k = {peak + 1}$"))
@@ -6641,8 +6711,6 @@ def _metric_views(
                     milestones.append(
                         (exploration_end - 1, f"end of exploration, $k = {exploration_end}$")
                     )
-                if count > 1:
-                    milestones.append((count - 1, rf"last, $k = {count}$"))
                 # One label per point, the first named one kept.
                 labeled: dict[int, str] = {}
                 for index, label in milestones:
@@ -6696,6 +6764,19 @@ def _metric_views(
                     72.0 * axis.get_position().width * figure.get_figwidth(),
                     72.0 * axis.get_position().height * figure.get_figheight(),
                 )
+                if path_range is None and rings:
+                    # A ring around a point near zero would reach below the axis and lose its
+                    # lower part: the axis then starts one ring radius (and a point) below
+                    # zero, and the left spine starts at zero.
+                    low, high = axis.get_ylim()
+                    per_point = (high - low) / final_size[1]
+                    reach = (
+                        float(np.min(drawn_path[rings]))
+                        - (0.5 * float(np.sqrt(ring_area)) + 1.5) * per_point
+                    )
+                    if reach < low:
+                        axis.set_ylim(reach, high)
+                        axis.spines["left"].set_bounds(0.0, high)
                 if count > 1:
                     # Over many iterations the heads take the grey of the path at full
                     # opacity. A head keeps half its length, a marker radius, and 1.5 points
@@ -7254,7 +7335,8 @@ def _metric_views(
                         + (" and time not attributed" if small_unattributed else "")
                         + ", summed in the grey bar above"
                     )
-                    width = 46 if column == "single" else 70
+                    # About the axes width: 4.5 points per character at the note size.
+                    width = 46 if column == "single" else 80
                     # A narrower wrap when the last line would hold a single word.
                     while width > 20 and " " not in _wrapped(detail_title, width).split("\n")[-1]:
                         width -= 4

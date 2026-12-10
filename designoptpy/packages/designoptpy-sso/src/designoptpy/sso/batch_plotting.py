@@ -2977,9 +2977,7 @@ def _count_hidden(
                 "path_effects": [patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
             }
             xy = (float(positions[top]), float(values[top]))
-            label = axis.annotate(
-                text, xy=xy, xytext=(6.0, 5.0), ha="left", va="bottom", **style
-            )
+            label = axis.annotate(text, xy=xy, xytext=(6.0, 5.0), ha="left", va="bottom", **style)
             # A count that would leave the figure on the right stands below left of its marker.
             if label.get_window_extent().x1 > figure.bbox.x1 - 4.0:
                 label.remove()

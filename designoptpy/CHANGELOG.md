@@ -12,6 +12,22 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The batch cost comparison names the non-dominated runs in its caption, and the final-value
   labels use a white halo instead of a white box, so grid lines stay visible. A caption note
   no longer ends with a line of one word.
+- The box metric views mark the returned measure. TotalMeasure draws a diamond at the returned
+  box measure beside the ring of the last iteration, names both in the legend, and explains why
+  they differ: a box run measures the returned box after final leanness with useful fraction 1.
+  A value that both share reads "returned V = ... (= last iteration)". IntervalBounds writes
+  "last iteration [a, b]" instead of "final [a, b]".
+- The size-purity path (NormalizedMeasureSample) places the "last" callout first, so the
+  "first" leader no longer crosses it, keeps a ring near zero inside the axes, and draws smaller
+  points (DesignOptRs sizes), so the consolidation points stay apart.
+- The component-measure views draw the dashed line of a light item (cyan) in its own hue on a
+  darker outline, and the "before trimming" key holds three whole dashes. The TotalTimeElapsed
+  lower-panel note wraps at the axes width and writes "< 2 %" with the spacing of the bar labels.
+  Notes below the panels have the legend line spacing.
+- The two-ellipses examples put the title above the centered legend. The box example notes
+  which designs the requirement-space rule accepts and counts as useful. The component example
+  draws each component region in its ComponentMeasures color (a bar on the axis of a
+  one-variable component) and the product of the component sampling boxes in purple.
 - `plot_projection` has a `box_label` option ("solution box" by default). The hollow-sphere
   projection example names its fixed box "design box": the box holds bad designs.
   `plot_selective_projection` writes its sampling notes centered below the panels in the
