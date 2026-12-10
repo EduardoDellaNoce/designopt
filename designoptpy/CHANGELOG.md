@@ -4,6 +4,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The contour panel of `plot_point_optimization_results` puts its legend in two columns: path
+  symbols, then constraint symbols.
+- The z tick labels of the 3D surface panel are level with their ticks, left of the axis.
+- The Bayesian optimization figure titles are centered over the axes, as their legends are.
 - The genetic-algorithm and differential-evolution stage figures put one legend above each
   stage panel. At the single width, the four stages form a 2 x 2 grid that takes its content
   height, and long legend entries wrap inside their column.

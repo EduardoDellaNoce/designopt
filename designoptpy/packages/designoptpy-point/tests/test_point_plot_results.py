@@ -1135,12 +1135,12 @@ def _gradient_arrows(plot: PlotResult) -> list[Quiver]:
 
 
 def _legend_texts(plot: PlotResult) -> list[str]:
-    """Return the legend entry texts of all axes, in axes order."""
+    """Return the legend entry texts of all axes, in axes order, with line breaks as spaces."""
     texts: list[str] = []
     for axis in plot.axes:
         legend = axis.get_legend()
         if legend is not None:
-            texts.extend(text.get_text() for text in legend.get_texts())
+            texts.extend(" ".join(text.get_text().split("\n")) for text in legend.get_texts())
     return texts
 
 

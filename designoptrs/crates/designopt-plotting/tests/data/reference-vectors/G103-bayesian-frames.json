@@ -70,7 +70,7 @@
      "numerically_zero": false,
      "upper_limit": 1.0,
      "legend": [
-      "95 % interval, mean ± 1.96 σ",
+      "95 % interval, mean ±1.96 σ",
       "objective (true)",
       "surrogate mean",
       "evaluated design"
@@ -157,7 +157,7 @@
      "numerically_zero": false,
      "upper_limit": 0.35065548123428797,
      "legend": [
-      "95 % interval, mean ± 1.96 σ",
+      "95 % interval, mean ±1.96 σ",
       "objective (true)",
       "surrogate mean (updated)",
       "earlier design",
@@ -247,7 +247,7 @@
      "numerically_zero": false,
      "upper_limit": 0.3222393676564403,
      "legend": [
-      "95 % interval, mean ± 1.96 σ",
+      "95 % interval, mean ±1.96 σ",
       "objective (true)",
       "surrogate mean (updated)",
       "earlier design",
@@ -327,7 +327,7 @@
      "numerically_zero": false,
      "upper_limit": 1.0,
      "legend": [
-      "95 % interval, mean ± 1.96 σ",
+      "95 % interval, mean ±1.96 σ",
       "objective (true)",
       "surrogate mean",
       "evaluated design"
@@ -414,7 +414,7 @@
      "numerically_zero": true,
      "upper_limit": 1.0,
      "legend": [
-      "95 % interval, mean ± 1.96 σ",
+      "95 % interval, mean ±1.96 σ",
       "objective (true)",
       "surrogate mean (updated)",
       "earlier design",
@@ -506,7 +506,7 @@
      "numerically_zero": true,
      "upper_limit": 1.0,
      "legend": [
-      "95 % interval, mean ± 1.96 σ",
+      "95 % interval, mean ±1.96 σ",
       "objective (true)",
       "surrogate mean (updated)",
       "earlier design",
@@ -588,7 +588,7 @@
      "numerically_zero": false,
      "upper_limit": 1.0,
      "legend": [
-      "95 % interval, mean ± 1.96 σ",
+      "95 % interval, mean ±1.96 σ",
       "objective (true)",
       "surrogate mean",
       "evaluated design"
@@ -675,7 +675,7 @@
      "numerically_zero": true,
      "upper_limit": 1.0,
      "legend": [
-      "95 % interval, mean ± 1.96 σ",
+      "95 % interval, mean ±1.96 σ",
       "objective (true)",
       "surrogate mean (updated)",
       "earlier design",
@@ -767,7 +767,7 @@
      "numerically_zero": true,
      "upper_limit": 1.0,
      "legend": [
-      "95 % interval, mean ± 1.96 σ",
+      "95 % interval, mean ±1.96 σ",
       "objective (true)",
       "surrogate mean (updated)",
       "earlier design",

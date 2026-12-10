@@ -250,7 +250,7 @@ fn identity_view(
         .map_or(shared, |(low, high)| Axis { low, high });
     let mut legend = vec![if standard_deviation.is_some() {
         LegendEntry {
-            text: "prediction ± 1 standard deviation".into(),
+            text: "prediction ±1 standard deviation".into(),
             handle: Handle::ErrorBar { color: BLUE },
         }
     } else {
@@ -517,7 +517,7 @@ fn residual_view(
     };
     let mut legend = vec![if standard_deviation.is_some() {
         LegendEntry {
-            text: "residual ± 1 standard deviation".into(),
+            text: "residual ±1 standard deviation".into(),
             handle: Handle::ErrorBar { color: BLUE },
         }
     } else {

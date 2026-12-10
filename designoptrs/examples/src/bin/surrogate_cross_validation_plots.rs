@@ -30,7 +30,7 @@
 //!   pairs that the model learns. A full matrix of all five columns (`MatrixPairs::Full`) suits a screen. A scatter
 //!   matrix shows associations, not causes.
 //! - `cross_validation_predictions.svg`: one panel per measure and fold (10 panels, one row per measure and one column
-//!   per fold, in compact 240-pixel panels). A panel plots the observed values of the fold's held-out rows against
+//!   per fold, in compact 197-pixel panels). A panel plots the observed values of the fold's held-out rows against
 //!   their held-out predictions, with the identity line. Its title holds the fold's R-squared and root-mean-square
 //!   error (RMSE).
 //! - `model_sections.svg`: one panel per measure and design variable. A section varies one design variable over its
@@ -286,14 +286,15 @@ fn main() -> Result<()> {
                 metrics: metrics_view(&result.metrics),
                 fold_metrics: &fold_metrics,
             },
-            // Compact panels keep the ten panels (one row per measure) within a screen width.
-            // The two-line fit titles and the axis bands take about 160 pixels of the height, so
-            // 280 pixels leave a square data area wide enough for one tick step on both axes.
+            // Compact panels give the ten panels (one row per measure) the width of the
+            // DesignOptPy figure, about 9.9 in, and its data areas of about 1 in. The tick-label
+            // gutter and the right margin take about 95 pixels of the width, and the two-line fit
+            // titles and the axis bands about 140 pixels of the height.
             &CrossValidationPlotOptions {
                 panels: CrossValidationPanels::PerFold,
                 measure_names: Some(measure_names.clone()),
-                panel_width: 240,
-                panel_height: 280,
+                panel_width: 197,
+                panel_height: 240,
                 ..Default::default()
             },
         )?;

@@ -1635,19 +1635,62 @@ fn note_line_height(line: &str, text: FrameText) -> f64 {
     text.note + 4.0 + if raised { 4.0 } else { 0.0 }
 }
 
-/// Return the accessible name of a figure without a title: the first panel title, or the
-/// vertical-axis label against the horizontal-axis label of the first panel.
+/// Return the accessible name of a figure without a title: the first panel title, or a name
+/// from the axis labels of all panels.
+///
+/// Panels that share one horizontal-axis label give "a, b, and c against x"; panels that share
+/// one vertical-axis label give "a, b, and c against y", with the horizontal labels listed; other
+/// panels list the name of each ([`crate::axes_name`]). So the name of a figure with stacked
+/// panels states every panel, not only the first.
 fn figure_description(figure: &FigureSpec) -> String {
-    let panels = || figure.rows.iter().flat_map(|row| &row.panels);
-    panels()
-        .map(|panel| panel.title_left.clone())
-        .find(|title| !title.trim().is_empty())
-        .or_else(|| {
-            panels()
-                .next()
+    let panels: Vec<&Panel> = figure.rows.iter().flat_map(|row| &row.panels).collect();
+    if let Some(title) = panels
+        .iter()
+        .map(|panel| panel.title_left.trim())
+        .find(|title| !title.is_empty())
+    {
+        return title.to_string();
+    }
+    // The distinct labels of one axis, in panel order.
+    let distinct = |label: fn(&Panel) -> &str| {
+        let mut labels: Vec<&str> = Vec::new();
+        for panel in &panels {
+            let text = label(panel).trim();
+            if !labels.contains(&text) {
+                labels.push(text);
+            }
+        }
+        labels
+    };
+    let list = |items: Vec<&str>| {
+        let items: Vec<&str> = items.into_iter().filter(|i| !i.is_empty()).collect();
+        match items.as_slice() {
+            [] => String::new(),
+            [one] => (*one).to_string(),
+            [first, second] => format!("{first} and {second}"),
+            [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+        }
+    };
+    let (ys, xs) = (
+        distinct(|p| p.y.label.as_str()),
+        distinct(|p| p.x.label.as_str()),
+    );
+    let name = match (ys.len(), xs.len()) {
+        (_, 1) => crate::axes_name(&list(ys), xs[0]),
+        (1, _) => crate::axes_name(ys[0], &list(xs)),
+        _ => {
+            let names: Vec<String> = panels
+                .iter()
                 .map(|panel| crate::axes_name(&panel.y.label, &panel.x.label))
-        })
-        .unwrap_or_else(|| "Figure".into())
+                .collect();
+            list(names.iter().map(String::as_str).collect())
+        }
+    };
+    if panels.is_empty() || name.is_empty() {
+        "Figure".into()
+    } else {
+        name
+    }
 }
 
 /// Lay out and draw a figure on one SVG canvas.
