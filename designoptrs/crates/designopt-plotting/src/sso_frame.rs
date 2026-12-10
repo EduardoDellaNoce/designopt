@@ -2136,7 +2136,8 @@ fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) ->
 /// a leader through a dense cluster costs more than a leader past one marker. Markers under the
 /// ring of the callout point do not count, and coincident markers count once. Among positions of
 /// equal weight, the callout takes the one whose box lies farthest from the path and the placed
-/// callouts, with a small preference for short leaders off the major grid lines.
+/// callouts, with a small preference for short leaders off the major grid lines and for text
+/// that no grid line crosses.
 fn place_callouts(
     items: &[(usize, String)],
     path: &[Option<(f64, f64)>],
@@ -2338,6 +2339,13 @@ fn place_callouts(
                         && grid.0.iter().any(|x| (x - anchor.0).abs() < 2.0))
                         || (offset_y == 0.0 && grid.1.iter().any(|y| (y - anchor.1).abs() < 2.0));
                     if on_grid {
+                        clearance -= 7.0;
+                    }
+                    // A grid line through the text shows between the glyphs, past the halo, and
+                    // reads as strokes of the text.
+                    let text_on_grid = grid.1.iter().any(|y| (y - center.1).abs() < half.1 - 2.0)
+                        || grid.0.iter().any(|x| (x - center.0).abs() < half.0 - 2.0);
+                    if text_on_grid {
                         clearance -= 7.0;
                     }
                     let inside = center.0 - half.0 >= rect.left
@@ -2591,6 +2599,10 @@ fn draw_panel(
     // Matplotlib markers with `clip_on=False`: a design on a limit is a whole marker, not a half.
     // Glyphs centered outside the data area stay clipped.
     let mut markers = String::new();
+    // A line inside the data area that runs along an axis (a share of zero, for example) lies
+    // outside the clip path and above the axis lines, as a Matplotlib line with `clip_on=False`:
+    // otherwise the axis line covers it.
+    let mut edge_lines = String::new();
     // Callouts are placed before any mark is drawn. Their leaders lie below the markers, from
     // the first glyph mark on, so a leader never cuts a marker; their texts and rings lie above.
     let callout_grid = (
@@ -2646,19 +2658,37 @@ fn draw_panel(
             Mark::Line { points, stroke } => {
                 let mut d = String::new();
                 let mut connected = false;
+                let mut inside = true;
+                let mut on_axis = false;
+                let mut previous: Option<(f64, f64)> = None;
                 for p in points {
                     match point(*p) {
                         Some((x, y)) => {
                             write!(d, "{}{x:.2},{y:.2}", if connected { 'L' } else { 'M' })
                                 .unwrap();
+                            inside &= (rect.left - 0.5..=rect.left + rect.width + 0.5).contains(&x)
+                                && (rect.top - 0.5..=rect.top + rect.height + 0.5).contains(&y);
+                            // A segment on the bottom or the left axis line.
+                            if let Some((x0, y0)) = previous.filter(|_| connected) {
+                                let base = rect.top + rect.height;
+                                on_axis |= ((y0 - base).abs() < 0.5 && (y - base).abs() < 0.5)
+                                    || ((x0 - rect.left).abs() < 0.5
+                                        && (x - rect.left).abs() < 0.5);
+                            }
+                            previous = Some((x, y));
                             connected = true;
                         }
                         None => connected = false,
                     }
                 }
                 if !d.is_empty() {
+                    let target = if inside && on_axis {
+                        &mut edge_lines
+                    } else {
+                        &mut *svg
+                    };
                     write!(
-                        svg,
+                        target,
                         "<path d=\"{d}\" fill=\"none\" stroke-linejoin=\"round\"{}/>",
                         stroke.attributes()
                     )
@@ -2930,6 +2960,7 @@ fn draw_panel(
         "<path d=\"{axes}\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\" fill=\"none\"/>"
     )
     .unwrap();
+    svg.push_str(&edge_lines);
     svg.push_str(&markers);
     svg.push_str(&rings);
     // Break marks: two short diagonal strokes at each end of the broken edge.

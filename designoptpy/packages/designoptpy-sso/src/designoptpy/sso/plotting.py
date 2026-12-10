@@ -5128,6 +5128,22 @@ def _metric_views(
         if consolidation_start is not None:
             shade_consolidation(axis, consolidation_start, x_high)
 
+    def key_dashes(
+        width: float, on: float = 3.7, off: float = 1.6
+    ) -> tuple[float, tuple[float, float]]:
+        """Return a dash pattern of three whole dashes over the legend key of a ``width`` line.
+
+        The pattern keeps the ratio of ``on`` to ``off`` (in line widths). The default pattern
+        (3.7 on, 1.6 off) leaves a short last dash at the legend handle length, which reads as
+        a dot.
+        """
+        handle = (
+            float(plt.rcParams["legend.handlelength"])
+            * FontProperties(size=plt.rcParams["legend.fontsize"]).get_size_in_points()
+        )
+        unit = handle / (width * (3 * on + 2 * off))
+        return (0, (on * unit, off * unit))
+
     def style_key() -> list[Artist]:
         """Return the legend entries that explain the line styles of the trimming states.
 
@@ -5137,19 +5153,12 @@ def _metric_views(
         # Over many iterations the drawn lines are thinner and the before-trimming line is
         # faded; the keys copy that.
         before_width, after_width = (0.7, 1.0) if dense else (1.2, LINE_WIDTH)
-        # Three whole dashes fill the key: the default dash pattern (3.7 on, 1.6 off, in line
-        # widths) leaves a short last dash at the legend handle length, which reads as a dot.
-        handle = (
-            float(plt.rcParams["legend.handlelength"])
-            * FontProperties(size=plt.rcParams["legend.fontsize"]).get_size_in_points()
-        )
-        unit = handle / (before_width * (3 * 3.7 + 2 * 1.6))
         return [
             Line2D(
                 [],
                 [],
                 color=NEUTRAL_COLOR,
-                linestyle=(0, (3.7 * unit, 1.6 * unit)),
+                linestyle=key_dashes(before_width),
                 linewidth=before_width,
                 alpha=0.45 if dense else 1.0,
                 label="before trimming",
@@ -5424,7 +5433,9 @@ def _metric_views(
                         linewidth=before_width,
                         alpha=0.45 if dense else 1.0,
                         marker=marker,
-                        markersize=size - 0.4,
+                        # Larger than the filled marker after trimming: where the two values
+                        # coincide, the open marker stays a ring around the filled one.
+                        markersize=1.4 * size,
                         markerfacecolor="white",
                         markeredgecolor=marker_edge,
                         markeredgewidth=1.2,
@@ -5621,8 +5632,9 @@ def _metric_views(
     # active when it is created, so the settings stay with the figure after this context.
     with plt.rc_context(cast(Any, figure_style(column=column))):
         try:
-            # Measure: the band between the dashed and the solid line is the part of each
-            # grown box that trimming removed.
+            # Measure: the band between the dashed and the solid line is the decrease in V by
+            # each trim. A box run weights V by a sampled useful fraction, so the band is not
+            # the removed volume.
             figure, (axis,) = new_figure()
             finite_after = after[np.isfinite(after)]
             finite_before = before[np.isfinite(before)]
@@ -5712,6 +5724,15 @@ def _metric_views(
                 drawn_after,
                 **styled(color=blue, linestyle="-", marker="o", label="after trimming"),
             )
+            # The key of the dashed line ends on whole dashes, in the dash ratio of the line.
+            before_key = Line2D([], [])
+            before_key.update_from(before_line)
+            before_key.set_label("before trimming")
+            before_key.set_linestyle(
+                key_dashes(before_line.get_linewidth(), 6.0, 2.0)
+                if dense
+                else key_dashes(before_line.get_linewidth())
+            )
             band: list[LegendHandle] = []
             if count:
                 band.append(
@@ -5724,7 +5745,7 @@ def _metric_views(
                         color=blue,
                         alpha=0.22,
                         linewidth=0.0,
-                        label="trimmed away",
+                        label="decrease in $V$ by trimming",
                         zorder=1,
                     )
                 )
@@ -5800,7 +5821,45 @@ def _metric_views(
                 # Read from top to bottom, as in DesignOptRs.
                 secondary.set_ylabel(normalized_label, rotation=270, va="bottom")
                 secondary.tick_params(labelfontfamily="cmr10", labelsize=text_size("tick"))
-                # The symbol is defined in the caption block below the axes.
+            # The returned measure can differ from the last iteration: a box run measures the
+            # returned box after final leanness without a useful-fraction weight, while each
+            # iteration weights its box by a sampled useful fraction (a component run: the
+            # product of the returned regions). Then the view marks both. Values that read the
+            # same at the written precision (three significant digits) are written once.
+            returned = metrics.final_measure
+            last = float(after[-1]) if count else math.nan
+            differs = bool(
+                np.isfinite(last)
+                and returned is not None
+                and np.isfinite(returned)
+                and _math_number(float(returned)) != _math_number(last)
+            )
+            # The caption block below the axes first says what V means, then defines the
+            # symbols and counts the values off the axis.
+            if not component and bool(getattr(metrics, "is_using_requirement_spaces", False)):
+                band.append(
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label="iteration $V$: weighted by the sampled useful fraction, "
+                        "so trimming can raise it",
+                    )
+                )
+            if differs:
+                band.append(
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label=(
+                            "returned $V$: product of the returned region measures"
+                            if component
+                            else "returned $V$: unweighted measure of the returned box"
+                        ),
+                    )
+                )
+            if scale is not None:
                 band.append(
                     Line2D(
                         [],
@@ -5840,20 +5899,7 @@ def _metric_views(
             if missing is not None:
                 band.append(Line2D([], [], linestyle="none", label=missing))
             marks: list[LegendHandle] = []
-            if count and np.isfinite(after[-1]):
-                last = float(after[-1])
-                returned = metrics.final_measure
-                # The returned measure can differ from the last iteration: a box run measures
-                # the returned box after final leanness and with useful fraction one, while
-                # each iteration uses its sampled useful fraction (a component run: the product
-                # of the returned regions after final leanness). Then the view marks both.
-                # Values that read the same at the written precision (three significant
-                # digits) are written once.
-                differs = (
-                    returned is not None
-                    and bool(np.isfinite(returned))
-                    and _math_number(float(returned)) != _math_number(last)
-                )
+            if np.isfinite(last):
                 final = float(returned) if differs and returned is not None else last
                 lines = (
                     [
@@ -5913,25 +5959,12 @@ def _metric_views(
                             axis, np.asarray([float(count)]), final_color, below=final < low
                         )
                     marks.append(Line2D([], [], label="returned box", **diamond_style))
-                    band.append(
-                        Line2D(
-                            [],
-                            [],
-                            linestyle="none",
-                            label=(
-                                "returned $V$: product of the returned regions after final leanness"
-                                if component
-                                else "returned $V$: box after final leanness, with useful "
-                                "fraction 1 (iterations: sampled fraction)"
-                            ),
-                        )
-                    )
                 axis.set_title(
                     "\n".join(lines), loc="right", fontsize=text_size("text"), color=final_color
                 )
             # The top axis relates the measure to the evaluations spent on it.
             cost_axis(axis)
-            finish("TotalMeasure", figure, [[before_line, after_line], marks, band])
+            finish("TotalMeasure", figure, [[before_key, after_line], marks, band])
 
             if component:
                 # Both lines of a component use the same scale: normalized when recorded, else
@@ -5990,7 +6023,7 @@ def _metric_views(
                             linewidth=0.0,
                         )
                         # The part that trimming removed, between the bounds before and after
-                        # trimming, in a lighter tint (the "trimmed away" band of TotalMeasure).
+                        # trimming, in a lighter tint of the panel color.
                         for outer, inner, where in (
                             (upper_before[:, index], upper_after[:, index], np.greater_equal),
                             (lower_before[:, index], lower_after[:, index], np.less_equal),
