@@ -987,11 +987,10 @@ fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
             if room <= 0.0 || widest(&one, size) <= room {
                 continue;
             }
-            let lines = wrap(&panel.title_left, room, size);
-            let lines = if lines.len() <= 2 {
-                lines
-            } else {
-                // Two lines at the space nearest the middle of the title.
+            let greedy = wrap(&panel.title_left, room, size);
+            // Two lines at the space nearest the middle of the title, so no single word stands
+            // alone on the second line; the greedy lines when the balanced ones do not fit.
+            let balanced = {
                 let words: Vec<&str> = panel.title_left.split(' ').collect();
                 let half = text_width(&text.markup(&panel.title_left), size) / 2.0;
                 let split = (1..words.len())
@@ -1006,6 +1005,11 @@ fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
                     Some(k) => vec![words[..k].join(" "), words[k..].join(" ")],
                     None => one.to_vec(),
                 }
+            };
+            let lines = if greedy.len() > 2 || widest(&balanced, size) <= room {
+                balanced
+            } else {
+                greedy
             };
             let wide = widest(&lines, size);
             let panel = &mut row.panels[index];
@@ -1595,15 +1599,22 @@ fn note_line_height(line: &str, text: FrameText) -> f64 {
 /// of line-end names, and the figure grows by the difference. A figure with a
 /// [`FigureSpec::fixed_height`] also keeps every row at 60 pixels or more.
 ///
-/// A row whose panels are all [`Panel::square`] does not grow toward the fixed height: a taller
-/// row would only add empty bands between the squares and the legend. The drawing (title, legend,
-/// panels, and notes) is then centered vertically in the fixed height. It can still shrink to fit.
+/// A row whose panels are all [`Panel::square`] grows toward the fixed height only up to the
+/// data width of its narrowest cell: a taller row would only add empty bands between the squares
+/// and the legend. The drawing (title, legend, panels, and notes) is then centered vertically in
+/// the fixed height. It can still shrink to fit.
 pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     if let Some(total) = figure.fixed_height
         && !figure.rows.is_empty()
     {
         let mut adjusted = figure.clone();
         adjusted.fixed_height = None;
+        let text = FrameText::of(figure.text);
+        let rooms: Vec<f64> = figure
+            .rows
+            .iter()
+            .map(|row| square_room(figure, row, text))
+            .collect();
         // The text bands do not depend on the data heights, so one proportional step reaches
         // the fixed height unless a row stops at its minimum or keeps its squares.
         let natural = total_height(&adjusted);
@@ -1613,12 +1624,12 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
             .map(|row| row.height)
             .sum::<f64>()
             .max(f64::MIN_POSITIVE);
-        for row in &mut adjusted.rows {
+        for (row, room) in adjusted.rows.iter_mut().zip(rooms) {
             let floor = row_floor(row);
             let scaled = row.height + (total - natural) * row.height / data;
             let squares = row.panels.iter().all(|panel| panel.square);
             row.height = if squares {
-                scaled.min(row.height)
+                scaled.min(row.height.max(room))
             } else {
                 scaled
             }
@@ -1627,6 +1638,42 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         return draw(&adjusted, Some(total));
     }
     draw(figure, None)
+}
+
+/// Return the data width of the narrowest cell of `row` in pixels, as [`draw`] lays it out: the
+/// largest side that a square panel of the row can take.
+fn square_room(figure: &FigureSpec, row: &PanelRow, text: FrameText) -> f64 {
+    let content = figure.width - figure.beside_width(text);
+    let single = |row: &PanelRow| row.panels.len() == 1;
+    let singles = || figure.rows.iter().filter(|row| single(row));
+    let weights: Vec<f64> = if row.weights.len() == row.panels.len() {
+        row.weights.clone()
+    } else {
+        vec![1.0; row.panels.len()]
+    };
+    let total: f64 = weights.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+    row.panels
+        .iter()
+        .zip(&weights)
+        .map(|(panel, weight)| {
+            let (left, right) = if single(row) {
+                (
+                    singles()
+                        .map(|r| left_margin(&r.panels[0], r.height, text))
+                        .fold(0.0, f64::max),
+                    singles()
+                        .map(|r| right_margin(&r.panels[0], r.height, text))
+                        .fold(0.0, f64::max),
+                )
+            } else {
+                (
+                    left_margin(panel, row.height, text),
+                    right_margin(panel, row.height, text),
+                )
+            };
+            (content * weight / total - left - right).max(20.0)
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// Draw a figure whose rows keep their heights (see [`render`]). With `canvas`, the root is that
@@ -1681,8 +1728,11 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
         .filter(|row| single(row))
         .map(|row| right_margin(&row.panels[0], row.height, text))
         .fold(0.0, f64::max);
-    // Panel rectangles.
+    // Panel rectangles. With a legend beside the panels, a square narrower than its cell keeps
+    // to the left of the cell, and the panels and the legend then move right together by half the
+    // smallest spare width, so the legend stands next to the squares and the block is centered.
     let mut placed: Vec<(usize, usize, Rect)> = Vec::new();
+    let mut spare = f64::INFINITY;
     let mut headings: Vec<(f64, &str)> = Vec::new();
     for (row_index, row) in figure.rows.iter().enumerate() {
         top += row.gap;
@@ -1725,16 +1775,32 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
             };
             if panel.square {
                 let side = rect.width.min(rect.height);
-                rect.left += 0.5 * (rect.width - side);
+                if figure.options.legend_beside {
+                    spare = spare.min(rect.width - side);
+                } else {
+                    rect.left += 0.5 * (rect.width - side);
+                }
                 rect.top += 0.5 * (rect.height - side);
                 rect.width = side;
                 rect.height = side;
+            } else {
+                spare = 0.0;
             }
             placed.push((row_index, panel_index, rect));
             cell_left += cell_width;
         }
         top += band_top + row.height + band_bottom;
     }
+    let spare = if figure.options.legend_beside && spare.is_finite() {
+        spare
+    } else {
+        0.0
+    };
+    for (_, _, rect) in &mut placed {
+        rect.left += 0.5 * spare;
+    }
+    // The panels and the legend column end here, before the centering shift.
+    let content = content - spare;
     if figure.options.legend_beside {
         // The legend column is centered on the panels, and starts below the title when it is
         // taller than they are.
@@ -1833,7 +1899,7 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
         write!(
             svg,
             "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-            content / 2.0,
+            content / 2.0 + 0.5 * spare,
             text.title,
             text.markup(&figure.title)
         )
@@ -1843,7 +1909,7 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     // Matplotlib legend do.
     let block = rows.iter().map(|grid| grid.width).fold(0.0, f64::max);
     let block_left = if figure.options.legend_beside {
-        content + 8.0
+        content + 8.0 + 0.5 * spare
     } else {
         ((width - block) / 2.0).max(4.0)
     };
@@ -2482,6 +2548,8 @@ fn draw_panel(
     )
     .unwrap();
     let mut outside = String::new();
+    // Rings mark single points and lie above the axis lines, so an axis never crosses a ring.
+    let mut rings = String::new();
     // Callouts are placed before any mark is drawn. Their leaders lie below the markers, from
     // the first glyph mark on, so a leader never cuts a marker; their texts and rings lie above.
     let callout_grid = (
@@ -2708,7 +2776,7 @@ fn draw_panel(
             } => {
                 if let Some((x, y)) = point(*p) {
                     write!(
-                        outside,
+                        rings,
                         "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{radius:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\"/>",
                         hex(*color)
                     )
@@ -2800,6 +2868,7 @@ fn draw_panel(
         "<path d=\"{axes}\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\" fill=\"none\"/>"
     )
     .unwrap();
+    svg.push_str(&rings);
     // Break marks: two short diagonal strokes at each end of the broken edge.
     let mut breaks = String::new();
     for (flag, y) in [(panel.break_bottom, bottom), (panel.break_top, rect.top)] {
