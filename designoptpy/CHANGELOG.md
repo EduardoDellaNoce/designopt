@@ -82,7 +82,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - `plot_projection` has a `box_label` option ("solution box" by default). The hollow-sphere
   projection example names its fixed box "design box": the box holds bad designs.
   `plot_selective_projection` writes its sampling notes centered below the panels in the
-  note style, and its legend reads row by row, sample classes before the box elements.
+  note style, and its legend reads row by row, sample classes before the box elements. A
+  figure that it sizes itself is lowered to its square panels, without empty bands above and
+  below.
 - Truss legends draw an applied load as an arrow (new `load_legend_key` for shared keys) and
   center the support triangle on its text line; the drawn triangle still hangs below its node.
   The movable-node truss figures put the drawing directly below the legend; the margin that pads

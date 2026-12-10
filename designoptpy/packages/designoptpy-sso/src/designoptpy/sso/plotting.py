@@ -2182,7 +2182,9 @@ def _fitted_figure_legend(
         columns -= 1
 
 
-def _center_legend_and_panels(figure: Figure, legend: Legend, notes: Legend | None = None) -> None:
+def _center_legend_and_panels(
+    figure: Figure, legend: Legend, notes: Legend | None = None, *, fit_height: bool = False
+) -> None:
     """Remove the empty bands of a figure legend above square panels and center the block.
 
     Parameters
@@ -2194,6 +2196,10 @@ def _center_legend_and_panels(figure: Figure, legend: Legend, notes: Legend | No
     notes : Legend or None, default=None
         Note block placed ``"outside lower center"`` (:func:`_add_notes`), which stays
         directly below the panels; None when the figure has no notes.
+    fit_height : bool, default=False
+        Lower the figure by the height that the square panels leave unused, instead of
+        centering the block, for a figure whose shape is only a default. A figure that cannot
+        be lower, and any figure with False, keeps its size.
 
     Notes
     -----
@@ -2209,6 +2215,39 @@ def _center_legend_and_panels(figure: Figure, legend: Legend, notes: Legend | No
     get_renderer = getattr(figure.canvas, "get_renderer", None)
     if not isinstance(engine, ConstrainedLayoutEngine) or get_renderer is None:
         return
+    if fit_height:
+        # The equal scale leaves each square axes lower than its layout cell. The figure loses
+        # that unused height, the smallest of each panel row. The layout margins change with
+        # the height, so a few passes correct the step: a panel that the height now limits
+        # gives back the height that its width still allows, up to the height of the shape.
+        shape_height = figure.get_figheight()
+        for _ in range(4):
+            engine.execute(figure)
+            changes: dict[float, float] = {}
+            for axes in figure.axes:
+                if not axes.get_visible():
+                    continue
+                axes.apply_aspect()
+                cell = axes.get_position(original=True)
+                active = axes.get_position(original=False)
+                if active.width < cell.width - 1e-4 and active.width > 0.0:
+                    change = -(cell.width - active.width) * active.height / active.width
+                else:
+                    change = cell.height - active.height
+                row = round(cell.y0, 3)
+                changes[row] = min(changes.get(row, change), change)
+            height = min(
+                shape_height,
+                figure.get_figheight() - sum(changes.values()) * figure.get_figheight(),
+            )
+            if abs(height - figure.get_figheight()) <= 0.01:
+                break
+            figure.set_figheight(height)
+        if figure.get_figheight() < shape_height - 0.01:
+            # The legend and the notes keep the layout gaps; anchoring them would narrow the
+            # layout rectangle and shrink the panels again.
+            figure.draw_without_rendering()
+            return
     figure.draw_without_rendering()
     renderer = get_renderer()
     height = figure.bbox.height
@@ -2975,7 +3014,14 @@ def plot_selective_projection(
             # The notes stand centered below the panels, in the note style.
             note_block = _add_notes(target_figure, notes)
             if keys and owns_figure:
-                _center_legend_and_panels(target_figure, legend, note_block)
+                # A figure this function sized took its shape only as a default, so it loses
+                # the empty bands; a caller size stays.
+                _center_legend_and_panels(
+                    target_figure,
+                    legend,
+                    note_block,
+                    fit_height="figsize" not in (figure_options or {}),
+                )
         if owns_figure:
             use_exact_decimal_ticks(target_figure)
         _emit_metric_views(
