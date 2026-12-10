@@ -51,26 +51,34 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   write the equal total of the joined runs as "joined runs: N", ending at the last joined
   point. A "+n" count now stands beside every marker that hides context runs, not only the
   reference marker, and gives the values of the hidden runs where they differ, such as
-  "+4: 0.980 to 1.000". Open context markers have a darker, wider edge.
+  "+4: 0.980 to 1.000". It counts only fully covered markers, not partly visible ones. Open
+  context markers have a darker, wider edge.
 - The batch cost comparison names the non-dominated runs in its caption, and the final-value
   labels use a white halo instead of a white box, so grid lines stay visible. A caption note
-  no longer ends with a line of one word.
+  no longer ends with a line of one or two words.
 - The box metric views mark the returned measure. TotalMeasure draws a diamond at the returned
   box measure beside the ring of the last iteration, names both in the legend, and explains why
-  they differ: a box run measures the returned box after final leanness with useful fraction 1.
-  A value that both share reads "returned V = ... (= last iteration)". IntervalBounds writes
-  "last iteration [a, b]" instead of "final [a, b]".
+  they differ: the returned V of a box run is the unweighted box measure, and that of a
+  component run is the product of the returned region measures. With requirement spaces, a box
+  run notes that the iteration V is weighted by the sampled useful fraction. The band between
+  the two lines reads "decrease in V by trimming", not "trimmed away": it is not the removed
+  volume. A value that both share reads "returned V = ... (= last iteration)". IntervalBounds
+  writes "last iteration [a, b]" instead of "final [a, b]".
 - The size-purity path (NormalizedMeasureSample) places the "last" callout first, so the
   "first" leader no longer crosses it, keeps a ring near zero inside the axes, and draws smaller
   points (DesignOptRs sizes), so the consolidation points stay apart.
+- The open "before trimming" marker of the item views is larger than the filled marker, so it
+  stays a ring where both values are equal.
 - The component-measure views draw the dashed line of a light item (cyan) in its own hue on a
   darker outline, and the "before trimming" key holds three whole dashes. The TotalTimeElapsed
   lower-panel note wraps at the axes width and writes "< 2 %" with the spacing of the bar labels.
   Notes below the panels have the legend line spacing.
-- The two-ellipses examples put the title above the centered legend. The box example notes
-  which designs the requirement-space rule accepts and counts as useful. The component example
-  draws each component region in its ComponentMeasures color (a bar on the axis of a
-  one-variable component) and the product of the component sampling boxes in purple.
+- The two-ellipses examples put the title above the centered legend, fit the figure height to
+  the square axes, and use one tick step on both axes. The box example notes which designs the
+  requirement-space rule accepts and counts as useful, and when the box can hold physically
+  infeasible designs. The component example draws each component requirement space in its
+  ComponentMeasures color (a bar inside the axis of a one-variable component) and the product
+  of the component requirement spaces in purple.
 - `plot_projection` has a `box_label` option ("solution box" by default). The hollow-sphere
   projection example names its fixed box "design box": the box holds bad designs.
   `plot_selective_projection` writes its sampling notes centered below the panels in the
