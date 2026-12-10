@@ -4,9 +4,18 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
-- The "all: N" total of the option sensitivity figures (`plot_batch_box_metrics`,
-  `plot_batch_component_metrics`) ends at the last joined point. It no longer overlaps the "+n"
-  note beside a reference marker at the same option value.
+- The option sensitivity figures (`plot_batch_box_metrics`, `plot_batch_component_metrics`)
+  write the equal total of the joined runs as "joined runs: N", ending at the last joined
+  point. A "+n" count now stands beside every marker that hides context runs, not only the
+  reference marker, and gives the values of the hidden runs where they differ, such as
+  "+4: 0.980 to 1.000". Open context markers have a darker, wider edge.
+- The batch cost comparison names the non-dominated runs in its caption, and the final-value
+  labels use a white halo instead of a white box, so grid lines stay visible. A caption note
+  no longer ends with a line of one word.
+- `plot_projection` has a `box_label` option ("solution box" by default). The hollow-sphere
+  projection example names its fixed box "design box": the box holds bad designs.
+  `plot_selective_projection` writes its sampling notes centered below the panels in the
+  note style, and its legend reads row by row, sample classes before the box elements.
 - The candidate-region stage figures (`candidate_region_growth_and_update.py`) break a panel
   title wider than its panel into two lines. The right-column title "planar-trimming: updated
   with the second batch" ran past the figure edge.

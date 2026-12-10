@@ -952,11 +952,15 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
         characters = int(72.0 * _LAYOUT.get().width / (0.48 * size))
         # Text wrapping breaks only at plain spaces: a no-break space keeps a name and its
         # method, such as "v2 (component)", on one line.
-        lines = [
-            line.replace("\u00a0", " ")
-            for note in notes
-            for line in textwrap.wrap(note.replace(" (", "\u00a0("), characters)
-        ]
+        lines: list[str] = []
+        for note in notes:
+            wrapped = textwrap.wrap(note.replace(" (", "\u00a0("), characters)
+            if len(wrapped) > 1 and " " not in wrapped[-1]:
+                # A last line of one word takes the last word of the line above it.
+                kept, _, word = wrapped[-2].rpartition(" ")
+                if kept:
+                    wrapped[-2:] = [kept, f"{word} {wrapped[-1]}"]
+            lines.extend(line.replace("\u00a0", " ") for line in wrapped)
         # A caption that replaces an earlier one adds only its extra lines; a new caption
         # also adds the gap above it.
         earlier = figure.get_supxlabel()
@@ -2894,18 +2898,19 @@ def _name_guide_at(
 
 def _count_hidden(
     axes: Sequence[Axes],
-    reference: tuple[np.ndarray, ...],
+    shown: tuple[np.ndarray, ...],
     context: tuple[np.ndarray, ...],
 ) -> bool:
-    """Write "+n" beside the reference marker when n context runs lie under it.
+    """Write "+n" beside each marker that hides n context runs, with their values if they differ.
 
     Parameters
     ----------
     axes : sequence of Axes
         The sensitivity panels, top to bottom, with final limits: last measure, total
         evaluations, and last sample purity.
-    reference : tuple of numpy.ndarray
-        Option value, last measure, total evaluations, and last purity of the reference run.
+    shown : tuple of numpy.ndarray
+        Option value, last measure, total evaluations, and last purity of the runs drawn above
+        the context runs: the reference run first, then the ``Individual`` runs.
     context : tuple of numpy.ndarray
         The same values of the context runs: the ``All`` runs that are not ``Individual``
         runs.
@@ -2917,37 +2922,68 @@ def _count_hidden(
 
     Notes
     -----
-    A context run is hidden when its point lies within 4 points (1/18 inch) of the reference
-    point in both directions: the diamond covers it. The check uses the display positions
-    before the final layout, which differ from the final ones only by a small scale.
+    A context run is hidden when its point lies within 4 points (1/18 inch) of a marker in
+    both directions: the marker covers it. A shown run covers context runs first; context runs
+    that cover each other form a stack under the first of them. The count gives the values of
+    the hidden runs when their text differs from the text of the covering marker, for example
+    "+4: 0.980 to 1.000": a count alone would read as "n more runs with this value". The check
+    uses the display positions before the final layout, which differ from the final ones only
+    by a small scale.
     """
+    if not context[0].size:
+        return False
     written = False
+    formats = (
+        _fixed_decimals,
+        _count_texts,
+        lambda values: [f"{float(value):.3f}" for value in values],
+    )
     for row, axis in enumerate(axes):
-        if not context[0].size:
-            break
-        dpi = cast(Figure, axis.get_figure(root=True)).dpi
-        tolerance = _mark(4.0) * dpi / 72.0
-        anchor = axis.transData.transform((float(reference[0][0]), float(reference[row + 1][0])))
-        points = axis.transData.transform(np.column_stack((context[0], context[row + 1])))
-        hidden = int(
-            np.count_nonzero(
-                (np.abs(points[:, 0] - anchor[0]) < tolerance)
-                & (np.abs(points[:, 1] - anchor[1]) < tolerance)
-            )
-        )
-        if hidden:
+        figure = cast(Figure, axis.get_figure(root=True))
+        tolerance = _mark(4.0) * figure.dpi / 72.0
+        values = np.concatenate((shown[row + 1], context[row + 1]))
+        texts = formats[row](values)
+        positions = np.concatenate((shown[0], context[0]))
+        finite = np.isfinite(positions) & np.isfinite(values)
+        points = axis.transData.transform(np.column_stack((positions, values)))
+        # Each stack: the position of its covering marker, then the hidden context positions.
+        stacks: list[list[int]] = [[index] for index in range(len(shown[0])) if finite[index]]
+        for index in range(len(shown[0]), len(values)):
+            if not finite[index]:
+                continue
+            for stack in stacks:
+                if np.all(np.abs(points[index] - points[stack[0]]) < tolerance):
+                    stack.append(index)
+                    break
+            else:
+                stacks.append([index])
+        for top, *hidden in stacks:
+            if not hidden:
+                continue
             written = True
-            axis.annotate(
-                f"+{hidden}",
-                xy=(float(reference[0][0]), float(reference[row + 1][0])),
-                xytext=(6.0, 5.0),
-                textcoords="offset points",
-                ha="left",
-                va="bottom",
-                fontsize=text_size("text"),
-                color=NEUTRAL_COLOR,
-                path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
+            text = f"+{len(hidden)}"
+            if {texts[index] for index in hidden} != {texts[top]}:
+                lowest = min(hidden, key=lambda index: float(values[index]))
+                highest = max(hidden, key=lambda index: float(values[index]))
+                text += ": " + (
+                    texts[lowest]
+                    if texts[lowest] == texts[highest]
+                    else f"{texts[lowest]} to {texts[highest]}"
+                )
+            style: dict[str, Any] = {
+                "textcoords": "offset points",
+                "fontsize": text_size("text"),
+                "color": NEUTRAL_COLOR,
+                "path_effects": [patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
+            }
+            xy = (float(positions[top]), float(values[top]))
+            label = axis.annotate(
+                text, xy=xy, xytext=(6.0, 5.0), ha="left", va="bottom", **style
             )
+            # A count that would leave the figure on the right stands below left of its marker.
+            if label.get_window_extent().x1 > figure.bbox.x1 - 4.0:
+                label.remove()
+                axis.annotate(text, xy=xy, xytext=(-6.0, -5.0), ha="right", va="top", **style)
     return written
 
 
@@ -3142,8 +3178,9 @@ def _sensitivity_figures(
     Each figure has three stacked panels that share the option value as horizontal
     coordinate: the last measure, the total evaluations, and the last sample purity. Small
     grey dots show the ``All`` runs, and blue points joined by a line the ``Individual`` runs
-    (see the module docstring). A dark diamond marks the reference run, and "+n" beside it
-    counts the grey runs that it hides. A purity below 1 is written under its point. A
+    (see the module docstring). A dark diamond marks the reference run. "+n" beside a marker
+    counts the grey runs that it hides and gives their values where they differ from it
+    (:func:`_count_hidden`). A purity below 1 is written under its point. A
     ``measure_reference`` line is dashed and named where the name covers no data. The
     horizontal label names the value source, ``(executed)`` or ``(declared)``. For
     ``growth_rate``, no line joins the runs whose requested rate the optimizer clipped, and
@@ -3269,10 +3306,18 @@ def _sensitivity_figures(
         for row, (axis, ylabel) in enumerate(zip(axes, ylabels, strict=True)):
             axis.plot(all_values[0], all_values[row + 1], **all_style)
             if np.any(context_below):
+                # A darker, wider edge than the filled dots: the white face of a small open
+                # marker is the only cue of its purity.
                 axis.plot(
                     all_values[0][context_below],
                     all_values[row + 1][context_below],
-                    **{**all_style, "markerfacecolor": "white", "zorder": 2.1},
+                    **{
+                        **all_style,
+                        "markerfacecolor": "white",
+                        "markeredgecolor": NEUTRAL_COLOR,
+                        "markeredgewidth": _line(1.0),
+                        "zorder": 2.1,
+                    },
                 )
             axis.plot(
                 individual_values[0][~clipped],
@@ -3398,7 +3443,7 @@ def _sensitivity_figures(
         if costs.size > 2 and np.all(np.isfinite(costs)) and np.all(costs == costs[0]):
             last = int(np.nanargmax(individual_values[0]))
             axes[1].annotate(
-                "all: " + _count_texts(np.append(all_values[2], costs[0]))[-1],
+                "joined runs: " + _count_texts(np.append(all_values[2], costs[0]))[-1],
                 xy=(float(individual_values[0][last]), float(costs[0])),
                 xytext=(-6.0, 5.0),
                 textcoords="offset points",
@@ -3410,8 +3455,11 @@ def _sensitivity_figures(
             )
         figure.align_ylabels(axes)
         context = [index for index in related if index not in individual]
-        if _count_hidden(axes, reference_values, values(context, option_value)):
-            figure_notes.append("+n: n other runs hidden under the reference marker")
+        shown = [reference_index, *(index for index in individual if index != reference_index)]
+        if _count_hidden(axes, values(shown, option_value), values(context, option_value)):
+            figure_notes.append(
+                "+n: n more runs hidden under the marker, with their values where they differ"
+            )
         # Each panel needs the option value of a run and one of its last values.
         figure_notes.extend(_omission_lines([_item_count("runs", all_values, shared=True)]))
         _legend_above(
@@ -4145,9 +4193,12 @@ def _cost_figure(
         axis.axhline(
             measure_reference[0], color=NEUTRAL_COLOR, linestyle="--", linewidth=_line(1.0)
         )
+    # The members are named: a ring can enclose the markers of two runs at one cost.
     caption = (
         *notes,
-        "non-dominated: no other run has at least its measure at no more cost, one strictly better",
+        "non-dominated ("
+        + ", ".join(sorted(_identifier(cases[index].id) for index in front))
+        + "): no other run has at least its measure at no more cost, one strictly better",
     )
     # The box run is one more point of the plane.
     omitted = _omission_lines(
@@ -4922,8 +4973,9 @@ def _write_row_values(
             va="center",
             fontsize=text_size("text"),
             color="#444444",
-            # A white box keeps guide lines from crossing the digits.
-            bbox={"boxstyle": "square,pad=0.15", "facecolor": "white", "edgecolor": "none"},
+            # A white halo keeps guide lines from crossing the digits; unlike a box, it
+            # leaves the grid lines beside the text.
+            path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
             zorder=4,
         )
         if narrow:

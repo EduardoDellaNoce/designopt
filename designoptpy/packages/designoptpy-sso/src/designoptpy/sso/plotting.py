@@ -2098,6 +2098,7 @@ def _fitted_figure_legend(
     title: str | None = None,
     title_fontsize: float | None = None,
     handler_map: dict[Artist | type, HandlerBase] | None = None,
+    fill_rows: bool = False,
 ) -> tuple[Legend, int]:
     """Add a figure legend above the axes with the most columns that fit the figure width.
 
@@ -2117,6 +2118,9 @@ def _fitted_figure_legend(
         Size of the title in points; ``None`` uses the legend text size.
     handler_map : dict or None, default=None
         Legend handlers by handle type, added to the Matplotlib defaults.
+    fill_rows : bool, default=False
+        Whether the entries read row by row, left to right. False keeps the Matplotlib order,
+        column by column.
 
     Returns
     -------
@@ -2135,10 +2139,21 @@ def _fitted_figure_legend(
     get_renderer = getattr(figure.canvas, "get_renderer", None)
     columns = max(1, min(len(handles), maximum_columns))
     while True:
+        order = list(range(len(handles)))
+        if fill_rows:
+            # Matplotlib fills columns, the first ``len % columns`` of them one entry longer.
+            # Entry k of the reading order goes to row k // columns of column k % columns.
+            rows = -(-len(handles) // columns)
+            filled = len(handles) - (rows - 1) * columns
+            order = [
+                row * columns + column
+                for column in range(columns)
+                for row in range(rows if column < filled else rows - 1)
+            ]
         legend = figure.legend(
             # A tuple handle draws one combined key (HandlerTuple); the stubs list artists only.
-            cast(list[Artist], list(handles)),
-            list(labels),
+            cast(list[Artist], [handles[index] for index in order]),
+            [labels[index] for index in order],
             loc="outside upper center",
             ncols=columns,
             frameon=False,
@@ -2166,7 +2181,9 @@ def _fitted_figure_legend(
         columns -= 1
 
 
-def _center_legend_and_panels(figure: Figure, legend: Legend) -> None:
+def _center_legend_and_panels(
+    figure: Figure, legend: Legend, notes: Legend | None = None
+) -> None:
     """Remove the empty bands of a figure legend above square panels and center the block.
 
     Parameters
@@ -2175,16 +2192,19 @@ def _center_legend_and_panels(figure: Figure, legend: Legend) -> None:
         Figure with a constrained layout, square axes, and ``legend`` above them.
     legend : Legend
         Figure legend placed ``"outside upper center"``.
+    notes : Legend or None, default=None
+        Note block placed ``"outside lower center"`` (:func:`_add_notes`), which stays
+        directly below the panels; None when the figure has no notes.
 
     Notes
     -----
     Constrained layout centers a square axes inside its grid cell. A figure of a fixed shape
     that is wider than its square panels need leaves the extra height above and below the
-    panels, so the legend stands apart from them. This function measures both bands, anchors
-    the legend at the top of the centered block, and restricts the layout of the panels to the
-    rectangle below it (the ``rect`` setting of the constrained layout). The legend then stays
-    directly above the panels. A figure without a constrained layout or without a canvas that
-    measures text keeps its layout.
+    panels, so the legend and the notes stand apart from them. This function measures both
+    bands, anchors the legend at the top and the notes at the bottom of the centered block,
+    and restricts the layout of the panels to the rectangle between them (the ``rect``
+    setting of the constrained layout). A figure without a constrained layout or without a
+    canvas that measures text keeps its layout.
     """
     engine = figure.get_layout_engine()
     get_renderer = getattr(figure.canvas, "get_renderer", None)
@@ -2203,15 +2223,20 @@ def _center_legend_and_panels(figure: Figure, legend: Legend) -> None:
     top = max(box.y1 for box in panels) / height
     bottom = min(box.y0 for box in panels) / height
     legend_bottom = legend.get_window_extent(renderer).y0 / height
+    notes_top = 0.0 if notes is None else notes.get_window_extent(renderer).y1 / height
     # Keep a gap of about one legend row between the legend and the panels, and at the bottom.
     gap = 0.3 * plt.rcParams["legend.fontsize"] / 72.0 * figure.dpi / height
-    extra = max(0.0, legend_bottom - top - gap) + max(0.0, bottom - gap)
+    extra = max(0.0, legend_bottom - top - gap) + max(0.0, bottom - notes_top - gap)
     if extra <= 0.02:
         return
-    # An anchored legend leaves the layout, so the rectangle of the panels ends below it.
+    # An anchored legend leaves the layout, so the rectangle of the panels ends below it and,
+    # with notes, starts above them.
     legend.set_bbox_to_anchor((0.5, 1.0 - 0.5 * extra), transform=figure.transFigure)
     legend.set_loc("upper center")
-    engine.set(rect=(0.0, 0.5 * extra, 1.0, legend_bottom - extra))
+    if notes is not None:
+        notes.set_bbox_to_anchor((0.5, 0.5 * extra), transform=figure.transFigure)
+        notes.set_loc("lower center")
+    engine.set(rect=(0.0, 0.5 * extra + notes_top, 1.0, legend_bottom - extra - notes_top))
     figure.draw_without_rendering()
 
 
@@ -2278,6 +2303,7 @@ def plot_projection(
     rejected_color: object = NEUTRAL_COLOR,
     plot_intervals: bool = True,
     plot_solution_box: bool = True,
+    box_label: str = "solution box",
     valid_options: Mapping[str, Any] | None = None,
     bad_options: Mapping[str, Any] | None = None,
     infeasible_options: Mapping[str, Any] | None = None,
@@ -2318,6 +2344,10 @@ def plot_projection(
     plot_solution_box : bool, default=True
         Whether to draw the outline of the projected solution box. Set False to draw your own
         bound lines.
+    box_label : str, default="solution box"
+        Legend label of the box outline. Name a box that no solver computed for what it is,
+        such as ``"design box"``: "solution box" claims a computed result. A ``label`` in
+        ``box_options`` replaces it.
     valid_options : Mapping[str, Any] | None, default=None
         ``Axes.scatter`` options of the valid rows.
     bad_options : Mapping[str, Any] | None, default=None
@@ -2521,7 +2551,7 @@ def plot_projection(
             ),
             # The label names the box in a legend; supplied options can replace it.
             **{
-                "label": "solution box",
+                "label": box_label,
                 **(
                     {
                         "color": to_hex(darker_color(ITEM_COLORS[0])),
@@ -2582,7 +2612,7 @@ def plot_selective_projection(
     The function runs :func:`evaluate_selective_projection` and draws each projection with
     :func:`plot_projection` in a square panel. It creates the figure, or draws into a supplied
     figure or axes, which stay the caller's. Without supplied axes, the figure gets one legend
-    above the panels. It names each category that a panel draws, and always the valid (or good)
+    above the panels and the sampling notes below them. It names each category that a panel draws, and always the valid (or good)
     designs, also when no panel draws one. A figure that the function creates is closed again if
     an error occurs.
 
@@ -2807,16 +2837,18 @@ def plot_selective_projection(
             # The good (or valid) designs come first, as in the other figures, and the box
             # and its interval guides (drawn, labelled artists, also with supplied labels)
             # last.
+            box_label = str(
+                cast(Mapping[str, Any], projection_kwargs.get("box_options") or {}).get(
+                    "label", projection_kwargs.get("box_label", "solution box")
+                )
+            )
             geometry_labels = {
+                box_label,
                 str(
-                    cast(Mapping[str, Any], projection_kwargs.get(options) or {}).get(
-                        "label", default
+                    cast(Mapping[str, Any], projection_kwargs.get("interval_options") or {}).get(
+                        "label", "box intervals"
                     )
-                )
-                for options, default in (
-                    ("box_options", "solution box"),
-                    ("interval_options", "box intervals"),
-                )
+                ),
             }
             texts = sorted(
                 named,
@@ -2879,17 +2911,17 @@ def plot_selective_projection(
                         ),
                     )
 
-            # The title gives the number of sampled designs per panel. Each panel varies
-            # two variables; the others are sampled inside the solution box.
+            # The first note gives the number of sampled designs per panel. Each panel varies
+            # two variables; the others are sampled inside the box.
             sizes = sorted({len(projection.samples) for projection in projections})
-            legend_title = (
+            sample_note = (
                 f"{sizes[0]} samples per panel"
                 if len(sizes) == 1
                 else f"{sizes[0]} to {sizes[-1]} samples per panel"
             )
             if design_space.dimension > 2:
-                legend_title += "; other variables sampled inside the solution box"
-            notes: list[str] = []
+                sample_note += f"; other variables sampled inside the {box_label}"
+            notes: list[str] = [sample_note]
             # A bad row can violate several requirements but shows one mark. With two or
             # more requirement classes drawn, the title says which requirement the mark names.
             if (
@@ -2924,27 +2956,27 @@ def plot_selective_projection(
                 for projection in projections
             ):
                 notes.append("a ring around another mark: physically infeasible as well")
-            if notes:
-                legend_title += "".join(f"\n{note}" for note in notes)
-                if owns_figure and "figsize" not in (figure_options or {}):
-                    # A figure this function sized gets room for each added title line, and
-                    # then the nearest figure shape. The panels lose a little height when that
-                    # shape is lower; the next taller shape would add a large empty margin.
-                    width, height = (float(value) for value in target_figure.get_size_inches())
-                    target_figure.set_size_inches(
-                        nearest_shape_size(width, height + 0.25 * len(notes))
-                    )
+            if owns_figure and "figsize" not in (figure_options or {}):
+                # A figure this function sized gets room for each note line below the panels,
+                # and then the nearest figure shape. The panels lose a little height when that
+                # shape is lower; the next taller shape would add a large empty margin.
+                width, height = (float(value) for value in target_figure.get_size_inches())
+                target_figure.set_size_inches(nearest_shape_size(width, height + 0.25 * len(notes)))
             if keys:
                 # The widest legend that fits the figure, with readable markers.
                 legend, _ = _fitted_figure_legend(
                     target_figure,
                     keys,
                     texts,
-                    maximum_columns=4 if grid_columns > 1 else 2,
-                    title=legend_title,
+                    # Three columns put the three sample classes of a problem with two
+                    # requirements in one row and the box elements in the next.
+                    maximum_columns=3 if grid_columns > 1 else 2,
+                    fill_rows=True,
                 )
-                if owns_figure:
-                    _center_legend_and_panels(target_figure, legend)
+            # The notes stand centered below the panels, in the note style.
+            note_block = _add_notes(target_figure, notes)
+            if keys and owns_figure:
+                _center_legend_and_panels(target_figure, legend, note_block)
         if owns_figure:
             use_exact_decimal_ticks(target_figure)
         _emit_metric_views(
@@ -3257,6 +3289,8 @@ def _add_notes(figure: Figure, notes: Sequence[str]) -> Legend:
     )
     for text in legend.get_texts():
         text.set_multialignment("center")
+        # The legend line spacing: the lines of a wrapped note do not touch.
+        text.set_linespacing(1.4)
     return legend
 
 

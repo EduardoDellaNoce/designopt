@@ -290,6 +290,8 @@ def run(
                     axes_labels=("$x_1$", "$x_2$", "$x_3$"),
                     projection_options={
                         "plot_intervals": plot_intervals,
+                        # A fixed box, not a computed solution box: it holds bad designs.
+                        "box_label": "design box",
                         "requirement_labels": (
                             "outside the outer radius",
                             "inside the inner radius",
