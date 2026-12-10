@@ -536,6 +536,7 @@ pub fn truss_diagnostic_svg(
                     width: width_of(index),
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             });
         }
@@ -607,6 +608,7 @@ pub fn truss_diagnostic_svg(
             colorbar,
             note: escape(&note),
             equal_aspect: true,
+            center_under_title: true,
             items: "bars",
             ..crate::Decor::default()
         };
@@ -728,7 +730,7 @@ pub fn truss_diagnostic_svg(
                 width: reference_width,
                 pattern: reference_pattern,
                 opacity: 1.0,
-                layer: LineLayer::Reference,
+                layer: LineLayer::ReferenceShape,
             });
         }
         // Every drawn member gets its number, also a member without a response, as in 2D.

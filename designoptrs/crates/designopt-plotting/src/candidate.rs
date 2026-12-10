@@ -1519,6 +1519,7 @@ fn slice_svg(
                 width: 6.0,
                 dash: None,
                 marker: None,
+                open: false,
             }
         } else {
             Handle::Patch {
@@ -1536,6 +1537,7 @@ fn slice_svg(
                 width: 1.2,
                 dash: Some("6 4"),
                 marker: None,
+                open: false,
             },
         });
     }

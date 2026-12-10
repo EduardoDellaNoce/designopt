@@ -5,15 +5,15 @@
 
 use crate::fonts::text_width;
 use crate::frame::{
-    GlyphPaint, LegendGrid, Ticks, column_groups, glyph_svg, handle_spots, line_color,
-    scale_by_power_of_ten,
+    GlyphPaint, LegendGrid, Ticks, column_groups, dashed_key_span, glyph_svg, handle_center,
+    line_color, scale_by_power_of_ten,
 };
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, GRID_PIXELS,
     LEGEND_COLUMN_GAP, LEGEND_HANDLE_GAP, LEGEND_HANDLE_LENGTH, MUTED_TEXT, MarkerShape,
     SPINE_PIXELS, TEXT, hex, nearest_shape_height,
 };
-use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, escape, invalid, label_markup};
+use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, invalid, label_markup};
 use std::fmt::Write;
 
 /// Text sizes of the frame in pixels, from the categories of a [`FigureText`]: tick labels take
@@ -730,11 +730,10 @@ impl PanelRow {
 
 /// One legend entry. Every handle is [`LEGEND_HANDLE_LENGTH`] legend sizes long, so the texts
 /// of a legend column align. A glyph takes the radius of the glyphs that it keys in the panels,
-/// so the key and the data look alike (see [`handle_spots`] for small radii).
+/// so the key and the data look alike; a key draws one glyph (see [`handle_center`]).
 #[derive(Clone, Debug)]
 pub(crate) enum Key {
-    /// A short line with an optional glyph: shape, paint, and radius in pixels, drawn as
-    /// [`handle_spots`] places it.
+    /// A short line with an optional glyph at its middle: shape, paint, and radius in pixels.
     Line {
         text: String,
         stroke: Stroke,
@@ -1209,16 +1208,29 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
     let length = LEGEND_HANDLE_LENGTH * text.legend;
     match key {
         Key::Line { stroke, glyph, .. } => {
+            // A dashed key ends on a whole dash, so no dash fragment reads as another line style.
+            let (offset, drawn) = if stroke.dash.is_empty() {
+                (0.0, length)
+            } else {
+                let dash: Vec<String> = stroke.dash.iter().map(f64::to_string).collect();
+                dashed_key_span(length, &dash.join(" "))
+            };
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" fill=\"none\"{}/>",
+                "<path d=\"M{:.2},{middle:.2}h{drawn:.2}\" fill=\"none\"{}/>",
+                x + offset,
                 stroke.attributes()
             )
             .unwrap();
             if let Some((shape, paint, radius)) = glyph {
-                for (spot_x, spot_y) in handle_spots(x, middle, *radius, text.legend) {
-                    glyph_svg(svg, *shape, spot_x, spot_y, *radius, *paint);
-                }
+                glyph_svg(
+                    svg,
+                    *shape,
+                    handle_center(x, text.legend),
+                    middle,
+                    *radius,
+                    *paint,
+                );
             }
         }
         Key::Arrow { stroke, .. } => {
@@ -1243,9 +1255,14 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
             radius,
             ..
         } => {
-            for (spot_x, spot_y) in handle_spots(x, middle, *radius, text.legend) {
-                glyph_svg(svg, *shape, spot_x, spot_y, *radius, *paint);
-            }
+            glyph_svg(
+                svg,
+                *shape,
+                handle_center(x, text.legend),
+                middle,
+                *radius,
+                *paint,
+            );
         }
         Key::Patch { fill, .. } => {
             let rect = Rect {
@@ -1581,6 +1598,21 @@ fn note_line_height(line: &str, text: FrameText) -> f64 {
     text.note + 4.0 + if raised { 4.0 } else { 0.0 }
 }
 
+/// Return the accessible name of a figure without a title: the first panel title, or the
+/// vertical-axis label against the horizontal-axis label of the first panel.
+fn figure_description(figure: &FigureSpec) -> String {
+    let panels = || figure.rows.iter().flat_map(|row| &row.panels);
+    panels()
+        .map(|panel| panel.title_left.clone())
+        .find(|title| !title.trim().is_empty())
+        .or_else(|| {
+            panels()
+                .next()
+                .map(|panel| format!("{} against {}", panel.y.label, panel.x.label))
+        })
+        .unwrap_or_else(|| "Figure".into())
+}
+
 /// Lay out and draw a figure on one SVG canvas.
 ///
 /// The views draw several panels with different scales (an axis break, a stacked purity panel,
@@ -1849,7 +1881,7 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     }
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
-        escape(&figure.title),
+        crate::figure_name(&figure.title, || figure_description(figure)),
         w = width.round(),
     );
     // Hatch patterns of every fill.
@@ -2555,6 +2587,10 @@ fn draw_panel(
     let mut outside = String::new();
     // Rings mark single points and lie above the axis lines, so an axis never crosses a ring.
     let mut rings = String::new();
+    // Glyphs centered inside the data area lie outside the clip path and above the axis lines, as
+    // Matplotlib markers with `clip_on=False`: a design on a limit is a whole marker, not a half.
+    // Glyphs centered outside the data area stay clipped.
+    let mut markers = String::new();
     // Callouts are placed before any mark is drawn. Their leaders lie below the markers, from
     // the first glyph mark on, so a leader never cuts a marker; their texts and rings lie above.
     let callout_grid = (
@@ -2637,7 +2673,10 @@ fn draw_panel(
             } => {
                 for p in points {
                     if let Some((x, y)) = point(*p) {
-                        glyph_svg(svg, *shape, x, y, *radius, *paint);
+                        let inside = (rect.left - 0.5..=rect.left + rect.width + 0.5).contains(&x)
+                            && (rect.top - 0.5..=rect.top + rect.height + 0.5).contains(&y);
+                        let target = if inside { &mut markers } else { &mut *svg };
+                        glyph_svg(target, *shape, x, y, *radius, *paint);
                     }
                 }
             }
@@ -2891,6 +2930,7 @@ fn draw_panel(
         "<path d=\"{axes}\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\" fill=\"none\"/>"
     )
     .unwrap();
+    svg.push_str(&markers);
     svg.push_str(&rings);
     // Break marks: two short diagonal strokes at each end of the broken edge.
     let mut breaks = String::new();

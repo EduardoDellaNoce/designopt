@@ -565,6 +565,7 @@ fn local_panel(
         Handle::OpenShapeMarker {
             edge: NEUTRAL_COLOR,
             shape: OpenShape::Circle,
+            dash: None,
         },
     )];
     if options.arrow_scale.is_some() {
@@ -575,6 +576,7 @@ fn local_panel(
                 width: 1.0,
                 dash: Some("5 3"),
                 marker: None,
+                open: false,
             },
         ));
     }
@@ -605,6 +607,7 @@ fn local_panel(
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
+                dash: None,
             },
         ),
     ]);
@@ -841,6 +844,7 @@ fn whole_panel(
                 width: if dense { 1.0 } else { 1.4 },
                 dash: None,
                 marker: None,
+                open: false,
             },
         ),
         entry(
@@ -848,6 +852,7 @@ fn whole_panel(
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Circle,
+                dash: None,
             },
         ),
         entry(
@@ -863,6 +868,7 @@ fn whole_panel(
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
+                dash: None,
             },
         ),
     ];
@@ -1124,6 +1130,7 @@ fn start_entry(text: &str) -> crate::frame::LegendEntry {
         Handle::OpenShapeMarker {
             edge: NEUTRAL_COLOR,
             shape: OpenShape::Circle,
+            dash: None,
         },
     )
 }
@@ -1140,6 +1147,7 @@ fn final_entry(animated: bool, shown: bool) -> crate::frame::LegendEntry {
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
+                dash: None,
             },
         );
     }
@@ -1148,6 +1156,7 @@ fn final_entry(animated: bool, shown: bool) -> crate::frame::LegendEntry {
         handle: Handle::OpenShapeMarker {
             edge: [196, 196, 196],
             shape: OpenShape::Diamond,
+            dash: None,
         },
     }
 }
@@ -1415,6 +1424,7 @@ fn whole_scene(
             width: 1.4,
             dash: None,
             marker: None,
+            open: false,
         },
     )];
     legend.push(start_entry("start"));

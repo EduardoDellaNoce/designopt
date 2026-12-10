@@ -633,7 +633,7 @@ fn surrogate_residuals_report_error_and_coverage() {
         plot.svg
             .contains("mean residual (prediction minus observation) 0.000")
     );
-    assert!(plot.svg.contains("67 % of 3 observations within"));
+    assert!(plot.svg.contains("2 of 3 observations (67 %) within"));
 }
 
 /// A classified scatter matrix counts classes and in-box samples and rejects a reversed box.
@@ -840,7 +840,7 @@ fn calibration_one_sigma_share_matches_the_surrogate_note() {
     assert!(
         parity
             .svg
-            .contains("100 % of 1 observations within ±1 standard deviation")
+            .contains("1 of 1 observations (100 %) within ±1 standard deviation")
     );
 }
 

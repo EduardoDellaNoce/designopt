@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{LegendGrid, handle_spots};
+use super::{LegendGrid, handle_center};
 use crate::svg_elements;
 
 /// A legend grid aligns the entries of each column, as a Matplotlib legend does.
@@ -30,12 +30,11 @@ fn legend_grid_packs_unequal_entries_when_the_grid_needs_more_rows() {
     assert_eq!(grid.rows, [vec![0], vec![1, 2, 3, 4, 5]]);
 }
 
-/// A legend key draws one glyph at the center of its handle for every marker size.
+/// A legend key draws its glyph at the center of its handle.
 #[test]
-fn key_draws_one_centered_glyph() {
+fn key_glyph_sits_at_the_handle_center() {
     // Legend size 10: the handle is 16 pixels long.
-    assert_eq!(handle_spots(0.0, 5.0, 1.0, 10.0), [(8.0, 5.0)]);
-    assert_eq!(handle_spots(0.0, 5.0, 3.0, 10.0), [(8.0, 5.0)]);
+    assert_eq!(handle_center(0.0, 10.0), 8.0);
 }
 
 /// Assert that every horizontal text of `svg` that `checked` accepts lies inside `[0, width]`,

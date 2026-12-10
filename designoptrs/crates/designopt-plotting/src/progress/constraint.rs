@@ -914,6 +914,7 @@ fn design_panel(
                 width: 1.3,
                 dash: None,
                 marker: None,
+                open: false,
             },
         ));
         legend.push(entry(
@@ -921,6 +922,7 @@ fn design_panel(
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Circle,
+                dash: None,
             },
         ));
         legend.extend(feasibility_entries(
@@ -936,6 +938,7 @@ fn design_panel(
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
+                dash: None,
             },
         ));
         if !region.is_empty() {
@@ -962,6 +965,7 @@ fn design_panel(
                 width: 1.6,
                 dash: boundary_dash(inequality, index),
                 marker: None,
+                open: false,
             };
             if count == 1 {
                 legend.push(entry(&format!("{kind} boundary"), line(0)));
@@ -1213,6 +1217,7 @@ fn history_entries(final_value: Option<f64>, animated: bool) -> Vec<LegendEntry>
             width: 1.5,
             dash: None,
             marker: Some(Shape::Circle),
+            open: false,
         },
     )];
     if let Some(value) = final_value {
@@ -1224,6 +1229,7 @@ fn history_entries(final_value: Option<f64>, animated: bool) -> Vec<LegendEntry>
                 width: 1.0,
                 dash: Some("1.5 3"),
                 marker: None,
+                open: false,
             },
         });
     }
@@ -1370,6 +1376,7 @@ fn violation_panel(
                 width: 1.1,
                 dash: None,
                 marker: None,
+                open: false,
             },
         ));
         // The entries name the marker kinds of the whole record, so every frame keeps them.
@@ -1387,6 +1394,7 @@ fn violation_panel(
                     width: 1.0,
                     dash: Some("1.5 3"),
                     marker: None,
+                    open: false,
                 },
             });
         }
@@ -1545,6 +1553,7 @@ fn history_objective_panel(
             handle: Handle::OpenShapeMarker {
                 edge: start_edge,
                 shape: start_shape,
+                dash: None,
             },
         });
     }

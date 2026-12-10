@@ -79,8 +79,8 @@ impl PyScene3d {
     /// (default) or "mark". The count note counts the design points only; a mark (such as a support
     /// vector ring) repeats or annotates a design. A line has `points`, optional `color`, optional
     /// `width`, `pattern`: "solid" (default), "dashed", or "dotted", `opacity` (default 1), and `layer`:
-    /// "data" (default) or "reference". Reference lines are drawn below the data, and those behind the
-    /// box center at 40 % of their opacity. A legend entry has `label`, optional `color` (default blue),
+    /// "data" (default), "reference", or "reference-shape". Reference lines are drawn below the data, and
+    /// "reference" lines behind the box center at 40 % of their opacity; "reference-shape" lines keep one tone. A legend entry has `label`, optional `color` (default blue),
     /// `symbol`: "surface" (default), "point", "line", "dashed-line", or "dotted-line", and `count`
     /// (default False): with True, a point entry adds the count of finite points of its color. Optional
     /// `axis_limits` holds one finite ordered `[low, high]` range per coordinate; the box axes then span

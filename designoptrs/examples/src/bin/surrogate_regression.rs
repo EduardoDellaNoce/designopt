@@ -15,7 +15,9 @@
 //!
 //! Output: the root-mean-square validation error in newtons of each model, and whether each model reports a
 //! prediction uncertainty. A predictive standard deviation describes the fitted model; it does not certify
-//! the physical prediction error. The figure compares the Gaussian-process predictions with the true forces.
+//! the physical prediction error. The figure compares the Gaussian-process predictions with the true forces:
+//! the left panel against the identity line, the right panel as residuals on their own force scale, where
+//! the ±1 standard deviation bars are long enough to read.
 //!
 //! Read tutorials 01 and 02 first. Tutorial 03 continues with surrogate models: it trains a surrogate of a
 //! three-variable distance by two-stage active learning and checks its labels.
@@ -26,7 +28,9 @@
 use designopt_core::Result;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{FigureColumn, FigureShape};
-use designopt_plotting::{AxesOptions, FigureOptions, surrogate_svg};
+use designopt_plotting::{
+    AxesOptions, FigureOptions, surrogate_residual_svg, surrogate_svg, svg_grid_with_title,
+};
 use designopt_surrogate::{
     GaussianProcessOptions, GaussianProcessSurrogate, PolynomialOptions, PolynomialSurrogate,
     PredictionModel, TrainableModel, regression_metrics,
@@ -119,21 +123,41 @@ fn main() -> Result<()> {
             .standard_deviation
             .as_ref()
             .map(|values| values.column(0).to_vec());
+        // Two single-column panels side by side: the predictions span ±100 N, so their bars are
+        // shorter than a marker on the identity view; the residual view has its own scale.
+        let panel = |title: &str| FigureOptions {
+            title: title.into(),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Single)
+        };
+        let identity = surrogate_svg(
+            &observed,
+            &predicted,
+            deviation.as_deref(),
+            &panel("Prediction against observation"),
+            &AxesOptions {
+                x_label: "observed force (N)".into(),
+                y_label: "predicted force (N)".into(),
+                ..AxesOptions::default()
+            },
+        )?;
+        let residual = surrogate_residual_svg(
+            &observed,
+            &predicted,
+            deviation.as_deref(),
+            &panel("Residual against observation"),
+            &AxesOptions {
+                x_label: "observed force (N)".into(),
+                y_label: "prediction minus observation (N)".into(),
+                ..AxesOptions::default()
+            },
+        )?;
         out.write_svg(
             "surrogate_validation.svg",
-            &surrogate_svg(
-                &observed,
-                &predicted,
-                deviation.as_deref(),
-                &FigureOptions {
-                    title: "Gaussian-process validation on a cubic spring".into(),
-                    ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
-                },
-                &AxesOptions {
-                    x_label: "observed force (N)".into(),
-                    y_label: "predicted force (N)".into(),
-                    ..AxesOptions::default()
-                },
+            &svg_grid_with_title(
+                &[identity, residual],
+                2,
+                "Gaussian-process validation on a cubic spring",
+                panel("").title_font_size,
             )?,
         )?;
     }

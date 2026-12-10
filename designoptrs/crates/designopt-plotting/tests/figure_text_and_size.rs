@@ -427,6 +427,12 @@ fn mathematics_spans_draw_subscripts_in_axis_labels_legends_and_default_names() 
     let svg = diagnostic_svg(&[series, other], &[], &[], &FigureOptions::default(), &axes)
         .unwrap()
         .svg;
+    // Spacing shifts (zero-width spaces with `dx`) around the slash do not change the text.
+    let mut svg = svg;
+    while let Some(start) = svg.find("<tspan dx=\"") {
+        let end = start + svg[start..].find("</tspan>").unwrap() + "</tspan>".len();
+        svg.replace_range(start..end, "");
+    }
     assert!(svg.contains(&format!(
         "{}{}/{}{}",
         italic("V"),

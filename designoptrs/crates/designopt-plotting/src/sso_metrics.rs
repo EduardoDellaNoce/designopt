@@ -1352,15 +1352,17 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     // The axis fits the data: its top is the nice tick at or above 1.1 times the largest value,
     // so narrow intervals do not lie in the lowest part of a fixed range. A fraction near 1
     // keeps the whole range of the design space.
-    let top = if largest > 0.0 {
+    // The ticks of a fitted top are its four-interval steps at every figure width, as in
+    // DesignOptPy (0.2 steps on [0, 0.6]).
+    let (top, ticks) = if largest > 0.0 {
         let fitted = nice_top(1.1 * largest);
         if series.normalized && fitted > 1.0 {
-            1.05 * largest.max(1.0)
+            (1.05 * largest.max(1.0), TickSpec::Auto)
         } else {
-            fitted
+            (fitted, crate::sso_comparison::nice_ticks(0.0, fitted, 4))
         }
     } else {
-        1.0
+        (1.0, TickSpec::Auto)
     };
     // Many items split into stacked panels of a few items each, so a reader can follow each
     // line; the panels share the iteration and width scales.
@@ -1387,7 +1389,8 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     // Every panel keeps the room of the shared label, so the axes align.
                     " "
                 },
-            ),
+            )
+            .with_ticks(ticks.clone()),
         );
         if split && g == label_panel && groups.len().is_multiple_of(2) {
             panel.label_center = LabelCenter::GapBelow;

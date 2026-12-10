@@ -73,9 +73,10 @@ fn history(measures: &[f64]) -> SsoRunHistory {
     }
 }
 
-/// Count the circle markers of panel `index` whose center lies inside its data clip rectangle.
+/// Count the filled circle markers whose center lies inside the data rectangle of panel `index`.
 fn circles_inside(svg: &str, index: usize) -> usize {
-    // The clip path hides a marker outside the rectangle. The 0.01-pixel margin covers rounding.
+    // A marker outside the rectangle is hidden or clipped; rings have no fill. The 0.01-pixel
+    // margin covers rounding.
     let number = |tag: &str, name: &str| -> f64 {
         let value = tag.split(&format!(" {name}=\"")).nth(1).expect(name);
         value.split('"').next().unwrap().parse().expect(name)
@@ -85,16 +86,10 @@ fn circles_inside(svg: &str, index: usize) -> usize {
         .nth(1)
         .expect("clip rectangle");
     let [x, y, width, height] = ["x", "y", "width", "height"].map(|name| number(clip, name));
-    let group = svg
-        .split(&format!("<g clip-path=\"url(#panel-{index})\">"))
-        .nth(1)
-        .expect("panel group");
-    group
-        .split("</g>")
-        .next()
-        .unwrap()
-        .split("<circle")
+    svg.split("<circle")
         .skip(1)
+        .map(|tag| tag.split('>').next().unwrap())
+        .filter(|tag| !tag.contains("fill=\"none\""))
         .filter(|tag| {
             let (cx, cy) = (number(tag, "cx"), number(tag, "cy"));
             (x - 0.01..=x + width + 0.01).contains(&cx)

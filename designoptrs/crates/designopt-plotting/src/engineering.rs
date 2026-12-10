@@ -1,11 +1,13 @@
 //! Population, surrogate, and truss plots from generic numerical data.
 
 use crate::frame::{
-    ColorMap, Colorbar, Handle, LegendEntry, Shape, marker_svg, number, scalar_key, scatter_marker,
+    ColorMap, Colorbar, Handle, LegendEntry, Shape, marker_svg, number, open_marker_svg,
+    scalar_key, scatter_marker,
 };
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex};
 use crate::{
-    AxesOptions, Axis, Canvas, Decor, FigureOptions, LinePattern, Result, SvgPlot, escape, invalid,
+    AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, LinePattern, Result, SvgPlot,
+    escape, invalid,
 };
 use ndarray::ArrayView2;
 use std::fmt::Write;
@@ -157,7 +159,8 @@ fn rank_shape(rank: usize) -> Shape {
 
 /// Compare matching observed and surrogate-predicted responses, with an identity reference line.
 ///
-/// Optional standard deviations draw one-standard-deviation vertical intervals. Nonfinite
+/// Optional standard deviations draw one-standard-deviation vertical intervals over open circles,
+/// so an interval shorter than the marker stays visible and a zero one leaves the ring empty. Nonfinite
 /// required values are omitted and counted. Automatic axes share one range and one screen scale,
 /// so the identity line runs at 45 degrees. A note gives the root-mean-square error, the mean
 /// residual (prediction minus observation, the bias), and, with deviations, the share of
@@ -233,6 +236,7 @@ pub fn surrogate_svg(
             width: 1.4,
             dash: Some("1.5 3.5"),
             marker: None,
+            open: false,
         },
     });
     // One screen scale on both axes draws the identity line at 45 degrees.
@@ -266,38 +270,55 @@ pub fn surrogate_svg(
         )
         .unwrap();
     }
-    let (radius, opacity) = scatter_marker(points.len(), figure.text());
-    let bar_opacity = if points.len() > 40 { 0.45 } else { 0.8 };
+    let samples: Vec<_> = points
+        .iter()
+        .map(|&(x, y, sigma)| (canvas.point(x, y), canvas.point(x, y + sigma).1))
+        .collect();
+    interval_markers(
+        &mut canvas.svg,
+        &samples,
+        standard_deviation.is_some(),
+        figure.text(),
+    );
+    Ok(canvas.finish(points.len(), observed.len() - points.len()))
+}
+
+/// Draw one blue marker per sample, with a vertical interval when `deviations` is true.
+///
+/// Inputs: per sample, the screen center `(x, y)` and the screen height of its upper interval end
+/// (the interval is symmetric about the center). With deviations, each marker is an open circle
+/// and the interval is drawn over it, so an interval shorter than the marker stays visible inside
+/// the ring, and a zero interval leaves the ring empty. Without deviations, markers are filled.
+fn interval_markers(
+    svg: &mut String,
+    samples: &[((f64, f64), f64)],
+    deviations: bool,
+    text: FigureText,
+) {
+    let (radius, opacity) = scatter_marker(samples.len(), text);
+    for &((px, py), _) in samples {
+        if deviations {
+            open_marker_svg(svg, Shape::Circle, px, py, radius, BLUE, 1.2, None, opacity);
+        } else {
+            marker_svg(svg, Shape::Circle, px, py, radius, BLUE, opacity);
+        }
+    }
     let mut bars = String::new();
-    for &(x, y, sigma) in &points {
-        if sigma > 0.0 {
-            let (px, _) = canvas.point(x, y);
-            let (_, low) = canvas.point(x, y - sigma);
-            let (_, high) = canvas.point(x, y + sigma);
-            write!(bars, "M{px:.3},{low:.3}V{high:.3}").unwrap();
+    for &((px, py), high) in samples {
+        let reach = py - high;
+        if deviations && reach > 0.0 {
+            write!(bars, "M{px:.3},{:.3}V{high:.3}", py + reach).unwrap();
         }
     }
     if !bars.is_empty() {
+        let bar_opacity = if samples.len() > 40 { 0.45 } else { 0.8 };
         write!(
-            canvas.svg,
+            svg,
             "<path d=\"{bars}\" stroke=\"{}\" stroke-width=\"1.1\" stroke-opacity=\"{bar_opacity}\"/>",
             hex(BLUE)
         )
         .unwrap();
     }
-    for &(x, y, _) in &points {
-        let (px, py) = canvas.point(x, y);
-        marker_svg(
-            &mut canvas.svg,
-            Shape::Circle,
-            px,
-            py,
-            radius,
-            BLUE,
-            opacity,
-        );
-    }
-    Ok(canvas.finish(points.len(), observed.len() - points.len()))
 }
 
 /// Return the method note of a surrogate comparison: the root-mean-square error and the mean
@@ -348,16 +369,17 @@ fn surrogate_note(points: &[(f64, f64, f64)], deviations: bool, unit: Option<Str
             crate::field::number_text(bias),
         )
     };
+    // One statistic per line, so a line break never splits one.
     let mut note = format!(
-        "root-mean-square error {rmse_text}{unit}; mean residual (prediction minus observation) {bias_text}{unit}"
+        "root-mean-square error {rmse_text}{unit}\nmean residual (prediction minus observation) {bias_text}{unit}"
     );
     if deviations {
         let within = points.iter().filter(|p| (p.1 - p.0).abs() <= p.2).count();
         write!(
             note,
-            "; {} % of {} observations within ±1 standard deviation (68 % if calibrated and Gaussian)",
+            "\n{within} of {} observations ({} %) within ±1 standard deviation\n(68 % if calibrated and Gaussian)",
+            points.len(),
             (100.0 * within as f64 / n).round(),
-            points.len()
         )
         .unwrap();
     }
@@ -446,6 +468,7 @@ pub fn surrogate_residual_svg(
             width: 1.4,
             dash: Some("1.5 3.5"),
             marker: None,
+            open: false,
         },
     });
     let decor = Decor {
@@ -472,36 +495,16 @@ pub fn surrogate_residual_svg(
         hex(NEUTRAL_COLOR)
     )
     .unwrap();
-    let (radius, opacity) = scatter_marker(points.len(), figure.text());
-    let bar_opacity = if points.len() > 40 { 0.45 } else { 0.8 };
-    let mut bars = String::new();
-    for &(x, y, sigma) in &points {
-        if sigma > 0.0 {
-            let (px, low) = canvas.point(x, y - x - sigma);
-            let (_, high) = canvas.point(x, y - x + sigma);
-            write!(bars, "M{px:.3},{low:.3}V{high:.3}").unwrap();
-        }
-    }
-    if !bars.is_empty() {
-        write!(
-            canvas.svg,
-            "<path d=\"{bars}\" stroke=\"{}\" stroke-width=\"1.1\" stroke-opacity=\"{bar_opacity}\"/>",
-            hex(BLUE)
-        )
-        .unwrap();
-    }
-    for &(x, y, _) in &points {
-        let (px, py) = canvas.point(x, y - x);
-        marker_svg(
-            &mut canvas.svg,
-            Shape::Circle,
-            px,
-            py,
-            radius,
-            BLUE,
-            opacity,
-        );
-    }
+    let samples: Vec<_> = points
+        .iter()
+        .map(|&(x, y, sigma)| (canvas.point(x, y - x), canvas.point(x, y - x + sigma).1))
+        .collect();
+    interval_markers(
+        &mut canvas.svg,
+        &samples,
+        standard_deviation.is_some(),
+        figure.text(),
+    );
     Ok(canvas.finish(points.len(), observed.len() - points.len()))
 }
 
@@ -665,6 +668,7 @@ pub fn truss_svg(
     let dashed = |value: f64| member_values.is_some() && value < -zero_limit;
     let mut decor = Decor {
         equal_aspect: true,
+        center_under_title: true,
         items: "bars",
         ..Decor::default()
     };
@@ -693,6 +697,7 @@ pub fn truss_svg(
                         width: 3.0,
                         dash: None,
                         marker: None,
+                        open: false,
                     }
                 },
             },

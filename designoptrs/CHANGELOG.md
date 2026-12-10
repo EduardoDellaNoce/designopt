@@ -8,10 +8,20 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   real baseline-shifted text, with a single-letter variable name in italic. The nabla "∇" is drawn
   from the bundled Computer Modern face. Before, a label with one of these characters fell back to
   a sans-serif face.
+- Math spans space subscripts and slashes as TeX does: a script that a character follows gets
+  the italic correction of its last letter and the TeX script space, and an italic letter after a
+  slash keeps the bearing of a math italic face. "$V_j/V_{j,ds}$" has even gaps around the slash;
+  the slash touched the subscript before.
 - Greek letters in math spans are upright. The italic α of the bundled Computer Modern face has
   the shape of the letter "a", so "$α d$" read as "ad".
 - All tick labels of one axis use the same number of decimals ("0.0, 0.5, 1.0", not
-  "0, 0.50, 1"). A color key end beside such ticks uses the same decimals.
+  "0, 0.50, 1"), also on the evaluation axis of the SSO batch views ("0.0, 2.5, 5.0"). A color
+  key end beside such ticks uses the same decimals.
+- The item-size axis of the SSO metric views (`IntervalSizeNormalized`, `ComponentMeasures`) has
+  four tick intervals at every figure width, as in DesignOptPy ("0.0, 0.2, 0.4, 0.6"). Before,
+  the full-width figure had a step of 0.1.
+- Text and axis lines are black, as in DesignOptPy; they were #222222 and #444444. The values and
+  names of the SSO batch views use the same text ink.
 - The root `<title>` of every figure, the accessible name of `role="img"`, holds the plain figure
   title, or a description of the figure when it has no title. It was empty for several figures.
 - A legend key shows one marker per entry, centered in the key. A dashed key ends on a whole dash.
@@ -26,12 +36,13 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The objective history of `point_optimization_results_svg` rings each feasible design in green,
   around its history marker, also the start design when its verdict is given.
 - The line-search view (`line_search_progress_svg`) draws the selected trial as an open green
-  ring, dashed when the criterion is unmet, so the trial marker stays visible. Its
+  ring, dashed when the criterion is unmet (also in its legend key), so the trial marker stays
+  visible. Its
   "iteration k: n trials" heading has the text color and the axis-label size.
 - The Bayesian progress frames (`bayesian_frame_svg`) draw the new design as a translucent
   diamond, so an earlier design below it stays visible.
 - The normalized panels of `scalarized_objectives_svg` dash a line that covers an earlier one and
-  give it open markers.
+  give it open markers; its legend key shows the open marker.
 - The zoom note of the population views states one sentence per line: "{m} markers outside the
   views: grey triangles at the edges" is its own line.
 - Infeasible regions use the hatch weight of DesignOptPy.
@@ -39,14 +50,15 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   marker, not a half marker cut by the panel edge. They center the stage legend over the data
   area, and use the note "the zoomed views lie inside one band" when no zoomed view holds a level
   line.
+- The SSO metric, batch, and region-evolution views draw a marker on a panel limit, such as a
+  padding share of 0, as a whole marker above the axis line, not a half marker cut by the panel
+  edge.
 - The cross-validation panels (`cross_validation_svg`) are square, so the reference line is at
   45°. Fit notes write R² with a real superscript. The section views (`surrogate_sections_svg`)
   draw held-out training points with the DesignOptPy size rule.
 - The result dashboard (`point_optimization_results_svg`) with the default `Grid` layout stacks
   its panels in one column at `FigureColumn::Single`, so the figure keeps the 340-pixel width.
 - The population stage views at `FigureColumn::Single` are as wide as the column (340 pixels).
-- The example PNG copies cap the width at 1920 pixels, not the height, so a tall single-column
-  figure keeps scale 2.
 - The arrow names "∇f" and "d" of the gradient-step view stay inside the data area.
 - The programming-solver dashboards mark each feasible record of the path.
 - `TotalMeasure` of the SSO metric views marks the returned measure with a diamond when it
@@ -66,6 +78,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `PerformanceComparisonFinal` gives its three panels equal data widths; the run names no
   longer narrow the first panel.
 - The SSO batch and comparison views write the measure symbol in italics ("measure $V$").
+- `diagnostic_svg` gives sparse markers only to a dense curve that shares its line style (solid
+  or dashed) with another dense curve; a solid and a dashed curve already differ. The new
+  `SeriesStyle::ScatterShape` sets the marker shape of a scatter series (Python: the `marker` key
+  of a "scatter" series). The ellipse examples draw plain ellipses and the initial design as a
+  cross above the box, as in DesignOptPy.
 - A square panel of a fixed-height SSO-frame figure grows to the width of its cell, and a legend
   beside square panels stands next to them, with the block centered. The X-Ray projection export
   draws its scatter about twice as large, without the wide gap before the legend.
@@ -79,6 +96,17 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `truss_svg` takes `sign_names`; the keys read "<positive name> (solid)" and
   "<negative name> (dashed)". The truss application example writes "tension (solid)" and
   "compression (dashed)".
+- The plane truss views (`truss_svg`, `truss_diagnostic_svg`, `truss_structure_svg`) put a
+  narrow drawing under the title, at the figure center, so in a figure grid a panel with a color
+  key keeps its title over its axes.
+- `surrogate_svg` and `surrogate_residual_svg` with standard deviations draw open circles under
+  the ±1 standard deviation bars, so a bar shorter than the marker stays visible. Their note puts
+  each statistic on its own line and leads with the count: "8 of 8 observations (100 %) within ±1
+  standard deviation". The surrogate regression example adds the residual view beside the identity
+  view, where the bars have their own force scale.
+- `LineLayer::ReferenceShape` ("reference-shape") draws reference lines below the data in one
+  tone. The undeformed shape of a 3D truss view uses it, so all undeformed bars have one gray;
+  bars behind the box center were lighter before.
 - `TrussStructureOptions::fit_height` lowers a plane structure figure to its drawing. The
   movable-node truss figures use it, so they have no blank bands above and below the truss.
 - Examples: the ellipse figures label their axes $x_1$ and $x_2$ in math italics; the component
@@ -231,9 +259,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The `FigureShape` docs state that the seven shapes are defaults that the views choose; any
   other size is fine when the caller asks for it or the content needs it, and 2:1 is the widest
   advised shape for a row of panels.
-- `png_fitting_scale` takes a `max_side` cap. The example runs cap the long side of a PNG copy
-  at 1920 pixels; a larger figure gets the largest scale that fits, and the `PNG:` line names
-  the cap. Smaller figures keep scale 2 (200 pixels per inch).
+- `png_fitting_scale` takes a `max_width` cap. The example runs cap the width of a PNG copy at
+  1920 pixels; a wider figure gets the largest scale that fits, and the `PNG:` line names the cap.
+  Narrower figures, also tall single-column ones, keep scale 2 (200 pixels per inch).
 - The progress views take an `ObjectiveBackground` from `LandscapeGrid::background` instead of
   `ContourData`: `PairContour` is removed, and each background names its pair. Python:
   `LandscapeGrid.background(levels)` returns an `ObjectiveBackground`, and

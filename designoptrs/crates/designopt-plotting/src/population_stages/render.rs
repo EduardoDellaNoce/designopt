@@ -11,7 +11,7 @@ use super::{
 use crate::field::FieldLimits;
 use crate::fonts::text_width;
 use crate::frame::{
-    Canvas, Decor, Shape, handle_spots, handle_width, marker_with_edge, open_marker_svg,
+    Canvas, Decor, Shape, handle_center, handle_width, marker_with_edge, open_marker_svg,
 };
 use crate::landscape::{LandscapeGrid, ObjectiveBackground};
 use crate::style::{
@@ -1211,7 +1211,7 @@ fn draw_arrow(
 /// Draw legend entry `entry` of panel `panel` (`(panel, entry)`) with its symbol at `x` and its
 /// text of `size` pixels after it, centered on `middle` (`(x, middle)`); a faded entry takes the
 /// opacity of an absent entry. The symbol is [`handle_width`] long; a marker or ring symbol has
-/// the radius of its plotted marks, and a small marker draws three glyphs ([`handle_spots`]).
+/// the radius of its plotted marks, one glyph at the handle center ([`handle_center`]).
 fn draw_entry(
     svg: &mut String,
     view: &StageView,
@@ -1230,9 +1230,7 @@ fn draw_entry(
         LegendSymbol::Layer(i) => {
             let style = &styles[i];
             let radius = view.base_radius * style.area.sqrt();
-            for (spot_x, spot_y) in handle_spots(x, middle, radius, size) {
-                draw_mark(svg, style, spot_x, spot_y, radius);
-            }
+            draw_mark(svg, style, handle_center(x, size), middle, radius);
         }
         LegendSymbol::Connector { dashed } => write!(
             svg,

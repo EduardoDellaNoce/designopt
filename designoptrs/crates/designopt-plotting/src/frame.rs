@@ -76,13 +76,15 @@ impl Shape {
 /// One legend sample: what the reader matches with the data.
 #[derive(Clone, Debug)]
 pub(crate) enum Handle {
-    /// A short line with an optional dash pattern and optional marker, drawn as
-    /// [`handle_spots`] places it.
+    /// A short line with an optional dash pattern and an optional marker at its middle; `open`
+    /// draws the marker as an open outline, as [`open_marker_svg`] draws the markers of a line that
+    /// covers another one.
     Line {
         color: [u8; 3],
         width: f64,
         dash: Option<&'static str>,
         marker: Option<Shape>,
+        open: bool,
     },
     /// A marker alone.
     Marker { color: [u8; 3], shape: Shape },
@@ -97,7 +99,7 @@ pub(crate) enum Handle {
     },
     /// A short arrow with a filled head, as [`arrow_svg`] draws it.
     Arrow { color: [u8; 3] },
-    /// A marker with a vertical error bar, for values with an uncertainty interval.
+    /// An open circle with a vertical error bar over it, for values with an uncertainty interval.
     ErrorBar { color: [u8; 3] },
     /// A line in three tones of a color map, for lines colored by value, such as truss members,
     /// with an optional dash pattern.
@@ -117,8 +119,13 @@ pub(crate) enum Handle {
         stroke: Option<[u8; 3]>,
     },
     /// An open marker of an [`OpenShape`] (white inside, colored outline), for start and final
-    /// designs, as [`open_shape_svg`] draws it.
-    OpenShapeMarker { edge: [u8; 3], shape: OpenShape },
+    /// designs, as [`open_shape_svg`] draws it; `dash` is the SVG dash array of the outline, for a
+    /// dashed ring on the plot (`None` is solid).
+    OpenShapeMarker {
+        edge: [u8; 3],
+        shape: OpenShape,
+        dash: Option<&'static str>,
+    },
     /// A short arrow pointing right, for vector arrows such as gradients: a 20-pixel shaft with the
     /// SVG dash array `dash` (`None` is solid) and a filled 9-pixel head.
     VectorArrow {
@@ -488,9 +495,9 @@ pub(crate) struct Decor {
     /// keys and mark keys; a grid wider than the figure lists its groups one after the other (see
     /// [`legend_groups`]). `None` takes the most columns that fit the figure width.
     pub(crate) legend_columns: Option<usize>,
-    /// Radius and opacity of the plotted scatter markers. Legend markers copy them exactly; a
-    /// small radius draws three markers (see [`handle_spots`]). `None` draws opaque legend markers
-    /// of the table radius of the legend size.
+    /// Radius and opacity of the plotted scatter markers. Legend markers copy them exactly, one
+    /// marker per key (see [`handle_center`]). `None` draws opaque legend markers of the table
+    /// radius of the legend size.
     pub(crate) legend_marker: Option<(f64, f64)>,
     /// Bin count of both axes (see [`Ticks::new`]), instead of the automatic count of
     /// [`auto_bins`]. Matrix panels use it, so one variable has the same ticks as a row and as a
@@ -536,6 +543,10 @@ pub(crate) struct Decor {
     /// Reserve the band of the title also when the title is empty, so the panels of one stack,
     /// of which only the first carries the title, get the same data height.
     pub(crate) reserve_title: bool,
+    /// Put a narrow equal-aspect data area under the title, at the figure center as far as the
+    /// margins allow, instead of centered between the margins. A panel of a figure grid with a
+    /// color key then keeps its title over its axes.
+    pub(crate) center_under_title: bool,
     /// Upper bound of the color-key height in pixels; a shorter key is centered beside the data
     /// area. For 3D scenes, whose data area is much taller than the drawn structure.
     pub(crate) colorbar_max_height: Option<f64>,
@@ -583,6 +594,7 @@ impl Default for Decor {
             reserve_x_label: false,
             reserved_note: None,
             reserve_title: false,
+            center_under_title: false,
             colorbar_max_height: None,
             grid: true,
             axis_scales: false,
@@ -907,7 +919,8 @@ impl Canvas {
     /// empty bands above and below it. Unless both ranges are explicit, the data area keeps at
     /// least the height that it has in a 200-pixel figure (and 110 pixels beside a color key),
     /// and the vertical range grows to fill it. Tall content gets a narrower data area, centered
-    /// between the margins, so text keeps one size in every figure of the same width. The tick
+    /// between the margins (or under the title with [`Decor::center_under_title`]), so text keeps
+    /// one size in every figure of the same width. The tick
     /// labels and axis labels move with the data area; the title, method note, and legend stay at
     /// the top, and the count note at the bottom. `max_data_height` caps the data area and makes
     /// the figure lower than `figure.height`. With `snap_capped_height`, the lower figure then
@@ -1232,8 +1245,15 @@ impl Canvas {
                     ));
                 }
                 let narrowest = if both { content } else { 80.0 };
-                left += (width - content.max(narrowest)) / 2.0;
-                width = content.max(narrowest);
+                let drawn = content.max(narrowest);
+                left = if decor.center_under_title {
+                    // Under the title, as far as the margins allow; otherwise at the margin on
+                    // the side that limits it.
+                    ((figure_width - drawn) / 2.0).clamp(left, left + width - drawn)
+                } else {
+                    left + (width - drawn) / 2.0
+                };
+                width = drawn;
                 if !both {
                     x = base_x.around_center(units_per_pixel * width);
                 }
@@ -2355,13 +2375,13 @@ pub(crate) fn handle_width(size: f64) -> f64 {
     LEGEND_HANDLE_LENGTH * size
 }
 
-/// Return the centers of the marker glyphs of a legend handle at `x`, centered on `middle`, for
-/// entry text of `size` pixels: one glyph at the middle of the handle.
+/// Return the horizontal center of a legend handle at `x` for entry text of `size` pixels, where
+/// a key draws its one marker glyph.
 ///
 /// Every marker key shows one glyph, as one plotted marker is one item. A key with several glyphs
 /// would suggest a count or a line style that the data do not have.
-pub(crate) fn handle_spots(x: f64, middle: f64, _radius: f64, size: f64) -> Vec<(f64, f64)> {
-    vec![(x + handle_width(size) / 2.0, middle)]
+pub(crate) fn handle_center(x: f64, size: f64) -> f64 {
+    x + handle_width(size) / 2.0
 }
 
 /// Return the start offset and the drawn length of a dashed key line in a handle of `length`
@@ -2483,18 +2503,18 @@ fn draw_handle(
 ) {
     // Every handle spans the legend handle length; a single marker sits at its middle. Keys copy
     // the plotted markers exactly; without plotted markers, a key takes the table marker of its
-    // legend size (see `handle_spots`).
+    // legend size.
     let length = handle_width(size);
-    let center = x + length / 2.0;
+    let center = handle_center(x, size);
     let table_radius = TABLE_KEY_RADIUS * size;
     let (radius, alpha) = marker.unwrap_or((table_radius, 1.0));
-    let spots = handle_spots(x, middle, radius, size);
     match handle {
         Handle::Line {
             color,
             width,
             dash,
             marker,
+            open,
         } => {
             let (offset, drawn) = dash.map_or((0.0, length), |d| dashed_key_span(length, d));
             write!(
@@ -2506,10 +2526,12 @@ fn draw_handle(
                     .unwrap_or_default()
             )
             .unwrap();
-            if let Some(shape) = marker {
-                for &(sx, sy) in &spots {
-                    marker_svg(svg, *shape, sx, sy, radius, *color, 1.0);
+            match marker {
+                Some(shape) if *open => {
+                    open_marker_svg(svg, *shape, center, middle, radius, *color, 1.2, None, 1.0)
                 }
+                Some(shape) => marker_svg(svg, *shape, center, middle, radius, *color, 1.0),
+                None => {}
             }
         }
         Handle::Outline { color, dashed } => {
@@ -2548,9 +2570,7 @@ fn draw_handle(
             }
         }
         Handle::Marker { color, shape } => {
-            for &(sx, sy) in &spots {
-                marker_svg(svg, *shape, sx, sy, radius, *color, alpha);
-            }
+            marker_svg(svg, *shape, center, middle, radius, *color, alpha);
         }
         Handle::Ring => {
             write!(
@@ -2563,9 +2583,7 @@ fn draw_handle(
         }
         Handle::OutlinedMarker { color, shape } => {
             let edge = Some(crate::style::darker_color(*color, 0.6));
-            for &(sx, sy) in &spots {
-                marker_with_edge(svg, *shape, sx, sy, radius, *color, alpha, edge);
-            }
+            marker_with_edge(svg, *shape, center, middle, radius, *color, alpha, edge);
         }
         Handle::OpenMarker {
             color,
@@ -2594,6 +2612,17 @@ fn draw_handle(
             );
         }
         Handle::ErrorBar { color } => {
+            open_marker_svg(
+                svg,
+                Shape::Circle,
+                center,
+                middle,
+                radius.min(4.0),
+                *color,
+                1.2,
+                None,
+                alpha,
+            );
             write!(
                 svg,
                 "<path d=\"M{:.2},{:.2}v18\" stroke=\"{}\" stroke-width=\"1.1\"/>",
@@ -2602,15 +2631,6 @@ fn draw_handle(
                 hex(*color)
             )
             .unwrap();
-            marker_svg(
-                svg,
-                Shape::Circle,
-                center,
-                middle,
-                radius.min(4.0),
-                *color,
-                alpha,
-            );
         }
         Handle::Patch {
             fill,
@@ -2627,8 +2647,14 @@ fn draw_handle(
             )
             .unwrap();
         }
-        Handle::OpenShapeMarker { edge, shape } => {
-            open_shape_svg(svg, *shape, center, middle, table_radius, *edge, 1.4);
+        Handle::OpenShapeMarker { edge, shape, dash } => {
+            let mut key = String::new();
+            open_shape_svg(&mut key, *shape, center, middle, table_radius, *edge, 1.4);
+            // Each open shape is one element, so the dash array goes before its end.
+            if let Some(dash) = dash {
+                key = key.replacen("/>", &format!(" stroke-dasharray=\"{dash}\"/>"), 1);
+            }
+            svg.push_str(&key);
         }
         Handle::VectorArrow { color, dash } => {
             let stroke = hex(*color);

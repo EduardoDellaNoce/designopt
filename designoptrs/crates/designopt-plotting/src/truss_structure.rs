@@ -567,6 +567,7 @@ pub fn truss_structure_with_regions_svg(
                 width: WALL_KEY_WIDTH,
                 dash: None,
                 marker: None,
+                open: false,
             }
         } else {
             wall_patch(style.camera.as_ref())
@@ -1634,6 +1635,7 @@ fn draw_plane(
                 width: WALL_KEY_WIDTH,
                 dash: None,
                 marker: None,
+                open: false,
             },
         );
         legend.extend(region_legend_entries(regions, false));
@@ -1644,6 +1646,7 @@ fn draw_plane(
     let decor = Decor {
         legend,
         equal_aspect: true,
+        center_under_title: true,
         pad: false,
         axes: style.show_axes,
         // Without axes, no tick labels need a left band.
@@ -1905,7 +1908,7 @@ fn spatial_scene(
         // The undeformed truss under a deformed one is reference geometry.
         let layers = back
             .iter()
-            .map(|layer| (layer, LineLayer::Reference))
+            .map(|layer| (layer, LineLayer::ReferenceShape))
             .chain([(&front, LineLayer::Data)]);
         for (layer, line_layer) in layers {
             for (&[a, b], &width) in data.connectivity.iter().zip(&layer.widths) {

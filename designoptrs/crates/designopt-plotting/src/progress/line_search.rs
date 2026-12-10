@@ -436,6 +436,7 @@ pub fn line_search_progress_svg(
                 width: 1.6,
                 dash: None,
                 marker: None,
+                open: false,
             },
         ));
     }
@@ -452,6 +453,7 @@ pub fn line_search_progress_svg(
             width: 1.4,
             dash: Some("5 3"),
             marker: None,
+            open: false,
         },
     });
     // The selected trial follows the reference line, so the long entries come first.
@@ -480,6 +482,7 @@ pub fn line_search_progress_svg(
                 width: 0.9,
                 dash: Some("1.5 3"),
                 marker: None,
+                open: false,
             },
         ));
     }
@@ -664,16 +667,22 @@ pub fn line_search_progress_svg(
     Ok(canvas.finish(plotted, skipped))
 }
 
-/// Return the legend symbol of a selection kind: an open green circle (dashed on the plot when
-/// the criterion is unmet), or a red cross.
+/// Return the legend symbol of a selection kind: an open green circle, dashed as on the plot when
+/// the criterion is unmet, or a red cross.
 fn selection_handle(selection: LineSearchSelection) -> Handle {
     match selection {
-        LineSearchSelection::Accepted | LineSearchSelection::CriterionUnmet => {
-            Handle::OpenShapeMarker {
-                edge: GOOD_COLOR,
-                shape: OpenShape::Circle,
-            }
-        }
+        LineSearchSelection::Accepted => Handle::OpenShapeMarker {
+            edge: GOOD_COLOR,
+            shape: OpenShape::Circle,
+            dash: None,
+        },
+        // The ring of the plot has 8.2 pixels of radius and dashes of 4 and 2.5 pixels; the key
+        // ring is about 0.4 times as large, so its dashes are too.
+        LineSearchSelection::CriterionUnmet => Handle::OpenShapeMarker {
+            edge: GOOD_COLOR,
+            shape: OpenShape::Circle,
+            dash: Some("1.6 1"),
+        },
         LineSearchSelection::NoMotionFallback => Handle::Marker {
             color: BAD_COLOR,
             shape: Shape::Cross,

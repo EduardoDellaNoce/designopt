@@ -1632,6 +1632,7 @@ fn draw_history_panel_with_top(
                     width: line_width.max(1.6),
                     dash: curve.dash,
                     marker: (!dense).then_some(curve.shape),
+                    open: curve.open,
                 },
             });
         }
@@ -1643,6 +1644,7 @@ fn draw_history_panel_with_top(
                     width: 1.2,
                     dash: Some(DOT),
                     marker: None,
+                    open: false,
                 },
             });
         }
@@ -1652,6 +1654,7 @@ fn draw_history_panel_with_top(
                 handle: Handle::OpenShapeMarker {
                     edge: GOOD_COLOR,
                     shape: OpenShape::Circle,
+                    dash: None,
                 },
             });
         }
@@ -2162,6 +2165,7 @@ fn draw_contour_panel(
                             width: 1.6,
                             dash,
                             marker: None,
+                            open: false,
                         },
                     });
                 }
@@ -2217,6 +2221,7 @@ fn draw_contour_panel(
             width: 1.6,
             dash: None,
             marker: (!dense).then_some(Shape::Circle),
+            open: false,
         },
     }];
     legend.extend(path_end_entries([true, true]));
@@ -2737,6 +2742,7 @@ fn draw_projection_panel(
                 width: line_width.max(1.2),
                 dash: None,
                 marker: None,
+                open: false,
             },
         });
         if markers {
@@ -3502,6 +3508,7 @@ pub fn pareto_archive_svg(
                 width: 1.2,
                 dash: None,
                 marker: None,
+                open: false,
             },
         });
     }

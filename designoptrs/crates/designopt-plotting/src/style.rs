@@ -603,12 +603,12 @@ pub const FIELD_LINE_COLOR: [u8; 3] = [0x6F, 0x7E, 0x8E];
 /// Grey edge of the open circles of population members, also used for the thin outline of the
 /// design bounds and the dotted leader of a stack note.
 pub(crate) const MEMBER_EDGE_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
-/// Main text color.
-pub(crate) const TEXT: &str = "#222222";
+/// Main text color: black, as the tick, axis, and legend text of DesignOptPy.
+pub(crate) const TEXT: &str = "#000000";
 /// Secondary text color, for counts and notes: dark grey `#444444`, as in DesignOptPy.
 pub(crate) const MUTED_TEXT: &str = "#444444";
-/// Axis lines and tick marks.
-pub(crate) const AXIS: &str = "#444444";
+/// Axis lines and tick marks: black, as the spines of DesignOptPy.
+pub(crate) const AXIS: &str = "#000000";
 /// Box edges of 3D scenes, darker than the grid so they stay visible behind surfaces.
 pub(crate) const GRID_DARK: &str = "#c8c8c8";
 /// Light grid lines behind the data.

@@ -152,29 +152,40 @@ pub enum LineLayer {
     /// depth with the markers and faces. This is the default.
     #[default]
     Data,
-    /// Reference geometry, such as an undeformed shape or a queried envelope. Reference segments
-    /// are drawn below all data. Those behind the center of the data box take 40 % of their
-    /// opacity, so a box frame reads as one solid in front of its hidden edges (no reversible
-    /// cube).
+    /// Reference geometry, such as a box frame or a queried envelope. Reference segments are
+    /// drawn below all data. Those behind the center of the data box take 40 % of their opacity,
+    /// so a box frame reads as one solid in front of its hidden edges (no reversible cube).
     Reference,
+    /// Reference geometry in one tone, such as an undeformed truss under a deformed one: drawn
+    /// below all data as [`LineLayer::Reference`] is, without the lighter tone behind the box
+    /// center. A legend key gives such a shape one style, so two tones would read as two classes.
+    ReferenceShape,
 }
 
 impl LineLayer {
-    /// Return the interface name of the layer: `"data"` or `"reference"`. [`LineLayer::from_name`]
+    /// Return the interface name of the layer: `"data"`, `"reference"`, or `"reference-shape"`.
+    /// [`LineLayer::from_name`]
     /// reads the name back.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Data => "data",
             Self::Reference => "reference",
+            Self::ReferenceShape => "reference-shape",
         }
+    }
+
+    /// Return whether the layer is drawn below all data segments, markers, and faces.
+    pub const fn is_reference(self) -> bool {
+        matches!(self, Self::Reference | Self::ReferenceShape)
     }
 
     /// Return the layer that `name` selects under the choice-name rule of
     /// [`designopt_core::choice_names`], or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match designopt_core::choice!(name, ["data", "reference"]) {
+        match designopt_core::choice!(name, ["data", "reference", "reference-shape"]) {
             Some("data") => Some(Self::Data),
             Some("reference") => Some(Self::Reference),
+            Some("reference-shape") => Some(Self::ReferenceShape),
             _ => None,
         }
     }
@@ -469,7 +480,7 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// far to near (painter sorting): a triangle sorts by its mean depth, a segment by its midpoint,
 /// and a marker at a segment end just after the nearest segment it joins, so a node lies on its
 /// members. Markers, data segments, and faces share one depth order; only reference segments
-/// ([`LineLayer::Reference`]) go below all of them, and labels above. Painter sorting is a display
+/// ([`LineLayer::is_reference`]) go below all of them, and labels above. Painter sorting is a display
 /// approximation: intersecting triangles can occlude imperfectly, and the figure proves no
 /// hidden-surface order or numerical feasibility.
 ///
@@ -1768,7 +1779,7 @@ pub(crate) fn render_scene(
     // face, so no member crosses its number. Markers, data segments, and faces keep their depth
     // order (the sort is stable).
     draw.sort_by_key(|(_, primitive)| match primitive {
-        Primitive::Line(_, line, _) if line.layer == LineLayer::Reference => 0,
+        Primitive::Line(_, line, _) if line.layer.is_reference() => 0,
         Primitive::Label(..) => 2,
         _ => 1,
     });
@@ -2048,7 +2059,7 @@ enum NameForm {
 /// placed first, so every labeled axis keeps at least two labels: a kept label that touches one
 /// placed before moves outward in 2-pixel steps, at most 40 pixels, until it is clear. The other
 /// labels follow and are left out where they touch a placed label. Each axis then writes its
-/// labels with the fewest decimals that write all of them exactly; a whole number has none. Only
+/// labels with one number of decimals, the fewest that write all of them exactly ("0.0, 0.5, 1.0"). Only
 /// labeled ticks get a tick mark and a grid line; the grid line of a tick runs across the two
 /// panes along its axis, as in Matplotlib. With `normalize_axes`, the ticks keep the original units, so they show the unequal
 /// scales. Each axis name sits beyond its tick labels in the form `names`; a name whose text box
@@ -2884,7 +2895,7 @@ fn group_surfaces<'a>(
     let mut surfaces: Vec<(SurfaceKey, Vec<FaceToPlace>)> = Vec::new();
     for (depth, primitive) in draw {
         match &primitive {
-            Primitive::Line(_, line, _) if line.layer == LineLayer::Reference => {
+            Primitive::Line(_, line, _) if line.layer.is_reference() => {
                 below.push((depth, primitive));
             }
             Primitive::Label(..) => above.push((depth, primitive)),
