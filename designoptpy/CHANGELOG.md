@@ -32,6 +32,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   projection example names its fixed box "design box": the box holds bad designs.
   `plot_selective_projection` writes its sampling notes centered below the panels in the
   note style, and its legend reads row by row, sample classes before the box elements.
+- Truss legends draw an applied load as an arrow (new `load_legend_key` for shared keys) and
+  center the support triangle on its text line; the drawn triangle still hangs below its node.
+  The movable-node truss figures put the drawing directly below the legend; the margin that pads
+  the saved image to its shape goes below the drawing.
 - X-Ray projection titles state their scope: "Inside the solution box: 65 of 264 good (25 %)"
   (was "Solution box: ..."), and the note of a single-projection export says that the legend
   counts all shown samples. The band outside the design space has the gray outline of its key.

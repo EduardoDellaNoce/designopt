@@ -10,6 +10,7 @@ coordinates, ``Axes3D`` for three columns.
 - :func:`plot_truss_element_response` colors each element by a scalar response.
 - :func:`plot_truss_response_ranking` shows the element responses as a sorted bar chart.
 - :func:`plot_truss_supports_and_loads` marks the supports and draws the loads as arrows.
+  :func:`load_legend_key` gives a legend entry that shows a load as the same arrow.
 - :func:`plot_truss_wall` draws an illustrative support wall.
 - :func:`plot_truss_samples` draws one truss per movable-node design, for example the samples
   of a solution space.
@@ -100,12 +101,13 @@ from matplotlib.colors import Colormap, Normalize, is_color_like, to_rgba
 from matplotlib.container import BarContainer
 from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
+from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.patches import FancyArrowPatch, Patch
 from matplotlib.path import Path
 from matplotlib.ticker import Formatter, Locator
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Bbox, ScaledTranslation, Transform
 from matplotlib.typing import ColorType, LineStyleType
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -180,7 +182,7 @@ the axes frame, also in the short direction of a flat truss.
 """
 
 SUPPORT_MARKER_SIZE = 11.0
-"""Support-triangle size in points (marker width, as ``markersize`` of a line)."""
+"""Support-triangle size in points: the triangle is 0.6 times as wide and half as high."""
 
 SUPPORT_ZORDER = 1.6
 """Drawing order of supports and load arrows: above the undeformed reference (order 1.5) and
@@ -1081,7 +1083,7 @@ def plot_truss_supports_and_loads(
         does not cover the arrowhead.
     support_options : mapping or None, default=None
         Keyword arguments of ``axes.scatter`` that override the support-marker defaults of both
-        support kinds.
+        support kinds. A caller ``marker`` is centered on its node.
     load_options : mapping or None, default=None
         Keyword arguments that override the arrow defaults: of
         :class:`matplotlib.patches.FancyArrowPatch` on two-dimensional axes and of
@@ -1094,7 +1096,8 @@ def plot_truss_supports_and_loads(
         are omitted.
     loads : list of matplotlib.artist.Artist
         One arrow patch per loaded node on two-dimensional axes, or one line collection of all
-        arrows on three-dimensional axes. Empty without loads.
+        arrows on three-dimensional axes. Empty without loads. A two-dimensional arrow is also
+        its own legend key; on three-dimensional axes, use :func:`load_legend_key`.
 
     Raises
     ------
@@ -1133,10 +1136,14 @@ def plot_truss_supports_and_loads(
     loaded, starts, ends, pulls = _load_arrows(positions, forces, indices, load_length, three_d)
     vectors = ends - starts
 
-    marker = MarkerStyle(Path([(0.0, 0.0), (-0.6, -1.0), (0.6, -1.0), (0.0, 0.0)], closed=True))
+    # The triangle path is centered on its marker origin, so a legend key sits on its text line.
+    # An offset transform moves each drawn triangle down by half its height, so its apex touches
+    # the node. Matplotlib scales a path marker to the side of its largest coordinate (0.6 here),
+    # so 0.6 times the size gives the triangle the width SUPPORT_MARKER_SIZE * 0.6.
+    marker = MarkerStyle(Path([(0.0, 0.5), (-0.6, -0.5), (0.6, -0.5), (0.0, 0.5)], closed=True))
     support_defaults: dict[str, object] = {
         "marker": marker,
-        "s": SUPPORT_MARKER_SIZE**2,
+        "s": (0.6 * SUPPORT_MARKER_SIZE) ** 2,
         "edgecolors": NEUTRAL_COLOR,
         "linewidths": 1.0,
         "zorder": SUPPORT_ZORDER,
@@ -1160,6 +1167,8 @@ def plot_truss_supports_and_loads(
                 options = cast(dict[str, Any], {**options, **caller})
                 if three_d:
                     options.setdefault("depthshade", False)
+                if options["marker"] is marker:
+                    options["transform"] = _hang_below(axes, float(options["s"]))
                 supports.append(cast(Any, axes).scatter(*positions[mask].T, **options))
         if loaded.size and three_d:
             arrows = {
@@ -1189,11 +1198,114 @@ def plot_truss_supports_and_loads(
                 gap = {"shrinkA": 0.0, "shrinkB": 0.0}
                 gap["shrinkA" if pull else "shrinkB"] = 0.5 * DEFAULT_MARKER_SIZE
                 options = cast(Any, {**arrows, **gap, **(load_options or {})})
-                arrow = FancyArrowPatch(tuple(start), tuple(end), **options)
+                arrow = _LoadArrow(tuple(start), tuple(end), **options)
                 axes.add_patch(arrow)
                 loads.append(arrow)
         _autoscale(axes, np.vstack([positions, starts, ends]), had_data=had_data)
     return supports, loads
+
+
+class _LoadArrow(FancyArrowPatch):
+    """Load arrow that a legend draws as an arrow; see :func:`load_legend_key`."""
+
+
+class _LoadArrowHandler(HandlerBase):
+    """Draw a :class:`_LoadArrow` legend handle as a load arrow across the handle width."""
+
+    def create_artists(
+        self,
+        legend: Legend,
+        orig_handle: Artist,
+        xdescent: float,
+        ydescent: float,
+        width: float,
+        height: float,
+        fontsize: float,
+        trans: Transform,
+    ) -> list[Artist]:
+        """Return one arrow from the left to the right end of the handle box, at mid-height.
+
+        Parameters
+        ----------
+        legend : matplotlib.legend.Legend
+            Legend that draws the entry. Not used by this handler.
+        orig_handle : _LoadArrow
+            Handle whose color and line width the key arrow takes.
+        xdescent, ydescent, width, height : float
+            Handle box, in legend handle units.
+        fontsize : float
+            Legend font size in points. It sets the arrowhead size.
+        trans : matplotlib.transforms.Transform
+            Transform of the handle box.
+
+        Returns
+        -------
+        list of matplotlib.artist.Artist
+            The key arrow.
+        """
+        arrow = cast(_LoadArrow, orig_handle)
+        middle = 0.5 * height - ydescent
+        key = _LoadArrow(
+            (-xdescent, middle),
+            (width - xdescent, middle),
+            arrowstyle="-|>",
+            mutation_scale=fontsize,
+            color=arrow.get_edgecolor(),
+            linewidth=arrow.get_linewidth(),
+            shrinkA=0.0,
+            shrinkB=0.0,
+            transform=trans,
+        )
+        return [key]
+
+
+# Matplotlib chooses a legend handler by the type of the handle. The entry covers only the
+# private _LoadArrow type, so no other legend changes.
+Legend.update_default_handler_map({_LoadArrow: _LoadArrowHandler()})
+
+
+def load_legend_key(color: ColorType = NEUTRAL_COLOR, linewidth: float = 1.2) -> FancyArrowPatch:
+    """Return a legend handle that any Matplotlib legend draws as a load arrow.
+
+    Use it as the handle of an "applied load" entry, for example of a key shared by the panels
+    of a figure. A line with an arrow marker would put the arrowhead in the middle of the key.
+
+    Parameters
+    ----------
+    color : color, default=NEUTRAL_COLOR
+        Arrow color, as in :func:`plot_truss_supports_and_loads`.
+    linewidth : float, default=1.2
+        Positive finite shaft width, in points.
+
+    Returns
+    -------
+    matplotlib.patches.FancyArrowPatch
+        Unplaced arrow handle. The legend draws it across the handle width, with the head at the
+        right end and a head size of the legend font size.
+    """
+    return _LoadArrow((0.0, 0.0), (1.0, 0.0), color=color, linewidth=linewidth)
+
+
+def _hang_below(axes: Axes, marker_area: float) -> Transform:
+    """Return the data transform of ``axes`` shifted down by half a support-triangle height.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Axes that draw the support markers.
+    marker_area : float
+        Scatter marker area ``s``, in points squared, of the centered triangle path.
+
+    Returns
+    -------
+    matplotlib.transforms.Transform
+        Offset transform that puts the apex of each triangle on its node.
+    """
+    # The centered path spans 1.0 in height and 0.6 at most from the origin, so the drawn
+    # height is sqrt(s) / 1.2 points.
+    shift = np.sqrt(marker_area) / 1.2 / 2.0 / 72.0
+    figure = cast(Any, axes.get_figure())
+    return axes.transData + ScaledTranslation(0.0, -shift, figure.dpi_scale_trans)
 
 
 def plot_truss_wall(
@@ -1982,7 +2094,7 @@ def _structure_legend_entries(
     Returns
     -------
     handles : list of Artist
-        First artist of each drawn group; a proxy line with an arrow marker for the loads.
+        First artist of each drawn group; a :func:`load_legend_key` arrow for the loads.
     labels : list of str
         Legend text of each group.
     """
@@ -2012,8 +2124,7 @@ def _structure_legend_entries(
             if isinstance(first, FancyArrowPatch)
             else cast(LineCollection, first).get_edgecolor()[0]
         )
-        color = to_rgba(cast(ColorType, edge))
-        handles.append(Line2D([], [], color=color, linewidth=1.2, marker=">", markersize=6))
+        handles.append(load_legend_key(to_rgba(cast(ColorType, edge))))
         labels.append("applied load")
     return handles, labels
 

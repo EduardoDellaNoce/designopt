@@ -22,6 +22,7 @@ from numpy.testing import assert_allclose
 
 from designoptpy.truss.plotting import (
     COLORBAR_MINIMUM_LENGTH,
+    load_legend_key,
     plot_truss_deformation,
     plot_truss_element_response,
     plot_truss_response_ranking,
@@ -573,6 +574,30 @@ def test_ranking_names_each_extreme_once(figure: Figure) -> None:
     plot_truss_response_ranking(axes, [-1.0, 1.0], count_labels=None)
 
     assert sorted(text.get_text() for text in axes.texts) == ["1", "2"]
+
+
+def test_legend_keys_draw_the_load_as_an_arrow_and_the_support_on_its_text_line(
+    figure: Figure,
+) -> None:
+    """A legend draws a load as an arrow and centers the support triangle on its text line."""
+    axes = figure.add_subplot()
+    nodes = np.array([[0.0, 0.0], [1.0, 0.0]])
+    supports, loads = plot_truss_supports_and_loads(
+        axes, nodes, np.array([[0.0, 0.0], [np.nan, np.nan]]), np.array([[0.0, 0.0], [0.0, -1.0]])
+    )
+    legend = axes.legend([supports[0], loads[0], load_legend_key()], ["support", "load", "key"])
+    figure.draw_without_rendering()
+    support, *arrows = legend.legend_handles
+    assert all(isinstance(arrow, FancyArrowPatch) for arrow in arrows)
+    # The triangle path is centered on its offset point. The key point lies on the text line;
+    # the drawn point lies half a triangle height below its node, so the apex touches the node.
+    key = cast(PathCollection, support)
+    key_y = key.get_offset_transform().transform(key.get_offsets())[0, 1]
+    text = legend.get_texts()[0].get_window_extent()
+    assert abs(key_y - (text.y0 + text.y1) / 2) < 0.25 * text.height
+    drawn = supports[0].get_offset_transform().transform(supports[0].get_offsets())[0, 1]
+    height = np.sqrt(supports[0].get_sizes()[0]) / 1.2 * figure.dpi / 72.0
+    assert axes.transData.transform(nodes[0])[1] - drawn == pytest.approx(height / 2.0)
 
 
 def test_supports_and_loads_scale_extreme_loads_and_reject_infinite_supports(

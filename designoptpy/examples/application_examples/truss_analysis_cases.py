@@ -456,6 +456,7 @@ def _draw_case(
     from designoptpy.truss.plotting import (
         ZERO_MARKER_SIZE,
         ZERO_RESPONSE_TOLERANCE,
+        load_legend_key,
         plot_truss_deformation,
         plot_truss_element_response,
         plot_truss_supports_and_loads,
@@ -564,7 +565,7 @@ def _draw_case(
     handles.extend(supports)
     labels.extend(str(support.get_label()) for support in supports)
     if np.any(model.node_forces):
-        handles.append(Line2D([], [], color=NEUTRAL_COLOR, linewidth=1.2, marker=">", markersize=6))
+        handles.append(load_legend_key())
         labels.append("applied load")
     sign_entries: tuple[tuple[float, Literal["-", "--"], str], ...] = (
         (1.0, "-", "tension (solid)"),

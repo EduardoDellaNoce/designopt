@@ -700,7 +700,11 @@ def movable_node_figure(study: MovableNodeTrussStudy) -> tuple[Figure, Axes]:
             # Parallel edges stay parallel, as in the case grid and in DesignOptRs.
             axes.set_proj_type("ortho")
             return figure, axes
-        return figure, figure.subplots()
+        axes = figure.subplots()
+        # A drawing to scale is flatter than its layout cell. At the top of the cell, it lies just
+        # below the legend; the saved crop then adds the free height as even margins.
+        axes.set_anchor("N")
+        return figure, axes
 
 
 def draw_movable_node_figure(
@@ -837,7 +841,8 @@ def _shape_frame(figure: Figure) -> Bbox:
     width or height then grows, centered, to the side ratio of the movable-node figures:
     the side ratio of the figure for a planar truss (sqrt(2):1, or 4:1 for a long, flat truss),
     1:1 for a spatial truss (a figure with 3-D axes). A truss wider than its shape gets white
-    margins above and below, a taller one at its sides.
+    margins above and below, a taller one at its sides. The frame stays inside the figure where
+    the figure is large enough, so a margin can lie on one side only.
 
     A hidden 3-D axes reports its whole square as its tight extent, because its artists are
     clipped to the axes and report no projected extent. The tight bounding box of a spatial
@@ -870,7 +875,15 @@ def _shape_frame(figure: Figure) -> Bbox:
         target = float(figure_width / figure_height)
     width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
     center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0
-    return Bbox.from_bounds(center_x - width / 2.0, center_y - height / 2.0, width, height)
+    x0, y0 = center_x - width / 2.0, center_y - height / 2.0
+    # A frame that leaves the figure would make the saved crop move the drawn content, so the
+    # frame shifts back inside the figure where the figure is large enough.
+    figure_width, figure_height = figure.get_size_inches()
+    if width <= figure_width:
+        x0 = min(max(x0, 0.0), figure_width - width)
+    if height <= figure_height:
+        y0 = min(max(y0, 0.0), figure_height - height)
+    return Bbox.from_bounds(x0, y0, width, height)
 
 
 def _has_geometry(artists: object) -> bool:
