@@ -109,7 +109,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.path import Path as MplPath
 from matplotlib.text import Text
-from matplotlib.ticker import FuncFormatter, MaxNLocator
+from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import (
     Bbox,
     BboxBase,
@@ -120,7 +120,13 @@ from matplotlib.typing import LineStyleType
 from numpy.typing import ArrayLike
 
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import ItemCount, omission_note, use_exact_decimal_ticks
+from designoptpy.core.plotting.figures import (
+    TICK_STEPS,
+    ItemCount,
+    omission_note,
+    tick_locator,
+    use_exact_decimal_ticks,
+)
 from designoptpy.core.plotting.style import (
     COLUMN_LAYOUTS,
     ITEM_COLORS,
@@ -507,8 +513,6 @@ _FAMILY_LINE_STYLES: tuple[tuple[LineStyleType, ...], tuple[LineStyleType, ...]]
 _FAMILY_MARKERS = (("s", "D", "P", "X", "p", "d"), ("o", "^", "v", "h", "<", ">"))
 # Upper limit of the measure-ratio axis; larger ratios are marked on the top edge.
 _RATIO_CAP = 2.0
-# Tick steps without 1.5, so measure ticks fall on round values such as 1.0, 1.1, 1.2.
-_TICK_STEPS = [1.0, 2.0, 2.5, 5.0, 10.0]
 # Boundary line of the consolidation shading.
 _PHASE_EDGE_COLOR = "#8c8c8c"
 # Marker sizes of equal area: a square, diamond, or triangle of the same nominal size looks
@@ -2084,7 +2088,7 @@ def _history_figure(
         elif finite and min(float(values.min()) for values in finite) >= 0.0:
             main.set_ylim(bottom=0.0)
         if main.get_yscale() == "linear":
-            main.yaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
+            main.yaxis.set_major_locator(tick_locator(5))
     if single is not None and peaks is not None:
         for main in mains:
             bottom = main.get_ylim()[0]
@@ -3371,7 +3375,7 @@ def _sensitivity_figures(
                 *(() if measure_reference is None else (measure_reference[0],)),
             ],
         )
-        axes[0].yaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
+        axes[0].yaxis.set_major_locator(tick_locator(5))
         # Only finite totals set the axis: an unavailable total (NaN or infinite) draws no
         # point, and without a finite total the axis keeps the range 0 to 1.15.
         largest_cost = max([1.0, *(float(cost) for cost in all_values[2] if np.isfinite(cost))])
@@ -3968,24 +3972,15 @@ def _thousands_axis(
     """
     coordinate = axis.xaxis if which == "x" else axis.yaxis
     bins = 4 if narrow else 6
-    coordinate.set_major_locator(
-        MaxNLocator(nbins=bins // 2 if _one_column() else bins, steps=_TICK_STEPS, integer=True)
-    )
+    coordinate.set_major_locator(tick_locator(bins // 2 if _one_column() else bins, integer=True))
     if largest >= 1e4:
-        coordinate.set_major_formatter(FuncFormatter(_thousands_tick))
+        from .plotting import _scaled_tick_formatter
+
+        coordinate.set_major_formatter(_scaled_tick_formatter(coordinate, 1e-3))
         text = f"{label}\n(thousands)" if narrow else f"{label} (thousands)"
     else:
         text = label
     (axis.set_xlabel if which == "x" else axis.set_ylabel)(text)
-
-
-def _thousands_tick(value: float, _position: int | None) -> str:
-    """Return a count tick label in thousands, for example ``"20"`` for 20 000.
-
-    The signature is the one that ``FuncFormatter`` calls. A module-level function, unlike a
-    ``lambda``, can be pickled with the figure into an editable figure file.
-    """
-    return f"{value / 1000:g}"
 
 
 def _run_marker_keys(groups: Sequence[tuple[list[int], dict[str, Any], str]]) -> list[Artist]:
@@ -4185,7 +4180,7 @@ def _cost_figure(
     _thousands_axis(axis, largest_cost, "total evaluations", narrow=False)
     axis.margins(y=0.12)
     _minimum_span(axis, [*measure, *(() if box_final is None else box_final[0])])
-    axis.yaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
+    axis.yaxis.set_major_locator(tick_locator(5))
     if measure_reference is not None:
         # Dashed, as the box run in every batch view.
         axis.axhline(
@@ -4764,7 +4759,7 @@ def _final_values_figure(
         if _one_column():
             _two_ticks(axes[0])
         else:
-            axes[0].xaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
+            axes[0].xaxis.set_major_locator(tick_locator(5))
     _write_row_values(axes[0], measures, row_positions, _fixed_decimals(measures))
     _fraction_axis(axes[1], "x")
     _write_row_values(
@@ -4902,8 +4897,11 @@ def _count_texts(counts: np.ndarray) -> list[str]:
 def _two_ticks(axis: Axes) -> None:
     """Give the value axis of a narrow one-column dot-chart panel two round ticks.
 
-    The ticks are the outermost two of the round ticks (steps of 1, 2, or 5) inside the
-    limits, or the one tick that lies inside.
+    The ticks are the two round ticks (steps of 1, 2, or 5) inside the limits that lie
+    farthest apart at a distance of an allowed tick step
+    (:data:`~designoptpy.core.plotting.figures.TICK_STEPS`), or the one
+    tick that lies inside. Ticks 0.85 and 1.00 are never paired: their distance 0.15 is not
+    an allowed step.
 
     Parameters
     ----------
@@ -4924,7 +4922,20 @@ def _two_ticks(axis: Axes) -> None:
         for tick in MaxNLocator(nbins=2, steps=[1, 2, 5, 10]).tick_values(low, high)
         if low <= tick <= high
     ]
-    axis.set_xticks(ticks if len(ticks) < 3 else [ticks[0], ticks[-1]])
+    if len(ticks) > 2:
+        # Neighbor ticks always have an allowed distance, so a pair is always found.
+        pairs = [
+            (last - first, first, last)
+            for index, first in enumerate(ticks)
+            for last in ticks[index + 1 :]
+            if any(
+                np.isclose((last - first) / 10.0 ** np.floor(np.log10(last - first)), step)
+                for step in TICK_STEPS
+            )
+        ]
+        _, first, last = max(pairs, key=lambda pair: (pair[0], -pair[1]))
+        ticks = [first, last]
+    axis.set_xticks(ticks)
 
 
 def _write_row_values(
@@ -5642,7 +5653,7 @@ def _comparison_final_figure(
             if _one_column():
                 _two_ticks(axes[0])
             else:
-                axes[0].xaxis.set_major_locator(MaxNLocator(nbins=4, steps=_TICK_STEPS))
+                axes[0].xaxis.set_major_locator(tick_locator(4))
                 low, high = sorted(axes[0].get_xlim())
                 shown = [tick for tick in axes[0].get_xticks() if low <= tick <= high]
                 texts = axes[0].xaxis.get_major_formatter().format_ticks(shown)
@@ -5946,7 +5957,7 @@ def plot_sso_comparison_box_component_metrics(
                 The legend entry of the consolidation shading, or nothing without shading.
             """
             axis.set_xlim(1.0 - x_pad, longest_run + x_pad)
-            axis.xaxis.set_major_locator(MaxNLocator(integer=True))
+            axis.xaxis.set_major_locator(tick_locator(integer=True))
             if label:
                 axis.set_xlabel("iteration $k$")
             if shared_start is None:
@@ -6046,7 +6057,7 @@ def plot_sso_comparison_box_component_metrics(
         def round_ticks(axis: Axes) -> None:
             """Set up to eight round-step ticks on a linear vertical axis; log axes keep theirs."""
             if axis.get_yscale() == "linear":
-                axis.yaxis.set_major_locator(MaxNLocator(nbins=7, steps=_TICK_STEPS))
+                axis.yaxis.set_major_locator(tick_locator(7))
 
         longest = max(
             (
@@ -6703,7 +6714,7 @@ def plot_sso_comparison_box_component_metrics(
                 low_y, high_y = min(low_y, low_w - pad_w), max(high_y, high_w + pad_w)
             margin = 0.05 * (high_y - low_y) if high_y > low_y else 0.05 * max(abs(high_y), 1e-12)
             overviews[0].set_ylim(low_y - margin, high_y + margin)
-            overviews[0].yaxis.set_major_locator(MaxNLocator(nbins=6, steps=_TICK_STEPS))
+            overviews[0].yaxis.set_major_locator(tick_locator(6))
         if detailed:
             low_value, high_value = min(window), max(window)
             pad = 0.08 * (high_value - low_value) if high_value > low_value else 0.05 * high_value
@@ -6769,7 +6780,7 @@ def plot_sso_comparison_box_component_metrics(
             details[0].set_xlim(detail_window[0], detail_window[1])
             details[0].set_xticks((0.9, 0.95, 1.0), ("0.90", "0.95", "1.00"))
             details[0].set_ylim(detail_window[2], detail_window[3])
-            details[0].yaxis.set_major_locator(MaxNLocator(nbins=4, steps=_TICK_STEPS))
+            details[0].yaxis.set_major_locator(tick_locator(4))
         # Arrowheads last: they measure the movements on the screen, with the final limits.
         # In the overview panels the grey frame hides the movements that the small panels
         # show, so each overview arrowhead stands outside the frame.

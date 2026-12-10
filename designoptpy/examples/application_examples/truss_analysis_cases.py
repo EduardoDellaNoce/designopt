@@ -449,9 +449,10 @@ def _draw_case(
     Three-dimensional panels use an orthographic view.
     """
     from matplotlib.lines import Line2D
-    from matplotlib.ticker import MaxNLocator, MultipleLocator
+    from matplotlib.ticker import MultipleLocator
     from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+    from designoptpy.core.plotting.figures import tick_locator
     from designoptpy.core.plotting.style import NEUTRAL_COLOR, SIGNED_COLORMAP
     from designoptpy.truss.plotting import (
         ZERO_MARKER_SIZE,
@@ -551,7 +552,7 @@ def _draw_case(
             # One tick step on both axes of a drawing to scale, so the grid cells are square: the
             # round step of at most six intervals along the longer side.
             longer = shared[np.argmax(shared[:, 1] - shared[:, 0])]
-            locator = MaxNLocator(nbins=6, steps=[1, 2, 2.5, 5, 10])
+            locator = tick_locator(6)
             step = float(np.diff(locator.tick_values(*longer)[:2])[0])
             axes.xaxis.set_major_locator(MultipleLocator(step))
             axes.yaxis.set_major_locator(MultipleLocator(step))
