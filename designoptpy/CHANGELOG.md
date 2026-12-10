@@ -25,7 +25,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   place member names and counts again after the zoom and the final layout. Names no longer
   overlap markers or other names. A zoomed panel labels its own ticks. The one-column legend
   lists only the entries that the panels draw, and the footnote shows one sentence per line.
-- Contour backgrounds of the point views state "(lighter = lower)" in their notes.
+- Contour backgrounds of the point views state "(lighter = lower)" in their notes. The
+  steepest-descent example evaluates its contours on 101 nodes per coordinate, so the grid holds
+  the minimum and the color key starts at 0 (was 0.00255).
 - Feasible records in the constraint views are green open rings, so feasibility does not
   depend on color alone. The evaluated initial design gets a ring too.
 - The accepted step of the line-search view is an open green ring (dashed when the criterion

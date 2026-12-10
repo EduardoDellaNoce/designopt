@@ -148,7 +148,9 @@ def run(
             with plt.ioff():
                 # The library views draw on pyplot figures, so plt.show() can display them.
                 try:
-                    dashboard = plot_point_optimization_results(result)
+                    # 101 nodes per coordinate put grid nodes 0.1 apart on [-5, 5], so the grid
+                    # holds the minimum at (1, -2) and the color key starts at its value 0.
+                    dashboard = plot_point_optimization_results(result, contour_resolution=101)
                     figures.append(dashboard.figure)
                     line_search = plot_point_line_search_progress(result, 0)
                     if not isinstance(line_search, PlotResult):
