@@ -73,7 +73,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import ItemCount, set_omission_note
+from designoptpy.core.plotting.figures import ItemCount, set_omission_note, tick_locator
 from designoptpy.core.plotting.style import (
     ISO_RATIO,
     NEUTRAL_COLOR,
@@ -151,9 +151,6 @@ from .base import (
     _variable_names,
 )
 from .stages import CONNECTOR_WEIGHT, HIGHLIGHT_COLOR, LEADER_COLOR, LEADER_WIDTH, _place_note
-
-_MUTED_TEXT_COLOR = "#555555"
-"""Color of secondary headings and notes, as in DesignOptRs."""
 
 _POPULATION_RING_COLOR = "#8C8C8C"
 """Gray of final population members; the Pareto view darkens it for its open squares."""
@@ -718,6 +715,9 @@ def plot_point_optimization_results(
                     axis, iterations, history, names, line_type=renderer, options=styles.path
                 )
                 axis.set_ylabel("design variable")
+                # A flat history panel gets about two automatic ticks; at least three let the
+                # reader read the start and final values.
+                axis.yaxis.set_major_locator(tick_locator(5, min_n_ticks=3))
                 _legend_above(axis, max_columns=dimension if shared_variable_legend else 4)
             elif panel == "objective_history":
                 _plot_objective_history(
@@ -999,7 +999,7 @@ def plot_point_optimization_results(
                 # Extra padding keeps each axis label clear of its tick labels.
                 axis.set_xlabel(names[0], labelpad=6.0)
                 axis.set_ylabel(names[1], labelpad=6.0)
-                axis.set_zlabel(scalar, labelpad=8.0)
+                axis.set_zlabel(scalar, labelpad=14.0)
                 # The view of DesignOptRs: orthographic, so the axes keep their scale in depth,
                 # and a cube box: each axis range takes one length.
                 axis.set_proj_type("ortho")
@@ -1560,7 +1560,7 @@ def _secondary_heading(text: Text) -> Text:
         The same text.
     """
     text.set_fontsize(text_size("legend"))
-    text.set_color(_MUTED_TEXT_COLOR)
+    text.set_color(NEUTRAL_COLOR)
     return text
 
 

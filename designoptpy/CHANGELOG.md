@@ -29,7 +29,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The 3D objective-progress figure (`plot_objective_value_progress_nd`) sets its legend in two
   columns, so the projections take more height.
 - The search-paths figure of `point_lessons.py` is square, names its title "Best-design paths
-  on objective contours", and puts its legend under the title.
+  on objective contours", and puts its legend under the title. The legend title states that a
+  marker is the best design of an iteration and that lighter contours are lower.
+- The result dashboard (`plot_point_optimization_results`) gives the design-variable history at
+  least three ticks and moves the 3D z label clear of its tick labels. The secondary headings
+  and notes of the result views use the shared note color #444 instead of #555.
+- The constraint-progress example names its method "Sequential quadratic programming (SQP)".
 - The "all: N" total of the option sensitivity figures (`plot_batch_box_metrics`,
   `plot_batch_component_metrics`) ends at the last joined point. It no longer overlaps the "+n"
   note beside a reference marker at the same option value.

@@ -47,12 +47,12 @@ from matplotlib.axes import Axes
 from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
-from matplotlib.ticker import FuncFormatter, MaxNLocator
+from matplotlib.ticker import MaxNLocator
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import tick_locator
+from designoptpy.core.plotting.figures import ExactDecimalFormatter, tick_locator
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size, item_color, text_size
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.methods.bayesian_optimization import (
@@ -80,7 +80,6 @@ from .base import (
     _place_legend_in_column,
     _save_point_figure,
     _target_axes,
-    _tick_number,
 )
 from .results import _center_legends
 
@@ -1126,9 +1125,11 @@ def plot_bayesian_progress_1d(
                 )
                 # A supplied acquisition without a zero test can be zero everywhere.
                 acquisition_axis.set_ylim(0.0, 1.05 * top or 1.0)
-                # Tick labels in the number form of the figure, without an offset text.
+                # Plain decimals without an offset text, one decimal count on the axis.
                 acquisition_axis.yaxis.set_major_locator(tick_locator(3))
-                acquisition_axis.yaxis.set_major_formatter(FuncFormatter(_tick_number))
+                formatter = ExactDecimalFormatter(useOffset=False)
+                formatter.set_scientific(False)
+                acquisition_axis.yaxis.set_major_formatter(formatter)
             finish(figure, axis, f"Iteration-{record.iteration:0{digits}d}.png")
     return tuple(plots)
 

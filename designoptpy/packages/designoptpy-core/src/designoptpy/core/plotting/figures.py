@@ -524,7 +524,7 @@ def use_exact_decimal_ticks(figure: Figure | SubFigure, *, use_offset: bool | No
 
     Each plain :class:`~matplotlib.ticker.ScalarFormatter` becomes an
     :class:`ExactDecimalFormatter` with the same math-text, ``usetex``, and locale settings, so
-    the labels of one axis share one decimal count (``0, 0.5, 1``, not ``0.0, 0.5, 1.0``). Other
+    the labels of one axis share one decimal count (``0.0, 0.5, 1.0``, not ``0, 0.5, 1``). Other
     formatters stay, including an installed :class:`ExactDecimalFormatter`. A repeated call,
     also outside the style context, therefore changes nothing.
 
