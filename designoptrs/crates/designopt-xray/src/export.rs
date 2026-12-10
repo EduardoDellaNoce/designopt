@@ -11,7 +11,9 @@ use crate::{
 };
 use designopt_io::ZipLimits;
 use designopt_io::workbook::{CellValue, Sheet, WorkbookData, WorkbookLimits, encode_xlsx};
-use designopt_plotting::style::{BAD_COLOR, MarkerShape, NEUTRAL_COLOR};
+use designopt_plotting::style::{
+    BAD_COLOR, FigureColumn, FigureShape, MarkerShape, NEUTRAL_COLOR, figure_size,
+};
 use designopt_plotting::{
     AxesOptions, FigureOptions, LegendOptions, LineOptions, MarkerOptions, ProjectionData,
     ProjectionStyle, SvgPlot, TextOptions, projection_svg,
@@ -558,7 +560,8 @@ impl XRaySession {
     /// Create a new export directory with the results CSV, the session JSON, and one SVG per pair.
     ///
     /// The call is [`bundle_evidence`](Self::bundle_evidence) followed by [`BundleEvidence::write`]. Every file
-    /// is built in memory first; each SVG panel is 900 by 636 pixels (ISO 216). Then an owned staging directory beside
+    /// is built in memory first; each SVG panel is 640 by 453 pixels (the full-width ISO landscape shape), and taller when
+    /// its note needs more lines. Then an owned staging directory beside
     /// `path` is filled and published through one rename, so a reader never sees a partial directory. Missing
     /// parent directories are created. Return the paths of the published files.
     ///
@@ -614,8 +617,12 @@ impl BundleEvidence {
                 })?,
             ),
         ];
+        // The full-width landscape shape of the size table: about the 5.8-inch DesignOptPy export,
+        // so the legend and the note print at their table sizes on a report page. The figure grows
+        // taller when its note needs more lines.
+        let [width, height] = figure_size(FigureShape::IsoLandscape, FigureColumn::Full);
         for i in 0..self.projections.projections.len() {
-            let svg = projection_svg_of(&self.configuration, &self.projections, i, 900, 636)?
+            let svg = projection_svg_of(&self.configuration, &self.projections, i, width, height)?
                 .svg
                 .into_bytes();
             files.push((format!("projection-{}.svg", i + 1), svg));
@@ -999,11 +1006,15 @@ fn projection_svg_of(
         .projections
         .get(projection_index)
         .map_or(0, Projection::len);
+    let defaults = FigureOptions::default();
     let figure = FigureOptions {
         width,
         height,
         max_points: rows.max(1),
-        ..FigureOptions::default()
+        // The title names the result of one plot, as the DesignOptPy axes title does, so it
+        // takes the panel-title row of the size table.
+        title_font_size: defaults.label_font_size,
+        ..defaults
     };
     styled_projection_svg_of(
         config,

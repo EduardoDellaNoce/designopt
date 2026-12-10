@@ -514,10 +514,11 @@ def plot_point_optimization_results(
         stacks the panels in one column of 3.4 inches, with the text sizes of that width. The
         figure grows with the panel count and can be taller than a 1:2 portrait.
     gradient_arrow_scale : float
-        Finite nonnegative scale of the schematic gradient arrow. The arrow is shortened when its
-        head would leave the grid; when less than half of it fits, it ends at the start design
-        and comes from inside the grid instead. Zero computes no gradient: the reference arrow
-        then has zero length, and the retained policy draws none.
+        Finite nonnegative scale of the schematic gradient arrow, which starts at the design where
+        the gradient was evaluated. The arrow is shortened when its head would leave the grid;
+        when less than half of it fits and more of the negative gradient fits, it shows the
+        negative gradient, and the legend says "descent". Zero computes no gradient: the
+        reference arrow then has zero length, and the retained policy draws none.
     gradient_policy : {"reference", "retained", "none"}
         Source of the arrow on the contour panel of a two-variable result (exact spelling).
         ``"reference"`` differentiates the plotted scalar by finite differences at the start
@@ -912,7 +913,7 @@ def plot_point_optimization_results(
                 grid_low = np.array([np.min(x_grid), np.min(y_grid)])
                 origin: FloatArray | None = None
                 gradient = np.zeros(2)
-                arrow_label = "gradient at the start (ascent, schematic)"
+                arrow_name = "gradient at the start"
                 if gradient_policy == "reference":
                     origin = np.clip(history[0, :2], grid_low, grid_low + span)
                     if show_contour and gradient_arrow_scale > 0.0:
@@ -924,17 +925,20 @@ def plot_point_optimization_results(
                     retained = _retained_gradient(result.history, grid_low, grid_low + span)
                     if retained is not None:
                         iteration, origin, gradient = retained
-                        arrow_label = (
-                            f"retained gradient, iteration {iteration} (ascent, schematic)"
-                        )
+                        arrow_name = f"retained gradient, iteration {iteration}"
                 arrow_symbols: list[Artist] = []
                 if origin is not None:
-                    tail, delta = _arrow_placement(
+                    delta, ascent = _arrow_placement(
                         origin, gradient, grid_low, span, gradient_arrow_scale
                     )
+                    arrow_label = (
+                        f"{arrow_name} (ascent, schematic)"
+                        if ascent
+                        else f"negative {arrow_name} (descent, schematic)"
+                    )
                     arrow = axis.quiver(
-                        tail[0],
-                        tail[1],
+                        origin[0],
+                        origin[1],
                         delta[0],
                         delta[1],
                         angles="xy",
@@ -1003,12 +1007,16 @@ def plot_point_optimization_results(
                     surface_values,
                     **_artist_options(
                         {
-                            "edgecolor": "none",
+                            # Antialiased facets with edges in the color of their face: a
+                            # smooth outline without seams between the facets. An empty edge
+                            # color array makes Matplotlib draw each edge in its face color.
+                            "edgecolor": np.zeros((0, 4)),
+                            "linewidth": 0.3,
                             "facecolors": _shaded_surface_colors(x_grid, y_grid, surface_values),
                             "rstride": 1,
                             "cstride": 1,
                             "shade": False,
-                            "antialiased": False,
+                            "antialiased": True,
                         },
                         styles.surface,
                     ),
@@ -1047,12 +1055,13 @@ def plot_point_optimization_results(
                     axis.set_xlim(*_design_limits(result, 0))
                     axis.set_ylim(*_design_limits(result, 1))
                 _surface_box(axis)
-                # Few ticks of whole steps keep the labels of the slanted axes apart. The x axis
-                # leaves out a tick at its upper end, the front corner, where the end tick of
-                # the y axis stands.
-                axis.yaxis.set_major_locator(MaxNLocator(nbins=2, steps=[1, 2, 5, 10]))
+                # At least three ticks at the allowed steps give each axis a readable scale. The
+                # x axis leaves out a tick at its upper end, the front corner, where the end tick
+                # of the y axis stands. The small single-column box has room for fewer labels.
+                bins = 4 if column == "full" else 3
+                axis.yaxis.set_major_locator(tick_locator(bins, min_n_ticks=3))
                 low, high = axis.get_xlim()
-                x_ticks = MaxNLocator(nbins=2, steps=[1, 2, 5, 10]).tick_values(low, high)
+                x_ticks = tick_locator(bins, min_n_ticks=3).tick_values(low, high)
                 axis.xaxis.set_major_locator(
                     FixedLocator(
                         [
@@ -1062,8 +1071,13 @@ def plot_point_optimization_results(
                         ]
                     )
                 )
-                axis.zaxis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 5, 10]))
-                axis.tick_params(pad=1.0)
+                axis.zaxis.set_major_locator(tick_locator(bins, min_n_ticks=3))
+                # Outward tick stubs of the 2D tick length, and labels next to them: Matplotlib
+                # adds a fixed 8-point offset to the pad of a 3D tick label, and its default
+                # stubs are about 1 point long, so a label otherwise stands far from its tick.
+                for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
+                    coordinate_axis._axinfo["tick"].update(inward_factor=0.0, outward_factor=0.3)
+                axis.tick_params(pad=-3.0)
                 _secondary_heading(
                     axis.set_title(
                         f"orthographic view, azimuth ${SURFACE_VIEW[0]:g}^\\circ$, "
@@ -1429,25 +1443,19 @@ def _retained_gradient(
     return None
 
 
-ARROW_GAP = 0.035
-"""Gap between the head of an incoming gradient arrow and its origin, as a fraction of the grid.
-
-The gap keeps the head outside the start ring, so the arrow does not read as a pin."""
-
-
 def _arrow_placement(
     origin: FloatArray,
     gradient: FloatArray,
     low: FloatArray,
     span: FloatArray,
     scale: float,
-) -> tuple[FloatArray, FloatArray]:
-    """Return the tail and displacement of the schematic gradient arrow inside the grid box.
+) -> tuple[FloatArray, bool]:
+    """Return the displacement of the schematic gradient arrow that starts at ``origin``.
 
-    The arrow points in the gradient direction. It starts at ``origin`` when at least half of
-    its length fits in the grid box. Otherwise, such as at a start in a corner where the ascent
-    leaves the box, it ends just before ``origin`` and comes from inside the box, so the arrow
-    stays visible and still points in the gradient direction.
+    The arrow shows the gradient when at least half of its length fits in the grid box.
+    Otherwise, such as at a start in a corner where the ascent leaves the box, it shows the
+    negative gradient when more of that fits. So the arrow always starts at the design where the
+    gradient was evaluated, as a vector is read, and stays visible.
 
     Parameters
     ----------
@@ -1462,11 +1470,12 @@ def _arrow_placement(
 
     Returns
     -------
-    tail : FloatArray
-        Start of the arrow, shape (2,).
     displacement : FloatArray
-        ``t * scale * span * gradient / ||gradient||``, shape (2,), with the largest ``t`` in
-        ``[0, 1]`` that keeps the arrow inside the grid box.
+        ``t * scale * span * s * gradient / ||gradient||``, shape (2,), with the sign ``s`` of
+        the shown direction and the largest ``t`` in ``[0, 1]`` that keeps the arrow inside the
+        grid box.
+    ascent : bool
+        True when the arrow shows the gradient, False when it shows the negative gradient.
 
     Notes
     -----
@@ -1480,22 +1489,20 @@ def _arrow_placement(
     direction = np.zeros(2) if norm == 0.0 else scaled / norm
     delta = scale * span * direction
 
-    def fraction(start: FloatArray, step: FloatArray) -> float:
-        """Return the largest ``t`` in [0, 1] that keeps ``start + t * step`` in the box."""
-        inside = np.clip(start + step, low, low + span)
+    def fraction(step: FloatArray) -> float:
+        """Return the largest ``t`` in [0, 1] that keeps ``origin + t * step`` in the box."""
+        inside = np.clip(origin + step, low, low + span)
         with np.errstate(divide="ignore", invalid="ignore"):
-            ratios = np.where(step != 0.0, (inside - start) / step, 1.0)
+            ratios = np.where(step != 0.0, (inside - origin) / step, 1.0)
         return float(np.clip(np.min(ratios), 0.0, 1.0))
 
-    forward = fraction(origin, delta)
-    if forward >= 0.5:
-        return origin, forward * delta
-    # The incoming arrow ends a small gap before the origin, outside its start marker.
-    head = np.clip(origin - ARROW_GAP * span * direction, low, low + span)
-    backward = fraction(head, -delta)
-    if backward <= forward:
-        return origin, forward * delta
-    return head - backward * delta, backward * delta
+    ascent = fraction(delta)
+    if ascent >= 0.5:
+        return ascent * delta, True
+    descent = fraction(-delta)
+    if descent > ascent:
+        return -descent * delta, False
+    return ascent * delta, True
 
 
 def _projection_pairs(

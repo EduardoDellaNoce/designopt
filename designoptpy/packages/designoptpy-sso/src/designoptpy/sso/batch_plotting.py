@@ -959,7 +959,16 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
         lines: list[str] = []
         for note in notes:
             wrapped = textwrap.wrap(note.replace(" (", "\u00a0("), characters)
-            if len(wrapped) > 1 and " " not in wrapped[-1]:
+            head, comma, tail = wrapped[-2].rpartition(", ") if len(wrapped) > 1 else ("", "", "")
+            if (
+                comma
+                and len(wrapped[-1].split()) <= 2
+                and len(tail) + 1 + len(wrapped[-1]) <= characters
+            ):
+                # A short last line breaks the clause before it: the line breaks after the
+                # last comma above it instead.
+                wrapped[-2:] = [f"{head},", f"{tail} {wrapped[-1]}"]
+            elif len(wrapped) > 1 and " " not in wrapped[-1]:
                 # A last line of one word takes the last word of the line above it.
                 kept, _, word = wrapped[-2].rpartition(" ")
                 if kept:
@@ -2924,9 +2933,10 @@ def _count_hidden(
 
     Notes
     -----
-    A context run is hidden when its point lies within 4 points (1/18 inch) of a marker in
-    both directions: the marker covers it. A shown run covers context runs first; context runs
-    that cover each other form a stack under the first of them. The count gives the values of
+    A context run is hidden when its point lies within 0.75 points of a marker: the marker,
+    which is at least as large, covers it completely. A marker that only overlaps another one
+    stays partly visible, so it is not counted. A shown run covers context runs first; context
+    runs that cover each other form a stack under the first of them. The count gives the values of
     the hidden runs when their text differs from the text of the covering marker, for example
     "+4: 0.980 to 1.000": a count alone would read as "n more runs with this value". The check
     uses the display positions before the final layout, which differ from the final ones only
@@ -2942,7 +2952,7 @@ def _count_hidden(
     )
     for row, axis in enumerate(axes):
         figure = cast(Figure, axis.get_figure(root=True))
-        tolerance = _mark(4.0) * figure.dpi / 72.0
+        tolerance = 0.75 * figure.dpi / 72.0
         values = np.concatenate((shown[row + 1], context[row + 1]))
         texts = formats[row](values)
         positions = np.concatenate((shown[0], context[0]))
@@ -2954,7 +2964,7 @@ def _count_hidden(
             if not finite[index]:
                 continue
             for stack in stacks:
-                if np.all(np.abs(points[index] - points[stack[0]]) < tolerance):
+                if float(np.hypot(*(points[index] - points[stack[0]]))) < tolerance:
                     stack.append(index)
                     break
             else:

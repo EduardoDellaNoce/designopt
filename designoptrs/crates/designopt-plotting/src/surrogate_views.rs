@@ -654,6 +654,10 @@ fn section_grid(
                 reserve_x_label: bottom,
                 tick_count: Some(TICKS),
                 items: "training points",
+                name: Some(crate::axes_name(
+                    &y_names[measure],
+                    &x_names[section.variable],
+                )),
                 ..Decor::default()
             };
             let mut canvas = Canvas::new(
@@ -1259,6 +1263,10 @@ const MIN_HATCH_DISTANCE: f64 = 9.6;
 /// view relative to the figure.
 const BOUNDARY_WIDTH: f64 = 2.5;
 
+/// Radius of the ring around a support vector, in class-marker radii; its legend key has the
+/// same size.
+const SUPPORT_RING_SCALE: f64 = 1.8;
+
 /// Return legend entries in the row order of a two-column grid: `left` in the first column and
 /// `right` in the second. An invisible entry fills a missing place, so each entry keeps its
 /// column.
@@ -1467,17 +1475,19 @@ pub fn classifier_training_svg(
     if support.is_some() {
         legend.push(LegendEntry {
             text: format!("support vector ({support_count})"),
-            handle: Handle::OpenMarker {
+            handle: Handle::RingAround {
                 color: ring_color,
-                shape: Shape::Circle,
                 width: ring_width,
+                scale: SUPPORT_RING_SCALE,
             },
         });
     }
     // With a region, the region keys take the first legend column and the design marks the
-    // second, as in the Python view.
+    // second, as in the Python view. A single-column figure stacks them in one column.
     let (legend, legend_columns) = if regions.is_empty() {
         (legend, None)
+    } else if figure.column == crate::style::FigureColumn::Single {
+        (regions.into_iter().chain(legend).collect(), Some(1))
     } else {
         (two_column_legend(regions, legend), Some(2))
     };
@@ -1525,7 +1535,7 @@ pub fn classifier_training_svg(
                 Shape::Circle,
                 px,
                 py,
-                1.8 * radius,
+                SUPPORT_RING_SCALE * radius,
                 ring_color,
                 ring_width,
                 None,
@@ -1607,7 +1617,7 @@ pub fn classifier_training_scene(
             .extend(vectors.rows().into_iter().map(|row| Point3d {
                 position: position(row),
                 color: ring_color,
-                radius: 1.8 * radius,
+                radius: SUPPORT_RING_SCALE * radius,
                 opacity: 1.0,
                 marker: SceneMarker::Ring,
                 role: PointRole::Mark,
@@ -2091,6 +2101,9 @@ pub fn cross_validation_svg(
             ),
             (Some(fold), false) => format!("fold {}", fold + 1),
         };
+        let fold_name = cell
+            .fold
+            .map_or_else(String::new, |fold| format!("fold {}: ", fold + 1));
         let panel = FigureOptions {
             title: String::new(),
             width: cell_width,
@@ -2126,6 +2139,9 @@ pub fn cross_validation_svg(
             // line has slope 45 degrees and a vertical error has its true length.
             equal_aspect: true,
             items,
+            name: Some(format!(
+                "{fold_name}predicted {name} against observed {name}"
+            )),
             ..Decor::default()
         };
         let mut canvas = Canvas::new(&panel, &panel_axes, axis, axis, &decor)?;
@@ -2208,6 +2224,9 @@ pub fn cross_validation_svg(
                 reserve_x_label: true,
                 tick_count: Some(TICKS),
                 items,
+                name: Some(format!(
+                    "{fold_name}error in {name} against observed {name}"
+                )),
                 ..Decor::default()
             };
             let mut canvas = Canvas::new(&panel, &panel_axes, axis, errors, &decor)?;

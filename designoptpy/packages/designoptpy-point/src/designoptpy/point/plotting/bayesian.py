@@ -101,16 +101,16 @@ _BAND_ALPHA = 0.2
 _NEW_POINT: dict[str, object] = {
     "linestyle": "None",
     "marker": "D",
-    # The diagonal is about 1.5 times the circle diameter of an earlier design, as in DesignOptRs.
-    "markersize": 6.4,
-    # A translucent face: an earlier design at nearly the same place shows through the diamond.
-    "markerfacecolor": to_rgba(item_color(2), 0.6),
+    # The diagonal is about twice the circle diameter of an earlier design, as in DesignOptRs,
+    # and the light tint keeps an earlier design at nearly the same place visible with its edge.
+    "markersize": 9.0,
+    "markerfacecolor": to_rgba(item_color(2), 0.3),
     "markeredgecolor": NEUTRAL_COLOR,
     "markeredgewidth": 1.0,
     "zorder": 4.0,
     "clip_on": False,
 }
-"""Marker of a newly evaluated design: a translucent yellow diamond with a dark edge."""
+"""Marker of a newly evaluated design: a large, light yellow diamond with a dark edge."""
 
 _OLD_POINT: dict[str, object] = {
     "linestyle": "None",

@@ -18,8 +18,25 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   decimals of their axis ("0.00, 0.25, 0.50", not "0, 0.25, 0.50").
 - The search-path lesson figure writes "background: objective (lighter = lower)" as a note
   below the axes.
-- Line markers in legends are at most 1.2 legend font sizes across, so neighboring keys do not
-  touch. A column legend that would pass the right figure edge ends at that edge.
+- A column legend that would pass the right figure edge ends at that edge.
+- The gradient arrow of `plot_point_optimization_results` starts at the start design. It shows
+  the gradient when at least half of it fits in the domain, otherwise the negative gradient. The
+  key names the drawn direction.
+- A linear-program history without constraint records rings its feasible designs and crosses
+  its infeasible ones, from one batch evaluation of the constraints.
+- The 3D surface panel has a smooth edge, 1, 2, 2.5, or 5 tick steps, and tick labels next to
+  their ticks.
+- The labeled level edges of a color key share one decimal count.
+- A legend line marker is at most one text size high, so the markers of two rows do not touch.
+- The new-design diamond of `plot_bayesian` is larger and lighter, so an earlier design under it
+  stays visible.
+- The Box X-Ray projection note wraps into lines of balanced width, and a one-letter word or
+  "the" stays with the next word.
+- Examples: the candidate-region stage figures share one tick step on both axes, wrap long panel
+  titles per column, and fit the figure height to the square panels, so no blank band remains.
+  The growth figure states from the data whether component 2 excludes rejected samples inside the
+  drawn region. The hollow-sphere projections are in one row. The saved planar movable-node truss
+  figures are cut to their drawing, without a blank band.
 - New `column` option of `plot_point_optimization_results` and
   `plot_objective_value_progress_nd`. `column="single"` stacks the panels in one 3.4-inch
   column with the single-column text sizes, as DesignOptRs does. The default
@@ -67,30 +84,40 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   write the equal total of the joined runs as "joined runs: N", ending at the last joined
   point. A "+n" count now stands beside every marker that hides context runs, not only the
   reference marker, and gives the values of the hidden runs where they differ, such as
-  "+4: 0.980 to 1.000". Open context markers have a darker, wider edge.
+  "+4: 0.980 to 1.000". It counts only fully covered markers, not partly visible ones. Open
+  context markers have a darker, wider edge.
 - The batch cost comparison names the non-dominated runs in its caption, and the final-value
   labels use a white halo instead of a white box, so grid lines stay visible. A caption note
-  no longer ends with a line of one word.
+  no longer ends with a line of one or two words.
 - The box metric views mark the returned measure. TotalMeasure draws a diamond at the returned
   box measure beside the ring of the last iteration, names both in the legend, and explains why
-  they differ: a box run measures the returned box after final leanness with useful fraction 1.
-  A value that both share reads "returned V = ... (= last iteration)". IntervalBounds writes
-  "last iteration [a, b]" instead of "final [a, b]".
+  they differ: the returned V of a box run is the unweighted box measure, and that of a
+  component run is the product of the returned region measures. With requirement spaces, a box
+  run notes that the iteration V is weighted by the sampled useful fraction. The band between
+  the two lines reads "decrease in V by trimming", not "trimmed away": it is not the removed
+  volume. A value that both share reads "returned V = ... (= last iteration)". IntervalBounds
+  writes "last iteration [a, b]" instead of "final [a, b]".
 - The size-purity path (NormalizedMeasureSample) places the "last" callout first, so the
   "first" leader no longer crosses it, keeps a ring near zero inside the axes, and draws smaller
   points (DesignOptRs sizes), so the consolidation points stay apart.
+- The open "before trimming" marker of the item views is larger than the filled marker, so it
+  stays a ring where both values are equal.
 - The component-measure views draw the dashed line of a light item (cyan) in its own hue on a
   darker outline, and the "before trimming" key holds three whole dashes. The TotalTimeElapsed
   lower-panel note wraps at the axes width and writes "< 2 %" with the spacing of the bar labels.
   Notes below the panels have the legend line spacing.
-- The two-ellipses examples put the title above the centered legend. The box example notes
-  which designs the requirement-space rule accepts and counts as useful. The component example
-  draws each component region in its ComponentMeasures color (a bar on the axis of a
-  one-variable component) and the product of the component sampling boxes in purple.
+- The two-ellipses examples put the title above the centered legend, fit the figure height to
+  the square axes, and use one tick step on both axes. The box example notes which designs the
+  requirement-space rule accepts and counts as useful, and when the box can hold physically
+  infeasible designs. The component example draws each component requirement space in its
+  ComponentMeasures color (a bar inside the axis of a one-variable component) and the product
+  of the component requirement spaces in purple.
 - `plot_projection` has a `box_label` option ("solution box" by default). The hollow-sphere
   projection example names its fixed box "design box": the box holds bad designs.
   `plot_selective_projection` writes its sampling notes centered below the panels in the
-  note style, and its legend reads row by row, sample classes before the box elements.
+  note style, and its legend reads row by row, sample classes before the box elements. A
+  figure that it sizes itself is lowered to its square panels, without empty bands above and
+  below.
 - Truss legends draw an applied load as an arrow (new `load_legend_key` for shared keys) and
   center the support triangle on its text line; the drawn triangle still hangs below its node.
   The movable-node truss figures put the drawing directly below the legend; the margin that pads

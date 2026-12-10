@@ -221,9 +221,9 @@ def run(
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
             from matplotlib.lines import Line2D
-            from matplotlib.ticker import MultipleLocator, StrMethodFormatter
+            from matplotlib.ticker import MultipleLocator
 
-            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.figures import ExactDecimalFormatter, save_figure
             from designoptpy.core.plotting.style import figure_style
             from designoptpy.surrogate.classifier_plotting import (
                 plot_classifier_decision_boundary_2d,
@@ -254,9 +254,11 @@ def run(
                     axes_2d.set_aspect("equal")
                     for coordinate_axis in (axes_2d.xaxis, axes_2d.yaxis):
                         coordinate_axis.set_major_locator(MultipleLocator(0.5))
-                        # Tick labels without trailing zeros, as mathematical text (the text
-                        # font has no minus sign). A format string keeps the figure picklable.
-                        coordinate_axis.set_major_formatter(StrMethodFormatter("${x:g}$"))
+                        # One decimal count per axis ("-1.0, -0.5, 0.0"), as mathematical text
+                        # (the text font has no minus sign).
+                        coordinate_axis.set_major_formatter(
+                            ExactDecimalFormatter(useOffset=False, useMathText=True)
+                        )
                     axes_2d.set_xlabel("$x_{1}$")
                     axes_2d.set_ylabel("$x_{2}$")
                     # The training marks come first in the axes, then the boundary and the

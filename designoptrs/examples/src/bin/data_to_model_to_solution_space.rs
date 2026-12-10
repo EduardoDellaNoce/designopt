@@ -910,6 +910,10 @@ fn main() -> LessonResult<()> {
             // Red marks every violated requirement, as in the other figures; the marker shape tells the
             // requirements apart. The labels name the requirement and its quantity.
             style.requirement_colors = ProjectionStyle::default().requirement_colors;
+            // Lower-case keys, as the other entries of this legend and the DesignOptPy projection.
+            style.box_label = "solution box".into();
+            style.interval_label = "box bounds".into();
+            style.outside_label = "outside the design space".into();
             if config.marker_criterion.is_some() {
                 style.requirement_labels = config
                     .quantities
@@ -990,31 +994,37 @@ fn main() -> LessonResult<()> {
                     ]
                 })
                 .collect();
-            // Square panels in one row below one legend; the header names the model that labels the samples.
+            // Square panels in one row below one legend; the notes below the panels name the model that labels
+            // the samples, in the note style of the other figures.
             let columns = panels
                 .len()
                 .min(config.maximum_number_of_plots_per_row)
                 .clamp(1, 3);
-            let rows = panels.len().div_ceil(columns);
             let width = 1020;
+            style.notes.push(format!(
+                "{} samples per panel, labeled by the fitted surrogate model; other variables sampled inside the solution box",
+                config.samples_per_pair
+            ));
+            // One mark per bad sample: name the rule that picks its requirement.
+            match config.marker_criterion {
+                _ if config.quantities.len() < 2 => {}
+                Some(MarkerCriterion::Worst) => style
+                    .notes
+                    .push("a bad sample shows its most violated requirement".into()),
+                Some(MarkerCriterion::Random) => style
+                    .notes
+                    .push("a bad sample shows one violated requirement, chosen at random".into()),
+                None => {}
+            }
+            // The figure height is an upper bound: the figure takes the lower height of its square panels,
+            // so no blank band lies above or below them.
+            let rows = panels.len().div_ceil(columns);
             let natural = 110.0 + rows as f64 * (f64::from(width) / columns as f64 - 20.0);
             let plot = ProjectionData::grid_svg(
                 &panels,
                 &labels,
                 columns,
-                &format!(
-                    "{} samples per panel, labeled by the fitted surrogate model; other variables sampled inside the solution box{}",
-                    config.samples_per_pair,
-                    // One mark per bad sample: name the rule that picks its requirement.
-                    match config.marker_criterion {
-                        _ if config.quantities.len() < 2 => "",
-                        Some(MarkerCriterion::Worst) =>
-                            "\na bad sample shows its worst violated requirement",
-                        Some(MarkerCriterion::Random) =>
-                            "\na bad sample shows one violated requirement, chosen at random",
-                        None => "",
-                    }
-                ),
+                "",
                 &style,
                 &FigureOptions {
                     width,

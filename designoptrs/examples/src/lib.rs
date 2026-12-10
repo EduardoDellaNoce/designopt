@@ -93,6 +93,11 @@ const PNG_MAX_WIDTH: u32 = 1920;
 /// drawing keeps its scale inside the frame.
 pub const PANEL_SIZE: [u32; 2] = [640, 453];
 
+/// Panel size in pixels, `[width, height]`, of the point-optimization dashboard: 460 x 325, the
+/// 4.6-inch ISO cell (√2) of the DesignOptPy dashboard, so a 2 by 2 dashboard is 9.2 inches wide in
+/// both implementations and keeps its text size when it is placed on a page.
+pub const DASHBOARD_PANEL_SIZE: [u32; 2] = [460, 325];
+
 /// Return the height of a view that goes below a grid title inside a frame, so the titled figure keeps the frame size.
 ///
 /// A square figure whose title is too long for one line puts a part of it into the grid title of

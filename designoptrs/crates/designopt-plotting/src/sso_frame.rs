@@ -835,6 +835,9 @@ pub(crate) struct FrameOptions {
     /// lists its groups one after the other (see [`legend_grids`]). `None` takes the most columns
     /// that fit the width.
     pub(crate) legend_columns: Option<usize>,
+    /// Root `<title>` of the SVG for a figure without a title; empty takes the first panel title
+    /// or the axis names. A view whose first panel title is a note sets it.
+    pub(crate) description: &'static str,
 }
 
 impl FigureSpec {
@@ -928,10 +931,13 @@ pub(crate) fn right_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
 /// Return the figure with each left panel title that is wider than its panel fitted to it, or
 /// `None` when every title fits.
 ///
-/// A title that is too wide first wraps onto two lines at a space (a mathematics span stays
-/// whole). When the wrapped title is still too wide, it shrinks until its widest line fits, to at
-/// least [`MINIMUM_TEXT_SIZE`](crate::style::MINIMUM_TEXT_SIZE) points; a smaller title would not
-/// be legible, so it then passes its panel. A title with its own line breaks or size keeps them.
+/// The room of a title is the data width of its panel (the side of a square panel) less the
+/// right title. A title that is too wide first wraps onto two lines at a space (a mathematics
+/// span stays whole); every title of the same panel column then wraps too, so the titles of
+/// one column have one form. When the wrapped title is still too wide, it shrinks
+/// until its widest line fits, to at least
+/// [`MINIMUM_TEXT_SIZE`](crate::style::MINIMUM_TEXT_SIZE) points; a smaller title would not be
+/// legible, so it then passes its panel. A title with its own line breaks or size keeps them.
 fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
     let text = FrameText::of(figure.text);
     let content = figure.width - figure.beside_width(text);
@@ -946,26 +952,33 @@ fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
     };
     let (shared_left, shared_right) = (shared(left_margin), shared(right_margin));
     let smallest = crate::style::MINIMUM_TEXT_SIZE * crate::style::PIXELS_PER_POINT;
-    let mut fitted = figure.clone();
-    let mut changed = false;
-    for row in &mut fitted.rows {
+    let size = text.caption;
+    let widest = |lines: &[String], size: f64| {
+        lines
+            .iter()
+            .map(|line| text_width(&text.markup(line), size))
+            .fold(0.0, f64::max)
+    };
+    // First pass: the room of every title that may wrap, and the columns with a title that is
+    // too wide.
+    let mut rooms: Vec<(usize, usize, f64)> = Vec::new();
+    let mut wraps: Vec<bool> = Vec::new();
+    for (row_index, row) in figure.rows.iter().enumerate() {
         let total = if row.weights.len() == row.panels.len() {
             row.weights.iter().sum::<f64>()
         } else {
             row.panels.len() as f64
         }
         .max(f64::MIN_POSITIVE);
-        let is_single = single(row);
-        for index in 0..row.panels.len() {
-            let weight = row.weights.get(index).copied().unwrap_or(1.0);
-            let panel = &row.panels[index];
+        for (index, panel) in row.panels.iter().enumerate() {
             if panel.title_left.is_empty()
                 || panel.title_left.contains('\n')
                 || panel.title_left_size.is_some()
             {
                 continue;
             }
-            let (left, right) = if is_single {
+            let weight = row.weights.get(index).copied().unwrap_or(1.0);
+            let (left, right) = if single(row) {
                 (shared_left, shared_right)
             } else {
                 (
@@ -973,56 +986,72 @@ fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
                     right_margin(panel, row.height, text),
                 )
             };
-            // The title starts at the data area and leaves room for the right title.
+            // The title starts at the data area and leaves room for the right title. A square
+            // panel is as wide as its side (see `draw`).
+            let data = (content * weight / total - left - right).max(20.0);
+            let side = if panel.square {
+                data.min(row.height)
+            } else {
+                data
+            };
             let right_title = panel
                 .title_right
                 .iter()
-                .map(|line| text_width(&text.markup(line), text.caption) + 8.0)
+                .map(|line| text_width(&text.markup(line), size) + 8.0)
                 .fold(0.0, f64::max);
-            let room = content * weight / total - left - right - right_title;
-            let size = text.caption;
-            let widest = |lines: &[String], size: f64| {
-                lines
-                    .iter()
-                    .map(|line| text_width(&text.markup(line), size))
-                    .fold(0.0, f64::max)
-            };
-            let one = [panel.title_left.clone()];
-            if room <= 0.0 || widest(&one, size) <= room {
+            let room = side - right_title;
+            if room <= 0.0 {
                 continue;
             }
-            let greedy = wrap(&panel.title_left, room, size);
-            // Two lines at the space nearest the middle of the title, so no single word stands
-            // alone on the second line; the greedy lines when the balanced ones do not fit.
-            let balanced = {
-                let words: Vec<&str> = panel.title_left.split(' ').collect();
-                let half = text_width(&text.markup(&panel.title_left), size) / 2.0;
-                let split = (1..words.len())
-                    .filter(|&k| crate::math_delimiters(&words[..k].join(" ")).is_multiple_of(2))
-                    .min_by(|&a, &b| {
-                        let gap = |k: usize| {
-                            (text_width(&text.markup(&words[..k].join(" ")), size) - half).abs()
-                        };
-                        gap(a).total_cmp(&gap(b))
-                    });
-                match split {
-                    Some(k) => vec![words[..k].join(" "), words[k..].join(" ")],
-                    None => one.to_vec(),
-                }
-            };
-            let lines = if greedy.len() > 2 || widest(&balanced, size) <= room {
-                balanced
-            } else {
-                greedy
-            };
-            let wide = widest(&lines, size);
-            let panel = &mut row.panels[index];
-            panel.title_left = lines.join("\n");
-            if wide > room {
-                panel.title_left_size = Some((size * room / wide).max(smallest.min(size)));
+            if wraps.len() <= index {
+                wraps.resize(index + 1, false);
             }
-            changed = true;
+            wraps[index] |= widest(std::slice::from_ref(&panel.title_left), size) > room;
+            rooms.push((row_index, index, room));
         }
+    }
+    let mut fitted = figure.clone();
+    let mut changed = false;
+    for (row_index, index, room) in rooms {
+        if !wraps[index] {
+            continue;
+        }
+        let panel = &fitted.rows[row_index].panels[index];
+        let one = [panel.title_left.clone()];
+        let greedy = wrap(&panel.title_left, room, size);
+        // Two lines at the space nearest the middle of the title, so no single word stands
+        // alone on the second line; the greedy lines when the balanced ones do not fit.
+        let balanced = {
+            let words: Vec<&str> = panel.title_left.split(' ').collect();
+            let half = text_width(&text.markup(&panel.title_left), size) / 2.0;
+            let split = (1..words.len())
+                .filter(|&k| crate::math_delimiters(&words[..k].join(" ")).is_multiple_of(2))
+                .min_by(|&a, &b| {
+                    let gap = |k: usize| {
+                        (text_width(&text.markup(&words[..k].join(" ")), size) - half).abs()
+                    };
+                    gap(a).total_cmp(&gap(b))
+                });
+            match split {
+                Some(k) => vec![words[..k].join(" "), words[k..].join(" ")],
+                None => one.to_vec(),
+            }
+        };
+        let lines = if greedy.len() > 2 || widest(&balanced, size) <= room {
+            balanced
+        } else {
+            greedy
+        };
+        let wide = widest(&lines, size);
+        if lines.len() == 1 && wide <= room {
+            continue;
+        }
+        let panel = &mut fitted.rows[row_index].panels[index];
+        panel.title_left = lines.join("\n");
+        if wide > room {
+            panel.title_left_size = Some((size * room / wide).max(smallest.min(size)));
+        }
+        changed = true;
     }
     changed.then_some(fitted)
 }
@@ -1208,12 +1237,16 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
     let length = LEGEND_HANDLE_LENGTH * text.legend;
     match key {
         Key::Line { stroke, glyph, .. } => {
-            // A dashed key ends on a whole dash, so no dash fragment reads as another line style.
+            // A dashed key ends on a whole dash and shows at least two dashes (see
+            // `dashed_key_span`), so it reads as the line style that it keys.
+            let mut stroke = stroke.clone();
             let (offset, drawn) = if stroke.dash.is_empty() {
                 (0.0, length)
             } else {
                 let dash: Vec<String> = stroke.dash.iter().map(f64::to_string).collect();
-                dashed_key_span(length, &dash.join(" "))
+                let (offset, drawn, pattern) = dashed_key_span(length, &dash.join(" "));
+                stroke.dash = pattern.split(' ').filter_map(|v| v.parse().ok()).collect();
+                (offset, drawn)
             };
             write!(
                 svg,
@@ -1537,7 +1570,7 @@ fn panel_need(row: &PanelRow) -> f64 {
 }
 
 /// Return the height in pixels that [`render`] gives a figure with its row heights.
-fn total_height(figure: &FigureSpec) -> f64 {
+pub(crate) fn total_height(figure: &FigureSpec) -> f64 {
     let text = FrameText::of(figure.text);
     let mut top = 8.0;
     if !figure.title.is_empty() {
@@ -1608,7 +1641,7 @@ fn figure_description(figure: &FigureSpec) -> String {
         .or_else(|| {
             panels()
                 .next()
-                .map(|panel| format!("{} against {}", panel.y.label, panel.x.label))
+                .map(|panel| crate::axes_name(&panel.y.label, &panel.x.label))
         })
         .unwrap_or_else(|| "Figure".into())
 }
@@ -1881,7 +1914,13 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     }
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
-        crate::figure_name(&figure.title, || figure_description(figure)),
+        crate::figure_name(&figure.title, || {
+            if figure.options.description.is_empty() {
+                figure_description(figure)
+            } else {
+                figure.options.description.into()
+            }
+        }),
         w = width.round(),
     );
     // Hatch patterns of every fill.
@@ -1933,10 +1972,27 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     )
     .unwrap();
     if let Some(baseline) = title_y {
+        // Over the data areas when the legend stands beside them, so the title names the plot;
+        // otherwise over the panels and the legend above them.
+        let title_x = if figure.options.legend_beside && !placed.is_empty() {
+            let left = placed
+                .iter()
+                .map(|(_, _, r)| r.left)
+                .fold(f64::INFINITY, f64::min);
+            let right = placed
+                .iter()
+                .map(|(_, _, r)| r.left + r.width)
+                .fold(f64::NEG_INFINITY, f64::max);
+            // A title wider than the data areas stays inside the figure.
+            let half = 0.5 * text_width(&text.markup(&figure.title), text.title) + 4.0;
+            (0.5 * (left + right)).clamp(half.min(0.5 * width), (width - half).max(0.5 * width))
+        } else {
+            content / 2.0 + 0.5 * spare
+        };
         write!(
             svg,
             "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-            content / 2.0 + 0.5 * spare,
+            title_x,
             text.title,
             text.markup(&figure.title)
         )
@@ -2136,7 +2192,8 @@ fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) ->
 /// a leader through a dense cluster costs more than a leader past one marker. Markers under the
 /// ring of the callout point do not count, and coincident markers count once. Among positions of
 /// equal weight, the callout takes the one whose box lies farthest from the path and the placed
-/// callouts, with a small preference for short leaders off the major grid lines.
+/// callouts, with a small preference for short leaders off the major grid lines and for text
+/// that no grid line crosses.
 fn place_callouts(
     items: &[(usize, String)],
     path: &[Option<(f64, f64)>],
@@ -2338,6 +2395,13 @@ fn place_callouts(
                         && grid.0.iter().any(|x| (x - anchor.0).abs() < 2.0))
                         || (offset_y == 0.0 && grid.1.iter().any(|y| (y - anchor.1).abs() < 2.0));
                     if on_grid {
+                        clearance -= 7.0;
+                    }
+                    // A grid line through the text shows between the glyphs, past the halo, and
+                    // reads as strokes of the text.
+                    let text_on_grid = grid.1.iter().any(|y| (y - center.1).abs() < half.1 - 2.0)
+                        || grid.0.iter().any(|x| (x - center.0).abs() < half.0 - 2.0);
+                    if text_on_grid {
                         clearance -= 7.0;
                     }
                     let inside = center.0 - half.0 >= rect.left
@@ -2591,6 +2655,10 @@ fn draw_panel(
     // Matplotlib markers with `clip_on=False`: a design on a limit is a whole marker, not a half.
     // Glyphs centered outside the data area stay clipped.
     let mut markers = String::new();
+    // A line inside the data area that runs along an axis (a share of zero, for example) lies
+    // outside the clip path and above the axis lines, as a Matplotlib line with `clip_on=False`:
+    // otherwise the axis line covers it.
+    let mut edge_lines = String::new();
     // Callouts are placed before any mark is drawn. Their leaders lie below the markers, from
     // the first glyph mark on, so a leader never cuts a marker; their texts and rings lie above.
     let callout_grid = (
@@ -2646,19 +2714,37 @@ fn draw_panel(
             Mark::Line { points, stroke } => {
                 let mut d = String::new();
                 let mut connected = false;
+                let mut inside = true;
+                let mut on_axis = false;
+                let mut previous: Option<(f64, f64)> = None;
                 for p in points {
                     match point(*p) {
                         Some((x, y)) => {
                             write!(d, "{}{x:.2},{y:.2}", if connected { 'L' } else { 'M' })
                                 .unwrap();
+                            inside &= (rect.left - 0.5..=rect.left + rect.width + 0.5).contains(&x)
+                                && (rect.top - 0.5..=rect.top + rect.height + 0.5).contains(&y);
+                            // A segment on the bottom or the left axis line.
+                            if let Some((x0, y0)) = previous.filter(|_| connected) {
+                                let base = rect.top + rect.height;
+                                on_axis |= ((y0 - base).abs() < 0.5 && (y - base).abs() < 0.5)
+                                    || ((x0 - rect.left).abs() < 0.5
+                                        && (x - rect.left).abs() < 0.5);
+                            }
+                            previous = Some((x, y));
                             connected = true;
                         }
                         None => connected = false,
                     }
                 }
                 if !d.is_empty() {
+                    let target = if inside && on_axis {
+                        &mut edge_lines
+                    } else {
+                        &mut *svg
+                    };
                     write!(
-                        svg,
+                        target,
                         "<path d=\"{d}\" fill=\"none\" stroke-linejoin=\"round\"{}/>",
                         stroke.attributes()
                     )
@@ -2930,6 +3016,7 @@ fn draw_panel(
         "<path d=\"{axes}\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\" fill=\"none\"/>"
     )
     .unwrap();
+    svg.push_str(&edge_lines);
     svg.push_str(&markers);
     svg.push_str(&rings);
     // Break marks: two short diagonal strokes at each end of the broken edge.

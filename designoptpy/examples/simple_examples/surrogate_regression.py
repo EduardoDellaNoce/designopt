@@ -186,9 +186,8 @@ def run(
             import matplotlib.pyplot as plt
             from matplotlib.colors import to_rgba
             from matplotlib.layout_engine import ConstrainedLayoutEngine
-            from matplotlib.ticker import StrMethodFormatter
 
-            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.figures import ExactDecimalFormatter, save_figure
             from designoptpy.core.plotting.style import (
                 NEUTRAL_COLOR,
                 figure_size,
@@ -282,10 +281,11 @@ def run(
                             linestyle="-.",
                         )
                         error_axes.set_ylabel("error")
-                        # The tick labels of the library panel have no trailing zeros; the
-                        # added panel uses the same format, as mathematical text. A format
-                        # string, unlike a lambda, keeps the figure picklable.
-                        error_axes.yaxis.set_major_formatter(StrMethodFormatter("${x:g}$"))
+                        # One decimal count per axis, as on the library panel, written as
+                        # mathematical text (the text font has no minus sign).
+                        error_axes.yaxis.set_major_formatter(
+                            ExactDecimalFormatter(useOffset=False, useMathText=True)
+                        )
                         error_axes.set_title(
                             "error = prediction $-$ true response"
                             + ("" if error_band is None else "; band centered on 0"),

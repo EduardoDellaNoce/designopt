@@ -42,7 +42,7 @@ use designopt_examples::programming_solver_demos::{
     quadratic_objective, quadratic_programming_demo, sequential_linear_programming_demo,
     sequential_quadratic_programming_demo,
 };
-use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
+use designopt_examples::{Capabilities, DASHBOARD_PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{
     FigureOptions, GradientArrow, LandscapeData, LandscapeOptions, PointHistoryData,
     PointResultData, PointResultPlotOptions, SvgPlot, design_limits, objective_landscape,
@@ -202,8 +202,8 @@ fn dashboard(
         &PointResultPlotOptions::default(),
         // The result dashboard keeps its panel size: the panel count sets the frame.
         &FigureOptions {
-            width: PANEL_SIZE[0],
-            height: PANEL_SIZE[1],
+            width: DASHBOARD_PANEL_SIZE[0],
+            height: DASHBOARD_PANEL_SIZE[1],
             ..FigureOptions::default()
         },
     )?;

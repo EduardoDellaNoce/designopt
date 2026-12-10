@@ -26,7 +26,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
+use designopt_examples::{Capabilities, DASHBOARD_PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{
     AxesOptions, FigureOptions, GradientArrow, HistoryLine, HistoryOrder, LandscapeData,
     PointHistoryData, PointResultData, PointResultPlotOptions, history_xy_svg,
@@ -207,7 +207,7 @@ fn main() -> Result<()> {
             gradient: Some(GradientArrow {
                 origin: [start[0], start[1]],
                 gradient: [gradient[0], gradient[1]],
-                label: "gradient at the start (ascent, schematic)".into(),
+                label: "gradient at the start".into(),
             }),
         };
         let dashboard = point_optimization_results_svg(
@@ -215,8 +215,8 @@ fn main() -> Result<()> {
             &PointResultPlotOptions::default(),
             // The result dashboard keeps its panel size: the panel count sets the frame.
             &FigureOptions {
-                width: PANEL_SIZE[0],
-                height: PANEL_SIZE[1],
+                width: DASHBOARD_PANEL_SIZE[0],
+                height: DASHBOARD_PANEL_SIZE[1],
                 ..FigureOptions::default()
             },
         )?;

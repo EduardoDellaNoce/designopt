@@ -146,10 +146,10 @@ _ZOOM_3D: Final[float] = 1.2
 # size multiplier of the catalogue entry, so two legend columns fit above the truss and the truss
 # gets the full width. A spatial scene is about as tall as it is wide, so spatial figures are
 # square, with the height of the planar shape: the scene keeps its scale without blank side bands.
-# The saved file is cut to the drawn content and padded back to the figure shape. A long, flat
-# planar truss, whose drawing is wider than 3:1, gets a 4:1 drawing band under its legend instead:
-# a drawing to scale cannot reflow, and in the ISO shape a 10:1 truss would fill only a strip of
-# the picture.
+# The saved file is cut to the drawn content; a spatial one is padded back to the square. A long,
+# flat planar truss, whose drawing is wider than 3:1, gets a 4:1 drawing band under its legend
+# instead: a drawing to scale cannot reflow, and in the ISO shape a 10:1 truss would fill only a
+# strip of the picture.
 # Raster files have the shared resolution of 200 dots per inch.
 _FIGURE_WIDTH_CM: Final[float] = 17.0
 _FIGURE_SHAPE: Final[float] = SHAPE_RATIOS["iso_landscape"]
@@ -786,8 +786,8 @@ def save_movable_node_figure(
     The figure has the size of :func:`movable_node_figure_size`. A planar truss whose drawing is
     wider than 3:1 keeps the width and gets a 4:1 drawing band plus the legend height; the PNG
     file, at 200 dots
-    per inch, is cut to the drawn content, so the legend above the drawing is kept. Then white
-    margins pad the cut to the figure shape (see :func:`_shape_frame`). The
+    per inch, is cut to the drawn content, so the legend above the drawing is kept. A spatial
+    figure is then padded to a square (see :func:`_shape_frame`). The
     rotation turns the camera, not the structure: 150 frames (5 s at 30 frames per second), from
     the azimuth 10 degrees in steps of 2.4 degrees, at the elevation of the static view, with
     no repeated end frame, and without the zoom of the static view, so that every view fits the
@@ -811,7 +811,7 @@ def save_movable_node_figure(
             height = band + legend
     set_figure_size(figure, (width, height), units="centimeters")
     # A drawing to scale has no fixed frame: the drawn content and the legend above it set
-    # the frame, padded to a figure shape.
+    # the frame (a spatial scene padded to a square).
     written = save_figure(
         figure, path, formats=("png",), savefig_options={"bbox_inches": _shape_frame(figure)}
     )
@@ -835,14 +835,14 @@ def save_movable_node_figure(
 
 
 def _shape_frame(figure: Figure) -> Bbox:
-    """Return the drawn content of ``figure``, padded with margins to its figure shape.
+    """Return the drawn content of ``figure``, for a spatial truss padded to a square.
 
-    The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. Its
-    width or height then grows, centered, to the side ratio of the movable-node figures:
-    the side ratio of the figure for a planar truss (sqrt(2):1, or 4:1 for a long, flat truss),
-    1:1 for a spatial truss (a figure with 3-D axes). A truss wider than its shape gets white
-    margins above and below, a taller one at its sides. The frame stays inside the figure where
-    the figure is large enough, so a margin can lie on one side only.
+    The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. A
+    planar truss keeps this frame, so its saved file has no blank band. For a spatial truss (a
+    figure with 3-D axes), the width or height then grows, centered, to the square shape: a
+    scene wider than the square gets white margins above and below, a taller one at its sides.
+    The frame stays inside the figure where the figure is large enough, so a margin can lie on
+    one side only.
 
     A hidden 3-D axes reports its whole square as its tight extent, because its artists are
     clipped to the axes and report no projected extent. The tight bounding box of a spatial
@@ -867,12 +867,8 @@ def _shape_frame(figure: Figure) -> Bbox:
             (height_px - rows.min()) / figure.dpi,
         ).padded(0.1)
     else:
-        frame = figure.get_tightbbox().padded(0.1)
-    if three_d:
-        target = _FIGURE_SHAPE_3D
-    else:
-        figure_width, figure_height = figure.get_size_inches()
-        target = float(figure_width / figure_height)
+        return figure.get_tightbbox().padded(0.1)
+    target = _FIGURE_SHAPE_3D
     width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
     center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0
     x0, y0 = center_x - width / 2.0, center_y - height / 2.0

@@ -1430,7 +1430,7 @@ impl CandidateSliceData {
             text: figure.text(),
             options: Default::default(),
         };
-        crate::projection::render_square_grid(&spec)
+        crate::projection::render_square_grid(&spec, false)
     }
 }
 

@@ -135,6 +135,29 @@ pub fn diagnostic_svg(
     figure: &FigureOptions,
     axes: &AxesOptions,
 ) -> Result<SvgPlot> {
+    diagnostic_svg_with_note(series, bands, references, figure, axes, "")
+}
+
+/// Draw a diagnostic as [`diagnostic_svg`] does, with a note centered below the plot.
+///
+/// `note` is text with the markup of `figure.interpreter`, at most 4096 bytes. It is drawn muted at
+/// the legend size and wraps to the figure width after a "; " or ", " separator. An empty note
+/// draws nothing. A note states a rule that the figure cannot show, such as what a requirement
+/// space accepts.
+///
+/// # Errors
+///
+/// The errors of [`diagnostic_svg`], and [`crate::DesignOptError::InvalidInput`] for an invalid
+/// note.
+pub fn diagnostic_svg_with_note(
+    series: &[Series2d],
+    bands: &[Band2d],
+    references: &[ReferenceLine],
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+    note: &str,
+) -> Result<SvgPlot> {
+    label_check(note)?;
     // `None` keeps independent scales, so no current figure changes. The shared-unit rule of the
     // spatial views would switch on one scale for figures whose axis labels share a unit.
     diagnostic_layout(
@@ -147,6 +170,11 @@ pub fn diagnostic_svg(
             equal_aspect: axes.equal_aspect.unwrap_or(false),
             axis_scales: true,
             note: axes.scale_notes().join("; "),
+            footer: if note.is_empty() {
+                String::new()
+            } else {
+                figure.text().markup(note)
+            },
             ..DiagnosticExtras::default()
         },
     )
@@ -202,6 +230,8 @@ pub(crate) struct DiagnosticExtras {
     pub(crate) x_tick_labels: bool,
     /// Escaped method note below the title.
     pub(crate) note: String,
+    /// Escaped note below the plot, above the count note. Empty means no note.
+    pub(crate) footer: String,
     /// Draw the axis scales of `AxesOptions::x_scale` and `y_scale` (true only for
     /// [`diagnostic_svg`]). False rejects a scale that is not linear (see `Decor::axis_scales`).
     pub(crate) axis_scales: bool,
@@ -224,6 +254,7 @@ impl Default for DiagnosticExtras {
             integer_x: false,
             x_tick_labels: true,
             note: String::new(),
+            footer: String::new(),
             axis_scales: false,
         }
     }
@@ -530,6 +561,7 @@ pub(crate) fn diagnostic_layout(
         integer_x: extras.integer_x,
         x_tick_labels: extras.x_tick_labels,
         note: extras.note.clone(),
+        reserved_note: (!extras.footer.is_empty()).then(|| extras.footer.clone()),
         axis_scales: extras.axis_scales,
         ..Decor::default()
     };
@@ -844,6 +876,9 @@ pub(crate) fn diagnostic_layout(
             }
         }
         canvas.svg.push_str("<g>");
+    }
+    if !extras.footer.is_empty() {
+        canvas.note_above_count(&extras.footer);
     }
     if let crate::frame::CountNote::Known(note) = &extras.count_note {
         return Ok(canvas.finish_with_note(note, plotted, count - plotted));

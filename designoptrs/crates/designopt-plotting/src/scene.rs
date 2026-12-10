@@ -510,7 +510,8 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// `legend_font_size`, tick numbers `axes_font_size`, axis names `label_font_size`, and the title
 /// `title_font_size`;
 /// `figure.interpreter` sets the markup of the axis names. The plot title is [`Scene3d::title`] or
-/// `figure.title`.
+/// `figure.title`. It is centered over the projected scene, not over the room of the axis names and
+/// the color key, as a Matplotlib axes title is.
 ///
 /// # Translucent surfaces and back-face culling
 ///
@@ -1279,10 +1280,14 @@ pub(crate) fn render_scene(
             extent(projected.iter().map(|p| p[coordinate]))
         }
     };
+    // The title is centered over the projected content, not over the room of the box text and
+    // the color key.
+    let content_x = fitted(0);
+    let title_center = Some((content_x.low + content_x.high) / 2.0);
     let mut x = axes
         .x_limits
         .map(|(low, high)| Axis { low, high })
-        .unwrap_or_else(|| fitted(0));
+        .unwrap_or(content_x);
     let mut y = axes
         .y_limits
         .map(|(low, high)| Axis { low, high })
@@ -1376,6 +1381,7 @@ pub(crate) fn render_scene(
         axes: false,
         note,
         pad: false,
+        title_center,
         colorbar_max_height: Some(320.0),
         left_margin: Some(SCENE_MARGIN),
         // The overlap of labels is known only after the layout, so a scene with a label keeps
@@ -1385,6 +1391,10 @@ pub(crate) fn render_scene(
             labels => Some(left_out_note(labels)),
         },
         count_note: crate::frame::CountNote::Known(count_text.clone()),
+        name: Some(format!(
+            "{} over {} and {} (3D view)",
+            camera.axis_labels[2], camera.axis_labels[0], camera.axis_labels[1]
+        )),
         ..Decor::default()
     };
     let shared_label = SceneLabelStyle {
@@ -2013,9 +2023,9 @@ const WIRE_COLOR: [u8; 3] = [0xBB, 0xBB, 0xBB];
 /// Stroke width of the grid lines on the back panes and of the wire-box edges, in pixels.
 const GRID_WIDTH: f64 = 0.6;
 
-/// Least distance between the figure edge and the box tick labels and axis names of a scene
-/// view, in pixels.
-const TEXT_EDGE: f64 = 8.0;
+/// Least distance between the figure edge and the box tick labels, axis names, and title of a
+/// scene view, in pixels.
+pub(crate) const TEXT_EDGE: f64 = 8.0;
 
 /// Distance between the two lines of an axis name that a scene view breaks at its last space, in
 /// label font sizes (19.2 pixels at the default 16-pixel label size).

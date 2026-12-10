@@ -5581,12 +5581,15 @@ class XRayController:
         -------
         str
             The note with line breaks. No break splits a percent from its number, or a box bound
-            from its variable label.
+            from its variable label. A one-letter word or "the" stays on the line of the word after
+            it.
 
         Notes
         -----
         A stand-in with the visible length of each bound replaces it while the note wraps, because
-        the math markup of a label is longer than the label that it draws.
+        the math markup of a label is longer than the label that it draws. The note keeps the line
+        count of a greedy wrap at ``width``, but takes the narrowest width with that count, so its
+        lines have about one length and the last line is not a single word.
         """
         note = note.replace(" %", "\x00%")
         stand_ins = {}
@@ -5595,7 +5598,12 @@ class XRayController:
             stand_in = f"\x01{index:03d}".ljust(visible, "\x02")
             stand_ins[stand_in] = bound
             note = note.replace(bound, stand_in)
+        note = re.sub(r"(?<!\S)(\S|[Tt]he) ", "\\1\x00", note)
         characters = max(int(width * 72.0 / (0.47 * _NOTE_SIZE)), 40)
+        lines = wrap_text_to_limit(note, characters).count("\n")
+        # The narrowest limit with the line count of the greedy wrap balances the line lengths.
+        while characters > 1 and wrap_text_to_limit(note, characters - 1).count("\n") == lines:
+            characters -= 1
         note = wrap_text_to_limit(note, characters)
         for stand_in, bound in stand_ins.items():
             note = note.replace(stand_in, bound)

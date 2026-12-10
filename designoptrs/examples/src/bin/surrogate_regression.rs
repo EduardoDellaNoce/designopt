@@ -28,9 +28,7 @@
 use designopt_core::Result;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{FigureColumn, FigureShape};
-use designopt_plotting::{
-    AxesOptions, FigureOptions, surrogate_residual_svg, surrogate_svg, svg_grid_with_title,
-};
+use designopt_plotting::{AxesOptions, FigureOptions, surrogate_validation_svg};
 use designopt_surrogate::{
     GaussianProcessOptions, GaussianProcessSurrogate, PolynomialOptions, PolynomialSurrogate,
     PredictionModel, TrainableModel, regression_metrics,
@@ -123,41 +121,35 @@ fn main() -> Result<()> {
             .standard_deviation
             .as_ref()
             .map(|values| values.column(0).to_vec());
-        // Two single-column panels side by side: the predictions span ±100 N, so their bars are
-        // shorter than a marker on the identity view; the residual view has its own scale.
+        // Two single-column panels side by side, with the statistics once below them: the
+        // predictions span ±100 N, so their intervals show on the residual view only.
         let panel = |title: &str| FigureOptions {
             title: title.into(),
             ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Single)
         };
-        let identity = surrogate_svg(
-            &observed,
-            &predicted,
-            deviation.as_deref(),
-            &panel("Prediction against observation"),
-            &AxesOptions {
-                x_label: "observed force (N)".into(),
-                y_label: "predicted force (N)".into(),
-                ..AxesOptions::default()
-            },
-        )?;
-        let residual = surrogate_residual_svg(
-            &observed,
-            &predicted,
-            deviation.as_deref(),
-            &panel("Residual against observation"),
-            &AxesOptions {
-                x_label: "observed force (N)".into(),
-                y_label: "prediction minus observation (N)".into(),
-                ..AxesOptions::default()
-            },
-        )?;
         out.write_svg(
             "surrogate_validation.svg",
-            &svg_grid_with_title(
-                &[identity, residual],
-                2,
+            &surrogate_validation_svg(
+                &observed,
+                &predicted,
+                deviation.as_deref(),
                 "Gaussian-process validation on a cubic spring",
-                panel("").title_font_size,
+                [
+                    &panel("Prediction against observation"),
+                    &panel("Residual against observation"),
+                ],
+                [
+                    &AxesOptions {
+                        x_label: "observed force (N)".into(),
+                        y_label: "predicted force (N)".into(),
+                        ..AxesOptions::default()
+                    },
+                    &AxesOptions {
+                        x_label: "observed force (N)".into(),
+                        y_label: "prediction minus observation (N)".into(),
+                        ..AxesOptions::default()
+                    },
+                ],
             )?,
         )?;
     }
