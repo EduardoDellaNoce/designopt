@@ -33,10 +33,12 @@ pub(crate) const REFERENCE_WIDTH_FACTOR: f64 = 0.75;
 /// point): thinner than the optimized and sampled trusses (3 points), so line width tells the
 /// initial truss apart also when the colors look alike (grayscale, color vision deficiency).
 const INITIAL_MAXIMUM_LINEWIDTH: f64 = 2.8;
-/// Node-marker radius, in pixels, of the displayed (result) layer of a truss.
-const RESULT_MARKER_RADIUS: f64 = 2.8;
-/// Node-marker radius, in pixels, of the undeformed reference layer.
-const REFERENCE_MARKER_RADIUS: f64 = 2.0;
+/// Node-marker radius, in pixels, of the displayed (result) layer of a truss: a 5-point disc, so
+/// a node stands out on a 3-point bar like the DesignOptPy marker (4 points plus a 1-point edge).
+const RESULT_MARKER_RADIUS: f64 = 3.5;
+/// Node-marker radius, in pixels, of the undeformed reference layer: 0.7 of the result radius,
+/// the factor of DesignOptPy.
+const REFERENCE_MARKER_RADIUS: f64 = 2.5;
 /// Share of the largest coordinate span added on each side of the automatic 2D ranges. The same
 /// length in both directions keeps thick bars at the outer nodes clear of the frame.
 const FRAME_MARGIN_FRACTION: f64 = 0.03;
@@ -219,7 +221,7 @@ pub struct TrussDeformationOptions {
     /// Text style of the member numbers of this truss, in 2D and in 3D. Used and checked only with
     /// `show_bar_numbers`. Default: [`TrussTextStyle::default()`].
     pub bar_number_options: TrussTextStyle,
-    /// Draw node markers in the layer color: radius 2.8 pixels on the displayed layer and 2.0
+    /// Draw node markers in the layer color: radius 3.5 pixels on the displayed layer and 2.5
     /// pixels on the reference. A truss with more than 60 members gets no markers. Default:
     /// `true`.
     pub node_markers: bool,
