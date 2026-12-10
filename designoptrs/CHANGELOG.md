@@ -4,6 +4,29 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The batch sensitivity view counts a run as hidden ("+n") when its marker lies inside the
+  outline of the marker above it, as DesignOptPy does. A count states how many hidden runs have
+  the other fill, such as "+1 (1 filled)", and stands inside the panel.
+- Batch final-value labels start past the reference line instead of on it.
+- SSO figure notes wrap within 85 % of the figure width, break after a clause ("; ", then ", "),
+  and take the narrowest width with the same line count.
+- SSO frame axes take Matplotlib's `AutoLocator` tick density: one bin per two tick-label sizes
+  of height and per three of width, at most nine.
+- Equal-scale diagnostic axes share the finer automatic tick step of the two axes, as the
+  DesignOptPy geometry lessons do.
+- SSO callouts are placed twice, the second time against all other callouts, so two leaders do
+  not cross where a free place exists.
+- The iteration axis of the SSO metric views leaves room for the last-iteration ring and the
+  returned-box diamond.
+- A dashed legend key with a marker shows three whole dashes, with a gap visible on each side of
+  the marker.
+- ComponentMeasures: line-end names at the legend size; keys "before trimming (open markers)"
+  and "after trimming (filled markers)".
+- The timing views report time not attributed to a stage once it exceeds a millionth of the run
+  time (was 0.1 %), so the stage shares add up to the run time.
+- New `SeriesStyle::Bar` of `diagnostic_svg`: a 4-point bar in the exact series color. The
+  component requirement-space example draws its interval bars with it, in the component color.
+
 - Markers outside a zoomed stage or population view are edge triangles in their marker color
   (filled or open), not gray. The zoom note and the stack-count note use the DesignOptPy
   sentences.
