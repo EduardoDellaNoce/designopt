@@ -23,6 +23,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - A square panel of a fixed-height SSO-frame figure grows to the width of its cell, and a legend
   beside square panels stands next to them, with the block centered. The X-Ray projection export
   draws its scatter about twice as large, without the wide gap before the legend.
+- Projection views (`projection_svg`, `grid_svg`) draw the dashed box-interval lines below the
+  marks, without a white under-stroke, so the lines no longer cut the marks. A single projection
+  starts its legend with the header "All n samples", the scope of the class counts.
 - A view without axes that has a color key, such as a 3D truss or scene view, keeps room below
   the data area for the lowest key label. The "−20" label of the twelve-bar truss touched the
   figure edge.
