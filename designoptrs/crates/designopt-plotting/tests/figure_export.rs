@@ -10,14 +10,18 @@ use designopt_plotting::{
     Series2d, SeriesStyle, diagnostic_svg, png_fitting_scale, png_raster_size, svg_grid,
 };
 
-/// A side cap lowers the PNG scale of a large figure only.
+/// A width cap lowers the PNG scale of a wide figure only, not of a tall one.
 #[test]
-fn png_side_cap_lowers_only_the_scale_of_a_large_figure() {
+fn png_width_cap_lowers_only_the_scale_of_a_wide_figure() {
     assert_eq!(png_fitting_scale([640, 453], 2.0, Some(1920)).unwrap(), 2.0);
     let scale = png_fitting_scale([1124, 796], 2.0, Some(1920)).unwrap();
     assert_eq!(scale, 1.7);
     assert_eq!(png_raster_size([1124, 796], scale).unwrap(), [1911, 1354]);
     assert_eq!(png_fitting_scale([1124, 796], 2.0, None).unwrap(), 2.0);
+    assert_eq!(
+        png_fitting_scale([340, 1200], 2.0, Some(1920)).unwrap(),
+        2.0
+    );
     assert!(png_fitting_scale([640, 453], 2.0, Some(0)).is_err());
 }
 

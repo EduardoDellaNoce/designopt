@@ -79,9 +79,7 @@ pub const ARCHIVE_FOLDER: &str = "Files";
 const PNG_SCALE: f64 = 2.0;
 
 /// Largest width of a PNG copy in pixels, so a copy fits the width of a common 1920-pixel screen without scaling.
-///
-/// The cap acts on the width only: a tall figure, such as a single-column stack of panels, scrolls and keeps the
-/// resolution of [`PNG_SCALE`].
+/// A tall figure keeps [`PNG_SCALE`] (see `designopt_plotting::png_fitting_scale`).
 #[cfg(feature = "figure-export")]
 const PNG_MAX_WIDTH: u32 = 1920;
 
@@ -185,8 +183,8 @@ pub struct RunOptions {
     ///
     /// The list holds distinct formats and always SVG, because the figure index shows the SVG files. With the
     /// Cargo feature `figure-export`, `Png` adds a PNG copy of each SVG at 2 raster pixels per SVG pixel (200
-    /// pixels per inch), written next to the SVG with the same stem; a figure beyond the raster limits at that
-    /// scale gets the largest scale that fits ([`RunOutput::write_svg`]). No build writes `Pdf`: no PDF converter
+    /// pixels per inch), written next to the SVG with the same stem; a figure wider than 1920 pixels or beyond
+    /// the raster limits at that scale gets the largest scale that fits ([`RunOutput::write_svg`]). No build writes `Pdf`: no PDF converter
     /// matches the SVG renderer of `designopt-plotting` (see `FigureFormat::is_available`). SVG is the default,
     /// because PNG needs an optional renderer and the system fonts.
     ///
@@ -793,10 +791,10 @@ impl RunOutput {
     /// `; K hidden back faces not drawn` (`SvgPlot::hidden_back_faces`) before the parenthesis closes.
     ///
     /// With PNG in [`RunOptions::figure_formats`] (feature `figure-export`), the function then writes the PNG copy
-    /// with the same stem, at 2 raster pixels per SVG pixel, and prints `PNG: PATH`. A PNG copy has a long side of
-    /// at most 1920 pixels. A larger copy gets the largest scale that fits, a multiple of 0.01
+    /// with the same stem, at 2 raster pixels per SVG pixel, and prints `PNG: PATH`. A PNG copy is at most 1920
+    /// pixels wide. A wider copy gets the largest scale that fits, a multiple of 0.01
     /// (`designopt_plotting::png_fitting_scale`), and the line reads `PNG: PATH (WxH pixels, scale S: the
-    /// 1920-pixel cap)`. A copy also holds at most 16384 pixels per side and 16,777,216 pixels in total
+    /// 1920-pixel width cap)`. A copy also holds at most 16384 pixels per side and 16,777,216 pixels in total
     /// (`designopt_plotting::png_raster_size`); a figure beyond these limits even under the cap gets a smaller
     /// scale, which can be below 1, and the line ends in `the raster limit)` instead. A failed PNG copy does
     /// not stop the run: the function prints `PNG: PATH not written: ERROR` and returns `Ok`, because the SVG
@@ -854,18 +852,12 @@ impl RunOutput {
         #[cfg(feature = "figure-export")]
         if let Some(exporter) = &self.exporter {
             let png = path.with_extension(FigureFormat::Png.as_str());
-            // A figure beyond the side cap or the raster limits at PNG_SCALE gets the largest scale that fits, and
+            // A figure beyond the width cap or the raster limits at PNG_SCALE gets the largest scale that fits, and
             // the line says which limit set it.
             let copy = || -> Result<String> {
                 let size = plot.size()?;
-                // The largest multiple of 0.01 up to PNG_SCALE whose copy is at most PNG_MAX_WIDTH wide.
-                let capped = PNG_SCALE
-                    .min(
-                        (f64::from(PNG_MAX_WIDTH) / f64::from(size[0].max(1)) * 100.0).floor()
-                            / 100.0,
-                    )
-                    .max(0.01);
-                let scale = designopt_plotting::png_fitting_scale(size, capped, None)?;
+                let scale =
+                    designopt_plotting::png_fitting_scale(size, PNG_SCALE, Some(PNG_MAX_WIDTH))?;
                 exporter.write_png(plot, &png, scale)?;
                 Ok(if scale < PNG_SCALE {
                     let [width, height] = designopt_plotting::png_raster_size(size, scale)?;

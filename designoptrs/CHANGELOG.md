@@ -45,8 +45,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The result dashboard (`point_optimization_results_svg`) with the default `Grid` layout stacks
   its panels in one column at `FigureColumn::Single`, so the figure keeps the 340-pixel width.
 - The population stage views at `FigureColumn::Single` are as wide as the column (340 pixels).
-- The example PNG copies cap the width at 1920 pixels, not the height, so a tall single-column
-  figure keeps scale 2.
 - The arrow names "∇f" and "d" of the gradient-step view stay inside the data area.
 - The programming-solver dashboards mark each feasible record of the path.
 - `TotalMeasure` of the SSO metric views marks the returned measure with a diamond when it
@@ -231,9 +229,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The `FigureShape` docs state that the seven shapes are defaults that the views choose; any
   other size is fine when the caller asks for it or the content needs it, and 2:1 is the widest
   advised shape for a row of panels.
-- `png_fitting_scale` takes a `max_side` cap. The example runs cap the long side of a PNG copy
-  at 1920 pixels; a larger figure gets the largest scale that fits, and the `PNG:` line names
-  the cap. Smaller figures keep scale 2 (200 pixels per inch).
+- `png_fitting_scale` takes a `max_width` cap. The example runs cap the width of a PNG copy at
+  1920 pixels; a wider figure gets the largest scale that fits, and the `PNG:` line names the cap.
+  Narrower figures, also tall single-column ones, keep scale 2 (200 pixels per inch).
 - The progress views take an `ObjectiveBackground` from `LandscapeGrid::background` instead of
   `ContourData`: `PairContour` is removed, and each background names its pair. Python:
   `LandscapeGrid.background(levels)` returns an `ObjectiveBackground`, and
